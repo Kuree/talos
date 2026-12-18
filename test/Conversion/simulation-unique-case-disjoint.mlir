@@ -8,7 +8,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 1 in 0 always_comb hierarchy "disjoint"
-    // CHECK-LABEL: simulation.func @disjoint
+    // CHECK-LABEL: simulation.design @disjoint
     simulation.func @disjoint(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 0 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !logic2}> {}
@@ -27,7 +27,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 2 in 0 always_comb hierarchy "same_item"
-    // CHECK-LABEL: simulation.func @same_item
+    // CHECK-LABEL: simulation.design @same_item
     simulation.func @same_item(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 0 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 2, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !logic2}> {}
@@ -47,7 +47,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 3 in 0 always_comb hierarchy "overlap"
-    // CHECK-LABEL: simulation.func @overlap
+    // CHECK-LABEL: simulation.design @overlap
     simulation.func @overlap(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 3 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 0 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !logic2}> {}
@@ -67,7 +67,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "converted_labels"
-    // CHECK-LABEL: simulation.func @converted_labels
+    // CHECK-LABEL: simulation.design @converted_labels
     simulation.func @converted_labels(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 0 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !logic2}> {}
@@ -90,7 +90,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 4 in 0 always_comb hierarchy "unknown_distinct"
-    // CHECK-LABEL: simulation.func @unknown_distinct
+    // CHECK-LABEL: simulation.design @unknown_distinct
     simulation.func @unknown_distinct(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 0 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !logic2}> {}
@@ -109,7 +109,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "casez"
-    // CHECK-LABEL: simulation.func @casez
+    // CHECK-LABEL: simulation.design @casez
     simulation.func @casez(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 2 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !logic2}> {}
@@ -127,7 +127,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 6 in 0 always_comb hierarchy "casex"
-    // CHECK-LABEL: simulation.func @casex
+    // CHECK-LABEL: simulation.design @casex
     simulation.func @casex(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 6 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 1 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !logic2}> {}
@@ -145,7 +145,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 7 in 0 always_comb hierarchy "no_default"
-    // CHECK-LABEL: simulation.func @no_default
+    // CHECK-LABEL: simulation.design @no_default
     simulation.func @no_default(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 7 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 0 : i32, has_default = false, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !logic2}> {}
@@ -163,7 +163,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x !simulation.logic<1>> design
     simulation.code_unit.decl 8 in 0 always_comb hierarchy "unique0"
-    // CHECK-LABEL: simulation.func @unique0
+    // CHECK-LABEL: simulation.design @unique0
     simulation.func @unique0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 8 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 2 : i32, condition_kind = 0 : i32, has_default = false, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !logic2}> {}
@@ -185,7 +185,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "casez_two_state"
-    // CHECK-LABEL: simulation.func @casez_two_state
+    // CHECK-LABEL: simulation.design @casez_two_state
     simulation.func @casez_two_state(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 2 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !bit2}> {}
@@ -205,7 +205,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "casex_two_state"
-    // CHECK-LABEL: simulation.func @casex_two_state
+    // CHECK-LABEL: simulation.design @casex_two_state
     simulation.func @casex_two_state(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 1 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !bit2}> {}
@@ -225,7 +225,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "casez_two_state_z_label"
-    // CHECK-LABEL: simulation.func @casez_two_state_z_label
+    // CHECK-LABEL: simulation.design @casez_two_state_z_label
     simulation.func @casez_two_state_z_label(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 2 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !bit2}> {}
@@ -243,7 +243,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "casex_two_state_x_label"
-    // CHECK-LABEL: simulation.func @casex_two_state_x_label
+    // CHECK-LABEL: simulation.design @casex_two_state_x_label
     simulation.func @casex_two_state_x_label(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 1 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !bit2}> {}
@@ -263,7 +263,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "casez_two_state_pattern"
-    // CHECK-LABEL: simulation.func @casez_two_state_pattern
+    // CHECK-LABEL: simulation.design @casez_two_state_pattern
     simulation.func @casez_two_state_pattern(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 2 : i32, has_default = true, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !bit2}> {}
@@ -281,7 +281,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "casez_two_state_no_default"
-    // CHECK-LABEL: simulation.func @casez_two_state_no_default
+    // CHECK-LABEL: simulation.design @casez_two_state_no_default
     simulation.func @casez_two_state_no_default(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 1 : i32, condition_kind = 2 : i32, has_default = false, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !bit2}> {}
@@ -299,7 +299,7 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.packed_array<1 : 0 x i1> design
     simulation.code_unit.decl 5 in 0 always_comb hierarchy "casez_two_state_unique0"
-    // CHECK-LABEL: simulation.func @casez_two_state_unique0
+    // CHECK-LABEL: simulation.design @casez_two_state_unique0
     simulation.func @casez_two_state_unique0(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %selector: !simulation.ref<!simulation.packed_array<1 : 0 x i1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 4 : i32, code_unit_id = 5 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.selector", argument = 1, kind = direct, copyOut = false>]} {
       talos.sv.statement.case <{check_kind = 2 : i32, condition_kind = 2 : i32, has_default = false, item_count = 2 : i64, item_label_counts = array<i64: 1, 1>, node_id = 1 : i64}> {
         talos.sv.expression.named_value <{node_id = 2 : i64, referenced_path = "top.selector", referenced_symbol = @selector, semantic_type = !bit2}> {}

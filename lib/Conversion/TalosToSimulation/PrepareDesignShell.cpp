@@ -705,6 +705,38 @@ void DesignPreparation::buildDesignShell() {
   // a report matures only while the epoch it captured is current.
   // Unique, unique0 and priority violation reports follow the same queue and
   // flush points (12.4.2.1).
+  // IEEE 1800-2023 4.4.2.9: $strobe and $monitor (21.2.2, 21.2.3) evaluate
+  // their arguments in the Postponed region, which may not schedule an event
+  // in an earlier region such as the Observed region where a pending
+  // violation report matures. A subroutine they call reports its violations
+  // when it detects them, also when another process calls it, since both
+  // share its code.
+  llvm::SmallPtrSet<Operation *, 8> postponedSubroutines;
+  SmallVector<Operation *> postponedWork;
+  auto addPostponedCallees = [&](Operation *root) {
+    root->walk([&](semantic::SVCallExpressionOp call) {
+      auto reference = call.getReferencedSymbol();
+      auto symbol = reference
+                        ? semanticSymbols.find(reference->getLeafReference())
+                        : semanticSymbols.end();
+      if (symbol != semanticSymbols.end() &&
+          isa<semantic::SVSubroutineSymbolOp,
+              semantic::SVSourceClassMethodSymbolOp>(symbol->second) &&
+          postponedSubroutines.insert(symbol->second).second)
+        postponedWork.push_back(symbol->second);
+    });
+  };
+  semanticRoot.walk([&](semantic::SVCallExpressionOp call) {
+    StringRef name = call.getCalleeName();
+    if (call.getIsSystemCall() &&
+        (name.starts_with("$strobe") || name.starts_with("$fstrobe") ||
+         name.starts_with("$monitor") || name.starts_with("$fmonitor")))
+      for (Operation *argument : getChildren(call))
+        addPostponedCallees(argument);
+  });
+  while (!postponedWork.empty())
+    addPostponedCallees(postponedWork.pop_back_val());
+
   llvm::DenseMap<Operation *, uint64_t> deferredEpochs;
   semanticRoot.walk([&](Operation *statement) {
     if (invalid)
@@ -725,6 +757,14 @@ void DesignPreparation::buildDesignShell() {
     if (!(immediate && immediate.getIsDeferred()) &&
         check == semantic::SVUniquePriorityCheck::None)
       return;
+    if (check != semantic::SVUniquePriorityCheck::None)
+      for (Operation *owner = statement->getParentOp(); owner;
+           owner = owner->getParentOp())
+        if (postponedSubroutines.contains(owner)) {
+          sim::set<sim::metadata::ImmediateViolationReport>(
+              statement, builder.getUnitAttr());
+          return;
+        }
     auto procedure =
         statement->getParentOfType<semantic::SVProceduralBlockSymbolOp>();
     auto node = procedure ? procedure->getAttrOfType<IntegerAttr>("node_id")

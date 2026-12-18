@@ -1121,108 +1121,120 @@ void UnitLowering::emitQualifierWarning(
                               multiplier, IntegerAttr{});
   };
   Value context = function.getBody().front().getArgument(0);
-  auto epochStorage = sim::get<sim::metadata::DeferredEpochStorage>(statement);
-  if (!epochStorage || !ownsDeferredAssertionEpoch()) {
+  // A subroutine that $strobe or $monitor calls also runs in the Postponed
+  // region, which may not schedule the Observed region (4.4.2.9).
+  if (sim::has<sim::metadata::ImmediateViolationReport>(statement)) {
     emitReport(builder, context);
-  } else {
-    // IEEE 1800-2023 12.4.2.1: the violation is detected now, but its report
-    // waits on the process's queue until the Observed region, and a flush
-    // point (a resumption) discards it. The evaluator matures it there.
+    if (controlResume) {
+      emitBranch(controlResume);
+      setCurrent(controlResume);
+    }
+    return;
+  }
+  auto epochStorage = sim::get<sim::metadata::DeferredEpochStorage>(statement);
+  // IEEE 1800-2023 12.4.2.1: the violation is detected now, but its report
+  // waits on the process's queue until the Observed region, and a flush
+  // point (a resumption) discards it. The evaluator matures it there. A
+  // violation in a task or function joins the queue of the process that calls
+  // it (12.4.2.2). Only the procedure that owns an epoch advances it at the
+  // flush points its generated schedule hides from the runtime.
+  bool ownsEpoch = epochStorage && ownsDeferredAssertionEpoch();
+  if (ownsEpoch)
     deferredAssertionEpoch = epochStorage.getValue().getZExtValue();
-    auto nodeAttr = statement->getAttrOfType<IntegerAttr>("node_id");
-    uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
-    uint64_t ordinal = nextForkOrdinal++;
-    std::string identity = (function.getSymName() + ".$violation." +
-                            Twine(node) + "." + Twine(ordinal))
-                               .str();
-    auto enqueue = sim::SimDeferredEnqueueOp::create(
-        builder, location,
-        builder.getI64IntegerAttr(stableCodeUnitID(identity)));
-    if (auto targetID =
-            sim::get<sim::metadata::AssertionControlTargetId>(statement))
-      sim::set<sim::metadata::AssertionControlTargetId>(enqueue, targetID);
+  auto nodeAttr = statement->getAttrOfType<IntegerAttr>("node_id");
+  uint64_t node = nodeAttr ? nodeAttr.getValue().getZExtValue() : 0;
+  uint64_t ordinal = nextForkOrdinal++;
+  std::string identity = (function.getSymName() + ".$violation." + Twine(node) +
+                          "." + Twine(ordinal))
+                             .str();
+  auto enqueue = sim::SimDeferredEnqueueOp::create(
+      builder, location, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
+  if (auto targetID =
+          sim::get<sim::metadata::AssertionControlTargetId>(statement))
+    sim::set<sim::metadata::AssertionControlTargetId>(enqueue, targetID);
+  Value capturedEpoch;
+  if (ownsEpoch) {
     sim::set<sim::metadata::DeferredEpochStorage>(enqueue, epochStorage);
     deferredEpochEnqueues.push_back(enqueue);
-    Value capturedEpoch = armDeferredAssertionEpoch(builder, location, context,
-                                                    *deferredAssertionEpoch);
+    capturedEpoch = armDeferredAssertionEpoch(builder, location, context,
+                                              *deferredAssertionEpoch);
+  }
 
-    auto [scopeID, parentHierarchy] = getCodeUnit();
-    std::string hierarchy = (Twine(parentHierarchy) + ".$violation." +
-                             Twine(node) + "." + Twine(ordinal))
-                                .str();
-    uint64_t codeUnitID = stableCodeUnitID(identity + ".report");
-    OpBuilder outlineBuilder = getOutlineBuilder();
-    sim::SimCodeUnitDeclOp::create(
-        outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Fork,
-        outlineBuilder.getStringAttr(hierarchy),
-        outlineBuilder.getStringAttr("violation report"),
-        outlineBuilder.getUnitAttr());
-    SmallVector<NamedAttribute> attributes{
-        sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
-        outlineBuilder.getNamedAttr(
-            "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
-        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-        outlineBuilder.getNamedAttr(
-            "home_region",
-            sim::EventRegionAttr::get(function.getContext(),
-                                      sim::EventRegion::Observed)),
-        outlineBuilder.getNamedAttr(
-            "domain", sim::ExecutionDomainAttr::get(
-                          function.getContext(), sim::ExecutionDomain::Design)),
-        sim::named<sim::metadata::HierarchicalName>(
-            outlineBuilder.getStringAttr(hierarchy))};
-    for (StringRef name : {sim::metadata::DelayScale::getNameStr(),
-                           sim::metadata::DelayQuantum::getNameStr()})
-      if (Attribute attribute = function->getAttr(name))
-        attributes.push_back(outlineBuilder.getNamedAttr(name, attribute));
-    Type ticketType = builder.getI64Type();
-    Type epochType = builder.getI32Type();
-    SmallVector<DictionaryAttr> argumentAttrs{
-        captureMetadata(outlineBuilder, sim::CaptureKind::Context),
-        captureMetadata(outlineBuilder, sim::CaptureKind::Formal),
-        captureMetadata(outlineBuilder, sim::CaptureKind::Formal)};
-    auto evaluator = sim::SimFuncOp::create(
-        outlineBuilder, location,
-        (function.getSymName() + ".violation." + Twine(node) + "." +
-         Twine(ordinal))
-            .str(),
-        FunctionType::get(function.getContext(),
-                          {context.getType(), ticketType, epochType},
-                          TypeRange{}),
-        sim::EntryKind::Fork, attributes, argumentAttrs);
-    SymbolTable::setSymbolVisibility(evaluator,
-                                     SymbolTable::Visibility::Private);
-    // A report is canceled by its ticket and epoch, not by named-scope
-    // control of the process that queued it.
-    ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
-        evaluator, builder.getUnitAttr());
-    Block &entry = evaluator.getBody().front();
-    Block *report = new Block;
-    Block *done = new Block;
-    evaluator.getBody().push_back(report);
-    evaluator.getBody().push_back(done);
-    OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-    Value matured = sim::SimDeferredMatureOp::create(
-        entryBuilder, location, entryBuilder.getI1Type(), entry.getArgument(1));
+  auto [scopeID, parentHierarchy] = getCodeUnit();
+  std::string hierarchy = (Twine(parentHierarchy) + ".$violation." +
+                           Twine(node) + "." + Twine(ordinal))
+                              .str();
+  uint64_t codeUnitID = stableCodeUnitID(identity + ".report");
+  OpBuilder outlineBuilder = getOutlineBuilder();
+  sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Fork,
+      outlineBuilder.getStringAttr(hierarchy),
+      outlineBuilder.getStringAttr("violation report"),
+      outlineBuilder.getUnitAttr());
+  SmallVector<NamedAttribute> attributes{
+      sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
+      outlineBuilder.getNamedAttr("code_unit_id",
+                                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
+      outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+      outlineBuilder.getNamedAttr(
+          "home_region", sim::EventRegionAttr::get(function.getContext(),
+                                                   sim::EventRegion::Observed)),
+      outlineBuilder.getNamedAttr(
+          "domain", sim::ExecutionDomainAttr::get(
+                        function.getContext(), sim::ExecutionDomain::Design)),
+      sim::named<sim::metadata::HierarchicalName>(
+          outlineBuilder.getStringAttr(hierarchy))};
+  for (StringRef name : {sim::metadata::DelayScale::getNameStr(),
+                         sim::metadata::DelayQuantum::getNameStr()})
+    if (Attribute attribute = function->getAttr(name))
+      attributes.push_back(outlineBuilder.getNamedAttr(name, attribute));
+  SmallVector<Value> arguments{context, enqueue};
+  if (capturedEpoch)
+    arguments.push_back(capturedEpoch);
+  SmallVector<DictionaryAttr> argumentAttrs{
+      captureMetadata(outlineBuilder, sim::CaptureKind::Context)};
+  argumentAttrs.append(
+      arguments.size() - 1,
+      captureMetadata(outlineBuilder, sim::CaptureKind::Formal));
+  auto evaluator = sim::SimFuncOp::create(
+      outlineBuilder, location,
+      (function.getSymName() + ".violation." + Twine(node) + "." +
+       Twine(ordinal))
+          .str(),
+      FunctionType::get(function.getContext(), ValueRange(arguments).getTypes(),
+                        TypeRange{}),
+      sim::EntryKind::Fork, attributes, argumentAttrs);
+  SymbolTable::setSymbolVisibility(evaluator, SymbolTable::Visibility::Private);
+  // A report is canceled by its ticket and epoch, not by named-scope
+  // control of the process that queued it.
+  ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
+      evaluator, builder.getUnitAttr());
+  Block &entry = evaluator.getBody().front();
+  Block *report = new Block;
+  Block *done = new Block;
+  evaluator.getBody().push_back(report);
+  evaluator.getBody().push_back(done);
+  OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+  Value matured = sim::SimDeferredMatureOp::create(
+      entryBuilder, location, entryBuilder.getI1Type(), entry.getArgument(1));
+  if (capturedEpoch) {
     Value unflushed = arith::CmpIOp::create(
         entryBuilder, location, arith::CmpIPredicate::eq,
         loadDeferredAssertionEpoch(entryBuilder, location, entry.getArgument(0),
                                    *deferredAssertionEpoch),
         entry.getArgument(2));
-    cf::CondBranchOp::create(
-        entryBuilder, location,
-        arith::AndIOp::create(entryBuilder, location, matured, unflushed),
-        report, ValueRange{}, done, ValueRange{});
-    OpBuilder reportBuilder = OpBuilder::atBlockEnd(report);
-    emitReport(reportBuilder, entry.getArgument(0));
-    sim::SimReturnOp::create(reportBuilder, location, ValueRange{});
-    OpBuilder doneBuilder = OpBuilder::atBlockEnd(done);
-    sim::SimReturnOp::create(doneBuilder, location, ValueRange{});
-    sim::mark<sim::metadata::Lowered>(evaluator);
-    sim::SimSpawnOp::create(builder, location, evaluator.getSymNameAttr(),
-                            ValueRange{context, enqueue, capturedEpoch},
-                            ArrayAttr{}, ArrayAttr{});
+    matured = arith::AndIOp::create(entryBuilder, location, matured, unflushed);
   }
+  cf::CondBranchOp::create(entryBuilder, location, matured, report,
+                           ValueRange{}, done, ValueRange{});
+  OpBuilder reportBuilder = OpBuilder::atBlockEnd(report);
+  emitReport(reportBuilder, entry.getArgument(0));
+  sim::SimReturnOp::create(reportBuilder, location, ValueRange{});
+  OpBuilder doneBuilder = OpBuilder::atBlockEnd(done);
+  sim::SimReturnOp::create(doneBuilder, location, ValueRange{});
+  sim::mark<sim::metadata::Lowered>(evaluator);
+  sim::SimSpawnOp::create(builder, location, evaluator.getSymNameAttr(),
+                          arguments, ArrayAttr{}, ArrayAttr{});
   if (controlResume) {
     emitBranch(controlResume);
     setCurrent(controlResume);

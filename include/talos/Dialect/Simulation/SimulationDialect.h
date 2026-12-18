@@ -355,6 +355,8 @@ using DefaultAssertionFailure =
     TalosSimulationDialect::DefaultAssertionFailureAttrHelper;
 using DeferredEpochStorage =
     TalosSimulationDialect::DeferredEpochStorageAttrHelper;
+using ImmediateViolationReport =
+    TalosSimulationDialect::ImmediateViolationReportAttrHelper;
 using DeferredEvaluator = TalosSimulationDialect::DeferredEvaluatorAttrHelper;
 using DeferredResult = TalosSimulationDialect::DeferredResultAttrHelper;
 using EmptyAntecedentNonoverlap =
