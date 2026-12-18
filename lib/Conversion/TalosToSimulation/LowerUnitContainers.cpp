@@ -1935,11 +1935,7 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
     return convert(value, *resultType, false, location);
   };
   auto lowerKey = [&](Operation *node) -> FailureOr<Value> {
-    FailureOr<Value> value = lowerExpression(node);
-    if (failed(value))
-      return failure();
-    return convert(*value, arrayType.getKeyType(), isSignedNode(node),
-                   getSemanticLocation(node), arrayType.getSignedKey());
+    return lowerAssocKey(node, arrayType, getSemanticLocation(node));
   };
   auto receiverValue = [&]() -> FailureOr<Value> {
     FailureOr<Value> value = lowerExpression(children.front());

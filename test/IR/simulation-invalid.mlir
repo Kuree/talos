@@ -228,6 +228,35 @@ module {
 
 // -----
 
+// A four-state lookup key of a two-state key type must have the key's width.
+module {
+  func.func @bad_assoc_unknown_key_width(
+      %array: !simulation.assoc_array<i32, i64, true, false>,
+      %key: !simulation.logic<16>) {
+    // expected-error @+1 {{key type must match the associative array key}}
+    %value = simulation.assoc.read %array, %key :
+      (!simulation.assoc_array<i32, i64, true, false>, !simulation.logic<16>) -> i64
+    return
+  }
+}
+
+// -----
+
+// A traversal key is a real key, never an invalid index.
+module {
+  func.func @bad_assoc_traverse_unknown_key(
+      %array: !simulation.assoc_array<i32, i64, true, false>,
+      %key: !simulation.logic<32>) {
+    // expected-error @+1 {{key type must match the associative array key}}
+    %next, %valid = simulation.assoc.traverse %array, %key <{
+      direction = #simulation.assoc_traversal_direction<forward>, endpoint = false
+    }> : (!simulation.assoc_array<i32, i64, true, false>, !simulation.logic<32>) -> (i32, i1)
+    return
+  }
+}
+
+// -----
+
 module {
   func.func @element_key_metadata() {
     // An unpacked-structure index is an element key whose width is its value

@@ -958,6 +958,56 @@ FailureOr<Value> UnitLowering::createAssocArray(sim::AssocArrayType type,
       .getResult();
 }
 
+FailureOr<Value> UnitLowering::lowerAssocKey(Operation *node,
+                                             sim::AssocArrayType array,
+                                             Location location) {
+  Type keyType = array.getKeyType();
+  std::optional<unsigned> keyWidth;
+  if (auto integral = dyn_cast<IntegerType>(keyType))
+    keyWidth = integral.getWidth();
+  else if (auto logic = dyn_cast<sim::LogicType>(keyType))
+    keyWidth = logic.getWidth();
+  // An index with an X or Z bit is invalid even when the cast to the index
+  // type would drop it (7.8.4), so look through the implicit cast.
+  Operation *written = node;
+  auto conversion = dyn_cast<semantic::SVConversionExpressionOp>(node);
+  auto implicit = node->getAttrOfType<BoolAttr>("is_implicit");
+  if (keyWidth && conversion && implicit && implicit.getValue()) {
+    SmallVector<Operation *> children = getChildren(conversion);
+    FailureOr<Type> source = children.size() == 1
+                                 ? getNormalizedSemanticType(children.front())
+                                 : FailureOr<Type>(failure());
+    if (succeeded(source) &&
+        isa_and_nonnull<sim::LogicType>(sim::getPackedScalarType(*source)))
+      written = children.front();
+  }
+  FailureOr<Value> key = lowerExpression(written);
+  if (failed(key))
+    return failure();
+  auto logic = dyn_cast_or_null<sim::LogicType>(
+      sim::getPackedScalarType(key->getType()));
+  if (!keyWidth || !logic)
+    return convert(*key, keyType, isSignedNode(written), location,
+                   array.getSignedKey());
+  FailureOr<Value> scalar = toPackedScalar(*key, location);
+  if (failed(scalar))
+    return failure();
+  auto fourState = sim::LogicType::get(function.getContext(), *keyWidth);
+  FailureOr<Value> converted =
+      convert(*scalar, fourState, isSignedNode(written), location,
+              array.getSignedKey());
+  if (failed(converted) || logic.getWidth() <= *keyWidth)
+    return converted;
+  // The truncation to the key width must not drop an X or Z bit.
+  Value invalid = createDefaultValue(builder, location, fourState);
+  if (!invalid)
+    return failure();
+  return arith::SelectOp::create(builder, location,
+                                 splitKnownBits(*scalar, location).second,
+                                 *converted, invalid)
+      .getResult();
+}
+
 FailureOr<Value> UnitLowering::ensureAssocArray(Value value,
                                                 Location location) {
   auto type = dyn_cast<sim::AssocArrayType>(value.getType());

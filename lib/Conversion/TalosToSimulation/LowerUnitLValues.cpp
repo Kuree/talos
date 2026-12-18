@@ -547,19 +547,30 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         FailureOr<Value> container = succeeded(base)
                                          ? loadCapturedLValue(*base, location)
                                          : FailureOr<Value>(failure());
-        FailureOr<Value> key = lowerExpression(selection[1]);
-        if (failed(base) || failed(container) || failed(key))
+        if (failed(base) || failed(container))
           return failure();
-        FailureOr<Value> convertedKey =
-            convert(*key, array.getKeyType(), isSignedNode(selection[1]),
-                    location, array.getSignedKey());
+        // A wildcard key keeps its value as written for the validity check.
+        bool wildcard = isa<sim::BoxType>(array.getKeyType());
+        Value written;
+        FailureOr<Value> convertedKey = failure();
+        if (wildcard) {
+          FailureOr<Value> key = lowerExpression(selection[1]);
+          if (failed(key))
+            return failure();
+          written = *key;
+          convertedKey =
+              convert(written, array.getKeyType(), isSignedNode(selection[1]),
+                      location, array.getSignedKey());
+        } else {
+          convertedKey = lowerAssocKey(selection[1], array, location);
+        }
         if (failed(convertedKey))
           return failure();
         captured.kind = CapturedLValue::Kind::AssociativeElement;
         captured.container = *container;
         captured.index = *convertedKey;
-        if (isa<sim::BoxType>(array.getKeyType()))
-          captured.wildcardKey = *key;
+        if (wildcard)
+          captured.wildcardKey = written;
         captured.children.push_back(std::move(*base));
         return captured;
       }

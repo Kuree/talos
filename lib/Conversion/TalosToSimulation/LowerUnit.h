@@ -1071,6 +1071,12 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   convert(::mlir::Value value, ::mlir::Type targetType, bool sourceSigned,
           ::mlir::Location location, bool targetSigned = false);
+  /// Lowers the index of an associative-array lookup to the array's key. A
+  /// four-state index of an integral key stays four-state and keeps every X
+  /// or Z bit, so that the lookup is invalid (IEEE 1800-2023 7.8.4).
+  ::mlir::FailureOr<::mlir::Value> lowerAssocKey(::mlir::Operation *node,
+                                                 sim::AssocArrayType array,
+                                                 ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value> convertContainerBitstream(
       ::mlir::Value value, ::mlir::Type targetType, ::mlir::Type targetScalar,
       ::mlir::Type sourceElement, ::mlir::Location location);

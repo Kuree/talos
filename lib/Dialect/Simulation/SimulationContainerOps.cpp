@@ -2042,6 +2042,19 @@ LogicalResult verifyAssocKey(Operation *op, AssocArrayType array, Type key) {
   return success();
 }
 
+// A lookup of a two-state integral key may keep the X and Z bits of the index
+// as written in a four-state key of the same width: with any of them the index
+// is invalid (IEEE 1800-2023 7.8.4, 7.8.6), which the runtime handles as it
+// does for a four-state key type.
+LogicalResult verifyAssocLookupKey(Operation *op, AssocArrayType array,
+                                   Type key) {
+  auto integral = dyn_cast<IntegerType>(array.getKeyType());
+  auto logic = dyn_cast<LogicType>(key);
+  if (integral && logic && logic.getWidth() == integral.getWidth())
+    return success();
+  return verifyAssocKey(op, array, key);
+}
+
 LogicalResult SimAssocCreateOp::verify() {
   AssocArrayType array = getResult().getType();
   if (getTypeId() == 0)
@@ -2068,7 +2081,7 @@ LogicalResult SimAssocCreateOp::verify() {
 
 LogicalResult SimAssocReadOp::verify() {
   AssocArrayType array = getArray().getType();
-  if (failed(verifyAssocKey(getOperation(), array, getKey().getType())))
+  if (failed(verifyAssocLookupKey(getOperation(), array, getKey().getType())))
     return failure();
   if (getResult().getType() != array.getElementType())
     return emitOpError("result type must match the associative element");
@@ -2077,7 +2090,7 @@ LogicalResult SimAssocReadOp::verify() {
 
 LogicalResult SimAssocWriteOp::verify() {
   AssocArrayType array = getArray().getType();
-  if (failed(verifyAssocKey(getOperation(), array, getKey().getType())))
+  if (failed(verifyAssocLookupKey(getOperation(), array, getKey().getType())))
     return failure();
   if (getValue().getType() != array.getElementType())
     return emitOpError("value type must match the associative element");
@@ -2085,13 +2098,13 @@ LogicalResult SimAssocWriteOp::verify() {
 }
 
 LogicalResult SimAssocExistsOp::verify() {
-  return verifyAssocKey(getOperation(), getArray().getType(),
-                        getKey().getType());
+  return verifyAssocLookupKey(getOperation(), getArray().getType(),
+                              getKey().getType());
 }
 
 LogicalResult SimAssocDeleteOp::verify() {
-  return verifyAssocKey(getOperation(), getArray().getType(),
-                        getKey().getType());
+  return verifyAssocLookupKey(getOperation(), getArray().getType(),
+                              getKey().getType());
 }
 
 LogicalResult SimAssocSetDefaultOp::verify() {

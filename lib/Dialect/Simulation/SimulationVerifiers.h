@@ -75,6 +75,8 @@ mlir::LogicalResult verifyMatchingStateDomain(mlir::Operation *op,
                                               mlir::Type result);
 mlir::LogicalResult verifyAssocKey(mlir::Operation *op, AssocArrayType array,
                                    mlir::Type key);
+mlir::LogicalResult verifyAssocLookupKey(mlir::Operation *op,
+                                         AssocArrayType array, mlir::Type key);
 mlir::LogicalResult
 verifyElementType(llvm::function_ref<mlir::InFlightDiagnostic()> emitError,
                   mlir::Type elementType);

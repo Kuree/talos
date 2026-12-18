@@ -4798,15 +4798,13 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
     for (uint64_t index = 0; index < indexCount; ++index) {
       Operation *keyNode = children[index * 2];
       Operation *valueNode = children[index * 2 + 1];
-      FailureOr<Value> key = lowerExpression(keyNode);
-      if (failed(key))
-        return failure();
       FailureOr<Value> convertedKey =
-          convert(*key, array.getKeyType(), isSignedNode(keyNode),
-                  getSemanticLocation(keyNode), array.getSignedKey());
+          lowerAssocKey(keyNode, array, getSemanticLocation(keyNode));
+      if (failed(convertedKey))
+        return failure();
       FailureOr<Value> convertedValue =
           lowerPatternElement(valueNode, array.getElementType());
-      if (failed(convertedKey) || failed(convertedValue))
+      if (failed(convertedValue))
         return failure();
       sim::SimAssocWriteOp::create(builder, getSemanticLocation(valueNode),
                                    result, *convertedKey, *convertedValue);
@@ -6363,12 +6361,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           return failure();
         container = *loaded;
       }
-      FailureOr<Value> key = lowerExpression(children[1]);
       FailureOr<Value> convertedKey =
-          succeeded(key)
-              ? convert(*key, array.getKeyType(), isSignedNode(children[1]),
-                        location, array.getSignedKey())
-              : FailureOr<Value>(failure());
+          lowerAssocKey(children[1], array, location);
       FailureOr<Value> materialized =
           succeeded(convertedKey) ? ensureAssocArray(container, location)
                                   : FailureOr<Value>(failure());

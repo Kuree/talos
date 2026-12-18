@@ -13,6 +13,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 initial hierarchy "top.wide_assoc"
     simulation.code_unit.decl 4 in 0 initial hierarchy "top.class_assoc"
     simulation.code_unit.decl 5 in 0 initial hierarchy "top.process_assoc"
+    simulation.code_unit.decl 6 in 0 initial hierarchy "top.unknown_key_assoc"
     simulation.class.decl @Key id 1 <{
       is_abstract = false, is_final = false, is_interface = false
     }>
@@ -221,6 +222,47 @@ module attributes {
          !simulation.process) -> ()
       simulation.return
     }
+
+    // A lookup of a two-state integral key may take a four-state key of the
+    // same width, whose X or Z bits make the index invalid (IEEE 1800-2023
+    // 7.8.4).
+    simulation.func @unknown_key_assoc(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %owner: !simulation.argument_ref<!simulation.assoc_array<i32, i64, true, false>> {simulation.capture_kind = 1 : i32})
+        <{code_unit_id = 6 : i64, entry_kind = 1 : i32}> {
+      %key = simulation.logic.constant 4 : i32, 1 : i32 : !simulation.logic<32>
+      %value = arith.constant 42 : i64
+      %array = simulation.assoc.create <{
+        alignment = 1 : i64,
+        bit_width = 64 : i64,
+        element_flags = #simulation.element_flags<none>,
+        element_kind = #simulation.element_kind<bits>,
+        key_kind = #simulation.assoc_key_kind<signed>,
+        key_width = 32 : i64,
+        trace_kinds = array<i32>,
+        trace_offsets = array<i64>,
+        type_id = 6 : i64,
+        value_size = 8 : i64
+      }> : () -> !simulation.assoc_array<i32, i64, true, false>
+      simulation.assoc.write %array, %key, %value :
+        (!simulation.assoc_array<i32, i64, true, false>,
+         !simulation.logic<32>, i64) -> ()
+      %read = simulation.assoc.read %array, %key :
+        (!simulation.assoc_array<i32, i64, true, false>,
+         !simulation.logic<32>) -> i64
+      %exists = simulation.assoc.exists %array, %key :
+        (!simulation.assoc_array<i32, i64, true, false>,
+         !simulation.logic<32>) -> i1
+      %path = simulation.reference_path.assoc %ctx, %array[%key] watching %owner :
+        (!simulation.context, !simulation.assoc_array<i32, i64, true, false>,
+         !simulation.logic<32>,
+         !simulation.argument_ref<!simulation.assoc_array<i32, i64, true, false>>) ->
+        !simulation.reference_path<i64>
+      simulation.assoc.delete %array, %key :
+        (!simulation.assoc_array<i32, i64, true, false>,
+         !simulation.logic<32>) -> ()
+      simulation.return
+    }
   }
 }
 
@@ -234,6 +276,13 @@ module attributes {
 // CHECK: simulation.assoc.delete
 // CHECK: simulation.func @process_assoc
 // CHECK: key_kind = #simulation.assoc_key_kind<process>
+// CHECK: simulation.func @unknown_key_assoc
+// CHECK: simulation.assoc.write {{.*}} !simulation.logic<32>, i64) -> ()
+// CHECK: simulation.assoc.read {{.*}} !simulation.logic<32>) -> i64
+// CHECK: simulation.assoc.exists {{.*}} !simulation.logic<32>) -> i1
+// CHECK: simulation.reference_path.assoc
+// CHECK-SAME: !simulation.logic<32>
+// CHECK: simulation.assoc.delete {{.*}} !simulation.logic<32>) -> ()
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_create_typed
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_write_checked
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_read_checked

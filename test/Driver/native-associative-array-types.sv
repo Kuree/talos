@@ -86,6 +86,15 @@ module native_associative_array_types;
     $display("invalid read=%0d exists=%0d size=%0d",
              invalid_values[invalid_key],
              invalid_values.exists(invalid_key), invalid_values.size());
+    // A two-state key type does not make an X key valid (7.8.4).
+    logic_values[invalid_key] = 8'h33;
+    unsigned_values[invalid_key] = 3;
+    $display("int key read=%h exists=%0d size=%0d",
+             logic_values[invalid_key], logic_values.exists(invalid_key),
+             logic_values.size());
+    $display("bit key read=%0d exists=%0d size=%0d",
+             unsigned_values[invalid_key], unsigned_values.exists(invalid_key),
+             unsigned_values.size());
     $display("logic=%p real=%p short=%p string=%p packed=%p",
              logic_values, real_values, short_values, string_values,
              packed_values);
@@ -100,6 +109,8 @@ module native_associative_array_types;
   end
 
   // CHECK: invalid read=0 exists=0 size=0
+  // CHECK-NEXT: int key read=xx exists=0 size=1
+  // CHECK-NEXT: bit key read=0 exists=0 size=3
   // CHECK-NEXT: logic='{-2:
   // CHECK-SAME: real='{"pi":3.25}
   // CHECK-SAME: short='{1:1.5}
