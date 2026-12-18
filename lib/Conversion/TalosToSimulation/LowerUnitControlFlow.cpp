@@ -1990,6 +1990,14 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
   }
   uint64_t targetID = targetIDAttr.getValue().getZExtValue();
   bool hierarchical = op.getIsHierarchical();
+  // IEEE 1800-2023 9.6.2: disabling a block inside a task, by any name,
+  // disables it in all concurrent executions of the task, and a block that
+  // several fork children run at once is disabled in each of them. A
+  // process runs its own blocks one at a time, and disabling a block that
+  // called a function is undefined: there the innermost activation is meant.
+  bool taskOrFork = function.getEntryKind() == sim::EntryKind::Task ||
+                    function.getEntryKind() == sim::EntryKind::Fork;
+  bool allExecutions = hierarchical || taskOrFork;
   // IEEE 1800-2023 16.4.4: only a disable of a procedure's outermost scope
   // flushes its deferred assertion reports (see Prepare).
   bool outermostScope = sim::has<sim::metadata::OutermostScopeDisable>(op);
@@ -2023,11 +2031,12 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
         }
     // An out-of-scope exact name denotes all live occurrences. A lexical
     // source inside this activation can select its actual control token.
-    bool all = hierarchical || (!lexicalActivation &&
-                                !inheritedControlIDs.contains(path.getValue()));
+    bool all =
+        allExecutions ||
+        (!lexicalActivation && !inheritedControlIDs.contains(path.getValue()));
     auto disable = sim::SimControlDisableSelectedOp::create(
         builder, location, builder.getI64IntegerAttr(targetID),
-        lexicalActivation, builder.getBoolAttr(all));
+        all ? Value{} : lexicalActivation, builder.getBoolAttr(all));
     disable.setOutermostScope(outermostScope);
     Value selected = disable.getSelected();
     Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
@@ -2071,13 +2080,12 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
   }
   for (const ControlScope &scope : llvm::reverse(controlScopes)) {
     if (scope.path == path.getValue()) {
-      // IEEE 1800-2023 9.6.2: a hierarchical name disables every activation.
-      // A task that reaches itself again, directly or in a fork child, may
-      // hold an older one than this scope's. The exit below leaves only this
-      // scope; with an older one selected this code ends, and the runtime
-      // resumes the activation that owns it or has killed this fork child.
-      if (hierarchical && (function.getEntryKind() == sim::EntryKind::Task ||
-                           function.getEntryKind() == sim::EntryKind::Fork)) {
+      // Every activation is disabled. A task that reaches itself again,
+      // directly or in a fork child, may hold an older one than this
+      // scope's. The exit below leaves only this scope; with an older one
+      // selected this code ends, and the runtime resumes the activation that
+      // owns it or has killed this fork child.
+      if (taskOrFork) {
         auto disable = sim::SimControlDisableSelectedOp::create(
             builder, location, builder.getI64IntegerAttr(targetID), Value{},
             builder.getBoolAttr(true));
@@ -2115,7 +2123,7 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
   if (inheritedControlIDs.contains(path.getValue())) {
     sim::SimControlDisableOp::create(
         builder, location, builder.getI64IntegerAttr(targetID), Value{},
-        builder.getBoolAttr(hierarchical))
+        builder.getBoolAttr(allExecutions))
         .setOutermostScope(outermostScope);
     if (hasVPIFrameInstrumentation())
       sim::SimVPIFrameObservationEndOp::create(builder, location,

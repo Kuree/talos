@@ -43,7 +43,8 @@ module native_disable;
       guarded(1);
       guarded(2);
     join
-    $display("activations-done");
+    // IEEE 1800-2023 9.6.2: the disable ends the block in both activations.
+    $display("activations-done at %0d", $time);
   end
 
   initial begin
@@ -107,8 +108,7 @@ module native_disable;
   end
 endmodule
 
-// CHECK-DAG: activation=2
-// CHECK-DAG: activations-done
+// CHECK-DAG: activations-done at 1{{$}}
 // CHECK-DAG: hierarchical-self-tail
 // CHECK-DAG: hierarchical-self-done
 // CHECK-DAG: named-fork-done
@@ -116,4 +116,5 @@ endmodule
 // CHECK: unrelated
 // CHECK: cleanup-stress
 // CHECK-NOT: cancelled
+// CHECK-NOT: activation=
 // CHECK-NOT: named-tail
