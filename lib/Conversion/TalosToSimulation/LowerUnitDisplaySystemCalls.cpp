@@ -906,7 +906,11 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       if (unconsumed && interpretLiteralsAsFormats)
         dynamicFormatOwnsRemainder = true;
     } else if (isa<sim::UnpackedArrayType>((*value).getType()) &&
-               isByteArrayType((*value).getType())) {
+               isByteArrayType((*value).getType()) &&
+               consumingSpecifier != 'p') {
+      // An unpacked array of bytes prints as the string of its bytes, except
+      // with %p: an unpacked array prints as an assignment pattern of its
+      // elements (IEEE 1800-2023 21.2.1.6).
       FailureOr<Value> bytes =
           lowerByteArrayString(*value, getSemanticLocation(child));
       if (failed(bytes))
