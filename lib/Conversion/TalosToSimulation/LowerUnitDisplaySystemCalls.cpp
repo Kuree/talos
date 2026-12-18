@@ -49,12 +49,12 @@ sim::EnumFormatAttr findEnumFormat(ArrayAttr formats, Type type) {
 
 /// Whether the IEEE 1800-2023 21.2.1.6 rendering of a source type needs
 /// names only the source type has: structure members, enum names, or a
-/// chandle, which the runtime's container rendering cannot know.
+/// chandle or event, which the runtime's container rendering cannot know.
 bool needsSourcePattern(Type type) {
   if (!type)
     return false;
   if (isa<semantic::EnumType, semantic::SourceAggregateType,
-          semantic::ChandleType>(type))
+          semantic::ChandleType, semantic::EventType>(type))
     return true;
   if (auto array = dyn_cast<semantic::RangedUnpackedArrayType>(type))
     return needsSourcePattern(array.getElementType());
@@ -376,19 +376,26 @@ FailureOr<Value> UnitLowering::formatAssignmentPattern(Value value,
       flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
       return success();
     }
-    if (isa<sim::ChandleType>(type)) {
-      // A chandle has no value spelling of its own; only null is required
-      // to print as the word null.
+    if (isa<sim::ChandleType, sim::EventType>(type)) {
+      // A chandle or an event has no value spelling of its own; only null
+      // is required to print as the word null.
       Type stringType = sim::StringType::get(function.getContext());
-      Value isNull = sim::SimChandleEqualOp::create(
-          builder, location, builder.getI1Type(), element,
-          sim::SimChandleNullOp::create(builder, location));
+      bool event = isa<sim::EventType>(type);
+      Value isNull =
+          event ? sim::SimEventEqualOp::create(
+                      builder, location, builder.getI1Type(), element,
+                      sim::SimEventNullOp::create(builder, location, type))
+                      .getResult()
+                : sim::SimChandleEqualOp::create(
+                      builder, location, builder.getI1Type(), element,
+                      sim::SimChandleNullOp::create(builder, location))
+                      .getResult();
       appendRendered(arith::SelectOp::create(
           builder, location, isNull,
           sim::SimStringLiteralOp::create(builder, location, stringType,
                                           "null"),
           sim::SimStringLiteralOp::create(builder, location, stringType,
-                                          "chandle")));
+                                          event ? "event" : "chandle")));
       return success();
     }
     format.append("%p");
@@ -832,9 +839,9 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
     if (consumingSpecifier == 'p') {
       // IEEE 1800-2023 21.2.1.6 formats a singular %p operand as an element
       // of an assignment pattern: a packed structure prints as a named
-      // pattern, a string or string literal in quotes and a null chandle as
-      // null. These, and containers whose elements need source names, are
-      // rendered here; other operands keep their runtime rendering.
+      // pattern, a string or string literal in quotes and a null chandle or
+      // event as null. These, and containers whose elements need source names,
+      // are rendered here; other operands keep their runtime rendering.
       Value rendered = *value;
       auto sourceAggregate =
           dyn_cast_or_null<semantic::SourceAggregateType>(sourceType);
@@ -842,7 +849,8 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
                              !sourceAggregate.getIsUnion();
       bool render =
           packedStructure ||
-          isa<sim::StringType, sim::ChandleType>(rendered.getType()) ||
+          isa<sim::StringType, sim::ChandleType, sim::EventType>(
+              rendered.getType()) ||
           (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
                rendered.getType()) &&
            needsSourcePattern(sourceType));
