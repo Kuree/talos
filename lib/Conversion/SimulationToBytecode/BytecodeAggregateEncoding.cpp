@@ -189,9 +189,19 @@ LogicalResult Encoder::encodeAggregateSplat(FunctionPlan &plan,
   if (count == 0)
     return op.emitOpError("zero aggregate splat count");
   uint32_t destination = reg(plan, op.getResult());
-  uint32_t source = reg(plan, op.getInput());
+  uint32_t source = aggregateInputRegister(plan, op.getInput());
   if (destination == kInvalidRegister || source == kInvalidRegister)
     return op.emitOpError("aggregate splat has no bytecode register");
+  // A handle word, such as an event, enters an aggregate's bits
+  // only through a managed insert, as aggregate.construct puts it there.
+  if (isAggregateHandleWord(plan.layouts[source])) {
+    uint32_t word = temporary(plan, IntegerType::get(op.getContext(), 64));
+    if (word == kInvalidRegister)
+      return failure();
+    emit({Constant, 0, word, 0, 0, 0, 0, addZeroConstant(plan.layouts[word])});
+    emit({Insert, TALOS_RT_DB_AGGREGATE_MANAGED, word, word, source, 0, 0, 0});
+    source = word;
+  }
   Layout destinationLayout = plan.layouts[destination];
   Layout sourceLayout = plan.layouts[source];
   auto stride = sim::getArrayElementStorageStride(op.getResult().getType());
