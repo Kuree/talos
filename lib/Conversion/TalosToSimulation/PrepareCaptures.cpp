@@ -2,6 +2,8 @@
 
 #include "PrepareCaptures.h"
 
+#include "Detail.h"
+
 #include "talos/Dialect/ForeachLoopMetadata.h"
 
 #include "llvm/ADT/STLExtras.h"
@@ -507,6 +509,23 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             {path.str(), descriptor->second});
       }
     }
+    // IEEE 1800-2023 13.4.2: the return variable of a static function is
+    // static, and the function returns its value even where the body does
+    // not name it. That is the variable's initial value until some call
+    // assigns it, which a default made at the return equals unless it makes
+    // a new event (6.17). Then every call returns the variable's one event.
+    if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source))
+      if (std::optional<StringRef> path = subroutine.getReturnVariablePath()) {
+        auto descriptor = descriptors.find(*path);
+        if (descriptor != descriptors.end() &&
+            descriptor->second.kind == DescriptorInfo::Kind::Storage &&
+            holdsEvent(descriptor->second.type) &&
+            seenPaths.insert(*path).second) {
+          result.descriptors[unit.source].push_back(
+              {path->str(), descriptor->second});
+          result.readDescriptors[unit.source].insert(*path);
+        }
+      }
     if (unit.entryKind == sim::EntryKind::Observer) {
       semantic::SVSubroutineSymbolOp subroutine =
           getOwningSubroutine(unit.source);
