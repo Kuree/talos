@@ -968,10 +968,112 @@ void DesignPreparation::materializeNetsAndTimers() {
   // handle -- triggering one element would then wake the waiters of every
   // other. Give each slot its own object before any process starts.
   {
+    // The number of event slots that `initializeEvents` gives an object.
+    std::function<uint64_t(Type)> eventSlots = [&](Type type) -> uint64_t {
+      if (isa<sim::EventType>(type))
+        return 1;
+      if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+        return llvm::SaturatingMultiply<uint64_t>(
+            sim::getAggregateNumElements(array),
+            eventSlots(array.getElementType()));
+      if (!sim::isAggregateType(type))
+        return 0;
+      uint64_t total = 0;
+      for (unsigned index = 0, count = getInitializedMemberCount(type);
+           index != count; ++index)
+        if (!analysis::hasDeclaredMemberDefault(type, index))
+          total = llvm::SaturatingAdd<uint64_t>(
+              total, eventSlots(sim::getAggregateElementType(type, index)));
+      return total;
+    };
+    // The declared default of member `index` of `type`, if it has one.
+    auto memberDefault = [](Type type, unsigned index) {
+      auto record = dyn_cast<sim::UnpackedStructType>(type);
+      return record ? dyn_cast_or_null<sim::FrozenConstantAttr>(
+                          cast<sim::FieldAttr>(record.getFields()[index])
+                              .getInitializer())
+                    : sim::FrozenConstantAttr{};
+    };
+    // The number of string members that `initializeStrings` stores.
+    std::function<uint64_t(Type)> stringSlots = [&](Type type) -> uint64_t {
+      if (!analysis::holdsStringDefault(type))
+        return 0;
+      if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+        return llvm::SaturatingMultiply<uint64_t>(
+            sim::getAggregateNumElements(array),
+            stringSlots(array.getElementType()));
+      uint64_t total = 0;
+      for (unsigned index = 0, count = getInitializedMemberCount(type);
+           index != count; ++index) {
+        sim::FrozenConstantAttr initializer = memberDefault(type, index);
+        uint64_t slots =
+            !initializer
+                ? stringSlots(sim::getAggregateElementType(type, index))
+                : uint64_t{analysis::holdsString(initializer)};
+        total = llvm::SaturatingAdd<uint64_t>(total, slots);
+      }
+      return total;
+    };
+    // Up to this many slots are initialized one store at a time. An array
+    // with more is initialized by a loop over its elements, so the generated
+    // code grows with the element type rather than the array's size.
+    constexpr uint64_t unrolledSlots = 64;
+    // Runs `body` on a reference to each element of the unpacked array that
+    // `indices` select in `storage`, in a loop, and leaves the root builder
+    // after the loop.
+    auto forEachElement = [&](Value storage, sim::UnpackedArrayType array,
+                              ArrayRef<int64_t> indices,
+                              llvm::function_ref<void(Value)> body) {
+      Location loc = rootInitializer.getLoc();
+      Value whole = storage;
+      if (!indices.empty())
+        whole = sim::SimRefSubelementOp::create(
+            rootBuilder, loc, sim::RefType::get(context, array), storage,
+            rootBuilder.getDenseI64ArrayAttr(indices));
+      Type i64 = rootBuilder.getI64Type();
+      auto constant = [&](int64_t value) -> Value {
+        return arith::ConstantOp::create(rootBuilder, loc, i64,
+                                         rootBuilder.getI64IntegerAttr(value));
+      };
+      Region *region = rootBuilder.getInsertionBlock()->getParent();
+      Block *header = new Block();
+      Block *element = new Block();
+      Block *exit = new Block();
+      region->push_back(header);
+      region->push_back(element);
+      region->push_back(exit);
+      // The index runs over the declared range, which ref.array_element
+      // takes.
+      Value index = header->addArgument(i64, loc);
+      cf::BranchOp::create(
+          rootBuilder, loc, header,
+          ValueRange{constant(std::min(array.getLeft(), array.getRight()))});
+      rootBuilder.setInsertionPointToEnd(header);
+      Value more = arith::CmpIOp::create(
+          rootBuilder, loc, arith::CmpIPredicate::sle, index,
+          constant(std::max(array.getLeft(), array.getRight())));
+      cf::CondBranchOp::create(rootBuilder, loc, more, element, exit);
+      rootBuilder.setInsertionPointToEnd(element);
+      body(sim::SimRefArrayElementOp::create(
+          rootBuilder, loc, sim::RefType::get(context, array.getElementType()),
+          whole, index));
+      cf::BranchOp::create(rootBuilder, loc, header,
+                           ValueRange{arith::AddIOp::create(
+                               rootBuilder, loc, index, constant(1))});
+      rootBuilder.setInsertionPointToEnd(exit);
+    };
     std::function<void(Value, Type, SmallVectorImpl<int64_t> &)>
         initializeEvents = [&](Value storage, Type type,
                                SmallVectorImpl<int64_t> &indices) {
           Location loc = rootInitializer.getLoc();
+          if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
+              array && eventSlots(array) > unrolledSlots) {
+            forEachElement(storage, array, indices, [&](Value element) {
+              SmallVector<int64_t> inner;
+              initializeEvents(element, array.getElementType(), inner);
+            });
+            return;
+          }
           if (isa<sim::EventType>(type)) {
             Value slot = storage;
             if (!indices.empty())
@@ -1004,17 +1106,20 @@ void DesignPreparation::materializeNetsAndTimers() {
                                 SmallVectorImpl<int64_t> &indices) {
           if (!analysis::holdsStringDefault(type))
             return;
+          if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
+              array && stringSlots(array) > unrolledSlots) {
+            forEachElement(storage, array, indices, [&](Value element) {
+              SmallVector<int64_t> inner;
+              initializeStrings(element, array.getElementType(), inner);
+            });
+            return;
+          }
           Location loc = rootInitializer.getLoc();
-          auto record = dyn_cast<sim::UnpackedStructType>(type);
           unsigned count = getInitializedMemberCount(type);
           for (unsigned index = 0; index != count; ++index) {
             indices.push_back(index);
             Type member = sim::getAggregateElementType(type, index);
-            auto initializer =
-                record ? dyn_cast_or_null<sim::FrozenConstantAttr>(
-                             cast<sim::FieldAttr>(record.getFields()[index])
-                                 .getInitializer())
-                       : sim::FrozenConstantAttr{};
+            sim::FrozenConstantAttr initializer = memberDefault(type, index);
             if (!initializer) {
               initializeStrings(storage, member, indices);
             } else if (analysis::holdsString(initializer)) {
@@ -1052,15 +1157,73 @@ void DesignPreparation::materializeNetsAndTimers() {
         events = false;
       if (!events && !strings)
         continue;
+      Location location = rootInitializer.getLoc();
+      Value storageContext = simContext;
+      OpBuilder::InsertionGuard guard(rootBuilder);
+      // The loops that initialize a large array need blocks of their own,
+      // but every spawn stays in the root initializer's single block. Run
+      // them in a helper function that the root initializer calls instead.
+      uint64_t slots = llvm::SaturatingAdd<uint64_t>(
+          events ? eventSlots(type) : 0, strings ? stringSlots(type) : 0);
+      sim::SimFuncOp helper;
+      if (slots > unrolledSlots) {
+        std::string hierarchy =
+            ("__talos_root.$storage_defaults." + Twine(declaration.getId()))
+                .str();
+        uint64_t id = stableCodeUnitID(hierarchy);
+        if (SymbolTable::lookupSymbolIn(design, hierarchy) ||
+            llvm::any_of(
+                design.getBody().front().getOps<sim::SimCodeUnitDeclOp>(),
+                [&](auto unit) { return unit.getId() == id; })) {
+          emitError(location)
+              << "storage default helper symbol or stable code-unit ID "
+                 "collides for '"
+              << hierarchy << "'";
+          invalid = true;
+          continue;
+        }
+        OpBuilder outline(rootInitializer);
+        sim::SimCodeUnitDeclOp::create(
+            outline, location, id, declaration.getScopeId(),
+            sim::EntryKind::Function, outline.getStringAttr(hierarchy),
+            outline.getStringAttr("storage defaults"), outline.getUnitAttr());
+        SmallVector<NamedAttribute> attributes{
+            outline.getNamedAttr("code_unit_id", outline.getI64IntegerAttr(id)),
+            outline.getNamedAttr("internal", outline.getUnitAttr()),
+            outline.getNamedAttr(
+                "home_region",
+                sim::EventRegionAttr::get(context, sim::EventRegion::Active)),
+            outline.getNamedAttr("domain",
+                                 sim::ExecutionDomainAttr::get(
+                                     context, sim::ExecutionDomain::Design)),
+            sim::named<sim::metadata::HierarchicalName>(
+                outline.getStringAttr(hierarchy)),
+            sim::named<sim::metadata::VoidFunction>(outline.getUnitAttr())};
+        helper = sim::SimFuncOp::create(
+            outline, location, hierarchy,
+            FunctionType::get(context, {sim::ContextType::get(context)}, {}),
+            sim::EntryKind::Function, attributes,
+            {captureMetadata(outline, sim::CaptureKind::Context)});
+        SymbolTable::setSymbolVisibility(helper,
+                                         SymbolTable::Visibility::Private);
+        sim::mark<sim::metadata::Lowered>(helper);
+        sim::SimCallOp::create(rootBuilder, location, TypeRange{},
+                               FlatSymbolRefAttr::get(helper.getSymNameAttr()),
+                               ValueRange{simContext}, ArrayAttr{},
+                               ArrayAttr{});
+        rootBuilder.setInsertionPointToEnd(&helper.getBody().front());
+        storageContext = helper.getArgument(0);
+      }
       Value storage = sim::SimContextStorageOp::create(
-          rootBuilder, rootInitializer.getLoc(),
-          sim::RefType::get(context, type), simContext,
-          rootBuilder.getI64IntegerAttr(declaration.getId()));
+          rootBuilder, location, sim::RefType::get(context, type),
+          storageContext, rootBuilder.getI64IntegerAttr(declaration.getId()));
       SmallVector<int64_t> indices;
       if (events)
         initializeEvents(storage, type, indices);
       if (strings)
         initializeStrings(storage, type, indices);
+      if (helper)
+        sim::SimReturnOp::create(rootBuilder, location, ValueRange{});
     }
   }
 
