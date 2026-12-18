@@ -772,11 +772,16 @@ bool DatabaseValidator::checkLexicalVariables() {
     if (delegated && !marked)
       return false;
     if (marked && !delegated) {
+      // A static named event of a task or function is storage of the module
+      // that its subroutine owns lexically, like a static variable there.
       uint32_t packed = 0;
       if ((read32(object + 4) & TALOS_RT_DESIGN_CAP_INTERNAL) ||
-          !talos::reflection::vpiObjectSetContains(
-              talos::reflection::VPIObjectSetID::DataVariableObjects,
-              recordVPIKind(object)) ||
+          (!talos::reflection::vpiObjectSetContains(
+               talos::reflection::VPIObjectSetID::DataVariableObjects,
+               recordVPIKind(object)) &&
+           recordVPIKind(object) !=
+               static_cast<uint32_t>(
+                   talos::reflection::VPIObjectKind::NamedEvent)) ||
           !talos::reflection::tryPackTableIndex(
               talos::reflection::TableKind::Object, index, packed))
         return false;
