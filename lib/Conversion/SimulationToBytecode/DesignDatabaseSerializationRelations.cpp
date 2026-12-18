@@ -336,7 +336,7 @@ LogicalResult DesignDatabaseSerializer::orderProceduralVariables() {
     return std::tie(left.scope, left.ordinal) <
            std::tie(right.scope, right.ordinal);
   });
-  DenseMap<std::pair<uint32_t, uint32_t>, uint32_t> localSelectorOrdinals;
+  auto &localSelectorOrdinals = proceduralSelectorOrdinals;
   for (const auto &variable : proceduralVariables) {
     TableKind scopeTable = unpackTableIndexKind(variable.scope);
     uint32_t scopeIndex = unpackTableIndex(variable.scope);
@@ -662,7 +662,15 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
         lexicalSelector = indexed->relationSelector;
       const VPITraversalDescriptor *lexicalEdge = findVPITraversal(
           source.vpiKind, lexicalSelector, VPITraversalMode::Iterate);
-      uint32_t lexicalOrdinal = lexicalOrdinals[{parent, lexicalSelector}]++;
+      // A static named event of a task, function or block (37.27) is listed
+      // after the variables and automatic events its scope already lists.
+      auto [next, fresh] =
+          lexicalOrdinals.try_emplace({parent, lexicalSelector}, 0);
+      if (uint32_t scope = 0;
+          fresh && tryPackTableIndex(source.table, source.index, scope))
+        next->second =
+            proceduralSelectorOrdinals.lookup({scope, lexicalSelector});
+      uint32_t lexicalOrdinal = next->second++;
       FailureOr<std::optional<uint32_t>> indexedOrdinal =
           std::optional<uint32_t>{};
       if (auto array = dyn_cast<sim::SimVPIObjectAnchorOp>(parent))

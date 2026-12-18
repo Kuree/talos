@@ -21,6 +21,7 @@ void walk(void) {
   list("top.pick_auto");
   list("top.work");
   list("top.keep");
+  list("top.both");
 }
 
 void put(const char *name) {
@@ -39,6 +40,9 @@ void put(const char *name) {
 // CHECK-NEXT:   local_ev full=top.work.local_ev auto=1 scope=top.work
 // CHECK-NEXT: top.keep: return=null
 // CHECK-NEXT:   kept full=top.keep.kept auto=0 scope=top.keep
+// CHECK-NEXT: top.both: return=null
+// CHECK-NEXT:   fresh full=top.both.fresh auto=1 scope=top.both
+// CHECK-NEXT:   held full=top.both.held auto=0 scope=top.both
 // CHECK-NEXT: put top.keep.kept done
 // CHECK-NEXT: hits=1
 // CHECK-NEXT: put top.pick.pick done

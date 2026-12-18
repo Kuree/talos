@@ -569,6 +569,10 @@ private:
   // Image object references, and the relations, ordinals and anchored objects
   // recorded so far.
   llvm::DenseMap<uint64_t, uint32_t> automaticOrdinals;
+  /// The next ordinal of each (packed procedural scope, selector) list that
+  /// orderProceduralVariables filled.
+  llvm::DenseMap<std::pair<uint32_t, uint32_t>, uint32_t>
+      proceduralSelectorOrdinals;
   llvm::DenseSet<std::pair<uint64_t, uint32_t>> relationIdentities;
   struct ImageObjectRef {
     reflection::TableKind table;
