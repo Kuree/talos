@@ -533,6 +533,20 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   createAggregateElementPath(const CapturedLValue &base, ::mlir::Value index,
                              ::mlir::Location location);
+  ::mlir::FailureOr<::mlir::Value>
+  createAggregateElementPath(::mlir::Value reference, ::mlir::Type arrayType,
+                             ::mlir::Value index, ::mlir::Location location);
+  /// Reference path to member `ordinal` of the aggregate storage `reference`
+  /// names, through a class property or another reference path.
+  ::mlir::FailureOr<::mlir::Value>
+  createAggregateMemberPath(::mlir::Value reference, ::mlir::Type aggregate,
+                            unsigned ordinal, ::mlir::Location location);
+  /// Reference path to a member or element of a class property, reached
+  /// through struct members and array elements, or failure, found before any
+  /// operation is created, for another target.
+  ::mlir::FailureOr<::mlir::Value>
+  nonblockingPropertyPartPath(const CapturedLValue &captured,
+                              ::mlir::Location location);
   /// The class property, or the element of an unpacked-array property, under
   /// a chain of fixed selections ending at `destination`; `levels` collects
   /// the selections from `destination` upward. Null for any other target.

@@ -4515,25 +4515,11 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     // (IEEE 1800-2023 13.5.2), which an event control's observer watches.
     if (!lvalue && isa<sim::ArgumentRefType>((*input).getType()))
       recordSensitivity(*input);
-    auto owner = toArgumentReference(*input, aggregate, location);
-    if (failed(owner))
+    FailureOr<Value> path =
+        createAggregateMemberPath(*input, aggregate, ordinal, location);
+    if (failed(path))
       return failure();
-    const auto &member = layout->members[ordinal];
-    const auto &descriptor = *member.element;
-    Value path = sim::SimReferencePathAggregateSliceOp::create(
-        builder, location,
-        sim::ReferencePathType::get(function.getContext(), *resultType),
-        function.getBody().front().getArgument(0), *owner, member.bitOffset,
-        layout->owner.bitWidth ? layout->owner.bitWidth
-                               : layout->owner.valueSize * 8,
-        layout->owner.valueSize,
-        bool(static_cast<uint32_t>(layout->owner.flags) &
-             static_cast<uint32_t>(sim::ElementFlags::FourState)),
-        descriptor.typeID, descriptor.kind, descriptor.flags,
-        descriptor.valueSize, descriptor.alignment, descriptor.bitWidth,
-        builder.getDenseI64ArrayAttr(descriptor.traceOffsets),
-        builder.getDenseI32ArrayAttr(descriptor.traceKinds));
-    return lvalue ? FailureOr<Value>(path) : loadReference(path, location);
+    return lvalue ? path : loadReference(*path, location);
   }
   if (auto net = dyn_cast<sim::NetType>(inputValueType)) {
     if (isTaggedUnionType(net.getElementType())) {

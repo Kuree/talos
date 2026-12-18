@@ -1632,11 +1632,19 @@ FailureOr<Value> UnitLowering::createFixedBitConstant(Type type, bool ones,
 FailureOr<Value>
 UnitLowering::createAggregateElementPath(const CapturedLValue &base,
                                          Value index, Location location) {
-  auto array = dyn_cast<sim::UnpackedArrayType>(base.type);
-  if (!array || base.kind != CapturedLValue::Kind::Reference)
+  if (base.kind != CapturedLValue::Kind::Reference)
     return failure();
-  FailureOr<Value> owner =
-      toArgumentReference(base.reference, base.type, location);
+  return createAggregateElementPath(base.reference, base.type, index, location);
+}
+
+FailureOr<Value> UnitLowering::createAggregateElementPath(Value reference,
+                                                          Type arrayType,
+                                                          Value index,
+                                                          Location location) {
+  auto array = dyn_cast<sim::UnpackedArrayType>(arrayType);
+  if (!array)
+    return failure();
+  FailureOr<Value> owner = toArgumentReference(reference, array, location);
   FailureOr<ContainerElementDescriptor> descriptor =
       describeContainerElement(array.getElementType(), location);
   std::optional<uint64_t> span = sim::getArrayElementStorageStride(array);
@@ -1725,6 +1733,106 @@ UnitLowering::enqueueClassBackedSelectionNBA(const CapturedLValue &destination,
   sim::SimManagedNBAEnqueueMaskedOp::create(builder, location, patch, target,
                                             *mask, delay);
   return success();
+}
+
+FailureOr<Value> UnitLowering::createAggregateMemberPath(Value reference,
+                                                         Type aggregate,
+                                                         unsigned ordinal,
+                                                         Location location) {
+  const auto *layout = loweringInputs.getAggregateMembers(aggregate);
+  if (!layout || ordinal >= layout->members.size())
+    return failure();
+  FailureOr<Value> owner = toArgumentReference(reference, aggregate, location);
+  if (failed(owner))
+    return failure();
+  const auto &member = layout->members[ordinal];
+  const auto &descriptor = *member.element;
+  return Value(sim::SimReferencePathAggregateSliceOp::create(
+      builder, location,
+      sim::ReferencePathType::get(
+          function.getContext(),
+          sim::getAggregateElementType(aggregate, ordinal)),
+      function.getBody().front().getArgument(0), *owner, member.bitOffset,
+      layout->owner.bitWidth ? layout->owner.bitWidth
+                             : layout->owner.valueSize * 8,
+      layout->owner.valueSize,
+      bool(static_cast<uint32_t>(layout->owner.flags) &
+           static_cast<uint32_t>(sim::ElementFlags::FourState)),
+      descriptor.typeID, descriptor.kind, descriptor.flags,
+      descriptor.valueSize, descriptor.alignment, descriptor.bitWidth,
+      builder.getDenseI64ArrayAttr(descriptor.traceOffsets),
+      builder.getDenseI32ArrayAttr(descriptor.traceKinds)));
+}
+
+FailureOr<Value>
+UnitLowering::nonblockingPropertyPartPath(const CapturedLValue &captured,
+                                          Location location) {
+  // Check the whole chain first, so that another target leaves no operation
+  // behind.
+  for (const CapturedLValue *level = &captured;;
+       level = &level->children.front()) {
+    if (level->kind == CapturedLValue::Kind::Reference) {
+      if (level == &captured ||
+          !isa<sim::ManagedRefType>(level->reference.getType()))
+        return failure();
+      break;
+    }
+    if (level->children.size() != 1)
+      return failure();
+    Type parent = level->children.front().type;
+    bool member = level->kind == CapturedLValue::Kind::AggregateElement &&
+                  isa<sim::UnpackedStructType>(parent) &&
+                  loweringInputs.getAggregateMembers(parent);
+    bool element =
+        (level->kind == CapturedLValue::Kind::AggregateElement ||
+         level->kind == CapturedLValue::Kind::AggregateDynamicElement) &&
+        isa<sim::UnpackedArrayType>(parent);
+    if (!member && !element)
+      return failure();
+  }
+  SmallVector<const CapturedLValue *> levels;
+  for (const CapturedLValue *level = &captured;
+       level->kind != CapturedLValue::Kind::Reference;
+       level = &level->children.front())
+    levels.push_back(level);
+  Value path = levels.back()->children.front().reference;
+  for (const CapturedLValue *level : llvm::reverse(levels)) {
+    Type parent = level->children.front().type;
+    FailureOr<Value> next;
+    if (auto array = dyn_cast<sim::UnpackedArrayType>(parent)) {
+      Value index = level->index;
+      if (level->kind == CapturedLValue::Kind::AggregateElement) {
+        int64_t sourceIndex = array.getLeft() <= array.getRight()
+                                  ? array.getLeft() + level->ordinal
+                                  : array.getLeft() - level->ordinal;
+        index =
+            arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                      builder.getI64IntegerAttr(sourceIndex));
+      }
+      next = createAggregateElementPath(path, array, index, location);
+    } else {
+      next = createAggregateMemberPath(path, parent, level->ordinal, location);
+    }
+    if (failed(next))
+      return failure();
+    path = *next;
+  }
+  return path;
+}
+
+// Whether a value of `type` has an event in any member or element.
+static bool containsEventType(Type type) {
+  if (isa<sim::EventType>(type))
+    return true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return containsEventType(array.getElementType());
+  if (!isa<sim::UnpackedStructType, sim::UnpackedUnionType>(type))
+    return false;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (containsEventType(sim::getAggregateElementType(type, index)))
+      return true;
+  return false;
 }
 
 static Value extractBitStreamWindow(OpBuilder &builder, Location location,
@@ -3249,6 +3357,26 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
         recordImplicitWrite(part, nonblocking);
       enqueueNonblockingStore(*replacement, part, delay, location);
       return success();
+    }
+    // Inside a class property that holds a string or container, a reference
+    // path names the member's storage. The bytecode tier does not yet commit
+    // an event through a reference path, so a target that holds one updates
+    // the whole property as before.
+    if (nonblocking && !containsEventType(destination.type)) {
+      FailureOr<Value> path =
+          nonblockingPropertyPartPath(destination, location);
+      if (succeeded(path)) {
+        FailureOr<Value> replacement =
+            convert(value, destination.type, sourceSigned, location,
+                    isSignedNode(destination.semanticNode));
+        if (failed(replacement))
+          return failure();
+        if (stored == StoredValue::Borrowed)
+          replacement = cloneSequentialValue(*replacement, location);
+        sim::SimReferencePathNBAEnqueueOp::create(builder, location,
+                                                  *replacement, *path, delay);
+        return success();
+      }
     }
     // Elsewhere in a variable, the aggregate would be enqueued whole.
     const CapturedLValue *root = &base;
