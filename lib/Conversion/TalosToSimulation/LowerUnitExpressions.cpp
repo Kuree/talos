@@ -6158,8 +6158,12 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   // Select the physical window of a borrowed fixed array without loading or
   // replacing the entire aggregate for each field access. The path retains
   // the root alias and handles invalid indices using the array's defaults.
+  // So does a reference to a fixed array inside a container element or a
+  // class property, such as the ref, output or inout actual q[0][1] (13.5).
   if (element && (lvalue || !sampleAssertionValues) &&
-      isBorrowedAggregate(children.front()) &&
+      (isBorrowedAggregate(children.front()) ||
+       (lvalue && isa<sim::ReferencePathType, sim::ManagedRefType>(
+                      (*input).getType()))) &&
       isa<sim::ManagedRefType, sim::ArgumentRefType, sim::ReferencePathType>(
           (*input).getType())) {
     if (auto array = dyn_cast<sim::UnpackedArrayType>(sourceValueType)) {

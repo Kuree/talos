@@ -1251,16 +1251,37 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             return;
           }
         }
-        auto select = dyn_cast<semantic::SVElementSelectExpressionOp>(actual);
-        if (!select)
-          continue;
-        SmallVector<Operation *> selection = getChildren(select);
-        if (selection.size() != 2)
-          continue;
-        FailureOr<Type> base = getNormalizedSemanticType(selection.front());
-        if (succeeded(base) &&
-            isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-                *base)) {
+        // An element of a dynamic container, also a fixed-array element or
+        // member inside one, is not direct storage, nor is a class property,
+        // also one named inside a method, or a member reached through a
+        // virtual interface (13.5.2).
+        Operation *node = actual;
+        while (isa<semantic::SVElementSelectExpressionOp,
+                   semantic::SVRangeSelectExpressionOp,
+                   semantic::SVMemberAccessExpressionOp>(node)) {
+          SmallVector<Operation *> selection = getChildren(node);
+          if (selection.empty())
+            break;
+          node = selection.front();
+          FailureOr<Type> base = getNormalizedSemanticType(node);
+          if (succeeded(base) &&
+              isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,
+                  sim::ClassHandleType, sim::VirtualInterfaceType>(*base)) {
+            result.indirectRefTasks.insert(target);
+            return;
+          }
+        }
+        auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(node);
+        auto reference =
+            named ? named->getAttrOfType<SymbolRefAttr>("referenced_symbol")
+                  : SymbolRefAttr{};
+        auto property =
+            reference ? dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
+                            sourceSymbols.lookupSymbolIn(
+                                call->getParentOfType<ModuleOp>(), reference))
+                      : semantic::SVClassPropertySymbolOp{};
+        if (property &&
+            property.getLifetime() != semantic::SVVariableLifetime::Static) {
           result.indirectRefTasks.insert(target);
           return;
         }

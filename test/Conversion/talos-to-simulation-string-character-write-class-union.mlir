@@ -1,9 +1,10 @@
-// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' -verify-diagnostics -o /dev/null
+// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 6.16: a character of a string can be written by indexing
-// it. A string member of a tagged union in a class-property array has no
-// storage reference to write a character through, so the write is refused
-// with a diagnostic instead of crashing the compiler.
+// it. A string member of a tagged union in a class-property array is written
+// in place through a path to the array element: the member must be active
+// (11.9), and the string with the new character is stored back to it, instead
+// of the write being refused.
 //
 // typedef union tagged { int k; string str; } su_t;
 // class C; su_t cs[2]; endclass
@@ -46,7 +47,6 @@ module {
         }
         talos.sv.symbol.procedural_block @s21 <{hierarchical_name = "top", node_id = 29 : i64, procedure_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.expression_statement <{node_id = 30 : i64}> {
-            // expected-error @below {{a character of this string cannot be written in place; assign the whole string instead}}
             talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 31 : i64, semantic_type = !t4}> attributes {is_signed = true} {
               talos.sv.expression.element_select <{node_id = 32 : i64, semantic_type = !t4}> attributes {is_signed = true} {
                 talos.sv.expression.member_access <{node_id = 33 : i64, referenced_path = ".str", referenced_symbol = @s1.$root::@s2::@s22::@s24.str, semantic_type = !talos.string}> attributes {field_ordinal = 1 : i64, is_signed = false, member_name = "str", packed_offset = 0 : i64} {
@@ -74,3 +74,14 @@ module {
   }
 }
 
+// CHECK: %[[PROPERTY:.+]] = simulation.class.field_ref
+// CHECK: %[[ARRAY:.+]] = simulation.argument_ref.from_managed %[[PROPERTY]]
+// CHECK: %[[ELEMENT_PATH:.+]] = simulation.reference_path.aggregate_element %arg0, %[[ARRAY]], %c1_i64
+// CHECK: %[[ELEMENT:.+]] = simulation.argument_ref.from_path %[[ELEMENT_PATH]]
+// CHECK: %[[UNION:.+]] = simulation.argument_ref.load %[[ELEMENT]]
+// CHECK: simulation.union.is_active %[[UNION]][1]
+// CHECK: %[[MEMBER_PATH:.+]] = simulation.reference_path.aggregate_slice %arg0, %[[ELEMENT]]
+// CHECK: %[[MEMBER:.+]] = simulation.argument_ref.from_path %[[MEMBER_PATH]] : !simulation.reference_path<!simulation.string>
+// CHECK: %[[OLD:.+]] = simulation.argument_ref.load %[[MEMBER]]
+// CHECK: %[[NEW:.+]] = simulation.string.putc %[[OLD]], %{{.+}}, %c122_i8
+// CHECK: simulation.argument_ref.store %[[NEW]] to %[[MEMBER]]
