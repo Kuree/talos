@@ -5830,6 +5830,10 @@ FailureOr<SmallVector<Value>> UnitLowering::unpackedSliceIndices(
     width = std::max(width, *sim::getPackedWidth(*type) + 2);
   }
   auto indexType = IntegerType::get(function.getContext(), width);
+  // IEEE 1800-2023 7.4.6: a bound with an X or Z bit makes the slice invalid,
+  // so that every element is read as the nonexistent-entry value and written
+  // as no operation, as for a slice out of the array's range.
+  Value known;
   auto lowerIndex = [&](Operation *index) -> FailureOr<Value> {
     FailureOr<Value> value = lowerExpression(index);
     if (failed(value))
@@ -5838,6 +5842,13 @@ FailureOr<SmallVector<Value>> UnitLowering::unpackedSliceIndices(
         toPackedScalar(*value, getSemanticLocation(index));
     if (failed(scalar))
       return failure();
+    if (isa<sim::LogicType>((*scalar).getType())) {
+      Value boundKnown = splitKnownBits(*scalar, location).second;
+      known = known
+                  ? arith::AndIOp::create(builder, location, known, boundKnown)
+                        .getResult()
+                  : boundKnown;
+    }
     return convert(*scalar, indexType, isSignedNode(index),
                    getSemanticLocation(index));
   };
@@ -5896,6 +5907,14 @@ FailureOr<SmallVector<Value>> UnitLowering::unpackedSliceIndices(
           arith::SubIOp::create(builder, location, *base, offset));
       break;
     }
+  }
+  if (known) {
+    Value outside = arith::ConstantOp::create(
+        builder, location, indexType,
+        builder.getIntegerAttr(
+            indexType, std::max(source.getLeft(), source.getRight()) + 1));
+    for (Value &index : indices)
+      index = arith::SelectOp::create(builder, location, known, index, outside);
   }
   return indices;
 }
