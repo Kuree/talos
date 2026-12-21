@@ -2192,6 +2192,39 @@ void UnitLowering::recordImplicitWrite(Value value, bool nonblocking) {
     observedNonblockingWrites.insert(window.root);
 }
 
+void UnitLowering::recordImplicitPropertyWrite(const CapturedLValue &target) {
+  if (!observedWrites)
+    return;
+  if (target.kind == CapturedLValue::Kind::Concatenation) {
+    for (const CapturedLValue &child : target.children)
+      recordImplicitPropertyWrite(child);
+    return;
+  }
+  if (target.kind == CapturedLValue::Kind::Reference && target.reference &&
+      isa<sim::ManagedRefType>(target.reference.getType()))
+    observedPropertyWrites.insert(target.reference);
+}
+
+bool UnitLowering::namesSameProperty(Value left, Value right) const {
+  left = getStoredElement(left);
+  right = getStoredElement(right);
+  if (left == right)
+    return true;
+  Operation *leftOp = left.getDefiningOp();
+  Operation *rightOp = right.getDefiningOp();
+  if (!leftOp || !rightOp || left.getType() != right.getType() ||
+      leftOp->getName() != rightOp->getName() ||
+      !isa<sim::SimClassFieldRefOp, sim::SimManagedLoadOp, sim::SimRefLoadOp,
+           sim::SimRefSubelementOp, sim::SimAggregateExtractOp>(leftOp) ||
+      leftOp->getAttrDictionary() != rightOp->getAttrDictionary())
+    return false;
+  return llvm::all_of(
+      llvm::zip_equal(leftOp->getOperands(), rightOp->getOperands()),
+      [&](auto operands) {
+        return namesSameProperty(std::get<0>(operands), std::get<1>(operands));
+      });
+}
+
 bool UnitLowering::recordImplicitMemberWrite(Value reference,
                                              unsigned ordinal,
                                              bool nonblocking) {
@@ -8612,12 +8645,29 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
              read.width <= width - (read.offset - offset);
     });
   };
+  // A class property the block writes whole is left out too, or its own
+  // nonblocking update would wake it again (9.2.2.2.1(b)).
+  auto writtenProperty = [&](sim::SimManagedWatchOp watch) {
+    Value property = watch.getInput();
+    if (watch.getKind() == sim::ManagedWatchKind::ContainerSize) {
+      auto load =
+          getStoredElement(property).getDefiningOp<sim::SimManagedLoadOp>();
+      if (!load)
+        return false;
+      property = load.getReference();
+    } else if (watch.getKind() != sim::ManagedWatchKind::Field) {
+      return false;
+    }
+    return llvm::any_of(observedPropertyWrites, [&](Value written) {
+      return namesSameProperty(property, written);
+    });
+  };
   // Two reads of one dynamic array each watch it: wait on it once.
   Block *waitBlock = current;
   Operation *waitStart = current->empty() ? nullptr : &current->back();
   for (Value dependency : implicitProcessDependencies) {
     auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
-    if (!managed || writtenWhole(managed))
+    if (!managed || writtenWhole(managed) || writtenProperty(managed))
       continue;
     FailureOr<Value> watch = rematerializeManagedWatch(dependency);
     if (failed(watch)) {

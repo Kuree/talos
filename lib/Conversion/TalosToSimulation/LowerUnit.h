@@ -1351,6 +1351,11 @@ private:
   };
   static ReferenceWindow getReferenceWindow(::mlir::Value reference);
   void recordImplicitWrite(::mlir::Value value, bool nonblocking = false);
+  /// Records the class properties that an assignment to `target` writes whole.
+  void recordImplicitPropertyWrite(const CapturedLValue &target);
+  /// Whether two references name the same class property by the same path from
+  /// a variable, such as `a.b.c`, wherever each was evaluated.
+  bool namesSameProperty(::mlir::Value left, ::mlir::Value right) const;
   /// Records a write of one member, by its ordinal, of what `reference`
   /// names; false when its window is not known.
   bool recordImplicitMemberWrite(::mlir::Value reference, unsigned ordinal,
@@ -1640,6 +1645,8 @@ private:
   using ReferenceWindows =
       ::llvm::SmallVector<std::pair<uint64_t, uint64_t>, 1>;
   ::llvm::MapVector<::mlir::Value, ReferenceWindows> *observedWrites = nullptr;
+  /// The class properties the process writes whole.
+  ::llvm::SetVector<::mlir::Value> observedPropertyWrites;
   /// The variables among them that a nonblocking assignment writes.
   ::llvm::DenseSet<::mlir::Value> observedNonblockingWrites;
   /// The variables of which the process passes a part by ref.

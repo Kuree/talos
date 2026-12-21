@@ -1924,6 +1924,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 bool nonblocking,
                                                 Location location, Value delay,
                                                 StoredValue stored) {
+  if (!writingCapturedLValue)
+    recordImplicitPropertyWrite(destination);
   llvm::SaveAndRestore<bool> writing(writingCapturedLValue, true);
   if ((!nonblocking || observeNonblockingWrites) && !memberWriteRecorded)
     recordImplicitWrite(destination.reference, nonblocking);
