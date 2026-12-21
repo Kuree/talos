@@ -93,6 +93,9 @@ public:
     return nativeMemoryValues.contains(value);
   }
   void addValueConversions(mlir::TypeConverter &converter) const;
+  /// Refuses an aggregate value of `function` that is not in memory and is
+  /// wider than an integer type can be: its type would wrap to a smaller one.
+  mlir::LogicalResult verifyIntegerAggregates(mlir::Operation *function) const;
   const Layout &getLayout(mlir::Type type) const {
     return layouts.find(type)->second;
   }

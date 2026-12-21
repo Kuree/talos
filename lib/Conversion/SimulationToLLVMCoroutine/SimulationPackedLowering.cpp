@@ -1989,6 +1989,9 @@ LogicalResult lowerPackedSimulationOperations(
             auto cfgDone = std::chrono::steady_clock::now();
             LocalStorageLowering locals(functions, dataLayout,
                                         byteAddressableState);
+            for (Operation *function : functions)
+              if (failed(locals.verifyIntegerAggregates(function)))
+                return failure();
             auto storageDone = std::chrono::steady_clock::now();
             SimulationToStandardTypeConverter workerConverter;
             configurePackedConverter(workerConverter);

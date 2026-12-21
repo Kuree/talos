@@ -629,6 +629,35 @@ void LocalStorageLowering::planWideAggregates(
   }
 }
 
+LogicalResult
+LocalStorageLowering::verifyIntegerAggregates(Operation *function) const {
+  auto verify = [&](Value value) -> LogicalResult {
+    if (value.use_empty() || !isWideAggregate(value.getType()) ||
+        isMemoryValue(value))
+      return success();
+    unsigned width = *nativeStateWidth(value.getType());
+    if (width <= IntegerType::kMaxWidth)
+      return success();
+    return emitError(value.getLoc())
+           << "an unpacked aggregate value of " << width
+           << " bits is passed, returned or selected as a whole, which native "
+              "code supports up to "
+           << IntegerType::kMaxWidth << " bits";
+  };
+  WalkResult result = function->walk([&](Operation *operation) {
+    for (Value value : operation->getResults())
+      if (failed(verify(value)))
+        return WalkResult::interrupt();
+    for (Region &region : operation->getRegions())
+      for (Block &block : region)
+        for (Value argument : block.getArguments())
+          if (failed(verify(argument)))
+            return WalkResult::interrupt();
+    return WalkResult::advance();
+  });
+  return failure(result.wasInterrupted());
+}
+
 void LocalStorageLowering::planContinuedAggregates(sim::SimFuncOp function) {
   function.walk([&](Operation *operation) {
     Value input = getContinuedOperand(operation);
