@@ -116,6 +116,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::NativeStateAllocWithTypedRoots,
                                  Entry::NativeStateRetain,
                                  Entry::NativeStateRelease,
+                                 Entry::AggregateBufferAllocate,
+                                 Entry::AggregateBufferRelease,
                                  Entry::NativeStateLoadPlane,
                                  Entry::NativeStateStorePlane,
                                  Entry::NativeFrameStore,

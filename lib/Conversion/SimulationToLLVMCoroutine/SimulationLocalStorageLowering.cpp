@@ -143,6 +143,9 @@ LocalStorageLowering::LocalStorageLowering(
           }))
         nativeMemoryValues.insert(load.getResult());
     }
+    if (dataLayout.isLittleEndian())
+      planWideAggregates(function, analysis, byteAddressableState, suspends,
+                         memoryLoads);
     // Plan aliases before rewriting any operation. A dense must-analysis
     // preserves a loaded version through CFG/region joins only while no
     // possible clobber reaches a consumer.

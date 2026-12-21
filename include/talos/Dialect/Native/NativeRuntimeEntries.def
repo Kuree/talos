@@ -904,6 +904,10 @@ TALOS_NATIVE_RUNTIME(NativeStateInitialize, talos_rt_v1_native_state_initialize,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(NativeStateInitializeBSS, talos_rt_v1_native_state_initialize_bss,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(AggregateBufferAllocate,
+                     talos_rt_v1_aggregate_buffer_allocate, SIG(Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(AggregateBufferRelease,
+                     talos_rt_v1_aggregate_buffer_release, SIG(V, Ptr), None)
 TALOS_NATIVE_RUNTIME(NativeStateLoadPlane, talos_rt_v1_native_state_load_plane,
                      SIG(I32, Ptr, Ptr, I64, I64, I64, I32, I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(NativeStateRegisterStatic,

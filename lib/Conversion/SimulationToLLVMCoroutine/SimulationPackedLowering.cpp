@@ -656,6 +656,7 @@ LogicalResult lowerPackedSimulationOperations(
   // SelectionDAG instruction selection superlinear. Bytecode has already been
   // frozen before this native-only rewrite.
   fuseWideManagedBitStores(module);
+  localizeWideAggregateConstants(module);
   // Root spawns bind their owner's initialization RNG per spawn-table row.
   foldNativeSpawnInitializationScopes(module);
   // Consume the whole-design X/Z proof in the AOT path after suspension
@@ -1660,8 +1661,10 @@ LogicalResult lowerPackedSimulationOperations(
     populateEventToLLVMConversionPatterns(patterns, c);
     populateSuspensionTypeConversionPatterns(patterns, c, observerIds);
     populateReferenceLifetimeToLLVMConversionPatterns(patterns, c);
-    if (locals)
+    if (locals) {
       populateLocalStorageConversionPatterns(patterns, c, *locals);
+      populateWideAggregateConversionPatterns(patterns, c, *locals);
+    }
     populateNativeHandleConversionPatterns(
         patterns, c, stateLayout.storage, stateLayout.nets, stateLayout.drivers,
         locals, &inBoundsSelections);
@@ -1674,11 +1677,9 @@ LogicalResult lowerPackedSimulationOperations(
     populateKnownRootsToLLVMConversionPatterns(patterns, c, stateLayout);
     populateOverrideToLLVMConversionPatterns(patterns, c, stateLayout.bitCount,
                                              dataLayout);
-    populateManagedToLLVMConversionPatterns(patterns, c, dataLayout,
-                                            stateLayout.bitCount,
-                                            *classLowering, sampledOffsets,
-                                            *privateQueueAccesses,
-                                            covergroupSchemaTypes);
+    populateManagedToLLVMConversionPatterns(
+        patterns, c, dataLayout, stateLayout.bitCount, *classLowering,
+        sampledOffsets, *privateQueueAccesses, covergroupSchemaTypes, locals);
     populateDriverToLLVMConversionPatterns(patterns, c, selectedLayout,
                                            stateLayout, directDriverStores);
     populateNBAToLLVMConversionPatterns(

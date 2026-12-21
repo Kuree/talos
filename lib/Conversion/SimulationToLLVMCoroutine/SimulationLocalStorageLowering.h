@@ -4,6 +4,7 @@
 #define TALOS_CONVERSION_SIMULATIONLOCALSTORAGELOWERING_H
 
 #include "PackedStorageLayout.h"
+#include "mlir/IR/Location.h"
 #include "mlir/IR/Value.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
@@ -13,10 +14,36 @@ namespace llvm {
 class DataLayout;
 }
 namespace mlir {
+class ConversionPatternRewriter;
+class ModuleOp;
 class RewritePatternSet;
 class TypeConverter;
 } // namespace mlir
+namespace talos::analysis {
+class LocalStorageAnalysis;
+} // namespace talos::analysis
+namespace talos::sim {
+class SimFuncOp;
+class SimRefLoadOp;
+} // namespace talos::sim
 namespace talos::detail {
+
+/// The widest storage plane an unpacked aggregate may occupy as one LLVM
+/// integer. From this width on the native lowering has no scalar form either
+/// (lowerWideNativeBitwiseIntegers), and one instruction on the value costs
+/// instruction selection as many nodes as it has words.
+constexpr unsigned maximumScalarAggregateBits = 4096;
+
+/// The largest plane buffer an activation keeps on its stack.
+constexpr uint64_t maximumStackBufferBytes = 16384;
+
+/// Whether values of `type` are unpacked aggregates with a plane wider than
+/// that bound.
+bool isWideAggregate(mlir::Type type);
+
+/// Rematerialize the wide constants of `module` where they are used, so that
+/// each one fills the storage of a single consumer.
+void localizeWideAggregateConstants(mlir::ModuleOp module);
 
 /// Per-conversion storage plan. Local reference values lower to bit offsets;
 /// the closed-use proof supplies their stack base without a runtime handle.
@@ -51,6 +78,11 @@ public:
   bool canBorrowMemory(mlir::Value value) const {
     return borrowedValues.contains(value);
   }
+  /// Whether a memory value's source reference may name no storage, in which
+  /// case it reads the default of its type (IEEE 1800-2023 7.4.5).
+  bool mayReadNoStorage(mlir::Value value) const {
+    return guardedReads.contains(value);
+  }
   bool usesNativeMemoryLayout(mlir::Value value) const {
     return nativeMemoryValues.contains(value);
   }
@@ -73,11 +105,19 @@ public:
   }
 
 private:
+  /// Adds to `reads` the wide loads that may use their variable in place.
+  void planWideAggregates(sim::SimFuncOp function,
+                          const analysis::LocalStorageAnalysis &analysis,
+                          const llvm::DenseSet<mlir::Value> &knownReferences,
+                          bool suspends,
+                          llvm::SmallVectorImpl<sim::SimRefLoadOp> &reads);
+
   llvm::DenseSet<mlir::Value> wholeAllocations;
   llvm::DenseSet<mlir::Value> nativeObjects;
   llvm::DenseSet<mlir::Value> memoryValues;
   llvm::DenseSet<mlir::Value> borrowedValues;
   llvm::DenseSet<mlir::Value> nativeMemoryValues;
+  llvm::DenseSet<mlir::Value> guardedReads;
   llvm::DenseMap<mlir::Type, Layout> layouts;
   llvm::DenseMap<mlir::Value, unsigned> references;
   llvm::DenseMap<mlir::Value, PackedAccessUnit> accessUnits;
@@ -87,5 +127,22 @@ private:
 void populateLocalStorageConversionPatterns(mlir::RewritePatternSet &patterns,
                                             mlir::TypeConverter &converter,
                                             const LocalStorageLowering &locals);
+
+/// The operation after which nothing reads the memory of the aggregate
+/// `value`, or null when its uses do not end in the block that defines it.
+mlir::Operation *getLastMemoryUser(mlir::Value value);
+/// A buffer of `bytes` bytes for one storage plane, used no later than by
+/// `lastUser`. A large one is on the heap when `lastUser` is known.
+mlir::Value allocatePlaneBuffer(mlir::ConversionPatternRewriter &rewriter,
+                                mlir::Location location, uint64_t bytes,
+                                mlir::Operation *lastUser);
+/// Store the default value of `type` in its storage planes; `unknown` is null
+/// for a two-state type.
+void storeDefaultPlanes(mlir::ConversionPatternRewriter &rewriter,
+                        mlir::Location location, mlir::Type type,
+                        mlir::Value value, mlir::Value unknown);
+void populateWideAggregateConversionPatterns(
+    mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
+    const LocalStorageLowering &locals);
 } // namespace talos::detail
 #endif

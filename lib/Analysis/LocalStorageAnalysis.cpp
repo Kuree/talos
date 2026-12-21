@@ -345,6 +345,9 @@ public:
         if (source ? source == target : !target)
           result.set(index);
     };
+    // A class property is no variable's storage.
+    if (isa<sim::SimManagedStoreOp>(op))
+      return result;
     SmallVector<MemoryEffects::EffectInstance> effects;
     if (auto interface = dyn_cast<MemoryEffectOpInterface>(op)) {
       interface.getEffects(effects);
@@ -398,7 +401,8 @@ DenseSet<Value> LocalStorageAnalysis::getBorrowableLoads(
     if (llvm::all_of(load->getUsers(), [&, &index = index](Operation *user) {
           // Only direct copy consumers can accept borrowed memory; calls,
           // returns and SSA forwarding need a separate ownership contract.
-          if (!isa<sim::SimRefAllocOp, sim::SimRefStoreOp>(user))
+          if (!isa<sim::SimRefAllocOp, sim::SimRefStoreOp,
+                   sim::SimManagedStoreOp>(user))
             return false;
           auto *state = solver.lookupState<SnapshotLattice>(
               solver.getProgramPointBefore(user));

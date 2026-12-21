@@ -102,6 +102,9 @@ public:
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
     auto savePlane = [&](Value value) {
+      // A wide aggregate's planes are in memory already.
+      if (isa<LLVM::LLVMPointerType>(value.getType()))
+        return value;
       Value address = entryAlloca(rewriter, location, value.getType(), 1, 1);
       LLVM::StoreOp::create(rewriter, location, value, address, 1);
       return address;

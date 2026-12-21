@@ -129,6 +129,11 @@ uint32_t talos_rt_v1_observed_writer_guard_cached(talos_rt_context *context,
 uint32_t talos_rt_v1_static_specialization_guard_roots(
     talos_rt_context *context, const uint32_t *roots, uint64_t count);
 
+// Storage for the bytes of an aggregate value too large for the stack of a
+// native activation. It never outlives the activation that allocated it.
+void *talos_rt_v1_aggregate_buffer_allocate(uint64_t size);
+void talos_rt_v1_aggregate_buffer_release(void *buffer);
+
 #ifdef __cplusplus
 } // extern "C"
 #endif

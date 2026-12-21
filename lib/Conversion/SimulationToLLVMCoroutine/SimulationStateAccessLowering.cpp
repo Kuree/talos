@@ -75,8 +75,11 @@ bool readsKnownLocation(Operation *operation, bool moduleWide) {
              operation);
 }
 
+/// A buffer for a plane of `width` bits, used no later than by `lastUser`.
 Value allocateBulkPlane(ConversionPatternRewriter &rewriter, Location location,
-                        uint64_t width) {
+                        uint64_t width, Operation *lastUser) {
+  if (width > maximumStackBufferBytes * 8)
+    return allocatePlaneBuffer(rewriter, location, (width + 7) / 8, lastUser);
   return entryAlloca(rewriter, location, rewriter.getI8Type(), (width + 7) / 8,
                      1);
 }
@@ -85,9 +88,9 @@ Value loadBulkStatePlane(ConversionPatternRewriter &rewriter, Location location,
                          Value handle, uint64_t width,
                          schedule::StatePlane plane, uint64_t stateBitCount,
                          const NativeStateLayout *directLayout,
-                         bool assumeClean) {
+                         bool assumeClean, Operation *lastUser) {
   Type i64 = rewriter.getI64Type();
-  Value output = allocateBulkPlane(rewriter, location, width);
+  Value output = allocateBulkPlane(rewriter, location, width, lastUser);
   std::optional<DirectStaticStateRange> range =
       resolveDirectStaticStateRange(handle, width, directLayout);
   if (range && (!range->guarded || assumeClean) && range->offset % 8 == 0) {
@@ -288,20 +291,20 @@ public:
 
     Value sourceValue = loadBulkStatePlane(
         rewriter, location, source, *width, schedule::StatePlane::Value,
-        stateBitCount, directLayout, sourceAssumeClean);
+        stateBitCount, directLayout, sourceAssumeClean, op);
     Value sourceUnknown;
     if (fourState)
       sourceUnknown = loadBulkStatePlane(
           rewriter, location, source, *width, schedule::StatePlane::Unknown,
-          stateBitCount, directLayout, sourceAssumeClean);
+          stateBitCount, directLayout, sourceAssumeClean, op);
     Value oldValue = loadBulkStatePlane(rewriter, location, destination, *width,
                                         schedule::StatePlane::Value,
-                                        stateBitCount, directLayout, false);
+                                        stateBitCount, directLayout, false, op);
     Value oldUnknown;
     if (fourState)
       oldUnknown = loadBulkStatePlane(rewriter, location, destination, *width,
                                       schedule::StatePlane::Unknown,
-                                      stateBitCount, directLayout, false);
+                                      stateBitCount, directLayout, false, op);
 
     Value changed = entryAlloca(rewriter, location, rewriter.getI8Type(), 1, 1);
     storeBulkStatePlane(rewriter, location, destination, sourceValue, *width,
@@ -317,12 +320,12 @@ public:
     // like the scalar lowering required by IEEE 1800-2023 10.6.1-10.6.2.
     Value newValue = loadBulkStatePlane(rewriter, location, destination, *width,
                                         schedule::StatePlane::Value,
-                                        stateBitCount, directLayout, false);
+                                        stateBitCount, directLayout, false, op);
     Value newUnknown;
     if (fourState)
       newUnknown = loadBulkStatePlane(rewriter, location, destination, *width,
                                       schedule::StatePlane::Unknown,
-                                      stateBitCount, directLayout, false);
+                                      stateBitCount, directLayout, false, op);
     notifyBulkSignal(
         rewriter, location, destination, *width, oldValue, oldUnknown,
         newValue, newUnknown, /*sourceOwner=*/{},
@@ -689,7 +692,8 @@ public:
               rewriter, op.getLoc(), plane, Value(), range->offset / 8);
         return loadBulkStatePlane(rewriter, op.getLoc(),
                                   adaptor.getReference().front(), *width, plane,
-                                  stateBitCount, directLayout, assumeClean);
+                                  stateBitCount, directLayout, assumeClean,
+                                  getLastMemoryUser(op.getResult()));
       };
       SmallVector<Value> buffers{read(schedule::StatePlane::Value)};
       if (containsLogic(resultType)) {
@@ -713,8 +717,14 @@ public:
           buffers.push_back(schedule::NativeStateWindowAddressOp::create(
               rewriter, op.getLoc(), schedule::StatePlane::Unknown, Value(),
               range->offset / 8));
-        } else if (twoState) {
-          Value buffer = allocateBulkPlane(rewriter, op.getLoc(), *width);
+        } else if (twoState &&
+                   (!isWideAggregate(resultType) ||
+                    knownReadUnknown(op, adaptor.getReference().front(), *width)
+                        .isZero())) {
+          // A wide aggregate's steady pattern is copied from its plane below,
+          // which holds it, instead of being stored byte by byte.
+          Value buffer = allocateBulkPlane(rewriter, op.getLoc(), *width,
+                                           getLastMemoryUser(op.getResult()));
           LLVM::MemsetOp::create(
               rewriter, op.getLoc(), buffer,
               llvmConstant(rewriter, op.getLoc(), rewriter.getI8Type(), 0),
@@ -735,6 +745,23 @@ public:
         } else {
           buffers.push_back(read(schedule::StatePlane::Unknown));
         }
+      }
+      if (locals->mayReadNoStorage(op.getResult())) {
+        Location location = op.getLoc();
+        Value missing = LLVM::ICmpOp::create(
+            rewriter, location, LLVM::ICmpPredicate::eq,
+            adaptor.getReference().front(),
+            llvmConstant(rewriter, location, rewriter.getI64Type(),
+                         UINT64_MAX));
+        Block *head = rewriter.getInsertionBlock();
+        Block *resume = rewriter.splitBlock(head, Block::iterator(op));
+        Block *fallback = rewriter.createBlock(resume);
+        storeDefaultPlanes(rewriter, location, resultType, buffers.front(),
+                           buffers.size() == 2 ? buffers[1] : Value());
+        cf::BranchOp::create(rewriter, location, resume);
+        rewriter.setInsertionPointToEnd(head);
+        cf::CondBranchOp::create(rewriter, location, missing, fallback, resume);
+        rewriter.setInsertionPointToStart(resume);
       }
       rewriter.replaceOpWithMultiple(op, {ValueRange(buffers)});
       return success();
@@ -937,7 +964,7 @@ public:
       bool fourState = containsLogic(valueType) && !twoState;
       auto snapshot = [&](schedule::StatePlane plane) {
         return loadBulkStatePlane(rewriter, location, handle, *width, plane,
-                                  stateBitCount, directLayout, assumeClean);
+                                  stateBitCount, directLayout, assumeClean, op);
       };
       Value oldValue, oldUnknown;
       if (needsNotification) {

@@ -590,6 +590,7 @@ void emitManagedRootRangePop(mlir::OpBuilder &builder, mlir::Location location,
 mlir::LogicalResult materializeDPIThunks(mlir::ModuleOp module);
 mlir::LogicalResult materializeDPIExportWrappers(mlir::ModuleOp module);
 mlir::LogicalResult materializeNativeDPIExportThunks(mlir::ModuleOp module);
+class LocalStorageLowering;
 /// Immutable class metadata resolved once before parallel function conversion.
 /// Operation keys survive until their corresponding conversion pattern runs.
 struct NativeClassLowering {
@@ -614,7 +615,8 @@ void populateManagedToLLVMConversionPatterns(
     const llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
         &privateQueueAccesses,
     const llvm::DenseMap<mlir::Operation *, mlir::IntegerAttr>
-        &covergroupSchemaTypes);
+        &covergroupSchemaTypes,
+    const LocalStorageLowering *locals);
 void populateManagedStringToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter);
 void populateManagedContainerToLLVMConversionPatterns(
@@ -631,7 +633,8 @@ void populateManagedCoverageToLLVMConversionPatterns(
     const llvm::DenseMap<mlir::Operation *, mlir::IntegerAttr> &schemaTypes);
 void populateManagedReferenceToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
-    const llvm::DataLayout &dataLayout, uint64_t stateBitCount);
+    const llvm::DataLayout &dataLayout, uint64_t stateBitCount,
+    const LocalStorageLowering *locals);
 void populateAggregateToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter);
 void populateControlToLLVMConversionPatterns(mlir::RewritePatternSet &patterns,
@@ -648,7 +651,6 @@ void populateEventToLLVMConversionPatterns(mlir::RewritePatternSet &patterns,
 void populateSuspensionTypeConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
     const llvm::DenseMap<mlir::Operation *, mlir::IntegerAttr> &observerIds);
-class LocalStorageLowering;
 void populateNativeHandleConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
     const llvm::DenseMap<uint64_t, uint64_t> &storageHandles,

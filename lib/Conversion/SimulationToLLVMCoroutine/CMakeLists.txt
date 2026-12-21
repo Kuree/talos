@@ -89,6 +89,7 @@ add_mlir_library(TalosSimulationToLLVMCoroutine
   SimulationToLLVMCoroutine.cpp
   SimulationToLLVMCoroutineUtils.cpp
   SimulationWaitLowering.cpp
+  SimulationWideAggregateLowering.cpp
   SimulationWideIntegerLowering.cpp
 
   DEPENDS

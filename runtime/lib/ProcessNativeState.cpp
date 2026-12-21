@@ -2239,3 +2239,17 @@ extern "C" talos_rt_status talos_rt_v1_native_state_store_continuous_plane(
   return nativeStateStorePlane(context, globalPlane, globalBitCount, handle,
                                bitWidth, unknownPlane, value, outChanged, true);
 }
+
+extern "C" void *talos_rt_v1_aggregate_buffer_allocate(uint64_t size) {
+  void *buffer = size > SIZE_MAX ? nullptr : std::malloc(size);
+  if (!buffer) {
+    std::fprintf(stderr, "talos: out of memory for a value of %llu bytes\n",
+                 static_cast<unsigned long long>(size));
+    std::abort();
+  }
+  return buffer;
+}
+
+extern "C" void talos_rt_v1_aggregate_buffer_release(void *buffer) {
+  std::free(buffer);
+}

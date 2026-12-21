@@ -1,6 +1,7 @@
 //===- SimulationManagedReferenceLowering.cpp - Reference patterns ---===//
 
 #include "NativeStateAccess.h"
+#include "SimulationLocalStorageLowering.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 
 #include "talos/Analysis/SimulationStorageAnalysis.h"
@@ -781,8 +782,10 @@ class ManagedLoadConversion final
     : public OpConversionPattern<sim::SimManagedLoadOp> {
 public:
   ManagedLoadConversion(const TypeConverter &converter, MLIRContext *context,
-                        const llvm::DataLayout &dataLayout)
-      : OpConversionPattern(converter, context), dataLayout(dataLayout) {}
+                        const llvm::DataLayout &dataLayout,
+                        const LocalStorageLowering *locals)
+      : OpConversionPattern(converter, context), dataLayout(dataLayout),
+        locals(locals) {}
 
   LogicalResult
   matchAndRewrite(sim::SimManagedLoadOp op, OneToNOpAdaptor adaptor,
@@ -813,6 +816,29 @@ public:
     Value address =
         checkedFieldAddress(rewriter, op.getLoc(), object, baseOffset);
     SmallVector<Value> results;
+    if (locals && locals->isMemoryValue(op.getResult())) {
+      for (unsigned plane = 0;
+           plane != analysis::getSimulationPhysicalStorageCount(*storage);
+           ++plane) {
+        Value source = createAddressAt(rewriter, op.getLoc(), address, Value(),
+                                       plane * storage->size);
+        if (!locals->canBorrowMemory(op.getResult())) {
+          // The property may be written before the value's last use.
+          Value snapshot =
+              allocatePlaneBuffer(rewriter, op.getLoc(), storage->size,
+                                  getLastMemoryUser(op.getResult()));
+          LLVM::MemcpyOp::create(rewriter, op.getLoc(), snapshot, source,
+                                 llvmConstant(rewriter, op.getLoc(),
+                                              rewriter.getI64Type(),
+                                              storage->size),
+                                 false);
+          source = snapshot;
+        }
+        results.push_back(source);
+      }
+      rewriter.replaceOpWithMultiple(op, {ValueRange(results)});
+      return success();
+    }
     for (auto [plane, type] : llvm::enumerate(convertedTypes)) {
       uint64_t offset = plane * storage->size;
       auto align =
@@ -827,6 +853,7 @@ public:
 
 private:
   const llvm::DataLayout &dataLayout;
+  const LocalStorageLowering *locals;
 };
 
 class ManagedBitsDynStoreConversion final
@@ -949,18 +976,25 @@ public:
     Value object =
         managedObjectPointer(rewriter, location, adaptor.getReference()[0]);
     Value baseOffset = adaptor.getReference()[1];
-    auto planeAlignment = [&](uint64_t offset) {
-      return llvm::commonAlignment(llvm::Align(storage->alignment), offset)
-          .value();
+    // A plane is an integer, or the address of a wide aggregate's bytes.
+    auto storePlane = [&](Value address, unsigned plane, Value value) {
+      uint64_t offset = plane * storage->size;
+      if (isa<LLVM::LLVMPointerType>(value.getType())) {
+        LLVM::MemcpyOp::create(
+            rewriter, location,
+            createAddressAt(rewriter, location, address, Value(), offset),
+            value, llvmConstant(rewriter, location, i64, storage->size), false);
+        return;
+      }
+      storeAt(rewriter, location, address, offset, value,
+              llvm::commonAlignment(llvm::Align(storage->alignment), offset)
+                  .value());
     };
     if (native::has<native::PrivateClassField>(op)) {
       Value address =
           checkedFieldAddress(rewriter, location, object, baseOffset);
-      for (auto [plane, value] : llvm::enumerate(adaptor.getValue())) {
-        uint64_t offset = plane * storage->size;
-        storeAt(rewriter, location, address, offset, value,
-                planeAlignment(offset));
-      }
+      for (auto [plane, value] : llvm::enumerate(adaptor.getValue()))
+        storePlane(address, plane, value);
       rewriter.eraseOp(op);
       return success();
     }
@@ -991,11 +1025,8 @@ public:
       rewriter.setInsertionPointToEnd(head);
       cf::CondBranchOp::create(rewriter, location, hooked, write, direct);
       rewriter.setInsertionPointToStart(direct);
-      for (auto [plane, value] : llvm::enumerate(adaptor.getValue())) {
-        uint64_t offset = plane * storage->size;
-        storeAt(rewriter, location, address, offset, value,
-                planeAlignment(offset));
-      }
+      for (auto [plane, value] : llvm::enumerate(adaptor.getValue()))
+        storePlane(address, plane, value);
       cf::BranchOp::create(rewriter, location, resume);
       rewriter.setInsertionPointToStart(write);
     } else if (llvm::all_of(adaptor.getValue(), [](Value value) {
@@ -1011,8 +1042,10 @@ public:
       Value unchanged;
       for (auto [plane, value] : llvm::enumerate(adaptor.getValue())) {
         uint64_t offset = plane * storage->size;
-        Value old = loadAt(rewriter, location, address, offset, value.getType(),
-                           planeAlignment(offset));
+        Value old = loadAt(
+            rewriter, location, address, offset, value.getType(),
+            llvm::commonAlignment(llvm::Align(storage->alignment), offset)
+                .value());
         Value same = LLVM::ICmpOp::create(rewriter, location,
                                           LLVM::ICmpPredicate::eq, old, value);
         unchanged =
@@ -1030,6 +1063,10 @@ public:
     Value context = managedContext(rewriter, op.getLoc());
     SmallVector<Value> inputs;
     for (Value value : adaptor.getValue()) {
+      if (isa<LLVM::LLVMPointerType>(value.getType())) {
+        inputs.push_back(value);
+        continue;
+      }
       Value input = entryAlloca(rewriter, op.getLoc(), value.getType(), 1,
                                 storage->alignment);
       LLVM::StoreOp::create(rewriter, op.getLoc(), value, input,
@@ -1221,7 +1258,8 @@ private:
 
 void populateManagedReferenceToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
-    const llvm::DataLayout &dataLayout, uint64_t stateBitCount) {
+    const llvm::DataLayout &dataLayout, uint64_t stateBitCount,
+    const LocalStorageLowering *locals) {
   MLIRContext *context = patterns.getContext();
   patterns.add<VPIFrameBindConversion>(converter, context);
   patterns.add<ArgumentRefFromRefConversion, ArgumentRefFromManagedConversion,
@@ -1248,7 +1286,8 @@ void populateManagedReferenceToLLVMConversionPatterns(
   patterns.add<ArgumentRefLoadConversion, ArgumentRefStoreConversion>(
       converter, context, dataLayout, stateBitCount);
   patterns.add<ManagedBitsDynStoreConversion>(converter, context);
-  patterns.add<ManagedLoadConversion, ManagedStoreConversion,
+  patterns.add<ManagedLoadConversion>(converter, context, dataLayout, locals);
+  patterns.add<ManagedStoreConversion,
                ManagedNBAConversion<sim::SimManagedNBAEnqueueOp>,
                ManagedNBAConversion<sim::SimManagedNBAEnqueueMaskedOp>,
                ReferencePathNBAConversion>(converter, context, dataLayout);
