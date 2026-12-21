@@ -1,13 +1,13 @@
 // RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' -o %t.talos.mlir
-// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3 observed-kernels=false' | FileCheck %s
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='$concurrent_revoke'
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3 observed-kernels=false' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
 // cover property a |-> ((b or c) or (b and c)); the third trace is
 // subsumed and a false antecedent still executes the pass action.
 // a |=> (b ##[1:2] c)
 // disable iff (rst) ((a or b) |=> c), with an observable weak-EOS
-// pass whose queued callback must remain epoch-protected.
+// pass action.
 // disable iff (rst) (b ##[1:2] c)
 // disable iff (rst) (b or c): no live state word is required.
 // cover property (a or b) |=> (b or c). The matched-history word
@@ -40,10 +40,8 @@
 // CHECK-NOT: simulation.spawn @unit_0.fork
 // Nonoverlap first stores a bit-0 obligation, then independently advances the
 // two ranged exact traces. IEEE 1800-2023 16.12: the Active disable canceller
-// clears both exact trace states before Observed (it has no epoch argument),
-// the Reactive revoker revokes queued reports only for a transition the
-// canceller has not serviced, and the clock path checks the unsampled level
-// before sampling.
+// clears both exact trace states before Observed, and the clock path checks the
+// unsampled level before sampling.
 // CHECK-LABEL: simulation.func private @unit_1.$concurrent_cancel.34(
 // CHECK-SAME: %arg5: !simulation.ref<i64>
 // CHECK-SAME: ) <{
@@ -57,30 +55,15 @@
 // CHECK-NEXT: simulation.ref.store [[CANCEL_ZERO1]] to %arg5
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_1.$concurrent_revoke.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[U1_PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[U1_REVOKE_EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[U1_BIT:%.*]] = arith.extui [[U1_PENDING]] : i1 to i64
-// CHECK: [[U1_REVOKE_NEXT:%.*]] = arith.addi [[U1_REVOKE_EPOCH]], [[U1_BIT]]
-// CHECK: simulation.ref.store [[U1_REVOKE_NEXT]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_report.34.weak(
 // CHECK-SAME: simulation.concurrent_eos_report
-// CHECK: simulation.ref.load %arg1
-// CHECK: arith.cmpi eq
+// CHECK-NOT: arith.cmpi
 // CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos.34.weak(
 // CHECK-SAME: schedule.concurrent_eos_coordinator
 // CHECK: [[EOS_ALT0:%.*]] = simulation.ref.load %arg1
 // CHECK: [[EOS_ALT1:%.*]] = simulation.ref.load %arg2
 // CHECK: [[EOS_LIVE:%.*]] = arith.ori [[EOS_ALT0]], [[EOS_ALT1]]
-// CHECK: [[EOS_EPOCH2:%.*]] = simulation.ref.load %arg3
-// CHECK-NEXT: simulation.spawn @unit_1.$concurrent_eos_report.34.weak(%arg0, %arg3, [[EOS_EPOCH2]])
-// CHECK: [[EOS_EPOCH1:%.*]] = simulation.ref.load %arg3
-// CHECK-NEXT: simulation.spawn @unit_1.$concurrent_eos_report.34.weak(%arg0, %arg3, [[EOS_EPOCH1]])
-// CHECK: [[EOS_EPOCH0:%.*]] = simulation.ref.load %arg3
-// CHECK-NEXT: simulation.spawn @unit_1.$concurrent_eos_report.34.weak(%arg0, %arg3, [[EOS_EPOCH0]])
+// CHECK-COUNT-3: simulation.spawn @unit_1.$concurrent_eos_report.34.weak(%arg0)
 // CHECK-NOT: simulation.spawn @unit_1.$concurrent_eos_report.34.weak
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: home_region = 8 : i32
@@ -90,16 +73,15 @@
 // CHECK-SAME: simulation.branching_consequent_nonoverlapped
 // CHECK-SAME: simulation.end_of_simulation_strength = "weak"
 // CHECK-SAME: simulation.strong_weak_monitor
-// CHECK-COUNT-3: simulation.ref.alloc
+// CHECK-COUNT-2: simulation.ref.alloc
 // CHECK-NOT: simulation.ref.alloc
 // CHECK: [[U1_CANCEL:%.*]] = simulation.spawn @unit_1.$concurrent_cancel.34
-// CHECK: simulation.spawn @unit_1.$concurrent_revoke.34{{.*}}[[U1_CANCEL]]
 // CHECK: simulation.spawn @unit_1.$concurrent_eos.34.weak
 // CHECK: simulation.suspend.edge posedge
 // CHECK-SAME: resume_region = 8 : i32
 // CHECK: simulation.ref.load %arg5
-// CHECK: cf.cond_br
-// CHECK: ^bb{{[0-9]+}}([[STATE0_REF:%[0-9]+]]: !simulation.ref<i64>, [[STATE1_REF:%[0-9]+]]: !simulation.ref<i64>):
+// CHECK: cf.cond_br {{.*}}, ^{{bb[0-9]+}}({{.*}}), ^[[EVALUATE:bb[0-9]+]](
+// CHECK: ^[[EVALUATE]]([[STATE0_REF:%[0-9]+]]: !simulation.ref<i64>, [[STATE1_REF:%[0-9]+]]: !simulation.ref<i64>):
 // CHECK: [[A_SAMPLE_1:%.*]] = simulation.assert.sampled_read %arg0 from %arg2
 // CHECK: [[A_MATCH_1:%.*]] = simulation.logic.is_true [[A_SAMPLE_1]]
 // CHECK: [[STATE0:%.*]] = simulation.ref.load [[STATE0_REF]]
@@ -121,12 +103,12 @@
 // CHECK: [[NEXT1:%.*]] = arith.ori [[NEXT1_BASE]], {{%.*}} : i64
 // CHECK: simulation.ref.store [[NEXT0]] to [[NEXT0_REF:%[0-9]+]]
 // CHECK: simulation.ref.store [[NEXT1]] to [[NEXT1_REF:%[0-9]+]]
-// CHECK: cf.br {{.*}}({{%[0-9]+}}, [[NEXT0_REF]], [[NEXT1_REF]] : {{.*}}) {{.*}}simulation.branching_consequent_backedge
+// CHECK: cf.br {{.*}}([[NEXT0_REF]], [[NEXT1_REF]] : {{.*}}) {{.*}}simulation.branching_consequent_backedge
 // A same-endpoint branching antecedent owns matched history and two independent
 // nonoverlapped consequent channels. IEEE 1800-2023 16.12: its Active disable
-// canceller clears all three state words before Observed; its Reactive revoker
-// advances the epoch only for a transition the canceller has not serviced, and
-// the weak-EOS pass reloads that epoch so a queued callback becomes stale.
+// canceller clears all three state words before Observed. The weak-EOS pass
+// report has no disable guard, since a disable after an attempt ended does not
+// cancel it.
 // CHECK-LABEL: simulation.func private @unit_2.$concurrent_cancel.51(
 // CHECK-SAME: %arg4: !simulation.ref<i64>
 // CHECK-SAME: %arg5: !simulation.ref<i64>
@@ -143,35 +125,20 @@
 // CHECK-NOT: simulation.ref.store {{.*}} to %arg{{[4-6]}}
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_2.$concurrent_revoke.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[ANT_PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[ANT_REVOKE_EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[ANT_BIT:%.*]] = arith.extui [[ANT_PENDING]] : i1 to i64
-// CHECK: [[ANT_REVOKE_NEXT:%.*]] = arith.addi [[ANT_REVOKE_EPOCH]], [[ANT_BIT]]
-// CHECK: simulation.ref.store [[ANT_REVOKE_NEXT]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_2.$concurrent_eos_branch_report.51.pass(
-// CHECK-SAME: %arg3: !simulation.ref<i64>
-// CHECK-SAME: %arg4: i64
 // CHECK-SAME: simulation.branching_antecedent_eos_report
-// CHECK: [[EOS_CURRENT_EPOCH:%.*]] = simulation.ref.load %arg3
-// CHECK: [[EOS_EPOCH_VALID:%.*]] = arith.cmpi eq, [[EOS_CURRENT_EPOCH]], %arg4
-// CHECK: cf.cond_br [[EOS_EPOCH_VALID]],
+// CHECK-NOT: arith.cmpi
 // CHECK-LABEL: simulation.func private @unit_2.$concurrent_eos_branch.51(
 // CHECK-SAME: %arg1: !simulation.ref<i64>
 // CHECK-SAME: %arg2: !simulation.ref<i64>
 // CHECK-SAME: %arg3: !simulation.ref<i64>
-// CHECK-SAME: %arg6: !simulation.ref<i64>
 // CHECK-SAME: simulation.branching_antecedent_eos_coalescer
 // CHECK: simulation.ref.load %arg1
 // CHECK: simulation.ref.load %arg2
 // CHECK: simulation.ref.load %arg3
 // CHECK-NOT: simulation.ref.load %arg{{[1-3]}}
 // CHECK: cf.cond_br [[EOS_WEAK_PASS:%.*]], {{.*}} {simulation.branching_antecedent_eos_result = "pass"{{.*}}}
-// CHECK: [[EOS_EXPECTED_EPOCH:%.*]] = simulation.ref.load %arg6
-// CHECK: simulation.spawn @unit_2.$concurrent_eos_branch_report.51.pass({{.*}}%arg6, [[EOS_EXPECTED_EPOCH]])
+// CHECK: simulation.spawn @unit_2.$concurrent_eos_branch_report.51.pass(%arg0, %arg4, %arg5)
 // CHECK-NOT: simulation.spawn @unit_2.$concurrent_eos_branch_report.51.pass
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-SAME: simulation.branching_antecedent_alternatives = 2 : i64
@@ -179,10 +146,9 @@
 // CHECK-SAME: simulation.branching_antecedent_eos_coalescer
 // CHECK-SAME: simulation.branching_antecedent_match_channels = 2 : i64
 // CHECK-SAME: simulation.branching_antecedent_monitor
-// CHECK-COUNT-4: simulation.ref.alloc
+// CHECK-COUNT-3: simulation.ref.alloc
 // CHECK-NOT: simulation.ref.alloc
 // CHECK: [[ANT_CANCEL:%.*]] = simulation.spawn @unit_2.$concurrent_cancel.51
-// CHECK: simulation.spawn @unit_2.$concurrent_revoke.51{{.*}}[[ANT_CANCEL]]
 // CHECK: simulation.spawn @unit_2.$concurrent_eos_branch.51
 // CHECK: simulation.suspend.edge posedge
 // CHECK: simulation.ref.load %arg5
@@ -202,25 +168,15 @@
 // CHECK-NEXT: simulation.ref.store [[SEQ_ZERO1]] to %arg5
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_3.$concurrent_revoke.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[SEQ_PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[SEQ_REVOKE_EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[SEQ_BIT:%.*]] = arith.extui [[SEQ_PENDING]] : i1 to i64
-// CHECK: [[SEQ_REVOKE_NEXT:%.*]] = arith.addi [[SEQ_REVOKE_EPOCH]], [[SEQ_BIT]]
-// CHECK: simulation.ref.store [[SEQ_REVOKE_NEXT]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK-SAME: simulation.branching_sequence_alternatives = 2 : i64
 // CHECK-SAME: simulation.branching_sequence_monitor
 // CHECK: simulation.suspend.edge posedge
 // CHECK: simulation.ref.load %arg4
 // CHECK: cf.cond_br
-// The all-one-age form has no alternative state captures. Its Active
-// canceller has no state to clear and no epoch, the Reactive revoker still
-// advances the epoch (IEEE 1800-2023 16.12), and the monitor level-gates both
-// predicates.
+// The all-one-age form has no alternative state captures. Its Active canceller
+// has no state to clear, and the monitor level-gates both predicates
+// (IEEE 1800-2023 16.12).
 // CHECK-LABEL: simulation.func private @unit_4.$concurrent_cancel.83(
 // CHECK-SAME: %arg3: i1
 // CHECK-SAME: ) <{
@@ -228,20 +184,10 @@
 // CHECK-SAME: schedule.concurrent_cancel
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_4.$concurrent_revoke.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[ALL_PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[ALL_REVOKE_EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[ALL_BIT:%.*]] = arith.extui [[ALL_PENDING]] : i1 to i64
-// CHECK: [[ALL_REVOKE_NEXT:%.*]] = arith.addi [[ALL_REVOKE_EPOCH]], [[ALL_BIT]]
-// CHECK: simulation.ref.store [[ALL_REVOKE_NEXT]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-SAME: simulation.branching_sequence_alternatives = 2 : i64
 // CHECK-SAME: simulation.branching_sequence_monitor
 // CHECK: [[ALL_CANCEL:%.*]] = simulation.spawn @unit_4.$concurrent_cancel.83
-// CHECK: simulation.spawn @unit_4.$concurrent_revoke.83{{.*}}[[ALL_CANCEL]]
 // CHECK: simulation.suspend.edge posedge
 // CHECK: simulation.ref.load %arg4
 // CHECK: cf.cond_br

@@ -194,37 +194,28 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 
 // Match-call arguments are captured after each preceding local assignment.
 // The first combines its current local with sampled nonlocal b; the second
-// captures b directly. Both calls are independently guarded by the Disable
-// and Kill epochs before their observable effect, just like action reports.
-// LOWER: simulation.func private @[[MATCH_CALL_0:[^(]+]](%arg0: !simulation.context {{.*}}, %arg1: !simulation.logic<1> {{.*}}, %arg2: !simulation.ref<i64> {{.*}}, %arg3: i64 {{.*}}, %arg4: !simulation.ref<i64> {{.*}}, %arg5: i64
+// captures b directly. Both calls are independently guarded by the Kill epoch
+// before their observable effect, just like action reports. disable iff adds
+// no guard (IEEE 1800-2023 16.12).
+// LOWER: simulation.func private @[[MATCH_CALL_0:[^(]+]](%arg0: !simulation.context {{.*}}, %arg1: !simulation.logic<1> {{.*}}, %arg2: !simulation.ref<i64> {{.*}}, %arg3: i64
 // LOWER-SAME: domain = 0 : i32
 // LOWER-SAME: home_region = 10 : i32
 // LOWER-SAME: schedule.detached_controls
 // LOWER-SAME: simulation.concurrent_match_call
 // LOWER: %[[CALL0_KILL:.*]] = simulation.assert.kill_epoch %arg0 assertion 101 {simulation.concurrent_match_call_kill_epoch}
-// LOWER: %[[KILL0_CURRENT:.*]] = arith.cmpi eq, %[[CALL0_KILL]], %arg5
-// LOWER: cf.cond_br %[[KILL0_CURRENT]], ^[[CHECK0_DISABLE:bb[0-9]+]], ^[[KILL0_CANCELED:bb[0-9]+]]
-// LOWER: ^[[CHECK0_DISABLE]]:
-// LOWER: %[[CALL0_DISABLE:.*]] = simulation.ref.load %arg2
-// LOWER: %[[DISABLE0_CURRENT:.*]] = arith.cmpi eq, %[[CALL0_DISABLE]], %arg3
-// LOWER: cf.cond_br %[[DISABLE0_CURRENT]], ^[[CALL0_BODY:bb[0-9]+]], ^[[DISABLE0_CANCELED:bb[0-9]+]]
+// LOWER: %[[KILL0_CURRENT:.*]] = arith.cmpi eq, %[[CALL0_KILL]], %arg3
+// LOWER: cf.cond_br %[[KILL0_CURRENT]], ^[[CALL0_BODY:bb[0-9]+]], ^[[KILL0_CANCELED:bb[0-9]+]]
 // LOWER: ^[[CALL0_BODY]]:
 // LOWER-NOT: simulation.assert.sampled_read
 // LOWER: simulation.display %arg0 {{.*}}(%arg1)
-// LOWER: ^[[DISABLE0_CANCELED]]:
-// LOWER: simulation.return
 // LOWER: ^[[KILL0_CANCELED]]:
 // LOWER: simulation.return
 
-// LOWER: simulation.func private @[[MATCH_CALL_1:[^(]+]](%arg0: !simulation.context {{.*}}, %arg1: !simulation.logic<1> {{.*}}, %arg2: !simulation.ref<i64> {{.*}}, %arg3: i64 {{.*}}, %arg4: !simulation.ref<i64> {{.*}}, %arg5: i64
+// LOWER: simulation.func private @[[MATCH_CALL_1:[^(]+]](%arg0: !simulation.context {{.*}}, %arg1: !simulation.logic<1> {{.*}}, %arg2: !simulation.ref<i64> {{.*}}, %arg3: i64
 // LOWER-SAME: simulation.concurrent_match_call
 // LOWER: %[[CALL1_KILL:.*]] = simulation.assert.kill_epoch %arg0 assertion 101 {simulation.concurrent_match_call_kill_epoch}
-// LOWER: %[[KILL1_CURRENT:.*]] = arith.cmpi eq, %[[CALL1_KILL]], %arg5
-// LOWER: cf.cond_br %[[KILL1_CURRENT]], ^[[CHECK1_DISABLE:bb[0-9]+]], ^{{.*}}
-// LOWER: ^[[CHECK1_DISABLE]]:
-// LOWER: %[[CALL1_DISABLE:.*]] = simulation.ref.load %arg2
-// LOWER: %[[DISABLE1_CURRENT:.*]] = arith.cmpi eq, %[[CALL1_DISABLE]], %arg3
-// LOWER: cf.cond_br %[[DISABLE1_CURRENT]], ^[[CALL1_BODY:bb[0-9]+]], ^{{.*}}
+// LOWER: %[[KILL1_CURRENT:.*]] = arith.cmpi eq, %[[CALL1_KILL]], %arg3
+// LOWER: cf.cond_br %[[KILL1_CURRENT]], ^[[CALL1_BODY:bb[0-9]+]], ^{{.*}}
 // LOWER: ^[[CALL1_BODY]]:
 // LOWER-NOT: simulation.assert.sampled_read
 // LOWER: simulation.display %arg0 {{.*}}(%arg1)
@@ -236,11 +227,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // LOWER-NEXT: simulation.func private @[[MATCH_CHAIN:[^(]+]](
 // LOWER-SAME: home_region = 10 : i32
 // LOWER-SAME: simulation.concurrent_match_call_chain
-// LOWER: %[[CALL0_PROCESS:.*]] = simulation.spawn @[[MATCH_CALL_0]](%arg0, %arg1, %arg2, %arg3, %arg4, %arg5)
+// LOWER: %[[CALL0_PROCESS:.*]] = simulation.spawn @[[MATCH_CALL_0]](%arg0, %arg1, %arg2, %arg3)
 // LOWER-NEXT: simulation.suspend.await %[[CALL0_PROCESS]] to ^[[CALL1_START:bb[0-9]+]]
 // LOWER-SAME: resume_region = 10 : i32
 // LOWER: ^[[CALL1_START]]:
-// LOWER-NEXT: simulation.spawn @[[MATCH_CALL_1]](%arg0, %arg6, %arg7, %arg8, %arg9, %arg10)
+// LOWER-NEXT: simulation.spawn @[[MATCH_CALL_1]](%arg0, %arg4, %arg5, %arg6)
 // LOWER-NEXT: simulation.return
 
 // Each of the two locals owns a cell at every one of the three sequence ages.
@@ -248,19 +239,18 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // LOWER: %[[INITIAL_KILL:.*]] = simulation.assert.kill_epoch %arg0 assertion 101 {simulation.concurrent_kill_epoch}
 // LOWER-NEXT: %[[KILL_EPOCH:.*]] = simulation.ref.alloc %[[INITIAL_KILL]] {simulation.concurrent_kill_epoch_storage}
 // LOWER-NEXT: %[[STATE:.*]] = simulation.ref.alloc {{.*}} -> !simulation.ref<i64>
-// LOWER: %[[DISABLE_EPOCH:.*]] = simulation.ref.alloc {{.*}} -> !simulation.ref<i64>
+// LOWER-NOT: simulation.ref.alloc {{.*}} -> !simulation.ref<i64>
 // LOWER-COUNT-6: simulation.ref.alloc {{.*}} -> !simulation.ref<!simulation.logic<1>>
 // LOWER: simulation.suspend.edge posedge
 // LOWER-SAME: resume_region = 8 : i32
 
 // A true disable condition cancels the sampled attempt before predicates or
-// local initializers execute, and advances the report-cancellation epoch.
+// local initializers execute.
 // LOWER: %[[DISABLE:.*]] = simulation.ref.load %arg4
 // LOWER: %[[DISABLED:.*]] = simulation.logic.is_true %[[DISABLE]]
 // LOWER: cf.cond_br %[[DISABLED]], ^[[CANCEL:bb[0-9]+]], ^[[EVALUATE:bb[0-9]+]]
 // LOWER: ^[[CANCEL]]:
 // LOWER: simulation.ref.store {{.*}} to %[[STATE]]
-// LOWER: arith.addi
 // LOWER: ^[[EVALUATE]]:
 // LOWER: simulation.spawn @[[PASS_CALLBACK]]
 
@@ -283,13 +273,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // LOWER-NOT: simulation.display
 // LOWER: %[[MATCH_B0:.*]] = simulation.assert.sampled_read %arg0 from %arg3
 // LOWER-NEXT: %[[MATCH_ARG0:.*]] = simulation.logic.binary xor %[[MATCH_X]], %[[MATCH_B0]]
-// LOWER-NEXT: %[[MATCH0_DISABLE_EPOCH:.*]] = simulation.ref.load %[[DISABLE_EPOCH]]
 // LOWER-NEXT: %[[MATCH0_KILL_EPOCH:.*]] = simulation.ref.load %[[KILL_EPOCH]]
 // LOWER-NEXT: %[[MATCH_X_2:.*]] = simulation.logic.unary logical_not %[[MATCH_X]]
 // LOWER-NEXT: %[[MATCH_B1:.*]] = simulation.assert.sampled_read %arg0 from %arg3
-// LOWER-NEXT: %[[MATCH1_DISABLE_EPOCH:.*]] = simulation.ref.load %[[DISABLE_EPOCH]]
 // LOWER-NEXT: %[[MATCH1_KILL_EPOCH:.*]] = simulation.ref.load %[[KILL_EPOCH]]
-// LOWER-NEXT: simulation.spawn @[[MATCH_CHAIN]](%arg0, %[[MATCH_ARG0]], %[[DISABLE_EPOCH]], %[[MATCH0_DISABLE_EPOCH]], %[[KILL_EPOCH]], %[[MATCH0_KILL_EPOCH]], %[[MATCH_B1]], %[[DISABLE_EPOCH]], %[[MATCH1_DISABLE_EPOCH]], %[[KILL_EPOCH]], %[[MATCH1_KILL_EPOCH]])
+// LOWER-NEXT: simulation.spawn @[[MATCH_CHAIN]](%arg0, %[[MATCH_ARG0]], %[[KILL_EPOCH]], %[[MATCH0_KILL_EPOCH]], %[[MATCH_B1]], %[[KILL_EPOCH]], %[[MATCH1_KILL_EPOCH]])
 // LOWER-NOT: simulation.spawn @[[PASS_CALLBACK]]
 // LOWER: simulation.ref.store %[[MATCH_X_2]] to %[[X_AGE1:.*]]
 // LOWER-NEXT: simulation.ref.store %[[INIT_X]] to %[[Y_AGE1:.*]]

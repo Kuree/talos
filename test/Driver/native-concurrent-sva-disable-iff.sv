@@ -54,8 +54,9 @@ module native_concurrent_sva_disable_iff;
   cover property (nba_hit) nba_default = nba_default + 1;
 
   // This callback is source-ordered before the following callbacks. Its
-  // Reactive reset transition must invalidate results that were already
-  // queued by Observed evaluation, without affecting an unrelated disable.
+  // Reactive reset transition comes after the attempts below ended in
+  // Observed, so none of them is disabled: 16.12 counts the disable condition
+  // up to the end of the attempt, and 16.9.4 shows it for assertion a3.
   cover property (disable iff (other_disable) queued_hit) begin
     reset_driver = reset_driver + 1;
     explicit_disable = 1;
@@ -162,11 +163,9 @@ module native_concurrent_sva_disable_iff;
       rst_n = 1;
     end
 
-    // Queue all four results in Observed. The first Reactive action pulses the
-    // two real disables; only the unrelated fourth action may survive. Repeat
-    // the pulse after the cancellation observers rearm. The multi-signal
-    // disable also proves each source-ordered publication observes canonical
-    // state through that transition, not the generated plane's future value.
+    // Queue all results in Observed. The first Reactive action pulses the real
+    // disables, too late to cancel any of them. Repeat the pulse after the
+    // cancellation observers rearm.
     #1 queued_hit = 1;
     #1 clk = 1;
     #1 begin clk = 0; queued_hit = 0; end
@@ -186,7 +185,7 @@ module native_concurrent_sva_disable_iff;
   end
 endmodule
 
-// CHECK: initial=00 cancel=00 unrelated=1 x=11 z=11 recover=11 before=00 nba=00 queued=2002 complex=0
+// CHECK: initial=00 cancel=00 unrelated=1 x=11 z=11 recover=11 before=00 nba=00 queued=2222 complex=2
 // SIM-DAG: schedule.concurrent_cancel
 // SIM-DAG: schedule.concurrent_cancel_observer
 // SIM-DAG: simulation.suspend.observe

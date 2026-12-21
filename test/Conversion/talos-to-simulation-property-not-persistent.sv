@@ -1,5 +1,5 @@
 // RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' -o %t.talos.mlir
-// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' -o %t.threaded
@@ -106,9 +106,8 @@
 // CHECK: simulation.spawn @unit_7.fork.117.1.1
 // CHECK: simulation.spawn @unit_7.fork.117.0.0
 // IEEE 1800-2023 16.12: the Active canceller clears the aggregate count before
-// Observed; the Reactive revoker advances the epoch only for a transition the
-// canceller has not serviced. The negated EOS callback reloads that epoch so a
-// stale queued success cannot execute.
+// Observed. A disable after an attempt ended does not cancel it, so the negated
+// EOS callback has no disable guard.
 // CHECK-LABEL: simulation.func private @unit_8.$concurrent_cancel.
 // CHECK-SAME: %arg4: !simulation.ref<i64>
 // CHECK-SAME: ) <{
@@ -116,25 +115,14 @@
 // CHECK: simulation.ref.store {{.*}} to %arg4
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_8.$concurrent_revoke.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[REVOKE_EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[BIT:%.*]] = arith.extui [[PENDING]] : i1 to i64
-// CHECK: [[NEXT_EPOCH:%.*]] = arith.addi [[REVOKE_EPOCH]], [[BIT]]
-// CHECK: simulation.ref.store [[NEXT_EPOCH]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_8.$concurrent_eos_count.
-// CHECK: [[EPOCH:%.*]] = simulation.ref.load %arg2
-// CHECK: simulation.spawn @unit_8.fork.{{[0-9]+}}.0.0(%arg0, %arg2, [[EPOCH]])
+// CHECK: simulation.spawn @unit_8.fork.{{[0-9]+}}.0.0(%arg0)
 // CHECK-LABEL: simulation.func private @unit_8(
 // CHECK-SAME: simulation.end_of_simulation_strength = "weak"
 // CHECK-SAME: simulation.negated_operand_end_of_simulation_strength = "strong"
 // CHECK-SAME: simulation.persistent_unary_kind = "s_eventually"
 // CHECK-SAME: simulation.temporal_property_negation
 // CHECK: [[CANCEL:%.*]] = simulation.spawn @unit_8.$concurrent_cancel.
-// CHECK: simulation.spawn @unit_8.$concurrent_revoke.{{.*}}[[CANCEL]]
 // CHECK: simulation.spawn @unit_8.$concurrent_eos_count.
 // An immature ranged-strong-eventuality attempt remains vacuous through not,
 // but its successful cover-property evaluation still executes the pass

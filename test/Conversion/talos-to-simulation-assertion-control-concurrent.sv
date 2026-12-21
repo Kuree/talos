@@ -117,23 +117,21 @@
 // CHECK: [[ABORTED]]:
 // CHECK: arith.andi [[ABORT_STATE]],
 // CHECK: cf.cond_br [[ABORT_ENABLE]],
-// A report guarded by both disable iff and Kill receives each reference
-// immediately followed by its scheduled epoch value. This ordering is part of
-// the outlined callback ABI and must also be preserved by every spawn.
+// A report of an assertion with both disable iff and Kill receives the Kill
+// reference immediately followed by its scheduled epoch value. This ordering is
+// part of the outlined callback ABI and must also be preserved by every spawn.
+// disable iff adds no guard to the report (IEEE 1800-2023 16.12).
 // CHECK-LABEL: simulation.func private @unit_10.fork.{{[0-9.]+}}(
 // CHECK-SAME: %arg5: !simulation.ref<i64>
 // CHECK-SAME: %arg6: i64
-// CHECK-SAME: %arg7: !simulation.ref<i64>
-// CHECK-SAME: %arg8: i64
 // CHECK: [[REPORT_KILL:%.*]] = simulation.assert.kill_epoch
-// CHECK: arith.cmpi eq, [[REPORT_KILL]], %arg8 : i64
-// CHECK: [[REPORT_DISABLE:%.*]] = simulation.ref.load %arg5
-// CHECK: arith.cmpi eq, [[REPORT_DISABLE]], %arg6 : i64
-// Disable is tested first and still clears live state/advances its epoch. The
+// CHECK: arith.cmpi eq, [[REPORT_KILL]], %arg6 : i64
+// CHECK-NOT: arith.cmpi
+// Disable is tested first and still clears live state. The
 // assertion-control query occurs only on the non-disabled edge.
 // CHECK-LABEL: simulation.func private @unit_10(
 // CHECK: simulation.suspend.edge {{.*}} to [[DISABLE_SAMPLE:\^bb[0-9]+]]
-// CHECK: [[DISABLE_SAMPLE]]([[KILL_REF:%[0-9]+]]: !simulation.ref<i64>, [[LIVE_REF:%[0-9]+]]: !simulation.ref<i64>, [[DISABLE_REF:%[0-9]+]]: !simulation.ref<i64>):
+// CHECK: [[DISABLE_SAMPLE]]([[KILL_REF:%[0-9]+]]: !simulation.ref<i64>, [[LIVE_REF:%[0-9]+]]: !simulation.ref<i64>):
 // CHECK: simulation.logic.is_true
 // CHECK: cf.cond_br {{.*}}, [[DISABLED:\^bb[0-9]+]]{{.*}}, [[CONTROLLED:\^bb[0-9]+]]
 // CHECK: [[DISABLED]]{{.*}}:
@@ -143,9 +141,8 @@
 // CHECK: simulation.assert.kill_epoch {{.*}} {simulation.concurrent_kill_epoch_check}
 // CHECK: [[DISABLE_ENABLE:%.*]] = simulation.assert.enabled
 // CHECK: arith.andi {{.*}}, [[DISABLE_ENABLE]] {simulation.concurrent_attempt_start} : i1
-// CHECK: [[DISABLE_EXPECTED:%.*]] = simulation.ref.load [[DISABLE_REF]]
 // CHECK: [[KILL_EXPECTED:%.*]] = simulation.ref.load [[KILL_REF]]
-// CHECK: simulation.spawn @unit_10.fork.{{[0-9.]+}}({{.*}}, [[DISABLE_REF]], [[DISABLE_EXPECTED]], [[KILL_REF]], [[KILL_EXPECTED]])
+// CHECK: simulation.spawn @unit_10.fork.{{[0-9.]+}}({{.*}}, [[KILL_REF]], [[KILL_EXPECTED]])
 // A multi-clock coordinator admits source tokens only while enabled. Once
 // admitted, its bounded ##1 count remains live if Off is applied before the
 // destination occurrence; only the final report remains detached.

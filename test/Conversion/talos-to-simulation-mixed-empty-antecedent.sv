@@ -1,7 +1,7 @@
 // RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' -o %t.talos.mlir
-// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=O0
-// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3 observed-kernels=false' | FileCheck %s
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3 observed-kernels=false' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
 // `a[*0:1] |=> b` evaluates the empty match's consequent on the current tick
@@ -91,8 +91,8 @@
 // CHECK-NOT: @unit_3.$concurrent_eos
 // IEEE 1800-2023 16.12: the Active canceller owns the antecedent and both
 // relative consequent channels and clears all three temporal cells before
-// Observed. The Reactive revoker increments the epoch only for a transition
-// the canceller has not serviced, suppressing queued live/EOS reports.
+// Observed. A disable after an attempt ended does not cancel its queued
+// live or EOS report.
 // CHECK-LABEL: simulation.func private @unit_4.$concurrent_cancel.
 // CHECK-SAME: %arg6: !simulation.ref<i64>
 // CHECK-SAME: ) <{
@@ -101,20 +101,10 @@
 // CHECK-COUNT-3: simulation.ref.store {{%.*}} to %arg{{[4-6]}}
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_4.$concurrent_revoke.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[BIT:%.*]] = arith.extui [[PENDING]] : i1 to i64
-// CHECK: [[NEXT_EPOCH:%.*]] = arith.addi [[EPOCH]], [[BIT]]
-// CHECK: simulation.ref.store [[NEXT_EPOCH]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-SAME: simulation.branching_antecedent_result_horizon = 3 : i64
 // CHECK-SAME: simulation.mixed_empty_antecedent_nonoverlap
-// CHECK: [[CANCEL:%.*]] = simulation.spawn @unit_4.$concurrent_cancel.
-// CHECK: simulation.spawn @unit_4.$concurrent_revoke.{{.*}}[[CANCEL]]
+// CHECK: simulation.spawn @unit_4.$concurrent_cancel.
 // CHECK: simulation.spawn @unit_4.$concurrent_eos_branch.
 
 `timescale 1ns / 1ns

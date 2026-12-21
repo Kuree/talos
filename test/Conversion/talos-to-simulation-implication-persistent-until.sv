@@ -1,5 +1,5 @@
 // RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' -o %t.talos.mlir
-// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
@@ -85,9 +85,8 @@
 // CHECK: simulation.spawn @unit_3.fork.{{[0-9]+}}.0.0
 // CHECK-NOT: simulation.spawn @unit_3.fork
 // IEEE 1800-2023 16.12: the Active canceller clears the live and handoff cells
-// before Observed; the Reactive revoker advances the callback epoch only for a
-// transition the canceller has not serviced. The repeated direct `a` reference
-// still shares one sampled truth value.
+// before Observed. A disable after an attempt ended does not cancel it. The
+// repeated direct `a` reference still shares one sampled truth value.
 // CHECK-LABEL: simulation.func private @unit_4.$concurrent_cancel.
 // CHECK-SAME: %arg5: !simulation.ref<i64>
 // CHECK-SAME: ) <{
@@ -96,26 +95,16 @@
 // CHECK: simulation.ref.store {{.*}} to %arg5
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_4.$concurrent_revoke.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[BIT:%.*]] = arith.extui [[PENDING]] : i1 to i64
-// CHECK: [[NEXT_EPOCH:%.*]] = arith.addi [[EPOCH]], [[BIT]]
-// CHECK: simulation.ref.store [[NEXT_EPOCH]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_4.$concurrent_eos_count.
-// CHECK-COUNT-3: simulation.ref.load
+// CHECK-COUNT-2: simulation.ref.load
 // CHECK-NOT: simulation.ref.load
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-SAME: simulation.persistent_until_inclusive
 // CHECK-SAME: simulation.persistent_until_nonoverlapped
-// CHECK-COUNT-2: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
+// CHECK-COUNT-1: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK-NOT: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK: [[DISABLE_HANDOFF:%.*]] = simulation.ref.alloc %{{.*}} {simulation.persistent_implication_handoff}
 // CHECK: [[CANCEL:%.*]] = simulation.spawn @unit_4.$concurrent_cancel.{{.*}}({{.*}}[[DISABLE_HANDOFF]]
-// CHECK: simulation.spawn @unit_4.$concurrent_revoke.{{.*}}[[CANCEL]]
 // CHECK: simulation.spawn @unit_4.$concurrent_eos_count.{{.*}}({{.*}}[[DISABLE_HANDOFF]]
 // CHECK-COUNT-2: simulation.assert.sampled_read
 // CHECK-NOT: simulation.assert.sampled_read

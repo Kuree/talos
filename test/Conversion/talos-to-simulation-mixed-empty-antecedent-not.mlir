@@ -1,5 +1,5 @@
-// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
-// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3 observed-kernels=false' | FileCheck %s
+// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='$concurrent_revoke'
+// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3 observed-kernels=false' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' --emit-bytecode -o /dev/null
 module {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {
@@ -271,19 +271,17 @@ module {
 // CHECK-NOT: simulation.spawn @unit_2.fork.58.0.0
 
 // A multi-age mixed antecedent and multi-age consequent retain every state
-// cell under disable. EOS selects only the negated weak failure action and
-// reloads the captured epoch before dispatch.
+// cell under disable. EOS selects only the negated weak failure action. A
+// disable after an attempt ended does not cancel it (IEEE 1800-2023 16.12), so
+// the queued report has no disable guard.
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_cancel.74
 // CHECK-COUNT-4: simulation.ref.store {{.*}} : i64, !simulation.ref<i64>
 // CHECK-NOT: simulation.ref.store
-// CHECK: simulation.ref.load
-// CHECK: arith.addi
-// CHECK: simulation.ref.store
-// CHECK-NOT: simulation.ref.store
+// CHECK-NOT: arith.addi
 // CHECK-NOT: @unit_3.$concurrent_eos_branch_report.74.pass
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_eos_branch_report.74.fail
-// CHECK: simulation.ref.load
-// CHECK: arith.cmpi eq
+// CHECK-NOT: arith.cmpi
+// CHECK: simulation.return
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_eos_branch.74
 // CHECK: simulation.branching_antecedent_eos_result = "fail"
 // CHECK: simulation.branching_antecedent_eos_source_age = 3 : i64

@@ -458,7 +458,7 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
            llvm::zip_equal(info.report->captures, info.captureIndices)) {
         Value argument = coordinator.getBody().front().getArgument(index);
         operands.push_back(argument);
-        if (capture == disableEpoch || capture == killEpochStorage)
+        if (capture == killEpochStorage)
           operands.push_back(sim::SimRefLoadOp::create(
               reportBuilder, info.report->location, stateType, argument));
       }

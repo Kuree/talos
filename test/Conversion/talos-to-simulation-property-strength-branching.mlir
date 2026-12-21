@@ -186,14 +186,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // Strong branching EOS unions the two alternative state words. The two
 // possible live ages produce two report sites, not one site per alternative.
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_cancel.11(
-// Two alternative states plus one disable epoch are cleared/advanced.
-// CHECK-COUNT-3: simulation.ref.store
+// Two alternative states are cleared.
+// CHECK-COUNT-2: simulation.ref.store
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_eos_report.11.strong(
-// CHECK-SAME: %[[EPOCH_REF:arg[0-9]+]]: !simulation.ref<i64>
-// CHECK-SAME: %[[EXPECTED:arg[0-9]+]]: i64
-// CHECK: %[[EPOCH:.*]] = simulation.ref.load %[[EPOCH_REF]]
-// CHECK: arith.cmpi eq, %[[EPOCH]], %[[EXPECTED]]
+// CHECK-NOT: arith.cmpi
 // CHECK: concurrent assertion failed
+// CHECK-NOT: arith.cmpi
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_eos.11.strong(
 // CHECK-COUNT-2: simulation.ref.load
 // CHECK: arith.ori

@@ -158,11 +158,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // The weak operand becomes a strong outer property. EOS unions its two branch
 // words and reports each live start age once through the default failure path.
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_cancel.11(
-// CHECK-COUNT-3: simulation.ref.store
+// CHECK-COUNT-2: simulation.ref.store
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_eos_report.11.strong(
-// CHECK-SAME: !simulation.ref<i64>
-// CHECK-SAME: i64
+// CHECK-NOT: arith.cmpi
 // CHECK: concurrent assertion failed
+// CHECK-NOT: arith.cmpi
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_eos.11.strong(
 // CHECK: simulation.ref.load
 // CHECK: simulation.ref.load

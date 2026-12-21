@@ -420,7 +420,6 @@ private:
   mlir::SmallVector<mlir::SmallVector<mlir::Value>> windowHistories;
   mlir::SmallVector<mlir::Value> automatonCounts, automatonNextCounts;
   mlir::Value automatonPassesAtEnd, automatonFailsAtEnd;
-  mlir::Value disableEpoch;
   mlir::Value initialDisable;
   sim::SimObserverBindOp disableObserverBinding;
   struct ReportCallback {

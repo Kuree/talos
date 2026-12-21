@@ -1,5 +1,5 @@
 // RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' -o %t.talos.mlir
-// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
@@ -104,10 +104,8 @@
 // CHECK: simulation.spawn @unit_3.fork.{{[0-9]+}}.0.0
 // CHECK-NOT: simulation.spawn @unit_3.fork
 // IEEE 1800-2023 16.12: the Active canceller clears four DFA counters, the
-// bounded prefix bitset, and the nonoverlap handoff before Observed. The
-// Reactive revoker advances the report epoch only for a transition the
-// canceller has not serviced. EOS observes those six cells plus the epoch used
-// to invalidate stale callbacks.
+// bounded prefix bitset, and the nonoverlap handoff before Observed. A disable
+// after an attempt ended does not cancel it. EOS observes those six cells.
 // CHECK-LABEL: simulation.func private @unit_4.$concurrent_cancel.
 // CHECK-SAME: %arg9: !simulation.ref<i64>
 // CHECK-SAME: ) <{
@@ -115,28 +113,18 @@
 // CHECK-COUNT-6: simulation.ref.store {{.*}} to %arg{{[4-9]}}
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_4.$concurrent_revoke.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[U4_PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[U4_EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[U4_BIT:%.*]] = arith.extui [[U4_PENDING]] : i1 to i64
-// CHECK: [[U4_NEXT_EPOCH:%.*]] = arith.addi [[U4_EPOCH]], [[U4_BIT]]
-// CHECK: simulation.ref.store [[U4_NEXT_EPOCH]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_4.$concurrent_eos_count.
-// CHECK-COUNT-7: simulation.ref.load
+// CHECK-COUNT-6: simulation.ref.load
 // CHECK-NOT: simulation.ref.load
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-SAME: simulation.persistent_repetition_kind = "goto"
 // CHECK-SAME: simulation.persistent_repetition_max = 2
 // CHECK-SAME: simulation.persistent_repetition_nonoverlapped
 // CHECK-SAME: simulation.persistent_repetition_states = 4
-// CHECK-COUNT-6: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
+// CHECK-COUNT-5: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK-NOT: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK: [[U4_HANDOFF:%.*]] = simulation.ref.alloc %{{.*}} {simulation.persistent_implication_handoff}
 // CHECK: [[U4_CANCEL:%.*]] = simulation.spawn @unit_4.$concurrent_cancel.{{.*}}[[U4_HANDOFF]]
-// CHECK: simulation.spawn @unit_4.$concurrent_revoke.{{.*}}[[U4_CANCEL]]
 // CHECK: simulation.spawn @unit_4.$concurrent_eos_count.{{.*}}[[U4_HANDOFF]]
 // CHECK-COUNT-4: simulation.assert.sampled_read
 // CHECK-NOT: simulation.assert.sampled_read

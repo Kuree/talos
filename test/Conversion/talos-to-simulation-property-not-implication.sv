@@ -1,5 +1,5 @@
 // RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' -o %t.talos.mlir
-// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' -o %t.threaded
@@ -124,10 +124,8 @@
 // CHECK: simulation.spawn @unit_5.fork.110.0.0
 // CHECK-NOT: simulation.spawn @unit_5.fork
 // IEEE 1800-2023 16.12: the Active canceller clears the nonoverlap handoff and
-// pending-consequent bits before Observed; the Reactive revoker bumps the epoch
-// only for a transition the canceller has not serviced. Both live and EOS
-// callbacks reload that epoch, so already queued inverted reports become stale
-// instead of escaping cancellation.
+// pending-consequent bits before Observed. A disable after an attempt ended
+// does not cancel it, so queued inverted reports have no disable guard.
 // CHECK-LABEL: simulation.func private @unit_6.$concurrent_cancel.129(
 // CHECK-SAME: %arg4: !simulation.ref<i64>
 // CHECK-SAME: ) <{
@@ -135,23 +133,11 @@
 // CHECK: simulation.ref.store {{.*}} to %arg4
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_6.$concurrent_revoke.129(
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[REVOKE_EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[BIT:%.*]] = arith.extui [[PENDING]] : i1 to i64
-// CHECK: [[NEXT_EPOCH:%.*]] = arith.addi [[REVOKE_EPOCH]], [[BIT]]
-// CHECK: simulation.ref.store [[NEXT_EPOCH]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_6.$concurrent_eos_report.129.strong(
-// CHECK: simulation.ref.load %arg1
-// CHECK: arith.cmpi eq, {{.*}}, %arg2
+// CHECK-NOT: arith.cmpi
 // CHECK-LABEL: simulation.func private @unit_6.$concurrent_eos.129.strong(
 // CHECK: simulation.ref.load %arg1
-// CHECK: simulation.ref.load %arg2
 // CHECK: simulation.spawn @unit_6.$concurrent_eos_report.129.strong
-// CHECK: simulation.ref.load %arg2
 // CHECK: simulation.spawn @unit_6.$concurrent_eos_report.129.strong
 // CHECK-NOT: simulation.ref.load
 // CHECK-NOT: simulation.spawn @unit_6.$concurrent_eos_report.129.strong
@@ -159,18 +145,13 @@
 // CHECK-SAME: simulation.end_of_simulation_strength = "strong"
 // CHECK-SAME: simulation.negated_operand_end_of_simulation_strength = "weak"
 // CHECK-SAME: simulation.temporal_property_negation
-// CHECK-COUNT-2: simulation.ref.alloc
+// CHECK-COUNT-1: simulation.ref.alloc
 // CHECK-NOT: simulation.ref.alloc
 // CHECK: [[CANCEL:%.*]] = simulation.spawn @unit_6.$concurrent_cancel.129
-// CHECK: simulation.spawn @unit_6.$concurrent_revoke.129{{.*}}[[CANCEL]]
 // CHECK: simulation.spawn @unit_6.$concurrent_eos.129.strong
-// CHECK: simulation.ref.load
 // CHECK: simulation.spawn @unit_6.fork.129.0.0
-// CHECK: simulation.ref.load
 // CHECK: simulation.spawn @unit_6.fork.129.0.0
-// CHECK: simulation.ref.load
 // CHECK: simulation.spawn @unit_6.fork.129.1.1
-// CHECK: simulation.ref.load
 // CHECK: simulation.spawn @unit_6.fork.129.1.1
 // A false followed-by antecedent makes not succeed vacuously. The cover pass
 // action still executes even though future vacuity counters must classify it

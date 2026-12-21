@@ -1,5 +1,5 @@
 // RUN: talos -emit-slang %s | talos-opt --convert-slang-to-talos '--test-talos-set-module-attributes=attrs="{llvm.data_layout = \"e-m:e-p:64:64-i64:64-n8:16:32:64-S128\", llvm.target_triple = \"x86_64-unknown-linux-gnu\"}"' -o %t.talos.mlir
-// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %t.talos.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 
@@ -117,10 +117,9 @@
 // CHECK: simulation.spawn @unit_4.fork.{{[0-9]+}}.0.0
 // CHECK-NOT: simulation.spawn @unit_4.fork
 // IEEE 1800-2023 16.12: the Active canceller clears the two repetition cells,
-// bounded prefix, and nonoverlap handoff before Observed; the Reactive revoker
-// advances the report epoch only for a transition the canceller has not
-// serviced. The weak EOS coordinator observes those four cells plus the epoch
-// and emits cover hits for surviving tokens.
+// bounded prefix, and nonoverlap handoff before Observed. A disable after an
+// attempt ended does not cancel it. The weak EOS coordinator observes those
+// four cells and emits cover hits for surviving tokens.
 // CHECK-LABEL: simulation.func private @unit_5.$concurrent_cancel.
 // CHECK-SAME: %arg7: !simulation.ref<i64>
 // CHECK-SAME: ) <{
@@ -128,17 +127,8 @@
 // CHECK-COUNT-4: simulation.ref.store {{.*}} to %arg{{[4-7]}}
 // CHECK-NOT: simulation.ref.store
 // CHECK-NOT: arith.addi
-// CHECK-LABEL: simulation.func private @unit_5.$concurrent_revoke.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: %arg5: !simulation.process
-// CHECK-SAME: home_region = 10 : i32
-// CHECK: [[U5_PENDING:%.*]] = simulation.process.event_pending %arg5
-// CHECK: [[U5_EPOCH:%.*]] = simulation.ref.load %arg4
-// CHECK: [[U5_BIT:%.*]] = arith.extui [[U5_PENDING]] : i1 to i64
-// CHECK: [[U5_NEXT_EPOCH:%.*]] = arith.addi [[U5_EPOCH]], [[U5_BIT]]
-// CHECK: simulation.ref.store [[U5_NEXT_EPOCH]] to %arg4
 // CHECK-LABEL: simulation.func private @unit_5.$concurrent_eos_count.{{[0-9]+}}.repetition_weak
-// CHECK-COUNT-5: simulation.ref.load
+// CHECK-COUNT-4: simulation.ref.load
 // CHECK-NOT: simulation.ref.load
 // CHECK: simulation.spawn @unit_5.fork.{{[0-9]+}}.0.0
 // CHECK-LABEL: simulation.func private @unit_5(
@@ -146,11 +136,10 @@
 // CHECK-SAME: simulation.end_of_simulation_strength = "weak"
 // CHECK-SAME: simulation.persistent_repetition_kind = "nonconsecutive"
 // CHECK-SAME: simulation.persistent_repetition_nonoverlapped
-// CHECK-COUNT-4: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
+// CHECK-COUNT-3: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK-NOT: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK: [[U5_HANDOFF:%.*]] = simulation.ref.alloc %{{.*}} {simulation.persistent_implication_handoff}
 // CHECK: [[U5_CANCEL:%.*]] = simulation.spawn @unit_5.$concurrent_cancel.{{.*}}[[U5_HANDOFF]]
-// CHECK: simulation.spawn @unit_5.$concurrent_revoke.{{.*}}[[U5_CANCEL]]
 // CHECK: simulation.spawn @unit_5.$concurrent_eos_count.{{.*}}[[U5_HANDOFF]]
 // CHECK-COUNT-4: simulation.assert.sampled_read
 // CHECK-NOT: simulation.assert.sampled_read

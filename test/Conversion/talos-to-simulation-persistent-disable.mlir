@@ -1,4 +1,4 @@
-// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s --implicit-check-not='$concurrent_revoke'
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=3' --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
@@ -195,25 +195,23 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
   }
 }
 
-// Every queued report carries the disable epoch and suppresses a stale action.
+// A queued report has no disable guard. A disable after the attempt ended does
+// not cancel it (IEEE 1800-2023 16.12).
 // CHECK-LABEL: simulation.func private @unit_0.fork.18.0.0(
-// CHECK-SAME: %[[EPOCH_REF:arg[0-9]+]]: !simulation.ref<i64>
-// CHECK-SAME: %[[EXPECTED:arg[0-9]+]]: i64
-// CHECK: %[[EPOCH:.*]] = simulation.ref.load %[[EPOCH_REF]]
-// CHECK: %[[CURRENT:.*]] = arith.cmpi eq, %[[EPOCH]], %[[EXPECTED]]
-// CHECK: cf.cond_br %[[CURRENT]]
+// CHECK-NOT: arith.cmpi
+// CHECK: simulation.return
 
 // The final unbounded delay owns two aggregate cells. Asynchronous disable
-// clears both cells plus the epoch update, and EOS reads both plus the epoch.
+// clears both cells, and EOS reads both.
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_cancel.18(
 // CHECK-SAME: schedule.concurrent_cancel
 // CHECK-SAME: schedule.detached_controls
 // CHECK: simulation.suspend.observe
 // CHECK-SAME: schedule.concurrent_cancel_level_true
-// CHECK-COUNT-3: simulation.ref.store
+// CHECK-COUNT-2: simulation.ref.store
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_eos_count.18.delay_weak(
 // CHECK-SAME: schedule.concurrent_eos_counted
-// CHECK-COUNT-3: simulation.ref.load
+// CHECK-COUNT-2: simulation.ref.load
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-SAME: simulation.persistent_delay_monitor
 // CHECK: simulation.spawn @unit_0.$concurrent_cancel.18
@@ -224,22 +222,22 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // s_eventually[1:$] likewise owns its eligible count and warm-up age bitset.
 // CHECK-LABEL: simulation.func private @unit_1.$concurrent_cancel.38(
 // CHECK-SAME: schedule.concurrent_cancel
-// CHECK-COUNT-3: simulation.ref.store
+// CHECK-COUNT-2: simulation.ref.store
 // CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_count.38.s_eventually(
-// CHECK-COUNT-3: simulation.ref.load
+// CHECK-COUNT-2: simulation.ref.load
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: simulation.persistent_unary_monitor
 // CHECK: simulation.spawn @unit_1.$concurrent_cancel.38
 // CHECK: simulation.spawn @unit_1.$concurrent_eos_count.38.s_eventually
 
 // Strong until owns one live-attempt count; it now has strong EOS failure
-// completion, and disable clears that count plus the epoch.
+// completion, and disable clears that count.
 // CHECK-LABEL: simulation.func private @unit_2.$concurrent_cancel.56(
 // CHECK-SAME: schedule.concurrent_cancel
-// CHECK-COUNT-2: simulation.ref.store
+// CHECK-COUNT-1: simulation.ref.store
 // CHECK-LABEL: simulation.func private @unit_2.$concurrent_eos_count.56.until_strong(
 // CHECK-SAME: schedule.concurrent_eos_counted
-// CHECK-COUNT-2: simulation.ref.load
+// CHECK-COUNT-1: simulation.ref.load
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-SAME: simulation.persistent_until_kind = "s_until"
 // CHECK-SAME: simulation.persistent_until_strong
@@ -250,9 +248,9 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // together, not just the first cell inherited from the bounded implementation.
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_cancel.76(
 // CHECK-SAME: schedule.concurrent_cancel
-// CHECK-COUNT-5: simulation.ref.store
+// CHECK-COUNT-4: simulation.ref.store
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_eos_count.76.repetition_weak(
-// CHECK-COUNT-5: simulation.ref.load
+// CHECK-COUNT-4: simulation.ref.load
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK-SAME: simulation.persistent_repetition_kind = "goto"
 // CHECK-SAME: simulation.persistent_repetition_states = 4 : i64

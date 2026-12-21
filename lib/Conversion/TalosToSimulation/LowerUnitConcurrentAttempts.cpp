@@ -252,62 +252,48 @@ Value ConcurrentAssertionLowering::automatonRef() {
 void ConcurrentAssertionLowering::guardReactiveCallback(
     sim::SimFuncOp evaluator, SmallVectorImpl<Value> &captures,
     Location callbackLocation, StringRef killEpochAttr) {
-  auto appendEpochArguments = [&](Value epochStorage, bool useControlEpoch) {
-    SmallVector<Type> inputTypes(evaluator.getFunctionType().getInputs());
-    inputTypes.push_back(epochStorage.getType());
-    inputTypes.push_back(stateType);
-    evaluator.setFunctionType(
-        FunctionType::get(function.getContext(), inputTypes, TypeRange{}));
-    Block &entry = evaluator.getBody().front();
-    BlockArgument epochReference =
-        entry.addArgument(epochStorage.getType(), callbackLocation);
-    BlockArgument expectedEpoch =
-        entry.addArgument(stateType, callbackLocation);
-    SmallVector<Attribute> argumentAttrs;
-    if (ArrayAttr attrs = evaluator.getArgAttrsAttr())
-      llvm::append_range(argumentAttrs, attrs);
-    while (argumentAttrs.size() + 2 < inputTypes.size())
-      argumentAttrs.push_back(builder.getDictionaryAttr({}));
-    argumentAttrs.push_back(builder.getDictionaryAttr({
-        sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-            function.getContext(), sim::CaptureKind::Formal)),
-        sim::named<sim::metadata::AutomaticReferenceCapture>(
-            builder.getUnitAttr()),
-    }));
-    argumentAttrs.push_back(builder.getDictionaryAttr(
-        {sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
-            function.getContext(), sim::CaptureKind::Formal))}));
-    evaluator.setArgAttrsAttr(builder.getArrayAttr(argumentAttrs));
+  if (!killEpochStorage)
+    return;
+  SmallVector<Type> inputTypes(evaluator.getFunctionType().getInputs());
+  inputTypes.push_back(killEpochStorage.getType());
+  inputTypes.push_back(stateType);
+  evaluator.setFunctionType(
+      FunctionType::get(function.getContext(), inputTypes, TypeRange{}));
+  Block &entry = evaluator.getBody().front();
+  entry.addArgument(killEpochStorage.getType(), callbackLocation);
+  BlockArgument expectedEpoch = entry.addArgument(stateType, callbackLocation);
+  SmallVector<Attribute> argumentAttrs;
+  if (ArrayAttr attrs = evaluator.getArgAttrsAttr())
+    llvm::append_range(argumentAttrs, attrs);
+  while (argumentAttrs.size() + 2 < inputTypes.size())
+    argumentAttrs.push_back(builder.getDictionaryAttr({}));
+  argumentAttrs.push_back(builder.getDictionaryAttr({
+      sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+          function.getContext(), sim::CaptureKind::Formal)),
+      sim::named<sim::metadata::AutomaticReferenceCapture>(
+          builder.getUnitAttr()),
+  }));
+  argumentAttrs.push_back(builder.getDictionaryAttr(
+      {sim::named<sim::metadata::CaptureKind>(sim::CaptureKindAttr::get(
+          function.getContext(), sim::CaptureKind::Formal))}));
+  evaluator.setArgAttrsAttr(builder.getArrayAttr(argumentAttrs));
 
-    Block *body = entry.splitBlock(entry.begin());
-    Block *canceled = new Block;
-    evaluator.getBody().push_back(canceled);
-    OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-    Value currentEpoch;
-    if (useControlEpoch) {
-      auto current = sim::SimAssertionKillEpochOp::create(
-          entryBuilder, callbackLocation, stateType, entry.getArgument(0),
-          assertionControlID);
-      current->setAttr(killEpochAttr, builder.getUnitAttr());
-      currentEpoch = current;
-    } else {
-      currentEpoch = sim::SimRefLoadOp::create(entryBuilder, callbackLocation,
-                                               stateType, epochReference);
-    }
-    Value current = arith::CmpIOp::create(entryBuilder, callbackLocation,
-                                          arith::CmpIPredicate::eq,
-                                          currentEpoch, expectedEpoch);
-    cf::CondBranchOp::create(entryBuilder, callbackLocation, current, body,
-                             canceled);
-    OpBuilder canceledBuilder = OpBuilder::atBlockEnd(canceled);
-    sim::SimReturnOp::create(canceledBuilder, callbackLocation, ValueRange{});
-    captures.push_back(epochStorage);
-  };
-
-  if (disableEpoch)
-    appendEpochArguments(disableEpoch, /*useControlEpoch=*/false);
-  if (killEpochStorage)
-    appendEpochArguments(killEpochStorage, /*useControlEpoch=*/true);
+  Block *body = entry.splitBlock(entry.begin());
+  Block *canceled = new Block;
+  evaluator.getBody().push_back(canceled);
+  OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+  auto currentEpoch = sim::SimAssertionKillEpochOp::create(
+      entryBuilder, callbackLocation, stateType, entry.getArgument(0),
+      assertionControlID);
+  currentEpoch->setAttr(killEpochAttr, builder.getUnitAttr());
+  Value current = arith::CmpIOp::create(entryBuilder, callbackLocation,
+                                        arith::CmpIPredicate::eq, currentEpoch,
+                                        expectedEpoch);
+  cf::CondBranchOp::create(entryBuilder, callbackLocation, current, body,
+                           canceled);
+  OpBuilder canceledBuilder = OpBuilder::atBlockEnd(canceled);
+  sim::SimReturnOp::create(canceledBuilder, callbackLocation, ValueRange{});
+  captures.push_back(killEpochStorage);
 }
 
 SmallVector<Value>
@@ -316,9 +302,6 @@ ConcurrentAssertionLowering::materializeReactiveCallbackCaptures(
   SmallVector<Value> captures;
   for (Value capture : callbackCaptures) {
     captures.push_back(capture);
-    if (capture == disableEpoch)
-      captures.push_back(sim::SimRefLoadOp::create(builder, callbackLocation,
-                                                   stateType, disableEpoch));
     if (capture == killEpochStorage)
       captures.push_back(sim::SimRefLoadOp::create(
           builder, callbackLocation, stateType, killEpochStorage));
@@ -336,19 +319,15 @@ LogicalResult ConcurrentAssertionLowering::outlineDisableObserver(
                "observer"),
            failure();
 
-  // IEEE 1800-2023 16.12: the disable condition aborts every attempt live
-  // at any time between its Observed start and its end, inclusive; a
-  // Reactive disable in the attempt's final time step still revokes its
-  // queued report. Two detached actors watch each false-to-true transition:
-  //  - an Active canceller clears live attempts before the next Observed
-  //    evaluation, so an Active/NBA pulse cannot cancel attempts that only
-  //    start after it ended;
-  //  - a Reactive revoker advances the report epoch, but only for a
-  //    transition the canceller has not yet serviced, i.e. one after the
-  //    Observed region of this step. A pre-Observed pulse leaves the
-  //    reports of attempts started after it intact.
+  // IEEE 1800-2023 16.12: the disable condition aborts an attempt when it is
+  // true at any time from the attempt's Observed start to its end. An Active
+  // canceller watches each false-to-true transition and clears the live
+  // attempts before the next Observed evaluation, so an Active or NBA pulse
+  // cannot cancel attempts that only start after it ended. An attempt that
+  // has ended keeps its queued report even if the condition becomes true
+  // before the action block runs, as assertion a3 of 16.9.4 shows.
   unsigned extraBegin = 1 + disableObserverBinding.getValues().size() + 1;
-  Value canceller = makeDisableActor(
+  makeDisableActor(
       disable, disableObserverBinding, initialDisable, "cancel",
       sim::EventRegion::Active, stateStorages,
       [&](OpBuilder &cancelBuilder, Block &entry) {
@@ -359,23 +338,6 @@ LogicalResult ConcurrentAssertionLowering::outlineDisableObserver(
           sim::SimRefStoreOp::create(cancelBuilder,
                                      getSemanticLocation(disable), cancelZero,
                                      entry.getArgument(extraBegin + index));
-      });
-  makeDisableActor(
-      disable, disableObserverBinding, initialDisable, "revoke",
-      sim::EventRegion::Reactive, ArrayRef<Value>{disableEpoch, canceller},
-      [&](OpBuilder &revokeBuilder, Block &entry) {
-        Location at = getSemanticLocation(disable);
-        Value epochReference = entry.getArgument(extraBegin);
-        Value pending = sim::SimProcessEventPendingOp::create(
-            revokeBuilder, at, entry.getArgument(extraBegin + 1));
-        Value epoch = sim::SimRefLoadOp::create(revokeBuilder, at, stateType,
-                                                epochReference);
-        Value step =
-            arith::ExtUIOp::create(revokeBuilder, at, stateType, pending);
-        sim::SimRefStoreOp::create(
-            revokeBuilder, at,
-            arith::AddIOp::create(revokeBuilder, at, epoch, step),
-            epochReference);
       });
   return success();
 }
@@ -400,15 +362,6 @@ LogicalResult ConcurrentAssertionLowering::cancelDisabledSample(
   for (Value storage : stateStorages)
     sim::SimRefStoreOp::create(builder, getSemanticLocation(disable), zero,
                                storage);
-  Value epoch = sim::SimRefLoadOp::create(builder, getSemanticLocation(disable),
-                                          stateType, disableEpoch);
-  Value one =
-      arith::ConstantOp::create(builder, getSemanticLocation(disable),
-                                stateType, builder.getI64IntegerAttr(1));
-  Value nextEpoch =
-      arith::AddIOp::create(builder, getSemanticLocation(disable), epoch, one);
-  sim::SimRefStoreOp::create(builder, getSemanticLocation(disable), nextEpoch,
-                             disableEpoch);
   cf::BranchOp::create(builder, getSemanticLocation(disable), wait);
   unit.setCurrent(evaluateSample);
   disabledTicks.push_back({cancelSample, evaluateSample, wait});
@@ -670,9 +623,6 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
                failure();
     appendObserverRequest(function, concurrentCancelObserverRequestAttrName,
                           disableObserverBinding.getEvaluatorAttr());
-    disableEpoch = sim::SimRefAllocOp::create(
-        builder, location, sim::RefType::get(function.getContext(), stateType),
-        zero);
   }
 
   auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
@@ -1043,7 +993,7 @@ LogicalResult ConcurrentAssertionLowering::outlineCountedEndOfSimulation(
        llvm::zip_equal(report->captures, reportCaptureIndices)) {
     Value argument = entry.getArgument(index);
     reportOperands.push_back(argument);
-    if (capture == disableEpoch || capture == killEpochStorage)
+    if (capture == killEpochStorage)
       reportOperands.push_back(sim::SimRefLoadOp::create(
           bodyBuilder, report->location, stateType, argument));
   }
@@ -1276,7 +1226,7 @@ ConcurrentAssertionLowering::preparePersistentAbort(
          llvm::zip_equal((*selectedReport)->captures, reportCaptureIndices)) {
       Value argument = entry.getArgument(index);
       reportOperands.push_back(argument);
-      if (capture == disableEpoch || capture == killEpochStorage)
+      if (capture == killEpochStorage)
         reportOperands.push_back(sim::SimRefLoadOp::create(
             bodyBuilder, (*selectedReport)->location, stateType, argument));
     }
@@ -1732,13 +1682,12 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
         coordinatorBuilder.getI64IntegerAttr(0));
     auto spawnReport = [&](OpBuilder &reportBuilder) {
       SmallVector<Value> reportOperands;
-      reportOperands.reserve(reportCaptureIndices.size() +
-                             static_cast<size_t>(disableEpoch != nullptr));
+      reportOperands.reserve(reportCaptureIndices.size());
       for (auto [capture, index] :
            llvm::zip_equal(report.captures, reportCaptureIndices)) {
         Value argument = coordinator.getBody().front().getArgument(index);
         reportOperands.push_back(argument);
-        if (capture == disableEpoch || capture == killEpochStorage)
+        if (capture == killEpochStorage)
           reportOperands.push_back(sim::SimRefLoadOp::create(
               reportBuilder, report.location, stateType, argument));
       }
@@ -2085,7 +2034,7 @@ LogicalResult ConcurrentAssertionLowering::prepareStrengthAndAbort() {
                  (*selectedReport)->captures, selectedCaptureIndices)) {
           Value argument = entry.getArgument(index);
           reportCaptures.push_back(argument);
-          if (capture == disableEpoch || capture == killEpochStorage)
+          if (capture == killEpochStorage)
             reportCaptures.push_back(sim::SimRefLoadOp::create(
                 reportBuilder, (*selectedReport)->location, stateType,
                 argument));

@@ -494,7 +494,7 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
       for (Value value : report->captures) {
         Value argument = entry.getArgument(captureIndices.lookup(value));
         reportOperands.push_back(argument);
-        if (value == disableEpoch || value == killEpochStorage)
+        if (value == killEpochStorage)
           reportOperands.push_back(loadIn(argument));
       }
       sim::SimSpawnOp::create(actorBuilder, report->location,
