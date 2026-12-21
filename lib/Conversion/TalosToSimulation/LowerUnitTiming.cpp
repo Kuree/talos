@@ -51,7 +51,7 @@ static bool isProcedure(sim::SimFuncOp function) {
   }
 }
 
-static sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
+sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
   return sim::EventRegionAttr::get(function.getContext(),
                                    isProcedureHome(function)
                                        ? sim::EventRegion::PostObserved

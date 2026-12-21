@@ -2049,6 +2049,20 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
         builder.getBoolAttr(hierarchical));
     return success();
   }
+  // Disabling a block or task that holds the expect statement jumps out of its
+  // action, which leaves the region of the action.
+  if (!expectActions.empty()) {
+    const ExpectAction &action = expectActions.back();
+    auto ownTarget = sim::get<sim::metadata::ControlTargetId>(function);
+    bool leavesTask = function.getEntryKind() == sim::EntryKind::Task &&
+                      ownTarget && ownTarget.getValue() == targetID;
+    if (leavesTask ||
+        llvm::any_of(ArrayRef(controlScopes).take_front(action.controlDepth),
+                     [&](const ControlScope &scope) {
+                       return scope.targetID == targetID;
+                     }))
+      moveToRegion(action.monitorProcess, {}, location);
+  }
   if (hasVPIFrameInstrumentation()) {
     Value lexicalActivation;
     if (!hierarchical)

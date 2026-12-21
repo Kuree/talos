@@ -151,14 +151,15 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK: simulation.event.trigger
 
 // The procedural caller blocks on the monitor's private event, resumes in
-// Reactive, and dispatches the selected pass/fail action exactly once.
+// Active after the Observed region (16.17), and dispatches the selected
+// pass/fail action exactly once.
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-SAME: domain = 0 : i32
 // CHECK-SAME: home_region = 2 : i32
 // CHECK: %[[DONE:.*]] = simulation.event.create
 // CHECK: simulation.spawn @[[MONITOR]]
 // CHECK: simulation.suspend.event %[[DONE]]
-// CHECK-SAME: resume_region = 10 : i32
+// CHECK-SAME: resume_region = 9 : i32
 // CHECK: simulation.ref.load
 // CHECK: cf.cond_br
 // CHECK-NOT: talos.sv.assertion

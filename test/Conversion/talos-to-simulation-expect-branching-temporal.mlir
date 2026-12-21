@@ -137,8 +137,9 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: %[[DONE:.*]] = simulation.event.create
 // CHECK: simulation.spawn @[[MONITOR]]
+// The module process goes on in Active after the Observed region (16.17).
 // CHECK: simulation.suspend.event %[[DONE]]
-// CHECK-SAME: resume_region = 10 : i32
+// CHECK-SAME: resume_region = 9 : i32
 
 // The ranged-delay product materializes 65 distinct alternatives. Alternative
 // 63 uses the high bit of word zero, while alternative 64 uses bit zero of word

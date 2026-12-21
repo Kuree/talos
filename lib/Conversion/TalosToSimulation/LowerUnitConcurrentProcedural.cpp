@@ -281,8 +281,9 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
   if (failed(monitor))
     return failure();
   sim::mark<sim::metadata::ExpectMonitorActor>(monitor->first);
-  sim::SimSpawnOp::create(builder, location, monitor->first.getSymNameAttr(),
-                          monitor->second, ArrayAttr{}, ArrayAttr{});
+  Value monitorProcess = sim::SimSpawnOp::create(
+      builder, location, monitor->first.getSymNameAttr(), monitor->second,
+      ArrayAttr{}, ArrayAttr{});
 
   Block *completionWait = nullptr;
   if (hasDisable) {
@@ -290,12 +291,13 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
     unit.emitBranch(completionWait);
     unit.setCurrent(completionWait);
   }
+  // The statement after expect is scheduled after the Observed region in which
+  // the property completes (IEEE 1800-2023 16.17), so a module process goes on
+  // in Active.
   Block *completedBlock = unit.addBlock();
   auto completion = sim::SimSuspendEventOp::create(
       builder, location, completed, ValueRange{},
-      schedule::ContinuationSiteAttr{},
-      sim::EventRegionAttr::get(function.getContext(),
-                                sim::EventRegion::Reactive),
+      schedule::ContinuationSiteAttr{}, getPostObservedResume(function),
       completedBlock);
   nonFlushingSuspensions.insert(completion);
   unit.setCurrent(completedBlock);
@@ -333,16 +335,34 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
   cf::CondBranchOp::create(builder, location, passed, passBlock, ValueRange{},
                            failBlock, ValueRange{});
   size_t actionBase = children.size() - actionCount;
+  // The code of an action block runs in Reactive (IEEE 1800-2023 4.4.2.6). A
+  // jump out of it leaves that region too.
+  auto lowerAction = [&](Operation *action) -> LogicalResult {
+    if (isa<semantic::SVEmptyStatementOp>(action))
+      return success();
+    unit.moveToRegion(monitorProcess,
+                      sim::EventRegionAttr::get(function.getContext(),
+                                                sim::EventRegion::Reactive),
+                      location);
+    unit.expectActions.push_back({monitorProcess, unit.loopTargets.size(),
+                                  unit.randSequenceContexts.size(),
+                                  unit.randSequenceProductionReturns.size(),
+                                  unit.controlScopes.size()});
+    LogicalResult lowered = unit.lowerStatement(action);
+    unit.expectActions.pop_back();
+    if (failed(lowered))
+      return failure();
+    unit.moveToRegion(monitorProcess, sim::EventRegionAttr{}, location);
+    return success();
+  };
   unit.setCurrent(passBlock);
   unit.emitAssertionCoverageHit(op, location);
-  if (op.getHasPassAction() &&
-      failed(unit.lowerStatement(children[actionBase])))
+  if (op.getHasPassAction() && failed(lowerAction(children[actionBase])))
     return failure();
   unit.emitBranch(mergeBlock);
   unit.setCurrent(failBlock);
   if (op.getHasFailAction()) {
-    if (failed(
-            unit.lowerStatement(children[actionBase + op.getHasPassAction()])))
+    if (failed(lowerAction(children[actionBase + op.getHasPassAction()])))
       return failure();
   } else if (failed(unit.emitDefaultAssertionFailure(op, location, "expect"))) {
     return failure();
@@ -487,8 +507,8 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
     appendObserverRequest(function, concurrentCancelObserverRequestAttrName,
                           binding.getEvaluatorAttr());
     unsigned extraBegin = 2 + binding.getValues().size();
-    // An unsampled pulse kills only an attempt already started. The
-    // caller checks this marker before taking a queued result in Reactive.
+    // An unsampled pulse kills only an attempt that has started and not ended.
+    // The caller checks this marker before it takes the result.
     watcher = makeDisableActor(
         disable, binding, *disabled, "expect_cancel", sim::EventRegion::Active,
         {expectStartedStorage, cancelled}, [&](OpBuilder &actor, Block &entry) {
@@ -1009,6 +1029,14 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
     Value done = arith::ConstantOp::create(
         builder, location, builder.getI1Type(), builder.getBoolAttr(true));
     sim::SimRefStoreOp::create(builder, location, done, expectDoneStorage);
+    // A disable that comes after the end of the attempt has no effect
+    // (IEEE 1800-2023 16.12).
+    if (watcher)
+      sim::SimRefStoreOp::create(
+          builder, location,
+          arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                    builder.getBoolAttr(false)),
+          expectStartedStorage);
     sim::SimEventTriggerOp::create(builder, location, completed, Value{},
                                    builder.getBoolAttr(false),
                                    schedule::EventSiteAttr{}, UnitAttr{});

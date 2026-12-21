@@ -70,8 +70,9 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK-SAME: home_region = 10 : i32
 // CHECK: %[[DONE:.*]] = simulation.event.create
 // CHECK: simulation.spawn @[[MONITOR]]
+// The caller resumes after Observed: in Active, or in Reactive in a program.
 // CHECK: simulation.suspend.event %[[DONE]]
-// CHECK-SAME: resume_region = 10 : i32
+// CHECK-SAME: resume_region = 9 : i32
 // CHECK: simulation.ref.load
 // CHECK: cf.cond_br
 // CHECK: expect failed.

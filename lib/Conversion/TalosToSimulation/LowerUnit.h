@@ -31,6 +31,10 @@
 
 namespace talos::simlowering {
 
+/// The region where a wait of `function` that ends in the Observed region
+/// resumes: Active for a module process, Reactive for a program process.
+sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function);
+
 uint64_t getStableTypeID(::mlir::Type type, uint32_t descriptorFlags = 0);
 
 ::mlir::FailureOr<::mlir::Value>
@@ -1756,6 +1760,19 @@ private:
     size_t vpiFrameDepth;
   };
   ::mlir::SmallVector<LoopTargets> loopTargets;
+  /// An expect action being lowered and the jump targets that enclose it.
+  struct ExpectAction {
+    ::mlir::Value monitorProcess;
+    size_t loopDepth;
+    size_t randSequenceDepth;
+    size_t productionDepth;
+    size_t controlDepth;
+  };
+  ::mlir::SmallVector<ExpectAction> expectActions;
+  /// Moves this process to `region`, or by default to its own. `ended` is a
+  /// process that has ended, so the wait for it does nothing else.
+  void moveToRegion(::mlir::Value ended, sim::EventRegionAttr region,
+                    ::mlir::Location location);
   /// The single emission of a production on a cycle of its randsequence's
   /// production graph (IEEE 1800-2023 18.17). A call stores the actuals in
   /// the formal slots, pushes the index of its resume block, and enters

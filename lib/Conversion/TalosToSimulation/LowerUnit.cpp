@@ -1510,6 +1510,16 @@ void UnitLowering::emitBranch(Block *destination) {
     cf::BranchOp::create(builder, function.getLoc(), destination);
 }
 
+void UnitLowering::moveToRegion(Value ended, sim::EventRegionAttr region,
+                                Location location) {
+  Block *moved = addBlock();
+  auto wait = sim::SimSuspendAwaitOp::create(
+      builder, location, ended, ValueRange{}, schedule::ContinuationSiteAttr{},
+      region, moved);
+  nonFlushingSuspensions.insert(wait);
+  setCurrent(moved);
+}
+
 void UnitLowering::emitControlLeaves(size_t first, Location location) {
   for (const ControlScope &scope :
        llvm::reverse(ArrayRef(controlScopes).drop_front(first))) {
@@ -6719,6 +6729,9 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
                 randSequenceProductionReturns[index - 1], location)))
           return failure();
       emitControlLeaves(randSequenceContexts.back().controlDepth, location);
+      if (!expectActions.empty() &&
+          expectActions.back().randSequenceDepth == randSequenceContexts.size())
+        moveToRegion(expectActions.back().monitorProcess, {}, location);
       cf::BranchOp::create(builder, location,
                            randSequenceContexts.back().breakTarget);
       setCurrent(addBlock());
@@ -6726,6 +6739,9 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
     }
     emitVPIFrameLeaves(loopTargets.back().vpiFrameDepth, location);
     emitControlLeaves(loopTargets.back().controlDepth, location);
+    if (!expectActions.empty() &&
+        expectActions.back().loopDepth == loopTargets.size())
+      moveToRegion(expectActions.back().monitorProcess, {}, location);
     cf::BranchOp::create(builder, location, loopTargets.back().breakTarget);
     setCurrent(addBlock());
     return success();
@@ -6737,6 +6753,9 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
     }
     emitVPIFrameLeaves(loopTargets.back().vpiFrameDepth, location);
     emitControlLeaves(loopTargets.back().controlDepth, location);
+    if (!expectActions.empty() &&
+        expectActions.back().loopDepth == loopTargets.size())
+      moveToRegion(expectActions.back().monitorProcess, {}, location);
     cf::BranchOp::create(builder, location, loopTargets.back().continueTarget,
                          loopTargets.back().continueOperands);
     setCurrent(addBlock());
@@ -6763,6 +6782,9 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
           return failure();
       }
       emitControlLeaves(production.controlDepth, location);
+      if (!expectActions.empty() && expectActions.back().productionDepth ==
+                                        randSequenceProductionReturns.size())
+        moveToRegion(expectActions.back().monitorProcess, {}, location);
       cf::BranchOp::create(builder, location, production.target);
       setCurrent(addBlock());
       return success();
@@ -6777,6 +6799,8 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
       resultSigned = isSignedNode(children.front());
     }
     emitControlLeaves(0, location);
+    if (!expectActions.empty())
+      moveToRegion(expectActions.back().monitorProcess, {}, location);
     if (failed(emitFunctionReturn(location, result, resultSigned)))
       return failure();
     setCurrent(addBlock());
