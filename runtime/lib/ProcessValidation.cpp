@@ -527,7 +527,7 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
             wait->auxiliary == 0 && entriesMatch(false, 0);
     break;
   case TALOS_RT_SUSPEND_MAILBOX:
-    valid = wait->flags <= TALOS_RT_WAIT_MAILBOX_NOT_FULL && wait->count == 1 &&
+    valid = wait->flags <= TALOS_RT_WAIT_MAILBOX_PEEK && wait->count == 1 &&
             wait->payload == 0 && wait->auxiliary == 0 &&
             entriesMatch(false, 0);
     break;

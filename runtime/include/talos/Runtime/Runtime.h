@@ -2077,7 +2077,7 @@ enum {
   TALOS_RT_SUSPEND_CHILDREN = 9,
   TALOS_RT_SUSPEND_OBSERVER = 10,
   // Wait for a managed mailbox predicate. The sole wait entry contains the
-  // mailbox object address; flags select NOT_EMPTY or NOT_FULL below.
+  // mailbox object address; flags select a TALOS_RT_WAIT_MAILBOX_* below.
   TALOS_RT_SUSPEND_MAILBOX = 11,
   // Wait for a managed semaphore acquisition. The sole wait entry contains
   // the semaphore object address and payload is the nonnegative key count.
@@ -2089,6 +2089,8 @@ enum {
 
 #define TALOS_RT_WAIT_MAILBOX_NOT_EMPTY UINT32_C(0)
 #define TALOS_RT_WAIT_MAILBOX_NOT_FULL UINT32_C(1)
+// Not empty, for a peek: the message stays in the mailbox.
+#define TALOS_RT_WAIT_MAILBOX_PEEK UINT32_C(2)
 
 typedef struct talos_rt_fragment_action_v1 {
   talos_rt_fragment_action_kind kind;

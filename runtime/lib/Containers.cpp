@@ -6006,6 +6006,11 @@ extern "C" talos_rt_status talos_rt_v1_mailbox_create_typed(
       traceSlots, traceSlotCount, nullptr, 0, &element);
   if (status != TALOS_RT_OK)
     return status;
+  // The new object may take the address a grant left behind names.
+  if (talos_rt_context *context = talos_rt_managed_lane_context(lane)) {
+    std::unique_lock<TalosContextMutex> lock(context->mutex);
+    context->mailboxGrant.mailbox = nullptr;
+  }
   return initializeContainer(lane, TALOS_RT_CONTAINER_QUEUE, element, 0,
                              queueBound, outMailbox, true);
 }
@@ -6828,10 +6833,21 @@ talos_rt_v1_container_delete(talos_rt_object_v1 *container) {
   return finishQueueMutation(container, snapshot.isMailbox, status);
 }
 
+/// Whether a put has to wait: an earlier one does, or the messages not kept for
+/// blocked gets fill the queue. Without waiters this is queueIsFull.
+static bool mailboxIsFull(const ContainerHeader &header,
+                          const MailboxView &view) {
+  return header.kind == TALOS_RT_CONTAINER_QUEUE &&
+         (view.putPending ||
+          header.size - std::min(header.size, view.position) >=
+              queueElementLimit(header.bound));
+}
+
 static talos_rt_status queuePushImpl(talos_rt_gc_lane_v1 *lane,
                                      talos_rt_object_v1 *queue, uint32_t front,
                                      const void *value, const void *unknown,
-                                     uint32_t *outInserted) {
+                                     uint32_t *outInserted,
+                                     const MailboxView &view = {}) {
   if (!lane || !queue || front > 1)
     return TALOS_RT_INVALID_ARGUMENT;
   if (outInserted)
@@ -6844,9 +6860,10 @@ static talos_rt_status queuePushImpl(talos_rt_gc_lane_v1 *lane,
       lane, queue, watched, [&](ContainerHeader &header) -> talos_rt_status {
         if (header.kind != TALOS_RT_CONTAINER_QUEUE)
           return TALOS_RT_INVALID_ARGUMENT;
-        if (queueIsFull(header))
+        if (mailboxIsFull(header, view))
           return TALOS_RT_OK;
-        if (!front) {
+        // Messages kept for blocked gets may take the queue over its bound.
+        if (!front && !queueIsFull(header)) {
           bool appended;
           if (auto stored =
                   writePlainSequentialSlot(context, header, header.size, true,
@@ -6884,7 +6901,8 @@ static talos_rt_status queuePushImpl(talos_rt_gc_lane_v1 *lane,
     uint32_t front;
     const std::vector<uint8_t> *value;
     uint32_t *inserted;
-  } push{front, &prepared, outInserted};
+    const MailboxView *view;
+  } push{front, &prepared, outInserted, &view};
   status = talos_rt_managed_object_access(
       queue, TALOS_RT_MANAGED_CONTAINER,
       [](void *opaque, uint8_t *object, uint64_t extent) -> talos_rt_status {
@@ -6897,7 +6915,7 @@ static talos_rt_status queuePushImpl(talos_rt_gc_lane_v1 *lane,
         // A competing producer may fill the bounded FIFO after the optimistic
         // snapshot above. That is a normal failed try_put, not a lifecycle
         // error; leave `inserted` clear and report success to the runtime ABI.
-        if (queueIsFull(*header))
+        if (mailboxIsFull(*header, *push->view))
           return TALOS_RT_OK;
         if (header->size >= header->capacity)
           return TALOS_RT_INVALID_LIFECYCLE;
@@ -6956,7 +6974,9 @@ talos_rt_v1_mailbox_try_put(talos_rt_gc_lane_v1 *lane,
   if (payloadStatus != TALOS_RT_OK)
     return payloadStatus;
 
-  return queuePushImpl(lane, payload, 0, value, unknown, outSuccess);
+  return queuePushImpl(
+      lane, payload, 0, value, unknown, outSuccess,
+      talos_rt_mailbox_operation_view(mailbox, TALOS_RT_WAIT_MAILBOX_NOT_FULL));
 }
 
 extern "C" talos_rt_status talos_rt_v1_mailbox_try_put_checked(
@@ -6986,6 +7006,7 @@ extern "C" talos_rt_status talos_rt_v1_mailbox_num(talos_rt_object_v1 *mailbox,
   if (!outCount)
     return TALOS_RT_INVALID_ARGUMENT;
   *outCount = 0;
+  talos_rt_object_v1 *object = mailbox;
   talos_rt_status payloadStatus = talos_rt_builtin_class_payload(
       mailbox, BuiltinClassKind::Mailbox, &mailbox);
   if (payloadStatus != TALOS_RT_OK)
@@ -6997,29 +7018,56 @@ extern "C" talos_rt_status talos_rt_v1_mailbox_num(talos_rt_object_v1 *mailbox,
     return status == TALOS_RT_OK ? TALOS_RT_INVALID_ARGUMENT : status;
   if (snapshot.size > UINT32_MAX)
     return TALOS_RT_INVALID_LIFECYCLE;
+  // A message kept for a blocked get has left the mailbox.
+  if (snapshot.size != 0)
+    if (talos_rt_context *context = talos_rt_managed_object_context(object)) {
+      std::unique_lock<TalosContextMutex> lock(context->mutex);
+      if (!context->mailboxWaiters.empty())
+        snapshot.size -= std::min(
+            snapshot.size, talos_rt_mailbox_view(
+                               context, object, TALOS_RT_WAIT_MAILBOX_NOT_EMPTY)
+                               .position);
+    }
   *outCount = static_cast<uint32_t>(snapshot.size);
   return TALOS_RT_OK;
 }
 
-talos_rt_status talos_rt_mailbox_wait_ready(talos_rt_object_v1 *mailbox,
-                                            uint32_t predicate, bool &ready) {
+void talos_rt_mailbox_message_returned(talos_rt_object_v1 *mailbox) {
+  talos_rt_object_v1 *payload = nullptr;
+  if (talos_rt_builtin_class_payload(mailbox, BuiltinClassKind::Mailbox,
+                                     &payload) == TALOS_RT_OK)
+    (void)finishQueueMutation(payload, /*mailbox=*/true, TALOS_RT_OK);
+}
 
+talos_rt_status talos_rt_mailbox_wait_ready(talos_rt_context *context,
+                                            talos_rt_object_v1 *mailbox,
+                                            uint32_t kind, uint64_t sequence,
+                                            bool &ready) {
   ready = false;
+  talos_rt_object_v1 *payload = nullptr;
   talos_rt_status payloadStatus = talos_rt_builtin_class_payload(
-      mailbox, BuiltinClassKind::Mailbox, &mailbox);
+      mailbox, BuiltinClassKind::Mailbox, &payload);
   if (payloadStatus != TALOS_RT_OK)
     return payloadStatus;
 
   ContainerHeader snapshot;
-  talos_rt_status status = snapshotHeader(mailbox, snapshot);
+  talos_rt_status status = snapshotHeader(payload, snapshot);
   if (status != TALOS_RT_OK || snapshot.kind != TALOS_RT_CONTAINER_QUEUE)
     return status == TALOS_RT_OK ? TALOS_RT_INVALID_ARGUMENT : status;
-  if (predicate == TALOS_RT_WAIT_MAILBOX_NOT_EMPTY)
-    ready = snapshot.size != 0;
-  else if (predicate == TALOS_RT_WAIT_MAILBOX_NOT_FULL)
-    ready = !queueIsFull(snapshot);
-  else
+  if (kind > TALOS_RT_WAIT_MAILBOX_PEEK)
     return TALOS_RT_INVALID_ARGUMENT;
+  // IEEE 1800-2023 15.4.5: the waiting queue is FIFO.
+  if (kind == TALOS_RT_WAIT_MAILBOX_NOT_FULL) {
+    MailboxView view = talos_rt_mailbox_view(context, mailbox, kind, sequence);
+    ready = !mailboxIsFull(snapshot, view);
+    return TALOS_RT_OK;
+  }
+  if (snapshot.size == 0)
+    return TALOS_RT_OK;
+  MailboxView view = talos_rt_mailbox_view(context, mailbox, kind, sequence,
+                                           /*limit=*/snapshot.size);
+  ready = view.position < snapshot.size &&
+          (kind == TALOS_RT_WAIT_MAILBOX_PEEK || !view.peekPending);
   return TALOS_RT_OK;
 }
 
@@ -7092,6 +7140,10 @@ extern "C" talos_rt_status talos_rt_v1_queue_pop(talos_rt_object_v1 *queue,
   return finishQueueMutation(queue, snapshot.isMailbox, status);
 }
 
+static talos_rt_status mailboxPeek(talos_rt_object_v1 *mailbox,
+                                   uint64_t position, void *outValue,
+                                   void *outUnknown, uint32_t *outPresent);
+
 extern "C" talos_rt_status
 talos_rt_v1_mailbox_try_peek(talos_rt_object_v1 *mailbox, void *outValue,
                              void *outUnknown, uint32_t *outPresent) {
@@ -7099,6 +7151,14 @@ talos_rt_v1_mailbox_try_peek(talos_rt_object_v1 *mailbox, void *outValue,
   if (!outValue || !outPresent)
     return TALOS_RT_INVALID_ARGUMENT;
   *outPresent = 0;
+  MailboxView view =
+      talos_rt_mailbox_operation_view(mailbox, TALOS_RT_WAIT_MAILBOX_PEEK);
+  return mailboxPeek(mailbox, view.position, outValue, outUnknown, outPresent);
+}
+
+static talos_rt_status mailboxPeek(talos_rt_object_v1 *mailbox,
+                                   uint64_t position, void *outValue,
+                                   void *outUnknown, uint32_t *outPresent) {
   talos_rt_status payloadStatus = talos_rt_builtin_class_payload(
       mailbox, BuiltinClassKind::Mailbox, &mailbox);
   if (payloadStatus != TALOS_RT_OK)
@@ -7112,10 +7172,11 @@ talos_rt_v1_mailbox_try_peek(talos_rt_object_v1 *mailbox, void *outValue,
     return TALOS_RT_INVALID_ARGUMENT;
   initializeElementDefault(snapshot.element, outValue, outUnknown);
   struct Peek {
+    uint64_t position;
     void *value;
     void *unknown;
     uint32_t *present;
-  } peek{outValue, outUnknown, outPresent};
+  } peek{position, outValue, outUnknown, outPresent};
   return talos_rt_managed_object_access(
       mailbox, TALOS_RT_MANAGED_CONTAINER,
       [](void *opaque, uint8_t *object, uint64_t extent) -> talos_rt_status {
@@ -7125,12 +7186,12 @@ talos_rt_v1_mailbox_try_peek(talos_rt_object_v1 *mailbox, void *outValue,
         auto *header = reinterpret_cast<ContainerHeader *>(object);
         if (header->kind != TALOS_RT_CONTAINER_QUEUE)
           return TALOS_RT_INVALID_ARGUMENT;
-        if (header->size == 0)
+        if (header->size <= peek->position)
           return TALOS_RT_OK;
         uint64_t stride = elementStride(header->element);
         talos_rt_status status =
             accessSequentialStorage(*header, [&](uint8_t *data, uint64_t size) {
-              uint64_t offset = header->head * stride;
+              uint64_t offset = physicalIndex(*header, peek->position) * stride;
               if (offset > size || stride > size - offset)
                 return TALOS_RT_INVALID_HANDLE;
               std::memcpy(peek->value, data + offset,
@@ -7184,12 +7245,34 @@ extern "C" talos_rt_status talos_rt_v1_mailbox_try_peek_checked(
 extern "C" talos_rt_status
 talos_rt_v1_mailbox_try_get(talos_rt_object_v1 *mailbox, void *outValue,
                             void *outUnknown, uint32_t *outPresent) {
+  if (!outValue || !outPresent)
+    return TALOS_RT_INVALID_ARGUMENT;
+  MailboxView view =
+      talos_rt_mailbox_operation_view(mailbox, TALOS_RT_WAIT_MAILBOX_NOT_EMPTY);
+  talos_rt_object_v1 *payload = nullptr;
   talos_rt_status payloadStatus = talos_rt_builtin_class_payload(
-      mailbox, BuiltinClassKind::Mailbox, &mailbox);
+      mailbox, BuiltinClassKind::Mailbox, &payload);
   if (payloadStatus != TALOS_RT_OK)
     return payloadStatus;
+  if (view.position == 0 && !view.peekPending)
+    return talos_rt_v1_queue_pop(payload, 1, outValue, outUnknown, outPresent);
 
-  return talos_rt_v1_queue_pop(mailbox, 1, outValue, outUnknown, outPresent);
+  talos_rt_status status =
+      mailboxPeek(mailbox, view.position, outValue, outUnknown, outPresent);
+  if (status != TALOS_RT_OK || !*outPresent)
+    return status;
+  if (view.peekPending) {
+    // A blocked peek has yet to read this message (IEEE 1800-2023 15.4.7).
+    // Until it has, the message is not available to a later get.
+    ContainerHeader snapshot;
+    status = snapshotHeader(payload, snapshot);
+    if (status == TALOS_RT_OK)
+      initializeElementDefault(snapshot.element, outValue, outUnknown);
+    *outPresent = 0;
+    return status;
+  }
+  return talos_rt_v1_queue_delete_index(payload,
+                                        static_cast<int64_t>(view.position));
 }
 
 extern "C" talos_rt_status talos_rt_v1_mailbox_try_get_checked(

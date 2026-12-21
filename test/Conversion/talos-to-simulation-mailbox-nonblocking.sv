@@ -8,7 +8,7 @@
 // CHECK: simulation.mailbox.try_put
 // CHECK: simulation.suspend.mailbox {{.*}} not_full
 // CHECK: simulation.mailbox.try_peek
-// CHECK: simulation.suspend.mailbox {{.*}} not_empty
+// CHECK: simulation.suspend.mailbox {{.*}} peek
 // CHECK: simulation.mailbox.try_get
 // CHECK: simulation.suspend.mailbox {{.*}} not_empty
 // CHECK: simulation.mailbox.try_put

@@ -7220,7 +7220,11 @@ def SimSuspendMailboxOp : SimSuspendOp<"suspend.mailbox", (
     ins SimMailboxType:$mailbox, SimMailboxWaitKind:$kind)> {
   let summary = "suspend until a mailbox can complete a blocking operation";
   let description = [{
-    Suspends on the mailbox's not-empty or not-full predicate. The mailbox
+    Suspends on the mailbox's not-empty (`not_empty` for a get, `peek` for a
+    peek) or not-full predicate. Waiters are served in FIFO order: the message
+    or the room a waiter resumes for is kept for the next try operation on the
+    mailbox, which the continuation must run first (IEEE 1800-2023 15.4.5).
+    The mailbox
     must also be passed to the continuation, which keeps the managed handle in
     the canonical process frame and therefore rooted while the process waits.
   }];

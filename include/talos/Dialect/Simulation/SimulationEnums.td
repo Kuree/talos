@@ -626,9 +626,12 @@ def SimMailboxWaitNotEmpty
     : I32EnumAttrCase<"NotEmpty", 0, "not_empty">;
 def SimMailboxWaitNotFull
     : I32EnumAttrCase<"NotFull", 1, "not_full">;
+// Not empty as well, for a peek, which leaves its message in the mailbox.
+def SimMailboxWaitPeek
+    : I32EnumAttrCase<"Peek", 2, "peek">;
 def SimMailboxWaitKind
     : I32EnumAttr<"MailboxWaitKind", "mailbox readiness predicate", [
-        SimMailboxWaitNotEmpty, SimMailboxWaitNotFull
+        SimMailboxWaitNotEmpty, SimMailboxWaitNotFull, SimMailboxWaitPeek
       ]> {
   let cppNamespace = "::talos::sim";
 }

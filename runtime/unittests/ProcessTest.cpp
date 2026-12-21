@@ -22865,7 +22865,8 @@ TEST(SampledValues, UsesBoundedGatedPerProcessHistory) {
 TEST(RuntimeInternals, MailboxWaitsRepollOnlyAfterAMailboxPutOrGet) {
   // Two-tier B5: a mailbox wait found not ready records the mailbox
   // generation and is not polled again until a successful put or get moves
-  // it; then native processes and design tasks see the new state.
+  // it; then native processes and design tasks see the new state. A get found
+  // ready keeps its message and stays ready until its process runs.
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
   talos_rt_gc_lane_v1 *lane = nullptr;
@@ -22963,6 +22964,7 @@ TEST(RuntimeInternals, MailboxWaitsRepollOnlyAfterAMailboxPutOrGet) {
       TALOS_RT_OK);
   ASSERT_EQ(success, 1u);
   EXPECT_TRUE(nativeProcessReady(*context, notEmpty));
+  EXPECT_TRUE(talos_rt_mailbox_wait_granted(notEmpty.waitGenerations));
   EXPECT_TRUE(designReady());
 
   // Full (bound 1): the not-full waits record; a get wakes them.
@@ -22977,11 +22979,14 @@ TEST(RuntimeInternals, MailboxWaitsRepollOnlyAfterAMailboxPutOrGet) {
   ASSERT_EQ(present, 1u);
   EXPECT_EQ(got, value);
   EXPECT_TRUE(nativeProcessReady(*context, notFull));
+  EXPECT_FALSE(talos_rt_mailbox_wait_granted(notFull.waitGenerations));
   EXPECT_TRUE(designReady());
 
-  // Any mutation of the mailbox's queue moves the generation, also a direct
-  // queue push on its payload (no mailbox entry point).
+  // The first process blocks in another get. Any mutation of the mailbox's
+  // queue moves the generation, also a direct queue push on its payload (no
+  // mailbox entry point).
   context->scheduledDesignTasks[1].terminated = true;
+  notEmpty.waitGenerations.clear();
   EXPECT_FALSE(nativeProcessReady(*context, notEmpty));
   EXPECT_EQ(notEmpty.waitGenerations.size(), 1u);
   talos_rt_object_v1 *payload = nullptr;

@@ -622,27 +622,33 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
             builder, location, peek.getSuccess(), presentStatus, zero);
         Block *store = addBlock();
         Block *resume = addBlock();
+        Value finalStatus = resume->addArgument(builder.getI32Type(), location);
         cf::CondBranchOp::create(builder, location, accepted, store,
-                                 ValueRange{}, resume, ValueRange{});
+                                 ValueRange{}, resume, ValueRange{status});
         setCurrent(store);
         Value box = peek.getValue();
         if (method == "try_get") {
+          // The message may still be kept for a process blocked in peek.
           auto get = sim::SimMailboxTryGetOp::create(
               builder, location,
               TypeRange{builder.getI1Type(), mailbox.getElementType()},
               *receiver);
           box = get.getValue();
+          Block *taken = addBlock();
+          cf::CondBranchOp::create(builder, location, get.getSuccess(), taken,
+                                   ValueRange{}, resume, ValueRange{zero});
+          setCurrent(taken);
         }
         Value value = unboxValue(box, destinationType);
         if (failed(storeReference(
                 *destination, cloneSequentialValue(value, location), location)))
           return failure();
-        cf::BranchOp::create(builder, location, resume);
+        cf::BranchOp::create(builder, location, resume, ValueRange{one});
         setCurrent(resume);
         FailureOr<Type> resultType = getNormalizedSemanticType(op);
         return failed(resultType)
                    ? FailureOr<Value>(failure())
-                   : convert(status, *resultType, true, location, true);
+                   : convert(finalStatus, *resultType, true, location, true);
       }
       Value success;
       Value value;
@@ -726,8 +732,10 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         setCurrent(wait);
         sim::SimSuspendMailboxOp::create(
             builder, location, wait->getArgument(0),
-            sim::MailboxWaitKind::NotEmpty, wait->getArguments(),
-            schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, retry);
+            method == "get" ? sim::MailboxWaitKind::NotEmpty
+                            : sim::MailboxWaitKind::Peek,
+            wait->getArguments(), schedule::ContinuationSiteAttr{},
+            sim::EventRegionAttr{}, retry);
         setCurrent(check);
         FailureOr<Value> matches =
             boxMatches(check->getArgument(0), destinationType, children[1]);
@@ -747,6 +755,12 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
               TypeRange{builder.getI1Type(), mailbox.getElementType()},
               store->getArgument(1));
           box = get.getValue();
+          // Wait while the message is kept for a process blocked in peek.
+          Block *taken = addBlock();
+          cf::CondBranchOp::create(
+              builder, location, get.getSuccess(), taken, ValueRange{}, wait,
+              ValueRange{store->getArgument(1), store->getArgument(2)});
+          setCurrent(taken);
         }
         Value value = unboxValue(box, destinationType);
         if (failed(storeReference(store->getArgument(2),
@@ -795,8 +809,10 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       setCurrent(wait);
       sim::SimSuspendMailboxOp::create(
           builder, location, wait->getArgument(0),
-          sim::MailboxWaitKind::NotEmpty, wait->getArguments(),
-          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, retry);
+          method == "get" ? sim::MailboxWaitKind::NotEmpty
+                          : sim::MailboxWaitKind::Peek,
+          wait->getArguments(), schedule::ContinuationSiteAttr{},
+          sim::EventRegionAttr{}, retry);
       setCurrent(store);
       FailureOr<Value> converted =
           convert(cloneSequentialValue(store->getArgument(0), location),

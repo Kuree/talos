@@ -2,6 +2,7 @@
 
 #include "ComputedWaits.h"
 #include "DesignBytecodeNets.h"
+#include "ProcessObservers.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "VPIValueChange.h"
@@ -12,14 +13,6 @@
 #include <cstring>
 #include <new>
 #include <vector>
-
-namespace {
-
-using namespace talos::designbytecode;
-using namespace talos::process;
-using namespace talos::runtime;
-
-constexpr uint32_t kMaximumObserverDepth = 256;
 
 ScheduledDesignTask *findDesignTask(talos_rt_context *context, uint64_t id) {
   if (context->activeDesignTask && context->activeDesignTask->id == id)
@@ -36,6 +29,14 @@ ScheduledDesignTask *findDesignTask(talos_rt_context *context, uint64_t id) {
       return &task;
   return nullptr;
 }
+
+namespace {
+
+using namespace talos::designbytecode;
+using namespace talos::process;
+using namespace talos::runtime;
+
+constexpr uint32_t kMaximumObserverDepth = 256;
 
 talos_rt_computed_wait_record_v1 *
 currentComputedWait(ScheduledDesignTask &task) {

@@ -854,6 +854,143 @@ bool talos_rt_notify_event_order_waiters_unlocked(talos_rt_context *context,
   return true;
 }
 
+// Calls `drop` once for each waiter, in arrival order.
+template <typename Drop>
+static void eraseMailboxWaiters(std::vector<MailboxWaiter> &waiters,
+                                Drop drop) {
+  waiters.erase(
+      std::remove_if(waiters.begin(), waiters.end(),
+                     [&](const MailboxWaiter &entry) { return drop(entry); }),
+      waiters.end());
+}
+
+static bool mailboxWaiterLive(talos_rt_context *context,
+                              const MailboxWaiter &waiter) {
+  if (waiter.native) {
+    const ScheduledProcess *process =
+        findScheduledProcess(context, waiter.token);
+    return process && process->instance &&
+           process->suspendKind == TALOS_RT_SUSPEND_MAILBOX &&
+           process->waitSequence == waiter.sequence;
+  }
+  const ScheduledDesignTask *task = findDesignTask(context, waiter.token);
+  return task && !task->terminated &&
+         task->suspendKind == TALOS_RT_SUSPEND_MAILBOX &&
+         task->waitSequence == waiter.sequence;
+}
+
+talos_rt_status talos_rt_mailbox_wait_enqueue(talos_rt_context *context,
+                                              const MailboxWaiter &waiter) {
+  auto &waiters = context->mailboxWaiters;
+  // Killed processes leave stale entries; drop them before growing.
+  if (waiters.size() == waiters.capacity())
+    eraseMailboxWaiters(waiters, [&](const MailboxWaiter &entry) {
+      return !mailboxWaiterLive(context, entry);
+    });
+  TALOS_RT_TRY { waiters.push_back(waiter); }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
+  return TALOS_RT_OK;
+}
+
+void talos_rt_mailbox_drop_cancelled_waiters(talos_rt_context *context) {
+  std::unique_lock<TalosContextMutex> lock(context->mutex);
+  while (!context->mailboxWaiters.empty()) {
+    auto &waiters = context->mailboxWaiters;
+    auto stale =
+        std::find_if(waiters.begin(), waiters.end(), [&](const auto &entry) {
+          return !mailboxWaiterLive(context, entry);
+        });
+    if (stale == waiters.end())
+      return;
+    talos_rt_object_v1 *mailbox = stale->mailbox;
+    waiters.erase(stale);
+    // The notification takes the transaction lock first.
+    lock.unlock();
+    talos_rt_mailbox_message_returned(mailbox);
+    lock.lock();
+  }
+}
+
+MailboxView talos_rt_mailbox_view(talos_rt_context *context,
+                                  talos_rt_object_v1 *mailbox, uint32_t kind,
+                                  uint64_t sequence, uint64_t limit) {
+  MailboxView view;
+  const bool putting = kind == TALOS_RT_WAIT_MAILBOX_NOT_FULL;
+  // The entries are in arrival order.
+  for (const MailboxWaiter &entry : context->mailboxWaiters) {
+    bool put = entry.kind == TALOS_RT_WAIT_MAILBOX_NOT_FULL;
+    if (entry.mailbox != mailbox || (put && !putting))
+      continue;
+    // Every blocked get frees the room of the message kept for it, so a put
+    // counts the later ones too.
+    if (entry.sequence >= sequence && (put || !putting)) {
+      if (putting)
+        continue;
+      break;
+    }
+    if (!mailboxWaiterLive(context, entry))
+      continue;
+    if (put) {
+      view.putPending = true;
+      break;
+    }
+    if (entry.kind == TALOS_RT_WAIT_MAILBOX_PEEK) {
+      view.peekPending = true;
+      continue;
+    }
+    view.peekPending = false;
+    if (++view.position >= limit)
+      break;
+  }
+  return view;
+}
+
+MailboxView talos_rt_mailbox_operation_view(talos_rt_object_v1 *mailbox,
+                                            uint32_t operation) {
+  talos_rt_context *context = talos_rt_managed_object_context(mailbox);
+  if (!context)
+    return {};
+  ContextMutexLock lock(context);
+  auto &grant = context->mailboxGrant;
+  if (grant.mailbox == mailbox) {
+    // An untyped get checks the message type with one peek first. After a
+    // mismatch it takes nothing, and the next operation, which also starts
+    // with a peek, is a new one.
+    bool checks = grant.kind == TALOS_RT_WAIT_MAILBOX_NOT_EMPTY &&
+                  operation == TALOS_RT_WAIT_MAILBOX_PEEK && !grant.checked;
+    if (grant.process == context->activeLogicalProcessToken &&
+        (checks || grant.kind == operation)) {
+      if (checks)
+        grant.checked = true;
+      else
+        grant.mailbox = nullptr;
+      return grant.view;
+    }
+    grant.mailbox = nullptr;
+  }
+  if (context->mailboxWaiters.empty())
+    return {};
+  return talos_rt_mailbox_view(context, mailbox, operation);
+}
+
+void talos_rt_mailbox_wait_grant(talos_rt_context *context,
+                                 const talos_rt_wait_record_v1 *wait,
+                                 uint64_t process, uint64_t &sequence) {
+  if (!wait || wait->count != 1 || sequence == 0)
+    return;
+  talos_rt_object_v1 *mailbox =
+      talos_rt_object_from_managed_word(waitEntries(wait)[0].stable_id);
+  context->mailboxGrant = {
+      mailbox, wait->flags, process, /*checked=*/false,
+      talos_rt_mailbox_view(context, mailbox, wait->flags, sequence)};
+  eraseMailboxWaiters(context->mailboxWaiters, [&](const MailboxWaiter &entry) {
+    return entry.sequence == sequence;
+  });
+  // The waiters behind this one may be ready now.
+  context->mailboxGeneration.fetch_add(1, std::memory_order_acq_rel);
+  sequence = 0;
+}
+
 static talos_rt_status
 semaphoreQueuedAcquisitionReady(talos_rt_context *context,
                                 talos_rt_object_v1 *semaphore, bool &ready) {
@@ -1006,20 +1143,22 @@ nativeWaitReadyImpl(talos_rt_context &context,
     if (wait->count != 1)
       return false;
     uint64_t generation = talos_rt_mailbox_generation(context);
+    if (talos_rt_mailbox_wait_granted(process.waitGenerations))
+      return true;
     if (talos_rt_mailbox_wait_unchanged(generation, process.waitGenerations))
       return false;
     talos_rt_object_v1 *mailbox =
         talos_rt_object_from_managed_word(entries[0].stable_id);
     bool ready = false;
-    talos_rt_status status =
-        talos_rt_mailbox_wait_ready(mailbox, wait->flags, ready);
+    talos_rt_status status = talos_rt_mailbox_wait_ready(
+        &context, mailbox, wait->flags, process.waitSequence, ready);
     if constexpr (RecordSchedulerEffects) {
       if (status != TALOS_RT_OK)
         context.schedulerStatus = status;
-      else if (!ready)
+      else
         // The scheduler's own record (the inventory is not const).
-        talos_rt_mailbox_wait_note_unready(
-            context, mailbox, generation,
+        talos_rt_mailbox_wait_note(
+            context, mailbox, wait->flags, ready, generation,
             const_cast<std::vector<uint64_t> &>(process.waitGenerations));
     }
     return status == TALOS_RT_OK && ready;
@@ -5188,7 +5327,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
   scheduled.waitOffset = action.payload;
   scheduled.waitSize = action.auxiliary;
   scheduled.terminationParkSerial = 0;
-  if (action.suspend_kind == TALOS_RT_SUSPEND_SEMAPHORE) {
+  if (action.suspend_kind == TALOS_RT_SUSPEND_SEMAPHORE ||
+      action.suspend_kind == TALOS_RT_SUSPEND_MAILBOX) {
     if (context->nextWaitSequence == 0)
       return TALOS_RT_OUT_OF_RESOURCES;
     scheduled.waitSequence = context->nextWaitSequence++;
@@ -5207,6 +5347,14 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
   const talos_rt_wait_record_v1 *wait = currentWait(scheduled);
   if (!wait && action.suspend_kind != TALOS_RT_SUSPEND_OBSERVER)
     return TALOS_RT_INVALID_FRAME;
+  if (action.suspend_kind == TALOS_RT_SUSPEND_MAILBOX) {
+    talos_rt_status status = talos_rt_mailbox_wait_enqueue(
+        context,
+        {talos_rt_object_from_managed_word(waitEntries(wait)[0].stable_id),
+         scheduled.waitSequence, scheduled.token, wait->flags, true});
+    if (status != TALOS_RT_OK)
+      return status;
+  }
   if (action.suspend_kind == TALOS_RT_SUSPEND_EDGE)
     noteNativeSlotFinalWait(context, wait);
   bool directSignalSuspend = action.suspend_kind == TALOS_RT_SUSPEND_CHANGE ||
@@ -7465,6 +7613,11 @@ talos_rt_status runScheduler(talos_rt_context *context,
           updateNativeAOTContinuationRank(candidate,
                                           candidate.instance->continuation);
         }
+        if (candidate.suspendKind == TALOS_RT_SUSPEND_MAILBOX)
+          talos_rt_mailbox_wait_grant(context, currentWait(candidate),
+                                      kNativeLogicalProcessTag |
+                                          candidate.token,
+                                      candidate.waitSequence);
         if (candidate.suspendKind == TALOS_RT_SUSPEND_SEMAPHORE) {
           bool acquired = false;
           talos_rt_status status =

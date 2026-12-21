@@ -6685,6 +6685,7 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
                                          uint64_t root,
                                          uint64_t preservedActive,
                                          bool &preserved) {
+  MailboxCancellation mailboxCancellation{context};
   TALOS_RT_TRY {
     preserved = false;
     std::unordered_set<uint64_t> targets;
@@ -7012,6 +7013,7 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
   if (!context)
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
+  MailboxCancellation mailboxCancellation{context};
   struct CancelledDesignTask {
     uint64_t id;
     uint32_t function;
@@ -7279,6 +7281,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
   const bool outermostScope =
       (flags & TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE) != 0;
   ContextTransaction transaction(context);
+  MailboxCancellation mailboxCancellation{context};
   struct CancelledDesignTask {
     uint64_t id;
     uint32_t function;
@@ -8275,20 +8278,23 @@ inspectDesignTaskReadiness(talos_rt_context *context,
     } else if (task.suspendKind == TALOS_RT_SUSPEND_MAILBOX) {
       uint64_t generation = talos_rt_mailbox_generation(*context);
       if (wait->count == 1 &&
-          !talos_rt_mailbox_wait_unchanged(generation, task.waitGenerations)) {
+          talos_rt_mailbox_wait_granted(task.waitGenerations)) {
+        mailboxReady = true;
+      } else if (wait->count == 1 && !talos_rt_mailbox_wait_unchanged(
+                                         generation, task.waitGenerations)) {
         talos_rt_object_v1 *mailbox =
             talos_rt_object_from_managed_word(entries[0].stable_id);
-        talos_rt_status status =
-            talos_rt_mailbox_wait_ready(mailbox, wait->flags, mailboxReady);
+        talos_rt_status status = talos_rt_mailbox_wait_ready(
+            context, mailbox, wait->flags, task.waitSequence, mailboxReady);
         if (status != TALOS_RT_OK) {
           if (recordSchedulerEffects)
             context->schedulerStatus = status;
           return status;
         }
-        if (recordSchedulerEffects && !mailboxReady)
+        if (recordSchedulerEffects)
           // The scheduler's own record (the inventory is not const).
-          talos_rt_mailbox_wait_note_unready(
-              *context, mailbox, generation,
+          talos_rt_mailbox_wait_note(
+              *context, mailbox, wait->flags, mailboxReady, generation,
               const_cast<std::vector<uint64_t> &>(task.waitGenerations));
       }
     } else if (task.suspendKind == TALOS_RT_SUSPEND_SEMAPHORE) {
@@ -8822,6 +8828,12 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           return TALOS_RT_OK;
         }
       }
+      if (found->suspendKind == TALOS_RT_SUSPEND_MAILBOX)
+        talos_rt_mailbox_wait_grant(
+            context,
+            reinterpret_cast<const talos_rt_wait_record_v1 *>(
+                found->frame.data() + found->waitOffset),
+            found->id, found->waitSequence);
       if (found->suspendKind == TALOS_RT_SUSPEND_SEMAPHORE) {
         const auto *wait = reinterpret_cast<const talos_rt_wait_record_v1 *>(
             found->frame.data() + found->waitOffset);
@@ -9104,7 +9116,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
             action.suspend_kind == TALOS_RT_SUSPEND_EVENT_ORDER;
         bool validFlags =
             mailboxWait
-                ? wait->flags <= TALOS_RT_WAIT_MAILBOX_NOT_FULL
+                ? wait->flags <= TALOS_RT_WAIT_MAILBOX_PEEK
                 : (wait->flags &
                    ~(TALOS_RT_WAIT_LEVEL_TRUE | TALOS_RT_WAIT_EDGE_IFF |
                      TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
@@ -9255,12 +9267,20 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         task.suspendKind = action.suspend_kind;
         task.waitOffset = action.payload;
         task.waitSize = waitSize;
-        if (action.suspend_kind == TALOS_RT_SUSPEND_SEMAPHORE) {
+        if (semaphoreWait || mailboxWait) {
           if (context->nextWaitSequence == 0) {
             finalizeStatus = TALOS_RT_OUT_OF_RESOURCES;
             break;
           }
           task.waitSequence = context->nextWaitSequence++;
+          if (mailboxWait) {
+            finalizeStatus = talos_rt_mailbox_wait_enqueue(
+                context,
+                {talos_rt_object_from_managed_word(waitEntries[0].stable_id),
+                 task.waitSequence, task.id, wait->flags, false});
+            if (finalizeStatus != TALOS_RT_OK)
+              break;
+          }
         } else {
           task.waitSequence = 0;
         }

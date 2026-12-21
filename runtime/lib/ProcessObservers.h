@@ -8,9 +8,11 @@
 
 #include <cstdint>
 
+struct ScheduledDesignTask;
 struct ScheduledProcess;
 struct talos_rt_context;
 
+ScheduledDesignTask *findDesignTask(talos_rt_context *context, uint64_t id);
 ScheduledProcess *findScheduledProcess(talos_rt_context *context,
                                        uint64_t token);
 // The process `token` names while it has an instance, else null. Unlike

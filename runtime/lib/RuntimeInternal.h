@@ -787,8 +787,53 @@ inline bool signalWaitWoken(const ScheduledProcess &process) {
          (process.signalLatch && process.signalLatch->triggered);
 }
 
-talos_rt_status talos_rt_mailbox_wait_ready(talos_rt_object_v1 *mailbox,
-                                            uint32_t predicate, bool &ready);
+// A process blocked in a mailbox get, peek or put. The entry is live while
+// the process still waits under `sequence`; one whose process was selected,
+// killed or disabled is stale and dropped by the next lookup.
+struct MailboxWaiter {
+  talos_rt_object_v1 *mailbox;
+  uint64_t sequence;
+  uint64_t token;
+  uint32_t kind;
+  bool native;
+};
+// What a mailbox operation may use: the first message not kept for a process
+// that already waits, or with a grant the one kept for the resumed waiter.
+struct MailboxView {
+  // Messages ahead of `position` are kept for earlier gets.
+  uint64_t position = 0;
+  // An earlier peek has yet to read the message at `position`.
+  bool peekPending = false;
+  // An earlier put waits for room; its message comes first.
+  bool putPending = false;
+};
+talos_rt_status talos_rt_mailbox_wait_enqueue(talos_rt_context *context,
+                                              const MailboxWaiter &waiter);
+// The view of the waiter of `kind` with this sequence, or of a new operation
+// with UINT64_MAX. Stops once `limit` messages are kept for earlier gets.
+MailboxView talos_rt_mailbox_view(talos_rt_context *context,
+                                  talos_rt_object_v1 *mailbox, uint32_t kind,
+                                  uint64_t sequence = UINT64_MAX,
+                                  uint64_t limit = UINT64_MAX);
+// The view of an operation the running process makes, which first uses up the
+// grant of the wait it resumed from. `operation` is the wait kind.
+MailboxView talos_rt_mailbox_operation_view(talos_rt_object_v1 *mailbox,
+                                            uint32_t operation);
+void talos_rt_mailbox_wait_grant(talos_rt_context *context,
+                                 const talos_rt_wait_record_v1 *wait,
+                                 uint64_t process, uint64_t &sequence);
+// Drops the waiters that a kill or disable ended. A message kept for one is
+// back in its mailbox, which wakes the processes that watch it.
+void talos_rt_mailbox_drop_cancelled_waiters(talos_rt_context *context);
+void talos_rt_mailbox_message_returned(talos_rt_object_v1 *mailbox);
+struct MailboxCancellation {
+  talos_rt_context *context;
+  ~MailboxCancellation() { talos_rt_mailbox_drop_cancelled_waiters(context); }
+};
+talos_rt_status talos_rt_mailbox_wait_ready(talos_rt_context *context,
+                                            talos_rt_object_v1 *mailbox,
+                                            uint32_t kind, uint64_t sequence,
+                                            bool &ready);
 talos_rt_status talos_rt_semaphore_keys_ready(talos_rt_object_v1 *semaphore,
                                               int32_t keys, bool &ready);
 talos_rt_status talos_rt_semaphore_try_get_raw(talos_rt_object_v1 *semaphore,
@@ -3360,12 +3405,27 @@ struct talos_rt_context {
   std::unordered_map<uint64_t, uint64_t> processObjectIdentities;
   uint64_t nextProcessInsertionSequence = 1;
   uint64_t nextWaitSequence = 1;
-  // Advances with every successful mutation of a mailbox's queue, the only
-  // events that change a mailbox's readiness. A mailbox wait found not ready
+  // Advances with every successful mutation of a mailbox's queue and with every
+  // process that stops waiting for one, the only events that change a
+  // mailbox's readiness. A mailbox wait found not ready
   // keeps the generation read before it polled (in its waitGenerations, which
   // every wait arm clears) and is not polled again until this moves
   // (two-tier B5).
   std::atomic<uint64_t> mailboxGeneration{1};
+  // The processes blocked on mailboxes, in arrival order.
+  std::vector<MailboxWaiter> mailboxWaiters;
+  // What the last selected mailbox waiter resumed for, until its continuation
+  // takes it. An untyped get that has checked the message type and found
+  // another leaves it here for the next operation to drop. `mailbox` only
+  // identifies the object, which a new mailbox may replace; it is not
+  // dereferenced.
+  struct {
+    talos_rt_object_v1 *mailbox = nullptr;
+    uint32_t kind = 0;
+    uint64_t process = 0;
+    bool checked = false;
+    MailboxView view;
+  } mailboxGrant;
   uint64_t activeDesignTaskID = 0;
   ScheduledDesignTask *activeDesignTask = nullptr;
   uint32_t activeDesignTaskPhase = 0;
@@ -4794,16 +4854,26 @@ talos_rt_mailbox_wait_unchanged(uint64_t generation,
                                 const std::vector<uint64_t> &generations) {
   return generations.size() == 1 && generations.front() == generation;
 }
-/// Records that a mailbox wait polled at `generation` was not ready. Only a
-/// mailbox of the waiter's own context bumps that context's generation, so
-/// another context's mailbox keeps being polled; without memory for the
-/// record the wait keeps being polled too.
-inline void talos_rt_mailbox_wait_note_unready(
-    const talos_rt_context &context, talos_rt_object_v1 *mailbox,
-    uint64_t generation, std::vector<uint64_t> &generations) noexcept {
-  if (talos_rt_managed_object_context(mailbox) != &context)
+/// Whether a poll found a message for a blocked get or peek. Nothing takes the
+/// message from it (IEEE 1800-2023 15.4.5), so it stays ready.
+inline bool
+talos_rt_mailbox_wait_granted(const std::vector<uint64_t> &generations) {
+  return generations.size() == 1 && generations.front() == UINT64_MAX;
+}
+/// Records the result of polling a mailbox wait at `generation`. A put that was
+/// ready may lose its room when a blocked get is killed. Only a mailbox of the
+/// waiter's own context bumps that context's generation, so another context's
+/// mailbox keeps being polled; without memory for the record the wait keeps
+/// being polled too.
+inline void
+talos_rt_mailbox_wait_note(const talos_rt_context &context,
+                           talos_rt_object_v1 *mailbox, uint32_t kind,
+                           bool ready, uint64_t generation,
+                           std::vector<uint64_t> &generations) noexcept {
+  if (talos_rt_managed_object_context(mailbox) != &context ||
+      (ready && kind == TALOS_RT_WAIT_MAILBOX_NOT_FULL))
     return;
-  TALOS_RT_TRY { generations.assign(1, generation); }
+  TALOS_RT_TRY { generations.assign(1, ready ? UINT64_MAX : generation); }
   TALOS_RT_CATCH_ALL { generations.clear(); }
 }
 /// Invalidates every thread's class dispatch memo. A destroyed context's
