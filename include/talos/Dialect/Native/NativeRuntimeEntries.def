@@ -933,6 +933,8 @@ TALOS_NATIVE_RUNTIME(ObjectAllocate, talos_rt_v1_object_allocate,
                      SIG(I32, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ObjectBitsInsert, talos_rt_v1_object_bits_insert,
                      SIG(I32, Ptr, I64, I64, I64, I32, I64, I32), None)
+TALOS_NATIVE_RUNTIME(ObjectWriteSlice, talos_rt_v1_object_write_slice,
+                     SIG(I32, Ptr, I64, I64, I64, I64, Ptr, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(ObjectCast, talos_rt_v1_object_cast,
                      SIG(I32, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ObjectFieldLoad, talos_rt_v1_object_field_load,

@@ -1452,6 +1452,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             else if (isa<sim::SimClassAllocOp, sim::SimClassCopyOp,
                          sim::SimManagedLoadOp, sim::SimManagedStoreOp,
                          sim::SimManagedBitsDynStoreOp,
+                         sim::SimManagedElementLoadOp,
+                         sim::SimManagedElementStoreOp,
                          sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp>(
                          operation))
               requiresRuntime = true;

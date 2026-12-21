@@ -4265,6 +4265,46 @@ LogicalResult SimManagedBitsDynStoreOp::verify() {
   return success();
 }
 
+/// Check the path of an element access and that it ends at a `leaf`.
+static LogicalResult verifyElementPath(Operation *op, Type type,
+                                       ArrayRef<int64_t> path,
+                                       ValueRange indices, Type leaf) {
+  if (path.empty())
+    return op->emitOpError("path must have a step");
+  size_t dynamic = 0;
+  for (int64_t step : path) {
+    if (!isa<UnpackedArrayType, UnpackedStructType>(type))
+      return op->emitOpError("path must select through unpacked arrays and "
+                             "structs");
+    if (ShapedType::isDynamic(step)) {
+      if (!isa<UnpackedArrayType>(type) || dynamic == indices.size())
+        return op->emitOpError("each index operand must select an element of "
+                               "an unpacked array");
+      if (failed(verifyNormalizedIndex(op, indices[dynamic++].getType())))
+        return failure();
+      step = 0;
+    }
+    if (step < 0 || step >= static_cast<int64_t>(getAggregateNumElements(type)))
+      return op->emitOpError("path step is out of range");
+    type = getAggregateElementType(type, step);
+  }
+  if (dynamic != indices.size())
+    return op->emitOpError("path must use every index operand");
+  if (type != leaf)
+    return op->emitOpError("value type must match the selected subelement");
+  return success();
+}
+
+LogicalResult SimManagedElementLoadOp::verify() {
+  return verifyElementPath(*this, getReference().getType().getElementType(),
+                           getPath(), getIndices(), getResult().getType());
+}
+
+LogicalResult SimManagedElementStoreOp::verify() {
+  return verifyElementPath(*this, getReference().getType().getElementType(),
+                           getPath(), getIndices(), getValue().getType());
+}
+
 LogicalResult SimManagedNBAEnqueueOp::verify() {
   if (getDestination().getType().getElementType() != getValue().getType())
     return emitOpError("value type must match the referenced element");

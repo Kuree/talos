@@ -16,6 +16,7 @@ FailureOr<SimulationStorageProperties>
 getSimulationStorageProperties(Type type, const llvm::DataLayout &dataLayout,
                                llvm::LLVMContext &llvmContext) {
   llvm::Type *llvmType = nullptr;
+  std::optional<uint64_t> aggregateSize;
   bool fourState = false;
   if (auto logic = dyn_cast<sim::LogicType>(type)) {
     llvmType = llvm::IntegerType::get(llvmContext, logic.getWidth());
@@ -50,7 +51,12 @@ getSimulationStorageProperties(Type type, const llvm::DataLayout &dataLayout,
     std::optional<unsigned> width = getSimulationStorageBitWidth(type);
     if (!width)
       return failure();
-    llvmType = llvm::IntegerType::get(llvmContext, *width);
+    // An aggregate can have more bits than an LLVM integer, whose alignment no
+    // longer changes at that width.
+    llvmType = llvm::IntegerType::get(
+        llvmContext,
+        std::min<unsigned>(*width, llvm::IntegerType::MAX_INT_BITS));
+    aggregateSize = llvm::divideCeil(*width, 8);
     fourState = containsFourStateLogic(type);
   } else {
     return failure();
@@ -62,7 +68,10 @@ getSimulationStorageProperties(Type type, const llvm::DataLayout &dataLayout,
   // non-power-of-two integers such as flattened aggregate payloads: their LLVM
   // allocation stride may include tail padding that is not part of the value.
   llvm::TypeSize typeSize = dataLayout.getTypeStoreSize(llvmType);
-  if (typeSize.isScalable() || typeSize.getFixedValue() == 0)
+  if (typeSize.isScalable())
+    return failure();
+  uint64_t size = aggregateSize.value_or(typeSize.getFixedValue());
+  if (size == 0)
     return failure();
 
   llvm::Type *managedWordType = llvm::Type::getInt64Ty(llvmContext);
@@ -91,8 +100,7 @@ getSimulationStorageProperties(Type type, const llvm::DataLayout &dataLayout,
       if ((slot.bitOffset & 7) != 0)
         return failure();
       uint64_t byteOffset = slot.bitOffset / 8;
-      if (byteOffset > typeSize.getFixedValue() ||
-          managedRootSize > typeSize.getFixedValue() - byteOffset)
+      if (byteOffset > size || managedRootSize > size - byteOffset)
         return failure();
       slot.bitOffset = byteOffset;
       managedRootSlots.push_back(slot);
@@ -102,7 +110,7 @@ getSimulationStorageProperties(Type type, const llvm::DataLayout &dataLayout,
     managedRootOffsets.push_back(slot.bitOffset);
 
   return SimulationStorageProperties{
-      typeSize.getFixedValue(),
+      size,
       static_cast<uint32_t>(dataLayout.getABITypeAlign(llvmType).value()),
       fourState,
       isa<sim::ManagedRefType>(type),

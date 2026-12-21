@@ -5543,6 +5543,12 @@ bool talos_rt_evaluate_covergroup_managed_clock_events_unlocked(
 void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
                                    uint64_t selector, uint64_t size = 0);
+// Notifies the watches of the property at `field` that `size` bytes changed at
+// `offset`, and in its unknown plane `unknownDistance` bytes further on when
+// that is nonzero.
+void talos_rt_notify_managed_slice(talos_rt_object_v1 *object, uint64_t field,
+                                   uint64_t offset, uint64_t size,
+                                   uint64_t unknownDistance);
 bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
                                                  uint32_t dependencyKind,
                                                  uint64_t publishedHandle,

@@ -749,6 +749,8 @@ private:
   uint64_t stateBitCount;
 };
 
+} // namespace
+
 // Whether a property of `type` holds no managed word, as its class's trace
 // layout records it. An array holds one exactly when its element does, so a
 // long array of handles is not walked at every store.
@@ -777,6 +779,21 @@ Value checkedFieldAddress(ConversionPatternRewriter &rewriter, Location loc,
   reportManagedStatus(rewriter, loc, Value{}, status);
   return createAddressAt(rewriter, loc, object, byteOffset, 0);
 }
+
+Value loadWriteHooks(ConversionPatternRewriter &rewriter, Location location,
+                     Value object) {
+  Type i32 = rewriter.getI32Type();
+  Value address = LLVM::GEPOp::create(
+      rewriter, location, LLVM::LLVMPointerType::get(rewriter.getContext()),
+      rewriter.getI8Type(), object,
+      ArrayRef<LLVM::GEPArg>{TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET});
+  Value hooks = LLVM::LoadOp::create(rewriter, location, i32, address,
+                                     /*alignment=*/4);
+  return LLVM::ICmpOp::create(rewriter, location, LLVM::ICmpPredicate::ne,
+                              hooks, llvmConstant(rewriter, location, i32, 0));
+}
+
+namespace {
 
 class ManagedLoadConversion final
     : public OpConversionPattern<sim::SimManagedLoadOp> {
@@ -1007,17 +1024,7 @@ public:
     if (holdsNoManagedWord(op.getValue().getType())) {
       Value address =
           checkedFieldAddress(rewriter, location, object, baseOffset);
-      Type i8 = rewriter.getI8Type();
-      Type i32 = rewriter.getI32Type();
-      Value hooksAddress = LLVM::GEPOp::create(
-          rewriter, location, LLVM::LLVMPointerType::get(rewriter.getContext()),
-          i8, object,
-          ArrayRef<LLVM::GEPArg>{TALOS_RT_OBJECT_WRITE_HOOKS_OFFSET});
-      Value hooks = LLVM::LoadOp::create(rewriter, location, i32, hooksAddress,
-                                         /*alignment=*/4);
-      Value hooked =
-          LLVM::ICmpOp::create(rewriter, location, LLVM::ICmpPredicate::ne,
-                               hooks, llvmConstant(rewriter, location, i32, 0));
+      Value hooked = loadWriteHooks(rewriter, location, object);
       Block *head = rewriter.getInsertionBlock();
       resume = rewriter.splitBlock(head, Block::iterator(op));
       Block *direct = rewriter.createBlock(resume);
@@ -1287,6 +1294,7 @@ void populateManagedReferenceToLLVMConversionPatterns(
       converter, context, dataLayout, stateBitCount);
   patterns.add<ManagedBitsDynStoreConversion>(converter, context);
   patterns.add<ManagedLoadConversion>(converter, context, dataLayout, locals);
+  populateManagedElementAccessPatterns(patterns, converter, dataLayout, locals);
   patterns.add<ManagedStoreConversion,
                ManagedNBAConversion<sim::SimManagedNBAEnqueueOp>,
                ManagedNBAConversion<sim::SimManagedNBAEnqueueMaskedOp>,

@@ -2990,6 +2990,15 @@ talos_rt_status talos_rt_v1_object_bits_insert(talos_rt_object_v1 *object,
                                                int64_t low_bit, uint32_t valid,
                                                uint64_t replacement,
                                                uint32_t replacement_width);
+// Write `bit_width` bits at bit `bit_offset` of the property at `field_offset`,
+// whose value plane has `field_size` bytes; the unknown plane of a four-state
+// property follows it, and a null `unknown` clears the bits there. A write
+// that changes a bit notifies the watches of the property, and an active
+// override of the property discards it.
+talos_rt_status talos_rt_v1_object_write_slice(
+    talos_rt_object_v1 *object, uint64_t field_offset, uint64_t field_size,
+    uint64_t bit_offset, uint64_t bit_width, const void *value,
+    const void *unknown, uint32_t four_state);
 // Atomically access adjacent value/unknown field planes under one object lock.
 talos_rt_status talos_rt_v1_object_read_planes(talos_rt_object_v1 *object,
                                                uint64_t offset, void *value,

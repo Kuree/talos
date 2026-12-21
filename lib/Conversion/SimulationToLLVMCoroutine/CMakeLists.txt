@@ -38,6 +38,7 @@ add_mlir_library(TalosSimulationToLLVMCoroutine
   SimulationFunctionTypeLowering.cpp
   SimulationHandleLowering.cpp
   SimulationLocalStorageLowering.cpp
+  SimulationManagedElementAccess.cpp
   SimulationManagedLowering.cpp
   SimulationNativeMethodTables.cpp
   SimulationSynchronousTasks.cpp

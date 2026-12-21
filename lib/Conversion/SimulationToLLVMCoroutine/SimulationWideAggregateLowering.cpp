@@ -58,6 +58,21 @@ void localizeWideAggregateConstants(ModuleOp module) {
   }
 }
 
+bool mayChangeHeap(Operation *operation) {
+  if (isMemoryEffectFree(operation) || isa<sim::SimClassRootBindOp>(operation))
+    return false;
+  auto interface = dyn_cast<MemoryEffectOpInterface>(operation);
+  if (!interface || operation->getNumRegions() != 0)
+    return true;
+  SmallVector<MemoryEffects::EffectInstance> effects;
+  interface.getEffects(effects);
+  return llvm::any_of(effects, [](const MemoryEffects::EffectInstance &effect) {
+    return !isa<MemoryEffects::Read>(effect.getEffect()) &&
+           (effect.getResource() == sim::HeapResource::get() ||
+            effect.getResource() == SideEffects::DefaultResource::get());
+  });
+}
+
 namespace {
 
 /// Whether `reference` names storage on every path: a whole variable, or a
@@ -75,22 +90,6 @@ bool alwaysNamesStorage(Value reference) {
   return function && argument.getOwner() == &function.getBody().front() &&
          function.getArgAttr(argument.getArgNumber(),
                              sim::metadata::DescriptorId::getNameStr());
-}
-
-/// Whether `operation` may write or collect the managed heap.
-bool mayChangeHeap(Operation *operation) {
-  if (isMemoryEffectFree(operation) || isa<sim::SimClassRootBindOp>(operation))
-    return false;
-  auto interface = dyn_cast<MemoryEffectOpInterface>(operation);
-  if (!interface || operation->getNumRegions() != 0)
-    return true;
-  SmallVector<MemoryEffects::EffectInstance> effects;
-  interface.getEffects(effects);
-  return llvm::any_of(effects, [](const MemoryEffects::EffectInstance &effect) {
-    return !isa<MemoryEffects::Read>(effect.getEffect()) &&
-           (effect.getResource() == sim::HeapResource::get() ||
-            effect.getResource() == SideEffects::DefaultResource::get());
-  });
 }
 
 /// Whether every use of `value` follows its definition in one block with no
@@ -484,10 +483,10 @@ void LocalStorageLowering::planWideAggregates(
                    dyn_cast_if_present<sim::SimAggregateSplatOp>(operation)) {
       if (*sim::getArrayElementStorageStride(splat.getType()) % 8 != 0)
         return false;
-    } else if (!isa_and_present<sim::SimManagedLoadOp,
-                                sim::SimAggregateDefaultOp,
-                                sim::SimAggregateCreateEventsOp,
-                                sim::SimAggregateCreateStringsOp>(operation)) {
+    } else if (!isa_and_present<
+                   sim::SimManagedLoadOp, sim::SimManagedElementLoadOp,
+                   sim::SimAggregateDefaultOp, sim::SimAggregateCreateEventsOp,
+                   sim::SimAggregateCreateStringsOp>(operation)) {
       return false;
     }
     // A buffer belongs to the native invocation, which ends at a suspension.
@@ -497,7 +496,8 @@ void LocalStorageLowering::planWideAggregates(
       if (auto store = dyn_cast<sim::SimRefStoreOp>(user))
         return acceptsWholeReference(store.getReference());
       return isa<sim::SimRefAllocOp, sim::SimManagedStoreOp,
-                 sim::SimAggregateSplatOp, sim::SimAggregateCreateEventsOp,
+                 sim::SimManagedElementStoreOp, sim::SimAggregateSplatOp,
+                 sim::SimAggregateCreateEventsOp,
                  sim::SimAggregateCreateStringsOp, sim::SimClassRootBindOp>(
           user);
     });
@@ -532,7 +532,9 @@ void LocalStorageLowering::planWideAggregates(
       continue;
     memoryValues.insert(value);
     Operation *operation = value.getDefiningOp();
-    if (isa<sim::SimManagedLoadOp>(operation)) {
+    if (auto load = dyn_cast<sim::SimManagedElementLoadOp>(operation);
+        isa<sim::SimManagedLoadOp>(operation) ||
+        (load && load.getIndices().empty())) {
       // A consumer that writes the value to another property of its type
       // leaves it in place, also when that is the property it came from.
       if (usesFollowDefinition(value, [&](Operation *between) {

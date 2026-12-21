@@ -5620,6 +5620,52 @@ TEST_F(ManagedHeapTest, NarrowBitInsertPreservesPackedStorageAndHandles) {
             TALOS_RT_INVALID_ARGUMENT);
 }
 
+TEST_F(ManagedHeapTest, SliceWriteKeepsTheRestOfBothPlanesAndHandles) {
+  talos_rt_object_v1 *object = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &planeDescriptor, &object),
+            TALOS_RT_OK);
+  const std::array<uint8_t, 2> value{0xff, 0x01};
+  const std::array<uint8_t, 2> unknown{0x0f, 0x00};
+  // Bits 12 to 20 of two adjacent planes of eight bytes.
+  ASSERT_EQ(talos_rt_v1_object_write_slice(object, sizeof(void *), 8, 12, 9,
+                                           value.data(), unknown.data(), 1),
+            TALOS_RT_OK);
+  std::array<uint8_t, 16> bytes{};
+  ASSERT_EQ(talos_rt_v1_object_read(object, sizeof(void *), bytes.data(),
+                                    bytes.size()),
+            TALOS_RT_OK);
+  EXPECT_EQ(bytes, (std::array<uint8_t, 16>{0, 0xf0, 0x1f, 0, 0, 0, 0, 0, 0,
+                                            0xf0, 0, 0, 0, 0, 0, 0}));
+  // A two-state part clears the unknown bits it covers.
+  ASSERT_EQ(talos_rt_v1_object_write_slice(object, sizeof(void *), 8, 14, 1,
+                                           value.data(), nullptr, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_object_read(object, sizeof(void *), bytes.data(),
+                                    bytes.size()),
+            TALOS_RT_OK);
+  EXPECT_EQ(bytes[1], 0xf0);
+  EXPECT_EQ(bytes[9], 0xb0);
+  // The part must lie in the property.
+  EXPECT_EQ(talos_rt_v1_object_write_slice(object, sizeof(void *), 8, 60, 5,
+                                           value.data(), nullptr, 1),
+            TALOS_RT_INVALID_ARGUMENT);
+
+  talos_rt_object_v1 *node = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &node),
+            TALOS_RT_OK);
+  const uint64_t word = talos_rt_managed_word_from_object(node);
+  EXPECT_EQ(talos_rt_v1_object_write_slice(node, kNodeLinkOffset, 8, 0, 64,
+                                           &word, nullptr, 0),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_object_write_slice(node, kNodeLinkOffset, 8, 0, 8,
+                                           &word, nullptr, 0),
+            TALOS_RT_INVALID_ARGUMENT);
+  const uint64_t invalid = word + 1;
+  EXPECT_NE(talos_rt_v1_object_write_slice(node, kNodeLinkOffset, 8, 0, 64,
+                                           &invalid, nullptr, 0),
+            TALOS_RT_OK);
+}
+
 // IEEE 1800-2017 10.6: force has priority over procedural assign, and release
 // exposes the still-active assign value. Managed shadow storage must therefore
 // remain a precise GC root while it is hidden beneath force.

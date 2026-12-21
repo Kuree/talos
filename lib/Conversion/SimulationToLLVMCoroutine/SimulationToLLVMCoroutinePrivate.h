@@ -643,6 +643,47 @@ void populateManagedReferenceToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
     const llvm::DataLayout &dataLayout, uint64_t stateBitCount,
     const LocalStorageLowering *locals);
+/// Turn reads and writes of one member or element of a wide aggregate property
+/// that load and store the whole property into managed.element_load and
+/// managed.element_store.
+void fuseManagedElementAccesses(mlir::ModuleOp module);
+void populateManagedElementAccessPatterns(mlir::RewritePatternSet &patterns,
+                                          mlir::TypeConverter &converter,
+                                          const llvm::DataLayout &dataLayout,
+                                          const LocalStorageLowering *locals);
+/// Whether `operation` may write or collect the managed heap.
+bool mayChangeHeap(mlir::Operation *operation);
+/// Whether a property of `type` holds no managed word.
+bool holdsNoManagedWord(mlir::Type type);
+/// The address of a property, after a check of the object handle.
+mlir::Value checkedFieldAddress(mlir::ConversionPatternRewriter &rewriter,
+                                mlir::Location location, mlir::Value object,
+                                mlir::Value byteOffset);
+/// Whether the runtime must see the writes of the object's properties: a watch
+/// or an override of one exists.
+mlir::Value loadWriteHooks(mlir::ConversionPatternRewriter &rewriter,
+                           mlir::Location location, mlir::Value object);
+/// The bit position one element of a fixed array occupies in its flat storage
+/// planes, and whether the index names an element at all: an out-of-range or
+/// unknown index reads the element default and writes nothing (IEEE 1800-2023
+/// 7.4.5). An invalid index has the offset of the first element.
+struct DynamicArrayAddress {
+  mlir::Value valid;
+  mlir::Value offset;
+  unsigned elementWidth;
+  uint64_t elementSpan;
+  mlir::Type elementType;
+};
+std::optional<DynamicArrayAddress>
+lowerDynamicArrayAddress(mlir::ConversionPatternRewriter &rewriter,
+                         mlir::Location location, mlir::Type array,
+                         mlir::ValueRange indexPlanes);
+/// A storage plane of a real element, and the element from it.
+mlir::Value toStoragePlane(mlir::ConversionPatternRewriter &rewriter,
+                           mlir::Location location, mlir::Value value);
+mlir::Value fromStoragePlane(mlir::ConversionPatternRewriter &rewriter,
+                             mlir::Location location, mlir::Type elementType,
+                             mlir::Value plane);
 void populateAggregateToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter);
 void populateControlToLLVMConversionPatterns(mlir::RewritePatternSet &patterns,

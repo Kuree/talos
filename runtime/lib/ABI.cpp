@@ -2282,6 +2282,10 @@ ABI_FUNCTION(talos_rt_v1_object_write,
 ABI_FUNCTION(talos_rt_v1_object_bits_insert,
              talos_rt_status (*)(talos_rt_object_v1 *, uint64_t, uint64_t,
                                  int64_t, uint32_t, uint64_t, uint32_t));
+ABI_FUNCTION(talos_rt_v1_object_write_slice,
+             talos_rt_status (*)(talos_rt_object_v1 *, uint64_t, uint64_t,
+                                 uint64_t, uint64_t, const void *, const void *,
+                                 uint32_t));
 ABI_FUNCTION(talos_rt_v1_object_read_planes,
              talos_rt_status (*)(talos_rt_object_v1 *, uint64_t, void *, void *,
                                  uint64_t));

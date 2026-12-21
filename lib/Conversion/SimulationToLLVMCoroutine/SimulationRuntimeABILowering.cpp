@@ -265,6 +265,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::ObjectShallowCopy,
                                  Entry::ObjectWrite,
                                  Entry::ObjectBitsInsert,
+                                 Entry::ObjectWriteSlice,
                                  Entry::ObjectWritePlanes,
                                  Entry::ObjectFieldLoad,
                                  Entry::ObjectFieldStore,

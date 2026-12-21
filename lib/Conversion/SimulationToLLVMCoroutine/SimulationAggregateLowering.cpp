@@ -35,6 +35,8 @@ std::optional<uint64_t> unionPayloadSpan(Type type) {
   return std::nullopt;
 }
 
+} // namespace
+
 // A real is a legal element of every unpacked aggregate: IEEE 1800-2017 7.2
 // says "unpacked structures can contain any data type", 7.4.2 says the same of
 // unpacked arrays, and 7.3 spells its union example `union { int i; shortreal
@@ -59,6 +61,8 @@ Value fromStoragePlane(ConversionPatternRewriter &rewriter, Location location,
     return plane;
   return arith::BitcastOp::create(rewriter, location, floatType, plane);
 }
+
+namespace {
 
 /// A 2-state member of a 4-state packed aggregate reads its bits converted:
 /// an X or Z bit reads as 0 (IEEE 1800-2023 7.2.1, 6.11.2).
@@ -376,18 +380,7 @@ public:
   }
 };
 
-// The bit position one element of a fixed array occupies in its flat storage
-// planes, together with whether the index named an element at all. IEEE
-// 1800-2023 7.4.5 makes an out-of-range or unknown index invalid: a read of one
-// yields the element default and a write through one does nothing, which both
-// dynamic patterns below spell as a select on `valid`.
-struct DynamicArrayAddress {
-  Value valid;
-  Value offset;
-  unsigned elementWidth;
-  uint64_t elementSpan;
-  Type elementType;
-};
+} // namespace
 
 std::optional<DynamicArrayAddress>
 lowerDynamicArrayAddress(ConversionPatternRewriter &rewriter, Location location,
@@ -472,6 +465,8 @@ lowerDynamicArrayAddress(ConversionPatternRewriter &rewriter, Location location,
                                 rewriter.getI64IntegerAttr(*span)));
   return DynamicArrayAddress{valid, offset, *resultWidth, *span, element};
 }
+
+namespace {
 
 class AggregateDynamicExtractConversion final
     : public OpConversionPattern<sim::SimArrayDynExtractOp> {

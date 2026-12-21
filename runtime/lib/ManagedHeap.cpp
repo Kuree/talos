@@ -1,5 +1,6 @@
 //===- ManagedHeap.cpp - Precise SystemVerilog class heap ----------------===//
 
+#include "BitRange.h"
 #include "NativeWriterScope.h"
 #include "RuntimeInternal.h"
 #include "talos/Runtime/DescriptorMap.h"
@@ -39,6 +40,10 @@ struct talos_rt_random_graph_v1 {
 #else
 #define TALOS_MANAGED_HEAP_NOINLINE
 #endif
+
+using talos::runtime::bitRangeDiffers;
+using talos::runtime::clearBitRange;
+using talos::runtime::copyBitRange;
 
 namespace {
 
@@ -626,6 +631,15 @@ struct TraceHandleIndex {
   std::optional<TraceHandle> find(uint64_t key) const {
     const TraceHandle *handle = slots.find(key - offset);
     if (!handle)
+      return std::nullopt;
+    TraceHandle result = *handle;
+    result.offset += offset;
+    return result;
+  }
+  /// The first slot at or after `key`, if any.
+  std::optional<TraceHandle> next(uint64_t key) const {
+    const TraceHandle *handle = slots.lowerBound(key - offset);
+    if (!handle || handle->offset + offset < key)
       return std::nullopt;
     TraceHandle result = *handle;
     result.offset += offset;
@@ -4178,6 +4192,77 @@ talos_rt_v1_object_bits_insert(talos_rt_object_v1 *object, uint64_t offset,
   return TALOS_RT_OK;
 }
 
+// The write covers part of one property. It visits the handles in that part
+// only, so that its cost does not depend on the size of the property.
+static bool validateHandleSlice(const ObjectMetadata &metadata, uint64_t offset,
+                                uint64_t size, const uint8_t *data) {
+  constexpr uint64_t wordSize = sizeof(talos_rt_managed_word_v1);
+  if (!metadata.mayWriteHandle(offset, size))
+    return true;
+  if (!metadata.traceHandles)
+    return validateObjectHandleWrite(metadata, offset, size, data);
+  std::optional<TraceHandle> handle = metadata.traceHandles->next(
+      offset >= wordSize - 1 ? offset - (wordSize - 1) : 0);
+  for (; handle && handle->offset < offset + size;
+       handle = metadata.traceHandles->next(handle->offset + 1)) {
+    if (handle->offset < offset || handle->offset + wordSize > offset + size)
+      return false;
+    talos_rt_managed_word_v1 word = 0;
+    std::memcpy(&word, data + (handle->offset - offset), sizeof(word));
+    if (!validateHandleWord(handle->slotKind, word, metadata.heap, nullptr))
+      return false;
+  }
+  return true;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_object_write_slice(talos_rt_object_v1 *object, uint64_t fieldOffset,
+                               uint64_t fieldSize, uint64_t bitOffset,
+                               uint64_t bitWidth, const void *value,
+                               const void *unknown, uint32_t fourState) {
+  ObjectMetadata *metadata = metadataFor(object);
+  if (!metadata || metadata->kind != TALOS_RT_MANAGED_CLASS || !value ||
+      fourState > 1 || (unknown && !fourState) || bitWidth == 0 ||
+      fieldSize == 0 || fieldSize > UINT64_MAX / 8 ||
+      bitOffset > fieldSize * 8 || bitWidth > fieldSize * 8 - bitOffset ||
+      fieldOffset < sizeof(void *) ||
+      !checkedRange(fieldOffset, fieldSize * (1 + fourState),
+                    metadata->descriptor->instance_size))
+    return TALOS_RT_INVALID_ARGUMENT;
+  uint64_t offset = fieldOffset + bitOffset / 8;
+  uint64_t size = (bitOffset % 8 + bitWidth + 7) / 8;
+  const auto *newValue = static_cast<const uint8_t *>(value);
+  const auto *newUnknown = static_cast<const uint8_t *>(unknown);
+  // A managed word is written whole, and only to the value plane.
+  if ((bitOffset | bitWidth) % 8 == 0
+          ? !validateHandleSlice(*metadata, offset, size, newValue)
+          : metadata->mayWriteHandle(offset, size) &&
+                layoutOverlapsHandle(metadata->descriptor->layout, 0, offset,
+                                     size))
+    return TALOS_RT_INVALID_ARGUMENT;
+  if (managedOverrideActive(metadata, fieldOffset, fieldSize * (1 + fourState)))
+    return TALOS_RT_OK;
+  bool changed = false;
+  {
+    ObjectLock lock(metadata);
+    uint8_t *plane = reinterpret_cast<uint8_t *>(object) + fieldOffset;
+    changed = bitRangeDiffers(plane, bitOffset, newValue, bitWidth);
+    copyBitRange(plane, bitOffset, newValue, 0, bitWidth);
+    if (fourState) {
+      plane += fieldSize;
+      changed |= bitRangeDiffers(plane, bitOffset, newUnknown, bitWidth);
+      if (newUnknown)
+        copyBitRange(plane, bitOffset, newUnknown, 0, bitWidth);
+      else
+        clearBitRange(plane, bitOffset, bitWidth);
+    }
+  }
+  if (changed && metadata->hasManagedWatch.load(std::memory_order_acquire))
+    talos_rt_notify_managed_slice(object, fieldOffset, offset, size,
+                                  fourState ? fieldSize : 0);
+  return TALOS_RT_OK;
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_object_read_planes(talos_rt_object_v1 *object, uint64_t offset,
                                void *value, void *unknown, uint64_t planeSize) {
@@ -4905,9 +4990,12 @@ extern "C" uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
   return token;
 }
 
-void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
-                                   talos_rt_managed_watch_kind kind,
-                                   uint64_t selector, uint64_t size) {
+// Notifies the watches of `selector` that the `size` bytes at `offset` changed,
+// and those `unknownDistance` bytes further on when that is nonzero.
+static void notifyManagedWatch(talos_rt_object_v1 *object,
+                               talos_rt_managed_watch_kind kind,
+                               uint64_t selector, uint64_t offset,
+                               uint64_t size, uint64_t unknownDistance) {
   ObjectMetadata *metadata = metadataFor(object);
   std::optional<uint64_t> key = managedWatchSelector(kind, selector);
   if (!metadata || !metadata->hasManagedWatch.load(std::memory_order_acquire) ||
@@ -4919,10 +5007,14 @@ void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
   std::lock_guard<TalosContextMutex> transaction(context->transactionMutex);
   std::lock_guard<TalosContextMutex> lock(context->mutex);
   if (kind == TALOS_RT_MANAGED_WATCH_FIELD && size != 0 &&
-      context->classBitstreamState && context->classBitstreamState->notifyRange)
-    context->classBitstreamState->notifyRange(context->classBitstreamState,
-                                              context, metadata->identity,
-                                              selector, size);
+      context->classBitstreamState &&
+      context->classBitstreamState->notifyRange) {
+    auto *state = &*context->classBitstreamState;
+    state->notifyRange(state, context, metadata->identity, offset, size);
+    if (unknownDistance != 0)
+      state->notifyRange(state, context, metadata->identity,
+                         offset + unknownDistance, size);
+  }
   auto objectWatch = context->managedWatchTokens.find(metadata->identity);
   if (objectWatch == context->managedWatchTokens.end())
     return;
@@ -4933,6 +5025,19 @@ void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
        !talos_rt_notify_observer_managed_unlocked(context, watched->second)) &&
       context->schedulerStatus == TALOS_RT_OK)
     context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
+}
+
+void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
+                                   talos_rt_managed_watch_kind kind,
+                                   uint64_t selector, uint64_t size) {
+  notifyManagedWatch(object, kind, selector, selector, size, 0);
+}
+
+void talos_rt_notify_managed_slice(talos_rt_object_v1 *object, uint64_t field,
+                                   uint64_t offset, uint64_t size,
+                                   uint64_t unknownDistance) {
+  notifyManagedWatch(object, TALOS_RT_MANAGED_WATCH_FIELD, field, offset, size,
+                     unknownDistance);
 }
 
 extern "C" talos_rt_status

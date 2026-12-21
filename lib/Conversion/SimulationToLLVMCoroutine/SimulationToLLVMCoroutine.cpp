@@ -5512,6 +5512,7 @@ public:
     }
     detail::elideFreshConstructorStores(getOperation());
     detail::specializePrivateClassFields(getOperation());
+    detail::fuseManagedElementAccesses(getOperation());
     TalosSimInstrumentManagedRootsPassOptions rootOptions;
     rootOptions.polled = sim::has<sim::metadata::GCPolled>(getOperation());
     auto instrumentFunctions = [&]() -> LogicalResult {

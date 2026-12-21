@@ -3363,6 +3363,52 @@ def SimManagedBitsDynStoreOp : SimOp<"managed.bits_dyn_store", [
   let hasVerifier = 1;
 }
 
+def SimManagedElementLoadOp : SimOp<"managed.element_load", [
+    MemoryEffects<[MemRead<SimHeapResource>]>
+  ]> {
+  let summary = "read a member or element of an unpacked field in place";
+  let description = [{
+    Reads what a `managed.load` of the field followed by one
+    `aggregate.extract` or `array.extract_dynamic` per path step yields,
+    without the rest of the field. A step is a constant subelement or, in an
+    unpacked array, an operand that holds an index in the declared range. An
+    unknown or out-of-range index reads the default of the element it selects
+    (IEEE 1800-2023 7.4.5). Native lowering forms this operation after any
+    bytecode fallback has been frozen.
+  }];
+  let arguments = (ins SimManagedRefType:$reference,
+                       Variadic<AnyType>:$indices,
+                       DenseI64ArrayAttr:$path);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = [{
+    $reference `` custom<DynamicIndexList>($indices, $path)
+    (`indices` `(` type($indices)^ `)`)? attr-dict `:`
+    qualified(type($reference)) `->` type($result)
+  }];
+  let hasVerifier = 1;
+}
+
+def SimManagedElementStoreOp : SimOp<"managed.element_store", [
+    MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
+  ]> {
+  let summary = "write a member or element of an unpacked field in place";
+  let description = [{
+    Stores `value` at a path of the field, with the steps of
+    `managed.element_load`. An unknown or out-of-range index writes nothing
+    (IEEE 1800-2023 7.4.5). A watch on the field sees the write as it sees a
+    `managed.store` that changes only that part.
+  }];
+  let arguments = (ins AnyType:$value, SimManagedRefType:$reference,
+                       Variadic<AnyType>:$indices,
+                       DenseI64ArrayAttr:$path);
+  let assemblyFormat = [{
+    $value `into` $reference `` custom<DynamicIndexList>($indices, $path)
+    (`indices` `(` type($indices)^ `)`)? attr-dict `:`
+    type($value) `,` qualified(type($reference))
+  }];
+  let hasVerifier = 1;
+}
+
 def SimManagedWatchOp : SimOp<"managed.watch", [
     MemoryEffects<[MemRead<SimHeapResource>, MemRead<SimSchedulerResource>]>
   ]> {
