@@ -10453,6 +10453,12 @@ static talos_rt_status accessReferenceWindow(
       if (fourState) {
         std::memset(unknown, 0, static_cast<size_t>(size));
         copyBitRange(unknown, 0, bval, offset, width);
+      } else if (ownerFourState) {
+        // A 2-state member of a union with 4-state members reads their X and
+        // Z bits as zeros (IEEE 1800-2023 6.11.2).
+        for (uint64_t bit = 0; bit != width; ++bit)
+          if (bval[(offset + bit) / 8] >> ((offset + bit) & 7) & 1)
+            value[bit / 8] &= static_cast<uint8_t>(~(uint8_t{1} << (bit & 7)));
       }
     }
     return TALOS_RT_OK;
@@ -10464,10 +10470,18 @@ static talos_rt_status accessReferenceWindow(
         talos_rt_v1_native_handle_offset(payload, static_cast<int64_t>(offset));
     if (!selected && payload)
       return TALOS_RT_INVALID_HANDLE;
-    if (!store)
-      return talos_rt_v1_argument_ref_load(
+    if (!store) {
+      std::vector<uint8_t> bval;
+      if (ownerFourState && !fourState)
+        bval.resize(static_cast<size_t>(size));
+      talos_rt_status status = talos_rt_v1_argument_ref_load(
           context, stateValue, stateUnknown, stateBits, nullptr, selected, 0,
-          width, size, fourState, TALOS_RT_ARGUMENT_VALUE_BITS, value, unknown);
+          width, size, ownerFourState, TALOS_RT_ARGUMENT_VALUE_BITS, value,
+          bval.empty() ? unknown : bval.data());
+      for (size_t index = 0; index != bval.size(); ++index)
+        value[index] &= static_cast<uint8_t>(~bval[index]);
+      return status;
+    }
     std::vector<uint8_t> zeros;
     if (ownerFourState && !fourState)
       zeros.resize(static_cast<size_t>(size));
