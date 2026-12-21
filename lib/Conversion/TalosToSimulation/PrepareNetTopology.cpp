@@ -1510,6 +1510,10 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
               });
         SmallVector<Operation *> declarationChildren =
             declaration ? getChildren(declaration) : SmallVector<Operation *>{};
+        // An explicit skew is a delay control beside the output expression.
+        llvm::erase_if(declarationChildren, [](Operation *child) {
+          return !child->getAttrOfType<TypeAttr>("semantic_type");
+        });
         if (declarationChildren.size() == 1) {
           SmallVector<NetRun> runs;
           collectDriverRuns(declarationChildren.front(), runs);
