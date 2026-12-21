@@ -137,13 +137,14 @@ LogicalResult DesignDatabaseSerializer::resolveObjectRefs() {
         anchorRefs[anchor] = {TableKind::Object, index, objects[index].vpiKind};
         // The storage itself is public. Its source anchor determines lexical
         // containment for declarations outside their physical instance: a
-        // package or generate variable, or a static named event of a task or
-        // function, whose storage is in the enclosing module.
+        // package or generate variable, or a static named event of a task,
+        // function or block, whose storage is in the enclosing module.
         if (vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
                                  anchor.getVpiKind()) ||
             (anchor.getVpiKind() ==
                  static_cast<uint32_t>(VPIObjectKind::NamedEvent) &&
-             codeUnitParent(anchor))) {
+             (codeUnitParent(anchor) ||
+              sim::has<sim::metadata::VpiStatementScope>(anchor)))) {
           objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
           anchoredVariableStorageIDs.insert(id);
         }

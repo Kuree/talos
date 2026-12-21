@@ -183,6 +183,17 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
           break;
         }
       }
+      // A static named event has an anchor, which names its subroutine or
+      // module: record the block that declares it. VPI does not list the
+      // blocks of a class method, which keeps listing the event itself.
+      auto routine = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);
+      if (auto symbol = sim::get<sim::metadata::VpiAnchor>(source);
+          symbol && lexicalScope && !(routine && getOwningClass(routine)))
+        if (auto anchor = dyn_cast_or_null<sim::SimVPIObjectAnchorOp>(
+                sourceSymbols.lookupSymbolIn(design, symbol));
+            anchor && (anchor.getVpiKind() == uint32_t(Kind::NamedEvent) ||
+                       anchor.getVpiKind() == uint32_t(Kind::NamedEventArray)))
+          sim::set<sim::metadata::VpiStatementScope>(anchor, lexicalScope);
       // A process has no variable-bearing VPI lexical object of its own. Its
       // declarations require a retained begin/fork scope from source syntax.
       if (lexicalScope || subroutine)

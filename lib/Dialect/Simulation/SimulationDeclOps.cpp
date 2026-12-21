@@ -1081,6 +1081,13 @@ LogicalResult SimVPIObjectAnchorOp::verify() {
        statementOwner.getValue().isNegative()))
     return emitOpError("statement ownership requires a single property "
                        "specification with a nonnegative statement ID");
+  if (auto statementScope = get<metadata::VpiStatementScope>(*this);
+      statementScope && ((anchorKind != Kind::NamedEvent &&
+                          anchorKind != Kind::NamedEventArray) ||
+                         !statementScope.getType().isSignlessInteger(64) ||
+                         statementScope.getValue().isNegative()))
+    return emitOpError("statement scope requires a named event with a "
+                       "nonnegative statement ID");
   if (Attribute pathTiming = (*this)->getAttr("vpi_path_timing");
       pathTiming &&
       (anchorKind != Kind::ModPath || !isa<VPIPathTimingAttr>(pathTiming)))

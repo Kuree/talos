@@ -214,6 +214,13 @@ LogicalResult DesignVerifier::verifyAnchors() {
                                   "expect statement in the same instance");
       parent = id;
     }
+    if (auto id = get<metadata::VpiStatementScope>(anchor)) {
+      auto statement = statements.lookup(id.getUInt());
+      if (!statement || !statement.getIsScope() ||
+          statement.getScopeId() != anchor.getEnclosingScopeId())
+        return anchor.emitOpError("statement scope requires a scope statement "
+                                  "in the same instance");
+    }
     if (!parent)
       parent = UnitAttr::get(design.getContext());
     if (!anchorOrdinals[parent].insert(anchor.getOwnerOrdinal()).second)

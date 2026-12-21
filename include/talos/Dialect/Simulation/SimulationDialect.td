@@ -664,6 +664,8 @@ def TalosSimulationDialect : Dialect {
     "::mlir::IntegerAttr":$vpi_statement_id,
     // Exact procedural owner of a property specification.
     "::mlir::IntegerAttr":$vpi_statement_owner,
+    // Nearest named block of a static named event declared inside one.
+    "::mlir::IntegerAttr":$vpi_statement_scope,
     // Exact source call declaration, including calls nested in expressions.
     "::mlir::FlatSymbolRefAttr":$vpi_call_site,
     // Exact net whose generated call invokes its retained resolution function.

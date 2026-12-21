@@ -527,6 +527,30 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
         return failure();
       }
       ImageObjectRef source = lexicalOwnerRef(parent);
+      // The block that declares a named event is a statement, not an anchor
+      // (IEEE 1800-2023 37.12). It is the event's scope and lists it.
+      Operation *lister = parent;
+      auto declaringBlock = [&](Operation *object) -> sim::SimStatementDeclOp {
+        auto scope = sim::get<sim::metadata::VpiStatementScope>(object);
+        auto statement = scope ? statementIndices.find(scope.getUInt())
+                               : statementIndices.end();
+        return statement == statementIndices.end()
+                   ? sim::SimStatementDeclOp{}
+                   : statements[statement->second].declaration;
+      };
+      auto blockRef = [&](sim::SimStatementDeclOp block) {
+        return ImageObjectRef{TableKind::Statement,
+                              statementIndices.lookup(block.getId()),
+                              static_cast<uint32_t>(block.getVpiKind())};
+      };
+      sim::SimStatementDeclOp block = declaringBlock(anchor);
+      if (block) {
+        lister = block;
+        source = blockRef(block);
+      } else if (sim::has<sim::metadata::VpiStatementScope>(anchor)) {
+        anchor.emitOpError("named event block was not serialized");
+        return failure();
+      }
       if (sim::isVPIAssertionLocal(anchor)) {
         uint32_t selector = uint32_t(VPIRelationKind::VariablesRel);
         if (failed(addRelation(
@@ -665,7 +689,7 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
       // A static named event of a task, function or block (37.27) is listed
       // after the variables and automatic events its scope already lists.
       auto [next, fresh] =
-          lexicalOrdinals.try_emplace({parent, lexicalSelector}, 0);
+          lexicalOrdinals.try_emplace({lister, lexicalSelector}, 0);
       if (uint32_t scope = 0;
           fresh && tryPackTableIndex(source.table, source.index, scope))
         next->second =
@@ -738,8 +762,14 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
             source.vpiKind == uint32_t(VPIObjectKind::Interface))
           continue;
         Operation *ancestor = parent;
+        sim::SimStatementDeclOp enclosing = block;
         while (ancestor) {
-          ImageObjectRef ancestorRef = lexicalOwnerRef(ancestor);
+          // An element of a named event array is in the array's block.
+          ImageObjectRef ancestorRef =
+              enclosing && vpiObjectSetContains(
+                               edge->targets, uint32_t(enclosing.getVpiKind()))
+                  ? blockRef(enclosing)
+                  : lexicalOwnerRef(ancestor);
           if (vpiObjectSetContains(edge->targets, ancestorRef.vpiKind)) {
             if (failed(addRelation(anchor, target.table, target.index,
                                    target.vpiKind, edge->selector,
@@ -764,6 +794,7 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
                 "lexical ancestor was not preserved for serialization");
             return failure();
           }
+          enclosing = declaringBlock(ancestor);
           ancestor = next;
         }
       }
