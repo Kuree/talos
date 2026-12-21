@@ -1781,8 +1781,11 @@ bool UnitLowering::isPropertyPart(const CapturedLValue &captured) {
     if (level->children.size() != 1)
       return false;
     Type parent = level->children.front().type;
+    // The members of an untagged union share its storage.
+    auto unionType = dyn_cast<sim::UnpackedUnionType>(parent);
     bool member = level->kind == CapturedLValue::Kind::AggregateElement &&
-                  isa<sim::UnpackedStructType>(parent) &&
+                  (isa<sim::UnpackedStructType>(parent) ||
+                   (unionType && !unionType.getIsTagged())) &&
                   loweringInputs.getAggregateMembers(parent);
     bool element =
         (level->kind == CapturedLValue::Kind::AggregateElement ||

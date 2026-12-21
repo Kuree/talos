@@ -6,7 +6,7 @@
 // so a later write to another part is kept. Such assignments used to enqueue
 // the whole property as read when the assignment ran. The part is named even
 // when the property has a fixed layout, where a mask over the whole failed for
-// an array of reals.
+// an array of reals, and inside an untagged union.
 
 typedef struct packed {
   logic [3:0] a;
@@ -24,10 +24,16 @@ typedef struct {
   int k;
 } real_t;
 
+typedef union {
+  logic [31:0] w;
+  logic [7:0] b[4];
+} un_t;
+
 class C;
   box_t r;
   real rl[2][2];
   real_t rs[2][2];
+  un_t u;
 endclass
 
 module top;
@@ -37,6 +43,7 @@ module top;
   initial c.r.p.a <= 3;
   initial c.rl[1][0] <= 4.5;
   initial c.rs[1][0].k <= 5;
+  initial c.u.b[1] <= 6;
 endmodule
 
 // CHECK-LABEL: simulation.func private @unit_2(
@@ -65,3 +72,10 @@ endmodule
 // CHECK-NOT: enqueue_masked
 // CHECK: %[[K:.+]] = simulation.reference_path.aggregate_slice %arg0
 // CHECK-NEXT: simulation.reference_path.nba.enqueue %{{.+}} to %[[K]] : (i32, !simulation.reference_path<i32>)
+
+// CHECK-LABEL: simulation.func private @unit_6(
+// CHECK-NOT: simulation.managed.nba.enqueue
+// CHECK: %[[B:.+]] = simulation.reference_path.aggregate_slice %arg0
+// CHECK: %[[B_REF:.+]] = simulation.argument_ref.from_path %[[B]]
+// CHECK: %[[BYTE:.+]] = simulation.reference_path.aggregate_element %arg0, %[[B_REF]]
+// CHECK-NEXT: simulation.reference_path.nba.enqueue %{{.+}} to %[[BYTE]]
