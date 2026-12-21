@@ -1650,10 +1650,28 @@ FailureOr<Value> UnitLowering::createAggregateElementPath(Value reference,
   std::optional<uint64_t> span = sim::getArrayElementStorageStride(array);
   if (failed(owner) || failed(descriptor) || !span || *span == 0)
     return failure();
+  FailureOr<Value> scalar = toPackedScalar(index, location);
+  if (failed(scalar))
+    return failure();
+  auto [bits, known] = splitKnownBits(*scalar, location);
   FailureOr<Value> position =
-      convert(index, builder.getI64Type(), true, location, true);
+      convertIndexToI64(bits, /*sourceSigned=*/true, location);
   if (failed(position))
     return failure();
+  // An index with an x or z bit selects no element (IEEE 1800-2023 7.4.5):
+  // name a position outside the array.
+  if (isa<sim::LogicType>((*scalar).getType())) {
+    int64_t lower = std::min(array.getLeft(), array.getRight());
+    int64_t outside = lower == std::numeric_limits<int64_t>::min()
+                          ? std::numeric_limits<int64_t>::max()
+                          : std::numeric_limits<int64_t>::min();
+    Value invalid =
+        arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                  builder.getI64IntegerAttr(outside));
+    position =
+        arith::SelectOp::create(builder, location, known, *position, invalid)
+            .getResult();
+  }
   Type pathType = sim::ReferencePathType::get(function.getContext(),
                                               array.getElementType());
   return Value(sim::SimReferencePathAggregateElementOp::create(
