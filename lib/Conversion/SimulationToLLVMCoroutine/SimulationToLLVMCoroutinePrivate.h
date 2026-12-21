@@ -401,6 +401,14 @@ mlir::Value entryAlloca(mlir::OpBuilder &builder, mlir::Location location,
 /// buffers; lifetime markers let LLVM color them into a few stack slots.
 mlir::Value beginTemporary(mlir::OpBuilder &builder, mlir::Location location,
                            mlir::Type elementType, unsigned alignment);
+/// The words the runtime reads to fill the events or strings that `operation`,
+/// an aggregate.create_events or aggregate.create_strings, creates.
+llvm::SmallVector<uint64_t> getAggregateMemberTable(mlir::Operation *operation);
+/// Create them in the value plane `plane`, an integer or the address of a wide
+/// aggregate's, and return the plane.
+mlir::Value createAggregateMembers(mlir::ConversionPatternRewriter &rewriter,
+                                   mlir::Operation *operation,
+                                   mlir::Value plane);
 void endTemporary(mlir::OpBuilder &builder, mlir::Location location,
                   mlir::Value storage);
 /// The address `offset` bytes past `base`: a byte GEP, or a state window

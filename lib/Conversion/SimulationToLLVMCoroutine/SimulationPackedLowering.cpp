@@ -1115,6 +1115,7 @@ LogicalResult lowerPackedSimulationOperations(
     Location location;
     std::string name;
     std::string bytes;
+    unsigned alignment;
   };
   SmallVector<ByteGlobal> byteGlobals;
   llvm::StringMap<unsigned> byteGlobalIndices;
@@ -1133,11 +1134,12 @@ LogicalResult lowerPackedSimulationOperations(
   bool needsClassBitstreamABI = false;
   sim::SimDesignOp classBitstreamDesign;
   auto reserveByteGlobal = [&](Location location, StringRef name,
-                               StringRef bytes) -> LogicalResult {
+                               StringRef bytes,
+                               unsigned alignment = 1) -> LogicalResult {
     auto [entry, inserted] =
         byteGlobalIndices.try_emplace(name, byteGlobals.size());
     if (inserted) {
-      byteGlobals.push_back({location, name.str(), bytes.str()});
+      byteGlobals.push_back({location, name.str(), bytes.str(), alignment});
       return success();
     }
     if (byteGlobals[entry->second].bytes != bytes)
@@ -1256,6 +1258,22 @@ LogicalResult lowerPackedSimulationOperations(
                                            fileScanPrefixOrdinal);
       native::set<native::FileScanPrefixGlobal>(operation, name);
       return reserve(name.getValue(), prefix);
+    }
+    if (isa<sim::SimAggregateCreateEventsOp, sim::SimAggregateCreateStringsOp>(
+            operation) &&
+        isWideAggregate(operation->getResult(0).getType())) {
+      SmallVector<uint64_t> words = getAggregateMemberTable(operation);
+      if (words.empty())
+        return WalkResult::advance();
+      std::string bytes = encodeUnsignedPlan(words);
+      std::string name = "__talos_aggregate_members_" +
+                         llvm::utohexstr(llvm::hash_value(bytes));
+      native::set<native::AggregateMemberTable>(operation,
+                                                StringAttr::get(context, name));
+      if (failed(reserveByteGlobal(operation->getLoc(), name, bytes,
+                                   alignof(uint64_t))))
+        return WalkResult::interrupt();
+      return WalkResult::advance();
     }
     if (auto create = dyn_cast<sim::SimContainerCreateOp>(operation)) {
       if (failed(reserveTrace(create.getLoc(), "__talos_element_trace_",
@@ -1435,7 +1453,7 @@ LogicalResult lowerPackedSimulationOperations(
       auto value = existing->getAttrOfType<StringAttr>("value");
       if (existing.getGlobalType() != expectedType || !existing.getConstant() ||
           existing.getLinkage() != LLVM::Linkage::Internal ||
-          existing.getAlignment().value_or(0) != 1 || !value ||
+          existing.getAlignment().value_or(0) != global.alignment || !value ||
           value.getValue() != global.bytes)
         return emitError(global.location)
                << "native byte global @" << global.name
@@ -1443,6 +1461,7 @@ LogicalResult lowerPackedSimulationOperations(
     } else {
       LLVM::GlobalOp created = makeByteArrayGlobal(module, global.location,
                                                    global.name, global.bytes);
+      created.setAlignment(global.alignment);
       existingSymbols.try_emplace(global.name, created.getOperation());
     }
   }

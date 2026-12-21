@@ -83,6 +83,11 @@ public:
   bool mayReadNoStorage(mlir::Value value) const {
     return guardedReads.contains(value);
   }
+  /// Whether the operation that builds a new aggregate from this memory value
+  /// may change the value's own buffer.
+  bool continuesInPlace(mlir::Value value) const {
+    return continuedValues.contains(value);
+  }
   bool usesNativeMemoryLayout(mlir::Value value) const {
     return nativeMemoryValues.contains(value);
   }
@@ -111,6 +116,7 @@ private:
                           const llvm::DenseSet<mlir::Value> &knownReferences,
                           bool suspends,
                           llvm::SmallVectorImpl<sim::SimRefLoadOp> &reads);
+  void planContinuedAggregates(sim::SimFuncOp function);
 
   llvm::DenseSet<mlir::Value> wholeAllocations;
   llvm::DenseSet<mlir::Value> nativeObjects;
@@ -118,6 +124,7 @@ private:
   llvm::DenseSet<mlir::Value> borrowedValues;
   llvm::DenseSet<mlir::Value> nativeMemoryValues;
   llvm::DenseSet<mlir::Value> guardedReads;
+  llvm::DenseSet<mlir::Value> continuedValues;
   llvm::DenseMap<mlir::Type, Layout> layouts;
   llvm::DenseMap<mlir::Value, unsigned> references;
   llvm::DenseMap<mlir::Value, PackedAccessUnit> accessUnits;

@@ -91,6 +91,7 @@ using SdfTableGlobal = NativeDialect::SdfTableGlobalAttrHelper;
 using SdfTableBytes = NativeDialect::SdfTableBytesAttrHelper;
 using ScanPrefixGlobal = NativeDialect::ScanPrefixGlobalAttrHelper;
 using FileScanPrefixGlobal = NativeDialect::FileScanPrefixGlobalAttrHelper;
+using AggregateMemberTable = NativeDialect::AggregateMemberTableAttrHelper;
 using AggregateBitstreamPlanGlobal =
     NativeDialect::AggregateBitstreamPlanGlobalAttrHelper;
 using ContainerPatternPlanGlobal =

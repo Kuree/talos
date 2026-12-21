@@ -86,39 +86,8 @@ public:
     auto planeType = dyn_cast<IntegerType>(planes.front().getType());
     if (!planeType || planeType.getWidth() != *width)
       return failure();
-    SmallVector<analysis::StringDefault> defaults;
-    analysis::appendStringDefaults(type, 0, defaults);
     SmallVector<Value> results(planes.begin(), planes.end());
-    if (!defaults.empty()) {
-      SmallVector<uint64_t> words = analysis::encodeStringDefaults(defaults);
-      SmallVector<int64_t> entries(words.begin(), words.end());
-      Type i64 = rewriter.getI64Type();
-      auto tableType = LLVM::LLVMArrayType::get(i64, entries.size());
-      Value table = beginTemporary(rewriter, location, tableType, 8);
-      LLVM::StoreOp::create(
-          rewriter, location,
-          LLVM::ConstantOp::create(rewriter, location, tableType,
-                                   rewriter.getI64TensorAttr(entries)),
-          table, 8);
-      Value value = beginTemporary(rewriter, location, planeType, 8);
-      LLVM::StoreOp::create(rewriter, location, planes.front(), value, 8);
-      auto [context, lane] = managedContextAndLane(rewriter, location);
-      uint64_t valueSize = (uint64_t{*width} + 7) / 8;
-      Value status =
-          LLVM::CallOp::create(
-              rewriter, location, TypeRange{rewriter.getI32Type()},
-              getNativeRuntimeCallee(rewriter.getContext(),
-                                     NativeRuntimeEntry::StringsCreateAt),
-              ValueRange{
-                  lane, value, llvmConstant(rewriter, location, i64, valueSize),
-                  table, llvmConstant(rewriter, location, i64, entries.size())})
-              .getResult();
-      reportManagedStatus(rewriter, location, context, status);
-      results.front() =
-          LLVM::LoadOp::create(rewriter, location, planeType, value, 8);
-      endTemporary(rewriter, location, value);
-      endTemporary(rewriter, location, table);
-    }
+    results.front() = createAggregateMembers(rewriter, op, results.front());
     SmallVector<ValueRange> replacements{ValueRange(results)};
     rewriter.replaceOpWithMultiple(op, replacements);
     return success();

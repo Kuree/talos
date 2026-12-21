@@ -73,36 +73,9 @@ public:
     auto planeType = dyn_cast<IntegerType>(planes.front().getType());
     if (!planeType || planeType.getWidth() != *width)
       return failure();
-    SmallVector<int64_t> offsets;
-    analysis::appendEventOffsets(type, 0, offsets);
     SmallVector<Value> results(planes.begin(), planes.end());
-    if (!offsets.empty()) {
-      Type i64 = rewriter.getI64Type();
-      auto tableType = LLVM::LLVMArrayType::get(i64, offsets.size());
-      Value table = beginTemporary(rewriter, location, tableType, 8);
-      LLVM::StoreOp::create(
-          rewriter, location,
-          LLVM::ConstantOp::create(rewriter, location, tableType,
-                                   rewriter.getI64TensorAttr(offsets)),
-          table, 8);
-      Value value = beginTemporary(rewriter, location, planeType, 8);
-      LLVM::StoreOp::create(rewriter, location, planes.front(), value, 8);
-      Value context = loadCurrentRuntimeContext(rewriter, location);
-      Value status =
-          LLVM::CallOp::create(
-              rewriter, location, TypeRange{rewriter.getI32Type()},
-              getNativeRuntimeCallee(
-                  rewriter.getContext(),
-                  NativeRuntimeEntry::SchedulerEventsCreateAt),
-              ValueRange{context, value, table,
-                         llvmConstant(rewriter, location, i64, offsets.size())})
-              .getResult();
-      reportManagedStatus(rewriter, location, context, status);
-      results.front() =
-          LLVM::LoadOp::create(rewriter, location, planeType, value, 8);
-      endTemporary(rewriter, location, value);
-      endTemporary(rewriter, location, table);
-    }
+    results.front() =
+        createAggregateMembers(rewriter, operation, results.front());
     SmallVector<ValueRange> replacements{ValueRange(results)};
     rewriter.replaceOpWithMultiple(operation, replacements);
     return success();

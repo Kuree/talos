@@ -423,6 +423,10 @@ public:
     if (isa<sim::ArgumentRefType>(sourceType)) {
       owner = arith::TruncIOp::create(rewriter, op.getLoc(),
                                       rewriter.getI64Type(), owner);
+    } else if (isa<LLVM::LLVMPointerType>(owner.getType())) {
+      // The value plane of a wide aggregate; its handles are whole words.
+      owner = loadAt(rewriter, op.getLoc(), owner, bitOffset / 8,
+                     rewriter.getI64Type(), 1);
     } else if (!isa<sim::ManagedRefType>(sourceType)) {
       auto integer = dyn_cast<IntegerType>(owner.getType());
       if (!integer || integer.getWidth() < 64 ||

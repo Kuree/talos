@@ -151,6 +151,7 @@ LocalStorageLowering::LocalStorageLowering(
     // possible clobber reaches a consumer.
     auto borrowable = analysis.getBorrowableLoads(memoryLoads);
     borrowedValues.insert(borrowable.begin(), borrowable.end());
+    planContinuedAggregates(function);
     DenseMap<Operation *, unsigned> allocations;
     function.walk([&](sim::SimRefAllocOp allocation) {
       if (!analysis.lookup(allocation.getResult()))

@@ -80,8 +80,9 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
              TransferredReferences, NoTransitionRoots, StringGlobal,
              SdfTableGlobal, SdfTableBytes, ScanPrefixGlobal,
              FileScanPrefixGlobal, AggregateBitstreamPlanGlobal,
-             ContainerPatternPlanGlobal, ContainerPatternPlanSize, BoxTypeId,
-             VpiCallId, VpiLocalId>(operation, attribute)))
+             AggregateMemberTable, ContainerPatternPlanGlobal,
+             ContainerPatternPlanSize, BoxTypeId, VpiCallId, VpiLocalId>(
+          operation, attribute)))
     return failure();
   StringRef name = attribute.getName().strref();
   Attribute value = attribute.getValue();
