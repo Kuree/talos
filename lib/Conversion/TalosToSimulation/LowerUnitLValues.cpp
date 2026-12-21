@@ -3920,6 +3920,35 @@ LogicalResult UnitLowering::lowerClockingOutputAssignment(
                                  *interface, edgeSkewClock, cycleDelay);
 }
 
+semantic::SVClockVarSymbolOp
+UnitLowering::getClockingOutputDeclaration(Operation *clockingVariable) {
+  auto direction =
+      clockingVariable->getAttrOfType<semantic::SVArgumentDirectionAttr>(
+          clockingAccessDirectionAttrName);
+  auto reference =
+      clockingVariable->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+  if (!clockingVariable->hasAttr(clockingVariableAttrName) ||
+      clockingVariable->hasAttr(clockingSourcePathAttrName) || !reference ||
+      !direction || direction.getValue() == semantic::SVArgumentDirection::In)
+    return {};
+  // An outlined body has no enclosing module.
+  return loweringInputs.lookupNearestSymbolFrom<semantic::SVClockVarSymbolOp>(
+      designOp->getParentOfType<ModuleOp>(), reference);
+}
+
+void UnitLowering::collectClockingPaths(Operation *nested, StringRef path,
+                                        llvm::StringSet<> &referencedPaths) {
+  collectClockingCapturePaths(nested, path, referencedPaths);
+  if (semantic::SVClockVarSymbolOp declaration =
+          getClockingOutputDeclaration(nested))
+    declaration->walk([&](Operation *expression) {
+      if (auto signal =
+              expression->getAttrOfType<StringAttr>("referenced_path");
+          signal && !signal.getValue().empty())
+        referencedPaths.insert(signal.getValue());
+    });
+}
+
 LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
     Operation *clockingVariable, Operation *destination, Value value,
     Location location, semantic::SVCycleDelayControlOp cycleDelay) {
@@ -3940,14 +3969,8 @@ LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
     target = lowerReferencedValue(clockingVariable, sourcePath.getValue(),
                                   /*lvalue=*/true);
   } else {
-    auto reference =
-        clockingVariable->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-    auto declaration =
-        reference
-            ? loweringInputs
-                  .lookupNearestSymbolFrom<semantic::SVClockVarSymbolOp>(
-                      clockingVariable->getParentOfType<ModuleOp>(), reference)
-            : semantic::SVClockVarSymbolOp{};
+    semantic::SVClockVarSymbolOp declaration =
+        getClockingOutputDeclaration(clockingVariable);
     SmallVector<Operation *> declarationChildren =
         declaration ? getChildren(declaration) : SmallVector<Operation *>{};
     Operation *outputExpression = nullptr;

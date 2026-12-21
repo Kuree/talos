@@ -1108,6 +1108,18 @@ UnitLowering::outlineForkBranch(
           referencedPaths.insert(cast<StringAttr>(capture).getValue());
     });
   };
+  // The driver of a clocking output net belongs to the node that drives it.
+  SmallVector<std::pair<IntegerAttr, Value>> nodeDrivers;
+  auto collectNodeDriver = [&](Operation *nested) {
+    auto node = nested->getAttrOfType<IntegerAttr>("node_id");
+    if (!node || node.getValue().isNegative())
+      return;
+    Value driver = nodeLvalues.lookup(node.getValue().getZExtValue());
+    if (driver && isa<sim::DriverType>(driver.getType()) &&
+        llvm::none_of(nodeDrivers,
+                      [&](const auto &known) { return known.first == node; }))
+      nodeDrivers.push_back({node, driver});
+  };
   branch->walk([&](Operation *nested) {
     // A captured expression is replaced wholesale in the outlined body. Its
     // internal references must not retain descriptor-backed bindings that
@@ -1140,7 +1152,12 @@ UnitLowering::outlineForkBranch(
     }
     if (!path.empty())
       referencedPaths.insert(path);
-    collectClockingCapturePaths(nested, path, referencedPaths);
+    collectClockingPaths(nested, path, referencedPaths);
+    if (nested->hasAttr(clockingVariableAttrName))
+      collectNodeDriver(nested);
+    if (semantic::SVClockVarSymbolOp declaration =
+            getClockingOutputDeclaration(nested))
+      declaration->walk(collectNodeDriver);
     if (auto construct =
             dyn_cast<semantic::SVNewCovergroupExpressionOp>(nested))
       if (semantic::SVCovergroupTypeOp covergroup =
@@ -1242,6 +1259,17 @@ UnitLowering::outlineForkBranch(
     bindings.push_back(sim::ArgumentBindingAttr::get(
         context, builder.getStringAttr(path), argument,
         sim::UnitArgumentKind::LValueOnly, /*copyOut=*/false, IntegerAttr{},
+        /*copyIn=*/true));
+  }
+
+  for (auto [node, driver] : nodeDrivers) {
+    unsigned argument = inputs.size();
+    inputs.push_back(driver.getType());
+    captures.push_back(driver);
+    argumentAttrs.push_back(captureMetadataFor(driver));
+    bindings.push_back(sim::ArgumentBindingAttr::get(
+        context, builder.getStringAttr(".$driver." + Twine(node.getInt())),
+        argument, sim::UnitArgumentKind::LValueOnly, /*copyOut=*/false, node,
         /*copyIn=*/true));
   }
 

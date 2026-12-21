@@ -355,6 +355,15 @@ private:
       ::mlir::Operation *destination, ::mlir::Value value,
       ::mlir::Location location,
       semantic::SVCycleDelayControlOp cycleDelay = {});
+  /// The declaration of a clocking variable that is driven through an output
+  /// expression rather than one signal, or null.
+  semantic::SVClockVarSymbolOp
+  getClockingOutputDeclaration(::mlir::Operation *clockingVariable);
+  /// Add to `referencedPaths` what `nested`, a node of a body to outline, names
+  /// through a clocking block: see collectClockingCapturePaths. A drive also
+  /// names the signals of its output expression.
+  void collectClockingPaths(::mlir::Operation *nested, ::llvm::StringRef path,
+                            ::llvm::StringSet<> &referencedPaths);
   ::mlir::LogicalResult lowerStaticClockingOutputAssignment(
       ::mlir::Operation *clockingVariable, ::mlir::Operation *destination,
       ::mlir::Value value, ::mlir::Location location,
