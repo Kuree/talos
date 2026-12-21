@@ -95,11 +95,10 @@ static void markTwoStateBits(Type type, uint64_t low, APInt &bits) {
                        low + part->first, bits);
 }
 
-/// Read the 2-state parts of a value of `type` out of a wider 4-state value: an
-/// X or Z bit reads as 0, or, with `keepValue`, as its value bit (see
-/// holdsUnionTag).
-static void readTwoStateParts(OpBuilder &builder, Location location, Type type,
-                              bool keepValue, SmallVectorImpl<Value> &planes) {
+} // namespace
+
+void readTwoStateParts(OpBuilder &builder, Location location, Type type,
+                       bool keepValue, SmallVectorImpl<Value> &planes) {
   if (planes.size() != 2)
     return;
   if (!containsLogic(type)) {
@@ -125,6 +124,8 @@ static void readTwoStateParts(OpBuilder &builder, Location location, Type type,
   planes[1] =
       arith::AndIOp::create(builder, location, planes[1], constant(~twoState));
 }
+
+namespace {
 
 class PackedAggregateExtractConversion final
     : public OpConversionPattern<sim::SimAggregateExtractOp> {

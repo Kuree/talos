@@ -26,18 +26,26 @@ constexpr unsigned maximumNativeBits = 256;
 /// SLP reduces a chain of at least this many values.
 constexpr unsigned minimumReductionValues = 4;
 
+/// SLP schedules the block of a chain again for each group of its values, so
+/// its time grows faster than the chain. A comparison of two unpacked arrays
+/// is a chain of all their elements.
+constexpr unsigned maximumReductionValues = 1024;
+
 bool isWideInteger(Type *type) {
   return type->isIntegerTy() && type->getIntegerBitWidth() > maximumNativeBits;
 }
 
-/// The values a tree of one associative operation combines, up to `limit`.
-unsigned countReductionValues(BinaryOperator *root, unsigned limit) {
+/// The values a tree of one associative operation combines, up to `limit`. With
+/// `singleUse`, a value that is used elsewhere too is not taken apart.
+unsigned countReductionValues(BinaryOperator *root, unsigned limit,
+                              bool singleUse = false) {
   unsigned values = 0;
   SmallVector<Value *> worklist(root->operands());
   while (!worklist.empty() && values < limit) {
     Value *value = worklist.pop_back_val();
     if (auto *inner = dyn_cast<BinaryOperator>(value);
-        inner && inner->getOpcode() == root->getOpcode())
+        inner && inner->getOpcode() == root->getOpcode() &&
+        (!singleUse || inner->hasOneUse()))
       llvm::append_range(worklist, inner->operands());
     else
       ++values;
@@ -45,16 +53,29 @@ unsigned countReductionValues(BinaryOperator *root, unsigned limit) {
   return values + worklist.size();
 }
 
+/// Whether `binary` is an operand of a longer chain of its operation.
+bool isInnerReduction(BinaryOperator *binary) {
+  if (!binary->hasOneUse())
+    return false;
+  auto *user = dyn_cast<BinaryOperator>(binary->user_back());
+  return user && user->getOpcode() == binary->getOpcode();
+}
+
 /// Whether the function has a chain SLP could turn into a horizontal reduction
-/// of integers no vector register holds.
-bool hasWideReductionChain(Function &function) {
+/// of integers no vector register holds, or one too long for SLP.
+bool hasCostlyReductionChain(Function &function) {
   for (BasicBlock &block : function)
     for (Instruction &instruction : block) {
       auto *binary = dyn_cast<BinaryOperator>(&instruction);
-      if (binary && binary->isAssociative() &&
-          isWideInteger(binary->getType()) &&
+      if (!binary || !binary->isAssociative())
+        continue;
+      if (isWideInteger(binary->getType()) &&
           countReductionValues(binary, minimumReductionValues) >=
               minimumReductionValues)
+        return true;
+      if (binary->getType()->isIntegerTy() && !isInnerReduction(binary) &&
+          countReductionValues(binary, maximumReductionValues,
+                               /*singleUse=*/true) >= maximumReductionValues)
         return true;
     }
   return false;
@@ -171,7 +192,7 @@ PreservedAnalyses
 LimitWideIntegerVectorizationPass::run(Function &function,
                                        FunctionAnalysisManager &analyses) {
   if (!function.hasFnAttribute(Attribute::NoImplicitFloat) &&
-      hasWideReductionChain(function)) {
+      hasCostlyReductionChain(function)) {
     function.addFnAttr(Attribute::NoImplicitFloat);
     function.addFnAttr(wideReductionMarker);
   }

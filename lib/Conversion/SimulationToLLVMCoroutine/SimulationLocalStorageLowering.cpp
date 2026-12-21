@@ -149,7 +149,7 @@ LocalStorageLowering::LocalStorageLowering(
     // Plan aliases before rewriting any operation. A dense must-analysis
     // preserves a loaded version through CFG/region joins only while no
     // possible clobber reaches a consumer.
-    auto borrowable = analysis.getBorrowableLoads(memoryLoads);
+    auto borrowable = analysis.getBorrowableLoads(memoryLoads, isPartInPlace);
     borrowedValues.insert(borrowable.begin(), borrowable.end());
     planContinuedAggregates(function);
     DenseMap<Operation *, unsigned> allocations;

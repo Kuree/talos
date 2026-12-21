@@ -58,6 +58,11 @@ void localizeWideAggregateConstants(ModuleOp module) {
   }
 }
 
+bool isPartInPlace(Operation *operation) {
+  return isa<sim::SimAggregateExtractOp, sim::SimUnionExtractOp>(operation) &&
+         isWideAggregate(operation->getResult(0).getType());
+}
+
 bool mayChangeHeap(Operation *operation) {
   if (isMemoryEffectFree(operation) || isa<sim::SimClassRootBindOp>(operation))
     return false;
@@ -92,17 +97,34 @@ bool alwaysNamesStorage(Value reference) {
                              sim::metadata::DescriptorId::getNameStr());
 }
 
-/// Whether every use of `value` follows its definition in one block with no
-/// operation between them for which `interrupts` holds.
+/// Whether a use of the memory of `value` reads it other than by a copy of
+/// bytes or in a runtime call: a part alone, or the words of a nonblocking
+/// assignment that generated code stages.
+bool isReadByWords(Value value) {
+  return llvm::any_of(value.getUsers(), [](Operation *user) {
+    if (isPartInPlace(user))
+      return isReadByWords(user->getResult(0));
+    return isa<sim::SimNBAEnqueueOp, sim::SimAggregateExtractOp,
+               sim::SimArrayDynExtractOp, sim::SimUnionExtractOp>(user);
+  });
+}
+
+/// Whether every use of `value`, and of its parts in place, follows its
+/// definition in one block with no operation between them for which
+/// `interrupts` holds.
 bool usesFollowDefinition(Value value,
                           llvm::function_ref<bool(Operation *)> interrupts) {
   llvm::SmallPtrSet<Operation *, 4> pending;
   Operation *definition = value.getDefiningOp();
-  for (Operation *user : value.getUsers()) {
-    if (user->getBlock() != definition->getBlock())
-      return false;
-    pending.insert(user);
-  }
+  SmallVector<Value> aliases{value};
+  while (!aliases.empty())
+    for (Operation *user : aliases.pop_back_val().getUsers()) {
+      if (user->getBlock() != definition->getBlock())
+        return false;
+      pending.insert(user);
+      if (isPartInPlace(user))
+        aliases.push_back(user->getResult(0));
+    }
   for (Operation *operation = definition->getNextNode();
        operation && !pending.empty(); operation = operation->getNextNode()) {
     if (pending.erase(operation) && pending.empty())
@@ -115,8 +137,8 @@ bool usesFollowDefinition(Value value,
 
 /// The operand whose bytes the result of `operation` starts with, if any.
 Value getContinuedOperand(Operation *operation) {
-  return isa<sim::SimAggregateCreateEventsOp, sim::SimAggregateCreateStringsOp>(
-             operation)
+  return isa<sim::SimAggregateCreateEventsOp, sim::SimAggregateCreateStringsOp,
+             sim::SimAggregateInsertOp, sim::SimArrayDynInsertOp>(operation)
              ? operation->getOperand(0)
              : Value();
 }
@@ -128,7 +150,8 @@ bool isLastUser(Operation *consumer, Value value) {
            Operation *user = use.getOwner();
            return user == consumer ? use.getOperandNumber() == 0
                                    : user->getBlock() == consumer->getBlock() &&
-                                         user->getNumResults() == 0 &&
+                                         llvm::none_of(user->getResultTypes(),
+                                                       isWideAggregate) &&
                                          user->isBeforeInBlock(consumer);
          });
 }
@@ -218,7 +241,8 @@ void storeConstantPlane(ConversionPatternRewriter &rewriter, Location location,
   }
 }
 
-/// Buffers for the storage planes of `value`.
+} // namespace
+
 SmallVector<Value> allocateAggregate(ConversionPatternRewriter &rewriter,
                                      Value value) {
   Type type = value.getType();
@@ -231,7 +255,19 @@ SmallVector<Value> allocateAggregate(ConversionPatternRewriter &rewriter,
   return planes;
 }
 
-/// The buffers of `result`, which starts as a copy of `input`.
+SmallVector<Value> allocateReadBuffers(ConversionPatternRewriter &rewriter,
+                                       const LocalStorageLowering *locals,
+                                       Value result, uint8_t unknown) {
+  if (!locals || !locals->isMemoryValue(result))
+    return {};
+  SmallVector<Value> planes = allocateAggregate(rewriter, result);
+  uint64_t bytes = llvm::divideCeil(*nativeStateWidth(result.getType()), 8u);
+  for (auto [index, plane] : llvm::enumerate(planes))
+    fillBytes(rewriter, result.getLoc(), plane, index == 0 ? 0 : unknown,
+              bytes);
+  return planes;
+}
+
 SmallVector<Value> continueAggregate(ConversionPatternRewriter &rewriter,
                                      const LocalStorageLowering &locals,
                                      Value input, ValueRange planes,
@@ -247,6 +283,8 @@ SmallVector<Value> continueAggregate(ConversionPatternRewriter &rewriter,
                            false);
   return buffers;
 }
+
+namespace {
 
 class WideAggregateDefaultConversion final
     : public OpConversionPattern<sim::SimAggregateDefaultOp> {
@@ -417,6 +455,15 @@ Value createAggregateMembers(ConversionPatternRewriter &rewriter,
   return plane;
 }
 
+Value getPlaneAddress(OpBuilder &builder, Location location, Type type,
+                      Value plane, unsigned alignment) {
+  if (isWideAggregate(type) && isa<LLVM::LLVMPointerType>(plane.getType()))
+    return plane;
+  Value address = entryAlloca(builder, location, plane.getType(), 1, alignment);
+  LLVM::StoreOp::create(builder, location, plane, address, alignment);
+  return address;
+}
+
 Operation *getLastMemoryUser(Value value) {
   Block *block = value.getParentBlock();
   Operation *last = value.getDefiningOp();
@@ -487,7 +534,15 @@ void LocalStorageLowering::planWideAggregates(
                    sim::SimManagedLoadOp, sim::SimManagedElementLoadOp,
                    sim::SimAggregateDefaultOp, sim::SimAggregateCreateEventsOp,
                    sim::SimAggregateCreateStringsOp>(operation)) {
-      return false;
+      if (isa_and_present<sim::SimContainerExportFixedOp,
+                          sim::SimContainerReadOp, sim::SimQueuePopOp,
+                          sim::SimAssocReadOp>(operation)) {
+        // The runtime fills whole bytes.
+        if (*nativeStateWidth(value.getType()) % 8 != 0)
+          return false;
+      } else if (!operation || !isMemoryPart(operation)) {
+        return false;
+      }
     }
     // A buffer belongs to the native invocation, which ends at a suspension.
     if (suspends && !usesFollowDefinition(value, sim::isSuspensionOp))
@@ -495,7 +550,17 @@ void LocalStorageLowering::planWideAggregates(
     return llvm::all_of(value.getUsers(), [&](Operation *user) {
       if (auto store = dyn_cast<sim::SimRefStoreOp>(user))
         return acceptsWholeReference(store.getReference());
-      return isa<sim::SimRefAllocOp, sim::SimManagedStoreOp,
+      if (isa<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp,
+              sim::SimUnionExtractOp, sim::SimAggregateInsertOp,
+              sim::SimArrayDynInsertOp, sim::SimAggregateConstructOp,
+              sim::SimUnionConstructOp>(user))
+        return isMemoryPart(user);
+      return isa<sim::SimNBAEnqueueOp, sim::SimManagedNBAEnqueueOp,
+                 sim::SimReferencePathNBAEnqueueOp,
+                 sim::SimContainerImportFixedOp, sim::SimContainerWriteOp,
+                 sim::SimQueuePushBackOp, sim::SimQueueInsertOp,
+                 sim::SimMailboxTryPutOp, sim::SimAssocWriteOp,
+                 sim::SimRefAllocOp, sim::SimManagedStoreOp,
                  sim::SimManagedElementStoreOp, sim::SimAggregateSplatOp,
                  sim::SimAggregateCreateEventsOp,
                  sim::SimAggregateCreateStringsOp, sim::SimClassRootBindOp>(
@@ -516,11 +581,20 @@ void LocalStorageLowering::planWideAggregates(
       if (!isInMemory(value))
         integers.insert(value.getAsOpaquePointer());
       if (isa<sim::SimAggregateSplatOp, sim::SimAggregateCreateEventsOp,
-              sim::SimAggregateCreateStringsOp>(operation))
-        for (Value operand : operation->getOperands())
-          if (isWideAggregate(operand.getType()))
-            groups.unionSets(value.getAsOpaquePointer(),
-                             operand.getAsOpaquePointer());
+              sim::SimAggregateCreateStringsOp, sim::SimAggregateExtractOp,
+              sim::SimArrayDynExtractOp, sim::SimUnionExtractOp,
+              sim::SimAggregateInsertOp, sim::SimArrayDynInsertOp,
+              sim::SimAggregateConstructOp, sim::SimUnionConstructOp>(
+              operation))
+        for (Value operand : operation->getOperands()) {
+          if (!isWideAggregate(operand.getType()))
+            continue;
+          groups.unionSets(value.getAsOpaquePointer(),
+                           operand.getAsOpaquePointer());
+          // A block argument is an integer.
+          if (isa<BlockArgument>(operand) && !isMemoryValue(operand))
+            integers.insert(operand.getAsOpaquePointer());
+        }
     }
   });
   DenseSet<void *> integerGroups;
@@ -547,7 +621,9 @@ void LocalStorageLowering::planWideAggregates(
       if (!knownReferences.contains(load.getReference()) &&
           !alwaysNamesStorage(load.getReference()))
         guardedReads.insert(value);
-      else
+      // Such a read of a variable in place would bypass the typed accesses of
+      // its state plane.
+      else if (!isReadByWords(value))
         reads.push_back(load);
     }
   }
@@ -557,7 +633,8 @@ void LocalStorageLowering::planContinuedAggregates(sim::SimFuncOp function) {
   function.walk([&](Operation *operation) {
     Value input = getContinuedOperand(operation);
     if (input && memoryValues.contains(input) &&
-        !borrowedValues.contains(input) && isLastUser(operation, input))
+        !borrowedValues.contains(input) &&
+        !isPartInPlace(input.getDefiningOp()) && isLastUser(operation, input))
       continuedValues.insert(input);
   });
 }

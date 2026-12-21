@@ -2,6 +2,7 @@
 
 #include "SimulationToLLVMCoroutinePrivate.h"
 
+#include "SimulationLocalStorageLowering.h"
 #include "SimulationPrivateQueues.h"
 #include "talos/Analysis/SimulationStorageAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -260,13 +261,10 @@ public:
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
     SmallVector<Value> planes;
-    for (Value value : adaptor.getInput()) {
-      Value slot = entryAlloca(rewriter, location, value.getType(), 1,
-                               storage->alignment);
-      LLVM::StoreOp::create(rewriter, location, value, slot,
-                            storage->alignment);
-      planes.push_back(slot);
-    }
+    for (Value value : adaptor.getInput())
+      planes.push_back(getPlaneAddress(rewriter, location,
+                                       op.getInput().getType(), value,
+                                       storage->alignment));
     Value unknown =
         planes.size() == 2
             ? planes[1]
@@ -304,8 +302,10 @@ class ContainerExportFixedConversion final
 public:
   ContainerExportFixedConversion(const TypeConverter &converter,
                                  MLIRContext *context,
-                                 const llvm::DataLayout &dataLayout)
-      : OpConversionPattern(converter, context), dataLayout(dataLayout) {}
+                                 const llvm::DataLayout &dataLayout,
+                                 const LocalStorageLowering *locals)
+      : OpConversionPattern(converter, context), dataLayout(dataLayout),
+        locals(locals) {}
 
   LogicalResult
   matchAndRewrite(sim::SimContainerExportFixedOp op, OneToNOpAdaptor adaptor,
@@ -332,10 +332,13 @@ public:
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i32 = rewriter.getI32Type();
     Type i64 = rewriter.getI64Type();
-    SmallVector<Value> planes;
-    for (Type type : convertedTypes)
-      planes.push_back(
-          entryAlloca(rewriter, location, type, 1, storage->alignment));
+    SmallVector<Value> planes =
+        allocateReadBuffers(rewriter, locals, op.getResult(), 0);
+    bool inMemory = !planes.empty();
+    if (!inMemory)
+      for (Type type : convertedTypes)
+        planes.push_back(
+            entryAlloca(rewriter, location, type, 1, storage->alignment));
     Value unknown =
         planes.size() == 2
             ? planes[1]
@@ -361,9 +364,12 @@ public:
             .getResult();
     reportManagedStatus(rewriter, location, context, status);
     SmallVector<Value> results;
-    for (auto [type, plane] : llvm::zip_equal(convertedTypes, planes))
-      results.push_back(LLVM::LoadOp::create(rewriter, location, type, plane,
-                                             storage->alignment));
+    if (inMemory)
+      results = planes;
+    else
+      for (auto [type, plane] : llvm::zip_equal(convertedTypes, planes))
+        results.push_back(LLVM::LoadOp::create(rewriter, location, type, plane,
+                                               storage->alignment));
     SmallVector<ValueRange> replacements{ValueRange(results)};
     rewriter.replaceOpWithMultiple(op, replacements);
     return success();
@@ -371,6 +377,7 @@ public:
 
 private:
   const llvm::DataLayout &dataLayout;
+  const LocalStorageLowering *locals;
 };
 
 class ContainerExportBitstreamConversion final
@@ -870,11 +877,9 @@ public:
         adaptor.getValue().empty() || adaptor.getValue().size() > 2)
       return failure();
     SmallVector<Value> storage;
-    for (Value value : adaptor.getValue()) {
-      Value slot = entryAlloca(rewriter, op.getLoc(), value.getType(), 1, 8);
-      LLVM::StoreOp::create(rewriter, op.getLoc(), value, slot, 8);
-      storage.push_back(slot);
-    }
+    for (Value value : adaptor.getValue())
+      storage.push_back(getPlaneAddress(rewriter, op.getLoc(),
+                                        op.getValue().getType(), value, 8));
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Value unknown =
         storage.size() == 2
@@ -1084,11 +1089,9 @@ public:
         adaptor.getValue().size() > 2)
       return failure();
     SmallVector<Value> storage;
-    for (Value value : adaptor.getValue()) {
-      Value slot = entryAlloca(rewriter, op.getLoc(), value.getType(), 1, 8);
-      LLVM::StoreOp::create(rewriter, op.getLoc(), value, slot, 8);
-      storage.push_back(slot);
-    }
+    for (Value value : adaptor.getValue())
+      storage.push_back(getPlaneAddress(rewriter, op.getLoc(),
+                                        op.getValue().getType(), value, 8));
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Value unknown =
         storage.size() == 2
@@ -2253,8 +2256,10 @@ template <typename Op>
 class ContainerReadConversion final : public OpConversionPattern<Op> {
 public:
   ContainerReadConversion(const TypeConverter &converter, MLIRContext *context,
-                          const PrivateQueueAccesses &accesses)
-      : OpConversionPattern<Op>(converter, context), accesses(accesses) {}
+                          const PrivateQueueAccesses &accesses,
+                          const LocalStorageLowering *locals)
+      : OpConversionPattern<Op>(converter, context), accesses(accesses),
+        locals(locals) {}
 
   LogicalResult
   matchAndRewrite(Op op,
@@ -2267,9 +2272,15 @@ public:
                                                      types)) ||
         types.empty() || types.size() > 2)
       return failure();
-    SmallVector<Value> storage;
-    SmallVector<uint64_t> byteSizes;
-    for (auto [index, type] : llvm::enumerate(types)) {
+    SmallVector<Value> storage =
+        allocateReadBuffers(rewriter, locals, op.getResult(), 0xff);
+    bool inMemory = !storage.empty();
+    SmallVector<uint64_t> byteSizes(
+        storage.size(),
+        llvm::divideCeil(nativeStateWidth(op.getResult().getType()).value_or(0),
+                         8u));
+    for (auto [index, type] :
+         llvm::enumerate(inMemory ? ArrayRef<Type>() : ArrayRef(types))) {
       Value initial = zeroNativeValue(rewriter, op.getLoc(), type);
       uint64_t byteSize = 0;
       if (auto integer = dyn_cast<IntegerType>(type)) {
@@ -2317,9 +2328,12 @@ public:
             .getResult();
     reportManagedStatus(rewriter, op.getLoc(), Value{}, status);
     SmallVector<Value> values;
-    for (auto [type, slot] : llvm::zip_equal(types, storage))
-      values.push_back(
-          LLVM::LoadOp::create(rewriter, op.getLoc(), type, slot, 8));
+    if (inMemory)
+      values = storage;
+    else
+      for (auto [type, slot] : llvm::zip_equal(types, storage))
+        values.push_back(
+            LLVM::LoadOp::create(rewriter, op.getLoc(), type, slot, 8));
     SmallVector<SmallVector<Value>> replacements;
     replacements.push_back(std::move(values));
     rewriter.replaceOpWithMultiple(op, std::move(replacements));
@@ -2328,6 +2342,7 @@ public:
 
 private:
   const PrivateQueueAccesses &accesses;
+  const LocalStorageLowering *locals;
 };
 
 template <typename Op>
@@ -2360,11 +2375,9 @@ public:
       position = adaptor.getIndex().front();
     }
     SmallVector<Value> storage;
-    for (Value value : adaptor.getValue()) {
-      Value slot = entryAlloca(rewriter, op.getLoc(), value.getType(), 1, 8);
-      LLVM::StoreOp::create(rewriter, op.getLoc(), value, slot, 8);
-      storage.push_back(slot);
-    }
+    for (Value value : adaptor.getValue())
+      storage.push_back(getPlaneAddress(rewriter, op.getLoc(),
+                                        op.getValue().getType(), value, 8));
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Value unknown =
         storage.size() == 2
@@ -2461,7 +2474,8 @@ void populateManagedContainerToLLVMConversionPatterns(
     RewritePatternSet &patterns, TypeConverter &converter,
     const llvm::DataLayout &dataLayout,
     const DenseMap<Operation *, uint64_t> &sampledOffsets,
-    const PrivateQueueAccesses &privateQueueAccesses) {
+    const PrivateQueueAccesses &privateQueueAccesses,
+    const LocalStorageLowering *locals) {
   MLIRContext *context = patterns.getContext();
   patterns.add<
       ContainerCreateLikeConversion, ContainerCreateConversion,
@@ -2486,14 +2500,16 @@ void populateManagedContainerToLLVMConversionPatterns(
       RandomSetStateConversion, RandomSeedConversion, RandomBoundedConversion,
       RandomDistributionConversion, StochasticQueueConversion,
       RandomCycleNextConversion, RandomSolveConversion>(converter, context);
+  patterns.add<ContainerReadConversion<sim::SimContainerReadOp>,
+               ContainerReadConversion<sim::SimQueuePopOp>>(
+      converter, context, privateQueueAccesses, locals);
   patterns.add<ContainerSizeConversion,
-               ContainerReadConversion<sim::SimContainerReadOp>,
-               ContainerReadConversion<sim::SimQueuePopOp>,
                ContainerWriteConversion<sim::SimContainerWriteOp>,
                ContainerWriteConversion<sim::SimQueuePushBackOp>>(
       converter, context, privateQueueAccesses);
-  patterns.add<ContainerImportFixedConversion, ContainerExportFixedConversion>(
-      converter, context, dataLayout);
+  patterns.add<ContainerImportFixedConversion>(converter, context, dataLayout);
+  patterns.add<ContainerExportFixedConversion>(converter, context, dataLayout,
+                                               locals);
   patterns.add<
       ContainerExportBitstreamConversion, RecursiveExportBitstreamConversion,
       AggregateExportBitstreamConversion, AggregateImportBitstreamConversion>(
@@ -2504,7 +2520,8 @@ void populateManagedContainerToLLVMConversionPatterns(
                ClockedSampleUpdateConversion, ClockedSampleReadConversion>(
       converter, context);
   patterns.add<SampledReadConversion>(converter, context, sampledOffsets);
-  populateManagedAssociativeToLLVMConversionPatterns(patterns, converter);
+  populateManagedAssociativeToLLVMConversionPatterns(patterns, converter,
+                                                     locals);
 }
 
 Value emitRandomInitializationEnter(OpBuilder &builder, Location location,

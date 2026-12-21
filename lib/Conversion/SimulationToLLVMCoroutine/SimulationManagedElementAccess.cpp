@@ -1,10 +1,12 @@
-//===- SimulationManagedElementAccess.cpp - Parts of wide properties ------===//
+//===- SimulationManagedElementAccess.cpp - Parts of wide aggregates ------===//
+//
+// Reads and writes of parts of aggregates that this conversion keeps in memory
+// (see SimulationWideAggregateLowering.cpp). An operation that selects or
+// replaces one part of a memory value reads or writes only that part.
 //
 // The frontend reads and writes one element of a class property through the
-// value of the whole property. For an aggregate that this conversion keeps in
-// memory (see SimulationWideAggregateLowering.cpp) those accesses become
-// managed.element_load and managed.element_store, which touch only the bits
-// they select.
+// value of the whole property. For a wide property those accesses become
+// managed.element_load and managed.element_store.
 //
 //===----------------------------------------------------------------------===//
 
@@ -47,14 +49,26 @@ struct ElementPath {
   }
 };
 
+bool isUnpackedAggregate(Type type) {
+  return isa<sim::UnpackedArrayType, sim::UnpackedStructType,
+             sim::UnpackedUnionType>(type);
+}
+
+/// Whether `operation` may select one part of an aggregate.
+bool isSelection(Operation *operation) {
+  return isa_and_present<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp,
+                         sim::SimUnionExtractOp>(operation);
+}
+
 /// Append the step that `operation` takes from its unpacked operand 0, if it
 /// is a selection or an update of one part.
 bool appendStep(Operation *operation, ElementPath &path) {
   if (!operation || operation->getNumOperands() == 0 ||
-      !isa<sim::UnpackedArrayType, sim::UnpackedStructType>(
-          operation->getOperand(0).getType()))
+      !isUnpackedAggregate(operation->getOperand(0).getType()))
     return false;
-  if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(operation))
+  if (auto extract = dyn_cast<sim::SimUnionExtractOp>(operation))
+    path.push(static_cast<int64_t>(extract.getIndex()));
+  else if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(operation))
     path.push(static_cast<int64_t>(extract.getIndex()));
   else if (auto insert = dyn_cast<sim::SimAggregateInsertOp>(operation))
     path.push(static_cast<int64_t>(insert.getIndex()));
@@ -95,9 +109,8 @@ bool holdsPart(Value value, Value field, ElementPath path, Operation *user) {
   while (!path.steps.empty()) {
     Operation *extract = value.getDefiningOp();
     ElementPath step;
-    if (!isa_and_present<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp>(
-            extract) ||
-        !appendStep(extract, step) || step.steps.back() != path.steps.back())
+    if (!isSelection(extract) || !appendStep(extract, step) ||
+        step.steps.back() != path.steps.back())
       return false;
     if (!step.indices.empty() &&
         step.indices.back() != path.indices.pop_back_val())
@@ -128,11 +141,63 @@ bool isByteAligned(Type type, ArrayRef<int64_t> path) {
   return *nativeStateWidth(type) % 8 == 0;
 }
 
-/// Whether an element access can reach the part: a wide part is copied as
-/// bytes.
-bool isAccessible(Type field, ArrayRef<int64_t> path, Type part) {
-  return nativeStateWidth(part) &&
-         (!isWideAggregate(part) || isByteAligned(field, path));
+/// Whether a value of `type` has 2-state parts outside nested unions, which
+/// convert the bits of their members themselves.
+bool hasTwoStateParts(Type type) {
+  if (!containsLogic(type))
+    return true;
+  if (isa<sim::UnpackedArrayType>(type))
+    return hasTwoStateParts(sim::getAggregateElementType(type, 0));
+  if (!isa<sim::UnpackedStructType>(type))
+    return false;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (hasTwoStateParts(sim::getAggregateElementType(type, index)))
+      return true;
+  return false;
+}
+
+/// Whether the 2-state parts of the selection at `path` of a value of `type`
+/// read their value bits as they are, not X and Z bits as 0 (see
+/// sim::holdsUnionTag). The innermost union decides.
+bool keepsValueBits(Type type, ArrayRef<int64_t> path) {
+  bool keeps = false;
+  for (int64_t step : path) {
+    auto choice = dyn_cast<sim::UnpackedUnionType>(type);
+    bool besideTag = sim::holdsUnionTag(type);
+    type = sim::getAggregateElementType(type,
+                                        ShapedType::isDynamic(step) ? 0 : step);
+    if (choice)
+      keeps = choice.getIsTagged() || sim::holdsUnionTag(type);
+    else
+      keeps |= besideTag;
+  }
+  return keeps;
+}
+
+/// Whether an element access can reach the part. A wide part is copied as
+/// bytes, so it cannot be read when the storage may have X and Z bits in its
+/// 2-state parts: in a 4-state union, whose other members leave them there
+/// (IEEE 1800-2023 6.11.2), or beside the tag of a union.
+bool isAccessible(Type field, ArrayRef<int64_t> path, Type part,
+                  bool writes = false) {
+  if (!nativeStateWidth(part))
+    return false;
+  if (!isWideAggregate(part))
+    return true;
+  bool inUnion = false, besideTag = false;
+  Type type = field;
+  for (int64_t step : path) {
+    inUnion |= isa<sim::UnpackedUnionType>(type) && containsLogic(type);
+    besideTag |= sim::holdsUnionTag(type);
+    type = sim::getAggregateElementType(type,
+                                        ShapedType::isDynamic(step) ? 0 : step);
+  }
+  if (!isByteAligned(field, path))
+    return false;
+  if (writes)
+    return !inUnion || containsLogic(part);
+  return !(inUnion || besideTag) || !hasTwoStateParts(part);
 }
 
 /// Erase `operation` if nothing uses it, and then its operands likewise.
@@ -165,7 +230,7 @@ void fuseStore(sim::SimManagedStoreOp store) {
         !appendStep(insert, path))
       break;
     value = insert->getOperand(1);
-    if (!isAccessible(field, path.steps, value.getType()))
+    if (!isAccessible(field, path.steps, value.getType(), /*writes=*/true))
       continue;
     found = path;
     part = value;
@@ -188,8 +253,7 @@ void fuseSelections(sim::SimManagedLoadOp load, Value value,
                     const ElementPath &path, bool suspends) {
   for (Operation *user : llvm::to_vector(value.getUsers())) {
     ElementPath selected = path;
-    if (!isa<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp>(user) ||
-        !appendStep(user, selected))
+    if (!isSelection(user) || !appendStep(user, selected))
       continue;
     Value result = user->getResult(0);
     fuseSelections(load, result, selected, suspends);
@@ -232,6 +296,8 @@ struct ElementAddress {
   Value dynamicBits;
   Value valid;
   bool byteAligned = true;
+  /// See keepsValueBits.
+  bool keepsValue = false;
 };
 
 FailureOr<ElementAddress> lowerElementPath(ConversionPatternRewriter &rewriter,
@@ -240,6 +306,7 @@ FailureOr<ElementAddress> lowerElementPath(ConversionPatternRewriter &rewriter,
                                            ArrayRef<ValueRange> indices) {
   ElementAddress address;
   address.byteAligned = isByteAligned(type, path);
+  address.keepsValue = keepsValueBits(type, path);
   for (int64_t step : path) {
     if (ShapedType::isDynamic(step)) {
       std::optional<DynamicArrayAddress> element =
@@ -361,6 +428,113 @@ Block *beginConditional(ConversionPatternRewriter &rewriter, Operation *op,
   return body;
 }
 
+/// Read the part of the storage planes `planes` that `op` selects: integers, or
+/// the addresses of a part `inMemory`, which names the bytes in place when it
+/// `borrows` them. An invalid index reads the default of the part.
+SmallVector<Value> loadPart(ConversionPatternRewriter &rewriter, Operation *op,
+                            ArrayRef<Value> planes, uint64_t planeBytes,
+                            const ElementAddress &element, bool inMemory,
+                            bool borrows) {
+  Location location = op->getLoc();
+  Type type = op->getResult(0).getType();
+  unsigned width = *nativeStateWidth(type);
+  SmallVector<Value> results;
+  if (inMemory) {
+    SmallVector<Value> sources;
+    for (Value plane : planes.take_front(containsLogic(type) ? 2 : 1))
+      sources.push_back(
+          getWindow(rewriter, location, plane, planeBytes, element, width)
+              .address);
+    if (borrows)
+      return sources;
+    Operation *lastUser = getLastMemoryUser(op->getResult(0));
+    for (Value source : sources) {
+      results.push_back(
+          allocatePlaneBuffer(rewriter, location, width / 8, lastUser));
+      LLVM::MemcpyOp::create(
+          rewriter, location, results.back(), source,
+          llvmConstant(rewriter, location, rewriter.getI64Type(), width / 8),
+          false);
+    }
+    if (element.valid) {
+      // The copy is of the first element when the index is invalid.
+      Value invalid = arith::XOrIOp::create(
+          rewriter, location, element.valid,
+          llvmConstant(rewriter, location, rewriter.getI1Type(), 1));
+      Block *resume = nullptr;
+      beginConditional(rewriter, op, invalid, resume);
+      storeDefaultPlanes(rewriter, location, type, results.front(),
+                         results.size() == 2 ? results[1] : Value());
+      cf::BranchOp::create(rewriter, location, resume);
+      rewriter.setInsertionPointToStart(resume);
+    }
+    return results;
+  }
+  for (Value plane : planes)
+    results.push_back(loadWindow(
+        rewriter, location,
+        getWindow(rewriter, location, plane, planeBytes, element, width),
+        width));
+  readTwoStateParts(rewriter, location, type, element.keepsValue, results);
+  if (element.valid) {
+    analysis::DefaultStoragePlanes defaults =
+        analysis::getDefaultStoragePlanes(type);
+    for (auto [plane, value] : llvm::enumerate(results)) {
+      const APInt &bits = plane == 0 ? defaults.value : defaults.unknown;
+      value = arith::SelectOp::create(
+          rewriter, location, element.valid, value,
+          arith::ConstantOp::create(
+              rewriter, location, value.getType(),
+              rewriter.getIntegerAttr(value.getType(),
+                                      bits.zextOrTrunc(width))));
+    }
+  }
+  results.front() = fromStoragePlane(rewriter, location, type, results.front());
+  return results;
+}
+
+/// The planes of a part that is stored among `planes` planes: an integer or an
+/// address each, and null for the zeros of a two-state part.
+SmallVector<Value> getPartPlanes(ConversionPatternRewriter &rewriter,
+                                 Location location, ValueRange part,
+                                 size_t planes) {
+  SmallVector<Value> values;
+  for (Value value : part)
+    values.push_back(toStoragePlane(rewriter, location, value));
+  values.resize(planes);
+  return values;
+}
+
+/// Store a part of type `type` in the storage planes `planes`.
+void storePart(ConversionPatternRewriter &rewriter, Location location,
+               Type type, ArrayRef<Value> values, ArrayRef<Value> planes,
+               uint64_t planeBytes, const ElementAddress &element) {
+  unsigned width = *nativeStateWidth(type);
+  Type i64 = rewriter.getI64Type();
+  for (auto [value, plane] : llvm::zip_equal(values, planes)) {
+    PlaneWindow window =
+        getWindow(rewriter, location, plane, planeBytes, element, width);
+    if (value && isa<LLVM::LLVMPointerType>(value.getType())) {
+      LLVM::MemcpyOp::create(rewriter, location, window.address, value,
+                             llvmConstant(rewriter, location, i64, width / 8),
+                             false);
+    } else if (!value && isWideAggregate(type)) {
+      LLVM::MemsetOp::create(
+          rewriter, location, window.address,
+          llvmConstant(rewriter, location, rewriter.getI8Type(), 0),
+          llvmConstant(rewriter, location, i64, width / 8), false);
+    } else {
+      IntegerType bits = rewriter.getIntegerType(width);
+      storeWindow(
+          rewriter, location, window,
+          value ? value
+                : arith::ConstantOp::create(
+                      rewriter, location, bits,
+                      rewriter.getIntegerAttr(bits, APInt::getZero(width))));
+    }
+  }
+}
+
 /// The storage planes of a field.
 FailureOr<analysis::SimulationStorageProperties>
 getFieldStorage(sim::ManagedRefType reference, const llvm::DataLayout &layout) {
@@ -403,92 +577,15 @@ public:
     for (unsigned plane = 0; plane != planes; ++plane)
       fields.push_back(createAddressAt(rewriter, location, field, Value(),
                                        plane * storage->size));
-    if (locals && locals->isMemoryValue(op.getResult())) {
-      fields.resize(containsLogic(type) ? 2 : 1);
-      rewriter.replaceOpWithMultiple(
-          op, {ValueRange(loadWide(op, fields, storage->size, *element, *width,
-                                   rewriter))});
-      return success();
-    }
-    SmallVector<Value> results;
-    for (Value plane : fields)
-      results.push_back(loadWindow(
-          rewriter, location,
-          getWindow(rewriter, location, plane, storage->size, *element, *width),
-          *width));
-    if (planes == 2 && !containsLogic(type)) {
-      // A two-state member of a four-state aggregate reads x and z as 0 (IEEE
-      // 1800-2023 6.11.2).
-      Value ones = arith::ConstantOp::create(
-          rewriter, location, results[1].getType(),
-          rewriter.getIntegerAttr(results[1].getType(),
-                                  APInt::getAllOnes(*width)));
-      results = {arith::AndIOp::create(
-          rewriter, location, results[0],
-          arith::XOrIOp::create(rewriter, location, results[1], ones))};
-    }
-    if (element->valid) {
-      analysis::DefaultStoragePlanes defaults =
-          analysis::getDefaultStoragePlanes(type);
-      for (auto [plane, value] : llvm::enumerate(results)) {
-        const APInt &bits = plane == 0 ? defaults.value : defaults.unknown;
-        value = arith::SelectOp::create(
-            rewriter, location, element->valid, value,
-            arith::ConstantOp::create(
-                rewriter, location, value.getType(),
-                rewriter.getIntegerAttr(value.getType(),
-                                        bits.zextOrTrunc(*width))));
-      }
-    }
-    results.front() =
-        fromStoragePlane(rewriter, location, type, results.front());
-    rewriter.replaceOpWithMultiple(op, {ValueRange(results)});
+    bool inMemory = locals && locals->isMemoryValue(op.getResult());
+    rewriter.replaceOpWithMultiple(
+        op, {ValueRange(loadPart(
+                rewriter, op, fields, storage->size, *element, inMemory,
+                inMemory && locals->canBorrowMemory(op.getResult())))});
     return success();
   }
 
 private:
-  SmallVector<Value> loadWide(sim::SimManagedElementLoadOp op,
-                              ArrayRef<Value> fields, uint64_t planeBytes,
-                              const ElementAddress &element, unsigned width,
-                              ConversionPatternRewriter &rewriter) const {
-    Location location = op.getLoc();
-    SmallVector<Value> sources, buffers;
-    for (Value plane : fields)
-      sources.push_back(
-          getWindow(rewriter, location, plane, planeBytes, element, width)
-              .address);
-    if (locals->canBorrowMemory(op.getResult()))
-      return sources;
-    Operation *lastUser = getLastMemoryUser(op.getResult());
-    for (size_t plane = 0; plane != sources.size(); ++plane)
-      buffers.push_back(
-          allocatePlaneBuffer(rewriter, location, width / 8, lastUser));
-    auto copy = [&] {
-      for (auto [buffer, source] : llvm::zip_equal(buffers, sources))
-        LLVM::MemcpyOp::create(
-            rewriter, location, buffer, source,
-            llvmConstant(rewriter, location, rewriter.getI64Type(), width / 8),
-            false);
-    };
-    if (!element.valid) {
-      copy();
-      return buffers;
-    }
-    // The first element stands in for an invalid index, and its copy is
-    // replaced.
-    copy();
-    Value invalid = arith::XOrIOp::create(
-        rewriter, location, element.valid,
-        llvmConstant(rewriter, location, rewriter.getI1Type(), 1));
-    Block *resume = nullptr;
-    beginConditional(rewriter, op, invalid, resume);
-    storeDefaultPlanes(rewriter, location, op.getType(), buffers.front(),
-                       buffers.size() == 2 ? buffers[1] : Value());
-    cf::BranchOp::create(rewriter, location, resume);
-    rewriter.setInsertionPointToStart(resume);
-    return buffers;
-  }
-
   const llvm::DataLayout &dataLayout;
   const LocalStorageLowering *locals;
 };
@@ -511,7 +608,6 @@ public:
     if (failed(storage) || !width || adaptor.getReference().size() != 2 ||
         adaptor.getValue().empty())
       return failure();
-    Type i64 = rewriter.getI64Type();
     Value object =
         managedObjectPointer(rewriter, location, adaptor.getReference()[0]);
     Value field = checkedFieldAddress(rewriter, location, object,
@@ -522,42 +618,19 @@ public:
     if (failed(element))
       return failure();
     bool fourState = analysis::getSimulationPhysicalStorageCount(*storage) == 2;
-    // An integer, or the address of a wide part, for each plane of the field.
-    // The unknown plane is null for a two-state part.
-    SmallVector<Value> values;
-    for (Value value : adaptor.getValue())
-      values.push_back(toStoragePlane(rewriter, location, value));
-    if (fourState && values.size() == 1)
-      values.push_back(Value());
+    SmallVector<Value> values = getPartPlanes(
+        rewriter, location, adaptor.getValue(), fourState ? 2 : 1);
 
     Block *resume = nullptr;
     if (element->valid)
       beginConditional(rewriter, op, element->valid, resume);
     auto storeDirect = [&] {
-      for (unsigned index = 0; index != values.size(); ++index) {
-        Value value = values[index];
-        Value plane = createAddressAt(rewriter, location, field, Value(),
-                                      index * storage->size);
-        PlaneWindow window = getWindow(rewriter, location, plane, storage->size,
-                                       *element, *width);
-        if (value && isa<LLVM::LLVMPointerType>(value.getType())) {
-          LLVM::MemcpyOp::create(
-              rewriter, location, window.address, value,
-              llvmConstant(rewriter, location, i64, *width / 8), false);
-        } else if (!value && isWideAggregate(type)) {
-          LLVM::MemsetOp::create(
-              rewriter, location, window.address,
-              llvmConstant(rewriter, location, rewriter.getI8Type(), 0),
-              llvmConstant(rewriter, location, i64, *width / 8), false);
-        } else {
-          IntegerType bits = rewriter.getIntegerType(*width);
-          if (!value)
-            value = arith::ConstantOp::create(
-                rewriter, location, bits,
-                rewriter.getIntegerAttr(bits, APInt::getZero(*width)));
-          storeWindow(rewriter, location, window, value);
-        }
-      }
+      SmallVector<Value> planes;
+      for (unsigned index = 0; index != values.size(); ++index)
+        planes.push_back(createAddressAt(rewriter, location, field, Value(),
+                                         index * storage->size));
+      storePart(rewriter, location, type, values, planes, storage->size,
+                *element);
     };
     // As for a store of the whole property, the runtime validates handles,
     // honors overrides and notifies watches, and a property without any is
@@ -635,6 +708,201 @@ private:
   const llvm::DataLayout &dataLayout;
 };
 
+/// The part of the memory value `aggregate` that `operation` selects or
+/// replaces.
+FailureOr<ElementAddress> lowerMemoryPart(ConversionPatternRewriter &rewriter,
+                                          Operation *operation, Type aggregate,
+                                          ValueRange dynamicIndex) {
+  ElementPath path;
+  if (auto construct = dyn_cast<sim::SimUnionConstructOp>(operation))
+    path.push(static_cast<int64_t>(construct.getIndex()));
+  else if (!appendStep(operation, path))
+    return failure();
+  SmallVector<ValueRange> indices(path.indices.size(), dynamicIndex);
+  return lowerElementPath(rewriter, operation->getLoc(), aggregate, path.steps,
+                          indices);
+}
+
+template <typename OpType>
+ValueRange getDynamicIndex(
+    typename OpType::template GenericAdaptor<ArrayRef<ValueRange>> adaptor) {
+  if constexpr (std::is_same_v<OpType, sim::SimArrayDynExtractOp> ||
+                std::is_same_v<OpType, sim::SimArrayDynInsertOp>)
+    return adaptor.getIndex();
+  else
+    return {};
+}
+
+uint64_t getPlaneBytes(Type type) {
+  return llvm::divideCeil(*nativeStateWidth(type), 8u);
+}
+
+/// Lowers an operation on a memory value.
+template <typename OpType>
+class MemoryPattern : public OpConversionPattern<OpType> {
+public:
+  MemoryPattern(const TypeConverter &converter, MLIRContext *context,
+                const LocalStorageLowering &locals)
+      : OpConversionPattern<OpType>(converter, context, PatternBenefit(2)),
+        locals(locals) {}
+
+protected:
+  const LocalStorageLowering &locals;
+};
+
+template <typename OpType>
+class MemoryExtractConversion final : public MemoryPattern<OpType> {
+public:
+  using MemoryPattern<OpType>::MemoryPattern;
+  LogicalResult
+  matchAndRewrite(OpType op,
+                  typename OpConversionPattern<OpType>::OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!this->locals.isMemoryValue(op.getInput()))
+      return failure();
+    Type type = op.getInput().getType();
+    auto element =
+        lowerMemoryPart(rewriter, op, type, getDynamicIndex<OpType>(adaptor));
+    if (failed(element))
+      return failure();
+    rewriter.replaceOpWithMultiple(
+        op,
+        {ValueRange(loadPart(rewriter, op, llvm::to_vector(adaptor.getInput()),
+                             getPlaneBytes(type), *element,
+                             this->locals.isMemoryValue(op.getResult()),
+                             /*borrows=*/!element->valid))});
+    return success();
+  }
+};
+
+template <typename OpType>
+class MemoryInsertConversion final : public MemoryPattern<OpType> {
+public:
+  using MemoryPattern<OpType>::MemoryPattern;
+  LogicalResult
+  matchAndRewrite(OpType op,
+                  typename OpConversionPattern<OpType>::OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!this->locals.isMemoryValue(op.getResult()))
+      return failure();
+    Location location = op.getLoc();
+    Type type = op.getInput().getType();
+    auto element =
+        lowerMemoryPart(rewriter, op, type, getDynamicIndex<OpType>(adaptor));
+    if (failed(element))
+      return failure();
+    SmallVector<Value> planes =
+        continueAggregate(rewriter, this->locals, op.getInput(),
+                          adaptor.getInput(), op.getResult());
+    SmallVector<Value> values = getPartPlanes(
+        rewriter, location, adaptor.getReplacement(), planes.size());
+    Block *resume = nullptr;
+    if (element->valid)
+      beginConditional(rewriter, op, element->valid, resume);
+    storePart(rewriter, location, op.getReplacement().getType(), values, planes,
+              getPlaneBytes(type), *element);
+    if (resume) {
+      cf::BranchOp::create(rewriter, location, resume);
+      rewriter.setInsertionPointToStart(resume);
+    }
+    rewriter.replaceOpWithMultiple(op, {ValueRange(planes)});
+    return success();
+  }
+};
+
+class MemoryConstructConversion final
+    : public MemoryPattern<sim::SimAggregateConstructOp> {
+public:
+  using MemoryPattern::MemoryPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimAggregateConstructOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!locals.isMemoryValue(op.getResult()))
+      return failure();
+    Location location = op.getLoc();
+    Type type = op.getType();
+    uint64_t bytes = getPlaneBytes(type);
+    SmallVector<ElementAddress> parts;
+    uint64_t covered = 0;
+    bool aligned = true;
+    for (auto [index, element] : llvm::enumerate(op.getElements())) {
+      auto part = sim::getAggregateProvenanceSubelement(type, index);
+      if (!part)
+        return failure();
+      unsigned width = *nativeStateWidth(element.getType());
+      parts.push_back({part->first, {}, {}, (part->first | width) % 8 == 0});
+      aligned &= parts.back().byteAligned;
+      covered += width;
+    }
+    SmallVector<Value> planes = allocateAggregate(rewriter, op.getResult());
+    // Elements that share bytes, and padding, start as zeros.
+    if (!aligned || covered != bytes * 8)
+      for (Value plane : planes)
+        LLVM::MemsetOp::create(
+            rewriter, location, plane,
+            llvmConstant(rewriter, location, rewriter.getI8Type(), 0),
+            llvmConstant(rewriter, location, rewriter.getI64Type(), bytes),
+            false);
+    for (auto [index, element] : llvm::enumerate(op.getElements()))
+      storePart(rewriter, location, element.getType(),
+                getPartPlanes(rewriter, location, adaptor.getElements()[index],
+                              planes.size()),
+                planes, bytes, parts[index]);
+    rewriter.replaceOpWithMultiple(op, {ValueRange(planes)});
+    return success();
+  }
+};
+
+class MemoryUnionConstructConversion final
+    : public MemoryPattern<sim::SimUnionConstructOp> {
+public:
+  using MemoryPattern::MemoryPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimUnionConstructOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!locals.isMemoryValue(op.getResult()))
+      return failure();
+    Location location = op.getLoc();
+    auto type = cast<sim::UnpackedUnionType>(op.getType());
+    uint64_t bytes = getPlaneBytes(type);
+    auto member = lowerMemoryPart(rewriter, op, type, {});
+    if (failed(member))
+      return failure();
+    SmallVector<Value> planes = allocateAggregate(rewriter, op.getResult());
+    for (Value plane : planes)
+      LLVM::MemsetOp::create(
+          rewriter, location, plane,
+          llvmConstant(rewriter, location, rewriter.getI8Type(), 0),
+          llvmConstant(rewriter, location, rewriter.getI64Type(), bytes),
+          false);
+    storePart(
+        rewriter, location, op.getValue().getType(),
+        getPartPlanes(rewriter, location, adaptor.getValue(), planes.size()),
+        planes, bytes, *member);
+    rewriter.replaceOpWithMultiple(op, {ValueRange(planes)});
+    return success();
+  }
+};
+
+/// Whether the parts of `value`, a wide load, are read before the heap can
+/// change, by nothing but selections. They are then read in place, after one
+/// check of the object handle for all of them. A smaller aggregate would be
+/// read whole for each of its parts.
+bool isReadInPlace(sim::SimManagedLoadOp load, Value value) {
+  return llvm::all_of(value.getUsers(), [&](Operation *user) {
+    ElementPath step;
+    if (!isSelection(user) || !appendStep(user, step) ||
+        !isHeapUnchanged(load, user))
+      return false;
+    Value part = user->getResult(0);
+    if (!isWideAggregate(part.getType()))
+      return !isUnpackedAggregate(part.getType());
+    return step.indices.empty() &&
+           isAccessible(value.getType(), step.steps, part.getType()) &&
+           isReadInPlace(load, part);
+  });
+}
+
 } // namespace
 
 void fuseManagedElementAccesses(ModuleOp module) {
@@ -654,6 +922,8 @@ void fuseManagedElementAccesses(ModuleOp module) {
         loads.push_back(load);
     });
     for (sim::SimManagedLoadOp load : loads) {
+      if (isReadInPlace(load, load.getResult()))
+        continue;
       fuseSelections(load, load.getResult(), {}, suspends);
       if (load->use_empty())
         load->erase();
@@ -669,6 +939,43 @@ void populateManagedElementAccessPatterns(RewritePatternSet &patterns,
                                              dataLayout, locals);
   patterns.add<ManagedElementStoreConversion>(converter, patterns.getContext(),
                                               dataLayout);
+  if (!locals)
+    return;
+  patterns.add<MemoryExtractConversion<sim::SimAggregateExtractOp>,
+               MemoryExtractConversion<sim::SimArrayDynExtractOp>,
+               MemoryExtractConversion<sim::SimUnionExtractOp>,
+               MemoryInsertConversion<sim::SimAggregateInsertOp>,
+               MemoryInsertConversion<sim::SimArrayDynInsertOp>,
+               MemoryConstructConversion, MemoryUnionConstructConversion>(
+      converter, patterns.getContext(), *locals);
+}
+
+bool isMemoryPart(Operation *operation) {
+  if (auto construct = dyn_cast<sim::SimUnionConstructOp>(operation)) {
+    auto type = dyn_cast<sim::UnpackedUnionType>(construct.getType());
+    return type && !type.getIsTagged() &&
+           isAccessible(type, static_cast<int64_t>(construct.getIndex()),
+                        construct.getValue().getType(), /*writes=*/true);
+  }
+  if (auto construct = dyn_cast<sim::SimAggregateConstructOp>(operation))
+    return llvm::all_of(
+        llvm::enumerate(construct.getElements()), [&](auto element) {
+          Type type = element.value().getType();
+          auto part = sim::getAggregateProvenanceSubelement(construct.getType(),
+                                                            element.index());
+          return part &&
+                 (!isWideAggregate(type) ||
+                  (part->first % 8 == 0 && *nativeStateWidth(type) % 8 == 0));
+        });
+  ElementPath path;
+  if (!appendStep(operation, path))
+    return false;
+  bool writes =
+      isa<sim::SimAggregateInsertOp, sim::SimArrayDynInsertOp>(operation);
+  Type part = writes ? operation->getOperand(1).getType()
+                     : operation->getResult(0).getType();
+  return isAccessible(operation->getOperand(0).getType(), path.steps, part,
+                      writes);
 }
 
 } // namespace talos::detail

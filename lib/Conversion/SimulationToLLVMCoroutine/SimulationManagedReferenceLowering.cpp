@@ -1139,10 +1139,8 @@ public:
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i64 = rewriter.getI64Type();
     auto savePlane = [&](Value value, uint32_t alignment) {
-      Value address =
-          entryAlloca(rewriter, location, value.getType(), 1, alignment);
-      LLVM::StoreOp::create(rewriter, location, value, address, alignment);
-      return address;
+      return getPlaneAddress(rewriter, location, op.getValue().getType(), value,
+                             alignment);
     };
 
     Value value;
@@ -1219,10 +1217,8 @@ public:
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
     Type i64 = rewriter.getI64Type();
     auto savePlane = [&](Value value, uint32_t alignment) {
-      Value address =
-          entryAlloca(rewriter, location, value.getType(), 1, alignment);
-      LLVM::StoreOp::create(rewriter, location, value, address, alignment);
-      return address;
+      return getPlaneAddress(rewriter, location, op.getValue().getType(), value,
+                             alignment);
     };
 
     Value value;

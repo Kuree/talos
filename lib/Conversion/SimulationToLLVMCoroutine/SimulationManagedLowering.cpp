@@ -1320,9 +1320,9 @@ void populateManagedToLLVMConversionPatterns(
                ManagedObjectOutputConversion<sim::SimWeakCreateOp>,
                ManagedObjectOutputConversion<sim::SimWeakGetOp>,
                WeakClearConversion, GCSafepointConversion>(converter, context);
-  populateManagedContainerToLLVMConversionPatterns(patterns, converter,
-                                                   dataLayout, sampledOffsets,
-                                                   privateQueueAccesses);
+  populateManagedContainerToLLVMConversionPatterns(
+      patterns, converter, dataLayout, sampledOffsets, privateQueueAccesses,
+      locals);
   populateManagedCoverageToLLVMConversionPatterns(patterns, converter,
                                                   dataLayout, stateBitCount,
                                                   covergroupSchemaTypes);

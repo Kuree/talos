@@ -1944,16 +1944,17 @@ public:
         rewriter, location, pointer, "__talos_current_context");
     Value runtimeContext =
         LLVM::LoadOp::create(rewriter, location, pointer, contextAddress, 8);
-    auto savePlane = [&](Value value) {
-      Value address = entryAlloca(rewriter, location, value.getType(), 1, 1);
-      LLVM::StoreOp::create(rewriter, location, value, address, 1);
-      return address;
+    auto savePlane = [&](Value plane) {
+      return getPlaneAddress(rewriter, location, op.getValue().getType(), plane,
+                             1);
     };
     Value value = savePlane(adaptor.getValue().front());
     Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
     Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
     if (driverDestination || adaptor.getValue().size() == 2) {
-      unknown = spillUnknown(rewriter, location, adaptor.getValue());
+      unknown = adaptor.getValue().size() == 2
+                    ? savePlane(adaptor.getValue()[1])
+                    : spillUnknown(rewriter, location, adaptor.getValue());
       unknownPlane = detail::createStatePlaneAddress(
           rewriter, location, schedule::StatePlane::Unknown);
     }

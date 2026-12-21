@@ -6,6 +6,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 
 namespace talos::analysis {
 
@@ -37,8 +38,11 @@ public:
   /// Dense must-dataflow intersects versions at CFG/region joins and kills
   /// them on possible writes. Consumers must not alias the source either:
   /// lowering may use memcpy, whose source must survive the entire operation.
-  llvm::DenseSet<mlir::Value>
-  getBorrowableLoads(mlir::ArrayRef<sim::SimRefLoadOp> loads) const;
+  /// A use of the result of an operation for which `isPartInPlace` holds reads
+  /// the source as well.
+  llvm::DenseSet<mlir::Value> getBorrowableLoads(
+      mlir::ArrayRef<sim::SimRefLoadOp> loads,
+      llvm::function_ref<bool(mlir::Operation *)> isPartInPlace = {}) const;
   sim::SimRefAllocOp lookup(mlir::Value reference) const {
     return references.lookup(reference);
   }

@@ -3369,8 +3369,8 @@ def SimManagedElementLoadOp : SimOp<"managed.element_load", [
   let summary = "read a member or element of an unpacked field in place";
   let description = [{
     Reads what a `managed.load` of the field followed by one
-    `aggregate.extract` or `array.extract_dynamic` per path step yields,
-    without the rest of the field. A step is a constant subelement or, in an
+    `aggregate.extract`, `array.extract_dynamic` or `union.extract` per path
+    step yields, without the rest of the field. A step is a constant subelement or, in an
     unpacked array, an operand that holds an index in the declared range. An
     unknown or out-of-range index reads the default of the element it selects
     (IEEE 1800-2023 7.4.5). Native lowering forms this operation after any

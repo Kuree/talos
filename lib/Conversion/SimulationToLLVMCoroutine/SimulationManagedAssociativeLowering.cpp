@@ -2,6 +2,7 @@
 
 #include "SimulationToLLVMCoroutinePrivate.h"
 
+#include "SimulationLocalStorageLowering.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
 
@@ -282,7 +283,9 @@ public:
 class AssocReadConversion final
     : public OpConversionPattern<sim::SimAssocReadOp> {
 public:
-  using OpConversionPattern::OpConversionPattern;
+  AssocReadConversion(const TypeConverter &converter, MLIRContext *context,
+                      const LocalStorageLowering *locals)
+      : OpConversionPattern(converter, context), locals(locals) {}
   LogicalResult
   matchAndRewrite(sim::SimAssocReadOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
@@ -294,8 +297,10 @@ public:
             getTypeConverter()->convertType(op.getResult().getType(), types)) ||
         types.empty() || types.size() > 2)
       return failure();
-    SmallVector<Value> storage;
-    for (Type type : types) {
+    SmallVector<Value> storage =
+        allocateReadBuffers(rewriter, locals, op.getResult(), 0);
+    bool inMemory = !storage.empty();
+    for (Type type : inMemory ? ArrayRef<Type>() : ArrayRef(types)) {
       Value zero = zeroNativeValue(rewriter, op.getLoc(), type);
       if (!zero)
         return failure();
@@ -341,14 +346,20 @@ public:
     (void)lane;
     reportManagedStatus(rewriter, op.getLoc(), context, status);
     SmallVector<Value> values;
-    for (auto [type, slot] : llvm::zip_equal(types, storage))
-      values.push_back(
-          LLVM::LoadOp::create(rewriter, op.getLoc(), type, slot, 8));
+    if (inMemory)
+      values = storage;
+    else
+      for (auto [type, slot] : llvm::zip_equal(types, storage))
+        values.push_back(
+            LLVM::LoadOp::create(rewriter, op.getLoc(), type, slot, 8));
     SmallVector<SmallVector<Value>> replacements;
     replacements.push_back(std::move(values));
     rewriter.replaceOpWithMultiple(op, std::move(replacements));
     return success();
   }
+
+private:
+  const LocalStorageLowering *locals;
 };
 
 template <typename Op, typename Adaptor>
@@ -358,8 +369,10 @@ lowerAssocValueMutation(Op op, Adaptor adaptor,
   if (adaptor.getArray().size() != 1 || adaptor.getValue().empty() ||
       adaptor.getValue().size() > 2)
     return failure();
-  SmallVector<Value> storage =
-      makeNativeValueStorage(rewriter, op.getLoc(), adaptor.getValue());
+  SmallVector<Value> storage;
+  for (Value plane : adaptor.getValue())
+    storage.push_back(getPlaneAddress(rewriter, op.getLoc(),
+                                      op.getValue().getType(), plane, 8));
   Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
   Value unknown =
       storage.size() == 2
@@ -618,13 +631,15 @@ public:
 } // namespace
 
 void populateManagedAssociativeToLLVMConversionPatterns(
-    RewritePatternSet &patterns, TypeConverter &converter) {
+    RewritePatternSet &patterns, TypeConverter &converter,
+    const LocalStorageLowering *locals) {
   MLIRContext *context = patterns.getContext();
-  patterns
-      .add<ArrayUniqueKeyConversion, AssocCreateConversion, AssocReadConversion,
-           AssocWriteConversion, AssocDefaultConversion, AssocExistsConversion,
-           AssocHasDefaultConversion, AssocDeleteConversion,
-           AssocTraverseConversion>(converter, context);
+  patterns.add<AssocReadConversion>(converter, context, locals);
+  patterns.add<ArrayUniqueKeyConversion, AssocCreateConversion,
+               AssocWriteConversion, AssocDefaultConversion,
+               AssocExistsConversion, AssocHasDefaultConversion,
+               AssocDeleteConversion, AssocTraverseConversion>(converter,
+                                                               context);
 }
 
 } // namespace talos::detail

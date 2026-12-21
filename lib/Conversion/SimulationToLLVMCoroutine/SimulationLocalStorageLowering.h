@@ -6,6 +6,7 @@
 #include "PackedStorageLayout.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Value.h"
+#include "mlir/IR/ValueRange.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
@@ -148,6 +149,27 @@ mlir::Value allocatePlaneBuffer(mlir::ConversionPatternRewriter &rewriter,
 void storeDefaultPlanes(mlir::ConversionPatternRewriter &rewriter,
                         mlir::Location location, mlir::Type type,
                         mlir::Value value, mlir::Value unknown);
+/// Whether the memory value that `operation` yields is a part of its operand's
+/// memory.
+bool isPartInPlace(mlir::Operation *operation);
+/// Buffers for the storage planes of `value`.
+mlir::SmallVector<mlir::Value>
+allocateAggregate(mlir::ConversionPatternRewriter &rewriter, mlir::Value value);
+/// The buffers of `result`, which starts as a copy of `input`.
+mlir::SmallVector<mlir::Value>
+continueAggregate(mlir::ConversionPatternRewriter &rewriter,
+                  const LocalStorageLowering &locals, mlir::Value input,
+                  mlir::ValueRange planes, mlir::Value result);
+/// Buffers for `result`, which a runtime call fills, with zeros in the value
+/// plane and `unknown` in each byte of the unknown plane. Empty, for storage
+/// slots of the caller's own, when the result is not in memory.
+mlir::SmallVector<mlir::Value>
+allocateReadBuffers(mlir::ConversionPatternRewriter &rewriter,
+                    const LocalStorageLowering *locals, mlir::Value result,
+                    uint8_t unknown);
+/// Whether an operation that selects, replaces or joins parts of a wide
+/// aggregate can do so in memory.
+bool isMemoryPart(mlir::Operation *operation);
 void populateWideAggregateConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
     const LocalStorageLowering &locals);

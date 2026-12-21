@@ -12,7 +12,8 @@ namespace talos {
 /// multi-kilobit integers, making instruction selection and scheduling explode.
 ///
 /// SLP has the same problem with a reduction chain of integers wider than any
-/// vector register: it forms up to <32 x iN> whatever N is. Its only
+/// vector register: it forms up to <32 x iN> whatever N is. Its time also
+/// grows faster than the length of a chain of any width. Its only
 /// per-function control is noimplicitfloat, so this pass also sets that
 /// attribute on a function with such a chain, marked so
 /// RestoreWideIntegerCodegenPass can remove it before code generation.

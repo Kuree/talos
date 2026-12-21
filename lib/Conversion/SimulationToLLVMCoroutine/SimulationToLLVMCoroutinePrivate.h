@@ -396,6 +396,12 @@ mlir::Value llvmConstant(mlir::OpBuilder &builder, mlir::Location location,
 mlir::Value entryAlloca(mlir::OpBuilder &builder, mlir::Location location,
                         mlir::Type elementType, uint64_t count,
                         unsigned alignment);
+/// The address of `plane`, a storage plane of a value of the simulation type
+/// `type`, for a runtime call that reads it: a new slot for an integer, and the
+/// memory of a wide aggregate itself.
+mlir::Value getPlaneAddress(mlir::OpBuilder &builder, mlir::Location location,
+                            mlir::Type type, mlir::Value plane,
+                            unsigned alignment);
 /// An entry-block buffer whose contents live only from the insertion point to
 /// the matching endTemporary. A large body has thousands of runtime-call
 /// buffers; lifetime markers let LLVM color them into a few stack slots.
@@ -572,6 +578,13 @@ mlir::LogicalResult
 publishNativePartitionManifest(mlir::ModuleOp module,
                                const NativePhysicalPartitions &inventory);
 
+/// Read the 2-state parts of a value of `type` out of a wider 4-state value: an
+/// X or Z bit reads as 0, or, with `keepValue`, as its value bit (see
+/// holdsUnionTag).
+void readTwoStateParts(mlir::OpBuilder &builder, mlir::Location location,
+                       mlir::Type type, bool keepValue,
+                       llvm::SmallVectorImpl<mlir::Value> &planes);
+
 mlir::LogicalResult lowerNativeDPICalls(mlir::Operation *root);
 /// Callers batching many bodies pass one `symbols` cache: batching creates
 /// only capture and table globals, never the spawn helpers it looks up.
@@ -632,9 +645,11 @@ void populateManagedContainerToLLVMConversionPatterns(
     const llvm::DataLayout &dataLayout,
     const llvm::DenseMap<mlir::Operation *, uint64_t> &sampledOffsets,
     const llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr>
-        &privateQueueAccesses);
+        &privateQueueAccesses,
+    const LocalStorageLowering *locals);
 void populateManagedAssociativeToLLVMConversionPatterns(
-    mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter);
+    mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
+    const LocalStorageLowering *locals);
 void populateManagedCoverageToLLVMConversionPatterns(
     mlir::RewritePatternSet &patterns, mlir::TypeConverter &converter,
     const llvm::DataLayout &dataLayout, uint64_t stateBitCount,

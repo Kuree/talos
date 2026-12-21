@@ -14,6 +14,18 @@ func.func @access(%field: !field, %i: i32, %v: i8) {
   return
 }
 
+!pair = !simulation.unpacked_union<fields = [
+  #simulation.field<name = "a", type = !rows, ordinal = 0, packedOffset = 0>,
+  #simulation.field<name = "b", type = i32, ordinal = 1, packedOffset = 0>
+], isTagged = false>
+
+// CHECK-LABEL: func.func @union
+func.func @union(%field: !simulation.managed_ref<!pair, @K>) {
+  // CHECK: simulation.managed.element_load %{{.*}}[0, 9, 3] : !simulation.managed_ref<{{.*}}> -> i8
+  %element = simulation.managed.element_load %field[0, 9, 3] : !simulation.managed_ref<!pair, @K> -> i8
+  return
+}
+
 // -----
 
 !rows = !simulation.unpacked_array<0 : 9 x i8>

@@ -386,7 +386,8 @@ private:
 } // namespace
 
 DenseSet<Value> LocalStorageAnalysis::getBorrowableLoads(
-    ArrayRef<sim::SimRefLoadOp> loads) const {
+    ArrayRef<sim::SimRefLoadOp> loads,
+    llvm::function_ref<bool(Operation *)> isPartInPlace) const {
   DenseSet<Value> borrowed;
   if (loads.empty())
     return borrowed;
@@ -398,17 +399,24 @@ DenseSet<Value> LocalStorageAnalysis::getBorrowableLoads(
     return borrowed;
   for (auto [index, operation] : llvm::enumerate(loads)) {
     auto load = operation;
-    if (llvm::all_of(load->getUsers(), [&, &index = index](Operation *user) {
-          // Only direct copy consumers can accept borrowed memory; calls,
+    SmallVector<Operation *> users(load->getUsers());
+    for (size_t next = 0; next != users.size(); ++next)
+      if (isPartInPlace && isPartInPlace(users[next]))
+        llvm::append_range(users, users[next]->getUsers());
+    if (llvm::all_of(users, [&, &index = index](Operation *user) {
+          // Only consumers that copy can accept borrowed memory; calls,
           // returns and SSA forwarding need a separate ownership contract.
-          if (!isa<sim::SimRefAllocOp, sim::SimRefStoreOp,
-                   sim::SimManagedStoreOp>(user))
+          if (user->hasTrait<OpTrait::IsTerminator>() ||
+              isa<CallOpInterface>(user) || user->getNumRegions() != 0)
             return false;
           auto *state = solver.lookupState<SnapshotLattice>(
               solver.getProgramPointBefore(user));
+          // Another consumer copies the value before it has any effect.
+          bool mayOverlap = isa<sim::SimRefAllocOp, sim::SimRefStoreOp>(user);
           return state &&
-                 (!state->reachable || (state->available.test(index) &&
-                                        !analysis->getKills(user).test(index)));
+                 (!state->reachable ||
+                  (state->available.test(index) &&
+                   !(mayOverlap && analysis->getKills(user).test(index))));
         }))
       borrowed.insert(load.getResult());
   }

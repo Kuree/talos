@@ -4273,9 +4273,8 @@ static LogicalResult verifyElementPath(Operation *op, Type type,
     return op->emitOpError("path must have a step");
   size_t dynamic = 0;
   for (int64_t step : path) {
-    if (!isa<UnpackedArrayType, UnpackedStructType>(type))
-      return op->emitOpError("path must select through unpacked arrays and "
-                             "structs");
+    if (!isa<UnpackedArrayType, UnpackedStructType, UnpackedUnionType>(type))
+      return op->emitOpError("path must select through unpacked aggregates");
     if (ShapedType::isDynamic(step)) {
       if (!isa<UnpackedArrayType>(type) || dynamic == indices.size())
         return op->emitOpError("each index operand must select an element of "
