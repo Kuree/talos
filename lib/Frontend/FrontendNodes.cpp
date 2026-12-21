@@ -767,6 +767,70 @@ void SlangASTImporter::addParameterAttributes(
     SET_OP_ATTR(HasExplicitRange, builder.getUnitAttr());
 }
 
+/// The signal of the clocking block's own scope that a clockvar names, or null
+/// if it is associated with another expression, such as a signal of a nested
+/// instance (IEEE 1800-2023 14.5). A virtual interface finds a signal by its
+/// name in the interface.
+static const slang::ast::Symbol *
+getClockingSignal(const slang::ast::ClockVarSymbol &clockVar,
+                  const slang::ast::Expression &source) {
+  const slang::ast::Scope *block = clockVar.getParentScope();
+  const auto *named = source.as_if<slang::ast::ValueExpressionBase>();
+  if (!block || !named ||
+      named->symbol.getParentScope() != block->asSymbol().getParentScope())
+    return nullptr;
+  return &named->symbol;
+}
+
+/// The signal of the clocking block's own scope and the constant packed bits of
+/// it that a clocking output expression such as `bus[3:1]` selects.
+static std::optional<
+    std::pair<const slang::ast::ValueExpressionBase *, uint64_t>>
+getClockingOutputBits(const slang::ast::ClockVarSymbol &clockVar,
+                      const slang::ast::Expression &source) {
+  if (!source.type->isIntegral())
+    return std::nullopt;
+  slang::ast::EvalContext context(clockVar);
+  const slang::ast::Expression *expression = &source;
+  uint64_t low = 0;
+  while (true) {
+    if (const auto *named =
+            expression->as_if<slang::ast::ValueExpressionBase>()) {
+      if (!getClockingSignal(clockVar, *named))
+        return std::nullopt;
+      return std::pair{named, low};
+    }
+    const slang::ast::Expression *base = nullptr;
+    if (const auto *member =
+            expression->as_if<slang::ast::MemberAccessExpression>()) {
+      if (member->member.kind != slang::ast::SymbolKind::Field)
+        return std::nullopt;
+      base = &member->value();
+      low += member->member.as<slang::ast::FieldSymbol>().bitOffset;
+    } else {
+      if (const auto *element =
+              expression->as_if<slang::ast::ElementSelectExpression>())
+        base = &element->value();
+      else if (const auto *range =
+                   expression->as_if<slang::ast::RangeSelectExpression>())
+        base = &range->value();
+      else
+        return std::nullopt;
+      std::optional<slang::ConstantRange> bits =
+          base->type->isIntegral()
+              ? expression->evalSelector(context, /*enforceBounds=*/true)
+              : std::nullopt;
+      if (!bits || bits->lower() < 0 ||
+          bits->fullWidth() != expression->type->getBitWidth())
+        return std::nullopt;
+      low += static_cast<uint64_t>(bits->lower());
+    }
+    if (!base->type->isIntegral())
+      return std::nullopt;
+    expression = base;
+  }
+}
+
 void SlangASTImporter::addMemberAccessAttributes(
     const slang::ast::MemberAccessExpression &node, NamedAttrList &attrs) {
   using Op = slangir::MemberAccessExpressionOp;
@@ -784,18 +848,32 @@ void SlangASTImporter::addMemberAccessAttributes(
     const auto &clockVar =
         node.member.template as<slang::ast::ClockVarSymbol>();
     if (const slang::ast::Expression *source = clockVar.getInitializer()) {
-      const slang::ast::Symbol *sourceSymbol = nullptr;
-      if (auto *named = source->as_if<slang::ast::NamedValueExpression>())
-        sourceSymbol = &named->symbol;
-      else if (auto *hierarchical =
-                   source->as_if<slang::ast::HierarchicalValueExpression>())
-        sourceSymbol = &hierarchical->symbol;
+      const slang::ast::Symbol *sourceSymbol =
+          getClockingSignal(clockVar, *source);
       if (sourceSymbol)
         attrs.set("virtual_interface_clocking_signal_member",
                   builder.getStringAttr(sourceSymbol->name));
       else if (clockVar.direction != slang::ast::ArgumentDirection::Out)
         attrs.set("virtual_interface_clocking_source_expression",
                   builder.getUnitAttr());
+      // A drive writes the selected bits of the signal (14.3, 14.16).
+      if (!sourceSymbol &&
+          clockVar.direction != slang::ast::ArgumentDirection::In) {
+        auto bits = getClockingOutputBits(clockVar, *source);
+        std::optional<Type> type =
+            bits ? getSemanticType(*bits->first) : std::nullopt;
+        if (!type) {
+          attrs.set("virtual_interface_clocking_output_unaddressable",
+                    builder.getUnitAttr());
+        } else {
+          attrs.set("virtual_interface_clocking_output_member",
+                    builder.getStringAttr(bits->first->symbol.name));
+          attrs.set("virtual_interface_clocking_output_low",
+                    builder.getI64IntegerAttr(bits->second));
+          attrs.set("virtual_interface_clocking_output_type",
+                    TypeAttr::get(*type));
+        }
+      }
     }
     attrs.set("virtual_interface_access_direction",
               slangir::ArgumentDirectionAttr::get(
@@ -3915,10 +3993,7 @@ void SlangASTImporter::importNode(const Node &node,
         const auto &clockVar =
             node.member.template as<slang::ast::ClockVarSymbol>();
         const slang::ast::Expression *source = clockVar.getInitializer();
-        if (source &&
-            !source->template as_if<slang::ast::NamedValueExpression>() &&
-            !source
-                 ->template as_if<slang::ast::HierarchicalValueExpression>() &&
+        if (source && !getClockingSignal(clockVar, *source) &&
             clockVar.direction != slang::ast::ArgumentDirection::Out)
           source->visit(*this);
         clocking = &clockVar.getParentScope()

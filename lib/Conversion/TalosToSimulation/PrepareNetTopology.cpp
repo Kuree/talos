@@ -1647,12 +1647,26 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       if (auto source = destination->getAttrOfType<StringAttr>(
               "virtual_interface_clocking_signal_member"))
         member = source;
+      // An output that names bits of a net drives only those (14.16).
+      std::optional<uint64_t> outputLow;
+      if (auto source = destination->getAttrOfType<StringAttr>(
+              "virtual_interface_clocking_output_member")) {
+        member = source;
+        outputLow = destination
+                        ->getAttrOfType<IntegerAttr>(
+                            "virtual_interface_clocking_output_low")
+                        .getValue()
+                        .getZExtValue();
+      }
       auto node = destination->getAttrOfType<IntegerAttr>("node_id");
       auto clockingPath =
           destination->getAttrOfType<StringAttr>("referenced_path");
       SmallVector<Operation *> receiver = getChildren(destination);
       size_t expectedReceiverChildren =
-          destination->hasAttr("virtual_interface_clock_event_has_iff") ? 3 : 1;
+          (destination->hasAttr("virtual_interface_clock_event_has_iff") ? 3
+                                                                         : 1) +
+          size_t(destination->hasAttr(
+              "virtual_interface_clocking_source_expression"));
       FailureOr<Type> receiverType =
           receiver.size() == expectedReceiverChildren
               ? getNormalizedSemanticType(receiver.front())
@@ -1680,6 +1694,21 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           invalid = true;
           return WalkResult::interrupt();
         }
+        uint64_t drivenLow = outputLow.value_or(0);
+        uint64_t drivenWidth = *width;
+        if (outputLow) {
+          FailureOr<Type> bits = getNormalizedSemanticType(destination);
+          std::optional<unsigned> bitWidth =
+              succeeded(bits) ? sim::getPackedWidth(*bits) : std::nullopt;
+          if (!bitWidth || drivenLow > *width ||
+              *bitWidth > *width - drivenLow) {
+            emitError(getSemanticLocation(destination))
+                << "virtual clocking output selects bits outside its net";
+            invalid = true;
+            return WalkResult::interrupt();
+          }
+          drivenWidth = *bitWidth;
+        }
         StringRef path = net.getHierarchicalName().value_or(StringRef{});
         // IEEE 1800-2023 14.16.2: a clocking output drives one value, the
         // last one driven, whether the drive names the instance's block or
@@ -1691,7 +1720,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         if (block && clockvar && !scopePath.empty()) {
           std::string staticKey =
               (Twine(scopePath) + "." + block.getValue() + "." +
-               clockvar.getValue() + "\n" + path + "\n0\n" + Twine(*width))
+               clockvar.getValue() + "\n" + path + "\n" + Twine(drivenLow) +
+               "\n" + Twine(drivenWidth))
                   .str();
           auto declared = staticClockingDrivers.find(staticKey);
           sim::SimDriverDeclOp decl =
@@ -1708,7 +1738,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
             sim::set<sim::metadata::VirtualInterfaceClockingOutput>(
                 decl, clockingPath);
             continuousDrivers[destination].push_back(
-                {path.str(), declared->second, std::nullopt, 0, *width});
+                {path.str(), declared->second, std::nullopt, drivenLow,
+                 drivenWidth});
             continue;
           }
         }
@@ -1735,7 +1766,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
               net.getId(), net.getType(), sim::Lifetime::Design,
               builder.getStringAttr(hierarchy),
               builder.getStringAttr("virtual clocking output"),
-              builder.getI64IntegerAttr(0), builder.getI64IntegerAttr(*width));
+              builder.getI64IntegerAttr(drivenLow),
+              builder.getI64IntegerAttr(drivenWidth));
           sim::set<sim::metadata::VirtualInterfaceMember>(driver, member);
           sim::set<sim::metadata::VirtualInterfaceClockingOutput>(driver,
                                                                   clockingPath);
@@ -1747,7 +1779,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           return WalkResult::interrupt();
         }
         continuousDrivers[destination].push_back(
-            {path.str(), shared->second.descriptor, std::nullopt, 0, *width});
+            {path.str(), shared->second.descriptor, std::nullopt, drivenLow,
+             drivenWidth});
       }
       return WalkResult::advance();
     });

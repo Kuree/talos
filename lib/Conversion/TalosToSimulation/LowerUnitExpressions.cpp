@@ -3737,7 +3737,9 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   StringAttr selectedMember = member;
   if (op->hasAttr("virtual_interface_clocking"))
     if (auto source = op->getAttrOfType<StringAttr>(
-            "virtual_interface_clocking_signal_member"))
+            lvalue && op->hasAttr("virtual_interface_clocking_output_member")
+                ? "virtual_interface_clocking_output_member"
+                : "virtual_interface_clocking_signal_member"))
       selectedMember = source;
   if (auto required =
           op->getAttrOfType<StringAttr>("virtual_interface_modport")) {
