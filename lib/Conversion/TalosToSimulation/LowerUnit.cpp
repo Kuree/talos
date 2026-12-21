@@ -682,51 +682,53 @@ Block *UnitLowering::addBlock() {
 std::optional<Value> UnitLowering::findClockingOccurrence(
     Block *block,
     llvm::function_ref<bool(const ClockingOccurrence &)> matches) const {
-  DenseSet<Block *> visiting;
-  std::function<std::optional<Value>(Block *)> reachesOccurrence =
-      [&](Block *candidate) -> std::optional<Value> {
+  // Every path into the block must come from an occurrence with the same
+  // predicate. Visit each block once: a block reached again on another path
+  // has already contributed its occurrences.
+  std::optional<Value> common;
+  auto agree = [&](Value predicate) {
+    if (common && *common != predicate)
+      return false;
+    common = predicate;
+    return true;
+  };
+  enum class Visit { Open, Done };
+  DenseMap<Block *, Visit> visits;
+  std::function<bool(Block *)> reachesOccurrence = [&](Block *candidate) {
     // The back edge of a loop whose body is being lowered is still to come,
     // so not every path into its header is known yet.
     if (openLoopHeaders.contains(candidate))
-      return std::nullopt;
+      return false;
     if (auto occurrence = clockingEventContinuations.find(candidate);
         occurrence != clockingEventContinuations.end())
-      return matches(occurrence->second)
-                 ? std::optional<Value>(occurrence->second.predicate)
-                 : std::nullopt;
+      return matches(occurrence->second) && agree(occurrence->second.predicate);
     if (timingBoundaryContinuations.contains(candidate))
-      return std::nullopt;
+      return false;
     // A backedge within the currently inspected predecessor SCC does not
     // introduce a new entry path. Its external predecessors decide whether
     // the whole zero-time loop remains in the clocking occurrence.
-    if (!visiting.insert(candidate).second)
-      return Value{};
+    auto [visit, first] = visits.try_emplace(candidate, Visit::Open);
+    if (!first)
+      return visit->second == Visit::Done || agree(Value{});
     auto predecessors = candidate->getPredecessors();
-    if (predecessors.empty()) {
-      visiting.erase(candidate);
-      return std::nullopt;
-    }
-    std::optional<Value> common;
+    if (predecessors.empty())
+      return false;
     for (Block *predecessor : predecessors) {
       // Resuming from a suspension other than a recorded occurrence, such as
       // a level wait, a join or a task call, may be in a later time step or
       // region. Only a control boundary continues without yielding.
       Operation *terminator = predecessor->getTerminator();
-      std::optional<Value> occurrence =
-          terminator && sim::isSuspensionOp(terminator) &&
-                  !isa<sim::SimControlBoundaryOp>(terminator)
-              ? std::nullopt
-              : reachesOccurrence(predecessor);
-      if (!occurrence || (common && *common != *occurrence)) {
-        visiting.erase(candidate);
-        return std::nullopt;
-      }
-      common = occurrence;
+      if ((terminator && sim::isSuspensionOp(terminator) &&
+           !isa<sim::SimControlBoundaryOp>(terminator)) ||
+          !reachesOccurrence(predecessor))
+        return false;
     }
-    visiting.erase(candidate);
-    return common;
+    visits[candidate] = Visit::Done;
+    return true;
   };
-  return reachesOccurrence(block);
+  if (!reachesOccurrence(block))
+    return std::nullopt;
+  return common;
 }
 
 /// Whether every occurrence of one edge of a signal is an occurrence of
