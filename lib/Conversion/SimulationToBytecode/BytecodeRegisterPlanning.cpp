@@ -132,6 +132,9 @@ planTwoStateRegisters(sim::SimDesignOp design) {
         if (auto enqueue =
                 dyn_cast<sim::SimManagedNBAEnqueueMaskedOp>(operation))
           force(enqueue.getValue());
+        if (auto enqueue =
+                dyn_cast<sim::SimReferencePathNBAEnqueueOp>(operation))
+          force(enqueue.getValue());
 
         // Constructor formals are snapshotted and later read with their
         // declared type. Preserve that ABI even for a known logic constant;
