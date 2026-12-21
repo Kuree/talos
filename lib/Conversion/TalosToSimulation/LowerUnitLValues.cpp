@@ -1345,10 +1345,10 @@ const UnitLowering::CapturedLValue *UnitLowering::getClassBackedSelectionRoot(
     if (root->children.size() != 1)
       return nullptr;
     const CapturedLValue &parent = root->children.front();
-    if ((root->kind == CapturedLValue::Kind::AggregateElement ||
-         root->kind == CapturedLValue::Kind::AggregateDynamicElement) &&
-        isa<sim::UnpackedArrayType>(parent.type))
-      return isManagedField(parent) ? root : nullptr;
+    // A reference path names a member or element, so only bits below it need
+    // a mask.
+    if (isPropertyPart(*root))
+      return root;
     bool selection = root->kind == CapturedLValue::Kind::PackedValueSlice &&
                      sim::getPackedWidth(parent.type);
     bool member = root->kind == CapturedLValue::Kind::AggregateElement &&
@@ -1689,8 +1689,8 @@ UnitLowering::enqueueClassBackedSelectionNBA(const CapturedLValue &destination,
                                              Value delay) {
   // IEEE 1800-2023 10.4.2: a nonblocking assignment updates only its selected
   // target when it commits. Class-backed storage has no interior reference, so
-  // position the value and the bits it covers in the class property, or in an
-  // element of an unpacked-array property, and merge them at commit.
+  // position the value and the bits it covers in the class property, or in the
+  // member or element of it that holds them, and merge them at commit.
   SmallVector<const CapturedLValue *> levels;
   const CapturedLValue *root = getClassBackedSelectionRoot(destination, levels);
   if (!root || levels.empty())
@@ -1733,17 +1733,7 @@ UnitLowering::enqueueClassBackedSelectionNBA(const CapturedLValue &destination,
 
   Value target = root->reference;
   if (root->kind != CapturedLValue::Kind::Reference) {
-    Value index = root->index;
-    if (root->kind == CapturedLValue::Kind::AggregateElement) {
-      auto array = cast<sim::UnpackedArrayType>(root->children.front().type);
-      int64_t sourceIndex = array.getLeft() <= array.getRight()
-                                ? array.getLeft() + root->ordinal
-                                : array.getLeft() - root->ordinal;
-      index = arith::ConstantOp::create(builder, location, builder.getI64Type(),
-                                        builder.getI64IntegerAttr(sourceIndex));
-    }
-    FailureOr<Value> path =
-        createAggregateElementPath(root->children.front(), index, location);
+    FailureOr<Value> path = nonblockingPropertyPartPath(*root, location);
     if (failed(path))
       return failure();
     target = *path;
@@ -1782,21 +1772,14 @@ FailureOr<Value> UnitLowering::createAggregateMemberPath(Value reference,
       builder.getDenseI32ArrayAttr(descriptor.traceKinds)));
 }
 
-FailureOr<Value>
-UnitLowering::nonblockingPropertyPartPath(const CapturedLValue &captured,
-                                          Location location) {
-  // Check the whole chain first, so that another target leaves no operation
-  // behind.
+bool UnitLowering::isPropertyPart(const CapturedLValue &captured) {
   for (const CapturedLValue *level = &captured;;
        level = &level->children.front()) {
-    if (level->kind == CapturedLValue::Kind::Reference) {
-      if (level == &captured ||
-          !isa<sim::ManagedRefType>(level->reference.getType()))
-        return failure();
-      break;
-    }
+    if (level->kind == CapturedLValue::Kind::Reference)
+      return level != &captured &&
+             isa<sim::ManagedRefType>(level->reference.getType());
     if (level->children.size() != 1)
-      return failure();
+      return false;
     Type parent = level->children.front().type;
     bool member = level->kind == CapturedLValue::Kind::AggregateElement &&
                   isa<sim::UnpackedStructType>(parent) &&
@@ -1806,8 +1789,17 @@ UnitLowering::nonblockingPropertyPartPath(const CapturedLValue &captured,
          level->kind == CapturedLValue::Kind::AggregateDynamicElement) &&
         isa<sim::UnpackedArrayType>(parent);
     if (!member && !element)
-      return failure();
+      return false;
   }
+}
+
+FailureOr<Value>
+UnitLowering::nonblockingPropertyPartPath(const CapturedLValue &captured,
+                                          Location location) {
+  // Check the whole chain first, so that another target leaves no operation
+  // behind.
+  if (!isPropertyPart(captured))
+    return failure();
   SmallVector<const CapturedLValue *> levels;
   for (const CapturedLValue *level = &captured;
        level->kind != CapturedLValue::Kind::Reference;
@@ -3469,6 +3461,18 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       sim::SimReferencePathNBAEnqueueOp::create(builder, location, *replacement,
                                                 *path, delay);
       return success();
+    }
+    // Below the first level of a class property, name the element's storage
+    // too: updating the whole property from the value read now would revert a
+    // later write to another part of it (IEEE 1800-2023 10.4.2).
+    if (nonblocking) {
+      FailureOr<Value> path =
+          nonblockingPropertyPartPath(destination, location);
+      if (succeeded(path)) {
+        sim::SimReferencePathNBAEnqueueOp::create(builder, location,
+                                                  *replacement, *path, delay);
+        return success();
+      }
     }
     FailureOr<Value> aggregate = loadCapturedLValue(base, location);
     if (failed(aggregate) || failed(replacement) ||

@@ -547,14 +547,17 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   nonblockingPropertyPartPath(const CapturedLValue &captured,
                               ::mlir::Location location);
-  /// The class property, or the element of an unpacked-array property, under
+  /// Whether `captured` is a member or element of a class property, reached
+  /// through struct members and array elements.
+  bool isPropertyPart(const CapturedLValue &captured);
+  /// The class property, or the member or element of one, under
   /// a chain of fixed selections ending at `destination`; `levels` collects
   /// the selections from `destination` upward. Null for any other target.
-  static const CapturedLValue *getClassBackedSelectionRoot(
+  const CapturedLValue *getClassBackedSelectionRoot(
       const CapturedLValue &destination,
       ::llvm::SmallVectorImpl<const CapturedLValue *> &levels);
   /// Whether `destination` is a fixed selection of class-backed storage.
-  static bool isClassBackedSelection(const CapturedLValue &destination);
+  bool isClassBackedSelection(const CapturedLValue &destination);
   /// An i1 that is false when an unknown or out-of-range array or queue index
   /// on the way to `destination` selects no storage (IEEE 1800-2023 7.4.5),
   /// or a null value when every index is valid.

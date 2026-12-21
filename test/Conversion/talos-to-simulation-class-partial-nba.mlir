@@ -32,10 +32,9 @@
 // CHECK: %[[ZERO:.*]] = simulation.packed.unflatten %c0_i4
 // CHECK: %[[AV:.*]] = simulation.aggregate.insert %false into %[[ZERO]][2]
 // CHECK: %[[AM:.*]] = simulation.aggregate.insert %true into %[[ZERO]][2]
-// CHECK: %[[UZERO:.*]] = simulation.aggregate.construct %[[ZERO]], %cst
-// CHECK: %[[UV:.*]] = simulation.aggregate.insert %[[AV]] into %[[UZERO]][0]
-// CHECK: %[[UM:.*]] = simulation.aggregate.insert %[[AM]] into %[[UZERO]][0]
-// CHECK: simulation.managed.nba.enqueue_masked %[[UV]] to %[[U]] mask %[[UM]] :
+// CHECK: %[[UREF:.*]] = simulation.argument_ref.from_managed %[[U]]
+// CHECK: %[[UA:.*]] = simulation.reference_path.aggregate_slice %{{.*}}, %[[UREF]]
+// CHECK: simulation.managed.nba.enqueue_masked %[[AV]] to %[[UA]] mask %[[AM]] :
 // CHECK: %[[MV:.*]] = simulation.aggregate.insert %false into %[[ZERO]][3]
 // CHECK: %[[MM:.*]] = simulation.aggregate.insert %true into %[[ZERO]][3]
 // CHECK: %[[ELEMENT:.*]] = simulation.reference_path.aggregate_element
