@@ -1208,26 +1208,44 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         targets.push_back(provider);
   }
 
+  // Tasks whose ref formals share one ABI: the implementations a virtual
+  // interface call can reach, the providers behind an extern fork/join stub,
+  // and a task that is passed a ref formal of another one.
+  llvm::DenseMap<Operation *, SmallVector<Operation *>> sharesReferenceABI;
+  auto isInstanceMethod = [](semantic::SVSubroutineSymbolOp subroutine) {
+    return getOwningClass(subroutine) &&
+           !subroutine.getIsStatic().value_or(false);
+  };
   for (const PreparedUnit &unit : analysisUnits.units)
     unit.source->walk([&](semantic::SVCallExpressionOp call) {
-      Operation *target =
-          analysisUnits.resolveDirectCallee(call, semanticSymbols);
-      if (!target) {
-        SmallVector<const PreparedVirtualInterfaceCallee *> candidates =
-            analysisUnits.resolveVirtualInterfaceCallees(call);
-        if (!candidates.empty())
-          target = candidates.front()->source;
-      }
-      auto task = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(target);
+      SmallVector<Operation *> targets;
+      for (const PreparedVirtualInterfaceCallee *candidate :
+           analysisUnits.resolveVirtualInterfaceCallees(call))
+        targets.push_back(candidate->source);
+      if (targets.empty())
+        if (Operation *direct =
+                analysisUnits.resolveDirectCallee(call, semanticSymbols))
+          targets.push_back(direct);
+      if (targets.empty())
+        return;
+      Operation *target = targets.front();
+      auto task = dyn_cast<semantic::SVSubroutineSymbolOp>(target);
       if (!task ||
           task.getSubroutineKind() != semantic::SVSubroutineKind::Task ||
-          getOwningClass(task))
+          isInstanceMethod(task))
         return;
+      for (Operation *other : ArrayRef(targets).drop_front()) {
+        sharesReferenceABI[target].push_back(other);
+        sharesReferenceABI[other].push_back(target);
+      }
       SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
       for (Operation *child : getChildren(task))
         if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child))
           formals.push_back(formal);
       SmallVector<Operation *> actuals = getChildren(call);
+      // A call through a handle or a virtual interface lists it first.
+      if (call.getHasThisClass() && actuals.size() == formals.size() + 1)
+        actuals.erase(actuals.begin());
       if (actuals.size() != formals.size())
         return;
       for (auto [actual, formal] : llvm::zip_equal(actuals, formals)) {
@@ -1275,16 +1293,35 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         auto reference =
             named ? named->getAttrOfType<SymbolRefAttr>("referenced_symbol")
                   : SymbolRefAttr{};
-        auto property =
-            reference ? dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
-                            sourceSymbols.lookupSymbolIn(
-                                call->getParentOfType<ModuleOp>(), reference))
-                      : semantic::SVClassPropertySymbolOp{};
-        if (property &&
+        Operation *symbol =
+            reference ? sourceSymbols.lookupSymbolIn(
+                            call->getParentOfType<ModuleOp>(), reference)
+                      : nullptr;
+        if (auto property =
+                dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(symbol);
+            property &&
             property.getLifetime() != semantic::SVVariableLifetime::Static) {
           result.indirectRefTasks.insert(target);
           return;
         }
+        // A ref formal passed on is reached the way its own subroutine gets
+        // it: always through an argument reference in a function or instance
+        // method, and otherwise as the callers of that task decide.
+        auto passed =
+            dyn_cast_or_null<semantic::SVFormalArgumentSymbolOp>(symbol);
+        auto owner =
+            passed &&
+                    passed.getDirection() == semantic::SVArgumentDirection::Ref
+                ? passed->getParentOfType<semantic::SVSubroutineSymbolOp>()
+                : semantic::SVSubroutineSymbolOp{};
+        if (!owner)
+          continue;
+        if (owner.getSubroutineKind() != semantic::SVSubroutineKind::Task ||
+            isInstanceMethod(owner)) {
+          result.indirectRefTasks.insert(target);
+          return;
+        }
+        sharesReferenceABI[owner].push_back(target);
       }
     });
 
@@ -1292,9 +1329,15 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // every provider the same general argument-reference ABI as the stub so a
   // branch can forward the captured element reference without narrowing it.
   for (const auto &aggregation : analysisUnits.externForkJoinTargets)
-    if (result.indirectRefTasks.contains(aggregation.first))
-      for (Operation *provider : aggregation.second)
-        result.indirectRefTasks.insert(provider);
+    llvm::append_range(sharesReferenceABI[aggregation.first],
+                       aggregation.second);
+  SmallVector<Operation *> indirectTasks(result.indirectRefTasks.begin(),
+                                         result.indirectRefTasks.end());
+  while (!indirectTasks.empty())
+    for (Operation *task :
+         sharesReferenceABI.lookup(indirectTasks.pop_back_val()))
+      if (result.indirectRefTasks.insert(task).second)
+        indirectTasks.push_back(task);
 
   auto resolveClass = [&](semantic::SVNewClassExpressionOp construct)
       -> semantic::SVClassTypeOp {
