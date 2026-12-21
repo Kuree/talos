@@ -125,6 +125,19 @@ static uint64_t managedScratchPlaneSize(const Layout &layout) {
              : ((uint64_t{layout.width} + 63) / 64) * 8;
 }
 
+/// The word that storage holds for the event in a register. A register names an
+/// event by a descriptor; a variable, member or element holds its stable id.
+static bool readEventWord(const uint8_t *frame, const Layout &layout,
+                          uint64_t &word) {
+  uint32_t kind = 0;
+  std::memcpy(&kind, frame + layout.offset, sizeof(kind));
+  return layout.kind == TALOS_RT_DBREG_HANDLE &&
+         (layout.flags & TALOS_RT_DBREG_EVENT) && layout.width == 256 &&
+         layout.size == 32 &&
+         (kind & ~kAutomaticHandleKind) == TALOS_RT_DESCRIPTOR_EVENT &&
+         encodeCanonicalHandle(frame + layout.offset, word);
+}
+
 /// The state planes a reference path, a queued NBA or a driver transaction
 /// captures. The path designates the variable itself for as long as it lives,
 /// also while its task waits (IEEE 1800-2023 13.5.2), and the update commits
@@ -3431,9 +3444,16 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     Layout input = layoutAt(image, frame.function, inputRegister(1));
     const void *value = frame.data + input.offset;
     const void *unknown = nullptr;
+    uint64_t eventWord = UINT64_MAX;
     if (input.kind == TALOS_RT_DBREG_MANAGED) {
       if (*planeSize != sizeof(talos_rt_managed_word_v1))
         return TALOS_RT_INVALID_BYTECODE;
+    } else if (input.kind == TALOS_RT_DBREG_HANDLE) {
+      if (*planeSize != sizeof(eventWord))
+        return TALOS_RT_INVALID_BYTECODE;
+      if (!readEventWord(frame.data, input, eventWord))
+        return TALOS_RT_INVALID_HANDLE;
+      value = &eventWord;
     } else {
       uint64_t scratchPlaneSize = managedScratchPlaneSize(input);
       bool fourState = input.kind == TALOS_RT_DBREG_LOGIC;
@@ -4234,7 +4254,15 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       return TALOS_RT_INVALID_HANDLE;
     talos_rt_object_v1 *rootedManaged =
         managedValue ? readManaged(inputRegister(0)) : nullptr;
-    Logic value = readLogic(frame.data, valueLayout);
+    Logic value;
+    if (valueLayout.kind == TALOS_RT_DBREG_HANDLE) {
+      uint64_t eventWord = UINT64_MAX;
+      if (!readEventWord(frame.data, valueLayout, eventWord))
+        return TALOS_RT_INVALID_HANDLE;
+      value = {64, false, {eventWord}, {0}};
+    } else {
+      value = readLogic(frame.data, valueLayout);
+    }
     uint64_t delay = 0;
     bool staticSite = signature.id == TALOS_RT_INTRINSIC_V1_STATIC_NBA;
     bool clocking = signature.id == TALOS_RT_INTRINSIC_V1_CLOCKING_NBA;

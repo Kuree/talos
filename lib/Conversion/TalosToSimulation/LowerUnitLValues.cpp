@@ -1820,21 +1820,6 @@ UnitLowering::nonblockingPropertyPartPath(const CapturedLValue &captured,
   return path;
 }
 
-// Whether a value of `type` has an event in any member or element.
-static bool containsEventType(Type type) {
-  if (isa<sim::EventType>(type))
-    return true;
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
-    return containsEventType(array.getElementType());
-  if (!isa<sim::UnpackedStructType, sim::UnpackedUnionType>(type))
-    return false;
-  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
-       index != count; ++index)
-    if (containsEventType(sim::getAggregateElementType(type, index)))
-      return true;
-  return false;
-}
-
 static Value extractBitStreamWindow(OpBuilder &builder, Location location,
                                     Value packed, unsigned low, unsigned width);
 
@@ -3359,10 +3344,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       return success();
     }
     // Inside a class property that holds a string or container, a reference
-    // path names the member's storage. The bytecode tier does not yet commit
-    // an event through a reference path, so a target that holds one updates
-    // the whole property as before.
-    if (nonblocking && !containsEventType(destination.type)) {
+    // path names the member's storage.
+    if (nonblocking) {
       FailureOr<Value> path =
           nonblockingPropertyPartPath(destination, location);
       if (succeeded(path)) {
