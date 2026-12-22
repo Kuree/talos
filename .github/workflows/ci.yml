@@ -375,10 +375,11 @@ jobs:
       # timestamp, so older entries are objects of earlier commits; kept, they
       # grow every leg toward --max-size, six such caches exceed the
       # repository's 10 GB cache quota, and GitHub then evicts the cache saved
-      # earliest in the run. Trim only after every step succeeded: a failure
-      # skips later compiling steps, whose entries would then be dropped.
+      # earliest in the run. A failed test does not matter: no later step
+      # compiles. After a failed build, the entries of the files it did not
+      # reach would be dropped, so keep everything.
       - name: Trim compiler cache
-        if: success() && github.ref == 'refs/heads/main'
+        if: "!cancelled() && github.ref == 'refs/heads/main' && steps.build.outcome == 'success'"
         run: |
           du -sh "$CCACHE_DIR"
           ccache --evict-older-than "$(( $(date +%s) - TALOS_CCACHE_JOB_START + 2 ))s"
