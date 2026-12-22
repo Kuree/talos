@@ -60,12 +60,14 @@ sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
 
 /// The edge an event list member waits for. A virtual interface clocking
 /// block event stands for the edge of its clock that the block's event names
-/// (IEEE 1800-2023 14.10), not for any change of that clock.
+/// (IEEE 1800-2023 14.10), not for any change of that clock. A variable of the
+/// block has the edge of the event control itself.
 static sim::EdgeKind getMemberEdge(semantic::SVSignalEventControlOp event) {
-  if (auto clockingEdge =
-          getChildren(event).front()->getAttrOfType<semantic::EdgeKindAttr>(
-              "virtual_interface_clock_event_edge"))
-    return static_cast<sim::EdgeKind>(clockingEdge.getValue());
+  Operation *watched = getChildren(event).front();
+  if (watched->hasAttr("virtual_interface_clocking_block_event"))
+    if (auto clockingEdge = watched->getAttrOfType<semantic::EdgeKindAttr>(
+            "virtual_interface_clock_event_edge"))
+      return static_cast<sim::EdgeKind>(clockingEdge.getValue());
   return static_cast<sim::EdgeKind>(event.getEdgeKind());
 }
 

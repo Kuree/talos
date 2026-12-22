@@ -91,6 +91,12 @@ struct PreparedCaptures {
   llvm::DenseSet<mlir::Operation *> mayRunForeignCode;
 };
 
+/// The interface and the storage of the sampled value (getClockingSampleMember)
+/// that a read of a clocking input through a virtual interface handle names,
+/// or none for any other expression.
+std::optional<std::string>
+getVirtualInterfaceClockingSampleKey(mlir::Operation *operation);
+
 /// Analyze explicit unit captures and close descriptor captures over direct
 /// calls and virtual method families.
 mlir::FailureOr<PreparedCaptures> analyzeCodeUnitCaptures(

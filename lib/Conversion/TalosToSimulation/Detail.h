@@ -189,6 +189,13 @@ inline constexpr ::mlir::StringLiteral builtinBaseFieldAttrName =
 inline std::string getClockingSamplePath(::llvm::StringRef clockVariable) {
   return (clockVariable + ".$sampled").str();
 }
+/// Name, within its interface, of that storage for an input `clockVariable` of
+/// the clocking block `block`, by which a virtual interface handle finds it in
+/// the instance it selects (25.9).
+inline std::string getClockingSampleMember(::llvm::StringRef block,
+                                           ::llvm::StringRef clockVariable) {
+  return getClockingSamplePath((block + "." + clockVariable).str());
+}
 inline constexpr ::mlir::StringLiteral clockingSourcePathAttrName =
     "clocking_source_path";
 inline constexpr ::mlir::StringLiteral clockingSourceSymbolAttrName =

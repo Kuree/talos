@@ -25,15 +25,12 @@ static bool containsNestedOperation(Operation *root, Operation *nested) {
   return false;
 }
 
-/// The interface and member that a member access through a virtual interface
-/// handle names, keyed as unit lowering keys it, or none for any other
-/// expression, a clocking member, or a nested interface instance.
+/// The interface that an access through a virtual interface handle selects
+/// from and `member`, keyed as unit lowering keys them, or none for any other
+/// expression or a nested interface instance.
 static std::optional<std::string>
-getVirtualInterfaceMemberKey(Operation *operation) {
-  auto access = dyn_cast<semantic::SVMemberAccessExpressionOp>(operation);
-  if (!access || access->hasAttr("virtual_interface_clocking") ||
-      access->hasAttr("virtual_interface_clocking_block_event"))
-    return std::nullopt;
+getVirtualInterfaceKey(semantic::SVMemberAccessExpressionOp access,
+                       StringRef member) {
   SmallVector<Operation *> children = getChildren(access);
   auto receiverType =
       children.empty()
@@ -43,11 +40,9 @@ getVirtualInterfaceMemberKey(Operation *operation) {
       receiverType
           ? dyn_cast<semantic::VirtualInterfaceType>(receiverType.getValue())
           : semantic::VirtualInterfaceType{};
-  auto member = access->getAttrOfType<StringAttr>("member_name");
   auto resultType = access->getAttrOfType<TypeAttr>("semantic_type");
-  if (!interface || !member ||
-      (resultType &&
-       isa<semantic::VirtualInterfaceType>(resultType.getValue())))
+  if (!interface || (resultType && isa<semantic::VirtualInterfaceType>(
+                                       resultType.getValue())))
     return std::nullopt;
   // A member of an interface instantiated in the selected one is named by
   // the innermost interface.
@@ -60,8 +55,41 @@ getVirtualInterfaceMemberKey(Operation *operation) {
             .getInterface();
   std::string key;
   llvm::raw_string_ostream stream(key);
-  stream << identity << "\n" << member.getValue();
+  stream << identity << "\n" << member;
   return key;
+}
+
+/// The interface and member that a member access through a virtual interface
+/// handle names, or none for any other expression, a clocking member, or a
+/// nested interface instance.
+static std::optional<std::string>
+getVirtualInterfaceMemberKey(Operation *operation) {
+  auto access = dyn_cast<semantic::SVMemberAccessExpressionOp>(operation);
+  if (!access || access->hasAttr("virtual_interface_clocking") ||
+      access->hasAttr("virtual_interface_clocking_block_event"))
+    return std::nullopt;
+  auto member = access->getAttrOfType<StringAttr>("member_name");
+  if (!member)
+    return std::nullopt;
+  return getVirtualInterfaceKey(access, member.getValue());
+}
+
+std::optional<std::string>
+getVirtualInterfaceClockingSampleKey(Operation *operation) {
+  auto access = dyn_cast<semantic::SVMemberAccessExpressionOp>(operation);
+  if (!access || !access->hasAttr("virtual_interface_clocking"))
+    return std::nullopt;
+  auto direction = access->getAttrOfType<semantic::SVArgumentDirectionAttr>(
+      "virtual_interface_access_direction");
+  auto block =
+      access->getAttrOfType<StringAttr>("virtual_interface_clocking_block");
+  auto member = access->getAttrOfType<StringAttr>("member_name");
+  if (!direction ||
+      direction.getValue() == semantic::SVArgumentDirection::Out || !block ||
+      !member)
+    return std::nullopt;
+  return getVirtualInterfaceKey(
+      access, getClockingSampleMember(block.getValue(), member.getValue()));
 }
 
 static bool isStorageBaseUse(Operation *lvalue, Operation *reference) {
@@ -1178,6 +1206,12 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // the unit watches it in each instance.
   for (const PreparedUnit &unit : analysisUnits.units)
     unit.source->walk([&](semantic::SVMemberAccessExpressionOp access) {
+      // A read of a clocking input depends on its sampled value (14.13).
+      if (auto sample = getVirtualInterfaceClockingSampleKey(access)) {
+        if (!isWriteOnly(access))
+          result.virtualInterfaceReadMembers[unit.source].insert(*sample);
+        return;
+      }
       std::optional<std::string> key = getVirtualInterfaceMemberKey(access);
       if (!key)
         return;

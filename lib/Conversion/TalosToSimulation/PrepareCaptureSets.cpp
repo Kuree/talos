@@ -202,8 +202,81 @@ void DesignPreparation::computeCaptureSets() {
   // on that storage. Function bodies count because always_comb and
   // always_latch are sensitive to what a called function reads (9.2.2.2.1).
   {
+    // The interface that declares a clocking variable, or null outside one.
+    auto getInterface = [](Operation *clockVar) -> SymbolRefAttr {
+      auto block = dyn_cast_or_null<semantic::SVClockingBlockSymbolOp>(
+          clockVar->getParentOp());
+      auto body = block ? dyn_cast_or_null<semantic::SVInstanceBodySymbolOp>(
+                              block->getParentOp())
+                        : semantic::SVInstanceBodySymbolOp{};
+      return body && !isCompileTimeOnlyInstanceMember(body)
+                 ? body->getAttrOfType<SymbolRefAttr>(
+                       "virtual_interface_identity")
+                 : SymbolRefAttr{};
+    };
+    auto getSampleMember = [](Operation *clockVar) {
+      return getClockingSampleMember(getDebugName(clockVar->getParentOp()),
+                                     getDebugName(clockVar));
+    };
+    // The clocking variables of every interface instance, by what an access
+    // through a virtual interface handle names: any instance of the interface
+    // may be the one it reads (25.9).
+    std::optional<llvm::StringMap<SmallVector<Operation *>>> interfaceClockVars;
+    auto getInterfaceClockVars =
+        [&](Operation *access) -> ArrayRef<Operation *> {
+      std::optional<std::string> key =
+          getVirtualInterfaceClockingSampleKey(access);
+      if (!key)
+        return {};
+      if (!interfaceClockVars) {
+        interfaceClockVars.emplace();
+        semanticRoot->walk([&](semantic::SVClockVarSymbolOp clockVar) {
+          SymbolRefAttr identity = getInterface(clockVar);
+          if (!identity)
+            return;
+          std::string name;
+          llvm::raw_string_ostream stream(name);
+          stream << identity << "\n" << getSampleMember(clockVar);
+          (*interfaceClockVars)[name].push_back(clockVar);
+        });
+      }
+      auto found = interfaceClockVars->find(*key);
+      return found == interfaceClockVars->end()
+                 ? ArrayRef<Operation *>{}
+                 : ArrayRef<Operation *>(found->second);
+    };
+    auto publish = [&](Operation *clockVar, Operation *reader) {
+      StringRef clockVariable = getHierarchyName(clockVar);
+      std::string path = getClockingSamplePath(clockVariable);
+      if (clockVariable.empty() || descriptors.contains(path))
+        return;
+      FailureOr<Type> type = getNormalizedSemanticType(clockVar);
+      if (failed(type) || nextStorageId == UINT64_MAX) {
+        emitError(getSemanticLocation(reader))
+            << "clocking input has no private sample storage";
+        invalid = true;
+        return;
+      }
+      uint64_t id = nextStorageId++;
+      uint64_t scopeID = scopes.lookup(clockVar);
+      DescriptorInfo sample{DescriptorInfo::Kind::Storage, id, scopeID, *type,
+                            sim::NetResolutionKind::Wire};
+      sample.rootType = *type;
+      descriptors[path] = sample;
+      auto declaration = sim::SimStorageDeclOp::create(
+          builder, getSemanticLocation(clockVar), id, scopeID, *type,
+          sim::Lifetime::Design, builder.getStringAttr(path),
+          builder.getStringAttr("__talos_clocking_sample"),
+          schedule::ComputeObservabilityKindAttr{},
+          sim::VPITypeSemanticsAttr{});
+      if (getInterface(clockVar))
+        sim::set<sim::metadata::VirtualInterfaceMember>(
+            declaration, builder.getStringAttr(getSampleMember(clockVar)));
+    };
     auto publishClockingInputs = [&](Operation *root) {
       root->walk([&](Operation *nested) {
+        for (Operation *clockVar : getInterfaceClockVars(nested))
+          publish(clockVar, nested);
         auto direction =
             nested->getAttrOfType<semantic::SVArgumentDirectionAttr>(
                 clockingAccessDirectionAttrName);
@@ -217,29 +290,7 @@ void DesignPreparation::computeCaptureSets() {
         if (symbol == semanticSymbols.end() ||
             !isa<semantic::SVClockVarSymbolOp>(symbol->second))
           return;
-        StringRef clockVariable = getHierarchyName(symbol->second);
-        std::string path = getClockingSamplePath(clockVariable);
-        if (clockVariable.empty() || descriptors.contains(path))
-          return;
-        FailureOr<Type> type = getNormalizedSemanticType(symbol->second);
-        if (failed(type) || nextStorageId == UINT64_MAX) {
-          emitError(getSemanticLocation(nested))
-              << "clocking input has no private sample storage";
-          invalid = true;
-          return;
-        }
-        uint64_t id = nextStorageId++;
-        uint64_t scopeID = scopes.lookup(symbol->second);
-        DescriptorInfo sample{DescriptorInfo::Kind::Storage, id, scopeID, *type,
-                              sim::NetResolutionKind::Wire};
-        sample.rootType = *type;
-        descriptors[path] = sample;
-        sim::SimStorageDeclOp::create(
-            builder, getSemanticLocation(symbol->second), id, scopeID, *type,
-            sim::Lifetime::Design, builder.getStringAttr(path),
-            builder.getStringAttr("__talos_clocking_sample"),
-            schedule::ComputeObservabilityKindAttr{},
-            sim::VPITypeSemanticsAttr{});
+        publish(symbol->second, nested);
       });
     };
     for (const PreparedUnit &unit : preparedUnits.units) {

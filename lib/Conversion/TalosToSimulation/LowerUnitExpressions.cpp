@@ -3611,13 +3611,16 @@ Value UnitLowering::getVirtualInterfaceHandle(uint64_t descriptorID,
 FailureOr<std::pair<const UnitLowering::VirtualMemberTargets *, Type>>
 UnitLowering::lookupVirtualInterfaceReadTargets(
     semantic::SVMemberAccessExpressionOp op) {
-  // A clocking variable reads its sample, which publishes its own update, and
-  // a clocking-block event is lowered to the selected clock.
+  // A clocking variable changes when its sampler publishes a new sample (IEEE
+  // 1800-2023 14.13), and a clocking-block event is lowered to the selected
+  // clock.
   std::pair<const VirtualMemberTargets *, Type> none{nullptr, Type{}};
   SmallVector<Operation *> children = getChildren(op);
-  if (children.empty() || op->hasAttr("virtual_interface_clocking") ||
-      op->hasAttr("virtual_interface_clocking_block_event"))
+  if (children.empty() || op->hasAttr("virtual_interface_clocking_block_event"))
     return none;
+  bool clocking = op->hasAttr("virtual_interface_clocking");
+  auto block =
+      op->getAttrOfType<StringAttr>("virtual_interface_clocking_block");
   FailureOr<Type> receiver = getNormalizedSemanticType(children.front());
   auto interfaceType = succeeded(receiver)
                            ? dyn_cast<sim::VirtualInterfaceType>(*receiver)
@@ -3625,7 +3628,7 @@ UnitLowering::lookupVirtualInterfaceReadTargets(
   StringAttr member = op->getAttrOfType<StringAttr>("member_name");
   FailureOr<Type> elementType = getNormalizedSemanticType(op);
   if (!interfaceType || !member || failed(elementType) ||
-      isa<sim::VirtualInterfaceType>(*elementType))
+      isa<sim::VirtualInterfaceType>(*elementType) || (clocking && !block))
     return none;
   if (auto members =
           sim::get<sim::metadata::VirtualInterfaceReceiverMembers>(op)) {
@@ -3642,9 +3645,11 @@ UnitLowering::lookupVirtualInterfaceReadTargets(
     }
   }
   ensureVirtualInterfaceInventory();
-  std::string key = (Twine(interfaceType.getInterfaceName().getValue()) + "\n" +
-                     member.getValue())
-                        .str();
+  std::string name =
+      clocking ? getClockingSampleMember(block.getValue(), member.getValue())
+               : member.getValue().str();
+  std::string key =
+      (Twine(interfaceType.getInterfaceName().getValue()) + "\n" + name).str();
   if (auto found = virtualInterfaceStorageMembers.find(key);
       found != virtualInterfaceStorageMembers.end())
     return std::pair<const VirtualMemberTargets *, Type>(
@@ -3862,25 +3867,53 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   // writes is known where the select of it is stored (implicit sensitivity).
   bool writesSelection = lvalue && !passedByReference &&
                          isa<sim::RefType>(selectedType) && !clockedRead;
+  // Preparation gives a clocking input whose changes are observed a private
+  // storage in each instance that mirrors its published sample (IEEE 1800-2023
+  // 14.13, 14.15); sensitivity to the input is sensitivity to that storage.
+  DenseMap<uint64_t, std::pair<Value, uint64_t>> publications;
+  auto recordRead = [&](Value selected, bool isNet) {
+    if (!sensitivityExcluded) {
+      virtualInterfaceReadSensitivity.insert(selected);
+      // A select of the member with a static index has recorded the
+      // part it reads (recordStaticReadWindow).
+      if (!isNet && !selectionRecordsReadWindow)
+        sensitivityReadWindows[selected].push_back({0, UINT64_MAX});
+    }
+    // An implicit event list waits on the variables its statement reads
+    // (IEEE 1800-2023 9.4.2.2), here every one the handle can select.
+    if (implicitEventDependencies &&
+        observedDependencies == implicitEventDependencies)
+      recordSensitivity(selected);
+  };
+  if (clockedRead) {
+    if (auto block =
+            op->getAttrOfType<StringAttr>("virtual_interface_clocking_block")) {
+      std::string sampleKey =
+          (Twine(interfaceType.getInterfaceName().getValue()) + "\n" +
+           getClockingSampleMember(block.getValue(), member.getValue()))
+              .str();
+      if (auto found = virtualInterfaceStorageMembers.find(sampleKey);
+          found != virtualInterfaceStorageMembers.end())
+        for (auto [scopeID, descriptorID] : found->second) {
+          Type sampleType = sim::RefType::get(
+              function.getContext(),
+              virtualInterfaceStorageTypes.lookup(descriptorID));
+          Value publication =
+              getVirtualInterfaceHandle(descriptorID, sampleType, location);
+          publications[scopeID] = {publication, descriptorID};
+          recordRead(publication, /*isNet=*/false);
+        }
+    }
+  }
   if (!compositeClockedRead) {
     for (auto [scopeID, descriptorID] : *targets) {
-      (void)scopeID;
       Value selected =
           getVirtualInterfaceHandle(descriptorID, selectedType, location);
       staticTargets.push_back(selected);
+      if (publications.contains(scopeID))
+        continue;
       if (!lvalue || passedByReference) {
-        if (!sensitivityExcluded) {
-          virtualInterfaceReadSensitivity.insert(selected);
-          // A select of the member with a static index has recorded the
-          // part it reads (recordStaticReadWindow).
-          if (!isNet && !selectionRecordsReadWindow)
-            sensitivityReadWindows[selected].push_back({0, UINT64_MAX});
-        }
-        // An implicit event list waits on the variables its statement reads
-        // (IEEE 1800-2023 9.4.2.2), here every one the handle can select.
-        if (implicitEventDependencies &&
-            observedDependencies == implicitEventDependencies)
-          recordSensitivity(selected);
+        recordRead(selected, isNet);
       } else if (!isNet && !writesSelection)
         virtualInterfaceWrittenSensitivity.insert(selected);
     }
@@ -4022,12 +4055,14 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
         primaryObserver = *primary;
         conditionObserver = *condition;
       }
+      auto [publication, publicationDescriptor] =
+          publications.lookup(target.first);
       FailureOr<Value> sample = lowerClockingInputSample(
           compositeClockedRead ? Value{} : staticTargets[index],
           compositeClockedRead ? 0 : target.second, clockHandle,
           clockDescriptor, static_cast<sim::EdgeKind>(selectedEdge), oneStep,
           skewTicks, location, sourceObserver, primaryObserver,
-          conditionObserver, Value{}, 0,
+          conditionObserver, publication, publicationDescriptor,
           compositeClockedRead &&
               readsDynamicContainerValueWithin(clockingChildren[1]));
       if (failed(sample))
