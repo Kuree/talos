@@ -620,20 +620,50 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       initializer->walk(visit);
   };
 
+  // The object may be of a class that extends the covergroup, and then has one
+  // of the derived type (IEEE 1800-2023 19.4.1).
+  auto visitCovergroupFamily = [&](semantic::SVCovergroupTypeOp covergroup,
+                                   auto &&visit) {
+    llvm::SetVector<Operation *> family;
+    family.insert(covergroup);
+    for (unsigned index = 0; index < family.size(); ++index) {
+      auto member = cast<semantic::SVCovergroupTypeOp>(family[index]);
+      visit(member);
+      for (auto derived : derivedCovergroups.lookup(member.getSemanticType()))
+        family.insert(derived);
+    }
+  };
+  auto walkConstructedCovergroups = [&](const PreparedUnit &unit,
+                                        auto &&visit) {
+    walkExecutedCode(
+        unit, [&](semantic::SVNewCovergroupExpressionOp construct) {
+          auto type = construct->getAttrOfType<TypeAttr>("semantic_type");
+          auto found = type ? covergroupsByType.find(type.getValue())
+                            : covergroupsByType.end();
+          if (found != covergroupsByType.end())
+            visit(found->second);
+        });
+  };
+  // Visits every operation of the bins and options that a unit evaluates when
+  // it constructs a covergroup (IEEE 1800-2023 19.5, 19.7).
+  auto walkConstructedBins = [&](const PreparedUnit &unit, auto &&visit) {
+    auto visitItems = [&](semantic::SVCovergroupTypeOp covergroup) {
+      covergroup->walk<WalkOrder::PreOrder>([&](Operation *item) {
+        if (!isa<semantic::SVCoverageBinSymbolOp, semantic::SVCoverageOptionOp>(
+                item))
+          return WalkResult::advance();
+        item->walk<WalkOrder::PreOrder>(visit);
+        return WalkResult::skip();
+      });
+    };
+    walkConstructedCovergroups(unit,
+                               [&](semantic::SVCovergroupTypeOp covergroup) {
+                                 visitCovergroupFamily(covergroup, visitItems);
+                               });
+  };
+
   // Visits the covergroups whose expressions a unit evaluates.
   auto walkSampledCovergroups = [&](const PreparedUnit &unit, auto &&visit) {
-    // The object may be of a class that extends the covergroup, and then has
-    // one of the derived type (IEEE 1800-2023 19.4.1).
-    auto visitFamily = [&](semantic::SVCovergroupTypeOp covergroup) {
-      llvm::SetVector<Operation *> family;
-      family.insert(covergroup);
-      for (unsigned index = 0; index < family.size(); ++index) {
-        auto member = cast<semantic::SVCovergroupTypeOp>(family[index]);
-        visit(member);
-        for (auto derived : derivedCovergroups.lookup(member.getSemanticType()))
-          family.insert(derived);
-      }
-    };
     // Manual covergroup sampling evaluates declaration expressions in the
     // caller, so their enclosing design storage is part of the sampling ABI.
     walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
@@ -646,22 +676,18 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         return;
       if (auto covergroup =
               symbol->second->getParentOfType<semantic::SVCovergroupTypeOp>())
-        visitFamily(covergroup);
+        visitCovergroupFamily(covergroup, visit);
     });
     // A clock-triggered covergroup evaluates its event and sample expressions
     // in the detached waiter created at each new-expression site. Seed the
     // constructing unit with the same descriptor and constant bindings so
     // that waiter can inherit them without consulting sibling IR later.
-    walkExecutedCode(
-        unit, [&](semantic::SVNewCovergroupExpressionOp construct) {
-          auto type = construct->getAttrOfType<TypeAttr>("semantic_type");
-          auto found = type ? covergroupsByType.find(type.getValue())
-                            : covergroupsByType.end();
-          if (found != covergroupsByType.end() &&
-              found->second.getCoverageEventKind() ==
-                  semantic::SVCoverageEventKind::Clocking)
-            visitFamily(found->second);
-        });
+    walkConstructedCovergroups(unit,
+                               [&](semantic::SVCovergroupTypeOp covergroup) {
+                                 if (covergroup.getCoverageEventKind() ==
+                                     semantic::SVCoverageEventKind::Clocking)
+                                   visitCovergroupFamily(covergroup, visit);
+                               });
   };
 
   // What each unit reads itself, without the constraints of the classes it
@@ -1323,6 +1349,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       covergroup->walk<WalkOrder::PreOrder>(
           [&](Operation *nested) { collectBinding(nested); });
     });
+    walkConstructedBins(unit,
+                        [&](Operation *nested) { collectBinding(nested); });
     if (auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit.source)) {
       StringRef internal = connection.getInternalPath().value_or(StringRef{});
       if (!internal.empty())
@@ -1465,6 +1493,10 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     // coverpoints name (IEEE 1800-2023 19.5).
     walkSampledCovergroups(unit, [&](semantic::SVCovergroupTypeOp covergroup) {
       covergroup->walk(recordCall);
+    });
+    walkConstructedBins(unit, [&](Operation *nested) {
+      if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested))
+        recordCall(call);
     });
     for (Operation *target :
          ArrayRef<Operation *>(callEdges[unit.source]).drop_front(ownCalls))
