@@ -6100,9 +6100,11 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         return requireRuntime(
             inBounds, "streaming with fixed array range is out of bounds");
       };
-      if (continuousProjection) {
+      if (continuousProjection ||
+          (continuousStore && destination.getIsFixedSize())) {
         // The select is already an lvalue. Rebuilding its parent would
-        // schedule stale writes to the unselected elements (LRM 18911-18912).
+        // schedule stale writes to the unselected elements (LRM 18911-18912),
+        // and a net has no storage to read them back from.
         auto type = getNormalizedSemanticType(info.withRange);
         if (failed(type) || failed(checkBounds()))
           return failure();

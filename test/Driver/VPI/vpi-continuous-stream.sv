@@ -14,5 +14,5 @@ module top;
     #3 $display("%h%h %h%h", q[0], q[1], w[0], w[1]);
   end
 endmodule
-// CHECK: 3x 3z
+// CHECK: 3x 3x
 // CHECK-NEXT: 3a 3b

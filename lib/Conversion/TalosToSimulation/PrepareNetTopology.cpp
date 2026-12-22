@@ -461,6 +461,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
             semantic::SVRangeSelectExpressionOp>(expression))
       return !children.empty() && referencesUWireNet(children.front());
     if (isa<semantic::SVConcatenationExpressionOp,
+            semantic::SVStreamingConcatenationExpressionOp,
             semantic::SVSimpleAssignmentPatternExpressionOp>(expression))
       return llvm::any_of(children, referencesUWireNet);
     return false;
@@ -1378,6 +1379,21 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
             semantic::SVSimpleAssignmentPatternExpressionOp>(expression)) {
       for (Operation *child : getChildren(expression))
         collectDriverRuns(child, runs);
+      return;
+    }
+    // So is every operand of a streaming concatenation (11.4.14). One with a
+    // `with` range is followed by the selection of that range.
+    if (auto streaming =
+            dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(
+                expression)) {
+      SmallVector<Operation *> children = getChildren(expression);
+      size_t next = 0;
+      for (int64_t hasRange : streaming.getStreamWithFlags()) {
+        next += hasRange ? 1 : 0;
+        if (next < children.size())
+          collectDriverRuns(children[next], runs);
+        ++next;
+      }
       return;
     }
     SmallVector<NetRun> exact;
