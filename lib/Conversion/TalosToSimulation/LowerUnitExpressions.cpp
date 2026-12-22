@@ -3294,14 +3294,6 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
     observerArguments.emplace_back(clock, clockIndex);
     inputs.push_back(clock.getType());
     argumentAttrs.push_back(clockAttrs);
-    std::optional<unsigned> publicationIndex;
-    if (publication) {
-      publicationIndex = inputs.size();
-      observerArguments.emplace_back(publication, *publicationIndex);
-      inputs.push_back(publication.getType());
-      argumentAttrs.push_back(captureMetadata(
-          outlineBuilder, sim::CaptureKind::Storage, publicationDescriptor));
-    }
     auto appendObserverArguments = [&](ObserverPlan &plan) {
       for (auto [operand, attrs] : llvm::zip(plan.values, plan.valueAttrs)) {
         auto existing = llvm::find_if(
@@ -3349,25 +3341,6 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
     Block *sample = new Block();
     sampler.getBody().push_back(wait);
     sampler.getBody().push_back(sample);
-    OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-    auto bindInSampler = [&](ObserverPlan &plan) {
-      SmallVector<Value> operands;
-      for (unsigned index : plan.argumentIndices)
-        operands.push_back(entry.getArgument(index));
-      auto binding = sim::SimObserverBindOp::create(
-          entryBuilder, location, plan.type, plan.evaluator, operands,
-          plan.captureCount);
-      if (plan.eventPrimary)
-        ::talos::schedule::set<observerEventPrimaryAttrName>(
-            binding, entryBuilder.getUnitAttr());
-      return binding.getResult();
-    };
-    Value localPrimaryObserver;
-    Value localConditionObserver;
-    if (primaryPlan) {
-      localPrimaryObserver = bindInSampler(*primaryPlan);
-      localConditionObserver = bindInSampler(*conditionPlan);
-    }
     auto evaluateSourceInSampler = [&](OpBuilder &evaluateBuilder) -> Value {
       SmallVector<Value> operands{entry.getArgument(0)};
       unsigned captureCount =
@@ -3380,54 +3353,83 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
                  sourcePlan->evaluator, operands, ArrayAttr{}, ArrayAttr{})
           .getResult(0);
     };
-    cf::BranchOp::create(entryBuilder, location, wait);
-    OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
-    Operation *suspend;
-    if (localPrimaryObserver) {
-      auto primaryType =
-          cast<sim::ObserverType>(localPrimaryObserver.getType());
-      Value initial;
-      if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
-        initial = sim::SimRefLoadOp::create(waitBuilder, location,
-                                            reference.getElementType(),
-                                            entry.getArgument(clockIndex));
-      else if (auto net = dyn_cast<sim::NetType>(clock.getType()))
-        initial = sim::SimNetReadOp::create(waitBuilder, location,
-                                            net.getElementType(),
-                                            entry.getArgument(clockIndex));
-      if (!initial)
-        return emitError(location)
-                   << "clocking input clock is not directly readable",
-               failure();
-      if (initial.getType() != primaryType.getResultType())
-        initial = sim::SimPackedFlattenOp::create(
-            waitBuilder, location, primaryType.getResultType(), initial);
-      suspend =
-          sim::SimSuspendObserveOp::create(
-              waitBuilder, location,
-              ValueRange{localPrimaryObserver, initial, localConditionObserver},
-              1, ArrayRef<int32_t>{static_cast<int32_t>(edge)},
-              ArrayRef<int32_t>{0}, schedule::ContinuationSiteAttr{},
-              sim::EventRegionAttr{}, sample)
-              .getOperation();
-    } else if (isa<sim::EventType>(clock.getType())) {
-      suspend = sim::SimSuspendEventOp::create(
-                    waitBuilder, location, entry.getArgument(clockIndex),
-                    ValueRange{}, schedule::ContinuationSiteAttr{},
-                    sim::EventRegionAttr{}, sample)
-                    .getOperation();
-    } else {
-      suspend = sim::SimSuspendEdgeOp::create(
-                    waitBuilder, location, edge, entry.getArgument(clockIndex),
-                    ValueRange{}, schedule::ContinuationSiteAttr{},
-                    sim::EventRegionAttr{}, sample)
-                    .getOperation();
-    }
+    // Waits in `process` for the clocking event and resumes `target` in
+    // `region`. The process has the arguments of the sampler.
+    auto waitForClock = [&](sim::SimFuncOp process, Block *wait, Block *target,
+                            sim::EventRegion region) -> LogicalResult {
+      Block &entry = process.getBody().front();
+      OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+      auto bind = [&](ObserverPlan &plan) {
+        SmallVector<Value> operands;
+        for (unsigned index : plan.argumentIndices)
+          operands.push_back(entry.getArgument(index));
+        auto binding = sim::SimObserverBindOp::create(
+            entryBuilder, location, plan.type, plan.evaluator, operands,
+            plan.captureCount);
+        if (plan.eventPrimary)
+          ::talos::schedule::set<observerEventPrimaryAttrName>(
+              binding, entryBuilder.getUnitAttr());
+        return binding.getResult();
+      };
+      Value localPrimaryObserver;
+      Value localConditionObserver;
+      if (primaryPlan) {
+        localPrimaryObserver = bind(*primaryPlan);
+        localConditionObserver = bind(*conditionPlan);
+      }
+      cf::BranchOp::create(entryBuilder, location, wait);
+      OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
+      Operation *suspend;
+      if (localPrimaryObserver) {
+        auto primaryType =
+            cast<sim::ObserverType>(localPrimaryObserver.getType());
+        Value initial;
+        if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
+          initial = sim::SimRefLoadOp::create(waitBuilder, location,
+                                              reference.getElementType(),
+                                              entry.getArgument(clockIndex));
+        else if (auto net = dyn_cast<sim::NetType>(clock.getType()))
+          initial = sim::SimNetReadOp::create(waitBuilder, location,
+                                              net.getElementType(),
+                                              entry.getArgument(clockIndex));
+        if (!initial)
+          return emitError(location)
+                     << "clocking input clock is not directly readable",
+                 failure();
+        if (initial.getType() != primaryType.getResultType())
+          initial = sim::SimPackedFlattenOp::create(
+              waitBuilder, location, primaryType.getResultType(), initial);
+        suspend = sim::SimSuspendObserveOp::create(
+                      waitBuilder, location,
+                      ValueRange{localPrimaryObserver, initial,
+                                 localConditionObserver},
+                      1, ArrayRef<int32_t>{static_cast<int32_t>(edge)},
+                      ArrayRef<int32_t>{0}, schedule::ContinuationSiteAttr{},
+                      sim::EventRegionAttr{}, target)
+                      .getOperation();
+      } else if (isa<sim::EventType>(clock.getType())) {
+        suspend = sim::SimSuspendEventOp::create(
+                      waitBuilder, location, entry.getArgument(clockIndex),
+                      ValueRange{}, schedule::ContinuationSiteAttr{},
+                      sim::EventRegionAttr{}, target)
+                      .getOperation();
+      } else {
+        suspend =
+            sim::SimSuspendEdgeOp::create(
+                waitBuilder, location, edge, entry.getArgument(clockIndex),
+                ValueRange{}, schedule::ContinuationSiteAttr{},
+                sim::EventRegionAttr{}, target)
+                .getOperation();
+      }
+      suspend->setAttr("resume_region",
+                       sim::EventRegionAttr::get(context, region));
+      return success();
+    };
     // Clocking inputs are latched in Observed. Clocking-block waiters resume
     // after every Observed sample, so both #1step and #0 sampling are complete
     // first.
-    suspend->setAttr("resume_region", sim::EventRegionAttr::get(
-                                          context, sim::EventRegion::Observed));
+    if (failed(waitForClock(sampler, wait, sample, sim::EventRegion::Observed)))
+      return failure();
     OpBuilder sampleBuilder = OpBuilder::atBlockEnd(sample);
     Value sampled;
     if (skewTicks) {
@@ -3477,22 +3479,72 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
                                        entry.getArgument(0), sampled, gate, key,
                                        siteID, 1, sampleUpdatePath)))
       return failure();
-    // Publish the sample only once it is readable, so whatever observes the
-    // clock variable wakes after the update, and only when it changed.
-    if (publicationIndex) {
-      Value published = entry.getArgument(*publicationIndex);
+    cf::BranchOp::create(sampleBuilder, location, wait);
+    sim::mark<sim::metadata::Lowered>(sampler);
+
+    // The clocking event samples every input of the block (IEEE 1800-2023
+    // 14.13), and each has a sampler of its own. What the change of one input
+    // wakes must not find another with its previous sample, so a second process
+    // publishes the sample at the end of the region. The sampler itself waits
+    // for the clock again at once, because what a change wakes may cause the
+    // next clocking event; a publisher that has yet to run then publishes that
+    // later sample.
+    if (publication) {
+      unsigned publicationIndex = inputs.size();
+      inputs.push_back(publication.getType());
+      argumentAttrs.push_back(captureMetadata(
+          outlineBuilder, sim::CaptureKind::Storage, publicationDescriptor));
+      std::string publishKey = key + "|change";
+      StringAttr publishHierarchy =
+          outlineBuilder.getStringAttr(hierarchy + ".change");
+      SmallVector<NamedAttribute> publishAttrs{
+          outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+          outlineBuilder.getNamedAttr(
+              "home_region",
+              sim::EventRegionAttr::get(context, sim::EventRegion::Active)),
+          outlineBuilder.getNamedAttr(
+              "domain", sim::ExecutionDomainAttr::get(
+                            context, sim::ExecutionDomain::Design)),
+          ::talos::schedule::named<::talos::schedule::Field::ClockedSamplePlan>(
+              schedule::ClockedSamplePlanAttr::get(
+                  outlineBuilder.getContext(),
+                  outlineBuilder.getStringAttr(publishKey),
+                  outlineBuilder.getI64IntegerAttr(
+                      stableCodeUnitID(publishKey)),
+                  publishHierarchy)),
+          sim::named<sim::metadata::HierarchicalName>(publishHierarchy)};
+      sim::SimFuncOp publisher = sim::SimFuncOp::create(
+          outlineBuilder, location, symbol + ".change",
+          FunctionType::get(context, inputs, TypeRange{}),
+          sim::EntryKind::Always, publishAttrs, argumentAttrs);
+      SymbolTable::setSymbolVisibility(publisher,
+                                       SymbolTable::Visibility::Private);
+      Block *publishWait = new Block();
+      Block *publish = new Block();
+      publisher.getBody().push_back(publishWait);
+      publisher.getBody().push_back(publish);
+      if (failed(waitForClock(publisher, publishWait, publish,
+                              sim::EventRegion::ObservedEnd)))
+        return failure();
+      Block &publishEntry = publisher.getBody().front();
       OpBuilder::InsertionGuard guard(builder);
-      builder.setInsertionPoint(sampleBuilder.getInsertionBlock(),
-                                sampleBuilder.getInsertionPoint());
+      builder.setInsertionPointToEnd(publish);
+      SmallVector<unsigned> publishPath;
+      FailureOr<Value> latest =
+          emitClockedSampleRead(builder, location, publishEntry.getArgument(0),
+                                sourceType, key, siteID, 1, 0, publishPath);
+      if (failed(latest))
+        return failure();
+      Value published = publishEntry.getArgument(publicationIndex);
       FailureOr<Value> stored =
-          convert(sampled, getReferenceElementType(published),
+          convert(*latest, getReferenceElementType(published),
                   /*sourceSigned=*/false, location, /*targetSigned=*/false);
       if (failed(stored))
         return failure();
       sim::SimRefStoreOp::create(builder, location, *stored, published);
+      cf::BranchOp::create(builder, location, publishWait);
+      sim::mark<sim::metadata::Lowered>(publisher);
     }
-    cf::BranchOp::create(sampleBuilder, location, wait);
-    sim::mark<sim::metadata::Lowered>(sampler);
   }
   SmallVector<unsigned> resultPath;
   return emitClockedSampleRead(builder, location,

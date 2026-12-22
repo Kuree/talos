@@ -42,17 +42,24 @@
 // CHECK: simulation.assert.clocked_sample_update
 // CHECK-NEXT: cf.br
 
-// The sampler publishes after the update, in Observed.
+// The sampler waits for the clock again right after the update. Another process
+// publishes the sample at the end of Observed, after the updates of all inputs.
 // CHECK: simulation.func private @observer_{{[0-9]+}}_{{[0-9]+}}.$clocking_input.[[VALUE_SITE]](
-// CHECK-SAME: %[[PUBLISHED:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[VALUE]] : i64}
 // CHECK: simulation.suspend.edge posedge {{.*}}resume_region = 8 : i32
 // CHECK: %[[SAMPLE:.*]] = simulation.ref.load
 // CHECK: simulation.assert.clocked_sample_update %{{.*}} from %[[SAMPLE]] {{.*}} id [[VALUE_SITE]]
-// CHECK-NEXT: simulation.ref.store %[[SAMPLE]] to %[[PUBLISHED]]
+// CHECK-NEXT: cf.br
 
-// CHECK: simulation.func private @observer_{{[0-9]+}}_{{[0-9]+}}.$clocking_input.
+// CHECK: simulation.func private @observer_{{[0-9]+}}_{{[0-9]+}}.$clocking_input.[[VALUE_SITE]].change(
+// CHECK-SAME: %[[PUBLISHED:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[VALUE]] : i64}
+// CHECK: simulation.suspend.edge posedge {{.*}}resume_region = 17 : i32
+// CHECK: %[[CHANGE:.*]] = simulation.assert.clocked_sample_read %{{.*}} id [[VALUE_SITE]]
+// CHECK-NEXT: simulation.ref.store %[[CHANGE]] to %[[PUBLISHED]]
+
+// CHECK: simulation.func private @observer_{{[0-9]+}}_{{[0-9]+}}.$clocking_input.{{[0-9]+}}.change(
 // CHECK-SAME: simulation.descriptor_id = [[FLAG]] : i64
-// CHECK: simulation.assert.clocked_sample_update
+// CHECK: simulation.suspend.edge posedge {{.*}}resume_region = 17 : i32
+// CHECK: simulation.assert.clocked_sample_read
 // CHECK-NEXT: simulation.ref.store
 
 module attributes {coverage.language_version = 2023 : i32} {
