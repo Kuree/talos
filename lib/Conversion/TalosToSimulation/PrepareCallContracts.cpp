@@ -472,6 +472,30 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
       call, calleeCaptureAttributes(targetSource));
   sim::set<sim::metadata::CalleeReadCaptures>(
       call, readCaptureAttributes(targetSource));
+  // A virtual interface may select any of several functions: what one of them
+  // reads itself stays a read.
+  SmallVector<Operation *> readers{targetSource};
+  for (const PreparedVirtualInterfaceCallee *record : virtualTargets)
+    if (record->source != targetSource)
+      readers.push_back(record->source);
+  llvm::SetVector<Attribute> methodReads;
+  for (Operation *reader : readers)
+    if (auto found = preparedCaptures.methodReads.find(reader);
+        found != preparedCaptures.methodReads.end())
+      methodReads.insert_range(sortedPaths(found->second));
+  for (Operation *reader : readers) {
+    auto found = preparedCaptures.methodReads.find(reader);
+    auto ownRead = [&](Attribute path) {
+      StringRef name = cast<StringAttr>(path).getValue();
+      bool onlyMethods = found != preparedCaptures.methodReads.end() &&
+                         found->second.contains(name);
+      return !onlyMethods && preparedCaptures.reads(reader, name);
+    };
+    methodReads.remove_if(ownRead);
+  }
+  if (!methodReads.empty())
+    sim::set<sim::metadata::CalleeMethodReads>(
+        call, builder.getArrayAttr(methodReads.getArrayRef()));
   setCalleeWriteContract(call, targetSource);
   // Most callees read no dynamic array; an absent list is empty.
   if (ArrayAttr containers = containerReadCaptureAttributes(targetSource);

@@ -609,6 +609,9 @@ using CalleeNonblockingWrittenCaptures =
 using CalleePartWrittenCaptures =
     TalosSimulationDialect::CalleePartWrittenCapturesAttrHelper;
 using CalleeReadCaptures = TalosSimulationDialect::CalleeReadCapturesAttrHelper;
+/// What a called function reads only in method calls of objects, which adds
+/// nothing to an implicit sensitivity (IEEE 1800-2023 9.2.2.2.1).
+using CalleeMethodReads = TalosSimulationDialect::CalleeMethodReadsAttrHelper;
 using CalleeContainerReadCaptures =
     TalosSimulationDialect::CalleeContainerReadCapturesAttrHelper;
 using CalleeVirtualInterfaceMethodWrites =

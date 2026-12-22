@@ -40,6 +40,17 @@ struct PreparedCaptures {
                  mlir::SmallVector<std::pair<std::string, DescriptorInfo>>>
       descriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> readDescriptors;
+  // Of the variables and interface members that a function called by an
+  // always_comb or always_latch reads, those that only method calls of objects
+  // and the constraints of their classes read.
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> methodReads;
+  bool reads(mlir::Operation *unit, llvm::StringRef name) const {
+    for (const auto *paths : {&readDescriptors, &virtualInterfaceReadMembers})
+      if (auto found = paths->find(unit);
+          found != paths->end() && found->second.contains(name))
+        return true;
+    return false;
+  }
   // Read descriptors whose queues, dynamic or associative arrays some read may
   // look into: their contents change in place. Transitive through calls, like
   // readDescriptors.

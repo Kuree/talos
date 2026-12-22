@@ -629,7 +629,21 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         });
   };
 
+  // What each unit reads itself, without the constraints of the classes it
+  // randomizes, which belong to the randomize() method (IEEE 1800-2023 18.6.1).
+  llvm::DenseMap<Operation *, llvm::StringSet<>> procedureReads;
   for (const PreparedUnit &unit : analysisUnits.units) {
+    auto recordRead = [&](Operation *reader, StringRef path) {
+      result.readDescriptors[unit.source].insert(path);
+      llvm::StringSet<> &reads = procedureReads[unit.source];
+      if (reads.contains(path))
+        return;
+      for (Operation *parent = reader; parent && parent != unit.source;
+           parent = parent->getParentOp())
+        if (sim::has<sim::metadata::RandomConstraintBlock>(parent))
+          return;
+      reads.insert(path);
+    };
     llvm::StringSet<> seenPaths;
     llvm::StringSet<> seenLocals;
     llvm::StringSet<> seenConstants;
@@ -665,7 +679,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             seenPaths.insert(*path).second) {
           result.descriptors[unit.source].push_back(
               {path->str(), descriptor->second});
-          result.readDescriptors[unit.source].insert(*path);
+          recordRead(unit.source, *path);
         }
       }
     if (unit.entryKind == sim::EntryKind::Observer) {
@@ -762,7 +776,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         if (isWrittenReferenceUse(nested))
           writtenDescriptors[unit.source].insert(path.getValue());
         if (!isWriteOnly(nested))
-          result.readDescriptors[unit.source].insert(path.getValue());
+          recordRead(nested, path.getValue());
         return;
       }
       if (isa<semantic::SVCycleDelayControlOp>(nested)) {
@@ -776,7 +790,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         if (seenPaths.insert(path.getValue()).second)
           result.descriptors[unit.source].push_back(
               {path.getValue().str(), descriptor->second});
-        result.readDescriptors[unit.source].insert(path.getValue());
+        recordRead(nested, path.getValue());
         return;
       }
       if (nested->hasAttr(clockingVariableAttrName)) {
@@ -792,7 +806,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             result.descriptors[unit.source].push_back(
                 {path.getValue().str(), descriptor->second});
           if (read)
-            result.readDescriptors[unit.source].insert(path.getValue());
+            recordRead(nested, path.getValue());
           if (written)
             writtenDescriptors[unit.source].insert(path.getValue());
         };
@@ -814,7 +828,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             result.descriptors[unit.source].push_back(
                 {publication->getKey().str(), publication->second});
           if (publicationDependency)
-            result.readDescriptors[unit.source].insert(publication->getKey());
+            recordRead(nested, publication->getKey());
         }
         captureDescriptor(clockingSourcePathAttrName,
                           !publicationDependency &&
@@ -950,7 +964,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         }
         if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
             !isWriteOnly(nested)) {
-          result.readDescriptors[unit.source].insert(path);
+          recordRead(nested, path);
           if (isContainerReadUse(nested))
             result.containerReadDescriptors[unit.source].insert(path);
         }
@@ -1241,8 +1255,10 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // make the caller retrigger itself forever at the same simulation time.
   for (const PreparedUnit &unit : analysisUnits.units)
     for (const auto &path : subroutineLocalDescriptors[unit.source])
-      if (writtenDescriptors[unit.source].contains(path.getKey()))
+      if (writtenDescriptors[unit.source].contains(path.getKey())) {
         result.readDescriptors[unit.source].erase(path.getKey());
+        procedureReads[unit.source].erase(path.getKey());
+      }
 
   auto hasWritableReference = [](Operation *callee) {
     return isa_and_nonnull<semantic::SVSubroutineSymbolOp>(callee) &&
@@ -1792,7 +1808,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // The reads that reach a unit without passing through a method call, which
   // adds nothing to an implicit sensitivity (IEEE 1800-2023 9.2.2.2.1), and
   // the writes that a unit makes only through a virtual family or interface.
-  llvm::DenseMap<Operation *, PathSet> procedureReadPaths = readPaths;
+  llvm::DenseMap<Operation *, PathSet> procedureReadPaths;
+  numberPaths(procedureReads, procedureReadPaths);
   llvm::DenseMap<Operation *, PathSet> uncertainWrittenPaths;
   llvm::DenseMap<Operation *, PathSet> uncertainWholeWrittenPaths;
   // Of the uncertain writes, those that a virtual family makes.
@@ -2026,6 +2043,28 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       for (unsigned path : ArrayRef(paths.ordered).drop_front(paths.initial))
         names.insert(pathNames[path]);
     }
+
+  // Keep what only method calls read for the functions an always_comb or
+  // always_latch calls (IEEE 1800-2023 9.2.2.2.1).
+  llvm::DenseSet<Operation *> implicitProcesses;
+  for (const PreparedUnit &unit : analysisUnits.units)
+    if (unit.entryKind == sim::EntryKind::AlwaysComb ||
+        unit.entryKind == sim::EntryKind::AlwaysLatch)
+      implicitProcesses.insert(unit.source);
+  for (const auto &[callee, dependencies] : dependents) {
+    if (llvm::none_of(dependencies, [&](const CaptureDependency &dependency) {
+          return implicitProcesses.contains(dependency.destination);
+        }))
+      continue;
+    for (auto [reads, procedure] :
+         {std::pair(&readPaths, &procedureReadPaths),
+          std::pair(&virtualReadPaths, &virtualProcedureReadPaths)}) {
+      const PathSet &own = (*procedure)[callee];
+      for (unsigned path : (*reads)[callee].ordered)
+        if (!own.members.contains(path))
+          result.methodReads[callee].insert(pathNames[path]);
+    }
+  }
 
   // What a unit may write and also reads itself stays an input, like a
   // variable that it writes in part: the process ignores a store that it makes

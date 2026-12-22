@@ -686,9 +686,36 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
   sensitivity.remove_if(dropped(savedSensitivity));
   if (observedDependencies)
     observedDependencies->remove_if(dropped(savedDependencies));
+  // The constraints read their state values whole. The call reads the longest
+  // static prefix of each select in the inline ones (11.5.3).
+  llvm::DenseMap<Value, ReferenceWindows> inlineWindows;
+  op->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+    if (nested != op.getOperation() &&
+        sim::has<sim::metadata::RandomConstraintBlock>(nested))
+      return WalkResult::skip();
+    if (auto callee = sim::get<sim::metadata::CalleeReadCaptures>(nested))
+      for (Attribute path : callee)
+        if (Value value = values.lookup(cast<StringAttr>(path).getValue()))
+          inlineWindows[value].push_back({0, UINT64_MAX});
+    if (std::optional<StaticReadWindow> window = getStaticReadWindow(nested);
+        window && window->reference) {
+      inlineWindows[window->reference].push_back(
+          {window->offset, window->width});
+      return WalkResult::skip();
+    }
+    if (auto path = nested->getAttrOfType<StringAttr>("referenced_path"))
+      if (Value value = values.lookup(path.getValue()))
+        inlineWindows[value].push_back({0, UINT64_MAX});
+    return WalkResult::advance();
+  });
   for (auto &[read, windows] : sensitivityReadWindows)
-    if (isInput(read))
-      savedWindows[read] = windows;
+    if (isInput(read)) {
+      auto found = inlineWindows.find(read);
+      if (found != inlineWindows.end())
+        llvm::append_range(savedWindows[read], found->second);
+      else
+        savedWindows[read] = windows;
+    }
   sensitivityReadWindows = std::move(savedWindows);
   virtualInterfaceReadSensitivity.remove_if(dropped(savedInterfaceReads));
   return result;

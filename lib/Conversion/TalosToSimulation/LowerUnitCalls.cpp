@@ -301,12 +301,14 @@ void UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
   // instance its handle selects.
   auto wholeWrites =
       sim::get<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call);
+  auto methodReads = sim::get<sim::metadata::CalleeMethodReads>(call);
   auto writes = [](ArrayAttr keys, Attribute key) {
     return keys && llvm::is_contained(keys, key);
   };
   for (Attribute key : reads) {
     if (implicitSensitivity &&
-        (writes(methodWrites, key) || writes(wholeWrites, key)))
+        (writes(methodWrites, key) || writes(wholeWrites, key) ||
+         writes(methodReads, key)))
       continue;
     forEachVirtualInterfaceInstanceMember(key, location, [&](Value member) {
       recordSensitivity(member);
@@ -3214,9 +3216,13 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   // 9.2.2.2.1(b): what a called function writes is not an input of
   // always_comb or always_latch. A variable it writes only in part stays one
   // for its other parts (11.5.3).
+  // Nor is what only method calls of objects in the function read (9.2.2.2.1).
+  llvm::StringSet<> methodReads =
+      pathSet(sim::get<sim::metadata::CalleeMethodReads>(op));
   auto excludedRead = [&](StringRef path) {
-    return excludeWrittenSensitivity && writtenCaptures.contains(path) &&
-           !partWrittenCaptures.contains(path);
+    return excludeWrittenSensitivity && (methodReads.contains(path) ||
+                                         (writtenCaptures.contains(path) &&
+                                          !partWrittenCaptures.contains(path)));
   };
   if (!virtualCallees)
     for (const auto &read : readCaptures) {
