@@ -1470,6 +1470,46 @@ static bool isPathExpression(Operation *op) {
              semantic::SVRangeSelectExpressionOp>(op);
 }
 
+void replaceInvalidVariableUses(Operation *root,
+                                function_ref<bool(Operation *)> isInvalid,
+                                Builder &builder) {
+  SmallVector<semantic::SVDisableSoftConstraintOp> disables;
+  root->walk([&](semantic::SVDisableSoftConstraintOp disable) {
+    if (disable != root && isInvalid(getChildren(disable).front()))
+      disables.push_back(disable);
+  });
+  for (semantic::SVDisableSoftConstraintOp disable : disables) {
+    disable->getBlock()->getOperations().insert(
+        disable->getIterator(),
+        create(semantic::SVConstraintListOp::getOperationName(),
+               disable.getLoc(), disable->getAttr("node_id"), {}, {}));
+    disable->erase();
+  }
+  SmallVector<semantic::SVDistExpressionOp> distributions;
+  root->walk([&](semantic::SVDistExpressionOp dist) {
+    WalkResult invalid = getChildren(dist).front()->walk([&](Operation *node) {
+      return isInvalid(node) ? WalkResult::interrupt() : WalkResult::advance();
+    });
+    if (invalid.wasInterrupted())
+      distributions.push_back(dist);
+  });
+  for (semantic::SVDistExpressionOp dist : distributions) {
+    Operation *value = getChildren(dist).front();
+    Operation *comparison = create(
+        semantic::SVBinaryExpressionOp::getOperationName(), dist.getLoc(),
+        dist->getAttr("node_id"),
+        {builder.getNamedAttr("semantic_type", dist->getAttr("semantic_type")),
+         builder.getNamedAttr("is_signed", builder.getBoolAttr(false)),
+         builder.getNamedAttr(
+             "operator_kind",
+             semantic::SVBinaryOperatorAttr::get(
+                 builder.getContext(), semantic::SVBinaryOperator::Equality))},
+        {value->clone(), value->clone()});
+    dist->getBlock()->getOperations().insert(dist->getIterator(), comparison);
+    dist->erase();
+  }
+}
+
 bool selectsMissingElement(
     Operation *member,
     function_ref<std::optional<APSInt>(Operation *)> evaluate) {

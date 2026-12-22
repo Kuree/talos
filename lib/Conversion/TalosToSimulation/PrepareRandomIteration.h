@@ -141,6 +141,14 @@ void replaceInvalidRandomContainerReads(
     llvm::function_ref<std::optional<llvm::APSInt>(mlir::Operation *)> evaluate,
     mlir::Builder &builder);
 
+/// Replace the constraints that need a random variable but name one for whose
+/// read `isInvalid` holds: a distribution by a comparison, whose evaluation is
+/// the same error, and disable soft by nothing.
+void replaceInvalidVariableUses(
+    mlir::Operation *root,
+    llvm::function_ref<bool(mlir::Operation *)> isInvalid,
+    mlir::Builder &builder);
+
 /// Whether the path of a member access selects an element at a constant index
 /// that a fixed array does not have. The read is an evaluation error.
 bool selectsMissingElement(

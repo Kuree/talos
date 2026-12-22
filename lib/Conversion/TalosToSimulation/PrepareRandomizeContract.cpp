@@ -3534,6 +3534,24 @@ bool DesignPreparation::freezeRandomizeContract(
       }
     }
   }
+  // An object that is not there has no variables to order, to distribute or to
+  // discard soft constraints of.
+  for (Operation *root : constraintRoots) {
+    randomValueOwner = getNestedConstraintOwner(root);
+    root->walk([&](semantic::SVSolveBeforeConstraintOp solve) {
+      int64_t beforeCount = solve.getSolveCount();
+      int64_t afterCount = solve.getAfterCount();
+      for (auto [index, operand] : llvm::enumerate(getChildren(solve)))
+        if (readsNoObject(operand)) {
+          --(static_cast<int64_t>(index) < solve.getSolveCount() ? beforeCount
+                                                                 : afterCount);
+          operand->erase();
+        }
+      solve.setSolveCount(beforeCount);
+      solve.setAfterCount(afterCount);
+    });
+    replaceInvalidVariableUses(root, readsNoObject, builder);
+  }
   for (Operation *root : constraintRoots) {
     randomValueOwner = getNestedConstraintOwner(root);
     if (randomValueOwner)
@@ -3809,7 +3827,11 @@ bool DesignPreparation::freezeRandomizeContract(
                     before->getAttrOfType<SymbolRefAttr>("referenced_symbol");
                 auto afterSymbol =
                     after->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-                if (beforeSymbol && beforeSymbol == afterSymbol) {
+                // Members of two objects have one symbol. Lowering compares
+                // the variables that they are.
+                if (beforeSymbol && beforeSymbol == afterSymbol &&
+                    !isa<semantic::SVMemberAccessExpressionOp>(before) &&
+                    !isa<semantic::SVMemberAccessExpressionOp>(after)) {
                   emitError(getSemanticLocation(solve))
                       << "solve before cannot order a property before itself";
                   invalid = true;

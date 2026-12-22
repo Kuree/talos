@@ -1482,7 +1482,6 @@ LogicalResult RandomizeLowering::planOrdering() {
     }
     WalkResult result =
         root->walk([&](semantic::SVSolveBeforeConstraintOp solve) {
-          hasSolveBefore = true;
           auto solveCountAttr =
               solve->getAttrOfType<IntegerAttr>("solve_count");
           auto afterCountAttr =
@@ -1499,8 +1498,8 @@ LogicalResult RandomizeLowering::planOrdering() {
           }
           uint64_t solveCount = solveCountAttr.getValue().getZExtValue();
           uint64_t afterCount = afterCountAttr.getValue().getZExtValue();
-          if (solveCount == 0 || afterCount == 0 ||
-              solveCount > operands.size() ||
+          hasSolveBefore |= solveCount != 0 && afterCount != 0;
+          if (solveCount > operands.size() ||
               afterCount != operands.size() - solveCount) {
             emitError(getSemanticLocation(solve))
                 << "solve before has inconsistent operand counts";
