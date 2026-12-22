@@ -139,6 +139,46 @@ module {
 
 // -----
 
+// A store through a formal of a spawned process (IEEE 1800-2023 9.3.2) reaches
+// the window the spawn captures: the low byte of `target`. Its high byte and
+// all of `idle` stay X.
+
+!c = !simulation.context
+!l8 = !simulation.logic<8>
+!l16 = !simulation.logic<16>
+!r8 = !simulation.ref<!l8>
+!r16 = !simulation.ref<!l16>
+module {
+  simulation.design @spawned {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !l16 design
+    simulation.storage.decl 1 in 0 : !l8 design
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
+    simulation.code_unit.decl 2 in 0 fork hierarchy "top.child"
+    simulation.func @child(%ctx: !c {simulation.capture_kind = 0 : i32},
+                           %r: !r8 {simulation.capture_kind = 1 : i32})
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64}> {
+      %v = simulation.logic.constant 1 : i8, 0 : i8 : !l8
+      simulation.ref.store %v to %r : !l8, !r8
+      simulation.return
+    }
+    simulation.func @step(%ctx: !c {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
+      %target = simulation.context.storage %ctx[0] : !r16
+      %low = simulation.ref.extract %target from 0 : !r16 -> !r8
+      %p = simulation.spawn @child(%ctx, %low) : !c, !r8 -> !simulation.process
+      simulation.return
+    }
+  }
+}
+
+// CHECK-LABEL: steady-unknown @spawned
+// CHECK-NEXT: root 0: [8,16)
+// CHECK-NEXT: root 1: [0,8)
+// CHECK-NOT: root
+
+// -----
+
 // A write the analysis cannot attribute may store a known value anywhere.
 
 !c = !simulation.context

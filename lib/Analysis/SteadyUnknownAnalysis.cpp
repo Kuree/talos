@@ -529,7 +529,7 @@ struct Inputs {
   DenseMap<Value, Operation *> slots;
   /// Tracked roots by descriptor, with their initially known state bits.
   DenseMap<uint64_t, APInt> roots;
-  /// Direct and task calls by callee.
+  /// Direct calls, task calls and spawns by callee.
   llvm::StringMap<SmallVector<Operation *, 2>> callers;
   /// Some write could not be attributed.
   bool top = false;
@@ -577,6 +577,9 @@ struct Inputs {
                                                  : Value();
     if (auto task = dyn_cast<sim::SimTaskCallOp>(call))
       return index < task.getArguments().size() ? task.getArguments()[index]
+                                                : Value();
+    if (auto spawn = dyn_cast<sim::SimSpawnOp>(call))
+      return index < spawn.getOperands().size() ? spawn.getOperands()[index]
                                                 : Value();
     return Value();
   }
@@ -1343,6 +1346,8 @@ SteadyUnknownAnalysis::compute(sim::SimDesignOp design) {
         inputs.callers[call.getCallee()].push_back(op);
       else if (auto task = dyn_cast<sim::SimTaskCallOp>(op))
         inputs.callers[task.getCallee()].push_back(op);
+      else if (auto spawn = dyn_cast<sim::SimSpawnOp>(op))
+        inputs.callers[spawn.getCallee()].push_back(op);
       else if (auto allocation = dyn_cast<sim::SimRefAllocOp>(op))
         // A slot starts from its initializer, which its allocation writes.
         (void)shapeState(
