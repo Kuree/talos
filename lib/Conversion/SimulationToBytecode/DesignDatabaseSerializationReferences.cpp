@@ -86,14 +86,16 @@ LogicalResult DesignDatabaseSerializer::resolveObjectRefs() {
                       eventArrayStorage.contains(storage) ||
                       staticLocalBindings.contains(storage.getId())))
         lexicallyAnchoredObjectIndices.insert(static_cast<uint32_t>(index));
-    auto codeUnitParent = [&](sim::SimVPIObjectAnchorOp anchor) {
+    // Whether the scope that holds the storage of a named event declares it.
+    auto declaredByScope = [&](sim::SimVPIObjectAnchorOp anchor) {
       auto parent =
           anchor.getParentAttr()
               ? anchorsBySymbol.lookup(anchor.getParentAttr().getValue())
               : sim::SimVPIObjectAnchorOp{};
       return parent && parent.getBackingAttr() &&
              parent.getBackingAttr().getKind() ==
-                 sim::VPIObjectBackingKind::CodeUnit;
+                 sim::VPIObjectBackingKind::Scope &&
+             !sim::has<sim::metadata::VpiStatementScope>(anchor);
     };
     for (sim::SimVPIObjectAnchorOp anchor : anchors) {
       sim::VPIObjectBackingAttr backing = anchor.getBackingAttr();
@@ -135,24 +137,17 @@ LogicalResult DesignDatabaseSerializer::resolveObjectRefs() {
         }
         uint32_t index = found->second;
         anchorRefs[anchor] = {TableKind::Object, index, objects[index].vpiKind};
-        auto parent =
-            anchor.getParentAttr()
-                ? anchorsBySymbol.lookup(anchor.getParentAttr().getValue())
-                : sim::SimVPIObjectAnchorOp{};
-        const bool inLexicalScope =
-            parent &&
-            (parent.getVpiKind() == uint32_t(VPIObjectKind::GenScope) ||
-             parent.getVpiKind() == uint32_t(VPIObjectKind::Package));
         // The storage itself is public. Its source anchor determines lexical
         // containment for declarations outside their physical instance: a
-        // package or generate variable, or a named event there or static in a
-        // task, function or block, whose storage is in the enclosing module.
+        // package or generate variable, or a static named event of a task,
+        // function or block, whose storage is in the enclosing module. That
+        // module lists its own event with the rest of its storage.
         if (vpiObjectSetContains(VPIObjectSetID::DataVariableObjects,
                                  anchor.getVpiKind()) ||
-            (anchor.getVpiKind() ==
-                 static_cast<uint32_t>(VPIObjectKind::NamedEvent) &&
-             (codeUnitParent(anchor) || inLexicalScope ||
-              sim::has<sim::metadata::VpiStatementScope>(anchor)))) {
+            anchor.getVpiKind() ==
+                static_cast<uint32_t>(VPIObjectKind::NamedEvent)) {
+          if (declaredByScope(anchor))
+            continue;
           objects[index].caps |= TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR;
           anchoredVariableStorageIDs.insert(id);
         }
