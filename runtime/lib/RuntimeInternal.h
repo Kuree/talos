@@ -696,6 +696,13 @@ struct EvaluatingComputedWait {
   uint32_t clause = 0;
 };
 
+// Orders a final procedure after all other work of the final phase: assertion
+// reports and what an earlier final procedure scheduled, such as a $strobe. No
+// scheduled event may remain once the final procedures have run (IEEE
+// 1800-2023 9.2.3).
+inline constexpr uint32_t kFinalProcedureOrderingRegion =
+    TALOS_RT_REGION_POSTPONED + 2;
+
 struct ScheduledProcess {
   talos_rt_process_instance_v1 *instance = nullptr;
   std::vector<talos_rt_process_instance_v1 *> callers;
@@ -755,6 +762,8 @@ struct ScheduledProcess {
   bool postObserved() const {
     return observedResumption == ObservedResumption::Post;
   }
+  // See kFinalProcedureOrderingRegion.
+  bool finalProcedure = false;
   bool started = false;
   bool urgent = false;
   bool prioritySignal = false;
@@ -1398,6 +1407,8 @@ struct ScheduledDesignTask {
   bool prioritySignal = false;
   bool explicitlySuspended = false;
   bool computedObserverWaitRegistered = false;
+  // See kFinalProcedureOrderingRegion.
+  bool finalProcedure = false;
   uint64_t vpiSourceCallID = 0;
   // See ScheduledProcess::computedExtraReads.
   std::vector<std::vector<uint64_t>> computedExtraReads;

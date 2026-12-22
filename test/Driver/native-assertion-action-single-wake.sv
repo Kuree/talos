@@ -7,6 +7,8 @@
 // not run a second time for a change that compiled code has delivered, on the
 // clock of the compiled loop, on a wire, or on a variable that is written by
 // two processes merged into one body.
+// The attempt of the last clock edge passes at the end of simulation, before the
+// final procedure (16.12.2, 9.2.3).
 module dut;
   bit clk, enable, pin;
   int direct, changes, steps, passes, writes, rises;
@@ -43,4 +45,4 @@ check:
              direct, changes, writes, rises, steps, passes);
 endmodule
 
-// CHECK: direct=10 gated=10 writes=10 rises=5 steps=3 passes=9
+// CHECK: direct=10 gated=10 writes=10 rises=5 steps=3 passes=10

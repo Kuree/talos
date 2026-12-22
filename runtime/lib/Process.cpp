@@ -1470,6 +1470,8 @@ static uint32_t schedulerOrderingRegion(const talos_rt_context &context,
                                         bool signalResume) {
   if (signalResume && isSlotFinalNativeWait(context, process))
     return TALOS_RT_REGION_POSTPONED;
+  if (process.finalProcedure)
+    return kFinalProcedureOrderingRegion;
   return process.queuedRegion == TALOS_RT_REGION_POSTPONED
              ? TALOS_RT_REGION_POSTPONED + 1
              : process.queuedRegion;
@@ -2725,6 +2727,10 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
     process.prioritySignal = (flags & TALOS_RT_SCHEDULE_PRIORITY_SIGNAL) != 0;
     context->scheduledFinalProcessPresent |= phase == 1;
     process.homeRegion = homeRegion;
+    // Detached final processes are the assertion coordinators.
+    process.finalProcedure = (flags & (TALOS_RT_SCHEDULE_FINAL |
+                                       TALOS_RT_SCHEDULE_DETACHED_CONTROLS)) ==
+                             TALOS_RT_SCHEDULE_FINAL;
     process.queuedRegion = homeRegion;
     process.scheduleRank = initialRank;
     if (context->execution && (context->execution->flags &
@@ -2756,7 +2762,9 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
         context->dormantNativeFinals.insert(token);
       else if (phase == (context->schedulerRunningFinals ? 1u : 0u))
         context->nativePollCandidates.insert(token);
-      if ((flags & TALOS_RT_SCHEDULE_DETACHED_CONTROLS) == 0)
+      // A final procedure goes last and holds nothing back.
+      if ((flags & TALOS_RT_SCHEDULE_DETACHED_CONTROLS) == 0 &&
+          !context->scheduledProcesses.back().finalProcedure)
         talos_rt_register_unstarted_actor(context, phase,
                                           kNativeLogicalProcessTag | token);
       if (context->scheduledProcesses.back().programOwner)
@@ -4611,10 +4619,25 @@ void enterFinalPhaseUnlocked(talos_rt_context *context) noexcept {
       pending, kSchedulerFinishConsumedByFinals, std::memory_order_relaxed);
 }
 
+// Whether the running process is a final procedure, or is not known.
+static bool runsFinalProcedureUnlocked(talos_rt_context *context) {
+  uint64_t active = context->activeLogicalProcessToken;
+  for (const ScheduledProcess &process : context->scheduledProcesses)
+    if ((TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | process.token) == active)
+      return process.finalProcedure;
+  // A running bytecode process is not in the list of scheduled ones.
+  if (const ScheduledDesignTask *task = context->activeDesignTask)
+    return task->finalProcedure;
+  return true;
+}
+
 static void requestExplicitFinishUnlocked(talos_rt_context *context,
                                           uint32_t verbosity,
                                           talos_rt_status status) {
-  if (context->schedulerRunningFinals)
+  // Only a finish from within a final procedure ends the simulation at once
+  // (IEEE 1800-2023 9.2.3). The action of an assertion still unfinished at the
+  // end runs before the final procedures and does not stop them.
+  if (context->schedulerRunningFinals && runsFinalProcedureUnlocked(context))
     context->schedulerFinalsAborted = true;
   context->schedulerFinishRequested.store(1, std::memory_order_relaxed);
   context->nativePeriodicTerminationRequested = 1;

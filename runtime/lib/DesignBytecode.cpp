@@ -5790,8 +5790,8 @@ TALOS_RT_FEATURE_HELPER bool classifyDirectDesignReadyCohortMember(
   // the exact selector during root startup, when thousands of them coexist.
   // Restrict this case to Active, which precedes every other home region.
   if (!task.started && task.suspendKind == TALOS_RT_SUSPEND_NONE &&
-      task.queuedRegion == TALOS_RT_REGION_ACTIVE && !task.signalTriggered &&
-      !task.signalLatch) {
+      task.queuedRegion == TALOS_RT_REGION_ACTIVE && !task.finalProcedure &&
+      !task.signalTriggered && !task.signalLatch) {
     entry = {task.id, TALOS_RT_REGION_ACTIVE, talos_rt_scheduler_rank(task),
              task.insertionSequence};
     return true;

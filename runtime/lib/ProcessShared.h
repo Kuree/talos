@@ -356,6 +356,8 @@ inline uint32_t designTaskOrderingRegion(const ScheduledDesignTask &task,
   if (signalResume &&
       talos_rt_is_slot_final_clock_occurrence_wait(designTaskCurrentWait(task)))
     return TALOS_RT_REGION_POSTPONED;
+  if (task.finalProcedure)
+    return kFinalProcedureOrderingRegion;
   return task.queuedRegion == TALOS_RT_REGION_POSTPONED
              ? TALOS_RT_REGION_POSTPONED + 1
              : task.queuedRegion;

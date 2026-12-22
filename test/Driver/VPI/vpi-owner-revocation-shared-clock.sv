@@ -17,7 +17,9 @@
 // CHECK-NEXT: pin=0 t=15
 // CHECK-NEXT: pin=1 t=25
 // CHECK-NEXT: pin=0 t=25
-// CHECK-NEXT: edges=3 writes=3 rises=3 falls=3 passes=2
+// The attempt still open at the end is a weak pass (16.12.2), whose action
+// runs before the final procedure.
+// CHECK-NEXT: edges=3 writes=3 rises=3 falls=3 passes=3
 // CHECK-NOT: {{.}}
 
 //--- design.sv

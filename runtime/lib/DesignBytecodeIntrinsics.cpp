@@ -3643,6 +3643,10 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       talos_rt_invalidate_design_ready_cohort(context);
       task.id = id;
       task.phase = (callee.flags & TALOS_RT_DESIGN_FUNCTION_FINAL) != 0 ? 1 : 0;
+      // Detached final tasks are the assertion coordinators.
+      task.finalProcedure =
+          task.phase == 1 &&
+          (signature.flags & TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS) == 0;
       task.homeRegion = functionHomeRegion(callee);
       if (signature.id == TALOS_RT_INTRINSIC_V1_SPAWN_INHERIT_HOME) {
         if (!talos_rt_is_process_home_region(context->activeHomeRegion))
@@ -3672,8 +3676,10 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
           context->scheduledDesignTaskIndices[scheduledID] =
               context->scheduledDesignTasks.size() - 1;
           context->designPollCandidates.insert(scheduledID);
+          // A final procedure goes last and holds nothing back.
           if ((signature.flags & TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS) ==
-              0)
+                  0 &&
+              !context->scheduledDesignTasks.back().finalProcedure)
             talos_rt_register_unstarted_actor(
                 context, context->scheduledDesignTasks.back().phase,
                 scheduledID);
