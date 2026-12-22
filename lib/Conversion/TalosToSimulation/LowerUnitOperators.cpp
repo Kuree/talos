@@ -2602,27 +2602,6 @@ UnitLowering::elementPlanes(Value element, Location location) {
                                                       *scalar, restored)};
 }
 
-/// Whether an expression is an array whose singular elements are signed.
-static bool hasSignedArrayElements(Operation *expression) {
-  auto attribute = expression->getAttrOfType<TypeAttr>("semantic_type");
-  Type type = attribute ? attribute.getValue() : Type{};
-  bool array = false;
-  while (type) {
-    Type element =
-        TypeSwitch<Type, Type>(type)
-            .Case<semantic::RangedUnpackedArrayType,
-                  semantic::UnpackedArrayType, semantic::DynArrayType,
-                  semantic::QueueType, semantic::AssocArrayType>(
-                [](auto collection) { return collection.getElementType(); })
-            .Default(Type{});
-    if (!element)
-      break;
-    array = true;
-    type = element;
-  }
-  return array && isSignedSemanticType(type);
-}
-
 FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
@@ -2724,9 +2703,9 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
                                  *scalar)
         .getResult();
   };
-  // An element of an array has its own width. It extends its sign when the
-  // other operand is signed too (11.8.2).
-  bool signedElement = false;
+  // The operands have one common type (11.8.2, Table 11-21): the frontend has
+  // converted all but the elements of arrays, which are signed if it is.
+  bool signedSelector = isSignedNode(children.front());
   std::function<LogicalResult(Value, Location)> addCandidate =
       [&](Value candidate, Location itemLocation) -> LogicalResult {
     // An assertion samples an array of state element by element.
@@ -2798,7 +2777,7 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
           builder, itemLocation, elementType, candidate, index);
       FailureOr<Value> elementEqual =
           compare(element, sim::CompareKind::WildEq, arith::CmpIPredicate::eq,
-                  itemLocation, signedElement);
+                  itemLocation, signedSelector);
       if (failed(elementEqual))
         return failure();
       Value next = combine(accumulator, *elementEqual, false, itemLocation);
@@ -2819,7 +2798,7 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
             FailureOr<Value> equal =
                 compare(readElement(candidate, index, itemLocation),
                         sim::CompareKind::WildEq, arith::CmpIPredicate::eq,
-                        itemLocation, signedElement);
+                        itemLocation, signedSelector);
             if (failed(equal))
               return failure();
             return SmallVector<Value>{
@@ -2832,7 +2811,7 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
     }
     FailureOr<Value> equal =
         compare(candidate, sim::CompareKind::WildEq, arith::CmpIPredicate::eq,
-                itemLocation, signedElement);
+                itemLocation, signedSelector);
     if (failed(equal))
       return failure();
     matched = combine(matched, *equal, false, itemLocation);
@@ -2865,7 +2844,6 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
         emitError(itemLocation) << "malformed inside range inventory";
         return failure();
       }
-      bool signedSelector = isSignedNode(children.front());
       auto atLeast = [&](Value low) {
         return compare(
             low, signedSelector ? sim::CompareKind::SGE : sim::CompareKind::UGE,
@@ -2932,8 +2910,6 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
       matched = combine(matched, inRange, false, itemLocation);
       continue;
     }
-    signedElement =
-        isSignedNode(children.front()) && hasSignedArrayElements(item);
     FailureOr<Value> candidate = lowerExpression(item);
     if (failed(candidate) || failed(addCandidate(*candidate, itemLocation)))
       return failure();

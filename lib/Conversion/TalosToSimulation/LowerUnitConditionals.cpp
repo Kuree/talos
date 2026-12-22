@@ -1252,6 +1252,10 @@ UnitLowering::lowerCaseLabel(Value selector, Type selectorType,
                             ? Type{}
                             : sim::getPackedScalarType(selectorType);
   bool selectorLogic = selectorScalar && isa<sim::LogicType>(selectorScalar);
+  // The frontend has converted the labels to the type of the selector (12.5),
+  // except the elements of an array in a case-inside statement.
+  bool signedElement = condition == semantic::SVCaseCondition::Inside &&
+                       isSignedNode(selectorNode);
   auto compareValue =
       [&](Value candidate, sim::CompareKind logicKind,
           arith::CmpIPredicate integerKind) -> FailureOr<Value> {
@@ -1261,7 +1265,7 @@ UnitLowering::lowerCaseLabel(Value selector, Type selectorType,
     if (selectorFloat)
       return compareFloatMember(selector, candidate, integerKind, location);
     FailureOr<Value> normalized =
-        convert(candidate, selectorType, false, location);
+        convert(candidate, selectorType, signedElement, location);
     if (failed(normalized))
       return failure();
     if (selectorString) {

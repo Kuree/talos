@@ -657,6 +657,8 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
       expanded->setAttr("item_count", builder.getI64IntegerAttr(count));
       expanded->getRegion(0).push_back(new Block());
       Block &body = expanded->getRegion(0).front();
+      auto comparisonType =
+          children.front()->getAttrOfType<TypeAttr>("semantic_type");
       children.front()->moveBefore(&body, body.end());
       for (const Member &member : members) {
         if (member.dimensions.empty()) {
@@ -697,6 +699,27 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
             literal.addRegion()->push_back(new Block());
             selectionBody->push_back(Operation::create(literal));
             selected = Operation::create(selection);
+          }
+          // A narrower element extends its sign if the type common to all
+          // operands is signed (11.8.2).
+          if (comparisonType &&
+              isSignedSemanticType(comparisonType.getValue()) &&
+              getSemanticPackedWidth(member.dimensions.back().element) <
+                  getSemanticPackedWidth(comparisonType.getValue())) {
+            OperationState conversion(
+                member.expression->getLoc(),
+                semantic::SVConversionExpressionOp::getOperationName());
+            conversion.addAttribute("node_id", inside->getAttr("node_id"));
+            conversion.addAttribute("semantic_type", comparisonType);
+            conversion.addAttribute("is_implicit", builder.getBoolAttr(true));
+            if (sim::has<sim::metadata::RandomFunctionExpression>(inside))
+              conversion.addAttribute(
+                  sim::metadata::RandomFunctionExpression::getNameStr(),
+                  builder.getUnitAttr());
+            Block *conversionBody = new Block();
+            conversion.addRegion()->push_back(conversionBody);
+            conversionBody->push_back(selected);
+            selected = Operation::create(conversion);
           }
           body.push_back(selected);
           // Stop before incrementing the final endpoint, including
