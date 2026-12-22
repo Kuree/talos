@@ -1400,6 +1400,9 @@ private:
   /// names; false when its window is not known.
   bool recordImplicitMemberWrite(::mlir::Value reference, unsigned ordinal,
                                  bool nonblocking);
+  /// Records a write to a part of an untagged union of a variable, reached by
+  /// value, by the exact bits it names; false for another target.
+  bool recordUnionPartWrite(const CapturedLValue &target, bool nonblocking);
   /// Records a variable, or a part of it, that holds a dynamic array and that
   /// the process replaces whole or changes with a built-in method.
   void recordWholeContainerWrite(::mlir::Value reference, bool nonblocking);
@@ -1703,6 +1706,8 @@ private:
   /// Set while writing an aggregate back after one member changed, when that
   /// member's window is already recorded as written.
   bool memberWriteRecorded = false;
+  /// Set while a write is lowered whose exact bits are recorded already.
+  bool writtenBitsRecorded = false;
   /// Whether a write is loading the destination it updates.
   bool writingCapturedLValue = false;
   /// Whether the target of a plain assignment, which only writes it, is

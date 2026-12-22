@@ -2192,7 +2192,7 @@ UnitLowering::ReferenceWindow UnitLowering::getReferenceWindow(Value value) {
 }
 
 void UnitLowering::recordImplicitWrite(Value value, bool nonblocking) {
-  if (!observedWrites || !value)
+  if (!observedWrites || !value || writtenBitsRecorded)
     return;
   // Match a write through a view with reads of the captured declaration-level
   // reference.
@@ -2240,6 +2240,8 @@ bool UnitLowering::namesSameProperty(Value left, Value right) const {
 bool UnitLowering::recordImplicitMemberWrite(Value reference,
                                              unsigned ordinal,
                                              bool nonblocking) {
+  if (writtenBitsRecorded)
+    return true;
   if (!observedWrites || !reference)
     return false;
   // A union is one piece of storage that each member names (IEEE 1800-2023
@@ -2259,6 +2261,60 @@ bool UnitLowering::recordImplicitMemberWrite(Value reference,
     return false;
   (*observedWrites)[window.root].push_back(
       {window.offset + member->first, *width});
+  if (nonblocking)
+    observedNonblockingWrites.insert(window.root);
+  return true;
+}
+
+bool UnitLowering::recordUnionPartWrite(const CapturedLValue &target,
+                                        bool nonblocking) {
+  if (!observedWrites || writtenBitsRecorded ||
+      (nonblocking && !observeNonblockingWrites))
+    return false;
+  SmallVector<const CapturedLValue *> levels;
+  bool inUnion = false;
+  const CapturedLValue *level = &target;
+  for (; level->kind != CapturedLValue::Kind::Reference;
+       level = &level->children.front()) {
+    if (level->children.size() != 1)
+      return false;
+    levels.push_back(level);
+    if (auto choice =
+            dyn_cast<sim::UnpackedUnionType>(level->children.front().type))
+      inUnion |= !choice.getIsTagged();
+  }
+  if (!inUnion || !level->reference ||
+      !isa<sim::RefType>(level->reference.getType()))
+    return false;
+  ReferenceWindow window = getReferenceWindow(level->reference);
+  if (!isa<sim::RefType>(window.root.getType()))
+    return false;
+  // The longest static prefix (IEEE 1800-2023 11.5.3) ends at the first select
+  // with a dynamic index. A tagged union is written with its tag.
+  if (window.width == sim::getElementStorageSpan(level->reference.getType()))
+    for (const CapturedLValue *part : llvm::reverse(levels)) {
+      Type parent = part->children.front().type;
+      if (part->kind == CapturedLValue::Kind::PackedValueSlice) {
+        std::optional<unsigned> width = sim::getPackedWidth(part->type);
+        if (part->index || part->padding || !width)
+          break;
+        window.offset += part->lowBit;
+        window.width = *width;
+        continue;
+      }
+      auto choice = dyn_cast<sim::UnpackedUnionType>(parent);
+      if (part->kind != CapturedLValue::Kind::AggregateElement ||
+          (choice && choice.getIsTagged()))
+        break;
+      auto member =
+          sim::getAggregateProvenanceSubelement(parent, part->ordinal);
+      std::optional<uint64_t> width = sim::getProvenanceSpan(part->type);
+      if (!member || !width)
+        break;
+      window.offset += member->first;
+      window.width = *width;
+    }
+  (*observedWrites)[window.root].push_back({window.offset, window.width});
   if (nonblocking)
     observedNonblockingWrites.insert(window.root);
   return true;
