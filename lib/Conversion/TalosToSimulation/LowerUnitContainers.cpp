@@ -971,7 +971,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   auto evaluateClause = [&](StringRef path, Value element,
                             Value index) -> FailureOr<Value> {
     bindIterator(path, element, sourceIndex(index));
-    return clause ? lowerExpression(clause) : FailureOr<Value>(element);
+    return clause ? lowerWithClause(clause) : FailureOr<Value>(element);
   };
 
   if (method == ArrayMethod::Sum || method == ArrayMethod::Product ||
@@ -2231,7 +2231,7 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
           builder, location, arrayType.getKeyType(), orderedKeys, index);
       values[path] = item;
       iteratorIndices[path] = itemKey;
-      FailureOr<Value> mapped = lowerExpression(children.front());
+      FailureOr<Value> mapped = lowerWithClause(children.front());
       if (failed(mapped))
         return failure();
       FailureOr<Value> converted =

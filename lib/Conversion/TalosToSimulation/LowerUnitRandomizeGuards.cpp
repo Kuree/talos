@@ -163,8 +163,8 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   }
   SmallVector<Operation *> operands = arithmetic->operands(expression);
   // An array method's with clause reads its iterator, which only lowering the
-  // whole call binds, so state it captures is one value. Only the array is read
-  // whatever the iterator is, and may be one that cannot be read.
+  // whole call binds. Only the array is read whatever the iterator is; the
+  // errors of the clause are collected as the call evaluates it.
   if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
       call && call.getHasIteratorExpression()) {
     if (candidate) {
@@ -910,6 +910,60 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           expressionCaptures.erase(input);
       }
     });
+    // The clause is evaluated for each element, where it may read through a
+    // null handle or an index out of range like any other expression (18.5.12).
+    // Any such error makes the whole call one.
+    Value clauseErrors;
+    auto lowerReduction =
+        [&](semantic::SVCallExpressionOp call) -> FailureOr<Value> {
+      Operation *clause = getChildren(call).front();
+      auto cell = sim::SimRefAllocOp::create(
+          builder, location,
+          sim::RefType::get(function.getContext(), builder.getI1Type()),
+          guardConstant(true));
+      auto evaluate = [&]() -> FailureOr<Value> {
+        // What the clause reads belongs to one element.
+        auto savedState = std::move(safeStateValues);
+        auto savedRawState = std::move(safeRawStateValues);
+        auto savedArithmetic = std::move(safeArithmeticValues);
+        auto savedRawArithmetic = std::move(safeRawArithmeticValues);
+        auto savedInputMasks = std::move(argumentInputMasks);
+        auto clear = [&] {
+          safeStateValues.clear();
+          safeRawStateValues.clear();
+          safeArithmeticValues.clear();
+          safeRawArithmeticValues.clear();
+          argumentInputMasks.clear();
+        };
+        clear();
+        auto restore = llvm::scope_exit([&] {
+          safeStateValues = std::move(savedState);
+          safeRawStateValues = std::move(savedRawState);
+          safeArithmeticValues = std::move(savedArithmetic);
+          safeRawArithmeticValues = std::move(savedRawArithmetic);
+          argumentInputMasks = std::move(savedInputMasks);
+        });
+        auto element = safeConstraintValue(clause);
+        if (failed(element))
+          return failure();
+        if (!matchPattern(element->errors, m_One())) {
+          Value earlier = sim::SimRefLoadOp::create(builder, location, cell);
+          sim::SimRefStoreOp::create(builder, location,
+                                     guardAnd(earlier, element->errors), cell);
+        }
+        return element->value;
+      };
+      unit.clauseEvaluators[clause] = evaluate;
+      auto value = unit.lowerExpression(call);
+      unit.clauseEvaluators.erase(clause);
+      if (failed(value))
+        return failure();
+      if (cell->use_empty())
+        cell->erase();
+      else
+        clauseErrors = sim::SimRefLoadOp::create(builder, location, cell);
+      return value;
+    };
     auto lowerUncachedExpression = [&]() -> FailureOr<Value> {
       SmallVector<std::pair<Operation *, Value>> references;
       auto restore = llvm::scope_exit([&] {
@@ -952,6 +1006,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
               *converted);
         }
       }
+      auto method = dyn_cast<semantic::SVCallExpressionOp>(expression);
+      if (method && method.getHasIteratorExpression())
+        return lowerReduction(method);
       return unit.lowerExpression(expression);
     };
     auto lowerEvaluatedExpression = [&]() -> FailureOr<Value> {
@@ -1021,6 +1078,8 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       if (failed(lowered))
         return failure();
       result = *lowered;
+      if (clauseErrors)
+        requireSafeRead(clauseErrors);
     } else {
       Block *read = unit.addBlock();
       Block *invalid = unit.addBlock();
@@ -1030,13 +1089,27 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                                invalid, ValueRange{});
       unit.setCurrent(invalid);
       Value dummy = createDefaultValue(builder, location, *resultType);
-      cf::BranchOp::create(builder, location, done, ValueRange{dummy});
+      auto skip =
+          cf::BranchOp::create(builder, location, done, ValueRange{dummy});
       unit.setCurrent(read);
       FailureOr<Value> lowered = lowerEvaluatedExpression();
       if (failed(lowered))
         return failure();
-      cf::BranchOp::create(builder, location, done, ValueRange{*lowered});
+      auto leave =
+          cf::BranchOp::create(builder, location, done, ValueRange{*lowered});
+      if (clauseErrors) {
+        Value readable = done->addArgument(builder.getI1Type(), location);
+        // Without the read, the operands already carry the error.
+        OpBuilder before(skip);
+        Value none = arith::ConstantOp::create(before, location,
+                                               before.getBoolAttr(true));
+        skip.getDestOperandsMutable().append(none);
+        leave.getDestOperandsMutable().append(clauseErrors);
+        clauseErrors = readable;
+      }
       unit.setCurrent(done);
+      if (clauseErrors)
+        requireSafeRead(clauseErrors);
     }
   }
   // IEEE conversions consume integral X/Z bits as zero. Retain structural

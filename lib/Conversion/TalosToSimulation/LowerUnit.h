@@ -1497,6 +1497,16 @@ private:
   /// cloned expression. This is used when an expression's source-region value
   /// must not be recomputed in the callback's later scheduling region.
   ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> expressionCaptures;
+  /// How to evaluate a with clause for one element, once its iterator is bound,
+  /// where the ordinary lowering would not do: a constraint keeps an evaluation
+  /// error as a value.
+  ::llvm::DenseMap<::mlir::Operation *,
+                   ::llvm::function_ref<::mlir::FailureOr<::mlir::Value>()>>
+      clauseEvaluators;
+  ::mlir::FailureOr<::mlir::Value> lowerWithClause(::mlir::Operation *clause) {
+    auto evaluator = clauseEvaluators.lookup(clause);
+    return evaluator ? evaluator() : lowerExpression(clause);
+  }
   // A DPI output may need the selected array's dimensions before an import.
   // Ordinary lvalue evaluation and its side effects belong to copy-out.
   bool projectingDPIOutputShape = false;
