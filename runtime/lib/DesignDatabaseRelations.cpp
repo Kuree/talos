@@ -1040,7 +1040,6 @@ bool DatabaseValidator::checkRelations() {
             2) ||
           !talos::reflection::isVPIConstantDeclaration(targetKind) ||
           !findSemanticRootBinding(database, packedTarget, semantic) ||
-          expressionFloatingKind(database, semantic) ||
           !findFrozenValue(database, packedTarget, value) ||
           !validClockingDelayLiteral(value))
         return false;

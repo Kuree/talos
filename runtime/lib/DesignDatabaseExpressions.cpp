@@ -119,8 +119,9 @@ bool clockingDelayIsConstant(const Database &database, const uint8_t *root,
   if (!node || !expressionFloatingKind(database, read32(node + 4)))
     return expressionOperandIsConstant(database, root, recipe, operand);
 
-  // A floating-point skew needs a finite frozen literal. Inactive
-  // alternatives need only pass structural validation.
+  // A floating-point skew needs a finite frozen literal or parameter.
+  // Inactive alternatives need only pass structural validation.
+  VPIFrozenValue frozen{};
   while (!isFloatingLiteralNode(node)) {
     if (read16(node) != uint16_t(talos::reflection::VPIObjectKind::Operation) ||
         read16(node + 2) != talos::reflection::vpiMinTypMaxOperation)
@@ -133,14 +134,21 @@ bool clockingDelayIsConstant(const Database &database, const uint8_t *root,
         read32(database.data + database.expressionOperands +
                (uint64_t{read32(recipe + 12)} + read32(node + 8) + selected) *
                    kExpressionOperandSize);
-    if ((next & kExpressionOperandLeafFlag) || next <= operand)
+    if (next & kExpressionOperandLeafFlag) {
+      ExpressionLeafInfo leaf;
+      return expressionLeaf(database, root, next & ~kExpressionOperandLeafFlag,
+                            leaf) &&
+             talos::reflection::isVPIConstantDeclaration(leaf.kind) &&
+             frozenExpressionLeaf(database, leaf.cursor, frozen) &&
+             validClockingDelayLiteral(frozen);
+    }
+    if (next <= operand)
       return false;
     operand = next;
     node = expressionNode(database, recipe, operand);
     if (!node || !expressionFloatingKind(database, read32(node + 4)))
       return false;
   }
-  VPIFrozenValue frozen{};
   return expressionFrozen(database, read32(node + 28), frozen) &&
          validClockingDelayLiteral(frozen);
 }
@@ -1563,7 +1571,7 @@ bool design::validateExpressions(
         return false;
       if (!recipe && clockingSkew) {
         VPIFrozenValue value{};
-        if (delayControl || expressionFloatingKind(database, leaf.semantic) ||
+        if (delayControl ||
             !talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
             !frozenExpressionLeaf(database, leaf.cursor, value) ||
             !validClockingDelayLiteral(value))
@@ -1673,7 +1681,6 @@ bool design::validateExpressions(
         VPIFrozenValue frozen{};
         if (!expressionLeaf(database, root, value & ~kExpressionOperandLeafFlag,
                             leaf) ||
-            expressionFloatingKind(database, leaf.semantic) ||
             !talos::reflection::isVPIConstantDeclaration(leaf.kind) ||
             !frozenExpressionLeaf(database, leaf.cursor, frozen) ||
             !validClockingDelayLiteral(frozen))

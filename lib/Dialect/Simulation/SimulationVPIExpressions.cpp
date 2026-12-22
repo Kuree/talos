@@ -1194,7 +1194,18 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                                          requested.semantic.getIsSigned())
                : std::nullopt;
   };
+  // A skew may be a parameter (IEEE 1800-2023 14.4), also a real one.
+  auto realParameterValue = [](const Endpoint &endpoint) {
+    bool parameter = endpoint.kind == uint32_t(Kind::Parameter) ||
+                     endpoint.kind == uint32_t(Kind::SpecParam);
+    return parameter && endpoint.frozen
+               ? dyn_cast<FloatAttr>(endpoint.frozen.getValue())
+               : FloatAttr{};
+  };
   auto validClockingDelay = [&](const Endpoint &requested) {
+    if (auto value = realParameterValue(requested))
+      return value.getValue().isFinite() &&
+             (value.getValue().isZero() || !value.getValue().isNegative());
     if (auto literal = constantLeaf(requested))
       return literal->unknown.isZero() &&
              !(requested.semantic && requested.semantic.getIsSigned() &&
@@ -1214,7 +1225,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
         continue;
       auto computed =
           dyn_cast_if_present<SimVPIExpressionDeclOp>(node->operation);
-      if (auto value = floatingLiteralValue(computed)) {
+      auto value = floatingLiteralValue(computed);
+      if (!value)
+        value = realParameterValue(*node);
+      if (value) {
         if (!value.getValue().isFinite())
           return false;
         continue;

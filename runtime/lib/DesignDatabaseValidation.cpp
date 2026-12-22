@@ -119,6 +119,22 @@ bool design::validClockingDelayLiteral(const VPIFrozenValue &value) {
     return value.payloadSize == 8 &&
            (read64(value.payload) & exponent) != exponent;
   }
+  // A real parameter, finite and not less than zero.
+  if (value.kindAndFlags == uint32_t(FrozenValueKind::Real)) {
+    if (value.bitWidth == 32 && value.payloadSize == 4) {
+      uint32_t bits = read32(value.payload);
+      constexpr uint32_t exponent = UINT32_C(0x7f800000);
+      return (bits & exponent) != exponent &&
+             (bits >> 31 == 0 || bits == UINT32_C(1) << 31);
+    }
+    if (value.bitWidth == 64 && value.payloadSize == 8) {
+      uint64_t bits = read64(value.payload);
+      constexpr uint64_t exponent = UINT64_C(0x7ff0000000000000);
+      return (bits & exponent) != exponent &&
+             (bits >> 63 == 0 || bits == UINT64_C(1) << 63);
+    }
+    return false;
+  }
   if (!value.bitWidth || (value.kindAndFlags & frozenValueKindMask) !=
                              uint32_t(FrozenValueKind::Packed))
     return false;
