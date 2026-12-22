@@ -667,12 +667,13 @@ PatternResult patternBits(Operation *operation, unsigned width) {
     if (children.size() != 1)
       return std::optional<TwoStatePattern>{};
     Operation *operand = children.front();
-    // A literal operand keeps its own spelling, so its 5.7.1 extension rule
-    // applies at the comparison width.
-    if (!isComposite(operand))
-      return patternBits(operand, width);
     std::optional<unsigned> ownWidth = packedSemanticWidth(conversion);
     std::optional<unsigned> operandWidth = packedSemanticWidth(operand);
+    // A literal operand keeps its own spelling, so its 5.7.1 extension rule
+    // applies at the comparison width. A narrower type drops its high bits.
+    if (!isComposite(operand) &&
+        !(ownWidth && operandWidth && *ownWidth < *operandWidth))
+      return patternBits(operand, width);
     if (!ownWidth || !operandWidth)
       return std::optional<TwoStatePattern>{};
     PatternResult bits = patternBits(operand, *operandWidth);
