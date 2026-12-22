@@ -663,6 +663,14 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
               {path->str(), *type, false, false});
         }
       }
+      if (unit.observerResult == ObserverResult::Differs) {
+        FailureOr<Type> type = getNormalizedSemanticType(unit.source);
+        if (failed(type))
+          invalid = true;
+        else
+          result.observerValues[unit.source].push_back(
+              {displayedValuePath.str(), getDisplayedValueType(*type)});
+      }
     }
     auto qualifiedAutomaticPath =
         [&](StringRef path, SymbolRefAttr reference,

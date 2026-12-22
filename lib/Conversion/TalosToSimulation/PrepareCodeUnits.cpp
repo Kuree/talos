@@ -658,7 +658,8 @@ void DesignPreparation::materializeCodeUnits() {
           context, builder.getStringAttr(value.path), argument,
           sim::UnitArgumentKind::Direct, /*copyOut=*/false, IntegerAttr{},
           /*copyIn=*/true));
-      observerThisArgument = argument;
+      if (value.path != displayedValuePath)
+        observerThisArgument = argument;
     }
 
     // Subroutine formals precede non-local captures in the public contract.
@@ -888,7 +889,8 @@ void DesignPreparation::materializeCodeUnits() {
     } else if (unit.entryKind == sim::EntryKind::Observer) {
       Type resultType;
       if (unit.observerResult == ObserverResult::Truth ||
-          unit.observerResult == ObserverResult::Event) {
+          unit.observerResult == ObserverResult::Event ||
+          unit.observerResult == ObserverResult::Differs) {
         resultType = builder.getI1Type();
       } else if (unit.observerResult == ObserverResult::NetDelay) {
         resultType = builder.getIntegerType(3 * 64);

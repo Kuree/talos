@@ -742,13 +742,23 @@ LogicalResult Encoder::encodeFunctions() {
       analysis::ValueLiveness liveness;
       DenseMap<Block *, SmallVector<Value>> liveOutRoots;
       for (Value value : rootValues) {
-        llvm::SmallPtrSet<Block *, 8> candidates;
-        candidates.insert(value.getParentBlock());
-        for (Block *liveIn : liveness.getLiveInBlocks(value))
-          candidates.insert(liveIn->pred_begin(), liveIn->pred_end());
-        for (Block *block : candidates)
-          if (liveness.isLiveOut(value, block))
-            liveOutRoots[block].push_back(value);
+        // An observer reads what it captures when a wait takes it, so a
+        // captured value lives as long as the observer.
+        SmallVector<Value, 2> readers{value};
+        for (Operation *user : value.getUsers())
+          if (isa<sim::SimObserverBindOp>(user))
+            llvm::append_range(readers, user->getResults());
+        llvm::SmallPtrSet<Block *, 8> liveOut;
+        for (Value reader : readers) {
+          llvm::SmallPtrSet<Block *, 8> candidates;
+          candidates.insert(reader.getParentBlock());
+          for (Block *liveIn : liveness.getLiveInBlocks(reader))
+            candidates.insert(liveIn->pred_begin(), liveIn->pred_end());
+          for (Block *block : candidates)
+            if (liveness.isLiveOut(reader, block) &&
+                liveOut.insert(block).second)
+              liveOutRoots[block].push_back(value);
+        }
       }
       for (Block &block : plan.function.getBody()) {
         // LivenessBlockInfo::currentlyLiveValues recomputes the live range of
@@ -762,9 +772,15 @@ LogicalResult Encoder::encodeFunctions() {
         for (Operation &operation : llvm::reverse(block)) {
           for (Value result : operation.getResults())
             live.erase(result);
+          auto use = [&](ValueRange operands) {
+            for (Value operand : operands)
+              if (rootValues.contains(operand))
+                live.insert(operand);
+          };
+          use(operation.getOperands());
           for (Value operand : operation.getOperands())
-            if (rootValues.contains(operand))
-              live.insert(operand);
+            if (auto binding = operand.getDefiningOp<sim::SimObserverBindOp>())
+              use(binding->getOperands());
           if (mayCollect(&operation)) {
             RootSet &roots = liveRoots[&operation];
             for (Value value : live) {

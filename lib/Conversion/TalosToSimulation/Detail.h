@@ -130,7 +130,22 @@ enum class ObserverResult : uint32_t {
   Truth,
   Event,
   NetDelay,
+  /// Whether the value differs from the displayed one, which it is given.
+  Differs,
 };
+
+/// The path that binds the displayed value in such an evaluator.
+inline constexpr ::llvm::StringLiteral displayedValuePath = "$displayed";
+
+/// The type of that binding: a container is given as it is, and any other
+/// value as the one element of a dynamic array.
+inline ::mlir::Type getDisplayedValueType(::mlir::Type type) {
+  return ::mlir::isa<sim::DynamicArrayType, sim::QueueType,
+                     sim::AssocArrayType>(type)
+             ? type
+             : ::mlir::Type(
+                   sim::DynamicArrayType::get(type.getContext(), type));
+}
 
 inline bool isGlobalPastSampledFunction(::llvm::StringRef name) {
   return name == "$past_gclk" || name == "$rose_gclk" || name == "$fell_gclk" ||
@@ -243,6 +258,8 @@ parseObserverResult(::mlir::IntegerAttr attribute) {
     return ObserverResult::Event;
   case static_cast<uint32_t>(ObserverResult::NetDelay):
     return ObserverResult::NetDelay;
+  case static_cast<uint32_t>(ObserverResult::Differs):
+    return ObserverResult::Differs;
   default:
     return std::nullopt;
   }

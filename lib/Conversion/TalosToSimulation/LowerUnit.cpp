@@ -813,8 +813,7 @@ Type UnitLowering::getReferenceElementType(Value reference) const {
   return {};
 }
 
-FailureOr<Value> UnitLowering::captureCoverageAggregate(Value value,
-                                                        Location location) {
+FailureOr<Value> UnitLowering::boxValue(Value value, Location location) {
   auto descriptor = describeContainerElement(value.getType(), location);
   if (failed(descriptor))
     return failure();
@@ -841,10 +840,19 @@ FailureOr<Value> UnitLowering::captureCoverageAggregate(Value value,
   if (nestedContainers)
     array =
         sim::SimContainerCloneOp::create(builder, location, arrayType, array);
+  return array;
+}
+
+FailureOr<Value> UnitLowering::captureCoverageAggregate(Value value,
+                                                        Location location) {
+  FailureOr<Value> array = boxValue(value, location);
+  if (failed(array))
+    return failure();
+  Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
   return sim::SimReferencePathIndexOp::create(
              builder, location,
              sim::ReferencePathType::get(builder.getContext(), value.getType()),
-             function.getBody().front().getArgument(0), array, zero, Value{})
+             function.getBody().front().getArgument(0), *array, zero, Value{})
       .getResult();
 }
 
@@ -2617,7 +2625,8 @@ FailureOr<Value> UnitLowering::bindObserver(
   }
   Type resultType;
   if (*parsedResult == ObserverResult::Truth ||
-      *parsedResult == ObserverResult::Event) {
+      *parsedResult == ObserverResult::Event ||
+      *parsedResult == ObserverResult::Differs) {
     resultType = builder.getI1Type();
   } else if (auto coerced =
                  sim::get<sim::metadata::ObserverCoercedType>(expression)) {
@@ -7534,6 +7543,30 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       result = sim::SimEventTriggeredOp::create(builder, function.getLoc(),
                                                 builder.getI1Type(), *result)
                    .getResult();
+    } else if (*parsedResult == ObserverResult::Differs) {
+      Value displayed = values.lookup(displayedValuePath);
+      if (displayed &&
+          getDisplayedValueType((*result).getType()) != (*result).getType()) {
+        Value first =
+            arith::ConstantIntOp::create(builder, function.getLoc(), 0, 64);
+        displayed = sim::SimContainerReadOp::create(
+            builder, function.getLoc(), (*result).getType(), displayed, first);
+      }
+      if (!displayed || displayed.getType() != (*result).getType()) {
+        function.emitError("observer has no displayed value to compare with");
+        return failure();
+      }
+      FailureOr<Value> equal =
+          conditionalEqual(*result, displayed, (*result).getType(),
+                           function.getLoc(), /*caseEquality=*/true);
+      if (failed(equal))
+        return failure();
+      Value differs = arith::ConstantOp::create(builder, function.getLoc(),
+                                                builder.getI1Type(),
+                                                builder.getBoolAttr(true));
+      result =
+          arith::XOrIOp::create(builder, function.getLoc(), *equal, differs)
+              .getResult();
     } else if (*parsedResult == ObserverResult::Truth) {
       if (roots.front()->hasAttr("talos.timing_path_condition_truth")) {
         FailureOr<Value> scalar = toPackedScalar(*result, function.getLoc());

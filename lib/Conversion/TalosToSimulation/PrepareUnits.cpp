@@ -427,6 +427,33 @@ static LogicalResult validateBackgroundFunctionCallers(
   return success();
 }
 
+/// Whether a $monitor argument of this type, which is no scalar, is watched by
+/// comparing it with a copy of the displayed value. A real is not, because a
+/// NaN differs from itself, nor is a fixed array too long to compare element by
+/// element in line.
+static bool comparesWithDisplayed(Type type, unsigned &budget) {
+  if (budget == 0)
+    return false;
+  --budget;
+  if (isa<sim::StringType, sim::ClassHandleType>(type) ||
+      sim::getPackedScalarType(type))
+    return true;
+  if (auto array = dyn_cast<sim::DynamicArrayType>(type))
+    return comparesWithDisplayed(array.getElementType(), budget);
+  if (auto queue = dyn_cast<sim::QueueType>(type))
+    return comparesWithDisplayed(queue.getElementType(), budget);
+  if (auto array = dyn_cast<sim::AssocArrayType>(type))
+    return comparesWithDisplayed(array.getElementType(), budget);
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type))
+    return false;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (!comparesWithDisplayed(sim::getAggregateElementType(type, index),
+                               budget))
+      return false;
+  return true;
+}
+
 static SmallVector<Operation *>
 getRandSequenceProductions(semantic::SVRandSequenceStatementOp statement,
                            const llvm::StringMap<Operation *> &symbols) {
@@ -1137,6 +1164,9 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           SmallVector<Operation *> arguments = getChildren(call);
           SmallVector<Operation *> observedArguments;
           SmallVector<Operation *> classArguments;
+          // The arguments whose value is no scalar, such as a string. Their
+          // observers compare with the value that was displayed.
+          SmallVector<Operation *> differingArguments;
           bool complete = true;
           for (Operation *argument :
                ArrayRef(arguments).drop_front(fileMonitor ? 1 : 0)) {
@@ -1170,7 +1200,11 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
               classArguments.push_back(argument);
             else if (!isa<FloatType>(*normalized) &&
                      !sim::getPackedScalarType(*normalized)) {
-              complete = false;
+              unsigned budget = 256;
+              if (comparesWithDisplayed(*normalized, budget))
+                differingArguments.push_back(argument);
+              else
+                complete = false;
               continue;
             }
             observedArguments.push_back(argument);
@@ -1182,6 +1216,10 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                   TypeAttr::get(IntegerType::get(module.getContext(), 64)));
             for (Operation *argument : observedArguments)
               observerCandidates.push_back({argument, ObserverResult::Value,
+                                            "monitor", unit.id,
+                                            unit.hierarchy});
+            for (Operation *argument : differingArguments)
+              observerCandidates.push_back({argument, ObserverResult::Differs,
                                             "monitor", unit.id,
                                             unit.hierarchy});
           }

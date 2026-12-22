@@ -1278,6 +1278,9 @@ private:
                                            ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   captureCoverageAggregate(::mlir::Value value, ::mlir::Location location);
+  /// A dynamic array whose one element is a copy of the value.
+  ::mlir::FailureOr<::mlir::Value> boxValue(::mlir::Value value,
+                                            ::mlir::Location location);
   ::mlir::Value copyInitialValue(::mlir::Value value,
                                  ::mlir::Location location);
   ::mlir::Value cloneSequentialValue(::mlir::Value value,
