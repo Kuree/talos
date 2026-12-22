@@ -148,6 +148,22 @@ getVirtualInterfaceClockingSampleKey(Operation *operation) {
       access, getClockingSampleMember(block.getValue(), member.getValue()));
 }
 
+/// Whether an expression below a read of a clocking variable is one of its
+/// clocking block, which the block evaluates in its own scope and not in that
+/// of the read (IEEE 1800-2023 14.3).
+static bool isClockingBlockExpression(Operation *expression) {
+  for (Operation *parent = expression->getParentOp(); parent;
+       expression = parent, parent = parent->getParentOp()) {
+    if (parent->hasAttr(clockingVariableAttrName))
+      return true;
+    if (parent->hasAttr("virtual_interface_clocking"))
+      return getChildren(parent).front() != expression;
+    if (isa<semantic::SVSubroutineSymbolOp>(parent))
+      return false;
+  }
+  return false;
+}
+
 static bool isStorageBaseUse(Operation *lvalue, Operation *reference) {
   if (lvalue == reference)
     return isa<semantic::SVNamedValueExpressionOp,
@@ -692,8 +708,9 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           : covergroup ? covergroup->getParentOfType<semantic::SVClassTypeOp>()
                        : semantic::SVClassTypeOp{};
       const bool needsThis =
-          owner && ((subroutine && !subroutine.getIsStatic().value_or(false)) ||
-                    (!subroutine && covergroup));
+          owner && !isClockingBlockExpression(unit.source) &&
+          ((subroutine && !subroutine.getIsStatic().value_or(false)) ||
+           (!subroutine && covergroup));
       if (needsThis) {
         FailureOr<Type> type = getNormalizedSemanticType(owner);
         std::optional<StringRef> path = subroutine
