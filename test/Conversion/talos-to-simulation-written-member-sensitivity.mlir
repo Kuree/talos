@@ -4,9 +4,9 @@
 // compared by longest static prefix.
 //
 // Replacing the queue member s.a stores the whole struct back, but writes only
-// s.a: the first block still waits on s.k. A union is one piece of storage
-// (7.3): writing u.a writes u.b too, so the second block waits on nothing, and
-// its nonblocking write cannot wake it. Under the dynamic index i, w[i].a names
+// s.a: the first block still waits on s.k. u.a covers the low half of u.b
+// (7.3), so the second block waits on the high half that it reads, and its
+// nonblocking write cannot wake it. Under the dynamic index i, w[i].a names
 // any element of w, not w[0].a: the third block waits only on i.
 //
 //   module top;
@@ -169,9 +169,12 @@ module {
 // CHECK-NEXT: simulation.suspend.change %[[K]] to
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[U:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_union<
-// CHECK: simulation.nba.enqueue %{{[0-9]+}} to %[[U]]
+// CHECK: %[[A:[0-9]+]] = simulation.ref.subelement %[[U]]{{\[\[}}0{{\]\]}}
+// CHECK: simulation.nba.enqueue %{{.+}} to %[[A]]
+// CHECK: %[[B:[0-9]+]] = simulation.ref.subelement %[[U]]{{\[\[}}1{{\]\]}}
 // CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}} {simulation.continuous_store}
-// CHECK-NEXT: simulation.return
+// CHECK-NEXT: %[[HIGH:[0-9]+]] = simulation.ref.extract %[[B]] from 32
+// CHECK-NEXT: simulation.suspend.change %[[HIGH]] to
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[W:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<
 // CHECK: %{{[0-9]+}} = simulation.ref.load %[[I:arg[0-9]+]] : !simulation.ref<i32>

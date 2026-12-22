@@ -2224,7 +2224,8 @@ static Value extractBitStreamWindow(OpBuilder &builder, Location location,
                                     Value packed, unsigned low, unsigned width);
 
 // The storage reference of a member or element of a variable, reached through
-// struct members and fixed array elements at fixed positions, or null.
+// struct and untagged union members and fixed array elements at fixed
+// positions, or null.
 Value UnitLowering::nonblockingPartReference(const CapturedLValue &captured,
                                              Location location) {
   if (captured.kind == CapturedLValue::Kind::Reference)
@@ -2232,8 +2233,13 @@ Value UnitLowering::nonblockingPartReference(const CapturedLValue &captured,
                                                            : Value{};
   if (captured.kind != CapturedLValue::Kind::AggregateElement ||
       captured.children.size() != 1 ||
-      !isa<sim::UnpackedStructType, sim::UnpackedArrayType>(
-          captured.children.front().type))
+      !isa<sim::UnpackedStructType, sim::UnpackedArrayType,
+           sim::UnpackedUnionType>(captured.children.front().type))
+    return {};
+  // A tagged union is updated with its tag.
+  if (auto choice =
+          dyn_cast<sim::UnpackedUnionType>(captured.children.front().type);
+      choice && choice.getIsTagged())
     return {};
   Value parent = nonblockingPartReference(captured.children.front(), location);
   if (!parent)
@@ -3337,8 +3343,11 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           isa<sim::RefType>(captured.reference.getType()))
         return captured.reference;
       if (captured.kind != CapturedLValue::Kind::AggregateElement ||
-          captured.children.size() != 1 ||
-          isa<sim::UnpackedUnionType>(captured.children.front().type))
+          captured.children.size() != 1)
+        return failure();
+      if (auto choice =
+              dyn_cast<sim::UnpackedUnionType>(captured.children.front().type);
+          choice && choice.getIsTagged())
         return failure();
       FailureOr<Value> parent = exactReference(captured.children.front());
       if (failed(parent) ||
