@@ -2415,6 +2415,52 @@ TEST_F(RandSolveWideTest, NestedForeachBodyReadsPartOfItsQueue) {
   EXPECT_EQ(rows.solve(crossed), TALOS_RT_INVALID_ARGUMENT);
 }
 
+// Each row of END_SOFT_ROWS is a soft constraint with a place of its own among
+// all of them (IEEE 1800-2023 18.5.13.1).
+TEST_F(RandSolveWideTest, SoftRowsHaveTheirOwnPlaces) {
+  RowQueue rows(context, 1);
+  const uint32_t flags = TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM |
+                         TALOS_RT_RANDOM_PROGRAM_HAS_SOFT |
+                         TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES;
+  const uint32_t unmasked = TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1;
+  // x < 100, soft x == 1, a loop of soft x == row, soft x == 200.
+  const std::vector<Instruction> body = {
+      {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8},
+      {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 8, 0, 0, 0, {100}},
+      {TALOS_RT_RANDOM_LT_V1, 1},
+      {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, unmasked},
+      {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8},
+      {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 8, 0, 0, 0, {1}},
+      {TALOS_RT_RANDOM_EQ_V1, 1},
+      {TALOS_RT_RANDOM_END_SOFT_V1, 1, 0, unmasked, 0},
+      {TALOS_RT_RANDOM_FOREACH_BEGIN_V2, 3, 0, 0},
+      {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8},
+      {TALOS_RT_RANDOM_PUSH_ROW_V2, 8, 0, 2},
+      {TALOS_RT_RANDOM_EQ_V1, 1},
+      {TALOS_RT_RANDOM_END_SOFT_ROWS_V2, 2, 0, unmasked, 1},
+      {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8},
+      {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 8, 0, 0, 0, {200}},
+      {TALOS_RT_RANDOM_EQ_V1, 1},
+      {TALOS_RT_RANDOM_END_SOFT_V1, 1, 0, unmasked, 2}};
+  auto bytes = program(8, 1, body, flags);
+  EXPECT_EQ(rows.values(bytes), (std::set<uint64_t>{1}));
+  // The order of the rows is not the order of their places.
+  rows.push(0, {1, 5, 50});
+  rows.push(0, {1, 7, 70});
+  rows.push(0, {1, 6, 60});
+  rows.push(0, {1, 8, 180});
+  EXPECT_EQ(rows.values(bytes), (std::set<uint64_t>{70}));
+
+  // More words of the place than a row has.
+  auto places = bytes;
+  places[32 + 12 * 16 + 4] = 4;
+  EXPECT_EQ(rows.solve(places), TALOS_RT_INVALID_ARGUMENT);
+  // A row outside of its body.
+  auto row = bytes;
+  row[32 + 14 * 16] = TALOS_RT_RANDOM_PUSH_ROW_V2;
+  EXPECT_EQ(rows.solve(row), TALOS_RT_INVALID_ARGUMENT);
+}
+
 #endif
 
 } // namespace

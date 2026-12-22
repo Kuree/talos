@@ -80,8 +80,9 @@ enum class PlanOpcode : uint32_t {
   // Bit b of the current row of the FOREACH_BEGIN instruction a.
   RowBit = 12,
   // The conjunction of the handle a over the rows of the FOREACH_BEGIN
-  // instruction b. Nodes that depend on a row are read only through this.
-  // Inside another body it depends on the row of that one.
+  // instruction b. Nodes that depend on a row are read only through this, or as
+  // the root of an END_SOFT_ROWS instruction. Inside another body it depends on
+  // the row of that one.
   ForEach = 13,
 };
 
@@ -594,6 +595,9 @@ public:
     case TALOS_RT_RANDOM_FOREACH_END_V2:
       return width == 1 && auxiliary <= 1 && !open.empty() &&
              operand == open.back().index && close(flags, depth, topWidth);
+    case TALOS_RT_RANDOM_END_SOFT_ROWS_V2:
+      return open.size() == 1 && open.back().depth == 0 && width &&
+             width <= open.back().loop.words && close(flags, depth, topWidth);
     case TALOS_RT_RANDOM_STORE_VALUE_V1:
       temporaries.push_back(true);
       return true;
@@ -635,7 +639,7 @@ private:
 
 /// The foreach body that each instruction of a program is in: one plus the
 /// index of its FOREACH_BEGIN, or zero. An instruction that begins or ends a
-/// body is in the one around it.
+/// body is in the one around it, but END_SOFT_ROWS is in the one it ends.
 class RowLoopNesting {
 public:
   bool read(const uint8_t *instructions, unsigned count) {
@@ -644,13 +648,16 @@ public:
     for (unsigned index = 0; index != count; ++index) {
       unsigned opcode =
           instructions[size_t(index) * TALOS_RT_RANDOM_INSTRUCTION_SIZE_V2];
-      if (opcode == TALOS_RT_RANDOM_FOREACH_END_V2) {
-        if (!current)
-          return false;
+      bool ends = opcode == TALOS_RT_RANDOM_FOREACH_END_V2 ||
+                  opcode == TALOS_RT_RANDOM_END_SOFT_ROWS_V2;
+      if (ends && !current)
+        return false;
+      if (opcode == TALOS_RT_RANDOM_FOREACH_END_V2)
         current = enclosing[current - 1];
-      }
       enclosing[index] = current;
-      if (opcode == TALOS_RT_RANDOM_FOREACH_BEGIN_V2)
+      if (opcode == TALOS_RT_RANDOM_END_SOFT_ROWS_V2)
+        current = enclosing[current - 1];
+      else if (opcode == TALOS_RT_RANDOM_FOREACH_BEGIN_V2)
         current = index + 1;
     }
     return true;
@@ -924,6 +931,7 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
     // END_HARD, END_SOFT and END_DIST_GUARD are fixed C ABI opcodes.
     if (opcode == TALOS_RT_RANDOM_END_HARD_V1 ||
         opcode == TALOS_RT_RANDOM_END_SOFT_V1 ||
+        opcode == TALOS_RT_RANDOM_END_SOFT_ROWS_V2 ||
         opcode == TALOS_RT_RANDOM_END_DIST_GUARD_V1 ||
         isDistExportInstruction(opcode))
       ++expected;
@@ -934,11 +942,15 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
     const uint8_t *p = rootBytes + size_t(index) * samplerPlanRootSize;
     uint32_t instruction = planRead32(p), handle = planRead32(p + 4);
     if (instruction >= instructions || (index && instruction <= previous) ||
-        handle / 2 >= nodes || rowOf(handle))
+        handle / 2 >= nodes)
       return false;
     uint8_t opcode = program[instructionHeader + size_t(instruction) * 16];
+    if (rowOf(handle) && (opcode != TALOS_RT_RANDOM_END_SOFT_ROWS_V2 ||
+                          rowOf(handle) != nesting.of(instruction)))
+      return false;
     if (opcode != TALOS_RT_RANDOM_END_HARD_V1 &&
         opcode != TALOS_RT_RANDOM_END_SOFT_V1 &&
+        opcode != TALOS_RT_RANDOM_END_SOFT_ROWS_V2 &&
         opcode != TALOS_RT_RANDOM_END_DIST_GUARD_V1 &&
         !isDistExportInstruction(opcode))
       return false;

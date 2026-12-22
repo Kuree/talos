@@ -137,8 +137,7 @@ bool RandomizeLowering::canEncodeRowConstraint(Operation *constraint) {
     return llvm::all_of(operands, encodable);
   if (auto expression =
           dyn_cast<semantic::SVExpressionConstraintOp>(constraint))
-    return !expression.getIsSoft() && operands.size() == 1 &&
-           canEncodeRowExpression(operands.front());
+    return operands.size() == 1 && canEncodeRowExpression(operands.front());
   if (isa<semantic::SVImplicationConstraintOp,
           semantic::SVConditionalConstraintOp>(constraint))
     return !operands.empty() && canEncodeRowExpression(operands.front()) &&
@@ -386,6 +385,56 @@ LogicalResult RandomizeLowering::emitForeachRows(Operation *root) {
 
 LogicalResult RandomizeLowering::emitForeachRows(Operation *root,
                                                  Operation *target) {
+  size_t begin = programInstructions.size();
+  if (failed(emitForeachRows(root, target, [&] {
+        return emitProgramConstraint(root, /*softTarget=*/nullptr);
+      })))
+    return failure();
+  instruction(TALOS_RT_RANDOM_FOREACH_END_V2, 1, false,
+              static_cast<uint32_t>(begin));
+  return success();
+}
+
+// A soft constraint in a foreach is one of its own for each element, and those
+// of later iterations have the higher priority (IEEE 1800-2023 18.5.13.1). So
+// the place of one among the others is, for each foreach around it from the
+// outermost, the place of the foreach itself and the iteration, and then its
+// own place in the body.
+LogicalResult RandomizeLowering::emitForeachSoftRows(
+    Operation *root, semantic::SVExpressionConstraintOp soft, uint32_t block,
+    function_ref<LogicalResult()> emitDisablers) {
+  unsigned places = 1;
+  Operation *target = nullptr;
+  for (Operation *op = soft; op != root; op = op->getParentOp())
+    if (isa<semantic::SVForeachConstraintOp>(op->getParentOp())) {
+      places += 2;
+      if (!target)
+        target = op->getParentOp();
+    }
+  if (failed(emitForeachRows(root, target, [&]() -> LogicalResult {
+        SmallVectorImpl<Value> &words = activeRowLoop->words;
+        for (auto [loop, iteration] : activeRowLoop->iterations) {
+          uint64_t first = UINT64_MAX;
+          loop->walk([&](semantic::SVExpressionConstraintOp nested) {
+            if (nested.getIsSoft())
+              first = std::min(first, softPriorities.lookup(nested));
+          });
+          words.push_back(constant64(first));
+          words.push_back(iteration);
+        }
+        words.push_back(constant64(softPriorities.lookup(soft)));
+        return success(succeeded(emitProgramConstraint(root, soft)) &&
+                       succeeded(emitDisablers()));
+      })))
+    return failure();
+  instruction(TALOS_RT_RANDOM_END_SOFT_ROWS_V2, places, false, block,
+              softPriorities.lookup(soft));
+  return success();
+}
+
+LogicalResult
+RandomizeLowering::emitForeachRows(Operation *root, Operation *target,
+                                   function_ref<LogicalResult()> emitBody) {
   SmallVector<semantic::SVForeachConstraintOp> path;
   for (Operation *op = target;; op = op->getParentOp()) {
     if (auto loop = dyn_cast<semantic::SVForeachConstraintOp>(op))
@@ -424,7 +473,7 @@ LogicalResult RandomizeLowering::emitForeachRows(Operation *root,
       emitLoops = [&](ArrayRef<semantic::SVForeachConstraintOp> loops)
       -> LogicalResult {
     if (loops.empty()) {
-      if (failed(emitProgramConstraint(root, /*softTarget=*/nullptr)))
+      if (failed(emitBody()))
         return failure();
       pushRow(*rows);
       return success();
@@ -436,13 +485,16 @@ LogicalResult RandomizeLowering::emitForeachRows(Operation *root,
     if (failed(array))
       return failure();
     auto results = unit.lowerElementLoop(
-        array->value, ValueRange{}, location,
-        [&](Value index, ValueRange) -> FailureOr<SmallVector<Value>> {
+        array->value, constant64(0), location,
+        [&](Value index, ValueRange carried) -> FailureOr<SmallVector<Value>> {
+          activeRowLoop->iterations.push_back({loops.front(), carried.front()});
           if (failed(withIterator(loops.front(), array->value, index, [&] {
                 return emitLoops(loops.drop_front());
               })))
             return failure();
-          return SmallVector<Value>{};
+          activeRowLoop->iterations.pop_back();
+          return SmallVector<Value>{arith::AddIOp::create(
+              builder, location, carried.front(), constant64(1))};
         });
     return success(succeeded(results));
   };
@@ -450,8 +502,6 @@ LogicalResult RandomizeLowering::emitForeachRows(Operation *root,
     return failure();
   programInstructions[begin].width =
       static_cast<uint32_t>(activeRowLoop->words.size());
-  instruction(TALOS_RT_RANDOM_FOREACH_END_V2, 1, false,
-              static_cast<uint32_t>(begin));
   return success();
 }
 
@@ -491,9 +541,9 @@ RandomizeLowering::withIterator(semantic::SVForeachConstraintOp loop,
 LogicalResult
 RandomizeLowering::emitForeachConstraint(semantic::SVForeachConstraintOp loop,
                                          Operation *softTarget) {
-  // A soft constraint inside one keeps the candidate checker, as does one the
-  // solver cannot take, so the program holds for every candidate here.
-  if (hasRuntimeForeachConstraint || softTarget ||
+  // One that the solver cannot take keeps the candidate checker, so the program
+  // holds for every candidate here.
+  if (hasRuntimeForeachConstraint || (softTarget && !activeRowLoop) ||
       (activeRowLoop && activeRowLoop->inBody)) {
     emitLiteral(true);
     return success();
@@ -504,6 +554,12 @@ RandomizeLowering::emitForeachConstraint(semantic::SVForeachConstraintOp loop,
   if (activeRowLoop->target != loop)
     return emitProgramConstraint(body, softTarget);
   activeRowLoop->inBody = true;
+  if (softTarget) {
+    // The hard constraint of the same item rejects an error in the body.
+    LogicalResult emitted = emitProgramConstraint(body, softTarget);
+    activeRowLoop->inBody = false;
+    return emitted;
+  }
   FailureOr<Value> valid = constraintCreationValid(body);
   uint32_t word;
   if (failed(valid) || failed(captureRowValue(*valid, 1, false, word)) ||

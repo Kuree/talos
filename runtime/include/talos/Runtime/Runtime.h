@@ -6112,7 +6112,13 @@ typedef enum talos_rt_random_opcode_v1 {
   // false without rows. Operand is the index of the FOREACH_BEGIN; width is
   // one; flags are zero. A temporary that the body stores is not available
   // after it.
-  TALOS_RT_RANDOM_FOREACH_END_V2 = 63
+  TALOS_RT_RANDOM_FOREACH_END_V2 = 63,
+  // End an outermost body whose Boolean is a soft constraint of its own for
+  // each row. Operand and auxiliary are those of END_SOFT; flags are zero. The
+  // first width words of a row are its place among the soft constraints, which
+  // are compared word by word, one of END_SOFT having only its priority. Larger
+  // ones win.
+  TALOS_RT_RANDOM_END_SOFT_ROWS_V2 = 64
 } talos_rt_random_opcode_v1;
 
 // Context and error handling. Operations on one live context may be called

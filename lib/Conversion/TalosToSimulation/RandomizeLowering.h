@@ -549,6 +549,8 @@ private:
     // on the way to it from the outermost foreach.
     mlir::Operation *target = nullptr;
     bool inBody = false;
+    // The loops around the body and the number of the iteration in each.
+    mlir::SmallVector<std::pair<mlir::Operation *, mlir::Value>> iterations;
     // The queue of the outermost loop, in front of all of them.
     mlir::Value outermostRows;
     mlir::SmallVector<mlir::Value> words;
@@ -575,6 +577,13 @@ private:
   mlir::LogicalResult emitForeachRows(mlir::Operation *root);
   mlir::LogicalResult emitForeachRows(mlir::Operation *root,
                                       mlir::Operation *target);
+  mlir::LogicalResult
+  emitForeachRows(mlir::Operation *root, mlir::Operation *target,
+                  llvm::function_ref<mlir::LogicalResult()> emitBody);
+  mlir::LogicalResult
+  emitForeachSoftRows(mlir::Operation *root,
+                      semantic::SVExpressionConstraintOp soft, uint32_t block,
+                      llvm::function_ref<mlir::LogicalResult()> emitDisablers);
   mlir::LogicalResult
   emitForeachConstraint(semantic::SVForeachConstraintOp loop,
                         mlir::Operation *softTarget);
@@ -691,6 +700,9 @@ private:
     // Empty for a match known at compile time. State-selected or aliased
     // references discard the preference only when their selections overlap.
     mlir::Value referenceMatch;
+    // The selections depend on the iteration of a foreach around the soft
+    // constraint, so the program compares them in each row.
+    bool matchesInRow = false;
     uint32_t matchCapture = 0;
   };
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<SoftDisabler>>

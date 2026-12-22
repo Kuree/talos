@@ -460,7 +460,22 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
   if (!softDisables.empty())
     for (auto [soft, order] : softDeclarationOrder)
       softReferences[soft] = collectSoftReferences(soft);
+  // Pairs of selections that only an iteration of a foreach can compare.
+  llvm::DenseMap<std::pair<Operation *, const SoftDisable *>,
+                 SmallVector<std::pair<SoftReference, SoftReference>>>
+      rowMatches;
+  auto isInForeach = [](Operation *soft) {
+    return static_cast<bool>(
+        soft->getParentOfType<semantic::SVForeachConstraintOp>());
+  };
   for (const SoftDisable &disable : softDisables) {
+    // Whether it applies depends on the elements of the array.
+    if (isInForeach(disable.source) && !softDeclarationOrder.empty()) {
+      emitError(getSemanticLocation(disable.source))
+          << "disable soft in a foreach constraint over a dynamic array, queue "
+             "or associative array is not supported yet";
+      return failure();
+    }
     SmallVector<Operation *> targets = getChildren(disable.source);
     if (targets.size() != 1) {
       emitError(getSemanticLocation(disable.source))
@@ -484,7 +499,13 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
         continue;
       Value conditionalMatch;
       bool direct = false;
+      SmallVector<std::pair<SoftReference, SoftReference>> inRow;
       for (const SoftReference &reference : softReferences[soft]) {
+        if (reference.selection && isInForeach(soft) &&
+            !hasRuntimeForeachConstraint) {
+          inRow.push_back({target, reference});
+          continue;
+        }
         if (target.selection || reference.selection) {
           auto match = dynamicSoftReferenceMatch(target, reference);
           if (failed(match))
@@ -510,11 +531,18 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
       }
       if (direct) {
         softDisablers[soft].push_back({&disable, {}});
+      } else if (!inRow.empty()) {
+        SoftDisabler disabler{&disable, conditionalMatch};
+        disabler.matchesInRow = true;
+        softDisablers[soft].push_back(disabler);
+        rowMatches[{soft, &disable}] = std::move(inRow);
       } else if (conditionalMatch) {
         uint32_t capture = static_cast<uint32_t>(programCaptures.size());
         programCaptures.push_back(
             arith::ExtUIOp::create(builder, location, i64, conditionalMatch));
-        softDisablers[soft].push_back({&disable, conditionalMatch, capture});
+        SoftDisabler disabler{&disable, conditionalMatch};
+        disabler.matchCapture = capture;
+        softDisablers[soft].push_back(disabler);
       }
     }
   }
@@ -527,7 +555,26 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
       else
         instruction(TALOS_RT_RANDOM_PUSH_CONSTRAINT_ENABLED_V1, 1, false,
                     disable->block);
-      if (disabler.referenceMatch) {
+      if (disabler.matchesInRow) {
+        // Values of this iteration do not dominate what follows it.
+        auto savedMasks = softSelectionMasks;
+        auto savedAliases = softAliasMatches;
+        Value matches = disabler.referenceMatch;
+        for (auto &[target, reference] : rowMatches[{soft, disable}]) {
+          auto match = dynamicSoftReferenceMatch(target, reference);
+          if (failed(match))
+            return failure();
+          if (*match)
+            matches = matches ? guardOr(matches, *match) : *match;
+        }
+        softSelectionMasks = std::move(savedMasks);
+        softAliasMatches = std::move(savedAliases);
+        uint32_t word;
+        if (failed(captureRowValue(matches ? matches : guardConstant(false), 1,
+                                   false, word)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      } else if (disabler.referenceMatch) {
         instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false,
                     disabler.matchCapture);
         instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
@@ -665,6 +712,10 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
             hasHard = true;
             hardConstraints.push_back(nested);
           }
+        } else if (isa<semantic::SVForeachConstraintOp>(nested)) {
+          // An iteration that is an error fails also with soft constraints
+          // only (18.5.12).
+          hasHard |= !hasRuntimeForeachConstraint;
         }
       });
       if (!allSizeBits.isZero()) {
@@ -705,6 +756,14 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
           return failure();
         }
         activeProgramConstraintBlock = constraintBlock;
+        if (isInForeach(soft) && !hasRuntimeForeachConstraint) {
+          if (failed(emitForeachSoftRows(item, soft, constraintBlock, [&] {
+                return emitSoftDisablers(soft);
+              })))
+            return failure();
+          emittedSoft = true;
+          continue;
+        }
         activeSoftDistSource = soft;
         if (failed(emitProgramConstraint(item, soft)) ||
             failed(emitSoftDisablers(soft)))

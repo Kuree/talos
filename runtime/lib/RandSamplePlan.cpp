@@ -1961,6 +1961,18 @@ public:
     return true;
   }
 
+  /// Calls `each` with every row of an outermost body and the value of the plan
+  /// handle for that row, until it returns false.
+  bool
+  rows(uint32_t begin, uint32_t handle,
+       const std::function<bool(const std::vector<uint64_t> &, ID)> &each) {
+    return rows(begin, handle, nullptr, each);
+  }
+
+  uint32_t enclosing(uint32_t instruction) const {
+    return nesting.of(instruction);
+  }
+
 private:
   struct Body {
     // The plan nodes that depend on the row of the body and not on one of a
@@ -2258,9 +2270,38 @@ SamplerResult sampleRandomPlan(
     }
   }
   std::vector<ID> roots(instructions, missing);
+  // Soft constraints of rows, with their places among all soft constraints.
+  struct Preference {
+    std::vector<uint64_t> place;
+    ID predicate;
+    bool ofRow;
+  };
+  std::vector<Preference> preferences;
   for (unsigned index = 0; index != plan.rootCount; ++index) {
     const uint8_t *p = plan.roots + size_t(index) * random::samplerPlanRootSize;
-    roots[read32(p)] = handle(read32(p + 4));
+    uint32_t instruction = read32(p), root = read32(p + 4);
+    const uint8_t *end = program + header + size_t(instruction) * 16;
+    if (end[0] != TALOS_RT_RANDOM_END_SOFT_ROWS_V2) {
+      roots[instruction] = handle(root);
+      continue;
+    }
+    uint32_t block = read32(end + 8), places = read32(end + 4);
+    if (!rows || functionPriority)
+      return SamplerResult::Invalid;
+    if (block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1 &&
+        (constraintMask & (uint64_t{1} << block)))
+      continue;
+    if (!rows->rows(
+            rows->enclosing(instruction) - 1, root,
+            [&](const std::vector<uint64_t> &row, ID predicate) {
+              // A preference that always holds or never does decides
+              // nothing.
+              if (predicate > 1)
+                preferences.push_back(
+                    {{row.begin(), row.begin() + places}, predicate, true});
+              return true;
+            }))
+      return SamplerResult::Invalid;
   }
   std::vector<ID> soft;
   std::vector<ID> priorityHard, priorityDomains;
@@ -2625,8 +2666,14 @@ SamplerResult sampleRandomPlan(
                          mutableMask, assignmentWords, constraintMask,
                          *randomState, assignment, functionStage);
   }
-  bool hasSoft = std::any_of(soft.begin(), soft.end(),
-                             [](ID predicate) { return predicate != missing; });
+  for (size_t priority = 0; priority != soft.size(); ++priority)
+    if (soft[priority] != missing)
+      preferences.push_back({{priority}, soft[priority], false});
+  std::sort(preferences.begin(), preferences.end(),
+            [](const Preference &left, const Preference &right) {
+              return left.place < right.place;
+            });
+  bool hasSoft = !preferences.empty();
   // Preferences and distributions are decided against a satisfiable
   // relation; plain ordered sampling detects an empty one itself. The first
   // solve-before layer is decided first in any case; projecting onto it
@@ -2646,18 +2693,17 @@ SamplerResult sampleRandomPlan(
   // IEEE 1800-2023 18.5.13.1: retain each preference, highest priority
   // first, that stays satisfiable with the hard constraints and every
   // preference retained before it. Preferences over independent inputs are
-  // decided in independent relations, one per input component.
+  // decided in independent relations, one per input component. A later
+  // iteration of a foreach has the higher priority.
   std::vector<bool> retainedSoft(soft.size(), false);
   if (hasSoft) {
     InputPartition partition(circuit, booleanBits.size());
     std::vector<ID> parts = f.conjuncts();
-    std::vector<size_t> partInputs, softComponents(soft.size());
+    std::vector<size_t> partInputs, softComponents;
     for (ID part : parts)
       partInputs.push_back(partition.join(part));
-    for (size_t priority = 0; priority != soft.size(); ++priority)
-      softComponents[priority] = soft[priority] == missing
-                                     ? InputPartition::none
-                                     : partition.join(soft[priority]);
+    for (const Preference &preference : preferences)
+      softComponents.push_back(partition.join(preference.predicate));
     std::unordered_map<size_t, ID> componentHard;
     for (size_t index = 0; index != parts.size(); ++index)
       if (partInputs[index] != InputPartition::none) {
@@ -2667,23 +2713,24 @@ SamplerResult sampleRandomPlan(
         hard = circuit.conjunction(hard, parts[index]);
       }
     std::unordered_map<size_t, ModelCounter> relations;
-    for (size_t priority = soft.size(); priority-- != 0;) {
-      if (soft[priority] == missing)
-        continue;
-      bool retained = soft[priority] != 0;
-      if (softComponents[priority] != InputPartition::none) {
-        size_t component = partition.find(softComponents[priority]);
+    for (size_t index = preferences.size(); index-- != 0;) {
+      const Preference &preference = preferences[index];
+      bool retained = preference.predicate != 0;
+      if (softComponents[index] != InputPartition::none) {
+        size_t component = partition.find(softComponents[index]);
         auto [relation, created] =
             relations.try_emplace(component, circuit, booleanBits);
         auto hard = componentHard.find(component);
         if ((created && !relation->second.build(
                             hard == componentHard.end() ? 1 : hard->second)) ||
-            !relation->second.conjoinIfSatisfiable(soft[priority], retained))
+            !relation->second.conjoinIfSatisfiable(preference.predicate,
+                                                   retained))
           return SamplerResult::Invalid;
       }
       if (retained) {
-        f.require(soft[priority]);
-        retainedSoft[priority] = true;
+        f.require(preference.predicate);
+        if (!preference.ofRow)
+          retainedSoft[preference.place.front()] = true;
       }
     }
   }

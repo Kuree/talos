@@ -160,6 +160,7 @@ LogicalResult RandomizeLowering::serializeProgram() {
         auxiliary = static_cast<uint32_t>(literalWords.size());
         literalWords.append(literal.getRawData(), literal.getRawData() + words);
       } else if (encoded.opcode == TALOS_RT_RANDOM_END_SOFT_V1 ||
+                 encoded.opcode == TALOS_RT_RANDOM_END_SOFT_ROWS_V2 ||
                  encoded.opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
                  encoded.opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1 ||
                  encoded.opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1) {

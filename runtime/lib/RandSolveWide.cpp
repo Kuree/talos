@@ -686,7 +686,11 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
     }
     case TALOS_RT_RANDOM_END_HARD_V1:
     case TALOS_RT_RANDOM_END_SOFT_V1:
-      if (instruction.width != 1 || depth != 1 ||
+    case TALOS_RT_RANDOM_END_SOFT_ROWS_V2:
+      // The width of END_SOFT_ROWS counts words of its rows.
+      if ((instruction.width != 1 &&
+           instruction.opcode != TALOS_RT_RANDOM_END_SOFT_ROWS_V2) ||
+          depth != 1 ||
           (instruction.operand != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1 &&
            instruction.operand >= 64))
         return false;

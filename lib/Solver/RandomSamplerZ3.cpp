@@ -1845,6 +1845,7 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
         stack.clear();
     } else if (opcode == TALOS_RT_RANDOM_END_HARD_V1 ||
                opcode == TALOS_RT_RANDOM_END_SOFT_V1 ||
+               opcode == TALOS_RT_RANDOM_END_SOFT_ROWS_V2 ||
                opcode == TALOS_RT_RANDOM_END_DIST_GUARD_V1) {
       if (stack.size() != 1)
         return std::nullopt;

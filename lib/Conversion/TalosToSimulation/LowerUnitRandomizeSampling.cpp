@@ -855,6 +855,9 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
                                             arith::CmpIPredicate::eq, selected,
                                             constant64(0));
           }
+          // Only the solver knows whether this one applies.
+          if (disabler.matchesInRow)
+            return guardConstant(false);
           if (disabler.referenceMatch)
             enabled = guardAnd(enabled, disabler.referenceMatch);
           for (auto [guard, positive] : disable->guards) {
@@ -1253,7 +1256,10 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
           softConstraints.push_back(expression);
         else
           hasHard = true;
-      } else if (isa<semantic::SVUniquenessConstraintOp>(nested)) {
+      } else if (isa<semantic::SVUniquenessConstraintOp,
+                     semantic::SVForeachConstraintOp>(nested)) {
+        // An iteration that is an error fails also with soft constraints only
+        // (18.5.12).
         hasHard = true;
       }
     });
