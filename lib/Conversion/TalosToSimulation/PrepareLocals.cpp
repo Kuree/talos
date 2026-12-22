@@ -118,7 +118,16 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
       }
       sim::set<sim::metadata::VpiIODirection>(
           io, sim::VPIIODirectionAttr::get(builder.getContext(), direction));
-      emitRelation(io, Rel::ExprRel, variable);
+      // An event is no variable, so vpiExpr has nothing to return for a formal
+      // of that type that is not passed by reference (37.13).
+      const auto *expression = reflection::findVPITraversal(
+          uint32_t(Kind::IODecl), uint32_t(Rel::ExprRel),
+          reflection::VPITraversalMode::Handle);
+      if (direction == sim::VPIIODirection::Ref ||
+          (expression &&
+           reflection::vpiObjectSetContains(expression->targets,
+                                            sim::vpiKindForClassMember(type))))
+        emitRelation(io, Rel::ExprRel, variable);
       emitRelation(io, Rel::TaskFuncRel, sim::VPIObjectRefAttr::get(
           builder.getContext(), routineAnchor));
     };
