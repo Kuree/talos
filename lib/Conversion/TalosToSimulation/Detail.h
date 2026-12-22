@@ -129,6 +129,14 @@ inline bool isRandomConstraintSystemFunction(::llvm::StringRef name) {
          isRealRandomSystemFunction(name);
 }
 
+/// A built-in method that only reads the size, a key or the length of an array
+/// or string. In a constraint, one of a state variable is state itself.
+inline bool isContainerQueryMethod(semantic::SVCallExpressionOp call) {
+  ::llvm::StringRef name = call.getCalleeName();
+  return call.getIsBuiltinMethod() &&
+         (name == "size" || name == "num" || name == "exists" || name == "len");
+}
+
 /// Result representation frozen by prepare for computed timing observers.
 /// Keep this strongly typed at both ends of the private pass boundary so a
 /// malformed integer attribute cannot silently select value semantics.

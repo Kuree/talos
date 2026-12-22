@@ -540,8 +540,17 @@ bool DesignPreparation::freezeScopeRandomizeContract(
       auto property = operands.size() == 1
                           ? propertyForExpression(operands.front())
                           : std::nullopt;
-      return property && properties[*property].containerSize;
+      if (property && properties[*property].containerSize)
+        return true;
     }
+    // One of a variable that randomize() does not change is state.
+    if (isContainerQueryMethod(expression))
+      return !expression
+                  ->walk([&](Operation *node) {
+                    return propertyForExpression(node) ? WalkResult::interrupt()
+                                                       : WalkResult::advance();
+                  })
+                  .wasInterrupted();
     return isRandomArrayReductionMethod(name) || name == "index";
   };
   if (failed(expandRandomConstraintFunctions(
@@ -3593,6 +3602,30 @@ bool DesignPreparation::freezeRandomizeContract(
     return index != randomIndices.end() &&
            properties[index->second].isContainerSize;
   };
+  // Whether `call` asks for the size, a key or the length of an array or string
+  // that randomize() does not change, with arguments that it does not either.
+  auto isStateQueryCall = [&](semantic::SVCallExpressionOp call) {
+    if (!isContainerQueryMethod(call) || isRandomContainerSizeCall(call))
+      return false;
+    return !call->walk([&](Operation *node) {
+                  auto reference =
+                      node->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+                  Operation *source =
+                      reference
+                          ? semanticSymbols.lookup(reference.getLeafReference())
+                          : nullptr;
+                  auto property =
+                      dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
+                          source);
+                  bool random = (property && property.getRandMode() !=
+                                                 semantic::SVRandMode::None) ||
+                                (source && randomIndices.contains(source)) ||
+                                getStructureMemberIndex(node);
+                  return random ? WalkResult::interrupt()
+                                : WalkResult::advance();
+                })
+                .wasInterrupted();
+  };
   if (failed(expandRandomConstraintFunctions(
           constraintRoots, semanticSymbols, builder, randomIndices,
           [&](semantic::SVCallExpressionOp expression) {
@@ -3600,6 +3633,7 @@ bool DesignPreparation::freezeRandomizeContract(
             // does not write, which the plan captures as a value, along with
             // its with clause's item.index.
             return isRandomContainerSizeCall(expression) ||
+                   isStateQueryCall(expression) ||
                    (expression.getIsSystemCall() &&
                     (isRandomConstraintSystemFunction(
                          expression.getCalleeName()) ||
@@ -3680,6 +3714,7 @@ bool DesignPreparation::freezeRandomizeContract(
       if (nested->hasTrait<OpTrait::SemanticASTNode>() &&
           !isSupportedRandomConstraintExpression(nested) &&
           !(call && isRandomContainerSizeCall(call)) &&
+          !(call && isStateQueryCall(call)) &&
           !(call && call.getIsSystemCall() &&
             (isRandomArrayReductionMethod(call.getCalleeName()) ||
              call.getCalleeName() == "index"))) {
