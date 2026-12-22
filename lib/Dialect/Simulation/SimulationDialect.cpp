@@ -310,6 +310,23 @@ bool hasLateInlineMetadata(SimDesignOp design) {
 
 LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
   SmallVector<SimFuncOp> pending{root};
+  // The methods a virtual call may select have its signature.
+  std::optional<llvm::DenseMap<uint64_t, SmallVector<SimClassMethodDeclOp>>>
+      families;
+  auto getClass = [&](SymbolRefAttr name) {
+    return SymbolTable::lookupNearestSymbolFrom<SimClassDeclOp>(root, name);
+  };
+  auto extends = [&](SymbolRefAttr derived, SymbolRefAttr base) {
+    llvm::SmallPtrSet<Attribute, 8> seen;
+    while (derived && seen.insert(derived).second) {
+      if (derived == base)
+        return true;
+      SimClassDeclOp declaration = getClass(derived);
+      derived = declaration ? SymbolRefAttr(declaration.getBaseAttr())
+                            : SymbolRefAttr{};
+    }
+    return false;
+  };
   llvm::SmallPtrSet<Operation *, 16> visited;
   while (!pending.empty()) {
     SimFuncOp function = pending.pop_back_val();
@@ -354,11 +371,37 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
           return WalkResult::interrupt();
         }
         pending.push_back(callee);
-      } else if (isa<SimClassVirtualCallOp>(operation)) {
-        operation->emitOpError(
-            "virtual calls are not permitted in a read-only postponed code "
-            "unit");
-        return WalkResult::interrupt();
+      } else if (auto call = dyn_cast<SimClassVirtualCallOp>(operation)) {
+        if (!families) {
+          families.emplace();
+          if (auto design = root->getParentOfType<SimDesignOp>())
+            for (auto method :
+                 design.getBody().front().getOps<SimClassMethodDeclOp>())
+              if (method.getSignatureId() && method.getImplementationAttr())
+                (*families)[*method.getSignatureId()].push_back(method);
+        }
+        // Unrelated classes may share a signature. An object that a class
+        // handle holds runs a method of that class, a base or an extension. One
+        // that an interface class handle holds may inherit its method from a
+        // class that does not implement the interface.
+        SymbolRefAttr handle = call.getReceiver().getType().getClassName();
+        SimClassDeclOp handleClass = getClass(handle);
+        for (SimClassMethodDeclOp method :
+             families->lookup(call.getSignatureId())) {
+          if (handleClass && !handleClass.getIsInterface() &&
+              !extends(handle, method.getOwnerAttr()) &&
+              !extends(method.getOwnerAttr(), handle))
+            continue;
+          auto callee = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
+              method, method.getImplementationAttr());
+          if (!callee || callee.isExternal()) {
+            call.emitOpError(
+                "cannot prove method call is read-only in a postponed code "
+                "unit");
+            return WalkResult::interrupt();
+          }
+          pending.push_back(callee);
+        }
       } else if (auto call = dyn_cast<SimDPICallOp>(operation);
                  call && !call.getIsPure()) {
         call.emitOpError(
