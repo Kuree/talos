@@ -1036,6 +1036,14 @@ private:
   ::mlir::LogicalResult lowerWait(semantic::SVWaitStatementOp op);
   ::mlir::LogicalResult
   lowerEventTrigger(semantic::SVEventTriggerStatementOp op);
+  /// Whether the observer of `expression` tells that its value differs from a
+  /// given one, instead of its value.
+  static bool observesDifference(::mlir::Operation *expression);
+  /// Binds such an observer. It compares with a copy of `current`.
+  ::mlir::FailureOr<::mlir::Value>
+  bindDifferenceObserver(::mlir::Operation *expression, ::mlir::Value current,
+                         ::mlir::ValueRange dynamicDependencies,
+                         ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   bindObserver(::mlir::Operation *expression,
                ::mlir::ValueRange dynamicDependencies = {},

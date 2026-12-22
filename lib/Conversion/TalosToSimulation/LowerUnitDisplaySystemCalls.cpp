@@ -1654,21 +1654,9 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
                 sim::SimManagedWatchNullOp::create(builder, location));
           // A value that is no scalar is compared with a copy of the
           // displayed one.
-          if (parseObserverResult(sim::get<sim::metadata::ObserverResult>(
-                  child)) == ObserverResult::Differs) {
-            llvm::StringMap<Value> displayed;
-            if (getDisplayedValueType(initial.getType()) != initial.getType()) {
-              FailureOr<Value> box = boxValue(initial, location);
-              if (failed(box))
-                return failure();
-              displayed[displayedValuePath] = *box;
-            } else {
-              displayed[displayedValuePath] =
-                  cloneSequentialValue(initial, location);
-            }
-            FailureOr<Value> observer =
-                bindObserver(child, managedDependencies,
-                             /*includeStaticDependencies=*/true, &displayed);
+          if (observesDifference(child)) {
+            FailureOr<Value> observer = bindDifferenceObserver(
+                child, initial, managedDependencies, location);
             if (failed(observer))
               return failure();
             Value same = arith::ConstantOp::create(builder, location,

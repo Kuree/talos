@@ -2606,6 +2606,12 @@ FailureOr<Value> UnitLowering::bindObserver(
                         << resultKind.getValue().getZExtValue();
     return failure();
   }
+  if (*parsedResult == ObserverResult::Differs &&
+      !(overrides && overrides->contains(displayedValuePath))) {
+    emitError(location)
+        << "an event expression with a string value is not supported here";
+    return failure();
+  }
   SmallVector<Value> captures;
   SmallVector<Value> dependencies;
   auto resolve = [&](Attribute pathAttr) -> FailureOr<Value> {
@@ -2777,6 +2783,28 @@ FailureOr<Value> UnitLowering::bindObserver(
     ::talos::schedule::set<observerEventPrimaryAttrName>(binding,
                                                          builder.getUnitAttr());
   return binding.getResult();
+}
+
+bool UnitLowering::observesDifference(Operation *expression) {
+  auto kind = sim::get<sim::metadata::ObserverResult>(expression);
+  return kind && parseObserverResult(kind) == ObserverResult::Differs;
+}
+
+FailureOr<Value>
+UnitLowering::bindDifferenceObserver(Operation *expression, Value current,
+                                     ValueRange dynamicDependencies,
+                                     Location location) {
+  llvm::StringMap<Value> compared;
+  if (getDisplayedValueType(current.getType()) != current.getType()) {
+    FailureOr<Value> box = boxValue(current, location);
+    if (failed(box))
+      return failure();
+    compared[displayedValuePath] = *box;
+  } else {
+    compared[displayedValuePath] = cloneSequentialValue(current, location);
+  }
+  return bindObserver(expression, dynamicDependencies,
+                      /*includeStaticDependencies=*/true, &compared);
 }
 
 //===----------------------------------------------------------------------===//

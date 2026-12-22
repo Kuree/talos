@@ -1297,10 +1297,15 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       // outlining a value observer: string handles are not value identity,
       // and retaining a previous heap string in every waiter would add both
       // scheduler work and lifetime traffic to this common exact case.
+      // In an event list another member may need an observer, and then every
+      // member has one.
       if (!event.getHasIff() &&
           event.getEdgeKind() == semantic::EdgeKind::Change &&
           succeeded(primaryType) && isa<sim::StringType>(*primaryType) &&
+          isa<semantic::SVNamedValueExpressionOp,
+              semantic::SVHierarchicalValueExpressionOp>(children.front()) &&
           isAddressableTimingExpression(children.front()) &&
+          !isa<semantic::SVEventListControlOp>(event->getParentOp()) &&
           !readsThroughDynamicHandle(children.front()))
         return;
       if (succeeded(primaryType) && isa<sim::EventType>(*primaryType))
@@ -1313,6 +1318,12 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
         sim::set<sim::metadata::ObserverCoercedType>(
             children.front(),
             TypeAttr::get(IntegerType::get(module.getContext(), 64)));
+      else if (succeeded(primaryType) && isa<sim::StringType>(*primaryType) &&
+               !event.getHasIff())
+        // A string is no packed value: compare it with the one that the wait
+        // starts from. With an iff condition a change may leave the process
+        // waiting, and the next one is a change from another value.
+        primaryResult = ObserverResult::Differs;
       observerCandidates.push_back({children.front(), primaryResult, "primary",
                                     unit.id, unit.hierarchy});
       if (event.getHasIff() && children.size() == 2)

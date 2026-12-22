@@ -907,8 +907,13 @@ void DesignPreparation::materializeCodeUnits() {
                          ? *normalized
                          : sim::getPackedScalarType(*normalized);
         if (!resultType) {
-          emitError(getSemanticLocation(unit.source))
-              << "observer expression does not have a packed scalar result";
+          if (isa<sim::StringType>(*normalized))
+            emitError(getSemanticLocation(unit.source))
+                << "an event expression with a string value and an iff "
+                   "condition is not supported";
+          else
+            emitError(getSemanticLocation(unit.source))
+                << "observer expression does not have a packed scalar result";
           invalid = true;
           continue;
         }

@@ -612,6 +612,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         }))
       dynamicDependencies.push_back(
           sim::SimManagedWatchNullOp::create(builder, location));
+    if (observesDifference(expression))
+      return value;
     return getObservedScalar(*value, getSemanticLocation(expression));
   };
   auto emitObserved =
@@ -649,10 +651,22 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                 dynamicDependencies.size() == 1;
       if (!eventPrimary)
         reserveCalleeReads(children.front(), dynamicDependencies);
-      FailureOr<Value> primary =
-          eventPrimary ? bindEventPrimary(dynamicDependencies.front(), event)
-                       : bindObserver(children.front(), dynamicDependencies);
-      if (failed(initial) || failed(primary))
+      if (failed(initial))
+        return failure();
+      FailureOr<Value> primary = failure();
+      if (eventPrimary) {
+        primary = bindEventPrimary(dynamicDependencies.front(), event);
+      } else if (observesDifference(children.front())) {
+        primary = bindDifferenceObserver(children.front(), *initial,
+                                         dynamicDependencies, location);
+        initial =
+            arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                      builder.getBoolAttr(false))
+                .getResult();
+      } else {
+        primary = bindObserver(children.front(), dynamicDependencies);
+      }
+      if (failed(primary))
         return failure();
       primaries.push_back(*primary);
       initials.push_back(*initial);
@@ -1001,8 +1015,14 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       FailureOr<Value> initial = loadReference(*handle, location);
       if (failed(initial))
         return failure();
+      bool difference = observesDifference(children.front());
       FailureOr<Value> scalar =
-          isa<sim::ClassHandleType>((*initial).getType())
+          difference
+              ? FailureOr<Value>(arith::ConstantOp::create(
+                                     builder, location, builder.getI1Type(),
+                                     builder.getBoolAttr(false))
+                                     .getResult())
+          : isa<sim::ClassHandleType>((*initial).getType())
               ? FailureOr<Value>(sim::SimClassIdOp::create(builder, location,
                                                            builder.getI64Type(),
                                                            *initial)
@@ -1011,8 +1031,11 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                   getSemanticLocation(children.front()));
       if (failed(scalar))
         return failure();
+      SmallVector<Value> watches = watchManagedPath(*handle, location);
       FailureOr<Value> observer =
-          bindObserver(children.front(), watchManagedPath(*handle, location));
+          difference ? bindDifferenceObserver(children.front(), *initial,
+                                              watches, location)
+                     : bindObserver(children.front(), watches);
       if (failed(observer))
         return failure();
       SmallVector<Value> values{*observer, *scalar};
