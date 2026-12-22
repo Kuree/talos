@@ -1,4 +1,5 @@
 //===- LowerUnitDisplaySystemCalls.cpp - Lower display semantics --------===//
+#include "llvm/Support/SaveAndRestore.h"
 
 #include "ContainerElementDescriptor.h"
 #include "LowerUnit.h"
@@ -1608,11 +1609,30 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
       items.push_back(*time);
       flags.push_back(0);
     }
-    FailureOr<LoweredOutputList> output =
-        lowerOutputListItems(ArrayRef(children).drop_front(firstItem), true);
+    // IEEE 1800-2023 21.2.3: a monitor also waits on the containers and
+    // properties that its arguments, or functions they call, read. Which
+    // objects those are is known when it evaluates them.
+    const bool monitor = sim::has<sim::metadata::MonitorCallback>(op);
+    llvm::SetVector<Value> monitorReads;
+    Block *readsBlock = current;
+    Operation *readsAfter = current->empty() ? nullptr : &current->back();
+    if (monitor)
+      beginCalleeReads(ArrayRef(children).drop_front(firstItem), location);
+    FailureOr<LoweredOutputList> output = [&] {
+      llvm::SaveAndRestore<llvm::SetVector<Value> *> recording(
+          observedDependencies, monitor ? &monitorReads : observedDependencies);
+      return lowerOutputListItems(ArrayRef(children).drop_front(firstItem),
+                                  true);
+    }();
     if (failed(output))
       return failure();
-    if (sim::has<sim::metadata::MonitorCallback>(op)) {
+    bool reportsReads = false;
+    for (Value read : monitorReads)
+      if (read.getDefiningOp<sim::SimManagedWatchOp>()) {
+        reportManagedWatchWhereMade(read, readsBlock, readsAfter);
+        reportsReads = true;
+      }
+    if (monitor) {
       auto complete = sim::get<sim::metadata::MonitorObservationComplete>(op);
       monitorObservationComplete = complete && complete.getValue();
       if (monitorObservationComplete) {
@@ -1627,7 +1647,12 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
                 << "monitor observer has no evaluated initial value";
             return failure();
           }
-          FailureOr<Value> observer = bindObserver(child);
+          SmallVector<Value> managedDependencies;
+          reserveCalleeReads(child, managedDependencies);
+          if (reportsReads && managedDependencies.empty())
+            managedDependencies.push_back(
+                sim::SimManagedWatchNullOp::create(builder, location));
+          FailureOr<Value> observer = bindObserver(child, managedDependencies);
           if (failed(observer))
             return failure();
           Type resultType =

@@ -39,10 +39,9 @@
 // CHECK-NEXT: simulation.observer.managed_read %[[ICTX]], %[[IXREAD]]
 // CHECK: simulation.return
 
-// CHECK: simulation.func private @observer_{{[0-9_]+}}(
-// CHECK-NOT: simulation.observer.managed_read
-// CHECK: simulation.container.size
-// CHECK-NOT: simulation.observer.managed_read
+// CHECK: simulation.func private @observer_{{[0-9_]+}}(%[[MCTX:[^:]+]]:
+// CHECK: %[[MREAD:.+]] = simulation.managed.watch container_size
+// CHECK-NEXT: simulation.observer.managed_read %[[MCTX]], %[[MREAD]]
 // CHECK: simulation.return
 
 class I;
@@ -72,6 +71,6 @@ module top;
     @(h.inner.x);
     $display("inner");
   end
-  // No process waits on what a $monitor argument reads.
+  // A monitor waits on what its arguments read (21.2.3).
   initial $monitor("%0d", d.size());
 endmodule

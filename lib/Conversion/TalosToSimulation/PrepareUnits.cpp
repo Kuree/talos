@@ -1479,6 +1479,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       sim::mark<sim::metadata::SampledObserver>(candidate.expression);
     // A waiting process watches what these expressions read.
     static constexpr llvm::StringLiteral waitLabels[] = {"wait",
+                                                         "monitor",
                                                          "primary",
                                                          "iff",
                                                          "clocking_source",
