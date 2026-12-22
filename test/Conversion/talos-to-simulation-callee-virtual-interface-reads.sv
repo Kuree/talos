@@ -37,10 +37,12 @@ module top;
 endmodule
 
 // The always_comb process watches the handle, which the function reads but
-// does not write, and w in both instances, but not x.
+// does not write, and in both instances w[0], which is the part of w that the
+// function reads (11.5.3), but not x.
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK: simulation.call @unit_1(%arg0)
-// CHECK: simulation.suspend.any %arg1, %{{[0-9]+}}, %{{[0-9]+}}, {{.*}} edges [0, 0, 0] to {{.*}} : !simulation.ref<!simulation.virtual_interface<{{[^>]*}}>>, !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>, !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>,
+// CHECK-COUNT-2: simulation.ref.extract %{{[0-9]+}} from 0 : !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>
+// CHECK: simulation.suspend.any %arg1, %{{[0-9]+}}, %{{[0-9]+}}, {{.*}} edges [0, 0, 0] to {{.*}} : !simulation.ref<!simulation.virtual_interface<{{[^>]*}}>>, !simulation.ref<!simulation.logic<1>>, !simulation.ref<!simulation.logic<1>>,
 
 // The wait condition's observer watches the handle and w in both instances.
 // CHECK: simulation.observer.bind @observer_{{[0-9_]+}} values(%arg1, %arg1, %{{[0-9]+}}, %{{[0-9]+}}, %{{[0-9]+}} : !simulation.ref<!simulation.virtual_interface<{{[^>]*}}>>, !simulation.ref<!simulation.virtual_interface<{{[^>]*}}>>, !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>, !simulation.ref<!simulation.packed_array<3 : 0 x !simulation.logic<1>>>, !simulation.managed_watch)

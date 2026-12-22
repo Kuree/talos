@@ -496,6 +496,27 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
   if (!methodReads.empty())
     sim::set<sim::metadata::CalleeMethodReads>(
         call, builder.getArrayAttr(methodReads.getArrayRef()));
+  llvm::StringMap<SmallVector<int64_t>> windows;
+  llvm::StringSet<> readWhole;
+  for (Operation *reader : readers)
+    if (auto found = preparedCaptures.readWindows.find(reader);
+        found != preparedCaptures.readWindows.end())
+      for (const auto &read : found->second)
+        for (auto [offset, width] : read.second) {
+          if (width == UINT64_MAX)
+            readWhole.insert(read.getKey());
+          llvm::append_values(windows[read.getKey()],
+                              static_cast<int64_t>(offset),
+                              static_cast<int64_t>(width));
+        }
+  SmallVector<NamedAttribute> readWindows;
+  for (const auto &read : windows)
+    if (!readWhole.contains(read.getKey()))
+      readWindows.push_back(builder.getNamedAttr(
+          read.getKey(), builder.getDenseI64ArrayAttr(read.second)));
+  if (!readWindows.empty())
+    sim::set<sim::metadata::CalleeReadWindows>(
+        call, builder.getDictionaryAttr(readWindows));
   // Which of them the handle selects is known only when the call runs.
   setCalleeWriteContract(call, readers);
   // Most callees read no dynamic array; an absent list is empty.

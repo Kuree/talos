@@ -2,7 +2,7 @@
 
 // A called function adds the queues a variable holds to an always_comb's
 // sensitivity only when it reads into them (IEEE 1800-2023 9.2.2.2.1, 11.5.3).
-// k reads only s.k: the block waits on s, with no queue watch. p changes q
+// k reads only s.k: the block waits on s.k, with no queue watch. p changes q
 // with push_back, so q is written in the function and is not in the
 // sensitivity (9.2.2.2.1 b): the block has nothing to wait on.
 //
@@ -99,7 +99,9 @@ module {
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[S:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_struct<
 // CHECK-NOT: simulation.managed.watch
-// CHECK: simulation.suspend.change %[[S]] to
+// CHECK: %[[K:[0-9]+]] = simulation.ref.subelement %[[S]]{{\[\[}}0]]
+// CHECK-NOT: simulation.managed.watch
+// CHECK: simulation.suspend.change %[[K]] to
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %{{arg[0-9]+}}: !simulation.ref<!simulation.queue<i32, 0>>
 // CHECK-NOT: simulation.managed.watch

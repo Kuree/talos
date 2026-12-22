@@ -645,6 +645,26 @@ parseConstantIndex(::mlir::Operation *index, ::llvm::StringRef spelling,
                    ::mlir::Location location);
 std::optional<unsigned> arrayOrdinal(::mlir::Type type,
                                      const std::optional<::llvm::APInt> &index);
+/// The first element that a select of `array` with constant bounds in range
+/// names.
+std::optional<unsigned> getConstantElement(::mlir::Operation *op,
+                                           sim::UnpackedArrayType array,
+                                           ::mlir::Type resultType);
+/// The bound of a simple part-select that names its lowest bit.
+::llvm::APInt getLowerBound(const ::llvm::APInt &first,
+                            const ::llvm::APInt &second, bool descending);
+/// The lowest bit of a packed select at `index`, which may be out of range
+/// (IEEE 1800-2023 11.5.1).
+::llvm::APInt getPackedSelectionLow(const ::llvm::APInt &index,
+                                    ir::SVRangeSelectionKind kind,
+                                    int64_t sourceRight, bool descending,
+                                    unsigned elementWidth,
+                                    unsigned resultWidth);
+/// The offset and width in storage bits of what a member, element or range
+/// select with constant bounds in range names in the value that it selects
+/// from: one step of a longest static prefix (IEEE 1800-2023 11.5.3).
+std::optional<std::pair<uint64_t, uint64_t>>
+getStaticSelectWindow(::mlir::Operation *op);
 
 /// Freeze the elaborated value and normalized type of a constant symbol.
 /// The symbol must carry semantic_type and constant_value attributes.

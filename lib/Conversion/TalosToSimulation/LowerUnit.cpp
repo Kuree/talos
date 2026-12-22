@@ -1601,6 +1601,21 @@ void UnitLowering::recordSensitivity(Value value) {
   }
 }
 
+void UnitLowering::recordReadWindows(Value reference,
+                                     DenseI64ArrayAttr windows) {
+  if (sensitivityExcluded)
+    return;
+  ReferenceWindows &reads = sensitivityReadWindows[reference];
+  if (!windows) {
+    reads.push_back({0, UINT64_MAX});
+    return;
+  }
+  ArrayRef<int64_t> parts = windows;
+  for (size_t part = 0; part < parts.size(); part += 2)
+    reads.push_back({static_cast<uint64_t>(parts[part]),
+                     static_cast<uint64_t>(parts[part + 1])});
+}
+
 void UnitLowering::recordNetViewSensitivity(Value view, Value net) {
   if (sensitivityExcluded)
     return;
@@ -1880,8 +1895,37 @@ static bool holdsContainer(Type type) {
 }
 
 LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
+                                             DenseI64ArrayAttr windows,
                                              Location location) {
-  recordSensitivity(capture);
+  if (!observesImplicitSensitivity())
+    windows = {};
+  auto net = dyn_cast<sim::NetType>(capture.getType());
+  std::optional<unsigned> netWidth =
+      net ? sim::getPackedWidth(net.getElementType()) : std::nullopt;
+  auto argument = dyn_cast<BlockArgument>(capture);
+  if (!windows || !argument ||
+      argument.getOwner() != &function.getBody().front() ||
+      (net && !netWidth)) {
+    recordSensitivity(capture);
+  } else if (net) {
+    bool fourState = sim::containsFourStateLeaf(net.getElementType());
+    ArrayRef<int64_t> parts = windows;
+    for (size_t part = 0; part < parts.size(); part += 2) {
+      Type type =
+          fourState
+              ? Type(
+                    sim::LogicType::get(function.getContext(), parts[part + 1]))
+              : Type(IntegerType::get(function.getContext(), parts[part + 1]));
+      Value view = sim::SimNetExtractOp::create(
+          builder, location, sim::NetType::get(function.getContext(), type),
+          capture, builder.getI64IntegerAttr(parts[part]));
+      recordNetViewSensitivity(view, capture);
+    }
+  } else {
+    llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
+    recordSensitivity(capture);
+    recordReadWindows(capture, windows);
+  }
   auto reference = dyn_cast<sim::RefType>(capture.getType());
   if (!containers || !observedDependencies || !reference ||
       !holdsContainer(reference.getElementType()))
@@ -1891,7 +1935,7 @@ LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
   // changes in place, without a change of the handle the capture holds: watch
   // each container, as a direct read of it does (9.2.2.2.1).
   return recordContainerContentsRead(capture, "calls a function that may read",
-                                     location);
+                                     location, windows);
 }
 
 /// How many dynamic arrays a value of `type` holds in place, or `limit + 1`
@@ -2092,9 +2136,10 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
   return watch(variable);
 }
 
-LogicalResult UnitLowering::recordContainerContentsRead(Value reference,
-                                                        StringRef reader,
-                                                        Location location) {
+LogicalResult
+UnitLowering::recordContainerContentsRead(Value reference, StringRef reader,
+                                          Location location,
+                                          DenseI64ArrayAttr windows) {
   auto type = dyn_cast<sim::RefType>(reference.getType());
   if (!observedDependencies || !type || !holdsContainer(type.getElementType()))
     return success();
@@ -2102,8 +2147,21 @@ LogicalResult UnitLowering::recordContainerContentsRead(Value reference,
                           ? "a process with implicit sensitivity "
                           : "an expression watched for changes ";
   unsigned watches = 0;
-  std::function<LogicalResult(Value)> watch = [&](Value reference) {
+  auto readsPart = [&](uint64_t offset, std::optional<uint64_t> width) {
+    if (!windows || !width)
+      return true;
+    ArrayRef<int64_t> parts = windows;
+    for (size_t part = 0; part < parts.size(); part += 2)
+      if (offset < static_cast<uint64_t>(parts[part] + parts[part + 1]) &&
+          static_cast<uint64_t>(parts[part]) < offset + *width)
+        return true;
+    return false;
+  };
+  std::function<LogicalResult(Value, uint64_t)> watch = [&](Value reference,
+                                                            uint64_t offset) {
     Type type = cast<sim::RefType>(reference.getType()).getElementType();
+    if (!readsPart(offset, sim::getElementStorageSpan(type)))
+      return success();
     if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
             type)) {
       if (++watches > maxSensitivityViews)
@@ -2132,12 +2190,15 @@ LogicalResult UnitLowering::recordContainerContentsRead(Value reference,
       Value selected = sim::SimRefSubelementOp::create(
           builder, location, sim::RefType::get(function.getContext(), element),
           reference, builder.getDenseI64ArrayAttr({index}));
-      if (failed(watch(selected)))
+      auto part = sim::getAggregateProvenanceSubelement(type, index);
+      if (!part)
+        windows = {};
+      if (failed(watch(selected, part ? offset + part->first : 0)))
         return failure();
     }
     return success();
   };
-  return watch(reference);
+  return watch(reference, 0);
 }
 
 LogicalResult UnitLowering::recordHeldContainersRead(Value value,

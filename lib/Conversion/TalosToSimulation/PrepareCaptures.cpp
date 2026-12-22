@@ -648,17 +648,61 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // What each unit reads itself, without the constraints of the classes it
   // randomizes, which belong to the randomize() method (IEEE 1800-2023 18.6.1).
   llvm::DenseMap<Operation *, llvm::StringSet<>> procedureReads;
+  auto inRandomConstraint = [](Operation *reader, Operation *unit) {
+    for (Operation *parent = reader; parent && parent != unit;
+         parent = parent->getParentOp())
+      if (sim::has<sim::metadata::RandomConstraintBlock>(parent))
+        return true;
+    return false;
+  };
+  // Of these reads, the parts that the longest static prefix of each names, for
+  // the functions that an always_comb or always_latch may call. A method of an
+  // object adds nothing to its sensitivity (IEEE 1800-2023 9.2.2.2.1, 11.5.3).
+  using ReadWindows = PreparedCaptures::ReadWindows;
+  llvm::DenseMap<Operation *, llvm::StringMap<ReadWindows>> readWindows;
+  const bool hasImplicitProcess =
+      llvm::any_of(analysisUnits.units, [](const PreparedUnit &unit) {
+        return unit.entryKind == sim::EntryKind::AlwaysComb ||
+               unit.entryKind == sim::EntryKind::AlwaysLatch;
+      });
+  auto keepsReadWindows = [&](Operation *source) {
+    auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(source);
+    return hasImplicitProcess && subroutine &&
+           (!getOwningClass(subroutine) ||
+            subroutine.getIsStatic().value_or(false));
+  };
+  auto recordReadWindow = [&](Operation *source, Operation *reader,
+                              StringRef path) {
+    std::pair<uint64_t, uint64_t> window{0, UINT64_MAX};
+    if (isa<semantic::SVNamedValueExpressionOp,
+            semantic::SVHierarchicalValueExpressionOp,
+            semantic::SVMemberAccessExpressionOp>(reader))
+      for (Operation *value = reader, *select = reader->getParentOp();
+           select && select != source && !getChildren(select).empty() &&
+           getChildren(select).front() == value;
+           value = select, select = select->getParentOp()) {
+        auto selected = getStaticSelectWindow(select);
+        if (!selected)
+          break;
+        window = {window.first + selected->first, selected->second};
+      }
+    ReadWindows &windows = readWindows[source][path];
+    if (!llvm::is_contained(windows, window))
+      windows.push_back(window);
+  };
   for (const PreparedUnit &unit : analysisUnits.units) {
-    auto recordRead = [&](Operation *reader, StringRef path) {
+    auto recordPathRead = [&](Operation *reader, StringRef path) {
       result.readDescriptors[unit.source].insert(path);
       llvm::StringSet<> &reads = procedureReads[unit.source];
-      if (reads.contains(path))
+      if (reads.contains(path) || inRandomConstraint(reader, unit.source))
         return;
-      for (Operation *parent = reader; parent && parent != unit.source;
-           parent = parent->getParentOp())
-        if (sim::has<sim::metadata::RandomConstraintBlock>(parent))
-          return;
       reads.insert(path);
+    };
+    const bool keepsWindows = keepsReadWindows(unit.source);
+    auto recordRead = [&](Operation *reader, StringRef path) {
+      recordPathRead(reader, path);
+      if (keepsWindows && !inRandomConstraint(reader, unit.source))
+        recordReadWindow(unit.source, reader, path);
     };
     llvm::StringSet<> seenPaths;
     llvm::StringSet<> seenLocals;
@@ -1386,9 +1430,14 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   for (const PreparedUnit &unit : analysisUnits.units)
     walkExecutedCode(unit, [&](semantic::SVMemberAccessExpressionOp access) {
       // A read of a clocking input depends on its sampled value (14.13).
+      auto recordMemberRead = [&](StringRef key) {
+        result.virtualInterfaceReadMembers[unit.source].insert(key);
+        if (keepsReadWindows(unit.source))
+          recordReadWindow(unit.source, access, key);
+      };
       if (auto sample = getVirtualInterfaceClockingSampleKey(access)) {
         if (!isWriteOnly(access))
-          result.virtualInterfaceReadMembers[unit.source].insert(*sample);
+          recordMemberRead(*sample);
         return;
       }
       std::optional<std::string> key = getVirtualInterfaceMemberKey(access);
@@ -1404,7 +1453,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
               *key);
       }
       if (!isWriteOnly(access))
-        result.virtualInterfaceReadMembers[unit.source].insert(*key);
+        recordMemberRead(*key);
     });
 
   // An extern fork/join stub is a compile-time-generated task whose body calls
@@ -2073,6 +2122,20 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           return implicitProcesses.contains(dependency.destination);
         }))
       continue;
+    // What the functions that it calls read, it reads too.
+    llvm::SetVector<Operation *> readers;
+    readers.insert(callee);
+    for (unsigned index = 0; index < readers.size(); ++index) {
+      Operation *reader = readers[index];
+      if (auto windows = readWindows.find(reader); windows != readWindows.end())
+        for (const auto &read : windows->second)
+          llvm::append_range(result.readWindows[callee][read.getKey()],
+                             read.second);
+      if (auto targets = callEdges.find(reader); targets != callEdges.end())
+        for (Operation *target : targets->second)
+          if (keepsReadWindows(target))
+            readers.insert(target);
+    }
     for (auto [reads, procedure] :
          {std::pair(&readPaths, &procedureReadPaths),
           std::pair(&virtualReadPaths, &virtualProcedureReadPaths)}) {

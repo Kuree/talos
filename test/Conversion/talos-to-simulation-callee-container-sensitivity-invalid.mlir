@@ -2,10 +2,10 @@
 // always_comb is sensitive to what a called function reads (IEEE 1800-2023
 // 9.2.2.2.1), and the block watches each dynamic array a read variable holds,
 // whose elements change in place. A variable with more dynamic arrays than
-// the block can watch is refused, not missed.
+// the block can watch is refused, not missed, when the index selects any.
 
-//   int v [0:64][$]; int y;
-//   function int g(); return v[1][0]; endfunction
+//   int v [0:64][$]; int y, i;
+//   function int g(); return v[i][0]; endfunction
 //   always_comb y = g();
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
@@ -24,13 +24,15 @@ module {
         }
         talos.sv.symbol.variable @s7.y <{hierarchical_name = "top.y", lifetime = 1 : i32, name = "y", node_id = 7 : i64, semantic_type = !int}> {
         }
+        talos.sv.symbol.variable @s8.i <{hierarchical_name = "top.i", lifetime = 1 : i32, name = "i", node_id = 8 : i64, semantic_type = !int}> {
+        }
         talos.sv.symbol.subroutine @s9.g <{default_lifetime = 1 : i32, hierarchical_name = "top.g", name = "g", node_id = 9 : i64, return_variable_path = "top.g.g", return_variable_symbol = @s1.$root::@s3.top::@s4.top::@s9.g::@s10.g, semantic_type = !talos.subroutine<() -> !int, false>, subroutine_kind = 0 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.return <{node_id = 11 : i64}> {
             talos.sv.expression.element_select <{node_id = 12 : i64, semantic_type = !int}> attributes {is_signed = true} {
               talos.sv.expression.element_select <{node_id = 13 : i64, semantic_type = !queue}> attributes {is_signed = false} {
                 talos.sv.expression.named_value <{node_id = 14 : i64, referenced_path = "top.v", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.v, semantic_type = !queues}> attributes {is_signed = false} {
                 }
-                talos.sv.expression.integer_literal <{constant_value = "1", is_declared_unsized = true, node_id = 16 : i64, semantic_type = !int}> attributes {is_signed = true} {
+                talos.sv.expression.named_value <{node_id = 16 : i64, referenced_path = "top.i", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s8.i, semantic_type = !int}> attributes {is_signed = true} {
                 }
               }
               talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 17 : i64, semantic_type = !int}> attributes {is_signed = true} {

@@ -724,6 +724,151 @@ std::optional<unsigned> arrayOrdinal(Type type,
   return sim::getArrayElementOrdinal(type, index->getSExtValue());
 }
 
+std::optional<unsigned> getConstantElement(Operation *op,
+                                           sim::UnpackedArrayType array,
+                                           Type resultType) {
+  SmallVector<Operation *> children = getChildren(op);
+  auto spelling = getConstantSpelling(children[1]);
+  if (!spelling)
+    return std::nullopt;
+  auto index =
+      parseConstantIndex(children[1], *spelling, getSemanticLocation(op));
+  if (failed(index) || !*index)
+    return std::nullopt;
+  unsigned count = 1;
+  if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op)) {
+    auto slice = dyn_cast<sim::UnpackedArrayType>(resultType);
+    if (!slice)
+      return std::nullopt;
+    count = sim::getAggregateNumElements(slice);
+    // A slice keeps the order of its array: b[15 -: 8] is b[8:15] for an
+    // ascending b (IEEE 1800-2023 11.5.1). An indexed slice that grows against
+    // that order therefore starts at its far end.
+    bool down = array.getLeft() >= array.getRight();
+    auto kind = range.getSelectionKind();
+    if (kind != semantic::SVRangeSelectionKind::Simple &&
+        down == (kind == semantic::SVRangeSelectionKind::IndexedUp))
+      **index += APInt((**index).getBitWidth(),
+                       down ? int64_t(count - 1) : -int64_t(count - 1), true);
+  }
+  auto first = arrayOrdinal(array, *index);
+  if (!first || !count || count > sim::getAggregateNumElements(array) - *first)
+    return std::nullopt;
+  return first;
+}
+
+APInt getLowerBound(const APInt &first, const APInt &second, bool descending) {
+  unsigned bits = std::max(first.getBitWidth(), second.getBitWidth());
+  APInt left = first.sextOrTrunc(bits), right = second.sextOrTrunc(bits);
+  return (descending ? right.slt(left) : right.sgt(left)) ? right : left;
+}
+
+APInt getPackedSelectionLow(const APInt &index,
+                            semantic::SVRangeSelectionKind kind,
+                            int64_t sourceRight, bool descending,
+                            unsigned elementWidth, unsigned resultWidth) {
+  // Reserve a sign bit for the difference, then scale the element ordinal.
+  unsigned bits =
+      index.getBitWidth() + APInt(64, elementWidth - 1).getActiveBits();
+  APInt boundary(bits, sourceRight, true);
+  APInt extended = index.sextOrTrunc(bits);
+  APInt ordinal = descending ? extended - boundary : boundary - extended;
+  APInt low = ordinal * APInt(bits, elementWidth);
+  if ((descending && kind == semantic::SVRangeSelectionKind::IndexedDown) ||
+      (!descending && kind == semantic::SVRangeSelectionKind::IndexedUp))
+    low -= APInt(bits, resultWidth - elementWidth);
+  return low;
+}
+
+/// The lowest bit that a packed select with constant bounds in range names.
+static std::optional<uint64_t>
+getConstantPackedSelectionLow(Operation *op, Type sourceType, Type resultType) {
+  SmallVector<Operation *> children = getChildren(op);
+  std::optional<unsigned> sourceWidth = sim::getPackedWidth(sourceType);
+  std::optional<unsigned> resultWidth = sim::getPackedWidth(resultType);
+  unsigned elementWidth = 1;
+  if (auto array = dyn_cast<sim::PackedArrayType>(sourceType))
+    elementWidth = sim::getPackedWidth(array.getElementType()).value_or(0);
+  if (!sourceWidth || !resultWidth || !elementWidth ||
+      *resultWidth > *sourceWidth)
+    return std::nullopt;
+  auto semanticType =
+      children.front()->getAttrOfType<TypeAttr>("semantic_type");
+  auto layout = semanticType
+                    ? getSemanticSelectionLayout(semanticType.getValue())
+                    : std::nullopt;
+  int64_t right = layout ? layout->right : 0;
+  bool descending = !layout || layout->left >= right;
+  auto kind = semantic::SVRangeSelectionKind::Simple;
+  auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op);
+  if (range)
+    kind = range.getSelectionKind();
+  auto constant = [&](Operation *child) -> std::optional<APInt> {
+    auto spelling = getConstantSpelling(child);
+    if (!spelling)
+      return std::nullopt;
+    auto index = parseConstantIndex(child, *spelling, getSemanticLocation(op));
+    return succeeded(index) ? *index : std::nullopt;
+  };
+  std::optional<APInt> index = constant(children[1]);
+  if (range && kind == semantic::SVRangeSelectionKind::Simple && index) {
+    std::optional<APInt> end = constant(children[2]);
+    index = end ? std::optional<APInt>(getLowerBound(*index, *end, descending))
+                : std::nullopt;
+  }
+  if (!index)
+    return std::nullopt;
+  APInt low = getPackedSelectionLow(*index, kind, right, descending,
+                                    elementWidth, *resultWidth);
+  if (low.isNegative() || low.ugt(*sourceWidth - *resultWidth))
+    return std::nullopt;
+  return low.getZExtValue();
+}
+
+std::optional<std::pair<uint64_t, uint64_t>>
+getStaticSelectWindow(Operation *op) {
+  bool member = isa<semantic::SVMemberAccessExpressionOp>(op);
+  bool element = isa<semantic::SVElementSelectExpressionOp>(op);
+  if (!member && !element && !isa<semantic::SVRangeSelectExpressionOp>(op))
+    return std::nullopt;
+  SmallVector<Operation *> children = getChildren(op);
+  if (children.size() != (member ? 1u : element ? 2u : 3u))
+    return std::nullopt;
+  FailureOr<Type> sourceType = getNormalizedSemanticType(children.front());
+  FailureOr<Type> resultType = getNormalizedSemanticType(op);
+  if (failed(sourceType) || failed(resultType))
+    return std::nullopt;
+  auto width = sim::getElementStorageSpan(*resultType);
+  if (!width)
+    return std::nullopt;
+  if (member) {
+    auto ordinal = op->getAttrOfType<IntegerAttr>("field_ordinal");
+    if (!ordinal || ordinal.getValue().isNegative() ||
+        ordinal.getValue().getActiveBits() > 32)
+      return std::nullopt;
+    auto field = sim::getAggregateProvenanceSubelement(
+        *sourceType, ordinal.getValue().getZExtValue());
+    if (!field)
+      return std::nullopt;
+    return std::pair{field->first, *width};
+  }
+  if (!llvm::all_of(ArrayRef(children).drop_front(), getConstantSpelling))
+    return std::nullopt;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(*sourceType)) {
+    auto first = getConstantElement(op, array, *resultType);
+    if (!first)
+      return std::nullopt;
+    auto selected = sim::getAggregateProvenanceSubelement(array, *first);
+    if (!selected)
+      return std::nullopt;
+    return std::pair{selected->first, *width};
+  }
+  auto low = getConstantPackedSelectionLow(op, *sourceType, *resultType);
+  if (!low)
+    return std::nullopt;
+  return std::pair{*low, *width};
+}
+
 FailureOr<std::optional<TwoStatePattern>>
 getTwoStatePattern(Operation *operation, unsigned width) {
   PatternResult bits = patternBits(operation, width);

@@ -302,6 +302,7 @@ void UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
   auto wholeWrites =
       sim::get<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call);
   auto methodReads = sim::get<sim::metadata::CalleeMethodReads>(call);
+  auto windows = sim::get<sim::metadata::CalleeReadWindows>(call);
   auto writes = [](ArrayAttr keys, Attribute key) {
     return keys && llvm::is_contained(keys, key);
   };
@@ -310,11 +311,14 @@ void UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
         (writes(methodWrites, key) || writes(wholeWrites, key) ||
          writes(methodReads, key)))
       continue;
+    StringRef name = cast<StringAttr>(key).getValue();
     forEachVirtualInterfaceInstanceMember(key, location, [&](Value member) {
       recordSensitivity(member);
       virtualInterfaceReadSensitivity.insert(member);
       if (isa<sim::RefType>(member.getType()))
-        sensitivityReadWindows[member].push_back({0, UINT64_MAX});
+        recordReadWindows(member, implicitSensitivity && windows
+                                      ? windows.getAs<DenseI64ArrayAttr>(name)
+                                      : DenseI64ArrayAttr{});
     });
   }
 }
@@ -2443,8 +2447,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           Value capture = values.lookup(path);
           if (!capture)
             capture = lvalues.lookup(path);
-          if (capture &&
-              failed(recordCalleeRead(capture, /*containers=*/true, location)))
+          if (capture && failed(recordCalleeRead(capture, /*containers=*/true,
+                                                 /*windows=*/{}, location)))
             return failure();
         }
       recordCalleeVirtualInterfaceReads(op, /*implicitSensitivity=*/false,
@@ -3221,6 +3225,13 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       pathSet(sim::get<sim::metadata::CalleeWrittenCaptures>(op));
   llvm::StringSet<> partWrittenCaptures =
       pathSet(sim::get<sim::metadata::CalleePartWrittenCaptures>(op));
+  // Of a select with constant bounds the function reads the longest static
+  // prefix (11.5.3), which the process watches.
+  auto readWindows = sim::get<sim::metadata::CalleeReadWindows>(op);
+  auto readWindow = [&](StringRef path) {
+    return readWindows ? readWindows.getAs<DenseI64ArrayAttr>(path)
+                       : DenseI64ArrayAttr{};
+  };
   // The dynamic arrays a read variable holds are watched for the function
   // only when it may read into them.
   llvm::StringSet<> containerReadCaptures =
@@ -3250,7 +3261,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         capture = lvalues.lookup(read.getKey());
       if (capture && failed(recordCalleeRead(
                          capture, containerReadCaptures.contains(read.getKey()),
-                         location)))
+                         readWindow(read.getKey()), location)))
         return failure();
     }
   if (!virtualCallees)
@@ -3265,8 +3276,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         }
         if (includeCalleeReadSensitivity && readCaptures.contains(path) &&
             !excludedRead(path) &&
-            failed(recordCalleeRead(
-                capture, containerReadCaptures.contains(path), location)))
+            failed(recordCalleeRead(capture,
+                                    containerReadCaptures.contains(path),
+                                    readWindow(path), location)))
           return failure();
         operands.push_back(capture);
       }
@@ -3469,8 +3481,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                !partWrittenCaptures.contains(path)))
             continue;
           Value capture = values.lookup(path);
-          if (capture)
-            recordSensitivity(capture);
+          if (capture && failed(recordCalleeRead(capture, /*containers=*/false,
+                                                 readWindow(path), location)))
+            return failure();
         }
         auto selected = retainCallSite(sim::SimCallOp::create(
             builder, location, callResultTypes, candidate.getCallee(),
@@ -3514,8 +3527,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                !partWrittenCaptures.contains(path)))
             continue;
           Value capture = values.lookup(path);
-          if (capture)
-            recordSensitivity(capture);
+          if (capture && failed(recordCalleeRead(capture, /*containers=*/false,
+                                                 readWindow(path), location)))
+            return failure();
         }
         retainCallSite(sim::SimTaskCallOp::create(
             builder, location, candidate.getCallee(), candidateOperands,

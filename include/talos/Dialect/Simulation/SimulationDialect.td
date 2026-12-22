@@ -489,6 +489,9 @@ def TalosSimulationDialect : Dialect {
     // The read captures whose dynamic arrays the callee may read into.
     "::mlir::ArrayAttr":$callee_container_read_captures,
     "::mlir::ArrayAttr":$callee_method_reads,
+    // For each read capture or virtual interface member of which the callee
+    // reads only parts, their offsets and widths in turn, as DenseI64ArrayAttr.
+    "::mlir::DictionaryAttr":$callee_read_windows,
     // `#simulation.callee_formal` entries, one per callee formal.
     "::mlir::ArrayAttr":$callee_formals,
     // The written captures the callee writes with a nonblocking assignment.

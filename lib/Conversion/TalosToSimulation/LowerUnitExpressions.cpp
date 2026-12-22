@@ -4223,39 +4223,6 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
       .getResult();
 }
 
-std::optional<unsigned>
-UnitLowering::getConstantElement(Operation *op, sim::UnpackedArrayType array,
-                                 Type resultType) {
-  SmallVector<Operation *> children = getChildren(op);
-  auto spelling = getConstantSpelling(children[1]);
-  if (!spelling)
-    return std::nullopt;
-  auto index =
-      parseConstantIndex(children[1], *spelling, getSemanticLocation(op));
-  if (failed(index) || !*index)
-    return std::nullopt;
-  unsigned count = 1;
-  if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(op)) {
-    auto slice = dyn_cast<sim::UnpackedArrayType>(resultType);
-    if (!slice)
-      return std::nullopt;
-    count = sim::getAggregateNumElements(slice);
-    // A slice keeps the order of its array: b[15 -: 8] is b[8:15] for an
-    // ascending b (IEEE 1800-2023 11.5.1). An indexed slice that grows against
-    // that order therefore starts at its far end.
-    bool down = array.getLeft() >= array.getRight();
-    auto kind = range.getSelectionKind();
-    if (kind != semantic::SVRangeSelectionKind::Simple &&
-        down == (kind == semantic::SVRangeSelectionKind::IndexedUp))
-      **index += APInt((**index).getBitWidth(),
-                       down ? int64_t(count - 1) : -int64_t(count - 1), true);
-  }
-  auto first = arrayOrdinal(array, *index);
-  if (!first || !count || count > sim::getAggregateNumElements(array) - *first)
-    return std::nullopt;
-  return first;
-}
-
 std::optional<UnitLowering::StaticReadWindow>
 UnitLowering::getStaticReadWindow(Operation *op) {
   if (getConstantSpelling(op))
@@ -4308,51 +4275,14 @@ UnitLowering::getStaticReadWindow(Operation *op) {
   auto base = getStaticReadWindow(children.front());
   if (!base)
     return std::nullopt;
-  auto sourceType = getNormalizedSemanticType(children.front());
-  auto resultType = getNormalizedSemanticType(op);
-  if (failed(sourceType) || failed(resultType))
+  // A dynamic suffix leaves its base as the longest static prefix. The
+  // ordinary recursive lowering records that base and the index reads.
+  auto selected = getStaticSelectWindow(op);
+  if (!selected || selected->first > base->width ||
+      selected->second > base->width - selected->first)
     return std::nullopt;
-  auto width = sim::getElementStorageSpan(*resultType);
-  if (!width)
-    return std::nullopt;
-  uint64_t offset;
-  if (member) {
-    auto ordinal = op->getAttrOfType<IntegerAttr>("field_ordinal");
-    if (!ordinal || ordinal.getValue().isNegative() ||
-        ordinal.getValue().getActiveBits() > 32)
-      return std::nullopt;
-    auto field = sim::getAggregateProvenanceSubelement(
-        *sourceType, ordinal.getValue().getZExtValue());
-    if (!field)
-      return std::nullopt;
-    offset = field->first;
-  } else {
-    // A dynamic suffix leaves its base as the longest static prefix. The
-    // ordinary recursive lowering records that base and the index reads.
-    if (!llvm::all_of(ArrayRef(children).drop_front(), getConstantSpelling))
-      return std::nullopt;
-    if (auto array = dyn_cast<sim::UnpackedArrayType>(*sourceType)) {
-      auto first = getConstantElement(op, array, *resultType);
-      if (!first)
-        return std::nullopt;
-      auto selected = sim::getAggregateProvenanceSubelement(array, *first);
-      if (!selected)
-        return std::nullopt;
-      return StaticReadWindow{base->reference, base->offset + selected->first,
-                              *width, base->virtualMember};
-    }
-    if (!sim::getPackedWidth(*sourceType) || !sim::getPackedWidth(*resultType))
-      return std::nullopt;
-    auto address = lowerPackedSelectionAddress(op, *sourceType, *resultType,
-                                               /*constantOnly=*/true);
-    if (failed(address) || !address->constant || address->padding)
-      return std::nullopt;
-    offset = address->lowBit;
-  }
-  if (offset > base->width || *width > base->width - offset)
-    return std::nullopt;
-  return StaticReadWindow{base->reference, base->offset + offset, *width,
-                          base->virtualMember};
+  return StaticReadWindow{base->reference, base->offset + selected->first,
+                          selected->second, base->virtualMember};
 }
 
 bool UnitLowering::recordStaticReadWindow(Operation *op) {
@@ -5776,28 +5706,13 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
         return failure();
       if (!index || !*second)
         index.reset();
-      else {
-        auto bits = std::max(index->getBitWidth(), (*second)->getBitWidth());
-        *index = index->sextOrTrunc(bits);
-        auto other = (*second)->sextOrTrunc(bits);
-        if (descending ? other.slt(*index) : other.sgt(*index))
-          *index = other;
-      }
+      else
+        *index = getLowerBound(*index, **second, descending);
     }
-    // Reserve a sign bit for the difference, then scale the element ordinal.
     std::optional<APInt> knownLow;
-    if (index) {
-      unsigned bits = index->getBitWidth() + scaleBits;
-      APInt boundary(bits, sourceRight, true);
-      APInt extended = index->sextOrTrunc(bits);
-      APInt ordinal = descending ? extended - boundary : boundary - extended;
-      knownLow = ordinal * APInt(bits, elementWidth);
-      if ((descending &&
-           selectionKind == semantic::SVRangeSelectionKind::IndexedDown) ||
-          (!descending &&
-           selectionKind == semantic::SVRangeSelectionKind::IndexedUp))
-        *knownLow -= APInt(bits, *resultWidth - elementWidth);
-    }
+    if (index)
+      knownLow = getPackedSelectionLow(*index, selectionKind, sourceRight,
+                                       descending, elementWidth, *resultWidth);
     // Preserve the intersection before an out-of-range literal becomes a
     // dynamic index. IEEE 1800-2023 11.5.1, lines 19057-19061.
     if (clipWrite) {

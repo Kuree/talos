@@ -185,12 +185,6 @@ private:
     ::mlir::Operation *virtualMember = nullptr;
   };
   std::optional<StaticReadWindow> getStaticReadWindow(::mlir::Operation *op);
-  /// The ordinal of the element a constant select of an unpacked array names,
-  /// or of the first element of a constant slice. Empty unless every selected
-  /// element exists.
-  std::optional<unsigned> getConstantElement(::mlir::Operation *op,
-                                             sim::UnpackedArrayType array,
-                                             ::mlir::Type resultType);
   bool recordStaticReadWindow(::mlir::Operation *op);
   /// Reads the part of a built-in net that a chain of constant member and
   /// element selects names through one view for each select, and watches only
@@ -1058,6 +1052,10 @@ private:
   bool calleeBodyReadsAreSensitive(bool task);
   /// The same for a constructor or randomize callback, which are methods.
   bool methodBodyReadsAreSensitive();
+  /// Record the parts of `reference` that an implicitly sensitive process
+  /// reads: offsets and widths in turn, or all of it without `windows`.
+  void recordReadWindows(::mlir::Value reference,
+                         ::mlir::DenseI64ArrayAttr windows);
   /// Records a read through a constant `net.extract` view of `net`.
   void recordNetViewSensitivity(::mlir::Value view, ::mlir::Value net);
   void recordImplicitEventActivationLocal(::mlir::Value reference);
@@ -1130,8 +1128,8 @@ private:
                                ::mlir::Location location);
   /// Records a capture that a called function reads, with the dynamic arrays
   /// it holds when the function may read into them.
-  ::mlir::LogicalResult recordCalleeRead(::mlir::Value capture,
-                                         bool containers,
+  ::mlir::LogicalResult recordCalleeRead(::mlir::Value capture, bool containers,
+                                         ::mlir::DenseI64ArrayAttr windows,
                                          ::mlir::Location location);
   /// Returns `value`, what `op` reads, after watching the dynamic arrays it
   /// holds when it is read whole and not only selected from.
@@ -1149,10 +1147,12 @@ private:
                           ::mlir::FailureOr<::mlir::Value> value, bool lvalue);
   /// Watches each dynamic array held where `reference` points, whose
   /// elements are read. `reader` says what reads them, in the refusal when
-  /// they cannot all be watched.
-  ::mlir::LogicalResult recordContainerContentsRead(::mlir::Value reference,
-                                                    ::llvm::StringRef reader,
-                                                    ::mlir::Location location);
+  /// they cannot all be watched. `windows`, when set, are the offsets and
+  /// widths of the parts read.
+  ::mlir::LogicalResult
+  recordContainerContentsRead(::mlir::Value reference, ::llvm::StringRef reader,
+                              ::mlir::Location location,
+                              ::mlir::DenseI64ArrayAttr windows = {});
   /// Watches the dynamic arrays in a value read through a ref argument,
   /// whose elements change in place.
   ::mlir::LogicalResult recordHeldContainersRead(::mlir::Value value,
