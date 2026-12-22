@@ -493,7 +493,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     std::string identity =
         (function.getSymName() + ".$clocking_event_primary." + Twine(node))
             .str();
-    uint64_t codeUnitID = stableCodeUnitID(identity);
+    uint64_t codeUnitID =
+        getOutlinedUseID(stableCodeUnitID(identity), identity);
     uint64_t scopeID = getCodeUnit().scopeID;
 
     OpBuilder outlineBuilder = getOutlineBuilder();

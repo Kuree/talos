@@ -427,6 +427,19 @@ static LogicalResult validateBackgroundFunctionCallers(
   return success();
 }
 
+static SmallVector<Operation *>
+getRandSequenceProductions(semantic::SVRandSequenceStatementOp statement,
+                           const llvm::StringMap<Operation *> &symbols) {
+  SmallVector<Operation *> productions;
+  auto first = statement->getAttrOfType<SymbolRefAttr>("first_production");
+  if (Operation *production =
+          first ? symbols.lookup(first.getLeafReference()) : nullptr)
+    for (Operation *sibling : getChildren(production->getParentOp()))
+      if (isa<semantic::SVRandSeqProductionSymbolOp>(sibling))
+        productions.push_back(sibling);
+  return productions;
+}
+
 FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     ModuleOp module, semantic::SVRootSymbolOp semanticRoot,
     ArrayRef<Operation *> sourceUnits,
@@ -940,7 +953,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
               return WalkResult::skip();
             });
       }
-    unit.source->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+    auto collectObservers = [&](Operation *nested) {
       if (auto override =
               dyn_cast<semantic::SVProceduralAssignStatementOp>(nested)) {
         SmallVector<Operation *> statementChildren = getChildren(override);
@@ -1272,7 +1285,19 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       if (event.getHasIff() && children.size() == 2)
         observerCandidates.push_back({children[1], ObserverResult::Truth, "iff",
                                       unit.id, unit.hierarchy});
+    };
+    unit.source->walk<WalkOrder::PreOrder>(collectObservers);
+    // The productions of a randsequence are declared beside the statement (IEEE
+    // 1800-2023 18.17), which runs their code blocks.
+    llvm::SetVector<Operation *> productions;
+    unit.source->walk([&](semantic::SVRandSequenceStatementOp statement) {
+      for (Operation *production :
+           getRandSequenceProductions(statement, semanticSymbols))
+        if (!unit.source->isAncestor(production))
+          productions.insert(production);
     });
+    for (Operation *production : productions)
+      production->walk<WalkOrder::PreOrder>(collectObservers);
   }
 
   // A covergroup declaration is not itself an executable code unit, but its
@@ -1560,15 +1585,12 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     }
     // The productions of a randsequence are declared beside the statement (IEEE
     // 1800-2023 18.17), which runs their code blocks.
-    if (isa<semantic::SVRandSequenceStatementOp>(operation))
-      if (auto first =
-              operation->getAttrOfType<SymbolRefAttr>("first_production"))
-        if (Operation *production =
-                semanticSymbols.lookup(first.getLeafReference()))
-          for (Operation *sibling : getChildren(production->getParentOp()))
-            if (isa<semantic::SVRandSeqProductionSymbolOp>(sibling))
-              for (Operation *child : getChildren(sibling))
-                assignForkCodeUnits(child, parentHierarchy);
+    if (auto statement =
+            dyn_cast<semantic::SVRandSequenceStatementOp>(operation))
+      for (Operation *production :
+           getRandSequenceProductions(statement, semanticSymbols))
+        for (Operation *child : getChildren(production))
+          assignForkCodeUnits(child, parentHierarchy);
     // In a task or function they are also children of a scope walked here.
     for (Operation *child : getChildren(operation))
       if (!isa<semantic::SVRandSeqProductionSymbolOp>(child))

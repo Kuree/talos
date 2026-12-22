@@ -6,6 +6,9 @@
 // and assign with an event control, also where a rule uses the production more
 // than once (IEEE 1800-2023 18.17).
 module top;
+  logic [7:0] forced;
+  bit never;
+  event named;
   bit clk;
   int forked, nested;
   logic [7:0] q;
@@ -70,5 +73,24 @@ module top;
     #5;
     // CHECK-NEXT: 16 4 33
     $display("%0t %0d %h", $time, count, q);
+    fork #1 count = 7; join_none
+    randsequence(waits)
+      waits : { wait (count == 7); };
+    endsequence
+    // CHECK-NEXT: 17 7
+    $display("%0t %0d", $time, count);
+    // Each use of a production has a force and an event wait of its own.
+    randsequence(twice)
+      twice : uses uses;
+      uses : {
+        force forced = count + 1;
+        fork #1 count = count + 1; #2 -> named; join_none
+        @(posedge never or named);
+        $display("%0t %0d", $time, forced);
+        release forced;
+      };
+    endsequence
+    // CHECK-NEXT: 19 9
+    // CHECK-NEXT: 21 10
   endtask
 endmodule

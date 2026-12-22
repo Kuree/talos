@@ -35,6 +35,7 @@ namespace talos::simlowering {
 
 void DesignPreparation::freezeFinalCaptures() {
   // The capture sets are final from here on.
+  llvm::DenseMap<Attribute, Operation *> observed;
 
   for (PreparedUnit &unit : units) {
     if (unit.entryKind != sim::EntryKind::Observer)
@@ -57,7 +58,23 @@ void DesignPreparation::freezeFinalCaptures() {
                                               builder.getArrayAttr(captures));
     sim::set<sim::metadata::ObserverDependencies>(
         unit.source, builder.getArrayAttr(dependencies));
+    if (auto evaluator = sim::get<sim::metadata::Observer>(unit.source))
+      observed.try_emplace(evaluator, unit.source);
   }
+  // A randsequence statement runs a copy of its productions, made before the
+  // capture sets were final.
+  semanticRoot->walk([&](semantic::SVFrozenRandSeqProductionOp production) {
+    production->walk([&](Operation *expression) {
+      Attribute evaluator = sim::get<sim::metadata::Observer>(expression);
+      Operation *source = evaluator ? observed.lookup(evaluator) : nullptr;
+      if (!source || source == expression)
+        return;
+      sim::set<sim::metadata::ObserverCaptures>(
+          expression, sim::get<sim::metadata::ObserverCaptures>(source));
+      sim::set<sim::metadata::ObserverDependencies>(
+          expression, sim::get<sim::metadata::ObserverDependencies>(source));
+    });
+  });
 
   // Resolve the condition-node identities only after capture analysis has
   // frozen each outlined evaluator ABI. Copy that immutable ABI into the

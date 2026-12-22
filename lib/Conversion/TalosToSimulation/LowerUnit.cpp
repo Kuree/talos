@@ -6455,7 +6455,8 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
           (Twine(parentHierarchy.getValue()) + ".$override." +
            Twine(nodeID.getValue().getZExtValue()))
               .str();
-      uint64_t evaluatorCodeUnitID = stableCodeUnitID(identity);
+      uint64_t evaluatorCodeUnitID =
+          getOutlinedUseID(stableCodeUnitID(identity), identity);
       uint64_t scopeID = getCodeUnit().scopeID;
       MLIRContext *context = function.getContext();
       OpBuilder declarationBuilder = getOutlineBuilder();
