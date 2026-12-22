@@ -122,6 +122,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK-SAME: %arg5: !simulation.ref<i64>
 // CHECK-SAME: ) <{
 // CHECK-SAME: simulation.branching_antecedent_eos_coalescer
+// A disable condition that is true when the simulation ends disables the
+// attempts it would complete (IEEE 1800-2023 16.12).
+// CHECK: [[DISABLED:%.*]] = simulation.call @observer_
+// CHECK-NEXT: cf.cond_br [[DISABLED]], ^[[SKIP:bb[0-9]+]], ^[[COMPLETE:bb[0-9]+]]
+// CHECK-NEXT: ^[[SKIP]]:
+// CHECK-NEXT: simulation.return
+// CHECK-NEXT: ^[[COMPLETE]]:
 // CHECK: simulation.spawn @unit_0.$concurrent_eos_branch_report.{{.*}}.pass{{.*}}simulation.branching_antecedent_eos_source_age = 2 : i64
 // CHECK: simulation.spawn @unit_0.$concurrent_eos_branch_report.{{.*}}.pass{{.*}}simulation.branching_antecedent_eos_source_age = 1 : i64
 // CHECK-NOT: simulation.spawn @unit_0.$concurrent_eos_branch_report.

@@ -342,6 +342,44 @@ LogicalResult ConcurrentAssertionLowering::outlineDisableObserver(
   return success();
 }
 
+SmallVector<unsigned> ConcurrentAssertionLowering::captureDisableCondition(
+    llvm::function_ref<unsigned(Value)> capture) {
+  SmallVector<unsigned> indices;
+  if (disableObserverBinding)
+    for (Value value : disableObserverBinding.getCaptures())
+      indices.push_back(capture(value));
+  return indices;
+}
+
+// IEEE 1800-2023 16.12: an attempt is disabled when the condition, read from
+// the current values, is true at any time up to its end, inclusive. An attempt
+// that the end of simulation completes ends there. The time step that calls
+// $finish may set the condition after the canceller ran for the last time.
+Block *ConcurrentAssertionLowering::returnWhenDisabled(
+    sim::SimFuncOp coordinator, ArrayRef<unsigned> disableCaptureIndices) {
+  Block &entry = coordinator.getBody().front();
+  if (!disableObserverBinding)
+    return &entry;
+  Location at = getSemanticLocation(disable);
+  Block *disabled = new Block;
+  Block *body = new Block;
+  coordinator.getBody().push_back(disabled);
+  coordinator.getBody().push_back(body);
+  SmallVector<Value> operands{entry.getArgument(0)};
+  for (unsigned index : disableCaptureIndices)
+    operands.push_back(entry.getArgument(index));
+  OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+  auto condition = sim::SimCallOp::create(
+      entryBuilder, at, TypeRange{entryBuilder.getI1Type()},
+      disableObserverBinding.getEvaluatorAttr(), operands, ArrayAttr{},
+      ArrayAttr{});
+  cf::CondBranchOp::create(entryBuilder, at, condition.getResult(0), disabled,
+                           ValueRange{}, body, ValueRange{});
+  OpBuilder disabledBuilder = OpBuilder::atBlockEnd(disabled);
+  sim::SimReturnOp::create(disabledBuilder, at, ValueRange{});
+  return body;
+}
+
 LogicalResult ConcurrentAssertionLowering::cancelDisabledSample(
     Block *wait, ArrayRef<Value> stateStorages) {
   if (!disable)
@@ -837,6 +875,14 @@ LogicalResult ConcurrentAssertionLowering::outlineCountedEndOfSimulation(
       captures.push_back(capture);
     reportCaptureIndices.push_back(entry->second);
   }
+  SmallVector<unsigned> disableCaptureIndices =
+      captureDisableCondition([&](Value value) {
+        auto [entry, inserted] =
+            captureIndices.try_emplace(value, captures.size());
+        if (inserted)
+          captures.push_back(value);
+        return entry->second;
+      });
   SmallVector<Type> inputTypes;
   SmallVector<DictionaryAttr> argumentAttrs;
   for (auto [index, capture] : llvm::enumerate(captures)) {
@@ -908,7 +954,8 @@ LogicalResult ConcurrentAssertionLowering::outlineCountedEndOfSimulation(
     sim::mark<sim::metadata::MulticlockSequenceEosCoordinator>(coordinator);
 
   Block &entry = coordinator.getBody().front();
-  OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+  Block *current = returnWhenDisabled(coordinator, disableCaptureIndices);
+  OpBuilder entryBuilder = OpBuilder::atBlockEnd(current);
   Value count =
       arith::ConstantOp::create(entryBuilder, getSemanticLocation(source),
                                 stateType, entryBuilder.getI64IntegerAttr(0));
@@ -922,7 +969,6 @@ LogicalResult ConcurrentAssertionLowering::outlineCountedEndOfSimulation(
   Value one =
       arith::ConstantOp::create(entryBuilder, getSemanticLocation(source),
                                 stateType, entryBuilder.getI64IntegerAttr(1));
-  Block *current = &entry;
   for (unsigned index : bitsetIndices) {
     OpBuilder currentBuilder = OpBuilder::atBlockEnd(current);
     Value bits =
@@ -1601,6 +1647,14 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
         captures.push_back(capture);
       reportCaptureIndices.push_back(entry->second);
     }
+    SmallVector<unsigned> disableCaptureIndices =
+        captureDisableCondition([&](Value value) {
+          auto [entry, inserted] =
+              captureIndices.try_emplace(value, captures.size());
+          if (inserted)
+            captures.push_back(value);
+          return entry->second;
+        });
     SmallVector<Type> inputs;
     SmallVector<DictionaryAttr> argumentAttrs;
     for (auto [index, capture] : llvm::enumerate(captures)) {
@@ -1675,7 +1729,8 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
     ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
         coordinator, builder.getUnitAttr());
 
-    Block *current = &coordinator.getBody().front();
+    Block &entry = coordinator.getBody().front();
+    Block *current = returnWhenDisabled(coordinator, disableCaptureIndices);
     OpBuilder coordinatorBuilder = OpBuilder::atBlockEnd(current);
     Value finalZero = arith::ConstantOp::create(
         coordinatorBuilder, getSemanticLocation(endStrengthSource), stateType,
@@ -1685,7 +1740,7 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
       reportOperands.reserve(reportCaptureIndices.size());
       for (auto [capture, index] :
            llvm::zip_equal(report.captures, reportCaptureIndices)) {
-        Value argument = coordinator.getBody().front().getArgument(index);
+        Value argument = entry.getArgument(index);
         reportOperands.push_back(argument);
         if (capture == killEpochStorage)
           reportOperands.push_back(sim::SimRefLoadOp::create(
@@ -1701,7 +1756,7 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
       Location at = getSemanticLocation(endStrengthSource);
       Value count =
           sim::SimRefLoadOp::create(coordinatorBuilder, at, stateType,
-                                    current->getArgument(*countCaptureIndex));
+                                    entry.getArgument(*countCaptureIndex));
       Block *loop = new Block;
       BlockArgument remaining = loop->addArgument(stateType, at);
       Block *reportBlock = new Block;
@@ -1732,7 +1787,7 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
     for (unsigned index : stateCaptureIndices) {
       Value alternative = sim::SimRefLoadOp::create(
           coordinatorBuilder, getSemanticLocation(endStrengthSource), stateType,
-          current->getArgument(index));
+          entry.getArgument(index));
       live = arith::OrIOp::create(coordinatorBuilder,
                                   getSemanticLocation(endStrengthSource), live,
                                   alternative);
@@ -1741,7 +1796,7 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
     if (actionStateCaptureIndex) {
       permittedActions = sim::SimRefLoadOp::create(
           coordinatorBuilder, getSemanticLocation(endStrengthSource), stateType,
-          current->getArgument(*actionStateCaptureIndex));
+          entry.getArgument(*actionStateCaptureIndex));
       sim::mark<sim::metadata::ConcurrentAttemptActionStateLoad>(
           permittedActions.getDefiningOp());
     }

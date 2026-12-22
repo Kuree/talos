@@ -442,6 +442,16 @@ private:
       mlir::Location callbackLocation);
   mlir::LogicalResult
   outlineDisableObserver(mlir::ArrayRef<mlir::Value> stateStorages);
+  /// Capture through `capture` what the disable condition reads, for a
+  /// coordinator that ends the live attempts at the end of simulation. The
+  /// result lists the coordinator's argument of each capture.
+  mlir::SmallVector<unsigned>
+  captureDisableCondition(llvm::function_ref<unsigned(mlir::Value)> capture);
+  /// Return from `coordinator` at once when the current disable condition is
+  /// true. The result is the block where its body starts.
+  mlir::Block *
+  returnWhenDisabled(sim::SimFuncOp coordinator,
+                     mlir::ArrayRef<unsigned> disableCaptureIndices);
   mlir::LogicalResult
   cancelDisabledSample(mlir::Block *wait,
                        mlir::ArrayRef<mlir::Value> stateStorages);

@@ -285,6 +285,9 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
     if (emitFail)
       finalFail = prepareReportCaptures(*failReport);
 
+    SmallVector<unsigned> disableCaptureIndices =
+        captureDisableCondition(captureValue);
+
     SmallVector<Type> inputs;
     SmallVector<DictionaryAttr> argumentAttrs;
     for (auto [index, capture] : llvm::enumerate(captures)) {
@@ -400,7 +403,7 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
     ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
         coordinator, builder.getUnitAttr());
 
-    Block *current = &coordinator.getBody().front();
+    Block *current = returnWhenDisabled(coordinator, disableCaptureIndices);
     OpBuilder finalBuilder = OpBuilder::atBlockEnd(current);
     Value finalZero =
         arith::ConstantOp::create(finalBuilder, finalLocation, stateType,

@@ -193,6 +193,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK: concurrent assertion failed
 // CHECK-NOT: arith.cmpi
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_eos.11.strong(
+// A disable condition that is true when the simulation ends disables the
+// attempts it would complete (IEEE 1800-2023 16.12).
+// CHECK: [[DISABLED:%.*]] = simulation.call @observer_
+// CHECK-NEXT: cf.cond_br [[DISABLED]], ^[[SKIP:bb[0-9]+]], ^[[COMPLETE:bb[0-9]+]]
+// CHECK-NEXT: ^[[SKIP]]:
+// CHECK-NEXT: simulation.return
+// CHECK-NEXT: ^[[COMPLETE]]:
 // CHECK-COUNT-2: simulation.ref.load
 // CHECK: arith.ori
 // CHECK-COUNT-2: simulation.spawn @unit_0.$concurrent_eos_report.11.strong

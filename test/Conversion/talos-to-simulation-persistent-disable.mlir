@@ -211,6 +211,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK-COUNT-2: simulation.ref.store
 // CHECK-LABEL: simulation.func private @unit_0.$concurrent_eos_count.18.delay_weak(
 // CHECK-SAME: schedule.concurrent_eos_counted
+// A disable condition that is true when the simulation ends disables the
+// attempts it would complete (IEEE 1800-2023 16.12).
+// CHECK: [[DISABLED:%.*]] = simulation.call @observer_
+// CHECK-NEXT: cf.cond_br [[DISABLED]], ^[[SKIP:bb[0-9]+]], ^[[COMPLETE:bb[0-9]+]]
+// CHECK-NEXT: ^[[SKIP]]:
+// CHECK-NEXT: simulation.return
+// CHECK-NEXT: ^[[COMPLETE]]:
 // CHECK-COUNT-2: simulation.ref.load
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-SAME: simulation.persistent_delay_monitor
