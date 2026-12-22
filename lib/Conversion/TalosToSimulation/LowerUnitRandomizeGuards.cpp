@@ -58,7 +58,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   FailureOr<Type> resultType = getNormalizedSemanticType(expression);
   if (failed(resultType))
     return failure();
-  if (!candidate && isa<sim::DynamicArrayType, sim::QueueType>(*resultType)) {
+  // One that is read through a handle or an index can fail like any operand.
+  if (!candidate && isa<sim::DynamicArrayType, sim::QueueType>(*resultType) &&
+      isa<semantic::SVNamedValueExpressionOp>(expression)) {
     auto value = unit.lowerExpression(expression);
     if (failed(value))
       return failure();
