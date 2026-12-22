@@ -571,6 +571,62 @@ expandStaticRandomUniquenessConstraints(MutableArrayRef<Operation *> roots,
   return success();
 }
 
+/// Spell a set membership with real operands as comparisons, which the solver
+/// evaluates in the real type (IEEE 1800-2023 11.4.13). Constraints have no
+/// side effects, so each comparison can have its own left operand.
+static Operation *expandRealMembership(Operation *inside, Builder &builder) {
+  SmallVector<Operation *> children = getChildren(inside);
+  // A comparison of real values is never X.
+  auto resultType = TypeAttr::get(
+      semantic::IntegralType::get(builder.getContext(), 1, false, false, 0, 0,
+                                  semantic::SVIntegralFlavor::Bit));
+  auto combine = [&](semantic::SVBinaryOperator kind, Operation *lhs,
+                     Operation *rhs) {
+    OperationState state(inside->getLoc(),
+                         semantic::SVBinaryExpressionOp::getOperationName());
+    state.addAttributes(inside->getAttrs());
+    state.attributes.erase("item_count");
+    state.attributes.set("semantic_type", resultType);
+    state.addAttribute("operator_kind", semantic::SVBinaryOperatorAttr::get(
+                                            builder.getContext(), kind));
+    Block *body = new Block();
+    state.addRegion()->push_back(body);
+    body->push_back(lhs);
+    body->push_back(rhs);
+    return Operation::create(state);
+  };
+  auto compare = [&](semantic::SVBinaryOperator kind, Operation *operand) {
+    operand->remove();
+    return combine(kind, children.front()->clone(), operand);
+  };
+  using Binary = semantic::SVBinaryOperator;
+  Operation *result = nullptr;
+  for (Operation *item : ArrayRef(children).drop_front()) {
+    Operation *matches = nullptr;
+    if (isa<semantic::SVValueRangeExpressionOp>(item)) {
+      SmallVector<Operation *> bounds = getChildren(item);
+      if (!isUnboundedEndpoint(bounds[0]))
+        matches = compare(Binary::GreaterThanEqual, bounds[0]);
+      if (!isUnboundedEndpoint(bounds[1])) {
+        Operation *below = compare(Binary::LessThanEqual, bounds[1]);
+        matches = matches ? combine(Binary::LogicalAnd, matches, below) : below;
+      }
+    } else {
+      matches = compare(Binary::Equality, item);
+    }
+    result = result ? combine(Binary::LogicalOr, result, matches) : matches;
+  }
+  OperationState conversion(
+      inside->getLoc(), semantic::SVConversionExpressionOp::getOperationName());
+  conversion.addAttributes(inside->getAttrs());
+  conversion.attributes.erase("item_count");
+  conversion.addAttribute("is_implicit", builder.getBoolAttr(true));
+  Block *body = new Block();
+  conversion.addRegion()->push_back(body);
+  body->push_back(result);
+  return Operation::create(conversion);
+}
+
 LogicalResult
 expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
                                     Builder &builder) {
@@ -596,6 +652,12 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
             << "malformed inside item inventory";
         return WalkResult::interrupt();
       }
+      auto comparisonType =
+          children.front()->getAttrOfType<TypeAttr>("semantic_type");
+      bool realComparison =
+          comparisonType &&
+          (isRealSemanticType(comparisonType.getValue()) ||
+           isa<semantic::ShortRealType>(comparisonType.getValue()));
       SmallVector<Member> members;
       uint64_t count = 0;
       bool hasArray = false;
@@ -641,6 +703,14 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
           member.dimensions.push_back(dimension);
           type = dimension.element;
         }
+        if (realComparison &&
+            isa_and_nonnull<semantic::DynArrayType, semantic::QueueType,
+                            semantic::AssocArrayType>(type)) {
+          emitError(getSemanticLocation(child))
+              << "a dynamic array, queue or associative array is not supported "
+                 "in a set with real operands in a constraint";
+          return WalkResult::interrupt();
+        }
         if (member.leaves > UINT32_MAX - count) {
           emitError(getSemanticLocation(inside))
               << "fixed inside set exceeds the solver's 32-bit "
@@ -650,15 +720,13 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
         count += member.leaves;
         members.push_back(std::move(member));
       }
-      if (!hasArray)
+      if (!hasArray && !realComparison)
         return WalkResult::advance();
 
       Operation *expanded = inside->cloneWithoutRegions();
       expanded->setAttr("item_count", builder.getI64IntegerAttr(count));
       expanded->getRegion(0).push_back(new Block());
       Block &body = expanded->getRegion(0).front();
-      auto comparisonType =
-          children.front()->getAttrOfType<TypeAttr>("semantic_type");
       children.front()->moveBefore(&body, body.end());
       for (const Member &member : members) {
         if (member.dimensions.empty()) {
@@ -701,11 +769,15 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
             selected = Operation::create(selection);
           }
           // A narrower element extends its sign if the type common to all
-          // operands is signed (11.8.2).
-          if (comparisonType &&
-              isSignedSemanticType(comparisonType.getValue()) &&
-              getSemanticPackedWidth(member.dimensions.back().element) <
-                  getSemanticPackedWidth(comparisonType.getValue())) {
+          // operands is signed, and a real operand makes all of them real
+          // (11.8.2).
+          Type element = member.dimensions.back().element;
+          if (realComparison
+                  ? element != comparisonType.getValue()
+                  : comparisonType &&
+                        isSignedSemanticType(comparisonType.getValue()) &&
+                        getSemanticPackedWidth(element) <
+                            getSemanticPackedWidth(comparisonType.getValue())) {
             OperationState conversion(
                 member.expression->getLoc(),
                 semantic::SVConversionExpressionOp::getOperationName());
@@ -736,6 +808,11 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
             indices[index] = dimension.left;
           }
         }
+      }
+      if (realComparison) {
+        Operation *comparisons = expandRealMembership(expanded, builder);
+        expanded->destroy();
+        expanded = comparisons;
       }
       inside->getBlock()->getOperations().insert(inside->getIterator(),
                                                  expanded);

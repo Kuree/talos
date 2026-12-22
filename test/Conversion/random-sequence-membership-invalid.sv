@@ -5,7 +5,7 @@
 
 // The sequence plan covers integral elements in regular solves. Other shapes
 // are diagnosed (11.4.13 and 18.12, lrm-2023.txt:18602–18625,36575–36582).
-// ELEMENT: error: state sequence membership requires an array that this randomize call does not change, with integral elements
+// ELEMENT: error: a dynamic array, queue or associative array is not supported in a set with real operands in a constraint
 // CYCLIC: error: state sequence membership is not supported in staged function or randc plans
 
 //--- element.sv
