@@ -856,8 +856,12 @@ LogicalResult RandomizeLowering::planNestedObjects() {
         builder, location, rootNull,
         arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                   builder.getBoolAttr(true)));
-    Value rootActive =
-        arith::AndIOp::create(builder, location, outerEnabled, rootNonNull);
+    bool checksInactive = static_cast<bool>(guard.getInactive());
+    Value rootActive = checksInactive
+                           ? rootNonNull
+                           : arith::AndIOp::create(builder, location,
+                                                   outerEnabled, rootNonNull)
+                                 .getResult();
     Block *continueBlock = unit.addBlock();
     Block *rootPresentBlock = unit.addBlock();
     cf::CondBranchOp::create(builder, location, rootActive, rootPresentBlock,
@@ -895,8 +899,11 @@ LogicalResult RandomizeLowering::planNestedObjects() {
           builder, location, edgeNull,
           arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                     builder.getBoolAttr(true)));
-      Value edgeActive =
-          arith::AndIOp::create(builder, location, edgeEnabled, edgeNonNull);
+      Value edgeActive = checksInactive
+                             ? edgeNonNull
+                             : arith::AndIOp::create(builder, location,
+                                                     edgeEnabled, edgeNonNull)
+                                   .getResult();
       Block *edgePresentBlock = unit.addBlock();
       cf::CondBranchOp::create(builder, location, edgeActive, edgePresentBlock,
                                ValueRange{}, continueBlock, ValueRange{});

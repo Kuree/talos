@@ -477,11 +477,14 @@ def SimRandomAliasGuardAttr
     : SimAttr<"RandomAliasGuard", "random_alias_guard"> {
   let summary = "a recursive random-object path that may alias an ancestor";
   let description = [{
-    Randomization fails at run time when the object at the end of `object`'s
-    path is the object `aliasDepth` steps along it.
+    Randomization stops the simulation when the object at the end of `object`'s
+    path is not the object `aliasDepth` steps along it. A null handle on the
+    path always passes. A handle that rand_mode() disables passes too, unless
+    `inactive` is set: a constraint then reads the variables of the one object
+    in place of those of the other.
   }];
   let parameters = (ins "::talos::sim::RandomNestedObjectAttr":$object,
-      "uint32_t":$aliasDepth);
+      "uint32_t":$aliasDepth, OptionalParameter<"::mlir::UnitAttr">:$inactive);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }

@@ -1021,23 +1021,29 @@ LogicalResult RandomizeLowering::planOrdering() {
                : property.nestedObjectPath.back().concreteType;
   };
   // A handle may name the receiver itself, whose own properties are planned
-  // without an object reference.
+  // without an object reference, before or after those of the handle.
   auto isReceiverProperty = [&](const Property &property) {
     return objectType && property.field && !property.nestedObjectReference &&
            !property.storagePath && !property.isContainerElements;
   };
+  auto aliasField = [&](const Property &property) {
+    return isReceiverProperty(property) ? property.field : property.nestedField;
+  };
+  auto aliasOwner = [&](const Property &property) -> Type {
+    return isReceiverProperty(property) ? objectType
+                                        : objectOwnerType(property);
+  };
   Value receiverID;
   for (auto [leftIndex, left] : llvm::enumerate(planned)) {
-    bool ofReceiver = isReceiverProperty(left);
-    if (!left.nestedObjectReference && !ofReceiver)
+    if (!left.nestedObjectReference && !isReceiverProperty(left))
       continue;
-    FlatSymbolRefAttr leftField = ofReceiver ? left.field : left.nestedField;
-    Type leftOwner = ofReceiver ? objectType : objectOwnerType(left);
     for (auto [relativeRightIndex, right] :
          llvm::enumerate(ArrayRef(planned).drop_front(leftIndex + 1))) {
       unsigned rightIndex = leftIndex + 1 + relativeRightIndex;
-      if (!right.nestedObjectReference || leftField != right.nestedField ||
-          leftOwner != objectOwnerType(right) ||
+      if (!right.nestedObjectReference && !isReceiverProperty(right))
+        continue;
+      if (aliasField(left) != aliasField(right) ||
+          aliasOwner(left) != aliasOwner(right) ||
           sameObjectOccurrence(left, right))
         continue;
       // A container has two plans, one of its size and one of its elements.
@@ -1048,10 +1054,12 @@ LogicalResult RandomizeLowering::planOrdering() {
             << "aliased random-object field plans have inconsistent types";
         return failure();
       }
-      if (ofReceiver) {
+      for (unsigned index : {static_cast<unsigned>(leftIndex), rightIndex}) {
+        if (!isReceiverProperty(planned[index]))
+          continue;
         if (!receiverID)
           receiverID = sim::SimClassIdOp::create(builder, location, receiver);
-        planned[leftIndex].nestedObjectID = receiverID;
+        planned[index].nestedObjectID = receiverID;
       }
       Value bothEnabled =
           arith::AndIOp::create(builder, location, propertyEnabled[leftIndex],

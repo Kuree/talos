@@ -682,8 +682,8 @@ LogicalResult RandomizeHookAttr::verify(
 
 LogicalResult
 RandomAliasGuardAttr::verify(function_ref<InFlightDiagnostic()> emitError,
-                             RandomNestedObjectAttr object,
-                             uint32_t aliasDepth) {
+                             RandomNestedObjectAttr object, uint32_t aliasDepth,
+                             UnitAttr) {
   if (!object.getPath() || aliasDepth >= object.getPath().size())
     return emitError() << "random alias guard depth must index its path";
   return success();

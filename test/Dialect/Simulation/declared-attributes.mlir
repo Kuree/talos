@@ -62,7 +62,7 @@ module attributes {simulation.gc_polled, simulation.pulse_on_detect = true,
   // Elements of fixed-size arrays of handles.
   // CHECK-LABEL: func.func private @randomize_array_plan
   // CHECK-SAME: simulation.random_nested_state_element = #simulation.random_array_element<type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@Node>>, ordinals = [1]>
-  // CHECK-SAME: simulation.random_recursive_alias_guards = [#simulation.random_alias_guard<object = <field = @children, concrete = <@Leaf>, storage = <@Node>, outerModeIndex = 1, path = [#simulation.random_object_step<field = @grid, storage = <@Node>, concrete = <@Leaf>, modeIndex = 0, element = <type = !simulation.unpacked_array<0 : 1 x !simulation.unpacked_array<0 : 2 x !simulation.class_handle<@Node>>>, ordinals = [1, 2]>>], element = <type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@Node>>, ordinals = [0]>>, aliasDepth = 0>]
+  // CHECK-SAME: simulation.random_recursive_alias_guards = [#simulation.random_alias_guard<object = <field = @children, concrete = <@Leaf>, storage = <@Node>, outerModeIndex = 1, path = [#simulation.random_object_step<field = @grid, storage = <@Node>, concrete = <@Leaf>, modeIndex = 0, element = <type = !simulation.unpacked_array<0 : 1 x !simulation.unpacked_array<0 : 2 x !simulation.class_handle<@Node>>>, ordinals = [1, 2]>>], element = <type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@Node>>, ordinals = [0]>>, aliasDepth = 0, inactive = unit>]
   // CHECK-SAME: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @children, path = [@children, #simulation.random_array_element<type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@Node>>, ordinals = [1]>], target = @Leaf, others = [@Deep], steps = [#simulation.random_object_step<field = @children, storage = <@Node>, element = <type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@Node>>, ordinals = [1]>>]>]
   func.func private @randomize_array_plan() attributes {
     simulation.random_nested_state_element = #simulation.random_array_element<
@@ -80,7 +80,7 @@ module attributes {simulation.gc_polled, simulation.pulse_on_detect = true,
             ordinals = [1, 2]>>],
         element = <type = !simulation.unpacked_array<0 : 1 x
           !simulation.class_handle<@Node>>, ordinals = [0]>>,
-      aliasDepth = 0>],
+      aliasDepth = 0, inactive = unit>],
     simulation.randomize_nested_plans = [
       #simulation.random_nested_selection<field = @children,
         path = [@children, #simulation.random_array_element<

@@ -1045,6 +1045,9 @@ bool DesignPreparation::freezeRandomizeContract(
     unsigned outerModeIndex;
     SmallVector<RandomObjectPathElement> path;
     unsigned aliasDepth;
+    /// Whether a constraint reads the variables of the ancestor in place of
+    /// those of the object at `path`.
+    bool readsAncestor = false;
   };
   auto objectStep = [&](const RandomObjectPathElement &element) {
     return sim::RandomObjectStepAttr::get(
@@ -3415,10 +3418,38 @@ bool DesignPreparation::freezeRandomizeContract(
     auto member = getMemberSourceAndOwner(expression);
     if (!member)
       return std::nullopt;
-    auto found = randomValueIndices.find(*member);
-    return found != randomValueIndices.end()
-               ? std::optional<unsigned>(found->second)
-               : std::nullopt;
+    auto [leaf, owner] = *member;
+    SmallVector<RecursiveAliasGuard *> replaced;
+    for (;;) {
+      if (auto found = randomValueIndices.find({leaf, owner});
+          found != randomValueIndices.end()) {
+        for (RecursiveAliasGuard *guard : replaced)
+          guard->readsAncestor = true;
+        return found->second;
+      }
+      // A path that repeats a class has no variables of its own from there on.
+      // Its object is the ancestor that the guard compares it with.
+      RecursiveAliasGuard *guard = nullptr;
+      for (RecursiveAliasGuard &candidate : recursiveAliasGuards) {
+        ArrayRef<Attribute> repeated =
+            getObjectFieldPath(candidate.slot, candidate.path).getValue();
+        if (owner.getValue().take_front(repeated.size()) != repeated)
+          continue;
+        guard = &candidate;
+        SmallVector<Attribute> fields(
+            getObjectFieldPath(
+                candidate.slot,
+                ArrayRef(candidate.path).take_front(candidate.aliasDepth))
+                .getValue());
+        llvm::append_range(fields,
+                           owner.getValue().drop_front(repeated.size()));
+        owner = builder.getArrayAttr(fields);
+        break;
+      }
+      if (!guard)
+        return std::nullopt;
+      replaced.push_back(guard);
+    }
   };
 
   // Whether the plan that a dispatch chooses for null is also the one for some
@@ -3573,6 +3604,40 @@ bool DesignPreparation::freezeRandomizeContract(
       }
     }
   }
+  // A constraint may read a variable through a handle that repeats a class, as
+  // in next.v > v. Plan that variable for the object at the handle too, so that
+  // the comparison of the identities of objects decides which one it is: the
+  // variable of an active object, or the value of an object whose handle
+  // rand_mode() disables.
+  if (!recursiveAliasGuards.empty())
+    for (Operation *root : constraintRoots) {
+      randomValueOwner = getNestedConstraintOwner(root);
+      root->walk([&](Operation *expression) {
+        auto member = getMemberSourceAndOwner(expression);
+        if (!member || randomValueIndices.contains(*member))
+          return;
+        auto guard = llvm::find_if(
+            recursiveAliasGuards, [&](const RecursiveAliasGuard &candidate) {
+              return getObjectFieldPath(candidate.slot, candidate.path) ==
+                     member->second;
+            });
+        if (guard == recursiveAliasGuards.end())
+          return;
+        auto ancestor = randomValueIndices.find(
+            {member->first,
+             getObjectFieldPath(
+                 guard->slot,
+                 ArrayRef(guard->path).take_front(guard->aliasDepth))});
+        if (ancestor == randomValueIndices.end() ||
+            properties[ancestor->second].isContainerSize)
+          return;
+        RandomProperty property = properties[ancestor->second];
+        property.nestedObjectPath = guard->path;
+        randomValueIndices[*member] = properties.size();
+        randomPropertyWidths.push_back(property.width);
+        properties.push_back(std::move(property));
+      });
+    }
   // An object that is not there has no variables to order, to distribute or to
   // discard soft constraints of.
   for (Operation *root : constraintRoots) {
@@ -4056,7 +4121,8 @@ bool DesignPreparation::freezeRandomizeContract(
         context,
         nestedObject(guard.slot, guard.concreteType, guard.storageType,
                      guard.outerModeIndex, guard.path),
-        guard.aliasDepth));
+        guard.aliasDepth,
+        guard.readsAncestor ? builder.getUnitAttr() : UnitAttr{}));
   sim::set<sim::metadata::RandomRecursiveAliasGuards>(
       call, builder.getArrayAttr(recursiveAliasGuardAttrs));
   sim::set<sim::metadata::RandomTotalWidth>(
