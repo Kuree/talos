@@ -1679,6 +1679,14 @@ LogicalResult SimRandomSolveWideOp::verify() {
                         getCaptures()[query->capture].getType()))
         return emitOpError("sequence membership requires a container operand");
       sequences.insert(query->capture);
+    } else if (instruction[0] == TALOS_RT_RANDOM_FOREACH_BEGIN_V2) {
+      auto loop = random::readRowLoop(instructions, index, count, captures);
+      auto queue =
+          loop ? dyn_cast<QueueType>(getCaptures()[loop->capture].getType())
+               : QueueType{};
+      if (!queue || !queue.getElementType().isSignlessInteger(64))
+        return emitOpError("foreach rows require a queue of 64-bit words");
+      sequences.insert(loop->capture);
     } else if (instruction[0] == TALOS_RT_RANDOM_PUSH_CAPTURE_V1) {
       unsigned capture = llvm::support::endian::read32le(instruction + 8);
       if (capture >= captures ||

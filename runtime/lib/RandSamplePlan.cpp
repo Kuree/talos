@@ -1925,6 +1925,59 @@ std::optional<ID> bindSequenceQuery(BooleanCircuit &circuit,
   return result;
 }
 
+// A foreach constraint applies its body to each element (IEEE 1800-2023
+// 18.5.7.1). The generated code wrote the state that the body reads for each
+// element into a row of a queue, so the plan of the body is specialized once
+// for each row. `nodes` are the plan nodes that depend on the row.
+std::optional<ID> bindRowLoop(BooleanCircuit &circuit,
+                              const random::SamplerPlanView &plan,
+                              const random::RowLoop &loop,
+                              const std::vector<uint32_t> &nodes, uint32_t body,
+                              talos_rt_context *context, uint64_t handle,
+                              std::vector<ID> &specialized) {
+  auto *object = talos_rt_object_from_managed_word(handle);
+  if (!handle || !talos_rt_managed_object_belongs_to(context, object))
+    return std::nullopt;
+  uint64_t count = talos_rt_v1_container_size(object);
+  if (count > INT64_MAX || count % loop.words)
+    return std::nullopt;
+  auto value = [&](uint32_t id) { return specialized[id / 2] ^ (id & 1); };
+  std::vector<uint64_t> row(loop.words);
+  std::vector<ID> results;
+  for (uint64_t start = 0; start != count; start += loop.words) {
+    for (unsigned word = 0; word != loop.words; ++word)
+      if (talos_rt_v1_container_read_checked(
+              object, static_cast<int64_t>(start + word), &row[word],
+              sizeof(uint64_t), nullptr, 0) != TALOS_RT_OK)
+        return std::nullopt;
+    for (uint32_t index : nodes) {
+      const uint8_t *p =
+          plan.nodes + size_t(index) * random::samplerPlanNodeSize;
+      uint32_t a = read32(p + 4), b = read32(p + 8);
+      specialized[index] =
+          static_cast<PlanOpcode>(read32(p)) == PlanOpcode::RowBit
+              ? ID((row[b / 64] >> (b % 64)) & 1)
+              : circuit.conjunction(value(a), value(b));
+    }
+    ID result = value(body);
+    if (result == 0)
+      return ID{0};
+    if (result != 1)
+      results.push_back(result);
+  }
+  // Keep the conjunction shallow for many rows.
+  while (results.size() > 1) {
+    size_t kept = 0;
+    for (size_t index = 0; index < results.size(); index += 2)
+      results[kept++] =
+          index + 1 == results.size()
+              ? results[index]
+              : circuit.conjunction(results[index], results[index + 1]);
+    results.resize(kept);
+  }
+  return results.empty() ? ID{1} : results.front();
+}
+
 } // namespace
 
 SamplerResult sampleRandomPlan(
@@ -2026,6 +2079,10 @@ SamplerResult sampleRandomPlan(
   };
   std::unordered_map<uint64_t, RealCell> realCells;
   auto handle = [&](uint32_t id) { return specialized[id / 2] ^ (id & 1); };
+  // One plus the FOREACH_BEGIN whose row a node depends on, and these nodes.
+  bool containers = flags & TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES;
+  std::vector<uint32_t> rowOf(containers ? plan.nodeCount : 0);
+  std::unordered_map<uint32_t, std::vector<uint32_t>> rowNodes;
   for (unsigned index = 1; index != plan.nodeCount; ++index) {
     const uint8_t *p = plan.nodes + size_t(index) * random::samplerPlanNodeSize;
     unsigned a = read32(p + 4), b = read32(p + 8);
@@ -2044,6 +2101,23 @@ SamplerResult sampleRandomPlan(
         return SamplerResult::Invalid;
       auto result = bindSequenceQuery(circuit, *query, context, variable,
                                       captures[captureOffsets[query->capture]]);
+      if (!result)
+        return SamplerResult::Invalid;
+      specialized[index] = *result;
+      break;
+    }
+    case PlanOpcode::RowBit:
+      rowOf[index] = a + 1;
+      rowNodes[a].push_back(index);
+      break;
+    case PlanOpcode::ForEach: {
+      auto loop =
+          random::readRowLoop(program + header, b, instructions, captureCount);
+      if (!loop || !context)
+        return SamplerResult::Invalid;
+      auto result =
+          bindRowLoop(circuit, plan, *loop, rowNodes[b], a, context,
+                      captures[captureOffsets[loop->capture]], specialized);
       if (!result)
         return SamplerResult::Invalid;
       specialized[index] = *result;
@@ -2090,6 +2164,12 @@ SamplerResult sampleRandomPlan(
       break;
     }
     case PlanOpcode::And:
+      if (containers)
+        if (uint32_t row = std::max(rowOf[a / 2], rowOf[b / 2])) {
+          rowOf[index] = row;
+          rowNodes[row - 1].push_back(index);
+          break;
+        }
       specialized[index] = circuit.conjunction(handle(a), handle(b));
       break;
     default:

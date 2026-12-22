@@ -5,12 +5,13 @@
 
 // IEEE 1800-2023 18.5.9 and 18.5.7.1: live state-array and queue
 // foreach predicates select uniformly from a complete finite semantic domain.
+// The solver takes their bodies once for each element, from queues of rows.
 // A 130-bit signed enum has three values, independently of its representation
 // width. Unequal companion completion counts retain the joint distribution.
-// PLAN: ^bb{{[0-9]+}}(%[[RANK:[0-9]+]]: i64, %[[COUNT:[0-9]+]]: i64, %{{[0-9]+}}: i132, %{{[0-9]+}}: i64):
-// PLAN: arith.remui %[[RANK]], {{.*}} : i64
-// PLAN: arith.addi %[[COUNT]], {{.*}} : i64
-// PLAN: arith.addi %[[RANK]], {{.*}} : i64
+// PLAN: simulation.container.create
+// PLAN: simulation.container.size
+// PLAN: simulation.queue.push_back
+// PLAN: simulation.random.solve
 
 // The joint (value, tag) solutions are NEG/0 and SMALL/0..2, each drawn about
 // 64 of 256 times (bounded to 36..99) although SMALL has three completions.

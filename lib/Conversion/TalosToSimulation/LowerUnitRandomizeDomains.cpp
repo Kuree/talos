@@ -1717,6 +1717,8 @@ LogicalResult RandomizeLowering::planOrdering() {
            "identity-aware priority stages";
     return failure();
   }
+  if (hasRuntimeForeachConstraint && canEncodeForeachRows())
+    hasRuntimeForeachConstraint = false;
   if (hasRuntimeForeachConstraint && hasSolveBefore) {
     emitError(location)
         << "foreach constraints combined with solve before require dynamic "

@@ -2202,6 +2202,110 @@ TEST_F(RandSolveWideTest, RejectsMalformedFreeFields) {
   EXPECT_EQ(solve(badMagic), TALOS_RT_INVALID_ARGUMENT);
 }
 
+// A foreach body holds for every row of its queue (IEEE 1800-2023 18.5.7.1),
+// and a program that reads a row outside of its body is rejected.
+TEST_F(RandSolveWideTest, ForeachBodyHoldsForEveryRow) {
+  const uint32_t flags = TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM |
+                         TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES;
+  // The second word of a row says whether the first is a lower bound of the
+  // variable. A guard outside the body takes the conjunction as its operand.
+  const std::vector<Instruction> body = {
+      {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8},
+      {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 8, 0, 0, 0, {9}},
+      {TALOS_RT_RANDOM_LT_V1, 1},
+      {TALOS_RT_RANDOM_FOREACH_BEGIN_V2, 2, 0, 0},
+      {TALOS_RT_RANDOM_PUSH_ROW_V2, 1, 0, 1},
+      {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8},
+      {TALOS_RT_RANDOM_PUSH_ROW_V2, 8, 0, 0},
+      {TALOS_RT_RANDOM_STORE_VALUE_V1, 8, 0, 0},
+      {TALOS_RT_RANDOM_GT_V1, 1},
+      {TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1, 1},
+      {TALOS_RT_RANDOM_FOREACH_END_V2, 1, 0, 3},
+      {TALOS_RT_RANDOM_LOGICAL_AND_V1, 1},
+      {TALOS_RT_RANDOM_END_HARD_V1, 1, 0,
+       TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1}};
+  talos_rt_gc_lane_v1 *lane = nullptr;
+  ASSERT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
+  talos_rt_element_type_v1 element{};
+  element.version = TALOS_RT_VERSION;
+  element.kind = TALOS_RT_ELEMENT_BITS;
+  element.type_id = 64;
+  element.value_size = 8;
+  element.alignment = 8;
+  element.bit_width = 64;
+  talos_rt_object_v1 *queue = nullptr;
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &element, UINT64_MAX, &queue),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &queue), TALOS_RT_OK);
+  auto push = [&](uint64_t bound, uint64_t enabled) {
+    for (uint64_t word : {bound, enabled})
+      ASSERT_EQ(talos_rt_v1_queue_push(lane, queue, 0, &word, nullptr),
+                TALOS_RT_OK);
+  };
+  const uint32_t captureWidth = 64;
+  uint64_t state = 71;
+  auto solve = [&](const std::vector<uint8_t> &bytes, uint32_t &success,
+                   uint64_t &assignment) {
+    uint64_t start = 0, mask = 0xff;
+    uint64_t capture = talos_rt_managed_word_from_object(queue);
+    return talos_rt_v1_random_solve_wide_modes_state(
+        context, bytes.data(), bytes.size(), &start, &mask, 1, 0, 1, state, 15,
+        &capture, 1, &captureWidth, 1, &assignment, &success, &state);
+  };
+  auto values = [&](const std::vector<uint8_t> &bytes) {
+    std::set<uint64_t> seen;
+    for (unsigned draw = 0; draw != 200; ++draw) {
+      uint32_t success = 0;
+      uint64_t assignment = 0;
+      EXPECT_EQ(solve(bytes, success, assignment), TALOS_RT_OK);
+      if (success)
+        seen.insert(assignment);
+    }
+    return seen;
+  };
+  auto bytes = program(8, 1, body, flags);
+  EXPECT_EQ(values(bytes).size(), 9u);
+  push(3, 1);
+  push(200, 0);
+  push(6, 1);
+  EXPECT_EQ(values(bytes), (std::set<uint64_t>{7, 8}));
+  push(8, 1);
+  EXPECT_TRUE(values(bytes).empty());
+
+  auto rejects = [&](unsigned index, auto change) {
+    auto variant = bytes;
+    change(variant.data() + 32 + size_t(index) * 16);
+    uint32_t success = 0;
+    uint64_t assignment = 0;
+    EXPECT_EQ(solve(variant, success, assignment), TALOS_RT_INVALID_ARGUMENT)
+        << index;
+  };
+  // Three words in a row, which the queue does not divide into.
+  rejects(3, [](uint8_t *p) { p[4] = 3; });
+  // A row without the word that the body reads.
+  rejects(3, [](uint8_t *p) { p[4] = 1; });
+  // A capture that does not exist.
+  rejects(3, [](uint8_t *p) { p[8] = 1; });
+  // A value of the row that is read, or an end, without a body.
+  rejects(3, [](uint8_t *p) { p[0] = TALOS_RT_RANDOM_PUSH_ROW_V2; });
+  // The end of another body.
+  rejects(10, [](uint8_t *p) { p[8] = 2; });
+  // A body inside a body.
+  rejects(4, [](uint8_t *p) { p[0] = TALOS_RT_RANDOM_FOREACH_BEGIN_V2; });
+  // A constraint that ends inside a body.
+  rejects(10, [](uint8_t *p) { p[0] = TALOS_RT_RANDOM_END_HARD_V1; });
+  // A temporary of the body that is read after it.
+  rejects(11, [](uint8_t *p) {
+    p[0] = TALOS_RT_RANDOM_LOAD_VALUE_V1;
+    p[4] = 8;
+  });
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+}
+
 #endif
 
 } // namespace

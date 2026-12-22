@@ -1834,19 +1834,31 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
     }
     return emitProgramExpression(nested[selected.getValue().getZExtValue()]);
   }
+  // A captured IEEE value is its payload.
+  auto markReal = [&] {
+    if (floating)
+      instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
+                               : TALOS_RT_RANDOM_REAL64_BITS_V1,
+                  *width);
+  };
   auto captureExpression = [&]() -> LogicalResult {
     // Consult the bank before lowering the source. In particular, a shared
     // frozen-plane projection must not rematerialize its address, snapshot
     // and active-bit mask once for every graph edge that reads the capture.
     Operation *key = arithmetic->canonical(expression);
+    if (activeRowLoop)
+      if (auto found = activeRowLoop->captures.find(key);
+          found != activeRowLoop->captures.end()) {
+        instruction(TALOS_RT_RANDOM_PUSH_ROW_V2, *width,
+                    UnitLowering::isSignedNode(expression), found->second);
+        markReal();
+        return success();
+      }
     if (auto found = programExpressionCaptures.find(key);
         found != programExpressionCaptures.end()) {
       instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
                   UnitLowering::isSignedNode(expression), found->second);
-      if (floating)
-        instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
-                                 : TALOS_RT_RANDOM_REAL64_BITS_V1,
-                    *width);
+      markReal();
       return success();
     }
     FailureOr<SafeConstraintValue> safe = safeConstraintValue(expression);
@@ -1885,15 +1897,21 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         *scalar, captureType, false, getSemanticLocation(expression), false);
     if (failed(extended))
       return failure();
+    if (activeRowLoop) {
+      uint32_t word;
+      if (failed(captureRowValue(*extended, *width,
+                                 UnitLowering::isSignedNode(expression), word)))
+        return failure();
+      activeRowLoop->captures[key] = word;
+      markReal();
+      return success();
+    }
     uint32_t capture = static_cast<uint32_t>(programCaptures.size());
     programCaptures.push_back(*extended);
     programExpressionCaptures[key] = capture;
     instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, *width,
                 UnitLowering::isSignedNode(expression), capture);
-    if (floating)
-      instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
-                               : TALOS_RT_RANDOM_REAL64_BITS_V1,
-                  *width);
+    markReal();
     return success();
   };
   // Raw value/unknown projections are parameters even when their source
@@ -2670,6 +2688,12 @@ LogicalResult RandomizeLowering::emitProgramConstraint(Operation *constraint,
                                                        Operation *softTarget) {
   if (arithmeticFailure)
     return failure();
+  // Only the guards on the way to a nested foreach go in front of its body.
+  if (activeRowLoop && !activeRowLoop->inBody &&
+      !constraint->isAncestor(activeRowLoop->target)) {
+    emitLiteral(true);
+    return success();
+  }
   SmallVector<Operation *> nested = getChildren(constraint);
   if (isa<semantic::SVConstraintListOp>(constraint)) {
     if (nested.empty()) {
@@ -2798,14 +2822,8 @@ LogicalResult RandomizeLowering::emitProgramConstraint(Operation *constraint,
       }
     return success();
   }
-  if (isa<semantic::SVForeachConstraintOp>(constraint)) {
-    // Runtime-sized foreach predicates are evaluated by the generated
-    // candidate checker below.  The scalar residual program deliberately
-    // contributes the identity here; its fixed capture ABI cannot encode a
-    // runtime-varying number of array elements.
-    emitLiteral(true);
-    return success();
-  }
+  if (auto loop = dyn_cast<semantic::SVForeachConstraintOp>(constraint))
+    return emitForeachConstraint(loop, softTarget);
   emitError(getSemanticLocation(constraint))
       << "constraint is not encoded by the runtime random solver: "
       << constraint->getName();

@@ -541,6 +541,32 @@ private:
   llvm::DenseMap<mlir::Operation *, uint32_t> emittedArithmeticValues;
   mlir::Operation *priorityHardTarget = nullptr;
 
+  // Foreach constraints over arrays that the call does not change. The
+  // generated code writes the state that a body reads into one row for each
+  // element, and the solver takes the body once for each row.
+  struct RowLoop {
+    // The foreach whose body the row is for. The program also holds the guards
+    // on the way to it from the outermost foreach.
+    mlir::Operation *target = nullptr;
+    bool inBody = false;
+    mlir::SmallVector<mlir::Value> words;
+    llvm::DenseMap<mlir::Operation *, uint32_t> captures;
+  };
+  std::optional<RowLoop> activeRowLoop;
+
+  bool canEncodeRowExpression(mlir::Operation *expression);
+  bool canEncodeRowConstraint(mlir::Operation *constraint);
+  bool readsSoftSize(mlir::Operation *expression);
+  bool canEncodeForeachRows();
+  mlir::LogicalResult captureRowValue(mlir::Value value, unsigned width,
+                                      bool isSigned, uint32_t &word);
+  mlir::LogicalResult emitForeachRows(mlir::Operation *root);
+  mlir::LogicalResult emitForeachRows(mlir::Operation *root,
+                                      mlir::Operation *target);
+  mlir::LogicalResult
+  emitForeachConstraint(semantic::SVForeachConstraintOp loop,
+                        mlir::Operation *softTarget);
+
   mlir::FailureOr<std::optional<unsigned>>
   arithmeticBinding(mlir::Operation *expression);
   mlir::Operation *arithmeticValidity(mlir::Operation *expression);

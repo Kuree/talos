@@ -569,6 +569,9 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
   talos::random::DistBitSequence distBits(
       encodedCaptureCount, static_cast<uint32_t>(weightedGroups.size()),
       weighted);
+  talos::random::RowLoopSequence rowLoops(
+      bytes + TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE_V2, instructionCount,
+      encodedCaptureCount);
   for (uint32_t index = 0; index != instructionCount; ++index) {
     const uint8_t *cursor =
         bytes + TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE_V2 +
@@ -581,7 +584,11 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
     instruction.auxiliary = read32(cursor + 12);
     if (!distBits.visit(instruction.opcode, instruction.width,
                         instruction.flags, instruction.operand,
-                        instruction.auxiliary))
+                        instruction.auxiliary) ||
+        !rowLoops.visit(index, instruction.opcode, instruction.width,
+                        instruction.flags, instruction.operand,
+                        instruction.auxiliary, depth,
+                        stackWidths.empty() ? 0 : stackWidths.back()))
       return false;
     if (talos::random::isRealInstruction(instruction.opcode) &&
         (!real || stackWidths.empty() ||
@@ -615,6 +622,19 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
       result.captureWidths[query->capture] = 64;
       break;
     }
+    case TALOS_RT_RANDOM_FOREACH_BEGIN_V2:
+      if (!(flags & TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES) ||
+          !(flags & TALOS_RT_RANDOM_PROGRAM_HAS_SAMPLER_PLAN))
+        return false;
+      result.captureWidths[instruction.operand] = 64;
+      // It pushes nothing, so the width of the stack top is not its own.
+      result.instructions.push_back(std::move(instruction));
+      continue;
+    case TALOS_RT_RANDOM_PUSH_ROW_V2:
+      ++depth;
+      break;
+    case TALOS_RT_RANDOM_FOREACH_END_V2:
+      break;
     case TALOS_RT_RANDOM_PUSH_CAPTURE_V1:
       if (instruction.operand >= encodedCaptureCount ||
           instruction.auxiliary != 0)
@@ -737,8 +757,8 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
     result.instructions.push_back(std::move(instruction));
   }
   result.softCount = softPriorities.size();
-  if (depth != 0 || !sawHard || sawSoft != result.hasSoft ||
-      !softPriorities.dense() ||
+  if (depth != 0 || !rowLoops.complete() || !sawHard ||
+      sawSoft != result.hasSoft || !softPriorities.dense() ||
       std::any_of(result.captureWidths.begin(), result.captureWidths.end(),
                   [](uint32_t width) { return width == 0; }))
     return false;

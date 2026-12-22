@@ -3,12 +3,13 @@
 // RUN: %t | FileCheck %s --check-prefix=RUNTIME
 // REQUIRES: compiled-sampler
 
-// IEEE 1800-2023 18.5.9 and 18.5.7.1: complete finite semantic
-// ranks retain uniform solutions under dynamic state foreach predicates.
-// PLAN: ^bb{{[0-9]+}}(%[[RANK:[0-9]+]]: i64, %[[COUNT:[0-9]+]]: i64, %{{[0-9]+}}: i262, %{{[0-9]+}}: i64):
-// PLAN: arith.remui %[[RANK]], {{.*}} : i64
-// PLAN: arith.addi %[[COUNT]], {{.*}} : i64
-// PLAN: arith.addi %[[RANK]], {{.*}} : i64
+// IEEE 1800-2023 18.5.9 and 18.5.7.1: the solver takes the body of a
+// foreach over a state array once for each element, from a queue of rows, and
+// keeps the solutions uniform.
+// PLAN: simulation.container.create
+// PLAN: simulation.container.size
+// PLAN: simulation.queue.push_back
+// PLAN: simulation.random.solve
 
 // A sparse 130-bit enum array under a dynamic excluded-value foreach keeps
 // every enumerator legal for the unconstrained leaf and the implication tag.

@@ -77,6 +77,11 @@ enum class PlanOpcode : uint32_t {
   Real32From64LastBit = 10,
   // a names an INSIDE_SEQUENCE instruction in the core program.
   InsideSequence = 11,
+  // Bit b of the current row of the FOREACH_BEGIN instruction a.
+  RowBit = 12,
+  // The conjunction of the handle a over all rows of the FOREACH_BEGIN
+  // instruction b. Nodes that depend on a row are read only through this.
+  ForEach = 13,
 };
 
 inline unsigned realCellPrecision(PlanOpcode opcode) {
@@ -527,6 +532,93 @@ readSequenceQuery(const uint8_t *instructions, unsigned index, unsigned count,
                        (query[1] & TALOS_RT_RANDOM_SEQUENCE_SIGN_EXTEND) != 0};
 }
 
+inline bool isDistExportInstruction(unsigned opcode) {
+  return opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
+         opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1 ||
+         opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1;
+}
+
+struct RowLoop {
+  unsigned capture;
+  // Words in a row.
+  unsigned words;
+};
+
+inline std::optional<RowLoop> readRowLoop(const uint8_t *instructions,
+                                          unsigned index, unsigned count,
+                                          unsigned captureCount) {
+  if (index >= count)
+    return std::nullopt;
+  const uint8_t *begin =
+      instructions + size_t(index) * TALOS_RT_RANDOM_INSTRUCTION_SIZE_V2;
+  RowLoop loop{planRead32(begin + 8), planRead32(begin + 4)};
+  if (begin[0] != TALOS_RT_RANDOM_FOREACH_BEGIN_V2 || begin[1] ||
+      planRead32(begin + 12) || loop.capture >= captureCount || !loop.words ||
+      loop.words > UINT32_MAX / 64)
+    return std::nullopt;
+  return loop;
+}
+
+/// Checks the order of foreach instructions for each reader of a program, and
+/// which values its instructions may use.
+class RowLoopSequence {
+public:
+  RowLoopSequence(const uint8_t *instructions, unsigned count,
+                  unsigned captureCount)
+      : instructions(instructions), count(count), captureCount(captureCount) {}
+
+  /// Visits an instruction before it changes the stack, which has `depth`
+  /// values, `topWidth` the width of the last.
+  bool visit(unsigned index, unsigned opcode, unsigned width, unsigned flags,
+             unsigned operand, uint64_t auxiliary, size_t depth,
+             unsigned topWidth) {
+    switch (opcode) {
+    case TALOS_RT_RANDOM_FOREACH_BEGIN_V2:
+      if (active)
+        return false;
+      active = readRowLoop(instructions, index, count, captureCount);
+      beginIndex = index;
+      beginDepth = depth;
+      beginTemporaries = temporaries.size();
+      return active.has_value();
+    case TALOS_RT_RANDOM_PUSH_ROW_V2:
+      return active && !auxiliary && width && operand < active->words &&
+             (uint64_t(width) + 63) / 64 <= active->words - operand;
+    case TALOS_RT_RANDOM_FOREACH_END_V2:
+      if (!active || operand != beginIndex || width != 1 || flags ||
+          auxiliary || depth != beginDepth + 1 || topWidth != 1)
+        return false;
+      active.reset();
+      std::fill(temporaries.begin() + beginTemporaries, temporaries.end(),
+                false);
+      return true;
+    case TALOS_RT_RANDOM_STORE_VALUE_V1:
+      temporaries.push_back(true);
+      return true;
+    case TALOS_RT_RANDOM_LOAD_VALUE_V1:
+      return operand < temporaries.size() && temporaries[operand];
+    case TALOS_RT_RANDOM_END_HARD_V1:
+    case TALOS_RT_RANDOM_END_SOFT_V1:
+    case TALOS_RT_RANDOM_END_DIST_GUARD_V1:
+      return !active;
+    default:
+      return !active || !isDistExportInstruction(opcode);
+    }
+  }
+  bool complete() const { return !active; }
+  /// The FOREACH_BEGIN of the current body, and its loop.
+  unsigned begin() const { return beginIndex; }
+  const std::optional<RowLoop> &loop() const { return active; }
+
+private:
+  const uint8_t *instructions;
+  unsigned count, captureCount;
+  std::optional<RowLoop> active;
+  unsigned beginIndex = 0;
+  size_t beginDepth = 0, beginTemporaries = 0;
+  std::vector<bool> temporaries;
+};
+
 /// An optional section after the roots lists free fields: a node D and the
 /// physical bits [offset, offset + width) of one random field F such that
 /// every assignment of D's other inputs, state and mode parameters
@@ -567,12 +659,6 @@ public:
 private:
   std::vector<bool> seen;
 };
-
-inline bool isDistExportInstruction(unsigned opcode) {
-  return opcode == TALOS_RT_RANDOM_END_DIST_WEIGHT_BIT_V1 ||
-         opcode == TALOS_RT_RANDOM_END_DIST_TARGET_BIT_V1 ||
-         opcode == TALOS_RT_RANDOM_END_DIST_BOUND_BIT_V1;
-}
 
 /// Weight, bound and target roots are contiguous ascending bit sequences per
 /// capture or distribution group. Keep validation linear without
@@ -669,10 +755,17 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
     return false;
   const uint8_t *nodeBytes = header + samplerPlanHeaderSize;
   std::vector<bool> physical(width, false), order(width, false);
+  bool containers = wide && (planRead32(program + 20) &
+                             TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES);
+  // One plus the FOREACH_BEGIN whose row a node depends on, or zero.
+  std::vector<uint32_t> rows(containers ? nodes : 0);
+  auto rowOf = [&](uint32_t handle) {
+    return containers ? rows[handle / 2] : 0;
+  };
   for (uint32_t index = 0; index != nodes; ++index) {
     const uint8_t *p = nodeBytes + size_t(index) * samplerPlanNodeSize;
     uint32_t rawOpcode = planRead32(p);
-    if (rawOpcode > static_cast<uint32_t>(PlanOpcode::InsideSequence))
+    if (rawOpcode > static_cast<uint32_t>(PlanOpcode::ForEach))
       return false;
     auto opcode = static_cast<PlanOpcode>(rawOpcode);
     uint32_t a = planRead32(p + 4), b = planRead32(p + 8);
@@ -712,9 +805,7 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
       break;
     }
     case PlanOpcode::InsideSequence:
-      if (!index || b || !wide ||
-          !(planRead32(program + 20) &
-            TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES) ||
+      if (!index || b || !containers ||
           !readSequenceQuery(program + instructionHeader, a, instructions,
                              width, captures))
         return false;
@@ -725,6 +816,27 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
       break;
     case PlanOpcode::And:
       if (!index || a / 2 >= index || b / 2 >= index)
+        return false;
+      if (containers) {
+        if (rowOf(a) && rowOf(b) && rowOf(a) != rowOf(b))
+          return false;
+        rows[index] = std::max(rowOf(a), rowOf(b));
+      }
+      break;
+    case PlanOpcode::RowBit: {
+      auto loop = containers ? readRowLoop(program + instructionHeader, a,
+                                           instructions, captures)
+                             : std::nullopt;
+      if (!index || !loop || b / 64 >= loop->words)
+        return false;
+      rows[index] = a + 1;
+      break;
+    }
+    case PlanOpcode::ForEach:
+      if (!index || !containers || a / 2 >= index ||
+          !readRowLoop(program + instructionHeader, b, instructions,
+                       captures) ||
+          (rowOf(a) && rowOf(a) != b + 1))
         return false;
       break;
     }
@@ -761,7 +873,7 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
     const uint8_t *p = rootBytes + size_t(index) * samplerPlanRootSize;
     uint32_t instruction = planRead32(p), handle = planRead32(p + 4);
     if (instruction >= instructions || (index && instruction <= previous) ||
-        handle / 2 >= nodes)
+        handle / 2 >= nodes || rowOf(handle))
       return false;
     uint8_t opcode = program[instructionHeader + size_t(instruction) * 16];
     if (opcode != TALOS_RT_RANDOM_END_HARD_V1 &&
@@ -777,7 +889,7 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
     const uint8_t *p = freeBytes + size_t(index) * samplerFreeFieldSize;
     uint32_t handle = planRead32(p), offset = planRead32(p + 4),
              fieldWidth = planRead32(p + 8);
-    if (handle / 2 >= nodes || !fieldWidth || offset > width ||
+    if (handle / 2 >= nodes || rowOf(handle) || !fieldWidth || offset > width ||
         fieldWidth > width - offset || planRead32(p + 12))
       return false;
   }

@@ -5949,7 +5949,8 @@ struct talos_rt_random_state_v1 {
 // the edge; another atom cannot borrow its argument path grouping.
 // Requires HAS_FUNCTION_PRIORITY. Zero leaves an edge without an origin.
 #define TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_EDGE_ORIGINS UINT32_C(2048)
-// The exact plan includes membership tests over captured state containers.
+// The exact plan reads captured state containers: membership tests, and the
+// rows of foreach constraints.
 #define TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES UINT32_C(4096)
 #define TALOS_RT_RANDOM_SOLVE_EDGE_HEADER_SIZE UINT16_C(4)
 #define TALOS_RT_RANDOM_SOLVE_EDGE_SIZE UINT16_C(24)
@@ -6095,7 +6096,20 @@ typedef enum talos_rt_random_opcode_v1 {
   // Test the value from the preceding PUSH_VARIABLE against a captured
   // state queue or dynamic array. Operand names its capture slot; auxiliary
   // is the sequence element width before comparison sizing.
-  TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2 = 60
+  TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2 = 60,
+  // Start the body of a foreach constraint, which holds for every row of a
+  // captured queue of 64-bit words. Operand names its capture slot; width is
+  // the number of words in a row; flags and auxiliary are zero. Bodies do not
+  // nest, and end with FOREACH_END before the constraint does.
+  TALOS_RT_RANDOM_FOREACH_BEGIN_V2 = 61,
+  // Push a value of the current row. Operand is the word of the row where it
+  // starts; auxiliary is zero.
+  TALOS_RT_RANDOM_PUSH_ROW_V2 = 62,
+  // Pop the Boolean of the body and push its conjunction over all rows, which
+  // is true without rows. Operand is the index of the FOREACH_BEGIN; width is
+  // one; flags and auxiliary are zero. A temporary that the body stores is not
+  // available after it.
+  TALOS_RT_RANDOM_FOREACH_END_V2 = 63
 } talos_rt_random_opcode_v1;
 
 // Context and error handling. Operations on one live context may be called

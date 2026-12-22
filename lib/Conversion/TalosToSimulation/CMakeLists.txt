@@ -31,6 +31,7 @@ add_mlir_library(TalosToSimulation
   LowerUnitRandomizeConstraints.cpp
   LowerUnitRandomizeDomains.cpp
   LowerUnitRandomizeEmission.cpp
+  LowerUnitRandomizeForeach.cpp
   LowerUnitRandomizeGuards.cpp
   LowerUnitRandomizeProgram.cpp
   LowerUnitRandomizeProposals.cpp

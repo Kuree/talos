@@ -1722,6 +1722,9 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
   random::DistBitSequence distBits(captureWidths.size(), std::nullopt,
                                    read32(program + 20) &
                                        TALOS_RT_RANDOM_PROGRAM_EXACT_WEIGHTED);
+  random::RowLoopSequence rowLoops(program + header, wide ? instructions : 0,
+                                   captureWidths.size());
+  std::unordered_map<uint32_t, Z3_ast> rowBits;
   for (unsigned index = 0; index != instructions; ++index) {
     const uint8_t *p = program + header + size_t(index) * 16;
     unsigned opcode = p[0], bits = wide ? read32(p + 4) : p[1];
@@ -1729,7 +1732,10 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
     bool sign = (instructionFlags & TALOS_RT_RANDOM_INSTRUCTION_SIGNED) != 0;
     unsigned operand = read32(p + (wide ? 8 : 4));
     uint64_t auxiliary = wide ? read32(p + 12) : read64(p + 8);
-    if (!distBits.visit(opcode, bits, instructionFlags, operand, auxiliary))
+    if (!distBits.visit(opcode, bits, instructionFlags, operand, auxiliary) ||
+        !rowLoops.visit(index, opcode, bits, instructionFlags, operand,
+                        auxiliary, stack.size(),
+                        stack.empty() ? 0 : stack.back().width))
       return std::nullopt;
     if (random::isRealInstruction(opcode)) {
       if (!(read32(program + 20) & TALOS_RT_RANDOM_PROGRAM_HAS_REAL) ||
@@ -1754,6 +1760,29 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
       stack.pop_back();
       stack.push_back(
           f.boolean(builder.input(PlanOpcode::InsideSequence, index), 1));
+    } else if (opcode == TALOS_RT_RANDOM_FOREACH_BEGIN_V2) {
+      rowBits.clear();
+    } else if (opcode == TALOS_RT_RANDOM_PUSH_ROW_V2) {
+      std::vector<Z3_ast> value;
+      for (unsigned bit = 0; bit != bits; ++bit) {
+        uint32_t rowBit = operand * 64 + bit;
+        auto found = rowBits.find(rowBit);
+        if (found == rowBits.end())
+          found = rowBits
+                      .emplace(rowBit, builder.input(PlanOpcode::RowBit,
+                                                     rowLoops.begin(), rowBit))
+                      .first;
+        value.push_back(found->second);
+      }
+      stack.push_back({builder.pack(value), bits});
+    } else if (opcode == TALOS_RT_RANDOM_FOREACH_END_V2) {
+      // The body is one relation of the candidate and the row. The runtime
+      // specializes it for each row, so its conjunction is opaque here.
+      ID body;
+      if (!builder.lower(f.truth(stack.back()), body))
+        return std::nullopt;
+      stack.back() =
+          f.boolean(builder.input(PlanOpcode::ForEach, body, operand), 1);
     } else if (opcode == TALOS_RT_RANDOM_PUSH_CAPTURE_V1) {
       if (operand >= captures.size())
         return std::nullopt;
@@ -1936,10 +1965,11 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
       stack.push_back(result);
     }
   }
-  if (!stack.empty())
+  if (!stack.empty() || !rowLoops.complete())
     return std::nullopt;
-  // Sequence membership gains its candidate dependencies during runtime
-  // specialization. Preserve the field inputs for that substitution.
+  // Sequence membership and foreach constraints gain their candidate
+  // dependencies during runtime specialization. Preserve the field inputs for
+  // that substitution.
   if (!(read32(program + 20) & TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES))
     builder.prepare(roots, boundaries, descending);
   // Retain all random inputs, including unconstrained fields. Everything else
@@ -1959,6 +1989,8 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
     if (nodes[index].opcode == PlanOpcode::And) {
       pending.push_back(nodes[index].a);
       pending.push_back(nodes[index].b);
+    } else if (nodes[index].opcode == PlanOpcode::ForEach) {
+      pending.push_back(nodes[index].a);
     }
   }
   auto retained = [&](uint32_t index) {
@@ -2012,7 +2044,10 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
     rewritten[index] = nextID;
     nextID += 2;
     append32(static_cast<uint32_t>(node.opcode));
-    append32(node.opcode == PlanOpcode::And ? handle(node.a) : node.a);
+    append32(node.opcode == PlanOpcode::And ||
+                     node.opcode == PlanOpcode::ForEach
+                 ? handle(node.a)
+                 : node.a);
     append32(node.opcode == PlanOpcode::And ? handle(node.b) : node.b);
     append32(0);
   }
