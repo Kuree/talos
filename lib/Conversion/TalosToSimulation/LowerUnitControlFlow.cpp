@@ -1106,18 +1106,29 @@ UnitLowering::outlineForkBranch(
     }
   llvm::StringSet<> referencedPaths;
   bool branchUsesThis = false;
-  auto collectCoveragePaths = [&](semantic::SVCovergroupTypeOp covergroup) {
-    covergroup->walk([&](Operation *nested) {
-      if (auto path = nested->getAttrOfType<StringAttr>("referenced_path");
-          path && !path.getValue().empty())
-        referencedPaths.insert(path.getValue());
-      forEachCalleeCapture(
-          nested, [&](StringRef capture) { referencedPaths.insert(capture); });
-      if (auto observerCaptures =
-              sim::get<sim::metadata::ObserverCaptures>(nested))
-        for (Attribute capture : observerCaptures)
-          referencedPaths.insert(cast<StringAttr>(capture).getValue());
-    });
+  // The object may have a covergroup derived from the one that is named (IEEE
+  // 1800-2023 19.4.1).
+  auto collectCoveragePaths = [&](Operation *covergroup) {
+    llvm::SetVector<Operation *> family;
+    family.insert(covergroup);
+    for (unsigned index = 0; index < family.size(); ++index) {
+      auto member = cast<semantic::SVCovergroupTypeOp>(family[index]);
+      member->walk([&](Operation *nested) {
+        if (auto path = nested->getAttrOfType<StringAttr>("referenced_path");
+            path && !path.getValue().empty())
+          referencedPaths.insert(path.getValue());
+        forEachCalleeCapture(nested, [&](StringRef capture) {
+          referencedPaths.insert(capture);
+        });
+        if (auto observerCaptures =
+                sim::get<sim::metadata::ObserverCaptures>(nested))
+          for (Attribute capture : observerCaptures)
+            referencedPaths.insert(cast<StringAttr>(capture).getValue());
+      });
+      for (Operation *derived :
+           loweringInputs.getDerivedCovergroups(member.getSemanticType()))
+        family.insert(derived);
+    }
   };
   // The driver of a clocking output net belongs to the node that drives it.
   SmallVector<std::pair<IntegerAttr, Value>> nodeDrivers;
@@ -1174,6 +1185,15 @@ UnitLowering::outlineForkBranch(
       if (semantic::SVCovergroupTypeOp covergroup =
               findSemanticCovergroup(construct))
         collectCoveragePaths(covergroup);
+    // sample() evaluates the expressions of the covergroup (19.8).
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
+        call && !call.getIsSystemCall() && call.getCalleeName() == "sample")
+      for (Operation *operand : getChildren(call))
+        if (auto type = operand->getAttrOfType<TypeAttr>("semantic_type");
+            type && isa<semantic::CovergroupHandleType>(type.getValue()))
+          if (Operation *covergroup =
+                  loweringInputs.getCovergroup(type.getValue()))
+            collectCoveragePaths(covergroup);
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
         call && sim::has<sim::metadata::ClassInstance>(call)) {
       auto formals = sim::get<sim::metadata::CalleeFormals>(call);
