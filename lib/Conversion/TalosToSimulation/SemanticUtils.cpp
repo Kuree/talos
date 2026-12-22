@@ -3042,6 +3042,15 @@ bool isRandomizeAlternative(semantic::SVCallExpressionOp call) {
   return parent && llvm::is_contained(getRandomizeAlternatives(parent), call);
 }
 
+StringRef getInstanceMemberPath(semantic::SVInstanceSymbolOp instance) {
+  auto body = instance->getParentOfType<semantic::SVInstanceBodySymbolOp>();
+  StringRef path = getHierarchyName(instance);
+  if (body && path.consume_front(getHierarchyName(body)) &&
+      path.consume_front(".") && !path.empty())
+    return path;
+  return getDebugName(instance);
+}
+
 FailureOr<ParsedConstant> parseSVInteger(StringRef spelling, unsigned width,
                                          Location location) {
   if (width == 0) {

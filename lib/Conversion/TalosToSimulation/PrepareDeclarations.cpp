@@ -1986,7 +1986,8 @@ FailureOr<PreparedScopeDeclarations> materializeScopeDeclarations(
               : semantic::SVInstanceBodySymbolOp{};
       if (parentBody && parentBody->hasAttr("virtual_interface_identity"))
         sim::set<sim::metadata::VirtualInterfaceParentMember>(
-            declaration, builder.getStringAttr(getDebugName(instance)));
+            declaration,
+            builder.getStringAttr(getInstanceMemberPath(instance)));
     }
     result.declarations.push_back(declaration);
     auto unitAttr = body->getAttrOfType<IntegerAttr>("time_unit_fs");

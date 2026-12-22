@@ -3857,8 +3857,12 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   bool clockedReadIff =
       clockedRead && op->hasAttr("virtual_interface_clock_event_has_iff");
   if (auto selectedInterface = dyn_cast<sim::VirtualInterfaceType>(elementType))
-    return lowerVirtualInterfaceInstanceMember(interface, selectedInterface,
-                                               selectedMember, location);
+    // The receiver selections of a member that is an instance end with it.
+    return interfaceType == selectedInterface &&
+                   sim::has<sim::metadata::VirtualInterfaceReceiverMembers>(op)
+               ? FailureOr<Value>(interface)
+               : lowerVirtualInterfaceInstanceMember(
+                     interface, selectedInterface, selectedMember, location);
   std::string key = (Twine(interfaceType.getInterfaceName().getValue()) + "\n" +
                      selectedMember.getValue())
                         .str();

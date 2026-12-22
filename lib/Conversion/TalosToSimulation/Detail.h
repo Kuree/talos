@@ -554,6 +554,11 @@ getRandomizePlans(semantic::SVCallExpressionOp randomize);
 /// Whether another randomize() call selects this one.
 bool isRandomizeAlternative(semantic::SVCallExpressionOp call);
 
+/// The path that selects an interface instance from the instance body around
+/// it, such as `x`, `x[1]` or `g[0].x`. An element of an instance array has no
+/// name of its own, and instances in different generate blocks may share one.
+::mlir::StringRef getInstanceMemberPath(semantic::SVInstanceSymbolOp instance);
+
 /// Creates semantic operations with fresh node IDs.
 class SemanticOpFactory {
 public:

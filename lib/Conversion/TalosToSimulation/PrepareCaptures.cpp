@@ -44,8 +44,12 @@ void freezeVirtualInterfaceReceiverMembers(
 
   SmallVector<std::pair<StringAttr, SymbolRefAttr>> reversedMembers;
   bool foundReceiver = false;
-  for (Operation *cursor = target->second->getParentOp(); cursor;
-       cursor = cursor->getParentOp()) {
+  // An instance is itself the last selection: its declared name does not say
+  // which element of an instance array or which generate block it is in.
+  Operation *innermost = isa<semantic::SVInstanceSymbolOp>(target->second)
+                             ? target->second
+                             : target->second->getParentOp();
+  for (Operation *cursor = innermost; cursor; cursor = cursor->getParentOp()) {
     if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(cursor)) {
       if (body->getAttrOfType<SymbolRefAttr>("virtual_interface_identity") ==
           receiverType.getInterfaceName()) {
@@ -66,7 +70,7 @@ void freezeVirtualInterfaceReceiverMembers(
              : SymbolRefAttr{};
     if (identity)
       reversedMembers.push_back(
-          {builder.getStringAttr(getDebugName(instance)), identity});
+          {builder.getStringAttr(getInstanceMemberPath(instance)), identity});
   }
   if (!foundReceiver || reversedMembers.empty())
     return;
