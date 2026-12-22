@@ -193,6 +193,8 @@ DesignDescriptorMaterializer::remapVPITypeAliases(
       auto sourceReference = dyn_cast<SymbolRefAttr>(rawAlias);
       auto sourceAlias = sourceReference ? resolveAlias(owner, sourceReference)
                                          : semantic::SVTypeAliasTypeOp{};
+      if (hasNoTypespec(sourceAlias))
+        continue;
       auto mapped =
           sourceAlias ? aliasSymbols.find(sourceAlias) : aliasSymbols.end();
       if (mapped == aliasSymbols.end()) {
@@ -203,7 +205,8 @@ DesignDescriptorMaterializer::remapVPITypeAliases(
       }
       mappedAliases.push_back(mapped->second);
     }
-    aliases = builder.getArrayAttr(mappedAliases);
+    if (!mappedAliases.empty())
+      aliases = builder.getArrayAttr(mappedAliases);
   }
   return sim::VPITypeSemanticsAttr::get(
       builder.getContext(), current.getKind(), current.getIsSigned(),

@@ -121,6 +121,16 @@ void DesignDescriptorMaterializer::emitNettypeAndAliasTypespecs() {
       enumTypespecsByIdentity.try_emplace(getEnumIdentity(alias, *target),
                                           symbol);
   }
+  for (const auto &[reference, alias] : aliasesBySymbolReference) {
+    auto type = alias->getAttrOfType<TypeAttr>("semantic_type");
+    if (!isCompileTimeOnlyInstanceMember(alias) || !type ||
+        !isa<semantic::EnumType>(type.getValue()) ||
+        !alias->hasAttr(vpiSourceTypeIdentityAttrName))
+      continue;
+    if (FlatSymbolRefAttr symbol = aliasSymbols.lookup(alias))
+      enumTypespecsByIdentity.try_emplace(
+          getEnumIdentity(alias, sim::VPITypeSemanticsAttr{}), symbol);
+  }
 }
 
 void DesignDescriptorMaterializer::emitClassAndBuiltinTypespecs() {
@@ -1077,6 +1087,10 @@ LogicalResult DesignDescriptorMaterializer::emitEnumTypespecsAndImports() {
       return;
     }
     Attribute identity = getEnumIdentity(enumValue, *target);
+    // The typedef of the interface's instance lists its own constants.
+    if (isCompileTimeOnlyInstanceMember(enumValue) &&
+        enumTypespecsByIdentity.count(identity))
+      return;
     // A value can join an existing typedef typespec through its lexical
     // identity. Creating a new anonymous typespec, however, requires the
     // frontend's exact source-type identity; otherwise identically named

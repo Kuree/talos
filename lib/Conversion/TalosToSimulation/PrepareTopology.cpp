@@ -1533,6 +1533,39 @@ SymbolRefAttr DesignDescriptorMaterializer::getSemanticSymbolReference(
   return SymbolRefAttr::get(names.front(), nested);
 }
 
+static std::pair<Attribute, Attribute>
+getInterfaceTypedefKey(semantic::SVTypeAliasTypeOp alias) {
+  auto body = alias->getParentOfType<semantic::SVInstanceBodySymbolOp>();
+  Attribute identity =
+      body ? body->getAttr("virtual_interface_identity") : Attribute{};
+  return {identity,
+          StringAttr::get(alias->getContext(), getInstanceMemberPath(alias))};
+}
+
+void DesignDescriptorMaterializer::indexInterfaceTypedefs() {
+  for (semantic::SVTypeAliasTypeOp alias : typeAliases)
+    if (auto key = getInterfaceTypedefKey(alias); key.first)
+      interfaceTypedefs.try_emplace(key, alias);
+}
+
+Operation *DesignDescriptorMaterializer::typedefInInstanceFor(
+    semantic::SVTypeAliasTypeOp alias) {
+  if (!isCompileTimeOnlyInstanceMember(alias))
+    return nullptr;
+  auto key = getInterfaceTypedefKey(alias);
+  return key.first ? interfaceTypedefs.lookup(key) : nullptr;
+}
+
+bool DesignDescriptorMaterializer::hasNoTypespec(
+    semantic::SVTypeAliasTypeOp alias) {
+  // IEEE 1800-2023 19.6.1.3: a cross's CrossValType and CrossQueueType have no
+  // VPI object (ownerAnchorFor stops at the covergroup), so a local of those
+  // types records no typespec.
+  return alias && (alias->getParentOfType<semantic::SVCovergroupTypeOp>() ||
+                   (isCompileTimeOnlyInstanceMember(alias) &&
+                    !aliasSymbols.contains(alias)));
+}
+
 semantic::SVNetTypeOp
 DesignDescriptorMaterializer::resolveSourceNettype(SymbolRefAttr reference) {
   auto found = nettypesByReference.find(reference);
@@ -1572,11 +1605,7 @@ DesignDescriptorMaterializer::remapTypedefLayers(Operation *owner,
       auto sourceReference = dyn_cast<SymbolRefAttr>(rawAlias);
       auto sourceAlias = sourceReference ? resolveAlias(owner, sourceReference)
                                          : semantic::SVTypeAliasTypeOp{};
-      // IEEE 1800-2023 19.6.1.3: a cross's CrossValType and CrossQueueType
-      // have no VPI object (ownerAnchorFor stops at the covergroup), so a
-      // local of those types records no typespec.
-      if (sourceAlias &&
-          sourceAlias->getParentOfType<semantic::SVCovergroupTypeOp>())
+      if (hasNoTypespec(sourceAlias))
         continue;
       auto mapped =
           sourceAlias ? aliasSymbols.find(sourceAlias) : aliasSymbols.end();

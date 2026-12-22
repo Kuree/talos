@@ -371,10 +371,20 @@ private:
       aliasesBySymbolReference;
   llvm::SmallVector<semantic::SVTypeAliasTypeOp> typeAliases;
   llvm::DenseMap<mlir::Operation *, mlir::FlatSymbolRefAttr> aliasSymbols;
+  // The typedefs of the first instance of each interface, by the interface's
+  // identity and the typedef's path in it.
+  llvm::DenseMap<std::pair<mlir::Attribute, mlir::Attribute>, mlir::Operation *>
+      interfaceTypedefs;
 
   // A member's owner anchor and procedural owner, a symbol's semantic
   // reference, and the resolution of a nettype or type alias reference.
   mlir::FlatSymbolRefAttr ownerAnchorFor(mlir::Operation *member);
+  void indexInterfaceTypedefs();
+  /// The typedef in an instance that one in the body typing a virtual
+  /// interface stands for, or null.
+  mlir::Operation *typedefInInstanceFor(semantic::SVTypeAliasTypeOp alias);
+  /// Whether VPI has no object for `alias`, so that no typespec names it.
+  bool hasNoTypespec(semantic::SVTypeAliasTypeOp alias);
   mlir::Operation *proceduralOwnerFor(mlir::Operation *member);
   mlir::SymbolRefAttr
   getSemanticSymbolReference(mlir::Operation *symbol,

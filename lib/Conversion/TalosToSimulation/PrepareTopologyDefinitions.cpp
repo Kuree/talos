@@ -656,7 +656,8 @@ void DesignDescriptorMaterializer::resolveSemanticReferences() {
     // identity-bearing symbols.
     indexAlias(getSemanticSymbolReference(alias, true));
     indexAlias(getSemanticSymbolReference(alias));
-    typeAliases.push_back(alias);
+    if (!isCompileTimeOnlyInstanceMember(alias))
+      typeAliases.push_back(alias);
   });
   auto collectAliases = [&](Operation *owner, ArrayAttr layers) {
     if (!layers)
@@ -702,6 +703,13 @@ void DesignDescriptorMaterializer::resolveSemanticReferences() {
     std::string name = "__talos_vpi_typespec_" + std::to_string(index);
     aliasSymbols[alias] = FlatSymbolRefAttr::get(builder.getContext(), name);
   }
+  // The body that types a virtual interface is no instance and owns no typedef
+  // (IEEE 1800-2023 25.9). The members it types name the typedef of an
+  // instance of that interface, if the design has one.
+  indexInterfaceTypedefs();
+  for (const auto &[symbol, alias] : aliasesBySymbolReference)
+    if (Operation *typedefInInstance = typedefInInstanceFor(alias))
+      aliasSymbols[alias] = aliasSymbols.lookup(typedefInInstance);
 }
 
 LogicalResult DesignDescriptorMaterializer::completeAnchorTypes() {
