@@ -25,10 +25,61 @@ static bool containsNestedOperation(Operation *root, Operation *nested) {
   return false;
 }
 
-/// The interface that an access through a virtual interface handle selects
-/// from and `member`, keyed as unit lowering keys them, or none for any other
-/// expression or a nested interface instance.
-static std::optional<std::string>
+void freezeVirtualInterfaceReceiverMembers(
+    Operation *expression, Operation *receiver, SymbolRefAttr reference,
+    const llvm::StringMap<Operation *> &semanticSymbols, Builder &builder) {
+  if (!expression || !receiver || !reference ||
+      sim::has<sim::metadata::VirtualInterfaceReceiverMembers>(expression))
+    return;
+  auto typeAttr = receiver->getAttrOfType<TypeAttr>("semantic_type");
+  auto receiverType =
+      typeAttr ? dyn_cast<semantic::VirtualInterfaceType>(typeAttr.getValue())
+               : semantic::VirtualInterfaceType{};
+  if (!receiverType)
+    return;
+  auto target = semanticSymbols.find(reference.getLeafReference());
+  if (target == semanticSymbols.end())
+    return;
+
+  SmallVector<std::pair<StringAttr, SymbolRefAttr>> reversedMembers;
+  bool foundReceiver = false;
+  for (Operation *cursor = target->second->getParentOp(); cursor;
+       cursor = cursor->getParentOp()) {
+    if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(cursor)) {
+      if (body->getAttrOfType<SymbolRefAttr>("virtual_interface_identity") ==
+          receiverType.getInterfaceName()) {
+        foundReceiver = true;
+        break;
+      }
+      continue;
+    }
+    auto instance = dyn_cast<semantic::SVInstanceSymbolOp>(cursor);
+    if (!instance)
+      continue;
+    semantic::SVInstanceBodySymbolOp body;
+    for (Operation *child : getChildren(instance))
+      if ((body = dyn_cast<semantic::SVInstanceBodySymbolOp>(child)))
+        break;
+    auto identity =
+        body ? body->getAttrOfType<SymbolRefAttr>("virtual_interface_identity")
+             : SymbolRefAttr{};
+    if (identity)
+      reversedMembers.push_back(
+          {builder.getStringAttr(getDebugName(instance)), identity});
+  }
+  if (!foundReceiver || reversedMembers.empty())
+    return;
+
+  SmallVector<Attribute> members;
+  members.reserve(reversedMembers.size());
+  for (auto [member, identity] : llvm::reverse(reversedMembers))
+    members.push_back(sim::VirtualInterfaceMemberAttr::get(builder.getContext(),
+                                                           member, identity));
+  sim::set<sim::metadata::VirtualInterfaceReceiverMembers>(
+      expression, builder.getArrayAttr(members));
+}
+
+std::optional<std::string>
 getVirtualInterfaceKey(semantic::SVMemberAccessExpressionOp access,
                        StringRef member) {
   SmallVector<Operation *> children = getChildren(access);

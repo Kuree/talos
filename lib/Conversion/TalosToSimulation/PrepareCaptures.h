@@ -91,6 +91,22 @@ struct PreparedCaptures {
   llvm::DenseSet<mlir::Operation *> mayRunForeignCode;
 };
 
+/// Slang flattens `vif.child.member` and `vif.child.method()` receivers to the
+/// original virtual handle while retaining the nested selection in the exact
+/// referenced symbol. Freeze that symbol ancestry for later unit isolation.
+void freezeVirtualInterfaceReceiverMembers(
+    mlir::Operation *expression, mlir::Operation *receiver,
+    mlir::SymbolRefAttr reference,
+    const llvm::StringMap<mlir::Operation *> &semanticSymbols,
+    mlir::Builder &builder);
+
+/// The interface that an access through a virtual interface handle selects
+/// from and `member`, keyed as unit lowering keys them, or none for any other
+/// expression or a nested interface instance.
+std::optional<std::string>
+getVirtualInterfaceKey(ir::SVMemberAccessExpressionOp access,
+                       llvm::StringRef member);
+
 /// The interface and the storage of the sampled value (getClockingSampleMember)
 /// that a read of a clocking input through a virtual interface handle names,
 /// or none for any other expression.

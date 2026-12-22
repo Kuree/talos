@@ -27,7 +27,7 @@ module top;
   end
 endmodule
 
-// CHECK: simulation.driver.decl {{.*}} hierarchy "top.i0.n" debug "clocking output" <{driven_low = 4 : i64, driven_width = 2 : i64}> {simulation.virtual_interface_clocking_output = "top.ifc.cb.bits", simulation.virtual_interface_member = "n"}
+// CHECK: simulation.driver.decl {{.*}} hierarchy "top.i0.n" debug "clocking output" <{driven_low = 4 : i64, driven_width = 2 : i64}> {simulation.virtual_interface_clocking_output = "cb.bits", simulation.virtual_interface_member = "n"}
 // CHECK-NOT: simulation.driver.decl {{.*}} hierarchy "top.i0.n"
 // CHECK-DAG: simulation.ref.extract {{.*}} from 4 : !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.ref<!simulation.packed_array<7 : 4 x !simulation.logic<1>>>
 // CHECK-DAG: simulation.driver.extract {{.*}} from 4 : !simulation.driver<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> -> !simulation.driver<!simulation.packed_array<5 : 4 x !simulation.logic<1>>>

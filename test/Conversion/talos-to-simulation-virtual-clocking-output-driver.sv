@@ -23,5 +23,5 @@ module top;
   end
 endmodule
 
-// CHECK: simulation.driver.decl {{[0-9]+}} in {{[0-9]+}} drives {{[0-9]+}} : {{.*}} design hierarchy "top.i0.q" debug "clocking output" {{.*}} {simulation.virtual_interface_clocking_output = "top.ifc.cb.q", simulation.virtual_interface_member = "q"}
+// CHECK: simulation.driver.decl {{[0-9]+}} in {{[0-9]+}} drives {{[0-9]+}} : {{.*}} design hierarchy "top.i0.q" debug "clocking output" {{.*}} {simulation.virtual_interface_clocking_output = "cb.q", simulation.virtual_interface_member = "q"}
 // CHECK-NOT: simulation.driver.decl

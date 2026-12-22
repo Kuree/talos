@@ -641,6 +641,18 @@ void UnitLowering::ensureVirtualInterfaceInventory() {
             .push_back({net.getScopeId(), net.getId()});
       continue;
     }
+    // A port connection may merge the net with the one outside: it is then
+    // another name of that net.
+    if (auto net = dyn_cast<sim::SimVPINetIdentityDeclOp>(operation)) {
+      virtualInterfaceNetTypes[net.getBackingNetId()] = net.getType();
+      auto scope = interfaceScopes.find(net.getScopeId());
+      StringAttr member = sim::get<sim::metadata::VirtualInterfaceMember>(net);
+      if (scope != interfaceScopes.end() && member)
+        virtualInterfaceNetMembers[memberKey(scope->second.getValue(),
+                                             member.getValue())]
+            .push_back({net.getScopeId(), net.getBackingNetId()});
+      continue;
+    }
     if (auto driver = dyn_cast<sim::SimDriverDeclOp>(operation)) {
       auto scope = interfaceScopes.find(driver.getScopeId());
       StringAttr member =

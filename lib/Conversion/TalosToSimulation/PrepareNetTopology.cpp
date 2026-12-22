@@ -6,6 +6,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "PrepareNetTopology.h"
+#include "PrepareCaptures.h"
 
 #include "Detail.h"
 #include "talos/Analysis/NetConnectivityAnalysis.h"
@@ -1681,7 +1682,14 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   // matching instance; unit lowering selects the driver by the handle's scope.
   DenseMap<uint64_t, StringAttr> interfaceScopes;
   DenseMap<uint64_t, StringRef> interfaceScopePaths;
-  llvm::StringMap<SmallVector<sim::SimNetDeclOp>> interfaceNets;
+  // A net member of one interface instance, under the name it has there. A
+  // port connection may merge it with a net of another scope.
+  struct InterfaceNet {
+    uint64_t scopeID;
+    StringRef path;
+    sim::SimNetDeclOp net;
+  };
+  llvm::StringMap<SmallVector<InterfaceNet>> interfaceNets;
   Block *inventory = builder.getInsertionBlock();
   for (Operation &operation : *inventory)
     if (auto scope = dyn_cast<sim::SimScopeDeclOp>(operation))
@@ -1690,18 +1698,28 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         interfaceScopePaths[scope.getId()] =
             scope.getHierarchicalName().value_or(StringRef{});
       }
-  for (Operation &operation : *inventory) {
-    auto net = dyn_cast<sim::SimNetDeclOp>(operation);
-    if (!net)
-      continue;
-    auto scope = interfaceScopes.find(net.getScopeId());
-    StringAttr member = sim::get<sim::metadata::VirtualInterfaceMember>(net);
-    if (scope == interfaceScopes.end() || !member)
-      continue;
+  DenseMap<uint64_t, sim::SimNetDeclOp> netsByID;
+  auto addInterfaceNet = [&](Operation *declaration, uint64_t scopeID,
+                             std::optional<StringRef> path,
+                             sim::SimNetDeclOp net) {
+    auto scope = interfaceScopes.find(scopeID);
+    StringAttr member =
+        sim::get<sim::metadata::VirtualInterfaceMember>(declaration);
+    if (scope == interfaceScopes.end() || !member || !net)
+      return;
     std::string key =
         (Twine(scope->second.getValue()) + "\n" + member.getValue()).str();
-    interfaceNets[key].push_back(net);
-  }
+    interfaceNets[key].push_back({scopeID, path.value_or(StringRef{}), net});
+  };
+  for (Operation &operation : *inventory)
+    if (auto net = dyn_cast<sim::SimNetDeclOp>(operation)) {
+      netsByID[net.getId()] = net;
+      addInterfaceNet(net, net.getScopeId(), net.getHierarchicalName(), net);
+    }
+  for (Operation &operation : *inventory)
+    if (auto alias = dyn_cast<sim::SimVPINetIdentityDeclOp>(operation))
+      addInterfaceNet(alias, alias.getScopeId(), alias.getHierarchicalName(),
+                      netsByID.lookup(alias.getBackingNetId()));
 
   struct VirtualClockingDriver {
     DescriptorInfo descriptor;
@@ -1742,8 +1760,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
                         .getZExtValue();
       }
       auto node = destination->getAttrOfType<IntegerAttr>("node_id");
-      auto clockingPath =
-          destination->getAttrOfType<StringAttr>("referenced_path");
+      auto block = destination->getAttrOfType<StringAttr>(
+          "virtual_interface_clocking_block");
+      auto clockvar = destination->getAttrOfType<StringAttr>("member_name");
       SmallVector<Operation *> receiver = getChildren(destination);
       size_t expectedReceiverChildren =
           (destination->hasAttr("virtual_interface_clock_event_has_iff") ? 3
@@ -1760,15 +1779,22 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
               : sim::VirtualInterfaceType{};
       if (!direction ||
           direction.getValue() == semantic::SVArgumentDirection::In ||
-          !member || !node || !clockingPath || !interfaceType)
+          !member || !node || !block || !clockvar || !interfaceType)
         return WalkResult::advance();
-      std::string key = (Twine(interfaceType.getInterfaceName().getValue()) +
-                         "\n" + member.getValue())
-                            .str();
-      auto targets = interfaceNets.find(key);
+      // Every handle that selects an instance names the same output of it.
+      StringAttr output =
+          builder.getStringAttr(block.getValue() + "." + clockvar.getValue());
+      freezeVirtualInterfaceReceiverMembers(destination, receiver.front(),
+                                            destination.getReferencedSymbol(),
+                                            semanticSymbols, builder);
+      std::optional<std::string> key =
+          getVirtualInterfaceKey(destination, member.getValue());
+      if (!key)
+        return WalkResult::advance();
+      auto targets = interfaceNets.find(*key);
       if (targets == interfaceNets.end())
         return WalkResult::advance();
-      for (sim::SimNetDeclOp net : targets->second) {
+      for (auto [scopeID, path, net] : targets->second) {
         std::optional<unsigned> width =
             analysis::getSimulationStorageBitWidth(net.getType());
         if (!width) {
@@ -1792,15 +1818,11 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           }
           drivenWidth = *bitWidth;
         }
-        StringRef path = net.getHierarchicalName().value_or(StringRef{});
         // IEEE 1800-2023 14.16.2: a clocking output drives one value, the
         // last one driven, whether the drive names the instance's block or
         // reaches it through a virtual interface.
-        auto block = destination->getAttrOfType<StringAttr>(
-            "virtual_interface_clocking_block");
-        auto clockvar = destination->getAttrOfType<StringAttr>("member_name");
-        StringRef scopePath = interfaceScopePaths.lookup(net.getScopeId());
-        if (block && clockvar && !scopePath.empty()) {
+        StringRef scopePath = interfaceScopePaths.lookup(scopeID);
+        if (!scopePath.empty()) {
           std::string staticKey =
               (Twine(scopePath) + "." + block.getValue() + "." +
                clockvar.getValue() + "\n" + path + "\n" + Twine(drivenLow) +
@@ -1809,17 +1831,13 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           auto declared = staticClockingDrivers.find(staticKey);
           sim::SimDriverDeclOp decl =
               staticClockingDriverDecls.lookup(staticKey);
-          StringAttr bound =
-              decl ? sim::get<sim::metadata::VirtualInterfaceClockingOutput>(
-                         decl)
-                   : StringAttr();
-          if (declared != staticClockingDrivers.end() && decl &&
-              (!bound || bound == clockingPath)) {
+          if (declared != staticClockingDrivers.end() && decl) {
             // Unit lowering finds the driver of a virtual clocking output
-            // by these marks.
+            // by these marks and the scope of the interface.
+            decl.setScopeId(scopeID);
             sim::set<sim::metadata::VirtualInterfaceMember>(decl, member);
-            sim::set<sim::metadata::VirtualInterfaceClockingOutput>(
-                decl, clockingPath);
+            sim::set<sim::metadata::VirtualInterfaceClockingOutput>(decl,
+                                                                    output);
             continuousDrivers[destination].push_back(
                 {path.str(), declared->second, std::nullopt, drivenLow,
                  drivenWidth});
@@ -1827,14 +1845,12 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           }
         }
         std::string driverKey =
-            (Twine(clockingPath.getValue()) + "\n" + Twine(net.getScopeId()))
-                .str();
+            (Twine(output.getValue()) + "\n" + Twine(scopeID)).str();
         auto shared = virtualClockingDrivers.find(driverKey);
         if (shared == virtualClockingDrivers.end()) {
           uint64_t id = nextDriverId++;
-          DescriptorInfo info{DescriptorInfo::Kind::Driver, id,
-                              net.getScopeId(), net.getType(),
-                              net.getResolutionKind()};
+          DescriptorInfo info{DescriptorInfo::Kind::Driver, id, scopeID,
+                              net.getType(), net.getResolutionKind()};
           info.rootType = net.getType();
           info.delayedNet = static_cast<bool>(net.getPropagationDelays());
           shared = virtualClockingDrivers
@@ -1842,10 +1858,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
                                     VirtualClockingDriver{info, net.getId()})
                        .first;
           std::string hierarchy =
-              (Twine(path) + ".$clocking_output." + clockingPath.getValue())
-                  .str();
+              (Twine(path) + ".$clocking_output." + output.getValue()).str();
           auto driver = sim::SimDriverDeclOp::create(
-              builder, getSemanticLocation(destination), id, net.getScopeId(),
+              builder, getSemanticLocation(destination), id, scopeID,
               net.getId(), net.getType(), sim::Lifetime::Design,
               builder.getStringAttr(hierarchy),
               builder.getStringAttr("virtual clocking output"),
@@ -1853,7 +1868,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
               builder.getI64IntegerAttr(drivenWidth));
           sim::set<sim::metadata::VirtualInterfaceMember>(driver, member);
           sim::set<sim::metadata::VirtualInterfaceClockingOutput>(driver,
-                                                                  clockingPath);
+                                                                  output);
         } else if (shared->second.netID != net.getId() ||
                    shared->second.descriptor.type != net.getType()) {
           emitError(getSemanticLocation(destination))

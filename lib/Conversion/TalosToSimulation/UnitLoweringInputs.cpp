@@ -65,7 +65,8 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
       storageTypes.try_emplace(storage.getId(), storage.getType());
       if (sim::has<sim::metadata::VirtualInterfaceMember>(storage))
         addInterfaceMember(op);
-    } else if (isa<sim::SimNetDeclOp, sim::SimDriverDeclOp>(op)) {
+    } else if (isa<sim::SimNetDeclOp, sim::SimVPINetIdentityDeclOp,
+                   sim::SimDriverDeclOp>(op)) {
       if (sim::has<sim::metadata::VirtualInterfaceMember>(&op))
         addInterfaceMember(op);
     } else if (auto function = dyn_cast<sim::SimFuncOp>(op)) {

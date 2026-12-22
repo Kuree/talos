@@ -1605,6 +1605,15 @@ void DesignDescriptorMaterializer::emitDeclaredNets() {
             sourceNettype);
     identity->setAttr("vpi_properties", netProperties(net));
     retainVPISourceTypeIdentity(operation, identity, retainedVPIType);
+    // A virtual interface handle names the net by this spelling (IEEE
+    // 1800-2023 25.9).
+    if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(
+            operation->getParentOp());
+        body && body->hasAttr("virtual_interface_identity") &&
+        !isCompileTimeOnlyInstanceMember(body) &&
+        *sourceType == descriptor->second.type)
+      sim::set<sim::metadata::VirtualInterfaceMember>(
+          identity, builder.getStringAttr(getDebugName(operation)));
     sim::VPIObjectRefAttr reference = sim::VPIObjectRefAttr::get(
         builder.getContext(), sim::VPIObjectRefKind::NetIdentity,
         builder.getI64IntegerAttr(identityId));

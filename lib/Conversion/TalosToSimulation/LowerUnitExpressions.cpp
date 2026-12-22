@@ -3795,13 +3795,16 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
     } else if (auto found = virtualInterfaceNetMembers.find(key);
                found != virtualInterfaceNetMembers.end()) {
       if (lvalue && op->hasAttr("virtual_interface_clocking")) {
-        auto output = op->getAttrOfType<StringAttr>("referenced_path");
-        if (!output) {
+        auto block =
+            op->getAttrOfType<StringAttr>("virtual_interface_clocking_block");
+        if (!block) {
           emitError(location)
               << "virtual clocking output has no stable identity";
           return failure();
         }
-        std::string driverKey = (Twine(key) + "\n" + output.getValue()).str();
+        std::string driverKey =
+            (Twine(key) + "\n" + block.getValue() + "." + member.getValue())
+                .str();
         auto drivers = virtualInterfaceDriverMembers.find(driverKey);
         if (drivers == virtualInterfaceDriverMembers.end()) {
           emitError(location)
