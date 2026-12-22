@@ -195,7 +195,7 @@ PreparedUnits::resolveVirtualInterfaceCallees(
   // IEEE 1800-2023 25.9: compatibility depends on the exact nominal type
   // and parameters, not on the top-level instance containing the caller.
   auto methodCandidates =
-      virtualInterfaceCalleeIndex.find(call.getCalleeName());
+      virtualInterfaceCalleeIndex.find(getVirtualInterfaceCalleeMember(call));
   if (methodCandidates == virtualInterfaceCalleeIndex.end())
     return {};
   auto identityCandidates = methodCandidates->second.find(identity);
@@ -567,19 +567,14 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     if (auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(source)) {
       if (subroutine.getIsInterfaceExtern().value_or(false))
         interfaceExterns.push_back(subroutine);
-      // Only immediate interface members participate in virtual-interface
+      // Only the interface's own members participate in virtual-interface
       // dispatch; methods of a nested class have a different receiver ABI.
-      auto body = dyn_cast_or_null<semantic::SVInstanceBodySymbolOp>(
-          subroutine->getParentOp());
-      if (body && !body->hasAttr("is_virtual_interface_type_instance") &&
-          !subroutine.getIsInterfaceExtern().value_or(false)) {
-        auto identity =
-            body->getAttrOfType<SymbolRefAttr>("virtual_interface_identity");
-        if (identity)
-          result.virtualInterfaceCallees.push_back(
-              {source, source, identity,
-               subroutine.getName().value_or("").str(), false});
-      }
+      if (auto body = getInterfaceMemberOwner(subroutine);
+          body && !subroutine.getIsInterfaceExtern().value_or(false))
+        result.virtualInterfaceCallees.push_back(
+            {source, source,
+             body->getAttrOfType<SymbolRefAttr>("virtual_interface_identity"),
+             getInstanceMemberPath(subroutine).str(), false});
     }
     if (!isa<semantic::SVPortConnectionOp, semantic::SVVariableSymbolOp,
              semantic::SVNetSymbolOp, semantic::SVClassPropertySymbolOp,

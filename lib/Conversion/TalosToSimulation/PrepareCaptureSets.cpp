@@ -216,17 +216,16 @@ void DesignPreparation::computeCaptureSets() {
     auto getInterface = [](Operation *clockVar) -> SymbolRefAttr {
       auto block = dyn_cast_or_null<semantic::SVClockingBlockSymbolOp>(
           clockVar->getParentOp());
-      auto body = block ? dyn_cast_or_null<semantic::SVInstanceBodySymbolOp>(
-                              block->getParentOp())
+      auto body = block ? getInterfaceMemberOwner(block)
                         : semantic::SVInstanceBodySymbolOp{};
-      return body && !isCompileTimeOnlyInstanceMember(body)
-                 ? body->getAttrOfType<SymbolRefAttr>(
-                       "virtual_interface_identity")
-                 : SymbolRefAttr{};
+      return body ? body->getAttrOfType<SymbolRefAttr>(
+                        "virtual_interface_identity")
+                  : SymbolRefAttr{};
     };
     auto getSampleMember = [](Operation *clockVar) {
-      return getClockingSampleMember(getDebugName(clockVar->getParentOp()),
-                                     getDebugName(clockVar));
+      return getClockingSampleMember(
+          getInstanceMemberPath(clockVar->getParentOp()),
+          getDebugName(clockVar));
     };
     // The clocking variables of every interface instance, by what an access
     // through a virtual interface handle names: any instance of the interface

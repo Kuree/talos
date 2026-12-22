@@ -2711,6 +2711,20 @@ FailureOr<Value> UnitLowering::bindVirtualClockingObserver(
     return emitError(location)
                << "virtual clocking expression has no observer inventory",
            failure();
+  // The interface's own members include those of its generate blocks, but not
+  // those of an instance in it.
+  ensureVirtualInterfaceInventory();
+  auto isInterfaceMember = [&](StringRef member) {
+    std::string key =
+        (Twine(cast<sim::VirtualInterfaceType>(interface.getType())
+                   .getInterfaceName()
+                   .getValue()) +
+         "\n" + member)
+            .str();
+    return virtualInterfaceStorageMembers.contains(key) ||
+           virtualInterfaceNetMembers.contains(key) ||
+           virtualInterfaceEventMembers.contains(key);
+  };
   llvm::StringMap<Value> overrides;
   auto resolve = [&](Attribute attribute) -> LogicalResult {
     auto path = dyn_cast<StringAttr>(attribute);
@@ -2721,7 +2735,8 @@ FailureOr<Value> UnitLowering::bindVirtualClockingObserver(
     StringRef relative = path.getValue();
     if (!relative.consume_front(interfacePath) || !relative.consume_front("."))
       return success();
-    if (relative.empty() || relative.contains('.'))
+    if (relative.empty() ||
+        (relative.contains('.') && !isInterfaceMember(relative)))
       return emitError(location)
              << "virtual clocking observer requires a direct interface member, "
                 "but captured '"

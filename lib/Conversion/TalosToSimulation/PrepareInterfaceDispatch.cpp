@@ -55,6 +55,9 @@ interfaceOwner(semantic::SVSubroutineSymbolOp source) {
   Operation *parent = source->getParentOp();
   if (isa<semantic::SVMethodPrototypeSymbolOp>(parent))
     parent = parent->getParentOp();
+  while (isa_and_present<semantic::SVGenerateBlockSymbolOp,
+                         semantic::SVGenerateBlockArraySymbolOp>(parent))
+    parent = parent->getParentOp();
   // Nested class methods are not callable interface members.
   return dyn_cast_if_present<semantic::SVInstanceBodySymbolOp>(parent);
 }
@@ -94,7 +97,7 @@ LogicalResult materializeVPIInterfaceDispatch(
     auto abi = originalABI(source, builder);
     if (failed(abi))
       return WalkResult::interrupt();
-    auto name = builder.getStringAttr(source.getName().value_or(""));
+    auto name = builder.getStringAttr(getInstanceMemberPath(source));
     bool isExtern = source.getIsInterfaceExtern().value_or(false);
     auto kind = source.getSubroutineKind() == semantic::SVSubroutineKind::Task
                     ? sim::EntryKind::Task
@@ -216,7 +219,8 @@ LogicalResult materializeVPIInterfaceDispatch(
                      .getInterface();
     auto nominal = nominalType(identity);
     auto member = members.lookup(
-        {nominal, builder.getStringAttr(source.getCalleeName())});
+        {nominal,
+         builder.getStringAttr(getVirtualInterfaceCalleeMember(source))});
     if (!member) {
       source.emitOpError(
           "virtual interface call has no exact nominal member declaration");

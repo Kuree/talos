@@ -373,6 +373,11 @@ private:
 
   std::string getSymbolPath(const slang::ast::Symbol &symbol);
 
+  /// How a virtual interface selects `symbol` from the interface: its name, or
+  /// its path from the interface when a generate block declares it, since other
+  /// blocks may declare the same name.
+  std::string getInterfaceMemberPath(const slang::ast::Symbol &symbol);
+
   SymbolPath getSymbolPaths(const slang::ast::Symbol &symbol);
 
   /// Sets `pathName` to a compiler path and, where its authored spelling

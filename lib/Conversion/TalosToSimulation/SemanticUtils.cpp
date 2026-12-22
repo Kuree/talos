@@ -3042,13 +3042,35 @@ bool isRandomizeAlternative(semantic::SVCallExpressionOp call) {
   return parent && llvm::is_contained(getRandomizeAlternatives(parent), call);
 }
 
-StringRef getInstanceMemberPath(semantic::SVInstanceSymbolOp instance) {
-  auto body = instance->getParentOfType<semantic::SVInstanceBodySymbolOp>();
-  StringRef path = getHierarchyName(instance);
-  if (body && path.consume_front(getHierarchyName(body)) &&
+StringRef getInstanceMemberPath(Operation *op) {
+  auto body = op->getParentOfType<semantic::SVInstanceBodySymbolOp>();
+  // The path that the source shows: declarations that share it, such as those
+  // of two generate blocks of which one is instantiated, have private ones.
+  StringRef path = getDisplayHierarchyName(op);
+  if (body && op->getParentOp() != body &&
+      path.consume_front(getDisplayHierarchyName(body)) &&
       path.consume_front(".") && !path.empty())
     return path;
-  return getDebugName(instance);
+  return getDebugName(op);
+}
+
+semantic::SVInstanceBodySymbolOp getInterfaceMemberOwner(Operation *op) {
+  Operation *parent = op->getParentOp();
+  while (isa_and_nonnull<semantic::SVGenerateBlockSymbolOp,
+                         semantic::SVGenerateBlockArraySymbolOp>(parent))
+    parent = parent->getParentOp();
+  auto body = dyn_cast_or_null<semantic::SVInstanceBodySymbolOp>(parent);
+  return body && body->hasAttr("virtual_interface_identity") &&
+                 !isCompileTimeOnlyInstanceMember(body)
+             ? body
+             : semantic::SVInstanceBodySymbolOp{};
+}
+
+StringRef getVirtualInterfaceCalleeMember(semantic::SVCallExpressionOp call) {
+  if (auto member =
+          call->getAttrOfType<StringAttr>("virtual_interface_callee_member"))
+    return member.getValue();
+  return call.getCalleeName();
 }
 
 FailureOr<ParsedConstant> parseSVInteger(StringRef spelling, unsigned width,

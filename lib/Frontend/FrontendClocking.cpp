@@ -419,7 +419,7 @@ void SlangASTImporter::addVirtualClockingEventDescriptor(
               slangir::EdgeKindAttr::get(builder.getContext(),
                                          slangir::EdgeKind::None));
     attrs.set("virtual_interface_clock_member",
-              builder.getStringAttr(clocking.name));
+              builder.getStringAttr(getInterfaceMemberPath(clocking)));
     if (const auto *event =
             clocking.getEvent().as_if<slang::ast::SignalEventControl>()) {
       const slang::ast::Symbol *clockSymbol = nullptr;
@@ -433,7 +433,7 @@ void SlangASTImporter::addVirtualClockingEventDescriptor(
                   slangir::EdgeKindAttr::get(builder.getContext(),
                                              convertEnum(event->edge)));
         attrs.set("virtual_interface_clock_raw_member",
-                  builder.getStringAttr(clockSymbol->name));
+                  builder.getStringAttr(getInterfaceMemberPath(*clockSymbol)));
       }
     }
     return;
@@ -453,7 +453,7 @@ void SlangASTImporter::addVirtualClockingEventDescriptor(
     clockSymbol = &hierarchical->symbol;
   if (clockSymbol)
     attrs.set("virtual_interface_clock_member",
-              builder.getStringAttr(clockSymbol->name));
+              builder.getStringAttr(getInterfaceMemberPath(*clockSymbol)));
   if (event->iffCondition)
     attrs.set("virtual_interface_clock_event_has_iff", builder.getUnitAttr());
 }

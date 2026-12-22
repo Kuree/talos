@@ -36,6 +36,12 @@ LogicalResult verifySignature(Operation *op, FunctionType signature,
           "formal direction must be input, output, inout, or ref");
   return success();
 }
+/// Whether \p name is the source name of \p member, which a generate block's
+/// member qualifies with its path in the interface, such as `g[0].f`.
+bool namesMember(SimVPIInterfaceMemberDeclOp member, StringRef name) {
+  StringRef path = member.getName();
+  return path.consume_back(name) && (path.empty() || path.ends_with("."));
+}
 LogicalResult verifyNominal(Operation *op, FlatSymbolRefAttr reference,
                             SymbolTableCollection &symbols) {
   auto type =
@@ -186,7 +192,7 @@ LogicalResult talos::sim::verifyVPIInterfaceDispatch(SimDesignOp design) {
     if (instances.lookup(unit.getScopeId()) != member.getInterfaceTypeAttr())
       return callable.emitOpError("declaration scope must have the member's "
                                   "exact nominal interface type");
-    if (!unit.getDebugName() || *unit.getDebugName() != member.getName())
+    if (!unit.getDebugName() || !namesMember(member, *unit.getDebugName()))
       return callable.emitOpError(
           "declaration must preserve the exact source member name");
     if (sourceKind != member.getMemberKind() ||
@@ -244,7 +250,7 @@ LogicalResult talos::sim::verifyVPIInterfaceDispatch(SimDesignOp design) {
         call.getVpiKind() == static_cast<uint32_t>(Kind::FuncCall) ||
         call.getVpiKind() == static_cast<uint32_t>(Kind::MethodFuncCall);
     if ((!task && !function) || !call.getIsIndirect() ||
-        call.getName() != member.getName() ||
+        !namesMember(member, call.getName()) ||
         member.getMemberKind() !=
             (task ? EntryKind::Task : EntryKind::Function))
       return contract.emitOpError(

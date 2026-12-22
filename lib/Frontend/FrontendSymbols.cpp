@@ -608,6 +608,21 @@ SlangASTImporter::qualifyClassAndProgramPath(const slang::ast::Symbol &symbol,
   return (privateClassPathPrefix + Twine(discriminator) + ".").str();
 }
 
+std::string
+SlangASTImporter::getInterfaceMemberPath(const slang::ast::Symbol &symbol) {
+  const slang::ast::Scope *scope = symbol.getParentScope();
+  if (scope && scope->asSymbol().kind == slang::ast::SymbolKind::GenerateBlock)
+    if (const slang::ast::InstanceBodySymbol *body =
+            scope->getContainingInstance()) {
+      std::string path = getSymbolPaths(symbol).authored;
+      StringRef member = path;
+      if (member.consume_front(getSymbolPaths(*body).authored) &&
+          member.consume_front("."))
+        return member.str();
+    }
+  return std::string(symbol.name);
+}
+
 std::string SlangASTImporter::getSymbolPath(const slang::ast::Symbol &symbol) {
   return getSymbolPaths(symbol).compiler;
 }

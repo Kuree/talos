@@ -416,6 +416,17 @@ bool design::validateCodeUnitScopes(
   return true;
 }
 
+// A member that a generate block declares is named by its path in the
+// interface, such as `g[0].f`, and its declaration and calls by the last name.
+static bool namesInterfaceMember(std::string_view member,
+                                 std::string_view name) {
+  if (name.empty() || member.size() < name.size() ||
+      member.substr(member.size() - name.size()) != name)
+    return false;
+  member.remove_suffix(name.size());
+  return member.empty() || member.back() == '.';
+}
+
 // Interface targets come from declaration-owned nominal membership, not a
 // caller-authored candidate list. Original source signatures are retained as
 // independent callable facts and checked for every declaration/provider pair.
@@ -567,7 +578,7 @@ bool design::validateInterfaceCallDispatch(
       return false;
     auto name = fixedNames.find(packed);
     if (name == fixedNames.end() ||
-        name->second != names[binding.getMemberIndex()])
+        !namesInterfaceMember(names[binding.getMemberIndex()], name->second))
       return false;
     ++memberCounts[binding.getMemberIndex()];
     previousBinding = key;
@@ -609,7 +620,7 @@ bool design::validateInterfaceCallDispatch(
       kind = recordVPIKind(object);
       std::string_view name;
       if (!getString(database, read64(object + 40), name) ||
-          name != names[binding.getMemberIndex()])
+          !namesInterfaceMember(names[binding.getMemberIndex()], name))
         return false;
     }
     bool task = kind == static_cast<uint32_t>(VPIObjectKind::TaskCall) ||
@@ -625,7 +636,7 @@ bool design::validateInterfaceCallDispatch(
       return false;
     auto name = fixedNames.find(packed);
     if (name != fixedNames.end() &&
-        name->second != names[binding.getMemberIndex()])
+        !namesInterfaceMember(names[binding.getMemberIndex()], name->second))
       return false;
     usedMembers[binding.getMemberIndex()] = true;
     previousCall = binding.getCallID();

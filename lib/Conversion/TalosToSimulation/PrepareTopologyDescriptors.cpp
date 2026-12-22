@@ -293,7 +293,8 @@ void DesignDescriptorMaterializer::emitDescriptors() {
                 sim::get<sim::metadata::VirtualInterfaceClockEvents>(scope))
           llvm::append_range(members, existing);
         members.push_back(sim::VirtualInterfaceEventAttr::get(
-            builder.getContext(), builder.getStringAttr(getDebugName(op)), id));
+            builder.getContext(),
+            builder.getStringAttr(getInstanceMemberPath(op)), id));
         sim::set<sim::metadata::VirtualInterfaceClockEvents>(
             scope, builder.getArrayAttr(members));
         break;
@@ -565,11 +566,9 @@ void DesignDescriptorMaterializer::emitDescriptors() {
       // rules of IEEE 1800-2017 6.5 do not count as competing drivers.
       if (op->getParentOfType<semantic::SVSubroutineSymbolOp>())
         sim::mark<sim::metadata::SubroutineStorage>(declaration);
-      if (auto body =
-              dyn_cast<semantic::SVInstanceBodySymbolOp>(op->getParentOp());
-          body && body->hasAttr("virtual_interface_identity") &&
-          !isCompileTimeOnlyInstanceMember(body))
-        sim::set<sim::metadata::VirtualInterfaceMember>(declaration, debug);
+      if (getInterfaceMemberOwner(op))
+        sim::set<sim::metadata::VirtualInterfaceMember>(
+            declaration, builder.getStringAttr(getInstanceMemberPath(op)));
       return;
     }
 
@@ -790,11 +789,9 @@ void DesignDescriptorMaterializer::emitDescriptors() {
       if (auto symbol = net.getResolutionFunctionSymbol())
         sim::set<sim::metadata::ResolutionFunctionSymbol>(declaration, *symbol);
     }
-    if (auto body =
-            dyn_cast<semantic::SVInstanceBodySymbolOp>(op->getParentOp());
-        body && body->hasAttr("virtual_interface_identity") &&
-        !isCompileTimeOnlyInstanceMember(body))
-      sim::set<sim::metadata::VirtualInterfaceMember>(declaration, debug);
+    if (getInterfaceMemberOwner(op))
+      sim::set<sim::metadata::VirtualInterfaceMember>(
+          declaration, builder.getStringAttr(getInstanceMemberPath(op)));
   };
 
   // Materialize canonical objects first so alias resolution is independent of
@@ -1607,13 +1604,10 @@ void DesignDescriptorMaterializer::emitDeclaredNets() {
     retainVPISourceTypeIdentity(operation, identity, retainedVPIType);
     // A virtual interface handle names the net by this spelling (IEEE
     // 1800-2023 25.9).
-    if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(
-            operation->getParentOp());
-        body && body->hasAttr("virtual_interface_identity") &&
-        !isCompileTimeOnlyInstanceMember(body) &&
+    if (getInterfaceMemberOwner(operation) &&
         *sourceType == descriptor->second.type)
       sim::set<sim::metadata::VirtualInterfaceMember>(
-          identity, builder.getStringAttr(getDebugName(operation)));
+          identity, builder.getStringAttr(getInstanceMemberPath(operation)));
     sim::VPIObjectRefAttr reference = sim::VPIObjectRefAttr::get(
         builder.getContext(), sim::VPIObjectRefKind::NetIdentity,
         builder.getI64IntegerAttr(identityId));

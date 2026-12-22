@@ -767,23 +767,27 @@ void SlangASTImporter::addParameterAttributes(
     SET_OP_ATTR(HasExplicitRange, builder.getUnitAttr());
 }
 
-/// The signal of the clocking block's own scope that a clockvar names, or null
-/// if it is associated with another expression, such as a signal of a nested
-/// instance (IEEE 1800-2023 14.5). A virtual interface finds a signal by its
-/// name in the interface.
+/// The signal of the clocking block's own instance that a clockvar names, or
+/// null if it is associated with another expression, such as a signal of a
+/// nested instance (IEEE 1800-2023 14.5). A virtual interface finds a signal by
+/// its path in the interface.
 static const slang::ast::Symbol *
 getClockingSignal(const slang::ast::ClockVarSymbol &clockVar,
                   const slang::ast::Expression &source) {
   const slang::ast::Scope *block = clockVar.getParentScope();
   const auto *named = source.as_if<slang::ast::ValueExpressionBase>();
-  if (!block || !named ||
-      named->symbol.getParentScope() != block->asSymbol().getParentScope())
+  const slang::ast::Scope *scope =
+      named ? named->symbol.getParentScope() : nullptr;
+  if (!block || !scope ||
+      scope->getContainingInstance() != block->getContainingInstance() ||
+      (scope->asSymbol().kind != slang::ast::SymbolKind::InstanceBody &&
+       scope->asSymbol().kind != slang::ast::SymbolKind::GenerateBlock))
     return nullptr;
   return &named->symbol;
 }
 
-/// The signal of the clocking block's own scope and the constant packed bits of
-/// it that a clocking output expression such as `bus[3:1]` selects.
+/// The signal of the clocking block's own instance and the constant packed bits
+/// of it that a clocking output expression such as `bus[3:1]` selects.
 static std::optional<
     std::pair<const slang::ast::ValueExpressionBase *, uint64_t>>
 getClockingOutputBits(const slang::ast::ClockVarSymbol &clockVar,
@@ -835,7 +839,10 @@ void SlangASTImporter::addMemberAccessAttributes(
     const slang::ast::MemberAccessExpression &node, NamedAttrList &attrs) {
   using Op = slangir::MemberAccessExpressionOp;
   setReferencedSymbol<Op>(attrs, node.member);
-  attrs.set("member_name", builder.getStringAttr(node.member.name));
+  attrs.set("member_name",
+            builder.getStringAttr(node.value().type->isVirtualInterface()
+                                      ? getInterfaceMemberPath(node.member)
+                                      : std::string(node.member.name)));
   if (node.member.kind == slang::ast::SymbolKind::ModportPort) {
     const auto &port = node.member.template as<slang::ast::ModportPortSymbol>();
     attrs.set("virtual_interface_access_direction",
@@ -852,7 +859,7 @@ void SlangASTImporter::addMemberAccessAttributes(
           getClockingSignal(clockVar, *source);
       if (sourceSymbol)
         attrs.set("virtual_interface_clocking_signal_member",
-                  builder.getStringAttr(sourceSymbol->name));
+                  builder.getStringAttr(getInterfaceMemberPath(*sourceSymbol)));
       else if (clockVar.direction != slang::ast::ArgumentDirection::Out)
         attrs.set("virtual_interface_clocking_source_expression",
                   builder.getUnitAttr());
@@ -867,7 +874,8 @@ void SlangASTImporter::addMemberAccessAttributes(
                     builder.getUnitAttr());
         } else {
           attrs.set("virtual_interface_clocking_output_member",
-                    builder.getStringAttr(bits->first->symbol.name));
+                    builder.getStringAttr(
+                        getInterfaceMemberPath(bits->first->symbol)));
           attrs.set("virtual_interface_clocking_output_low",
                     builder.getI64IntegerAttr(bits->second));
           attrs.set("virtual_interface_clocking_output_type",
@@ -889,8 +897,9 @@ void SlangASTImporter::addMemberAccessAttributes(
                   builder.getStringAttr(virtualType.modport->name));
     }
     if (const slang::ast::Scope *scope = clockVar.getParentScope()) {
-      attrs.set("virtual_interface_clocking_block",
-                builder.getStringAttr(scope->asSymbol().name));
+      attrs.set(
+          "virtual_interface_clocking_block",
+          builder.getStringAttr(getInterfaceMemberPath(scope->asSymbol())));
       const auto &clocking =
           scope->asSymbol().as<slang::ast::ClockingBlockSymbol>();
       addVirtualClockingEventDescriptor(attrs, clocking);
@@ -1080,6 +1089,11 @@ void SlangASTImporter::addCallAttributes(const slang::ast::CallExpression &node,
   if (node.thisClass()) {
     const slang::ast::Type &receiverType = *node.thisClass()->type;
     if (receiverType.isVirtualInterface()) {
+      if (calledSubroutine)
+        if (std::string member = getInterfaceMemberPath(*calledSubroutine);
+            member != node.getSubroutineName())
+          attrs.set("virtual_interface_callee_member",
+                    builder.getStringAttr(member));
       const auto &virtualType =
           receiverType.as<slang::ast::VirtualInterfaceType>();
       if (virtualType.modport) {
