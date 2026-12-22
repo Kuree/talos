@@ -541,7 +541,9 @@ DesignDatabaseSerializer::internSemanticType(sim::VPITypeSemanticsAttr semantic,
                     static_cast<uint32_t>(VPIObjectKind::PackedArrayTypespec)
             ? static_cast<uint32_t>(VPIObjectKind::PackedArrayTypespec)
             : elementKind;
-  } else if (semantic.getKind() == Kind::Untyped) {
+  } else if (semantic.getKind() == Kind::Untyped ||
+             semantic.getKind() == Kind::Covergroup) {
+    // The object model has no typespec for a covergroup (37.25).
     semanticTypes[index].publicVPIKind = 0;
   } else {
     std::optional<uint32_t> publicKind = sim::vpiKindForTypespec(semantic);

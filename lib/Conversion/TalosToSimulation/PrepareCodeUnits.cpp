@@ -285,6 +285,10 @@ void DesignPreparation::inventoryCodeUnits() {
           !(property &&
             property.getLifetime() == semantic::SVVariableLifetime::Static))
         continue;
+      // The type options of a covergroup are no variable of the source, and
+      // hold constants, which call nothing (IEEE 1800-2023 19.7).
+      if (unit.source->getParentOfType<semantic::SVCovergroupTypeOp>())
+        continue;
       auto descriptor = descriptors.find(getHierarchyName(unit.source));
       if (descriptor == descriptors.end() ||
           descriptor->second.kind != DescriptorInfo::Kind::Storage) {

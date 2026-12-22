@@ -1236,6 +1236,7 @@ bool DatabaseValidator::checkSemanticTypes() {
         talos::reflection::findVPIObjectKind(publicVPIKind);
     bool internalUntypedShape =
         publicVPIKind == 0 && (kind == TALOS_RT_DESIGN_SEMANTIC_UNTYPED ||
+                               kind == TALOS_RT_DESIGN_SEMANTIC_COVERGROUP ||
                                kind == TALOS_RT_DESIGN_SEMANTIC_PACKED_ARRAY ||
                                kind == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY);
     if (kind > TALOS_RT_DESIGN_SEMANTIC_PROPERTY ||
