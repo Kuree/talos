@@ -867,8 +867,8 @@ struct Inputs {
   RangeSet entrySlots, uncheckedSlots;
   DenseSet<unsigned> unchecked;
 
-  /// The selectors each gated dynamic selection is valid for once they are
-  /// known (HandleCertificate::knownSelectors).
+  /// The selectors each gated or private dynamic selection is valid for once
+  /// they are known (HandleCertificate::knownSelectors).
   DenseMap<Operation *, SmallVector<Value, 2>> selectors;
   /// Gated reads of steady pattern bits: four-state in the copy as well.
   DenseSet<Operation *> steady;
@@ -1523,11 +1523,21 @@ LocalUnknownAnalysis::LocalUnknownAnalysis(sim::SimFuncOp function,
     ReadSite site;
     Value reference = read->getOperand(0);
     auto fact = handles.facts.find(reference);
+    // A dynamic selection reads its hull only where it is valid for every
+    // known value of its selectors. An invalid one reads X/Z (IEEE 1800-2023
+    // 7.4.5, 11.5.1), from a private slot too.
+    auto certificate = handles.certificates.find(reference);
+    bool dynamic = fact != handles.facts.end() && fact->second.dynamic;
+    bool mayBeInvalid =
+        dynamic ? certificate == handles.certificates.end() ||
+                      !certificate->second.inBoundsIfKnown
+                : fact == handles.facts.end() &&
+                      !reference.getDefiningOp<sim::SimRefAllocOp>();
     if (!hasUnknownPlane(result.getType()) ||
         (options.provenKnownRead && options.provenKnownRead(read)))
       site.kind = ReadKind::TwoState;
     else if (std::optional<Interval> slot = inputs.resolveSlot(reference)) {
-      site.kind = ReadKind::Local;
+      site.kind = mayBeInvalid ? ReadKind::Dynamic : ReadKind::Local;
       site.root = slot->root;
       site.low = slot->low;
       site.high = slot->high;
@@ -1557,19 +1567,13 @@ LocalUnknownAnalysis::LocalUnknownAnalysis(sim::SimFuncOp function,
     else {
       uint64_t width =
           fact->second.width ? fact->second.width : fact->second.rootWidth;
-      // A dynamic selection is gated over its hull, and only where it is
-      // valid for every known value of its selectors (IEEE 1800-2023 7.4.5,
-      // 11.5.1).
-      auto certificate = handles.certificates.find(reference);
       bool steady =
           options.staysUnknown &&
           options.staysUnknown(*fact->second.descriptor, fact->second.low,
                                fact->second.low + width);
       if (width == 0)
         site.kind = ReadKind::Unresolved;
-      else if (fact->second.dynamic &&
-               (certificate == handles.certificates.end() ||
-                !certificate->second.inBoundsIfKnown || steady))
+      else if (mayBeInvalid || (dynamic && steady))
         site.kind = ReadKind::Dynamic;
       else {
         if (steady)
@@ -1580,10 +1584,12 @@ LocalUnknownAnalysis::LocalUnknownAnalysis(sim::SimFuncOp function,
         site.low = fact->second.low;
         site.high = fact->second.low + width;
         descriptors[site.root] = *fact->second.descriptor;
-        if (fact->second.dynamic && !certificate->second.knownSelectors.empty())
-          inputs.selectors[read] = certificate->second.knownSelectors;
       }
     }
+    if (dynamic &&
+        (site.kind == ReadKind::Gated || site.kind == ReadKind::Local) &&
+        !certificate->second.knownSelectors.empty())
+      inputs.selectors[read] = certificate->second.knownSelectors;
     // A cheap forwarded payload should not force every independent arithmetic
     // cone in a fused segment through its X/Z fallback. This is admission
     // policy only: excluded reads keep both planes and propagate ordinary

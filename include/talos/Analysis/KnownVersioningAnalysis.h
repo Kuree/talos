@@ -25,9 +25,9 @@ namespace talos::analysis {
 class ScopedIntegerRangeAnalysis;
 class ScopedRangeLattice;
 
-/// Whether a dynamic selection (`logic.dyn_extract`, `array.extract_dynamic`)
-/// with a non-constant index is valid for every value the ranges at `state`
-/// allow its index.
+/// Whether a dynamic selection (`logic.dyn_extract`, `array.extract_dynamic`,
+/// `ref.dyn_extract`, `ref.array_element`) is valid for every value the ranges
+/// at `state` allow its index.
 bool provesSelectionInRange(mlir::Operation *selection,
                             const ScopedIntegerRangeAnalysis &ranges,
                             const ScopedRangeLattice &state);

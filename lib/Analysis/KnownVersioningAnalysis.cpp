@@ -11,6 +11,7 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
+#include "talos/Analysis/LogicBitAnalysis.h"
 #include "talos/Analysis/ScopedIntegerRangeAnalysis.h"
 #include "talos/Analysis/StateDomainAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -18,6 +19,7 @@
 #include "llvm/ADT/DepthFirstIterator.h"
 #include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
 namespace talos::analysis {
@@ -34,36 +36,81 @@ bool isUnknownConstant(Value value) {
 
 } // namespace
 
+namespace {
+/// The index of a dynamic selection and its least and greatest valid value.
+struct SelectionBounds {
+  Value index;
+  int64_t low;
+  int64_t high;
+};
+} // namespace
+
+static std::optional<SelectionBounds> getSelectionBounds(Operation *selection) {
+  auto slice = [](Value lowBit, std::optional<unsigned> inputWidth,
+                  std::optional<unsigned> resultWidth)
+      -> std::optional<SelectionBounds> {
+    if (!inputWidth || !resultWidth)
+      return std::nullopt;
+    return SelectionBounds{lowBit, 0,
+                           int64_t(*inputWidth) - int64_t(*resultWidth)};
+  };
+  auto element = [](Value index, Type array) -> std::optional<SelectionBounds> {
+    auto bounds = getArraySelectionBounds(array);
+    if (!bounds)
+      return std::nullopt;
+    return SelectionBounds{index, bounds->first, bounds->second};
+  };
+  auto storedType = [](Value reference) {
+    return cast<sim::RefType>(reference.getType()).getElementType();
+  };
+  return llvm::TypeSwitch<Operation *, std::optional<SelectionBounds>>(
+             selection)
+      .Case([&](sim::SimLogicDynExtractOp extract) {
+        return slice(extract.getLowBit(),
+                     extract.getInput().getType().getWidth(),
+                     extract.getResult().getType().getWidth());
+      })
+      .Case([&](sim::SimArrayDynExtractOp extract) {
+        return element(extract.getIndex(), extract.getInput().getType());
+      })
+      .Case([&](sim::SimRefDynExtractOp extract) {
+        return slice(extract.getLowBit(),
+                     sim::getPackedWidth(storedType(extract.getInput())),
+                     sim::getPackedWidth(storedType(extract.getResult())));
+      })
+      .Case([&](sim::SimRefArrayElementOp extract) {
+        return element(extract.getIndex(), storedType(extract.getInput()));
+      })
+      .Default(std::nullopt);
+}
+
+static bool isWithin(const APInt &min, const APInt &max,
+                     const SelectionBounds &bounds) {
+  return min.getSignificantBits() <= 64 && max.getSignificantBits() <= 64 &&
+         min.getSExtValue() >= bounds.low && max.getSExtValue() <= bounds.high;
+}
+
 bool provesSelectionInRange(Operation *selection,
                             const ScopedIntegerRangeAnalysis &ranges,
                             const ScopedRangeLattice &state) {
-  if (!state.reachable)
+  std::optional<SelectionBounds> bounds = getSelectionBounds(selection);
+  if (!state.reachable || !bounds)
     return false;
-  auto within = [](std::optional<ConstantIntRanges> range, int64_t low,
-                   int64_t high) {
-    if (!range)
-      return false;
-    APInt min = range->smin(), max = range->smax();
-    return min.getSignificantBits() <= 64 && max.getSignificantBits() <= 64 &&
-           min.getSExtValue() >= low && max.getSExtValue() <= high;
-  };
-  if (auto extract = dyn_cast<sim::SimLogicDynExtractOp>(selection)) {
-    int64_t inputWidth = extract.getInput().getType().getWidth();
-    int64_t resultWidth = extract.getResult().getType().getWidth();
-    return within(ranges.getRange(extract.getLowBit(), state), 0,
-                  inputWidth - resultWidth);
-  }
-  if (auto extract = dyn_cast<sim::SimArrayDynExtractOp>(selection)) {
-    auto bounds = getArraySelectionBounds(extract.getInput().getType());
-    return bounds && within(ranges.getRange(extract.getIndex(), state),
-                            bounds->first, bounds->second);
-  }
-  return false;
+  std::optional<ConstantIntRanges> range =
+      ranges.getRange(bounds->index, state);
+  return range && isWithin(range->smin(), range->smax(), *bounds);
 }
 
 namespace {
-/// Whether `op` is a dynamic selection that needs a range proof.
+/// Whether `op` is a dynamic selection of a value that needs a range proof, or
+/// one of storage the function allocates.
 bool needsRangeProof(Operation *op) {
+  if (isa<sim::SimRefDynExtractOp, sim::SimRefArrayElementOp>(op)) {
+    Value root = op->getOperand(0);
+    while (auto view = root.getDefiningOp<ViewLikeOpInterface>())
+      root = view.getViewSource();
+    return root.getDefiningOp<sim::SimRefAllocOp>() != nullptr;
+  }
   return isa<sim::SimLogicDynExtractOp, sim::SimArrayDynExtractOp>(op) &&
          !isConstantInRangeSelection(op);
 }
@@ -84,6 +131,22 @@ public:
     auto *state = solver.lookupState<ScopedRangeLattice>(
         solver.getProgramPointBefore(selection));
     return state && provesSelectionInRange(selection, *ranges, *state);
+  }
+
+  /// Whether the selection is valid whenever its index has no X/Z bit.
+  bool inRangeIfKnown(Operation *selection) const {
+    if (inRange(selection))
+      return true;
+    std::optional<SelectionBounds> bounds = getSelectionBounds(selection);
+    if (!bounds || !isa<sim::LogicType>(bounds->index.getType()))
+      return false;
+    auto *lattice = solver.lookupState<LogicBitLattice>(bounds->index);
+    if (!lattice || !lattice->getValue().initialized ||
+        lattice->getValue().known.getBitWidth() !=
+            cast<sim::LogicType>(bounds->index.getType()).getWidth())
+      return false;
+    auto [min, max] = getKnownValueSignedRange(lattice->getValue());
+    return isWithin(min, max, *bounds);
   }
 
 private:
@@ -339,16 +402,21 @@ private:
 
   ReadKind classifyReference(Value reference, const Scope &scope,
                              llvm::SetVector<Operation *> &slice) {
-    // Storage allocated by the region holds only values the region wrote.
+    // Storage allocated by the region holds only values the region wrote, but
+    // an invalid selection of it reads X/Z (IEEE 1800-2023 7.4.5, 11.5.1). The
+    // copy runs only where the index of each selection in it is known.
+    bool valid = true;
     for (Value root = reference;;) {
       Operation *producer = root.getDefiningOp();
       if (!producer || !scope.defines(root))
         break;
       if (isa<sim::SimRefAllocOp>(producer))
-        return ReadKind::Owned;
+        return valid ? ReadKind::Owned : ReadKind::Varies;
       auto view = dyn_cast<ViewLikeOpInterface>(producer);
       if (!view)
         break;
+      valid &= !isa<sim::SimRefDynExtractOp, sim::SimRefArrayElementOp>(view) ||
+               ranges.inRangeIfKnown(view);
       root = view.getViewSource();
     }
     return collectSlice(reference, scope, slice) ? ReadKind::Checked
@@ -925,6 +993,8 @@ KnownVersioningAnalysis::KnownVersioningAnalysis(
           })
           .wasInterrupted())
     ranges = domains.load<ScopedIntegerRangeAnalysis>(function);
+  if (ranges)
+    domains.load<SparseLogicBitAnalysis>();
   domains.load<LocalStateDomainAnalysis>(ranges, provenKnown);
   if (failed(domains.initializeAndRun(function)))
     return;
