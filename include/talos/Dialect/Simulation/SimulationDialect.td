@@ -614,6 +614,9 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$sampled_observer,
     "::mlir::UnitAttr":$static_class_property,
     "::mlir::UnitAttr":$static_class_receiver,
+    // A call of a built-in pre_randomize() or post_randomize() that no base
+    // class declares, which has no effect (IEEE 1800-2023 18.6.2).
+    "::mlir::UnitAttr":$empty_randomize_hook,
     "::mlir::UnitAttr":$static_initializer,
     "::mlir::StringAttr":$static_net_constant,
     "::mlir::IntegerAttr":$static_site_id,

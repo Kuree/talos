@@ -128,6 +128,10 @@ private:
   /// and computes the design precision.
   void indexSemanticDesign();
 
+  /// Makes a call of a built-in pre_randomize() or post_randomize() call the
+  /// method that the built-in one calls, or marks it as one without effect.
+  void resolveBuiltinRandomizeHook(semantic::SVCallExpressionOp call);
+
   /// Creates the design and points the builder into it, then the design's
   /// declarations: authored reflection names, covergroups, classes and the
   /// class-field attributes of coverpoint expressions, scopes, port aliases,

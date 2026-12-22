@@ -706,6 +706,7 @@ using ReportsCalleeReads = TalosSimulationDialect::ReportsCalleeReadsAttrHelper;
 using SampledObserver = TalosSimulationDialect::SampledObserverAttrHelper;
 using StaticClassProperty =
     TalosSimulationDialect::StaticClassPropertyAttrHelper;
+using EmptyRandomizeHook = TalosSimulationDialect::EmptyRandomizeHookAttrHelper;
 using StaticClassReceiver =
     TalosSimulationDialect::StaticClassReceiverAttrHelper;
 using StaticInitializer = TalosSimulationDialect::StaticInitializerAttrHelper;

@@ -61,7 +61,54 @@ bool isSourceUnit(Operation *op, bool nestedInCodeUnit) {
            op->hasAttr(clockingEventListAttrName)));
 }
 
+/// Whether `call` calls a pre_randomize() or post_randomize().
+bool namesRandomizeHook(semantic::SVCallExpressionOp call) {
+  return !call.getIsSystemCall() && (call.getCalleeName() == "pre_randomize" ||
+                                     call.getCalleeName() == "post_randomize");
+}
+
 } // namespace
+
+/// IEEE 1800-2023 18.6.2: the pre_randomize() of a derived class that declares
+/// none calls super.pre_randomize(), and so does post_randomize(). A call of
+/// such a built-in method thus calls the nearest declared one of a base class.
+/// Without one it does nothing.
+void DesignPreparation::resolveBuiltinRandomizeHook(
+    semantic::SVCallExpressionOp call) {
+  auto resolve = [&](SymbolRefAttr reference) -> Operation * {
+    return reference ? semanticSymbols.lookup(reference.getLeafReference())
+                     : nullptr;
+  };
+  auto builtin = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
+      resolve(call.getReferencedSymbolAttr()));
+  semantic::SVClassTypeOp owner =
+      builtin && builtin.getIsBuiltin().value_or(false)
+          ? getOwningClass(builtin)
+          : semantic::SVClassTypeOp{};
+  // The built-in methods of an interface class are virtual (8.26.9).
+  if (!owner || owner.getIsInterface())
+    return;
+  llvm::SmallPtrSet<Operation *, 8> visited;
+  while (owner && visited.insert(owner).second) {
+    for (Operation *member : getChildren(owner)) {
+      semantic::SVSubroutineSymbolOp method = getClassMethod(member);
+      if (!method || method.getIsBuiltin().value_or(false) ||
+          method.getName() != builtin.getName())
+        continue;
+      call.setReferencedSymbolAttr(
+          FlatSymbolRefAttr::get(context, method.getSymName()));
+      call.setReferencedPath(getHierarchyName(method));
+      return;
+    }
+    std::optional<Type> base = owner.getBaseClass();
+    auto handle = base ? dyn_cast<semantic::ClassHandleType>(*base)
+                       : semantic::ClassHandleType{};
+    owner = handle ? dyn_cast_or_null<semantic::SVClassTypeOp>(
+                         resolve(handle.getClassName()))
+                   : semantic::SVClassTypeOp{};
+  }
+  sim::mark<sim::metadata::EmptyRandomizeHook>(call);
+}
 
 void setAsideAssertionBodies(ModuleOp module, Block &into) {
   for (auto body :
@@ -106,6 +153,7 @@ void DesignPreparation::indexSemanticDesign() {
   Operation *insideRoot = nullptr;
   SmallVector<semantic::SVClassTypeOp> classTypes;
   SmallVector<semantic::SVInstanceBodySymbolOp> instanceBodies;
+  SmallVector<semantic::SVCallExpressionOp> randomizeHookCalls;
   module->walk([&](Operation *op, const WalkStage &stage) {
     if (stage.isBeforeAllRegions()) {
       Enclosing parent = enclosing.back();
@@ -116,6 +164,9 @@ void DesignPreparation::indexSemanticDesign() {
         insideRoot = root;
       }
       if (insideRoot) {
+        if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op);
+            call && namesRandomizeHook(call))
+          randomizeHookCalls.push_back(call);
         hasTimingChecks |= isa<semantic::SVSystemTimingCheckSymbolOp>(op);
         // talos-sim-prepare-inventory marks the processes it adds for each use
         // of the sequence method matched, and the drivers it adds for explicit
@@ -171,6 +222,8 @@ void DesignPreparation::indexSemanticDesign() {
     return;
   }
   semanticRoot = roots.front();
+  for (semantic::SVCallExpressionOp call : randomizeHookCalls)
+    resolveBuiltinRandomizeHook(call);
   if (!primitiveAuthoredDelays.empty()) {
     delayExpressions = std::make_unique<Block>();
     if (failed(setAsidePrimitiveDelays(primitiveAuthoredDelays,

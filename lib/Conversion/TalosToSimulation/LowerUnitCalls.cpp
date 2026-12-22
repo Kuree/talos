@@ -2374,6 +2374,15 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         return failure();
       }
     }
+    // Only the receiver of a built-in hook without effect is evaluated
+    // (IEEE 1800-2023 18.6.2).
+    if (sim::has<sim::metadata::EmptyRandomizeHook>(op)) {
+      if (op.getHasThisClass() && failed(lowerExpression(children.front())))
+        return failure();
+      return arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                       builder.getBoolAttr(false))
+          .getResult();
+    }
     unsupported(op) << " (indirect or system call)";
     return failure();
   }
