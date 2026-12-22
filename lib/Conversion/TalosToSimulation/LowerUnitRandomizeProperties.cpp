@@ -960,6 +960,11 @@ LogicalResult RandomizeLowering::planNestedObjects() {
     Value objectID = sim::SimClassIdOp::create(builder, location, object);
     Value alreadyVisited = arith::ConstantOp::create(
         builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+    // The hooks of the receiver itself are called without a plan here.
+    if (object.getType() == receiver.getType())
+      alreadyVisited = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, objectID,
+          sim::SimClassIdOp::create(builder, location, receiver));
     for (const NestedHookRuntime &previous : nestedHookRuntimes) {
       Value sameID =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,

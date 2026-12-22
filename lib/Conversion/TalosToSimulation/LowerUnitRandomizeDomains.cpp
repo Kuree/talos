@@ -1020,14 +1020,24 @@ LogicalResult RandomizeLowering::planOrdering() {
                ? property.nestedObjectType
                : property.nestedObjectPath.back().concreteType;
   };
+  // A handle may name the receiver itself, whose own properties are planned
+  // without an object reference.
+  auto isReceiverProperty = [&](const Property &property) {
+    return objectType && property.field && !property.nestedObjectReference &&
+           !property.storagePath && !property.isContainerElements;
+  };
+  Value receiverID;
   for (auto [leftIndex, left] : llvm::enumerate(planned)) {
-    if (!left.nestedObjectReference)
+    bool ofReceiver = isReceiverProperty(left);
+    if (!left.nestedObjectReference && !ofReceiver)
       continue;
+    FlatSymbolRefAttr leftField = ofReceiver ? left.field : left.nestedField;
+    Type leftOwner = ofReceiver ? objectType : objectOwnerType(left);
     for (auto [relativeRightIndex, right] :
          llvm::enumerate(ArrayRef(planned).drop_front(leftIndex + 1))) {
       unsigned rightIndex = leftIndex + 1 + relativeRightIndex;
-      if (!right.nestedObjectReference || left.nestedField != right.nestedField ||
-          objectOwnerType(left) != objectOwnerType(right) ||
+      if (!right.nestedObjectReference || leftField != right.nestedField ||
+          leftOwner != objectOwnerType(right) ||
           sameObjectOccurrence(left, right))
         continue;
       // A container has two plans, one of its size and one of its elements.
@@ -1037,6 +1047,11 @@ LogicalResult RandomizeLowering::planOrdering() {
         emitError(location)
             << "aliased random-object field plans have inconsistent types";
         return failure();
+      }
+      if (ofReceiver) {
+        if (!receiverID)
+          receiverID = sim::SimClassIdOp::create(builder, location, receiver);
+        planned[leftIndex].nestedObjectID = receiverID;
       }
       Value bothEnabled =
           arith::AndIOp::create(builder, location, propertyEnabled[leftIndex],
