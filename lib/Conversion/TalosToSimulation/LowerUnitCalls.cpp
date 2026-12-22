@@ -700,35 +700,33 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
             << "mailbox::" << method << " output is not assignable";
         return failure();
       }
+      // The blocks below name the message selected here (15.4.5) directly
+      // instead of taking it as an argument, which would hide the storage it is
+      // part of: a 2-state member of an untagged union has to clear the X and Z
+      // bits that a 4-state member left there (6.11.2, 7.3).
       if (untyped) {
         Block *retry = addBlock();
         retry->addArgument(mailbox, location);
-        retry->addArgument((*destination).getType(), location);
         Block *wait = addBlock();
         wait->addArgument(mailbox, location);
-        wait->addArgument((*destination).getType(), location);
         Block *check = addBlock();
         check->addArgument(mailbox.getElementType(), location);
         check->addArgument(mailbox, location);
-        check->addArgument((*destination).getType(), location);
         Block *store = addBlock();
         store->addArgument(mailbox.getElementType(), location);
         store->addArgument(mailbox, location);
-        store->addArgument((*destination).getType(), location);
         Block *mismatch = addBlock();
         Block *done = addBlock();
-        cf::BranchOp::create(builder, location, retry,
-                             ValueRange{*receiver, *destination});
+        cf::BranchOp::create(builder, location, retry, ValueRange{*receiver});
         setCurrent(retry);
         auto peek = sim::SimMailboxTryPeekOp::create(
             builder, location,
             TypeRange{builder.getI1Type(), mailbox.getElementType()},
             retry->getArgument(0));
-        cf::CondBranchOp::create(builder, location, peek.getSuccess(), check,
-                                 ValueRange{peek.getValue(),
-                                            retry->getArgument(0),
-                                            retry->getArgument(1)},
-                                 wait, retry->getArguments());
+        cf::CondBranchOp::create(
+            builder, location, peek.getSuccess(), check,
+            ValueRange{peek.getValue(), retry->getArgument(0)}, wait,
+            retry->getArguments());
         setCurrent(wait);
         sim::SimSuspendMailboxOp::create(
             builder, location, wait->getArgument(0),
@@ -757,15 +755,14 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           box = get.getValue();
           // Wait while the message is kept for a process blocked in peek.
           Block *taken = addBlock();
-          cf::CondBranchOp::create(
-              builder, location, get.getSuccess(), taken, ValueRange{}, wait,
-              ValueRange{store->getArgument(1), store->getArgument(2)});
+          cf::CondBranchOp::create(builder, location, get.getSuccess(), taken,
+                                   ValueRange{}, wait,
+                                   ValueRange{store->getArgument(1)});
           setCurrent(taken);
         }
         Value value = unboxValue(box, destinationType);
-        if (failed(storeReference(store->getArgument(2),
-                                  cloneSequentialValue(value, location),
-                                  location)))
+        if (failed(storeReference(
+                *destination, cloneSequentialValue(value, location), location)))
           return failure();
         cf::BranchOp::create(builder, location, done);
         setCurrent(done);
@@ -775,16 +772,12 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       }
       Block *retry = addBlock();
       retry->addArgument(mailbox, location);
-      retry->addArgument((*destination).getType(), location);
       Block *wait = addBlock();
       wait->addArgument(mailbox, location);
-      wait->addArgument((*destination).getType(), location);
       Block *store = addBlock();
       store->addArgument(mailbox.getElementType(), location);
-      store->addArgument((*destination).getType(), location);
       Block *done = addBlock();
-      cf::BranchOp::create(builder, location, retry,
-                           ValueRange{*receiver, *destination});
+      cf::BranchOp::create(builder, location, retry, ValueRange{*receiver});
       setCurrent(retry);
       Value success;
       Value value;
@@ -804,8 +797,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         value = read.getValue();
       }
       cf::CondBranchOp::create(builder, location, success, store,
-                               ValueRange{value, retry->getArgument(1)}, wait,
-                               retry->getArguments());
+                               ValueRange{value}, wait, retry->getArguments());
       setCurrent(wait);
       sim::SimSuspendMailboxOp::create(
           builder, location, wait->getArgument(0),
@@ -818,7 +810,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           convert(cloneSequentialValue(store->getArgument(0), location),
                   destinationType, false, location, isSignedNode(children[1]));
       if (failed(converted) ||
-          failed(storeReference(store->getArgument(1), *converted, location)))
+          failed(storeReference(*destination, *converted, location)))
         return failure();
       cf::BranchOp::create(builder, location, done);
       setCurrent(done);
