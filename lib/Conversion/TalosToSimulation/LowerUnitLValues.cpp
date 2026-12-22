@@ -6690,12 +6690,14 @@ LogicalResult UnitLowering::emitDeferredEventAction(
   for (const DeferredPayload &entry : payload) {
     PayloadArgument &argument = payloadArguments.emplace_back();
     std::optional<FourStateBits> bits = findFourStateBits(entry.value);
-    if (!bits) {
+    // So does a view of two-state storage in an untagged union (7.3).
+    Value storage =
+        bits ? bits->member.getInput() : findFourStateUnionStorage(entry.value);
+    if (!storage) {
       argument.argument =
           appendCapture(entry.value, entry.kind, entry.retainReference);
       continue;
     }
-    Value storage = bits->member.getInput();
     argument.argument =
         appendCapture(storage, entry.kind, entry.retainReference);
     for (Value view = entry.value; view != storage;
