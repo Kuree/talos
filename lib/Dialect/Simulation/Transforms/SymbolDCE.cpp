@@ -12,6 +12,7 @@
 
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
 
 #include <optional>
@@ -135,6 +136,24 @@ LogicalResult SymbolLiveness::checkUses(
                          << " walked";
 }
 
+/// The dispatch tables of an interface class index its methods by ordinal.
+/// Closes the gaps that erased methods left; calls name a method by symbol.
+void renumberInterfaceMethods(Operation *design) {
+  llvm::MapVector<StringRef, SmallVector<sim::SimClassMethodDeclOp>> interfaces;
+  for (auto method : design->getRegion(0).getOps<sim::SimClassMethodDeclOp>())
+    if (method.getInterfaceOrdinalAttr())
+      interfaces[method.getOwner()].push_back(method);
+  Builder builder(design->getContext());
+  for (auto &entry : interfaces) {
+    llvm::sort(entry.second, [](auto lhs, auto rhs) {
+      return *lhs.getInterfaceOrdinal() < *rhs.getInterfaceOrdinal();
+    });
+    for (auto [ordinal, method] : llvm::enumerate(entry.second))
+      if (*method.getInterfaceOrdinal() != ordinal)
+        method.setInterfaceOrdinalAttr(builder.getI64IntegerAttr(ordinal));
+  }
+}
+
 class TalosSimSymbolDCEPass
     : public impl::TalosSimSymbolDCEPassBase<TalosSimSymbolDCEPass> {
 public:
@@ -159,6 +178,7 @@ public:
         for (Operation &op : llvm::make_early_inc_range(block))
           if (isa<SymbolOpInterface>(&op) && !liveness.isLive(&op))
             op.erase();
+    renumberInterfaceMethods(design);
   }
 };
 
