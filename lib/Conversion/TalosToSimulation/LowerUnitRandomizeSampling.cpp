@@ -1024,10 +1024,12 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
       FailureOr<Type> iteratorType =
           normalizeSemanticType(semanticIteratorType.getValue(),
                                 getSemanticLocation(constraint), function);
-      FailureOr<Value> collection = unit.lowerExpression(nested.front());
-      if (failed(iteratorType) || failed(collection))
+      // constraintCreationValid rejects one that cannot be read.
+      FailureOr<SafeConstraintValue> safe = safeConstraintValue(nested.front());
+      if (failed(iteratorType) || failed(safe))
         return failure();
-      if (!isa<sim::DynamicArrayType, sim::QueueType>(collection->getType())) {
+      Value collection = safe->value;
+      if (!isa<sim::DynamicArrayType, sim::QueueType>(collection.getType())) {
         emitError(getSemanticLocation(nested.front()))
             << "runtime foreach constraint requires a dynamic array or "
                "queue";
@@ -1044,7 +1046,7 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
                                                   builder.getI1Type(),
                                                   builder.getBoolAttr(true));
       Value count = sim::SimContainerSizeOp::create(builder, foreachLocation,
-                                                    indexType, *collection);
+                                                    indexType, collection);
       Block *header = unit.addBlock();
       Value ordinal = header->addArgument(indexType, foreachLocation);
       Value accumulated =

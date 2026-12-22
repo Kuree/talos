@@ -163,7 +163,8 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   }
   SmallVector<Operation *> operands = arithmetic->operands(expression);
   // An array method's with clause reads its iterator, which only lowering the
-  // whole call binds, so state it captures is one value.
+  // whole call binds, so state it captures is one value. Only the array is read
+  // whatever the iterator is, and may be one that cannot be read.
   if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
       call && call.getHasIteratorExpression()) {
     if (candidate) {
@@ -172,7 +173,8 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
              "write cannot read a random variable in its with clause yet";
       return failure();
     }
-    operands.clear();
+    // The array follows the clause.
+    operands = {getChildren(expression).back()};
   }
   if (auto plane = sim::get<sim::metadata::RandomArithmeticPlane>(expression)) {
     if (operands.size() != 1 || plane.getInt() < 0 ||
@@ -1151,9 +1153,17 @@ FailureOr<Value>
 RandomizeLowering::constraintCreationValid(Operation *constraint) {
   SmallVector<Operation *> nested = getChildren(constraint);
   if (isa<semantic::SVSolveBeforeConstraintOp,
-          semantic::SVDisableSoftConstraintOp, semantic::SVForeachConstraintOp>(
-          constraint))
+          semantic::SVDisableSoftConstraintOp>(constraint))
     return guardConstant(true);
+  if (isa<semantic::SVForeachConstraintOp>(constraint)) {
+    // The body is checked for each element. The array itself may not be
+    // readable, as through a null handle (IEEE 1800-2023 18.5.12).
+    if (nested.empty())
+      return failure();
+    FailureOr<SafeConstraintValue> array = safeConstraintValue(nested.front());
+    return succeeded(array) ? FailureOr<Value>(array->valid)
+                            : FailureOr<Value>(failure());
+  }
   if (auto expression =
           dyn_cast<semantic::SVExpressionConstraintOp>(constraint)) {
     if (nested.size() != 1)

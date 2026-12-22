@@ -2491,11 +2491,14 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
                    "random variable and integral sequence elements";
             return failure();
           }
-          auto sequence = unit.lowerExpression(item);
+          // One that cannot be read, as through a null handle, has no elements
+          // here and makes the constraint invalid where a guard selects it
+          // (18.5.12).
+          FailureOr<SafeConstraintValue> sequence = safeConstraintValue(item);
           if (failed(sequence))
             return failure();
           uint32_t capture = programCaptures.size();
-          programCaptures.push_back(*sequence);
+          programCaptures.push_back(sequence->value);
           auto index = variable.getValue().getZExtValue();
           auto sourceType = item->getAttrOfType<TypeAttr>("semantic_type");
           Type semanticElement =
