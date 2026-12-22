@@ -72,6 +72,56 @@ static Value knownBits(OpBuilder &builder, Location location, Value value,
   return arith::AndIOp::create(builder, location, value, known);
 }
 
+/// Set the bits that the 2-state parts of a value of `type` at bit `low` take.
+/// The members of a nested untagged union with 4-state members share their
+/// storage, which keeps its X and Z bits.
+static void markTwoStateBits(Type type, uint64_t low, APInt &bits) {
+  if (!containsLogic(type)) {
+    if (std::optional<uint64_t> span = sim::getProvenanceSpan(type))
+      if (!sim::isManagedHandleType(type) && low < bits.getBitWidth())
+        bits.setBits(low, std::min<uint64_t>(low + *span, bits.getBitWidth()));
+    return;
+  }
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type))
+    return;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (auto part = sim::getAggregateProvenanceSubelement(type, index))
+      markTwoStateBits(sim::getAggregateElementType(type, index),
+                       low + part->first, bits);
+}
+
+/// Read the 2-state parts of a value of `type` out of a wider 4-state value: an
+/// X or Z bit reads as 0, or, with `keepValue`, as its value bit (see
+/// holdsUnionTag).
+static void readTwoStateParts(OpBuilder &builder, Location location, Type type,
+                              bool keepValue, SmallVectorImpl<Value> &planes) {
+  if (planes.size() != 2)
+    return;
+  if (!containsLogic(type)) {
+    if (!keepValue)
+      planes[0] = knownBits(builder, location, planes[0], planes[1]);
+    planes.pop_back();
+    return;
+  }
+  auto plane = cast<IntegerType>(planes[0].getType());
+  APInt twoState(plane.getWidth(), 0);
+  markTwoStateBits(type, 0, twoState);
+  if (twoState.isZero())
+    return;
+  auto constant = [&](const APInt &bits) -> Value {
+    return arith::ConstantOp::create(builder, location, plane,
+                                     builder.getIntegerAttr(plane, bits));
+  };
+  if (!keepValue) {
+    Value converted =
+        arith::AndIOp::create(builder, location, planes[1], constant(twoState));
+    planes[0] = knownBits(builder, location, planes[0], converted);
+  }
+  planes[1] =
+      arith::AndIOp::create(builder, location, planes[1], constant(~twoState));
+}
+
 class PackedAggregateExtractConversion final
     : public OpConversionPattern<sim::SimAggregateExtractOp> {
 public:
@@ -104,12 +154,13 @@ public:
                                            selected);
       results.push_back(selected);
     }
-    if (containsLogic(op.getResult().getType())) {
-      if (results.size() != 2)
-        return failure();
-    } else if (results.size() > 1) {
+    if (containsLogic(op.getResult().getType()) && results.size() != 2)
+      return failure();
+    if (sim::holdsUnionTag(op.getInput().getType()))
+      readTwoStateParts(rewriter, op.getLoc(), op.getResult().getType(),
+                        /*keepValue=*/true, results);
+    else if (!containsLogic(op.getResult().getType()) && results.size() > 1)
       results = {knownBits(rewriter, op.getLoc(), results[0], results[1])};
-    }
     // A real has no unknown plane, so the reinterpretation happens once the
     // surplus planes are gone.
     results.front() = fromStoragePlane(
@@ -735,12 +786,15 @@ public:
                                                 resultType, selectedPlane);
       results.push_back(selectedPlane);
     }
-    if (containsLogic(op.getResult().getType())) {
-      if (results.size() != 2)
-        return failure();
-    } else if (results.size() > 1) {
-      results = {knownBits(rewriter, op.getLoc(), results[0], results[1])};
-    }
+    if (containsLogic(op.getResult().getType()) && results.size() != 2)
+      return failure();
+    // The 2-state parts of the member read the X and Z bits that another
+    // member left as zeros (IEEE 1800-2023 6.11.2, 7.3).
+    auto choice = dyn_cast<sim::UnpackedUnionType>(op.getInput().getType());
+    bool keepValue = (choice && choice.getIsTagged()) ||
+                     sim::holdsUnionTag(op.getResult().getType());
+    readTwoStateParts(rewriter, op.getLoc(), op.getResult().getType(),
+                      keepValue, results);
     results.front() = fromStoragePlane(
         rewriter, op.getLoc(), op.getResult().getType(), results.front());
     SmallVector<ValueRange> replacements{ValueRange(results)};

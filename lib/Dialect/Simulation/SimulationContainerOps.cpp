@@ -116,6 +116,21 @@ Type getAggregateElementType(Type type, unsigned index) {
   return field ? field.getType() : Type{};
 }
 
+bool holdsUnionTag(Type type) {
+  if (getPackedWidth(type))
+    return false;
+  if (auto choice = dyn_cast<UnpackedUnionType>(type);
+      choice && choice.getIsTagged())
+    return true;
+  unsigned count = getAggregateNumElements(type);
+  if (isa<UnpackedArrayType>(type))
+    return count != 0 && holdsUnionTag(getAggregateElementType(type, 0));
+  for (unsigned index = 0; index != count; ++index)
+    if (holdsUnionTag(getAggregateElementType(type, index)))
+      return true;
+  return false;
+}
+
 std::optional<unsigned> getArrayElementOrdinal(Type type, int64_t sourceIndex) {
   int64_t left;
   int64_t right;

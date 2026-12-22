@@ -5220,6 +5220,7 @@ def SimSampledReadOp : SimOp<"assert.sampled_read", [
   let results = (outs AnyType:$result);
   let assemblyFormat = "$execution_context `from` $source attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
+  let hasCanonicalizer = 1;
 }
 
 def SimSampledHistoryOp : SimOp<"assert.sampled_history", [

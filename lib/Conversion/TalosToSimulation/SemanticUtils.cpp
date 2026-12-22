@@ -3601,6 +3601,9 @@ bool hasTwoStateBits(Type type) {
     return true;
   if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
     return hasTwoStateBits(array.getElementType());
+  // The members of a nested union with 4-state members share its storage.
+  if (isa<sim::UnpackedUnionType>(type) && sim::containsFourStateLeaf(type))
+    return false;
   for (unsigned index = 0, count = sim::getAggregateNumElements(type);
        index != count; ++index)
     if (hasTwoStateBits(sim::getAggregateElementType(type, index)))

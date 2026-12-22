@@ -1158,7 +1158,11 @@ void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
       for (const StaticStorageView *component : llvm::reverse(viewChain))
         viewIndices.append(component->indices);
       Type aggregateViewType = descriptor.rootType;
+      bool sharesUnknownBits = false;
       for (int64_t index : viewIndices) {
+        auto choice = dyn_cast<sim::UnpackedUnionType>(aggregateViewType);
+        sharesUnknownBits |= choice && !choice.getIsTagged() &&
+                             sim::containsFourStateLeaf(choice);
         if (index < 0 || static_cast<uint64_t>(index) >
                              std::numeric_limits<unsigned>::max()) {
           aggregateViewType = {};
@@ -1172,6 +1176,16 @@ void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
       if (!aggregateViewType) {
         emitError(getSemanticLocation(op))
             << "ref port has an invalid composed storage view for " << path;
+        invalid = true;
+        continue;
+      }
+      // The module that has the port accesses the storage as the port's type,
+      // without the X and Z bits that other members of the union leave under
+      // 2-state bits (IEEE 1800-2023 6.11.2, 7.3).
+      if (sharesUnknownBits && hasTwoStateBits(view->second.viewType)) {
+        emitError(getSemanticLocation(op))
+            << "a ref port connected to a member with 2-state bits of an "
+               "untagged union with 4-state members is not supported";
         invalid = true;
         continue;
       }

@@ -72,6 +72,13 @@ std::optional<uint64_t> getProvenanceAlignment(::mlir::Type type);
 /// not make the handle word four-state.
 bool containsFourStateLeaf(::mlir::Type type);
 
+/// Whether a value of `type` holds a tagged unpacked union, whose tag is not
+/// part of the bits of its members. In a member of an untagged union, a write
+/// beside or below such a tag can leave X and Z bits of another member in the
+/// storage; they mean nothing to the 2-state parts, which read their value
+/// bits.
+bool holdsUnionTag(::mlir::Type type);
+
 /// Structural offset/span for one declaration-order child. Union children all
 /// overlap at offset zero.
 std::optional<std::pair<uint64_t, uint64_t>>

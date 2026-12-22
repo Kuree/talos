@@ -361,6 +361,15 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
       if (FailureOr<Type> memberType = getNormalizedSemanticType(node);
           succeeded(memberType) && !sim::containsFourStateLeaf(*memberType))
         return false;
+    // So does a 2-state value anywhere below an untagged union with 4-state
+    // members, which share its storage (6.11.2, 7.3). A real is watched by its
+    // bits.
+    auto choice = dyn_cast<sim::UnpackedUnionType>(*sourceType);
+    if (choice && !choice.getIsTagged() && sim::containsFourStateLeaf(choice))
+      if (FailureOr<Type> watched = getNormalizedSemanticType(expression);
+          succeeded(watched) && !isa<FloatType>(*watched) &&
+          hasTwoStateBits(*watched))
+        return false;
     if (!sim::getPackedWidth(*sourceType))
       unpackedStep = true;
     node = children.front();

@@ -2500,8 +2500,8 @@ static Value dropUnknownBits(PatternRewriter &rewriter, Location location,
   return value;
 }
 
-/// Rewrite the loads, stores, nonblocking updates and packed views through a
-/// two-state reference as accesses through the four-state view of the same
+/// Rewrite the loads, samples, stores, nonblocking updates and packed views of
+/// a two-state reference as accesses through the four-state view of the same
 /// bits. Any other user keeps the two-state reference. Returns whether an
 /// access moved.
 static bool convertTwoStateAccesses(PatternRewriter &rewriter, Value twoState,
@@ -2517,6 +2517,16 @@ static bool convertTwoStateAccesses(PatternRewriter &rewriter, Value twoState,
       bits->setAttrs(load->getAttrs());
       rewriter.replaceOp(load, dropUnknownBits(rewriter, location, bits,
                                                load.getResult().getType()));
+      converted = true;
+      continue;
+    }
+    if (auto sampled = dyn_cast<SimSampledReadOp>(user)) {
+      auto bits = SimSampledReadOp::create(
+          rewriter, location, viewed, sampled.getExecutionContext(), fourState);
+      bits->setAttrs(sampled->getAttrs());
+      rewriter.replaceOp(sampled,
+                         dropUnknownBits(rewriter, location, bits,
+                                         sampled.getResult().getType()));
       converted = true;
       continue;
     }
@@ -2689,32 +2699,68 @@ static bool isTwoStateStorage(Type type) {
   return true;
 }
 
+/// Whether a value of `type` has two-state bits or real numbers of its own, so
+/// that reading it converts X and Z bits of shared storage. The members of a
+/// nested untagged union with four-state members share their storage in turn.
+static bool readsTwoStateBits(Type type) {
+  if (Type scalar = getPackedScalarType(type))
+    return isa<IntegerType>(scalar);
+  if (isa<FloatType>(type))
+    return true;
+  if (auto array = dyn_cast<UnpackedArrayType>(type))
+    return readsTwoStateBits(array.getElementType());
+  if (isa<UnpackedUnionType>(type))
+    return isTwoStateStorage(type);
+  for (unsigned index = 0, count = getAggregateNumElements(type);
+       index != count; ++index)
+    if (readsTwoStateBits(getAggregateElementType(type, index)))
+      return true;
+  return false;
+}
+
 /// Whether `reference` selects storage of an untagged unpacked union that also
-/// has four-state members.
+/// has four-state members. The bits of a member that holds a tagged unpacked
+/// union do not count: such a value has no four-state view, so all accesses
+/// below that member leave the X and Z bits of the storage alone.
 static bool selectsFourStateUnionStorage(Value reference) {
+  if (holdsUnionTag(cast<RefType>(reference.getType()).getElementType()))
+    return false;
   while (auto view = reference.getDefiningOp<ViewLikeOpInterface>()) {
     if (auto member = dyn_cast<SimRefSubelementOp>(view.getOperation())) {
       Type type = member.getInput().getType().getElementType();
+      // The innermost union decides, and the views run from it outward.
+      std::optional<bool> shared;
       for (int64_t index : member.getIndices()) {
-        if (auto choice = dyn_cast<UnpackedUnionType>(type);
-            choice && !choice.getIsTagged() && containsFourStateLeaf(choice))
-          return true;
+        auto choice = dyn_cast<UnpackedUnionType>(type);
         type = getAggregateElementType(type, index);
+        if (choice && (choice.getIsTagged() || containsFourStateLeaf(choice)))
+          shared = !choice.getIsTagged();
+        if (holdsUnionTag(type))
+          shared = false;
       }
+      if (shared)
+        return *shared;
     } else if (!isa<SimRefArrayElementOp, SimRefExtractOp, SimRefDynExtractOp>(
                    view.getOperation())) {
       return false;
     }
     reference = view.getViewSource();
+    if (holdsUnionTag(cast<RefType>(reference.getType()).getElementType()) &&
+        !isa<UnpackedUnionType>(
+            cast<RefType>(reference.getType()).getElementType()))
+      return false;
   }
   return false;
 }
 
 /// The view of two-state storage of `type` that also reaches its X and Z bits:
-/// four-state bits for a packed type, else a union with such a member.
+/// four-state bits for a packed type, else a union with such a member. Null for
+/// storage that is more than bits.
 static Type getUnknownBitsViewType(Type type) {
   if (getPackedWidth(type))
     return getFourStateViewType(type);
+  if (holdsUnionTag(type))
+    return {};
   std::optional<uint64_t> width = getProvenanceSpan(type);
   if (!width || *width == 0 || *width > IntegerType::kMaxWidth)
     return {};
@@ -2735,23 +2781,28 @@ static Type getUnknownBitsViewType(Type type) {
 // member left there to zeros; writing it stores known bits. A two-state
 // reference does not reach those bits, so load, store and enqueue updates
 // through a view that does. Every later analysis and both tiers then see the
-// access to them.
+// access to them. A struct or array that also has four-state parts reaches
+// them, but a load of it has to convert its two-state parts too.
 template <typename Access>
 struct FourStateUnionAccess final : OpRewritePattern<Access> {
   using OpRewritePattern<Access>::OpRewritePattern;
 
   LogicalResult matchAndRewrite(Access op,
                                 PatternRewriter &rewriter) const override {
+    constexpr bool samples = std::is_same_v<Access, SimSampledReadOp>;
+    constexpr bool reads = samples || std::is_same_v<Access, SimRefLoadOp>;
     Value reference;
     if constexpr (std::is_same_v<Access, SimNBAEnqueueOp>)
       reference = op.getDestination();
+    else if constexpr (samples)
+      reference = op.getSource();
     else
       reference = op.getReference();
     auto referenceType = dyn_cast<RefType>(reference.getType());
     if (!referenceType || !selectsFourStateUnionStorage(reference))
       return failure();
     Type type = referenceType.getElementType();
-    if (!isTwoStateStorage(type))
+    if (reads ? !readsTwoStateBits(type) : !isTwoStateStorage(type))
       return failure();
     Type viewed = getUnknownBitsViewType(type);
     if (!viewed)
@@ -2779,6 +2830,26 @@ struct FourStateUnionAccess final : OpRewritePattern<Access> {
       auto load = SimRefLoadOp::create(rewriter, location, viewed, view);
       load->setAttrs(op->getAttrs());
       rewriter.replaceOp(op, dropUnknownBits(rewriter, location, load, type));
+    } else if constexpr (samples) {
+      // Only packed and real values can be sampled, so sample the bits.
+      bool packed = !isa<UnpackedUnionType>(viewed);
+      Value source = view;
+      Type sampledType = viewed;
+      if (!packed) {
+        sampledType = getAggregateElementType(viewed, 0);
+        source = SimRefSubelementOp::create(
+            rewriter, location,
+            RefType::get(rewriter.getContext(), sampledType), view,
+            rewriter.getDenseI64ArrayAttr({0}));
+      }
+      auto sampled = SimSampledReadOp::create(rewriter, location, sampledType,
+                                              op.getExecutionContext(), source);
+      sampled->setAttrs(op->getAttrs());
+      Value bits = sampled;
+      if (!packed)
+        bits = SimUnionConstructOp::create(rewriter, location, viewed, bits,
+                                           rewriter.getI64IntegerAttr(0));
+      rewriter.replaceOp(op, dropUnknownBits(rewriter, location, bits, type));
     } else {
       Value value = addKnownBits(rewriter, location, op.getValue(), viewed);
       rewriter.modifyOpInPlace(op, [&] {
@@ -3370,13 +3441,14 @@ struct SimplifyUnionExtract final : OpRewritePattern<SimUnionExtractOp> {
       return success();
     }
     if (auto load = op.getInput().getDefiningOp<SimRefLoadOp>()) {
-      // A two-state member that is not packed reads the X and Z bits of its
-      // storage through a union (FourStateUnionAccess).
+      // A member with two-state bits that is not packed reads the X and Z bits
+      // of its storage through a union (FourStateUnionAccess).
       if (auto unpacked = dyn_cast<UnpackedUnionType>(op.getInput().getType());
           unpacked && !unpacked.getIsTagged() &&
           !getPackedWidth(op.getResult().getType()) &&
           containsFourStateLeaf(unpacked) &&
-          isTwoStateStorage(op.getResult().getType()))
+          readsTwoStateBits(op.getResult().getType()) &&
+          !holdsUnionTag(op.getResult().getType()))
         return failure();
       Value replacement;
       {
@@ -5293,6 +5365,11 @@ void SimUnionExtractOp::getCanonicalizationPatterns(RewritePatternSet &results,
 void SimRefLoadOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                MLIRContext *context) {
   results.add<FourStateUnionAccess<SimRefLoadOp>>(context);
+}
+
+void SimSampledReadOp::getCanonicalizationPatterns(RewritePatternSet &results,
+                                                   MLIRContext *context) {
+  results.add<FourStateUnionAccess<SimSampledReadOp>>(context);
 }
 
 void SimRefStoreOp::getCanonicalizationPatterns(RewritePatternSet &results,
