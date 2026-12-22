@@ -6245,6 +6245,26 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
     }
     return success(succeeded(lowerExpression(children.front())));
   }
+  // A force of a net overrides all its drivers (IEEE 1800-2023 10.6.2), so
+  // its target is the net also where the process drives the net through a
+  // clocking output and an assignment names that driver.
+  auto lowerOverrideTarget = [&](Operation *node) -> FailureOr<Value> {
+    SmallVector<std::pair<StringRef, Value>> drivers;
+    node->walk([&](Operation *nested) {
+      auto path = nested->getAttrOfType<StringAttr>("referenced_path");
+      Value driver = path ? lvalues.lookup(path.getValue()) : Value{};
+      Value net = path ? values.lookup(path.getValue()) : Value{};
+      if (driver && net && isa<sim::DriverType>(driver.getType()) &&
+          isa<sim::NetType>(net.getType())) {
+        drivers.emplace_back(path.getValue(), driver);
+        lvalues[path.getValue()] = net;
+      }
+    });
+    FailureOr<Value> target = lowerExpression(node, true);
+    for (auto [path, driver] : drivers)
+      lvalues[path] = driver;
+    return target;
+  };
   if (auto override = dyn_cast<semantic::SVProceduralAssignStatementOp>(op)) {
     if (children.size() != 1) {
       unsupported(op) << " (procedural force/assign arity)";
@@ -6287,7 +6307,7 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
                "concatenation of those targets";
         return failure();
       }
-      FailureOr<Value> lowered = lowerExpression(node, true);
+      FailureOr<Value> lowered = lowerOverrideTarget(node);
       if (failed(lowered))
         return failure();
       auto referenceType = dyn_cast<sim::RefType>((*lowered).getType());
@@ -6679,7 +6699,7 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
                "those targets";
         return failure();
       }
-      FailureOr<Value> target = lowerExpression(node, true);
+      FailureOr<Value> target = lowerOverrideTarget(node);
       if (failed(target))
         return failure();
       auto referenceType = dyn_cast<sim::RefType>((*target).getType());
