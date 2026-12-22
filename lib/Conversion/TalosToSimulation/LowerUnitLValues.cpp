@@ -6177,6 +6177,9 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         nextArguments.push_back(updatedArray);
       cf::BranchOp::create(builder, targetLocation, header, nextArguments);
       setCurrent(exit);
+      // Storing the whole array back would clear the X and Z bits that a union
+      // keeps in the elements left out (11.4.14.4, 7.3).
+      bool byElement = isFourStateUnionPart(info.node);
       if (eventControlledNBA) {
         deferTarget(
             std::move(*target), ValueRange{rangeValues, left, ascends},
@@ -6194,12 +6197,21 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
         Value updated = header->getArgument(1);
         trialValues[targetIndex] = updated;
         publishTrial.emplace_back(
-            [&, target = std::move(*target), updated, targetLocation]() mutable {
+            [&, target = std::move(*target), updated, narrowCount, left,
+             ascends, byElement, targetLocation]() mutable {
+              if (byElement)
+                return writeStreamingRange(target, updated, narrowCount, left,
+                                           ascends, targetLocation);
               return writeCapturedLValue(target, updated, false, false,
                                          targetLocation);
             });
-      } else if (failed(writeCapturedLValue(*target, header->getArgument(1),
-                                            false, false, targetLocation))) {
+      } else if (failed(
+                     byElement
+                         ? writeStreamingRange(*target, header->getArgument(1),
+                                               narrowCount, left, ascends,
+                                               targetLocation)
+                         : writeCapturedLValue(*target, header->getArgument(1),
+                                               false, false, targetLocation))) {
         return failure();
       }
       if (failed(checkBounds()))
@@ -6523,10 +6535,62 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   return finishUnpack();
 }
 
+LogicalResult UnitLowering::writeStreamingRange(const CapturedLValue &target,
+                                                Value updated, Value count,
+                                                Value first, Value ascends,
+                                                Location location) {
+  Type indexType = first.getType();
+  Value zero = arith::ConstantOp::create(
+      builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0));
+  Value one = arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                        builder.getI64IntegerAttr(1));
+  Block *header = addBlock();
+  header->addArgument(builder.getI64Type(), location);
+  Block *body = addBlock();
+  Block *exit = addBlock();
+  cf::BranchOp::create(builder, location, header, ValueRange{zero});
+  setCurrent(header);
+  Value ordinal = header->getArgument(0);
+  Value more = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::ult, ordinal, count);
+  cf::CondBranchOp::create(builder, location, more, body, exit);
+  setCurrent(body);
+  Value offset = arith::ExtUIOp::create(builder, location, indexType, ordinal);
+  Value index = arith::SelectOp::create(
+      builder, location, ascends,
+      arith::AddIOp::create(builder, location, first, offset),
+      arith::SubIOp::create(builder, location, first, offset));
+  CapturedLValue element;
+  element.kind = CapturedLValue::Kind::AggregateDynamicElement;
+  element.semanticNode = target.semanticNode;
+  element.type = cast<sim::UnpackedArrayType>(target.type).getElementType();
+  element.index = index;
+  element.children.push_back(target);
+  Value value = sim::SimArrayDynExtractOp::create(builder, location,
+                                                  element.type, updated, index);
+  if (failed(writeCapturedLValue(element, value, false, false, location)))
+    return failure();
+  Value next = arith::AddIOp::create(builder, location, ordinal, one);
+  cf::BranchOp::create(builder, location, header, ValueRange{next});
+  setCurrent(exit);
+  return success();
+}
+
 LogicalResult UnitLowering::emitStreamingRangeNBA(const CapturedLValue &target,
                                                   Value values, Value first,
                                                   Value ascends, Value delay,
                                                   Location location) {
+  // Name the array by its storage: each element must update only itself.
+  if (!isClassBackedSelection(target) &&
+      target.kind != CapturedLValue::Kind::Reference)
+    if (Value part = nonblockingPartReference(target, location)) {
+      CapturedLValue storage;
+      storage.semanticNode = target.semanticNode;
+      storage.type = target.type;
+      storage.reference = part;
+      return emitStreamingRangeNBA(storage, values, first, ascends, delay,
+                                   location);
+    }
   auto array = cast<sim::UnpackedArrayType>(target.type);
   auto indexType = cast<IntegerType>(first.getType());
   auto constantIndex = [&](int64_t index) -> Value {

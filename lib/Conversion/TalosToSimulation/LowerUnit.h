@@ -992,6 +992,12 @@ private:
   /// Lowers a repeat count to i64, mapping an unknown or high-impedance count
   /// to zero (IEEE 1800-2023 12.7.2, 9.4.5).
   ::mlir::FailureOr<::mlir::Value> lowerRepeatCount(::mlir::Operation *count);
+  /// Write the `count` elements of `updated` from index `first` on to `target`,
+  /// one by one, and leave the other elements alone.
+  ::mlir::LogicalResult
+  writeStreamingRange(const CapturedLValue &target, ::mlir::Value updated,
+                      ::mlir::Value count, ::mlir::Value first,
+                      ::mlir::Value ascends, ::mlir::Location location);
   ::mlir::LogicalResult
   emitStreamingRangeNBA(const CapturedLValue &target, ::mlir::Value values,
                         ::mlir::Value first, ::mlir::Value ascends,
