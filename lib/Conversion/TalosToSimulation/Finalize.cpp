@@ -1031,10 +1031,6 @@ static void buildTalosToSimulationPipelineImpl(
   OpPassManager *loweredDesignManager = &manager.nest<sim::SimDesignOp>();
   {
     OpPassManager cleanup(sim::SimFuncOp::getOperationName());
-#ifdef TALOS_ENABLE_Z3
-    // Exact random solves sample a plan compiled from their residual program.
-    cleanup.addPass(createTalosSimCompileRandomPlansPass());
-#endif
     if (!enableUPF)
       addEarlyCleanup(cleanup);
     loweredDesignManager->nest<sim::SimFuncOp>().addPass(
@@ -1058,6 +1054,12 @@ static void buildTalosToSimulationPipelineImpl(
   } else {
     addDesignMaterialization(*loweredDesignManager);
   }
+#ifdef TALOS_ENABLE_Z3
+  // Exact random solves sample a plan compiled from their residual program.
+  // Fork branches and other outlined bodies have joined the design by now.
+  loweredDesignManager->nest<sim::SimFuncOp>().addPass(
+      createTalosSimCompileRandomPlansPass());
+#endif
   // Unit lowering has made any waveform dump visible to the pruning pass.
   if (pruneVPIInventory && vpiMode == "off")
     loweredDesignManager->addPass(createTalosSimPruneVPIInventoryPass());
