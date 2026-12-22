@@ -539,6 +539,26 @@ bool extendsSign(Operation *conversion) {
          !conversion->hasAttr(zeroExtendsAttrName);
 }
 
+bool hasSignedElements(Operation *expression) {
+  auto attribute = expression->getAttrOfType<TypeAttr>("semantic_type");
+  Type type = attribute ? attribute.getValue() : Type{};
+  bool array = false;
+  while (type) {
+    Type element =
+        llvm::TypeSwitch<Type, Type>(type)
+            .Case<semantic::RangedUnpackedArrayType,
+                  semantic::UnpackedArrayType, semantic::DynArrayType,
+                  semantic::QueueType, semantic::AssocArrayType>(
+                [](auto collection) { return collection.getElementType(); })
+            .Default(Type{});
+    if (!element)
+      break;
+    array = true;
+    type = element;
+  }
+  return array && isSignedSemanticType(type);
+}
+
 namespace {
 /// Self-determined packed width of a semantic expression, if it has one.
 std::optional<unsigned> packedSemanticWidth(Operation *expression) {

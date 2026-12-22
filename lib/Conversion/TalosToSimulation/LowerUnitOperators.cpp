@@ -2296,10 +2296,9 @@ UnitLowering::lowerConditionalExpression(semantic::SVConditionalExpressionOp op,
   return mergeBlock->getArgument(0);
 }
 
-FailureOr<Value>
-UnitLowering::compareFloatMember(Value selector, Value candidate,
-                                 arith::CmpIPredicate integerPredicate,
-                                 Location location) {
+FailureOr<Value> UnitLowering::compareFloatMember(
+    Value selector, Value candidate, bool signedCandidate,
+    arith::CmpIPredicate integerPredicate, Location location) {
   auto selectorType = dyn_cast<FloatType>(selector.getType());
   if (!selectorType) {
     emitError(location) << "float member comparison has no float selector";
@@ -2314,7 +2313,7 @@ UnitLowering::compareFloatMember(Value selector, Value candidate,
   FailureOr<Value> comparisonSelector =
       convert(selector, comparisonType, false, location);
   FailureOr<Value> comparisonCandidate =
-      convert(candidate, comparisonType, false, location);
+      convert(candidate, comparisonType, signedCandidate, location);
   if (failed(comparisonSelector) || failed(comparisonCandidate))
     return failure();
   arith::CmpFPredicate predicate = arith::CmpFPredicate::OEQ;
@@ -2725,7 +2724,8 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
                      arith::CmpIPredicate integerKind, Location itemLocation,
                      bool isSigned = false) -> FailureOr<Value> {
     if (floatSelector)
-      return compareFloatMember(selector, candidate, integerKind, itemLocation);
+      return compareFloatMember(selector, candidate, isSigned, integerKind,
+                                itemLocation);
     FailureOr<Value> normalized = convert(
         candidate, (*loweredSelector).getType(), isSigned, itemLocation);
     if (failed(normalized))
@@ -2859,6 +2859,9 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
       matched = combine(matched, inRange, false, itemLocation);
       continue;
     }
+    // A real operand converts each integral one from its own type (11.8.2).
+    bool signedElement =
+        floatSelector ? hasSignedElements(item) : signedSelector;
     FailureOr<Value> candidate = lowerExpression(item);
     if (failed(candidate))
       return failure();
@@ -2867,7 +2870,7 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
         [&](Value accumulated, Value value) -> FailureOr<Value> {
           FailureOr<Value> equal =
               compare(value, sim::CompareKind::WildEq, arith::CmpIPredicate::eq,
-                      itemLocation, signedSelector);
+                      itemLocation, signedElement);
           if (failed(equal))
             return failure();
           return combine(accumulated, *equal, false, itemLocation);

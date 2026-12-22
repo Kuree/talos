@@ -1256,10 +1256,9 @@ private:
   /// either operand is, so both sides widen to the larger float type first.
   /// `integerPredicate` names the ordering the caller wants; anything other
   /// than an upper or lower bound compares for equality.
-  ::mlir::FailureOr<::mlir::Value>
-  compareFloatMember(::mlir::Value selector, ::mlir::Value candidate,
-                     ::mlir::arith::CmpIPredicate integerPredicate,
-                     ::mlir::Location location);
+  ::mlir::FailureOr<::mlir::Value> compareFloatMember(
+      ::mlir::Value selector, ::mlir::Value candidate, bool signedCandidate,
+      ::mlir::arith::CmpIPredicate integerPredicate, ::mlir::Location location);
   /// Convert an integral queue / dynamic-array index to the signed runtime
   /// representation without conflating an X/Z-containing four-state index
   /// with integer zero.  The container runtime already defines every negative
