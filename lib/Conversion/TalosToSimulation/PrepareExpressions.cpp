@@ -4045,17 +4045,14 @@ LogicalResult materializeProceduralExpressionRelations(
         // execution (LRM 24601–24605), including repeated events.
         auto events = ArrayRef(children).take_front(wait.getEventCount());
         uint32_t selector = uint32_t(Relation::ConditionRel);
-        size_t unavailable = 0;
         auto group = materializer.resolveGroup(
-            events, sourceRef, statementKind, statement.getScopeId(), selector,
-            {}, &unavailable);
+            events, sourceRef, statementKind, statement.getScopeId(), selector);
+        // An event that a virtual interface or an object selects while the
+        // design runs has no VPI object. The statement then has no list of
+        // conditions, as a list without that event would be a wrong one.
         if (failed(group)) {
           invalid = true;
-        } else if (!*group) {
-          emitError(getSemanticLocation(events[unavailable]))
-              << "wait_order event has no VPI representation";
-          invalid = true;
-        } else {
+        } else if (*group) {
           for (auto [ordinal, target] : llvm::enumerate(**group))
             sim::SimVPIRelationDeclOp::create(
                 builder, getSemanticLocation(events[ordinal]), sourceRef,
