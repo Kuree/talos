@@ -67,6 +67,15 @@ FailureOr<Value> emitClockedSampleRead(OpBuilder &builder, Location location,
                    clockedSampleLeafID(identity, rootID, path)),
                builder.getI64IntegerAttr(depth), builder.getI64IntegerAttr(age))
         .getResult();
+  // A real is kept as its bits.
+  if (auto real = dyn_cast<FloatType>(type)) {
+    FailureOr<Value> bits = emitClockedSampleRead(
+        builder, location, context, builder.getIntegerType(real.getWidth()),
+        identity, rootID, depth, age, path);
+    if (failed(bits))
+      return failure();
+    return arith::BitcastOp::create(builder, location, type, *bits).getResult();
+  }
   if (!isClockedSampleAggregate(type))
     return emitError(location)
                << "clocking input sampling does not support type " << type,
@@ -101,6 +110,12 @@ LogicalResult emitClockedSampleUpdate(OpBuilder &builder, Location location,
         builder.getI64IntegerAttr(clockedSampleLeafID(identity, rootID, path)),
         builder.getI64IntegerAttr(depth));
     return success();
+  }
+  if (auto real = dyn_cast<FloatType>(type)) {
+    Value bits = arith::BitcastOp::create(
+        builder, location, builder.getIntegerType(real.getWidth()), current);
+    return emitClockedSampleUpdate(builder, location, context, bits, gate,
+                                   identity, rootID, depth, path);
   }
   if (!isClockedSampleAggregate(type))
     return emitError(location)
