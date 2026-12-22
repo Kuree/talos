@@ -149,6 +149,12 @@ bool DesignPreparation::freezeScopeRandomizeContract(
       ArrayRef(callChildren).drop_front(argumentStart);
   SmallVector<Operation *> constraintRoots(
       callChildren.begin(), callChildren.begin() + argumentStart);
+  for (Operation *root : constraintRoots)
+    if (failed(bindCallerNames(root, /*randomized=*/{},
+                               /*randomizedObject=*/nullptr))) {
+      invalid = true;
+      return true;
+    }
   if (failed(expandStaticRandomForeachConstraints(constraintRoots, builder)) ||
       failed(expandStaticRandomArrayReductions(constraintRoots, builder)) ||
       failed(
@@ -1109,6 +1115,18 @@ bool DesignPreparation::freezeRandomizeContract(
       }
     return result;
   };
+  // A name in an inline constraint that is no member of the randomized object,
+  // or that local:: qualifies, belongs to the scope of the randomize() call
+  // (IEEE 1800-2023 18.7, 18.7.1). A method that such a name selects is one of
+  // the object whose method makes the call.
+  if (hasInlineConstraints)
+    for (auto [index, child] : llvm::enumerate(callChildren))
+      if (index != receiverIndex && isa<semantic::SVConstraintListOp>(child) &&
+          failed(
+              bindCallerNames(child, hierarchy, callChildren[receiverIndex]))) {
+        invalid = true;
+        return true;
+      }
   if (hasInlineConstraints)
     for (auto [index, child] : llvm::enumerate(callChildren))
       if (index != receiverIndex && isa<semantic::SVConstraintListOp>(child))
@@ -3247,20 +3265,16 @@ bool DesignPreparation::freezeRandomizeContract(
                         : semanticSymbols.end();
       if (symbol == semanticSymbols.end())
         return std::nullopt;
-      // Inline constraints can spell the randomized receiver explicitly,
-      // including a class-handle formal. It is the root occurrence even
-      // though its declaration is outside the receiver's class hierarchy.
-      if (isa<semantic::SVNamedValueExpressionOp>(address) &&
-          isa<semantic::SVNamedValueExpressionOp>(
-              callChildren[receiverIndex]) &&
-          reference ==
-              callChildren[receiverIndex]->getAttrOfType<SymbolRefAttr>(
-                  "referenced_symbol") &&
-          !(randomValueOwner && symbol->second->getAttrOfType<StringAttr>(
-                                    "name") == builder.getStringAttr("this"))) {
+      // Inline constraints can name the randomized object, by this or by the
+      // variable that randomize() is called through. It is the root occurrence
+      // even though the declaration of the name is outside its class hierarchy.
+      if (address->hasAttr(randomizedObjectAttrName) && !randomValueOwner) {
         rootReceiver = true;
         break;
       }
+      // The object whose method calls randomize() is another one.
+      if (address->hasAttr(localScopeAttrName))
+        return std::nullopt;
       auto property =
           dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second);
       if (!property) {
@@ -3505,8 +3519,10 @@ bool DesignPreparation::freezeRandomizeContract(
             receiver == semanticSymbols.end()
                 ? semantic::SVVariableSymbolOp{}
                 : dyn_cast<semantic::SVVariableSymbolOp>(receiver->second);
+        // The `this` of the method that calls randomize() is a state handle.
         if (!variable || variable.getName().value_or("") != "this" ||
-            !variable.getIsCompilerGenerated().value_or(false))
+            !variable.getIsCompilerGenerated().value_or(false) ||
+            receiverChildren.front()->hasAttr(localScopeAttrName))
           return resolveConstraintHelperReceiver(function, target,
                                                  receiverChildren.front());
       } else if (!receiverChildren.empty()) {

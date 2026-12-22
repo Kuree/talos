@@ -562,6 +562,18 @@ UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
   }
   if (sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, lvalue);
+  // Inside an inline constraint, thisObject is the randomized object.
+  if (enclosingThisObject && thisObject && !lvalue &&
+      op->hasAttr(randomizedObjectAttrName)) {
+    FailureOr<Type> type = getNormalizedSemanticType(op);
+    if (failed(type))
+      return failure();
+    if (thisObject.getType() == *type)
+      return thisObject;
+    return sim::SimClassCastOp::create(builder, getSemanticLocation(op), *type,
+                                       thisObject)
+        .getResult();
+  }
   if (auto field = sim::get<sim::metadata::ClassField>(op)) {
     if (!thisObject) {
       emitError(getSemanticLocation(op))

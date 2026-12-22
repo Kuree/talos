@@ -271,7 +271,15 @@ private:
   bool freezeScopeRandomizeContract(
       semantic::SVCallExpressionOp call,
       mlir::SmallVector<mlir::Operation *> callChildren);
-  mlir::Operation *createEnclosingThis(semantic::SVCallExpressionOp call);
+  mlir::Operation *createEnclosingThis(mlir::Operation *user);
+
+  /// Makes the caller's `this` explicit where the inline constraints
+  /// `constraints` name a member of the caller: a method that no class in
+  /// `randomized` has, or a member that local:: qualifies.
+  mlir::LogicalResult
+  bindCallerNames(mlir::Operation *constraints,
+                  llvm::ArrayRef<semantic::SVClassTypeOp> randomized,
+                  mlir::Operation *randomizedObject);
   bool freezeRandomizeContract(semantic::SVCallExpressionOp call);
   bool freezeRandModeContract(semantic::SVCallExpressionOp call);
   bool freezeConstraintModeContract(semantic::SVCallExpressionOp call);

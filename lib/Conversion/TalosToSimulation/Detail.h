@@ -42,6 +42,14 @@ bool areEquivalentDirectClocks(mlir::Operation *left, mlir::Operation *right);
 namespace sim = ::talos::sim;
 namespace semantic = ::talos::ir;
 
+/// Frontend mark of a name that local:: qualifies in an inline constraint.
+inline constexpr ::mlir::StringLiteral localScopeAttrName = "local_scope";
+
+/// Mark of a name in an inline constraint that stands for the object that
+/// randomize() is called on. The frontend sets it on `this`.
+inline constexpr ::mlir::StringLiteral randomizedObjectAttrName =
+    "randomized_object";
+
 inline constexpr ::mlir::StringLiteral readMemEnumKeyValuesAttrName =
     "readmem_enum_key_values";
 inline constexpr ::mlir::StringLiteral readMemEnumElementValuesAttrName =

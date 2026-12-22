@@ -405,17 +405,19 @@ FailureOr<bool> DesignPreparation::hasObservableRandomizationBehavior(
   return hasBehavior;
 }
 
-Operation *
-DesignPreparation::createEnclosingThis(semantic::SVCallExpressionOp call) {
-  auto method = call->getParentOfType<semantic::SVSubroutineSymbolOp>();
+Operation *DesignPreparation::createEnclosingThis(Operation *user) {
+  auto method = user->getParentOfType<semantic::SVSubroutineSymbolOp>();
   std::optional<SymbolRefAttr> reference =
       method ? method.getThisVariableSymbol() : std::nullopt;
   auto symbol = reference ? semanticSymbols.find(reference->getLeafReference())
                           : semanticSymbols.end();
   if (symbol == semanticSymbols.end()) {
     // A static method has no implicit this (8.10, lrm-2023.txt:11661–11681).
-    auto diagnostic = emitError(getSemanticLocation(call));
-    diagnostic << call.getCalleeName() << "() ";
+    auto diagnostic = emitError(getSemanticLocation(user));
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(user))
+      diagnostic << call.getCalleeName() << "() ";
+    else
+      diagnostic << "a class member ";
     if (method && method.getIsStatic().value_or(false))
       diagnostic << "has no implicit this in a static class method";
     else
@@ -423,11 +425,11 @@ DesignPreparation::createEnclosingThis(semantic::SVCallExpressionOp call) {
     invalid = true;
     return nullptr;
   }
-  OperationState state(call.getLoc(),
+  OperationState state(user->getLoc(),
                        semantic::SVNamedValueExpressionOp::getOperationName());
   for (StringRef name : {"node_id", "original_source_range", "source_range",
                          "source_file", "source_end_line", "source_end_column"})
-    if (Attribute value = call->getAttr(name))
+    if (Attribute value = user->getAttr(name))
       state.addAttribute(name, value);
   state.addAttribute("is_signed", builder.getBoolAttr(false));
   state.addAttribute("referenced_symbol", *reference);
@@ -436,6 +438,85 @@ DesignPreparation::createEnclosingThis(semantic::SVCallExpressionOp call) {
   state.addAttribute("semantic_type", symbol->second->getAttr("semantic_type"));
   state.addRegion()->push_back(new Block());
   return Operation::create(state);
+}
+
+LogicalResult
+DesignPreparation::bindCallerNames(Operation *constraints,
+                                   ArrayRef<semantic::SVClassTypeOp> randomized,
+                                   Operation *randomizedObject) {
+  auto method = constraints->getParentOfType<semantic::SVSubroutineSymbolOp>();
+  auto randomizedName =
+      dyn_cast_or_null<semantic::SVNamedValueExpressionOp>(randomizedObject);
+  SymbolRefAttr randomizedReference =
+      randomizedName ? randomizedName.getReferencedSymbolAttr()
+                     : SymbolRefAttr{};
+  // this.randomize() randomizes the object that local:: names.
+  bool sameObject = randomizedReference && method &&
+                    method.getThisVariableSymbol() == randomizedReference;
+  SmallVector<Operation *> names;
+  constraints->walk([&](Operation *node) {
+    if (sameObject)
+      node->removeAttr(localScopeAttrName);
+    bool local = node->hasAttr(localScopeAttrName);
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(node);
+    if (call ? call.getHasThisClass() || call.getIsSystemCall() ||
+                   call.getIsSuperClass()
+             : !isa<semantic::SVNamedValueExpressionOp>(node))
+      return;
+    auto reference = node->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    Operation *symbol =
+        reference ? semanticSymbols.lookup(reference.getLeafReference())
+                  : nullptr;
+    auto target = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(symbol);
+    auto property = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(symbol);
+    semantic::SVClassTypeOp owner =
+        symbol ? getOwningClass(symbol) : semantic::SVClassTypeOp{};
+    bool inherited = llvm::is_contained(randomized, owner);
+    if (call) {
+      if (owner && target && !target.getIsStatic().value_or(false) &&
+          !target.getIsBuiltin().value_or(false) && (local || !inherited))
+        names.push_back(node);
+      return;
+    }
+    // Only a property that the randomized object has too is ambiguous. In
+    // obj.randomize(), local::obj is that object (18.7.1), as is an obj that
+    // is none of its own properties.
+    bool ambiguous =
+        property && inherited &&
+        property.getLifetime() != semantic::SVVariableLifetime::Static;
+    if (reference && reference == randomizedReference && (local || !ambiguous))
+      node->setAttr(randomizedObjectAttrName, builder.getUnitAttr());
+    else if (local && ambiguous)
+      names.push_back(node);
+  });
+  for (Operation *node : names) {
+    Operation *receiver = createEnclosingThis(node);
+    if (!receiver)
+      return failure();
+    receiver->setAttr(localScopeAttrName, builder.getUnitAttr());
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(node)) {
+      call->getRegion(0).front().push_front(receiver);
+      call.setHasThisClass(true);
+      continue;
+    }
+    OperationState state(
+        node->getLoc(),
+        semantic::SVMemberAccessExpressionOp::getOperationName());
+    state.addAttributes(node->getAttrs());
+    state.addAttribute(
+        "member_name",
+        semanticSymbols
+            .lookup(node->getAttrOfType<SymbolRefAttr>("referenced_symbol")
+                        .getLeafReference())
+            ->getAttr("name"));
+    state.addRegion()->push_back(new Block());
+    Operation *member = Operation::create(state);
+    member->removeAttr(localScopeAttrName);
+    member->getRegion(0).front().push_back(receiver);
+    node->getBlock()->getOperations().insert(node->getIterator(), member);
+    node->erase();
+  }
+  return success();
 }
 
 // Preserve the distinction between the class-wide rand_mode builtin and a

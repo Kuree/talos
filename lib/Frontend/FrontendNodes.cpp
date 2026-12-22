@@ -529,6 +529,18 @@ std::optional<Type> SlangASTImporter::getSemanticType(const Node &node) {
   return std::nullopt;
 }
 
+StringRef
+SlangASTImporter::getSpelling(const slang::ast::Expression &expression) {
+  slang::SourceRange range = expression.sourceRange;
+  slang::SourceLocation start =
+      sourceManager.getFullyOriginalLoc(range.start());
+  slang::SourceLocation end = sourceManager.getFullyOriginalLoc(range.end());
+  if (!start.valid() || !end.valid() || start.buffer() != end.buffer())
+    return {};
+  StringRef text = sourceManager.getSourceText(start.buffer());
+  return text.slice(start.offset(), end.offset());
+}
+
 template <typename Op>
 void SlangASTImporter::setReferencedSymbol(NamedAttrList &attrs,
                                            const slang::ast::Symbol &symbol) {
@@ -2183,6 +2195,27 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
         annotatedSpecparamValue(
             node.symbol.template as<slang::ast::SpecparamSymbol>()))
       attrs.set("sdf_annotated_specparam", builder.getUnitAttr());
+
+  // Slang resolves local::x of an inline constraint to x without saying so, but
+  // it names a member of the object whose method calls randomize(), where x
+  // can be one of the randomized object. It also resolves `this` to the
+  // variable that obj.randomize() names (IEEE 1800-2023 18.7.1).
+  auto isLocalScopeName = [&](const slang::ast::Expression &name) {
+    StringRef spelling = getSpelling(name);
+    return spelling.consume_front("local") &&
+           spelling.ltrim().starts_with("::");
+  };
+  if constexpr (std::same_as<T, slang::ast::NamedValueExpression>) {
+    bool isThis = node.symbol.name == "this";
+    if ((isThis || node.symbol.kind == slang::ast::SymbolKind::ClassProperty) &&
+        isLocalScopeName(node))
+      attrs.set("local_scope", builder.getUnitAttr());
+    if (!isThis && node.type->isClass() && getSpelling(node) == "this")
+      attrs.set("randomized_object", builder.getUnitAttr());
+  } else if constexpr (std::same_as<T, slang::ast::CallExpression>) {
+    if (!node.isSystemCall() && !node.thisClass() && isLocalScopeName(node))
+      attrs.set("local_scope", builder.getUnitAttr());
+  }
 
   constexpr bool carriesOwnLiteralValue =
       std::same_as<T, slang::ast::IntegerLiteral> ||

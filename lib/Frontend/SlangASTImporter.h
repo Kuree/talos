@@ -406,6 +406,9 @@ private:
   mlir::SymbolRefAttr
   getSemanticSymbolReference(const slang::ast::Symbol &symbol);
 
+  /// The source text of `expression`, or nothing if it is not in one place.
+  llvm::StringRef getSpelling(const slang::ast::Expression &expression);
+
   /// Defined in FrontendNodes.cpp: only code there can instantiate it.
   template <typename Op>
   void setReferencedSymbol(mlir::NamedAttrList &attrs,
