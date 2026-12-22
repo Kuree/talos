@@ -800,7 +800,9 @@ private:
   lowerPrimitive(::mlir::StringRef name,
                  ::mlir::ArrayRef<::mlir::Operation *> operations,
                  ::mlir::Value previousUdpInputs = {},
-                 ::mlir::Value *nextUdpInputs = nullptr);
+                 ::mlir::Value *nextUdpInputs = nullptr,
+                 ::mlir::Value previousUdpState = {},
+                 ::mlir::Value *nextUdpState = nullptr);
   /// Whether this driver belongs to a net declared with a delay
   /// (IEEE 1800-2023 28.16).
   bool drivesDelayedNet(::mlir::Value driver);

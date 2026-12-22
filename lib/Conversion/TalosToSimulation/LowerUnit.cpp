@@ -4650,10 +4650,10 @@ UnitLowering::loadPropagationDelayCells(DenseI64ArrayAttr cells,
   return delays;
 }
 
-LogicalResult UnitLowering::lowerPrimitive(StringRef name,
-                                           ArrayRef<Operation *> operations,
-                                           Value previousUdpInputs,
-                                           Value *nextUdpInputs) {
+LogicalResult
+UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
+                             Value previousUdpInputs, Value *nextUdpInputs,
+                             Value previousUdpState, Value *nextUdpState) {
   Location location = function.getLoc();
   if (auto ids = sim::get<sim::metadata::MosTopologyIds>(function)) {
     bool complementary = name == "cmos" || name == "rcmos";
@@ -4930,18 +4930,22 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
       auto capture = [&] { return captureLValue(outputs.front(), location); };
       bool integerOutput = isa<IntegerType>(scalarType);
       FailureOr<CapturedLValue> output =
-          integerOutput ? atInitializer(capture) : capture();
+          integerOutput || previousUdpState ? atInitializer(capture)
+                                            : capture();
       if (failed(output) || output->kind != CapturedLValue::Kind::Reference ||
           !isa<sim::DriverType>(output->reference.getType()))
         return function.emitError(
             "sequential UDP output is not a first-class net driver");
       Type driverElement =
           cast<sim::DriverType>(output->reference.getType()).getElementType();
-      Value rawState = sim::SimDriverReadOp::create(
-          builder, location, driverElement, output->reference);
-      if (sim::isAggregateType(driverElement))
-        rawState = sim::SimPackedFlattenOp::create(builder, location,
-                                                   scalarType, rawState);
+      Value rawState;
+      if (!previousUdpState) {
+        rawState = sim::SimDriverReadOp::create(
+            builder, location, driverElement, output->reference);
+        if (sim::isAggregateType(driverElement))
+          rawState = sim::SimPackedFlattenOp::create(builder, location,
+                                                     scalarType, rawState);
+      }
       auto publishInitial = [&](Value value) -> Operation * {
         if (sim::isAggregateType(driverElement))
           value = sim::SimPackedUnflattenOp::create(builder, location,
@@ -4973,8 +4977,23 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
               builder.getIntegerAttr(scalarType, initial.value));
           publishInitial(value);
         });
-        currentState = sim::SimLogicFromBitsOp::create(builder, location,
-                                                       logicType, rawState);
+        currentState = previousUdpState
+                           ? previousUdpState
+                           : sim::SimLogicFromBitsOp::create(
+                                 builder, location, logicType, rawState)
+                                 .getResult();
+      } else if (previousUdpState) {
+        atInitializer([&] {
+          Operation *initialize =
+              publishInitial(cast<BlockArgument>(previousUdpState)
+                                 .getOwner()
+                                 ->getSinglePredecessor()
+                                 ->getTerminator()
+                                 ->getOperand(1));
+          if (!initial.unknown.isZero())
+            sim::mark<sim::metadata::InitialDriverX>(initialize);
+        });
+        currentState = previousUdpState;
       } else {
         Value initialState = sim::SimLogicConstantOp::create(
             builder, location, logicType,
@@ -5274,6 +5293,8 @@ LogicalResult UnitLowering::lowerPrimitive(StringRef name,
         if (row.edge == edge)
           result = arith::SelectOp::create(builder, location, row.matches,
                                            row.output, result);
+    if (nextUdpState)
+      *nextUdpState = result;
     // This compile-time inventory is deliberately absent from the finalized
     // hot function; only the compact lookup SSA above survives downstream.
     sim::remove<sim::metadata::UdpMetadata>(function);
@@ -7779,7 +7800,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   }
 
   Block *loopHeader = nullptr;
-  Value previousUdpInputs;
+  Value previousUdpInputs, previousUdpState;
   if (loopsForever) {
     loopHeader = addBlock();
     auto udp = sim::get<sim::metadata::UdpMetadata>(function);
@@ -7802,8 +7823,35 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                                           : APInt::getAllOnes(inputCount)));
       previousUdpInputs =
           loopHeader->addArgument(previousType, function.getLoc());
+      SmallVector<Value> initialValues{initialPrevious};
+      // The driver of a delayed output does not show the state: it still holds
+      // the old value while an update is pending. Keep the state here.
+      auto delays = sim::get<sim::metadata::PropagationDelays>(function);
+      if ((delays && llvm::any_of(delays.asArrayRef(),
+                                  [](int64_t delay) { return delay != 0; })) ||
+          sim::has<sim::metadata::RuntimePropagationUnitDelay>(function) ||
+          llvm::any_of(function.getArguments(), [&](BlockArgument argument) {
+            return isa<sim::DriverType>(argument.getType()) &&
+                   drivesDelayedNet(argument);
+          })) {
+        ParsedConstant initial{APInt(1, 0), APInt(1, twoState ? 0 : 1)};
+        if (StringAttr spelling = udp.getInitValue()) {
+          FailureOr<ParsedConstant> parsed =
+              parseSVInteger(spelling.getValue(), 1, function.getLoc());
+          if (failed(parsed))
+            return failure();
+          initial = *parsed;
+        }
+        auto stateType = sim::LogicType::get(function.getContext(), 1);
+        initialValues.push_back(sim::SimLogicConstantOp::create(
+            builder, function.getLoc(), stateType,
+            builder.getIntegerAttr(builder.getI1Type(), initial.value),
+            builder.getIntegerAttr(builder.getI1Type(), initial.unknown)));
+        previousUdpState =
+            loopHeader->addArgument(stateType, function.getLoc());
+      }
       cf::BranchOp::create(builder, function.getLoc(), loopHeader,
-                           ValueRange{initialPrevious});
+                           initialValues);
     } else {
       emitBranch(loopHeader);
     }
@@ -8388,10 +8436,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   if (hasImplicitSensitivity)
     observedDependencies = &implicitProcessDependencies;
   LogicalResult lowered = success();
-  Value nextUdpInputs;
+  Value nextUdpInputs, nextUdpState;
   if (primitive) {
     lowered = lowerPrimitive(primitive.getValue(), roots, previousUdpInputs,
-                             previousUdpInputs ? &nextUdpInputs : nullptr);
+                             previousUdpInputs ? &nextUdpInputs : nullptr,
+                             previousUdpState,
+                             previousUdpState ? &nextUdpState : nullptr);
   } else if (blockEventTargetID) {
     SmallVector<Operation *> body(roots);
     if (body.size() == 1 && isa<semantic::SVStatementListOp>(body.front()))
@@ -8814,16 +8864,19 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
           wait, builder.getUnitAttr());
     return success();
   };
+  SmallVector<Value> nextValues;
+  if (nextUdpInputs)
+    nextValues.push_back(nextUdpInputs);
+  if (nextUdpState)
+    nextValues.push_back(nextUdpState);
   if (sensitivity.size() == 1)
     return finishWait(sim::SimSuspendChangeOp::create(
-        builder, function.getLoc(), sensitivity.front(),
-        nextUdpInputs ? ValueRange{nextUdpInputs} : ValueRange{},
+        builder, function.getLoc(), sensitivity.front(), nextValues,
         schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loopHeader));
   SmallVector<int32_t> edges(sensitivity.size(),
                              static_cast<int32_t>(sim::EdgeKind::Change));
   SmallVector<Value> waitValues(sensitivity.getArrayRef());
-  if (nextUdpInputs)
-    waitValues.push_back(nextUdpInputs);
+  llvm::append_range(waitValues, nextValues);
   return finishWait(sim::SimSuspendAnyOp::create(
       builder, function.getLoc(), waitValues,
       builder.getDenseI32ArrayAttr(edges), schedule::ContinuationSiteAttr{},

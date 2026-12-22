@@ -137,15 +137,15 @@ void DesignPreparation::fillRootInitializer() {
                            unit.entryKind != sim::EntryKind::PortInput &&
                            unit.entryKind != sim::EntryKind::PortOutput))
       continue;
-    // A delay does not apply to the initial value of a sequential user-defined
-    // primitive (29.7).
+    // The delay of a sequential user-defined primitive does not apply to its
+    // initial value (29.7); the delay of the net it drives does.
     auto primitive = sim::get<sim::metadata::UdpMetadata>(unit.function);
-    if (primitive && primitive.getInitValue())
-      continue;
+    bool initialized = primitive && primitive.getInitValue();
     auto unitDelays = sim::get<sim::metadata::PropagationDelays>(unit.function);
     bool unitDelayed =
-        (unitDelays && delayed(unitDelays.asArrayRef())) ||
-        sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit.function);
+        !initialized &&
+        ((unitDelays && delayed(unitDelays.asArrayRef())) ||
+         sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit.function));
     for (unsigned index = 1; index < unit.function.getNumArguments(); ++index) {
       if (!isa<sim::DriverType>(unit.function.getArgumentTypes()[index]))
         continue;

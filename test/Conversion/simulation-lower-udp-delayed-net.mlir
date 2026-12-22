@@ -13,9 +13,15 @@ module {
     // IEEE 1800-2023 28.16. Both the declaration initializer and the
     // evaluated table drive the net through its declared delay.
     // CHECK-LABEL: simulation.func @edge
-    // CHECK: %[[STATE:.*]] = arith.select
-    // CHECK: simulation.driver.drive_delayed_net %arg3 = %[[STATE]]
-    // CHECK: simulation.driver.drive_delayed_net %arg3
+    // The state stays in the loop: the driver may show an older value.
+    // CHECK: %[[INITIAL:.*]] = simulation.logic.constant false, false
+    // CHECK: simulation.driver.drive_delayed_net %arg3 = %[[INITIAL]]
+    // CHECK: cf.br ^[[LOOP:.*]](%{{.*}}, %[[INITIAL]] :
+    // CHECK: ^[[LOOP]](%{{.*}}: !simulation.logic<1>, %[[STATE:.*]]: !simulation.logic<1>):
+    // CHECK-NOT: simulation.driver.read
+    // CHECK: simulation.logic.concat %{{.*}}, %[[STATE]]
+    // CHECK: simulation.driver.drive_delayed_net %arg3 = %[[NEXT:[^ ]+]]
+    // CHECK: simulation.suspend.change %arg1 to ^[[LOOP]](%{{.*}}, %[[NEXT]] :
     simulation.func @edge(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %in: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
