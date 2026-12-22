@@ -63,6 +63,11 @@ inline constexpr ::mlir::StringLiteral foldedConstantAttrName =
 /// The two-state importer writes it, so the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral elaboratedConstantAttrName =
     "elaborated_constant";
+/// Mark of a conversion of a signed operand to the unsigned type of the
+/// expression around it, which extends the operand with zeros (IEEE 1800-2023
+/// 11.8.2). Written by the Slang importer, so the spelling is fixed there as
+/// well.
+inline constexpr ::mlir::StringLiteral zeroExtendsAttrName = "zero_extends";
 /// Finest precision any timeprecision, timeunit or `timescale in the source
 /// declares, carried on the semantic root. Written by the Slang importer, so
 /// the spelling is fixed there as well.
@@ -459,6 +464,14 @@ bool isStaticallyAllocatedOverrideTarget(::mlir::Value value);
 
 /// Whether a packed semantic type is signed.
 bool isSignedSemanticType(::mlir::Type type);
+
+/// Whether an expression is signed.
+bool isSignedExpression(::mlir::Operation *expression);
+
+/// Whether a conversion extends the sign of its operand. An assignment or a
+/// cast does if the operand is signed (IEEE 1800-2023 11.8.3), and an operand
+/// of an expression only if the type propagated to it is signed too (11.8.2).
+bool extendsSign(::mlir::Operation *conversion);
 
 /// Packed width and four-state domain of a source semantic type.  These
 /// queries are non-diagnostic so speculative lowering can decline a construct

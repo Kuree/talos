@@ -87,7 +87,8 @@ static bool areEquivalentClockConditions(Operation *left, Operation *right) {
   if (!isa<semantic::SVBinaryExpressionOp, semantic::SVUnaryExpressionOp,
            semantic::SVConversionExpressionOp>(left))
     return false;
-  if (left->getAttr("operator_kind") != right->getAttr("operator_kind"))
+  if (left->getAttr("operator_kind") != right->getAttr("operator_kind") ||
+      left->getAttr(zeroExtendsAttrName) != right->getAttr(zeroExtendsAttrName))
     return false;
   if (left->getAttr("semantic_type") != right->getAttr("semantic_type"))
     return false;
@@ -525,6 +526,19 @@ std::optional<StringRef> getElaboratedConstantSpelling(Operation *operation) {
   return getConstantSpelling(operation);
 }
 
+bool isSignedExpression(Operation *expression) {
+  if (auto isSigned = expression->getAttrOfType<BoolAttr>("is_signed"))
+    return isSigned.getValue();
+  auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
+  return type && isSignedSemanticType(type.getValue());
+}
+
+bool extendsSign(Operation *conversion) {
+  SmallVector<Operation *> operands = getChildren(conversion);
+  return operands.size() == 1 && isSignedExpression(operands.front()) &&
+         !conversion->hasAttr(zeroExtendsAttrName);
+}
+
 namespace {
 /// Self-determined packed width of a semantic expression, if it has one.
 std::optional<unsigned> packedSemanticWidth(Operation *expression) {
@@ -543,13 +557,6 @@ std::optional<unsigned> packedSemanticWidth(Operation *expression) {
   if (!width || *width == 0)
     return std::nullopt;
   return width;
-}
-
-bool isSignedExpression(Operation *expression) {
-  if (auto isSigned = expression->getAttrOfType<BoolAttr>("is_signed"))
-    return isSigned.getValue();
-  auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
-  return type && isSignedSemanticType(type.getValue());
 }
 
 /// A replication whose count folded to zero: IEEE 1800-2023 11.4.12.1 gives it
@@ -671,10 +678,10 @@ PatternResult patternBits(Operation *operation, unsigned width) {
     PatternResult bits = patternBits(operand, *operandWidth);
     if (failed(bits) || !*bits)
       return bits;
-    // Resize exactly as the value of the conversion is resized: by the
-    // operand's signedness (IEEE 1800-2023 6.24.1, 11.8.2).
+    // Resize exactly as the value of the conversion is resized (IEEE 1800-2023
+    // 6.24.1, 11.8.2).
     return std::optional<TwoStatePattern>{resizePattern(
-        resizePattern(**bits, *ownWidth, isSignedExpression(operand)), width,
+        resizePattern(**bits, *ownWidth, extendsSign(conversion)), width,
         /*isSigned=*/false)};
   }
   // Only packed integral operands carry pattern bits; a real, string or

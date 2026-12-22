@@ -277,9 +277,9 @@ private:
       if (children.size() != 1)
         return failure();
       FailureOr<Value> input = expression(children.front());
-      return succeeded(input)
-                 ? resize(*input, *resultWidth, isSigned(operation), location)
-                 : FailureOr<Value>(failure());
+      return succeeded(input) ? resize(*input, *resultWidth,
+                                       extendsSign(operation), location)
+                              : FailureOr<Value>(failure());
     }
 
     if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(operation)) {

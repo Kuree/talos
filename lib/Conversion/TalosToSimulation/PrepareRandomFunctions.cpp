@@ -1536,7 +1536,7 @@ private:
       auto type = operands.front()->getAttrOfType<TypeAttr>("semantic_type");
       if (failed(value) || !type)
         return failure();
-      bool signExtend = isSignedSemanticType(type.getValue());
+      bool signExtend = extendsSign(source);
       auto implicit = source->getAttrOfType<BoolAttr>("is_implicit");
       if (contextDetermined && (!implicit || implicit.getValue())) {
         auto target = source->getAttrOfType<TypeAttr>("semantic_type");
@@ -1797,7 +1797,7 @@ private:
         auto type = source->getAttrOfType<TypeAttr>("semantic_type");
         if (!type)
           return std::nullopt;
-        bool signExtend = isSignedSemanticType(type.getValue());
+        bool signExtend = extendsSign(conversion);
         auto implicit = conversion->getAttrOfType<BoolAttr>("is_implicit");
         // An explicit cast forms a self-determined boundary; inner casts
         // retain their source rules even within an unsigned comparison.

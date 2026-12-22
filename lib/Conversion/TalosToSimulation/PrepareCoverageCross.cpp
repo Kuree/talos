@@ -104,6 +104,22 @@ planCrossPredicate(Operation *predicate, ArrayAttr targetPaths) {
       clause.expression = op;
       clause.bitWidth = 1;
       clause.signedness = coverage::CoverageSignedness::Unsigned;
+      if (op->getParentOp() == key.second) {
+        // The operand of a conversion that extends it with zeros: a cast reads
+        // the bits of the signed operand as unsigned.
+        auto type = op->getAttrOfType<TypeAttr>("semantic_type");
+        auto width = type ? simlowering::getSemanticPackedWidth(type.getValue())
+                          : std::nullopt;
+        if (!width || *width == 0 || *width > UINT32_MAX)
+          return std::nullopt;
+        clause.kind = Kind::Cast;
+        clause.bitWidth = static_cast<uint32_t>(*width);
+        if (!simlowering::isFourStateSemanticType(type.getValue()))
+          clause.flags |= coverage::CrossPredicateTwoState;
+        clause.operands = {op};
+        addPlan(std::move(clause));
+        continue;
+      }
       clause.operands.push_back(key.second);
       if (auto range = dyn_cast<ir::SVValueRangeExpressionOp>(op)) {
         auto bounds = simlowering::getChildren(op);
@@ -272,6 +288,14 @@ planCrossPredicate(Operation *predicate, ArrayAttr targetPaths) {
         if (plan.operands.size() != 1)
           return std::nullopt;
         plan.kind = Kind::Cast;
+        auto inputType =
+            plan.operands.front()->getAttrOfType<TypeAttr>("semantic_type");
+        if (op->hasAttr(simlowering::zeroExtendsAttrName) && inputType &&
+            simlowering::getSemanticPackedWidth(inputType.getValue()) !=
+                plan.bitWidth) {
+          plan.operandKeys.emplace_back(plan.operands.front(), op);
+          plan.operands.clear();
+        }
       } else if (auto unary = dyn_cast<ir::SVUnaryExpressionOp>(op)) {
         if (plan.operands.size() != 1)
           return std::nullopt;

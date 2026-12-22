@@ -4761,8 +4761,8 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
         }
       }
     }
-    bool sourceSigned = isSignedNode(children.front()) ||
-                        fillsWidened(children.front(), *target);
+    bool sourceSigned =
+        extendsSign(op) || fillsWidened(children.front(), *target);
     return convert(*input, *target, sourceSigned, getSemanticLocation(op),
                    isSignedNode(op));
   }

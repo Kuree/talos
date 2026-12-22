@@ -898,7 +898,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         FailureOr<unsigned> width = expressionWidth(constant);
         if (failed(value) || failed(width))
           return failure();
-        bool sign = UnitLowering::isSignedNode(converted.front());
+        bool sign = extendsSign(constant);
         value->value = sign ? value->value.sextOrTrunc(*width)
                             : value->value.zextOrTrunc(*width);
         value->unknown = sign ? value->unknown.sextOrTrunc(*width)
@@ -1944,7 +1944,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
     }
     instruction(floating ? TALOS_RT_RANDOM_REAL_CAST_V1
                          : TALOS_RT_RANDOM_CAST_V1,
-                *width, UnitLowering::isSignedNode(nested.front()));
+                *width, extendsSign(expression));
     return success();
   }
   if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);

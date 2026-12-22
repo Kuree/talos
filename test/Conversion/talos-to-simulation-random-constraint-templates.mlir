@@ -225,7 +225,7 @@ module {
                 talos.sv.expression.conversion <{
                   node_id = 44 : i64,
                   semantic_type = !talos.integral<32, false, false, 31 : 0, int>
-                }> {
+                }> attributes {zero_extends} {
                   talos.sv.expression.named_value <{
                     node_id = 45 : i64, referenced_path = "M::a",
                     referenced_symbol = @s1.$root::@s2::@s14.M::@s15.a,

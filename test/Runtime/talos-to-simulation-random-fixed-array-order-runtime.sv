@@ -33,7 +33,7 @@ class C;
     values[0] <= 1;
     values[0] != 0 -> values[1] == 0;
     solve values[0] before values[1];
-    foreach (wide[wi]) wide[wi] == wi + 7;
+    foreach (wide[wi]) wide[wi] == 43'(wi + 7);
   }
 endclass
 

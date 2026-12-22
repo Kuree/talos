@@ -231,8 +231,8 @@ struct RandomArithmetic::Impl {
           children.size() == 1) {
         auto bits = constant(children.front());
         if (bits)
-          return sign(children.front()) ? bits->sextOrTrunc(*precision)
-                                        : bits->zextOrTrunc(*precision);
+          return extendsSign(expression) ? bits->sextOrTrunc(*precision)
+                                         : bits->zextOrTrunc(*precision);
       }
       return std::nullopt;
     }
@@ -273,13 +273,16 @@ struct RandomArithmetic::Impl {
   Operation *cast(Operation *source, Operation *value, unsigned precision,
                   bool signedInput = false) {
     auto sourceType = value->getAttrOfType<TypeAttr>("semantic_type");
-    bool implicit = !sourceType ||
-                    getSemanticPackedWidth(sourceType.getValue()).has_value();
-    return make(
-        source, semantic::SVConversionExpressionOp::getOperationName(),
-        precision, signedInput,
-        {builder.getNamedAttr("is_implicit", builder.getBoolAttr(implicit))},
-        {value});
+    auto inputWidth = sourceType ? getSemanticPackedWidth(sourceType.getValue())
+                                 : std::nullopt;
+    bool implicit = !sourceType || inputWidth;
+    SmallVector<NamedAttribute> attributes = {
+        builder.getNamedAttr("is_implicit", builder.getBoolAttr(implicit))};
+    if (inputWidth && *inputWidth < precision && !signedInput && sign(value))
+      attributes.push_back(
+          builder.getNamedAttr(zeroExtendsAttrName, builder.getUnitAttr()));
+    return make(source, semantic::SVConversionExpressionOp::getOperationName(),
+                precision, signedInput, attributes, {value});
   }
   Operation *select(Operation *source, Operation *condition, Operation *yes,
                     Operation *no, unsigned precision, bool isSigned = false) {
@@ -1761,11 +1764,10 @@ struct RandomArithmetic::Impl {
     }
     if (isa<semantic::SVConversionExpressionOp>(expression) &&
         inputs.size() == 1) {
-      // Assignment-like casts extend according to the source signedness,
-      // then adopt the destination type. Extend the unknown sign bit by the
-      // same rule as the value plane, including an unsigned destination.
-      auto result =
-          resize(expression, inputs.front(), precision, sign(children.front()));
+      // The conversion extends the operand, then adopts the destination type.
+      // Extend the unknown sign bit by the same rule as the value plane.
+      auto result = resize(expression, inputs.front(), precision,
+                           extendsSign(expression));
       // The destination's value set is the conversion boundary. Arithmetic
       // width conversions emitted by Slang retain the four-state type.
       if (!fourState(expression)) {

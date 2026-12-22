@@ -47,6 +47,10 @@ std::string_view literalTokenText(const slang::syntax::SyntaxNode *syntax) {
 /// under the same name by the simulation lowering.
 constexpr llvm::StringLiteral foldedConstantAttrName = "folded_constant";
 
+/// Mark of a conversion that zero-extends its signed operand. Read back under
+/// the same name by the simulation lowering.
+constexpr llvm::StringLiteral zeroExtendsAttrName = "zero_extends";
+
 /// Finest precision any timeprecision, timeunit or `timescale in the source
 /// declares, whether or not an elaborated scope uses it. Read back under the
 /// same name by the simulation lowering.
@@ -2457,6 +2461,13 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
     attrs.set("is_implicit", builder.getBoolAttr(node.isImplicit()));
     if (node.isConstCast)
       attrs.set("is_const_cast", builder.getBoolAttr(true));
+    // IEEE 1800-2023 11.8.2: an operand of an expression extends its sign only
+    // if the type propagated to it is signed. An assignment or a cast extends
+    // by the sign of its source instead (11.8.3).
+    if (node.conversionKind == slang::ast::ConversionKind::Propagated &&
+        node.type->isIntegral() && node.operand().type->isIntegral() &&
+        !node.type->isSigned() && isEffectivelySigned(node.operand()))
+      attrs.set(zeroExtendsAttrName, builder.getUnitAttr());
   } else if constexpr (std::same_as<T, slang::ast::AssignmentExpression>) {
     if (node.op)
       SET_OP_ATTR(OperatorKind,
