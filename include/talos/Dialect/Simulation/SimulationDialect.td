@@ -101,6 +101,7 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$random_arithmetic_node,
     "::mlir::UnitAttr":$random_arithmetic_operand,
     "::mlir::IntegerAttr":$random_arithmetic_plane,
+    "::mlir::IntegerAttr":$random_sequence_match,
     "::mlir::IntegerAttr":$random_array_element_width,
     "::mlir::FlatSymbolRefAttr":$random_array_mode_field,
     "::mlir::IntegerAttr":$random_constraint_block,

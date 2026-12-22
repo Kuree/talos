@@ -2441,6 +2441,14 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
     return success();
   }
   if (isa<semantic::SVInsideExpressionOp>(expression)) {
+    if (auto match = sim::get<sim::metadata::RandomSequenceMatch>(expression)) {
+      if (nested.size() != 3)
+        return failure();
+      auto unknown = getConstantSpelling(nested[1]);
+      return emitSequenceMatch(nested[0], unknown ? nullptr : nested[1],
+                               nested[2], match.getInt() & 1,
+                               match.getInt() & 2);
+    }
     if (nested.empty())
       return failure();
     if (nested.size() == 1) {
@@ -2499,15 +2507,29 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
           std::optional<unsigned> comparisonWidth =
               succeeded(comparisonType) ? sim::getPackedWidth(*comparisonType)
                                         : std::nullopt;
-          if (dependsOnCandidate(item) || !variable || !elementWidth ||
+          auto sequenceElement = getStateSequenceElement(item);
+          if (dependsOnCandidate(item) || !elementWidth || !sequenceElement) {
+            emitError(getSemanticLocation(item))
+                << "state sequence membership requires an array that this "
+                   "randomize call does not change, with integral elements";
+            return failure();
+          }
+          // A direct variable outside of a foreach reads the array itself.
+          if (activeRowLoop || !variable ||
               variable.getValue().getActiveBits() > 32 ||
               variable.getValue().getZExtValue() >= planned.size() ||
               comparisonWidth !=
                   planned[variable.getValue().getZExtValue()].width) {
-            emitError(getSemanticLocation(item))
-                << "state sequence membership requires a direct integral "
-                   "random variable and integral sequence elements";
-            return failure();
+            if (failed(emitSequenceMatch(
+                    nested.front(), /*unknown=*/nullptr, item,
+                    UnitLowering::isSignedNode(nested.front()) &&
+                        sequenceElement->isSigned,
+                    /*possible=*/false)))
+              return failure();
+            if (!first)
+              instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+            first = false;
+            continue;
           }
           // One that cannot be read, as through a null handle, has no elements
           // here and makes the constraint invalid where a guard selects it

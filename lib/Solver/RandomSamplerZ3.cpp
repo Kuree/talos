@@ -1724,7 +1724,8 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
                                        TALOS_RT_RANDOM_PROGRAM_EXACT_WEIGHTED);
   random::RowLoopSequence rowLoops(program + header, wide ? instructions : 0,
                                    captureWidths.size());
-  std::unordered_map<uint32_t, Z3_ast> rowBits;
+  // Bits of rows by the FOREACH_BEGIN of the body and the place in its row.
+  std::unordered_map<uint64_t, Z3_ast> rowBits;
   for (unsigned index = 0; index != instructions; ++index) {
     const uint8_t *p = program + header + size_t(index) * 16;
     unsigned opcode = p[0], bits = wide ? read32(p + 4) : p[1];
@@ -1761,28 +1762,32 @@ compileRandomSamplerPlan(const uint8_t *program, size_t programSize,
       stack.push_back(
           f.boolean(builder.input(PlanOpcode::InsideSequence, index), 1));
     } else if (opcode == TALOS_RT_RANDOM_FOREACH_BEGIN_V2) {
-      rowBits.clear();
+      continue;
     } else if (opcode == TALOS_RT_RANDOM_PUSH_ROW_V2) {
       std::vector<Z3_ast> value;
       for (unsigned bit = 0; bit != bits; ++bit) {
         uint32_t rowBit = operand * 64 + bit;
-        auto found = rowBits.find(rowBit);
+        uint64_t key = uint64_t(rowLoops.begin()) << 32 | rowBit;
+        auto found = rowBits.find(key);
         if (found == rowBits.end())
           found = rowBits
-                      .emplace(rowBit, builder.input(PlanOpcode::RowBit,
-                                                     rowLoops.begin(), rowBit))
+                      .emplace(key, builder.input(PlanOpcode::RowBit,
+                                                  rowLoops.begin(), rowBit))
                       .first;
         value.push_back(found->second);
       }
       stack.push_back({builder.pack(value), bits});
     } else if (opcode == TALOS_RT_RANDOM_FOREACH_END_V2) {
       // The body is one relation of the candidate and the row. The runtime
-      // specializes it for each row, so its conjunction is opaque here.
+      // specializes it for each row, so its conjunction is opaque here. A
+      // disjunction is the complement of the conjunction of complements.
       ID body;
       if (!builder.lower(f.truth(stack.back()), body))
         return std::nullopt;
+      Z3_ast rows = builder.input(PlanOpcode::ForEach,
+                                  body ^ static_cast<ID>(auxiliary), operand);
       stack.back() =
-          f.boolean(builder.input(PlanOpcode::ForEach, body, operand), 1);
+          f.boolean(auxiliary ? Z3_mk_not(f.context, rows) : rows, 1);
     } else if (opcode == TALOS_RT_RANDOM_PUSH_CAPTURE_V1) {
       if (operand >= captures.size())
         return std::nullopt;

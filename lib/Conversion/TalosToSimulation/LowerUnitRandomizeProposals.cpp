@@ -168,7 +168,9 @@ LogicalResult RandomizeLowering::serializeProgram() {
           return failure();
         }
         auxiliary = static_cast<uint32_t>(encoded.immediate);
-      } else if (encoded.opcode == TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2) {
+      } else if (encoded.opcode == TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2 ||
+                 encoded.opcode == TALOS_RT_RANDOM_FOREACH_BEGIN_V2 ||
+                 encoded.opcode == TALOS_RT_RANDOM_FOREACH_END_V2) {
         auxiliary = static_cast<uint32_t>(encoded.immediate);
       } else if (encoded.immediate != 0) {
         emitError(location)

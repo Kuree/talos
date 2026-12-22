@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -1925,58 +1926,147 @@ std::optional<ID> bindSequenceQuery(BooleanCircuit &circuit,
   return result;
 }
 
-// A foreach constraint applies its body to each element (IEEE 1800-2023
-// 18.5.7.1). The generated code wrote the state that the body reads for each
-// element into a row of a queue, so the plan of the body is specialized once
-// for each row. `nodes` are the plan nodes that depend on the row.
-std::optional<ID> bindRowLoop(BooleanCircuit &circuit,
-                              const random::SamplerPlanView &plan,
-                              const random::RowLoop &loop,
-                              const std::vector<uint32_t> &nodes, uint32_t body,
-                              talos_rt_context *context, uint64_t handle,
-                              std::vector<ID> &specialized) {
-  auto *object = talos_rt_object_from_managed_word(handle);
-  if (!handle || !talos_rt_managed_object_belongs_to(context, object))
-    return std::nullopt;
-  uint64_t count = talos_rt_v1_container_size(object);
-  if (count > INT64_MAX || count % loop.words)
-    return std::nullopt;
-  auto value = [&](uint32_t id) { return specialized[id / 2] ^ (id & 1); };
-  std::vector<uint64_t> row(loop.words);
-  std::vector<ID> results;
-  for (uint64_t start = 0; start != count; start += loop.words) {
-    for (unsigned word = 0; word != loop.words; ++word)
-      if (talos_rt_v1_container_read_checked(
-              object, static_cast<int64_t>(start + word), &row[word],
-              sizeof(uint64_t), nullptr, 0) != TALOS_RT_OK)
-        return std::nullopt;
-    for (uint32_t index : nodes) {
-      const uint8_t *p =
-          plan.nodes + size_t(index) * random::samplerPlanNodeSize;
-      uint32_t a = read32(p + 4), b = read32(p + 8);
-      specialized[index] =
-          static_cast<PlanOpcode>(read32(p)) == PlanOpcode::RowBit
-              ? ID((row[b / 64] >> (b % 64)) & 1)
-              : circuit.conjunction(value(a), value(b));
+/// A foreach constraint applies its body to each element (IEEE 1800-2023
+/// 18.5.7.1), and membership in an array compares with each element (11.4.13).
+/// The generated code wrote the state that such a body reads for each element
+/// into a row of a queue, so the plan of the body is specialized once for each
+/// row.
+class RowBinder {
+public:
+  RowBinder(BooleanCircuit &circuit, const random::SamplerPlanView &plan,
+            const uint8_t *instructions, unsigned instructionCount,
+            unsigned captureCount, talos_rt_context *context,
+            std::function<uint64_t(unsigned)> capture,
+            std::vector<ID> &specialized)
+      : circuit(circuit), plan(plan), instructions(instructions),
+        instructionCount(instructionCount), captureCount(captureCount),
+        context(context), capture(std::move(capture)), specialized(specialized),
+        bodyOf(plan.nodeCount) {}
+
+  bool read() { return nesting.read(instructions, instructionCount); }
+
+  /// Specializes a node, or keeps one that depends on a row for each row.
+  bool visit(uint32_t index, PlanOpcode opcode, uint32_t a, uint32_t b) {
+    uint32_t body = 0;
+    if (opcode == PlanOpcode::RowBit)
+      body = a + 1;
+    else if (opcode == PlanOpcode::ForEach)
+      body = nesting.of(b);
+    else
+      body = nesting.inner(bodyOf[a / 2], bodyOf[b / 2]).value_or(0);
+    bodyOf[index] = body;
+    if (!body)
+      return specialize(index, opcode, a, b);
+    bodies[body].nodes.push_back(index);
+    return true;
+  }
+
+private:
+  struct Body {
+    // The plan nodes that depend on the row of the body and not on one of a
+    // body inside it.
+    std::vector<uint32_t> nodes;
+    std::vector<uint64_t> row;
+  };
+
+  ID value(uint32_t handle) const {
+    return specialized[handle / 2] ^ (handle & 1);
+  }
+
+  bool specialize(uint32_t index, PlanOpcode opcode, uint32_t a, uint32_t b) {
+    if (opcode == PlanOpcode::RowBit) {
+      specialized[index] = (bodies[a + 1].row[b / 64] >> (b % 64)) & 1;
+      return true;
     }
-    ID result = value(body);
-    if (result == 0)
-      return ID{0};
-    if (result != 1)
-      results.push_back(result);
+    if (opcode == PlanOpcode::And) {
+      specialized[index] = circuit.conjunction(value(a), value(b));
+      return true;
+    }
+    uint32_t outer = nesting.of(b);
+    std::vector<ID> results;
+    bool contradiction = false;
+    if (!rows(b, a, outer ? &bodies[outer].row : nullptr,
+              [&](const std::vector<uint64_t> &, ID result) {
+                contradiction = result == 0;
+                if (result != 1)
+                  results.push_back(result);
+                return !contradiction;
+              }))
+      return false;
+    if (contradiction) {
+      specialized[index] = 0;
+      return true;
+    }
+    // Keep the conjunction shallow for many rows.
+    while (results.size() > 1) {
+      size_t kept = 0;
+      for (size_t left = 0; left < results.size(); left += 2)
+        results[kept++] =
+            left + 1 == results.size()
+                ? results[left]
+                : circuit.conjunction(results[left], results[left + 1]);
+      results.resize(kept);
+    }
+    specialized[index] = results.empty() ? ID{1} : results.front();
+    return true;
   }
-  // Keep the conjunction shallow for many rows.
-  while (results.size() > 1) {
-    size_t kept = 0;
-    for (size_t index = 0; index < results.size(); index += 2)
-      results[kept++] =
-          index + 1 == results.size()
-              ? results[index]
-              : circuit.conjunction(results[index], results[index + 1]);
-    results.resize(kept);
+
+  bool
+  rows(uint32_t begin, uint32_t handle, const std::vector<uint64_t> *outer,
+       const std::function<bool(const std::vector<uint64_t> &, ID)> &each) {
+    auto loop = random::readRowLoop(instructions, begin, instructionCount,
+                                    captureCount);
+    if (!loop || !context)
+      return false;
+    uint64_t word = capture(loop->capture);
+    auto *object = talos_rt_object_from_managed_word(word);
+    if (!word || !talos_rt_managed_object_belongs_to(context, object))
+      return false;
+    uint64_t first = 0, last = talos_rt_v1_container_size(object);
+    if (last > INT64_MAX)
+      return false;
+    if (outer) {
+      if ((*outer)[loop->range] > (*outer)[loop->range + 1] ||
+          (*outer)[loop->range + 1] > last)
+        return false;
+      first = (*outer)[loop->range];
+      last = (*outer)[loop->range + 1];
+    }
+    if ((last - first) % loop->words)
+      return false;
+    Body &body = bodies[begin + 1];
+    body.row.resize(loop->words);
+    for (uint64_t start = first; start != last; start += loop->words) {
+      for (unsigned offset = 0; offset != loop->words; ++offset)
+        if (talos_rt_v1_container_read_checked(
+                object, static_cast<int64_t>(start + offset), &body.row[offset],
+                sizeof(uint64_t), nullptr, 0) != TALOS_RT_OK)
+          return false;
+      for (uint32_t index : body.nodes) {
+        const uint8_t *p =
+            plan.nodes + size_t(index) * random::samplerPlanNodeSize;
+        if (!specialize(index, static_cast<PlanOpcode>(read32(p)),
+                        read32(p + 4), read32(p + 8)))
+          return false;
+      }
+      if (!each(body.row, value(handle)))
+        break;
+    }
+    return true;
   }
-  return results.empty() ? ID{1} : results.front();
-}
+
+  BooleanCircuit &circuit;
+  const random::SamplerPlanView &plan;
+  const uint8_t *instructions;
+  unsigned instructionCount, captureCount;
+  talos_rt_context *context;
+  std::function<uint64_t(unsigned)> capture;
+  std::vector<ID> &specialized;
+  random::RowLoopNesting nesting;
+  // One plus the innermost FOREACH_BEGIN whose row a node depends on, or zero.
+  std::vector<uint32_t> bodyOf;
+  std::unordered_map<uint32_t, Body> bodies;
+};
 
 } // namespace
 
@@ -2079,10 +2169,15 @@ SamplerResult sampleRandomPlan(
   };
   std::unordered_map<uint64_t, RealCell> realCells;
   auto handle = [&](uint32_t id) { return specialized[id / 2] ^ (id & 1); };
-  // One plus the FOREACH_BEGIN whose row a node depends on, and these nodes.
-  bool containers = flags & TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES;
-  std::vector<uint32_t> rowOf(containers ? plan.nodeCount : 0);
-  std::unordered_map<uint32_t, std::vector<uint32_t>> rowNodes;
+  std::optional<RowBinder> rows;
+  if (flags & TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES) {
+    rows.emplace(
+        circuit, plan, program + header, instructions, captureCount, context,
+        [&](unsigned index) { return captures[captureOffsets[index]]; },
+        specialized);
+    if (!rows->read())
+      return SamplerResult::Invalid;
+  }
   for (unsigned index = 1; index != plan.nodeCount; ++index) {
     const uint8_t *p = plan.nodes + size_t(index) * random::samplerPlanNodeSize;
     unsigned a = read32(p + 4), b = read32(p + 8);
@@ -2107,22 +2202,11 @@ SamplerResult sampleRandomPlan(
       break;
     }
     case PlanOpcode::RowBit:
-      rowOf[index] = a + 1;
-      rowNodes[a].push_back(index);
-      break;
-    case PlanOpcode::ForEach: {
-      auto loop =
-          random::readRowLoop(program + header, b, instructions, captureCount);
-      if (!loop || !context)
+    case PlanOpcode::ForEach:
+      if (!rows ||
+          !rows->visit(index, static_cast<PlanOpcode>(read32(p)), a, b))
         return SamplerResult::Invalid;
-      auto result =
-          bindRowLoop(circuit, plan, *loop, rowNodes[b], a, context,
-                      captures[captureOffsets[loop->capture]], specialized);
-      if (!result)
-        return SamplerResult::Invalid;
-      specialized[index] = *result;
       break;
-    }
     case PlanOpcode::ConstraintEnabled:
       specialized[index] = ((constraintMask >> a) & 1) == 0;
       break;
@@ -2164,13 +2248,10 @@ SamplerResult sampleRandomPlan(
       break;
     }
     case PlanOpcode::And:
-      if (containers)
-        if (uint32_t row = std::max(rowOf[a / 2], rowOf[b / 2])) {
-          rowOf[index] = row;
-          rowNodes[row - 1].push_back(index);
-          break;
-        }
-      specialized[index] = circuit.conjunction(handle(a), handle(b));
+      if (!rows)
+        specialized[index] = circuit.conjunction(handle(a), handle(b));
+      else if (!rows->visit(index, PlanOpcode::And, a, b))
+        return SamplerResult::Invalid;
       break;
     default:
       return SamplerResult::Invalid;

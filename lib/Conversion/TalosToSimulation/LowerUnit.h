@@ -473,6 +473,29 @@ private:
                          ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   lowerInside(semantic::SVInsideExpressionOp op);
+  /// Loops over the elements of a dynamic array or queue.
+  /// `body` gets the index of an element and the carried values, and returns
+  /// the next ones. Returns those after the last element.
+  ::mlir::FailureOr<::mlir::SmallVector<::mlir::Value>>
+  lowerElementLoop(::mlir::Value collection, ::mlir::ValueRange initial,
+                   ::mlir::Location location,
+                   ::llvm::function_ref<
+                       ::mlir::FailureOr<::mlir::SmallVector<::mlir::Value>>(
+                           ::mlir::Value index, ::mlir::ValueRange carried)>
+                       body);
+  /// The value bits of a packed element, and a mask of its X and Z bits, null
+  /// for a two-state one.
+  ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
+  elementPlanes(::mlir::Value element, ::mlir::Location location);
+  ::mlir::Value readElement(::mlir::Value collection, ::mlir::Value index,
+                            ::mlir::Location location);
+  /// Whether a two-state value with a mask of its X and Z bits matches an
+  /// element of an array (IEEE 1800-2023 11.4.13), or with `possible` whether
+  /// it matches one or the comparison with one is X.
+  ::mlir::FailureOr<::mlir::Value>
+  lowerSequenceMatch(::mlir::Value value, ::mlir::Value unknown,
+                     ::mlir::Value collection, bool signExtend, bool possible,
+                     ::mlir::Location location);
   /// The [low, high] bounds of a tolerance range, possibly descending.
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
   lowerToleranceBounds(semantic::SVValueRangeExpressionOp range,

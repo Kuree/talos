@@ -1,4 +1,4 @@
-// RUN: not %talos --std=1800-2023 -DWIDE -emit-sim %s 2>&1 | FileCheck %s
+// RUN: not %talos --std=1800-2023 -DDIMENSIONS -emit-sim %s 2>&1 | FileCheck %s
 // RUN: not %talos --std=1800-2023 -DSOFT -emit-sim %s 2>&1 | FileCheck %s
 // RUN: not %talos --std=1800-2023 -DCYCLIC -emit-sim %s 2>&1 | FileCheck %s
 // REQUIRES: compiled-sampler
@@ -9,10 +9,10 @@
 // CHECK: error: a foreach constraint over a dynamic array or queue with this body requires at most 2^20 values
 module top;
   class C;
-    int q[$] = '{3, 5}, r[$] = '{4, 9};
-`ifdef WIDE
+    int q[$] = '{3, 5}, m[$][$] = '{'{4, 9}, '{2}};
+`ifdef DIMENSIONS
     rand int y;
-    constraint c { foreach (q[i]) y inside {r, q[i]}; }
+    constraint c { foreach (m[i, j]) y > m[i][j]; }
 `elsif SOFT
     rand bit [3:0] y;
     constraint c { foreach (q[i]) soft y > q[i]; }

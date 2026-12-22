@@ -549,17 +549,29 @@ private:
     // on the way to it from the outermost foreach.
     mlir::Operation *target = nullptr;
     bool inBody = false;
+    // The queue of the outermost loop, in front of all of them.
+    mlir::Value outermostRows;
     mlir::SmallVector<mlir::Value> words;
     llvm::DenseMap<mlir::Operation *, uint32_t> captures;
   };
   std::optional<RowLoop> activeRowLoop;
 
+  mlir::FailureOr<mlir::Value> createRowQueue();
+  mlir::LogicalResult emitSequenceMatch(mlir::Operation *value,
+                                        mlir::Operation *unknown,
+                                        mlir::Operation *sequence,
+                                        bool signExtend, bool possible);
   bool canEncodeRowExpression(mlir::Operation *expression);
   bool canEncodeRowConstraint(mlir::Operation *constraint);
   bool readsSoftSize(mlir::Operation *expression);
   bool canEncodeForeachRows();
   mlir::LogicalResult captureRowValue(mlir::Value value, unsigned width,
                                       bool isSigned, uint32_t &word);
+  void pushRow(mlir::Value rows);
+  mlir::LogicalResult
+  withIterator(semantic::SVForeachConstraintOp loop, mlir::Value collection,
+               mlir::Value index,
+               llvm::function_ref<mlir::LogicalResult()> body);
   mlir::LogicalResult emitForeachRows(mlir::Operation *root);
   mlir::LogicalResult emitForeachRows(mlir::Operation *root,
                                       mlir::Operation *target);

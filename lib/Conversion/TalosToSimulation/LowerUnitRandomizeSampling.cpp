@@ -999,34 +999,9 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
                "array dimension";
         return failure();
       }
-      auto dimension = dyn_cast<DictionaryAttr>(metadata[0]);
-      auto hasIterator =
-          dimension ? dimension.getAs<BoolAttr>(foreach_metadata::hasIterator)
-                    : BoolAttr{};
-      auto hasStaticRange =
-          dimension
-              ? dimension.getAs<BoolAttr>(foreach_metadata::hasStaticRange)
-              : BoolAttr{};
-      auto iteratorPath =
-          dimension
-              ? dimension.getAs<StringAttr>(foreach_metadata::iteratorPath)
-              : StringAttr{};
-      auto semanticIteratorType =
-          dimension ? dimension.getAs<TypeAttr>(foreach_metadata::iteratorType)
-                    : TypeAttr{};
-      if (!dimension || !hasIterator || !hasIterator.getValue() ||
-          !hasStaticRange || hasStaticRange.getValue() || !iteratorPath ||
-          !semanticIteratorType) {
-        emitError(getSemanticLocation(constraint))
-            << "runtime foreach constraint metadata is malformed";
-        return failure();
-      }
-      FailureOr<Type> iteratorType =
-          normalizeSemanticType(semanticIteratorType.getValue(),
-                                getSemanticLocation(constraint), function);
       // constraintCreationValid rejects one that cannot be read.
       FailureOr<SafeConstraintValue> safe = safeConstraintValue(nested.front());
-      if (failed(iteratorType) || failed(safe))
+      if (failed(safe))
         return failure();
       Value collection = safe->value;
       if (!isa<sim::DynamicArrayType, sim::QueueType>(collection.getType())) {
@@ -1035,59 +1010,26 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
                "queue";
         return failure();
       }
-
-      Location foreachLocation = getSemanticLocation(constraint);
-      Type indexType = builder.getI64Type();
-      auto indexConstant = [&](uint64_t value) -> Value {
-        return arith::ConstantOp::create(builder, foreachLocation, indexType,
-                                         builder.getI64IntegerAttr(value));
-      };
-      Value trueValue = arith::ConstantOp::create(builder, foreachLocation,
-                                                  builder.getI1Type(),
-                                                  builder.getBoolAttr(true));
-      Value count = sim::SimContainerSizeOp::create(builder, foreachLocation,
-                                                    indexType, collection);
-      Block *header = unit.addBlock();
-      Value ordinal = header->addArgument(indexType, foreachLocation);
-      Value accumulated =
-          header->addArgument(builder.getI1Type(), foreachLocation);
-      Block *body = unit.addBlock();
-      Block *exit = unit.addBlock();
-      Value result = exit->addArgument(builder.getI1Type(), foreachLocation);
-      cf::BranchOp::create(builder, foreachLocation, header,
-                           ValueRange{indexConstant(0), trueValue});
-      unit.setCurrent(header);
-      Value more = arith::CmpIOp::create(
-          builder, foreachLocation, arith::CmpIPredicate::ult, ordinal, count);
-      cf::CondBranchOp::create(builder, foreachLocation, more, body,
-                               ValueRange{}, exit, ValueRange{accumulated});
-
-      unit.setCurrent(body);
-      auto previous = values.find(iteratorPath.getValue());
-      bool hadPrevious = previous != values.end();
-      Value saved = hadPrevious ? previous->second : Value{};
-      FailureOr<Value> iterator =
-          unit.convert(ordinal, *iteratorType, true, foreachLocation, true);
-      if (failed(iterator))
-        return failure();
-      values[iteratorPath.getValue()] = *iterator;
-      FailureOr<Value> item = lowerConstraint(nested.back(), softTarget);
-      FailureOr<Value> valid = constraintCreationValid(nested.back());
-      if (hadPrevious)
-        values[iteratorPath.getValue()] = saved;
-      else
-        values.erase(iteratorPath.getValue());
-      if (failed(item) || failed(valid))
-        return failure();
-      item = guardAnd(*item, *valid);
-      Value nextResult =
-          arith::AndIOp::create(builder, foreachLocation, accumulated, *item);
-      Value nextOrdinal = arith::AddIOp::create(builder, foreachLocation,
-                                                ordinal, indexConstant(1));
-      cf::BranchOp::create(builder, foreachLocation, header,
-                           ValueRange{nextOrdinal, nextResult});
-      unit.setCurrent(exit);
-      return result;
+      auto results = unit.lowerElementLoop(
+          collection, guardConstant(true), getSemanticLocation(constraint),
+          [&](Value index,
+              ValueRange carried) -> FailureOr<SmallVector<Value>> {
+            Value result;
+            if (failed(withIterator(foreach, collection, index, [&] {
+                  FailureOr<Value> item =
+                      lowerConstraint(nested.back(), softTarget);
+                  FailureOr<Value> valid =
+                      constraintCreationValid(nested.back());
+                  if (failed(item) || failed(valid))
+                    return failure();
+                  result = guardAnd(carried.front(), guardAnd(*item, *valid));
+                  return success();
+                })))
+              return failure();
+            return SmallVector<Value>{result};
+          });
+      return succeeded(results) ? FailureOr<Value>(results->front())
+                                : FailureOr<Value>(failure());
     }
     emitError(getSemanticLocation(constraint))
         << "unsupported executable constraint node " << constraint->getName();

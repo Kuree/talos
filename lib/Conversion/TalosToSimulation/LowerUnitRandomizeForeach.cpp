@@ -113,7 +113,9 @@ bool RandomizeLowering::canEncodeRowExpression(Operation *expression) {
     return llvm::all_of(operands, [&](Operation *item) {
       auto range = dyn_cast<semantic::SVValueRangeExpressionOp>(item);
       if (!range)
-        return encodable(item);
+        return encodable(item) ||
+               (getStateSequenceElement(item) && !dependsOnCandidate(item) &&
+                isRowState(item));
       return range.getRangeKind() == semantic::SVValueRangeKind::Simple &&
              llvm::all_of(getChildren(range), [&](Operation *endpoint) {
                return isUnboundedEndpoint(endpoint) || encodable(endpoint);
@@ -229,6 +231,141 @@ LogicalResult RandomizeLowering::captureRowValue(Value value, unsigned width,
   return success();
 }
 
+FailureOr<Value> RandomizeLowering::createRowQueue() {
+  auto descriptor = describeContainerElement(i64, location);
+  if (failed(descriptor))
+    return failure();
+  return sim::SimContainerCreateOp::create(
+             builder, location,
+             sim::QueueType::get(builder.getContext(), i64, 0), constant64(0),
+             descriptor->typeID, descriptor->kind, descriptor->flags,
+             descriptor->valueSize, descriptor->alignment, descriptor->bitWidth,
+             builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
+             builder.getDenseI32ArrayAttr(descriptor->traceKinds),
+             sim::ContainerKind::Queue, UINT64_MAX)
+      .getResult();
+}
+
+void RandomizeLowering::pushRow(Value rows) {
+  for (Value word : activeRowLoop->words)
+    sim::SimQueuePushBackOp::create(builder, location, rows, word);
+}
+
+// Membership in an array compares with each element, whose X and Z bits match
+// any bit (IEEE 1800-2023 11.4.13). `unknown` has the X and Z bits of the
+// value, which match only those. With `possible` they match every bit, which
+// tells whether the comparison with an element is true or X.
+LogicalResult RandomizeLowering::emitSequenceMatch(Operation *value,
+                                                   Operation *unknown,
+                                                   Operation *sequence,
+                                                   bool signExtend,
+                                                   bool possible) {
+  auto element = getStateSequenceElement(sequence);
+  auto width = expressionWidth(value);
+  if (!element || failed(width))
+    return failure();
+  unsigned precision = std::max(*width, element->width);
+  // The value is the same for each element. Keep its bits for the body, and
+  // leave a true constant on the stack in their place.
+  auto store = [&](Operation *operand) -> FailureOr<uint32_t> {
+    if (failed(emitProgramExpression(operand)))
+      return failure();
+    instruction(TALOS_RT_RANDOM_CAST_V1, precision,
+                UnitLowering::isSignedNode(operand));
+    uint32_t slot = static_cast<uint32_t>(programTemporaryCount++);
+    instruction(TALOS_RT_RANDOM_STORE_VALUE_V1, precision, false, slot);
+    instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, precision, false, slot);
+    instruction(TALOS_RT_RANDOM_EQ_V1, 1);
+    return slot;
+  };
+  FailureOr<uint32_t> valueSlot = store(value);
+  FailureOr<uint32_t> unknownSlot =
+      unknown ? store(unknown) : FailureOr<uint32_t>(0);
+  // One that cannot be read has no elements here (18.5.12).
+  FailureOr<SafeConstraintValue> array = safeConstraintValue(sequence);
+  if (failed(valueSlot) || failed(unknownSlot) || failed(array))
+    return failure();
+
+  FailureOr<Value> rows;
+  Value start;
+  if (activeRowLoop) {
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointAfterValue(activeRowLoop->outermostRows);
+    rows = createRowQueue();
+  } else {
+    rows = createRowQueue();
+  }
+  if (failed(rows))
+    return failure();
+  if (activeRowLoop)
+    start = sim::SimContainerSizeOp::create(builder, location, i64, *rows);
+  size_t begin = programInstructions.size();
+  instruction(TALOS_RT_RANDOM_FOREACH_BEGIN_V2, 1, false,
+              static_cast<uint32_t>(programCaptures.size()));
+  programCaptures.push_back(*rows);
+  hasSequenceQueries = true;
+
+  std::optional<RowLoop> outer = std::move(activeRowLoop);
+  activeRowLoop.emplace();
+  activeRowLoop->inBody = true;
+  activeRowLoop->outermostRows = outer ? outer->outermostRows : *rows;
+  auto results = unit.lowerElementLoop(
+      array->value, ValueRange{}, location,
+      [&](Value index, ValueRange) -> FailureOr<SmallVector<Value>> {
+        auto planes = unit.elementPlanes(
+            unit.readElement(array->value, index, location), location);
+        uint32_t word;
+        auto pushElement = [&](Value bits) -> LogicalResult {
+          if (failed(captureRowValue(bits, element->width, signExtend, word)))
+            return failure();
+          instruction(TALOS_RT_RANDOM_CAST_V1, precision, signExtend);
+          return success();
+        };
+        instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, precision, false,
+                    *valueSlot);
+        if (failed(planes) || failed(pushElement(planes->first)))
+          return failure();
+        instruction(TALOS_RT_RANDOM_BIT_XOR_V1, precision);
+        if (unknown) {
+          instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, precision, false,
+                      *unknownSlot);
+          if (possible)
+            instruction(TALOS_RT_RANDOM_BIT_NOT_V1, precision);
+          instruction(possible ? TALOS_RT_RANDOM_BIT_AND_V1
+                               : TALOS_RT_RANDOM_BIT_OR_V1,
+                      precision);
+        }
+        if (planes->second) {
+          if (failed(pushElement(planes->second)))
+            return failure();
+          instruction(TALOS_RT_RANDOM_BIT_NOT_V1, precision);
+          instruction(TALOS_RT_RANDOM_BIT_AND_V1, precision);
+        }
+        instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, precision);
+        instruction(TALOS_RT_RANDOM_EQ_V1, 1);
+        pushRow(*rows);
+        return SmallVector<Value>{};
+      });
+  if (failed(results))
+    return failure();
+  programInstructions[begin].width =
+      static_cast<uint32_t>(activeRowLoop->words.size());
+  activeRowLoop = std::move(outer);
+  instruction(TALOS_RT_RANDOM_FOREACH_END_V2, 1, false,
+              static_cast<uint32_t>(begin), /*immediate=*/1);
+  if (activeRowLoop) {
+    // The row of the enclosing body holds its part of the queue.
+    programInstructions[begin].immediate = activeRowLoop->words.size();
+    activeRowLoop->words.push_back(start);
+    activeRowLoop->words.push_back(
+        sim::SimContainerSizeOp::create(builder, location, i64, *rows));
+  }
+  if (unknown)
+    instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+  instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+  return success();
+}
+
 // A foreach constraint is the conjunction of its body over the elements
 // (IEEE 1800-2023 18.5.7.1). A nested one is too, so each foreach in `root`
 // becomes a loop of its own over the combinations of elements that reach it,
@@ -270,87 +407,81 @@ LogicalResult RandomizeLowering::emitForeachRows(Operation *root,
     activeRowLoop.reset();
   });
 
-  auto descriptor = describeContainerElement(i64, location);
-  if (failed(descriptor))
+  FailureOr<Value> rows = createRowQueue();
+  if (failed(rows))
     return failure();
-  Value rows = sim::SimContainerCreateOp::create(
-      builder, location, sim::QueueType::get(builder.getContext(), i64, 0),
-      constant64(0), descriptor->typeID, descriptor->kind, descriptor->flags,
-      descriptor->valueSize, descriptor->alignment, descriptor->bitWidth,
-      builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
-      builder.getDenseI32ArrayAttr(descriptor->traceKinds),
-      sim::ContainerKind::Queue, UINT64_MAX);
   size_t begin = programInstructions.size();
   instruction(TALOS_RT_RANDOM_FOREACH_BEGIN_V2, 1, false,
               static_cast<uint32_t>(programCaptures.size()));
-  programCaptures.push_back(rows);
+  programCaptures.push_back(*rows);
   hasSequenceQueries = true;
+  activeRowLoop.emplace();
+  activeRowLoop->target = target;
+  activeRowLoop->outermostRows = *rows;
 
-  struct OpenLoop {
-    Block *header, *exit;
-    Value ordinal;
-    StringRef path;
-    Value previous;
-  };
-  SmallVector<OpenLoop> open;
-  for (semantic::SVForeachConstraintOp loop : path) {
-    DictionaryAttr iterator = getRuntimeIterator(loop);
-    FailureOr<Type> type = normalizeSemanticType(
-        iterator.getAs<TypeAttr>(foreach_metadata::iteratorType).getValue(),
-        getSemanticLocation(loop), function);
+  std::function<LogicalResult(ArrayRef<semantic::SVForeachConstraintOp>)>
+      emitLoops = [&](ArrayRef<semantic::SVForeachConstraintOp> loops)
+      -> LogicalResult {
+    if (loops.empty()) {
+      if (failed(emitProgramConstraint(root, /*softTarget=*/nullptr)))
+        return failure();
+      pushRow(*rows);
+      return success();
+    }
     // One that cannot be read has no elements here, and makes the constraint
     // around it invalid where a guard selects it (18.5.12).
     FailureOr<SafeConstraintValue> array =
-        safeConstraintValue(getChildren(loop).front());
-    if (failed(type) || failed(array))
+        safeConstraintValue(getChildren(loops.front()).front());
+    if (failed(array))
       return failure();
-    Value count =
-        sim::SimContainerSizeOp::create(builder, location, i64, array->value);
-    Block *header = unit.addBlock();
-    Value ordinal = header->addArgument(i64, location);
-    Block *body = unit.addBlock();
-    Block *exit = unit.addBlock();
-    cf::BranchOp::create(builder, location, header, ValueRange{constant64(0)});
-    unit.setCurrent(header);
-    Value more = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ult, ordinal, count);
-    cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
-                             ValueRange{});
-    unit.setCurrent(body);
-    FailureOr<Value> index =
-        unit.convert(ordinal, *type, true, location, /*isSigned=*/true);
-    if (failed(index))
-      return failure();
-    StringRef name =
-        iterator.getAs<StringAttr>(foreach_metadata::iteratorPath).getValue();
-    open.push_back({header, exit, ordinal, name, values.lookup(name)});
-    values[name] = *index;
-  }
-
-  activeRowLoop.emplace();
-  activeRowLoop->target = target;
-  LogicalResult emitted = emitProgramConstraint(root, /*softTarget=*/nullptr);
-  for (const OpenLoop &loop : llvm::reverse(open))
-    if (loop.previous)
-      values[loop.path] = loop.previous;
-    else
-      values.erase(loop.path);
-  if (failed(emitted))
+    auto results = unit.lowerElementLoop(
+        array->value, ValueRange{}, location,
+        [&](Value index, ValueRange) -> FailureOr<SmallVector<Value>> {
+          if (failed(withIterator(loops.front(), array->value, index, [&] {
+                return emitLoops(loops.drop_front());
+              })))
+            return failure();
+          return SmallVector<Value>{};
+        });
+    return success(succeeded(results));
+  };
+  if (failed(emitLoops(path)))
     return failure();
   programInstructions[begin].width =
       static_cast<uint32_t>(activeRowLoop->words.size());
   instruction(TALOS_RT_RANDOM_FOREACH_END_V2, 1, false,
               static_cast<uint32_t>(begin));
-
-  for (Value word : activeRowLoop->words)
-    sim::SimQueuePushBackOp::create(builder, location, rows, word);
-  for (const OpenLoop &loop : llvm::reverse(open)) {
-    Value next =
-        arith::AddIOp::create(builder, location, loop.ordinal, constant64(1));
-    cf::BranchOp::create(builder, location, loop.header, ValueRange{next});
-    unit.setCurrent(loop.exit);
-  }
   return success();
+}
+
+LogicalResult
+RandomizeLowering::withIterator(semantic::SVForeachConstraintOp loop,
+                                Value collection, Value index,
+                                function_ref<LogicalResult()> body) {
+  DictionaryAttr iterator = getRuntimeIterator(loop);
+  if (!iterator) {
+    emitError(getSemanticLocation(loop))
+        << "runtime foreach constraint metadata is malformed";
+    return failure();
+  }
+  FailureOr<Type> type = normalizeSemanticType(
+      iterator.getAs<TypeAttr>(foreach_metadata::iteratorType).getValue(),
+      getSemanticLocation(loop), function);
+  if (failed(type))
+    return failure();
+  FailureOr<Value> value = unit.convert(index, *type, true, location, true);
+  if (failed(value))
+    return failure();
+  StringRef name =
+      iterator.getAs<StringAttr>(foreach_metadata::iteratorPath).getValue();
+  Value previous = values.lookup(name);
+  values[name] = *value;
+  LogicalResult result = body();
+  if (previous)
+    values[name] = previous;
+  else
+    values.erase(name);
+  return result;
 }
 
 LogicalResult

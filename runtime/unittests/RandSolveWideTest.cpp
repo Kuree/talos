@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <initializer_list>
 #include <iterator>
 #include <set>
 #include <vector>
@@ -2202,6 +2203,71 @@ TEST_F(RandSolveWideTest, RejectsMalformedFreeFields) {
   EXPECT_EQ(solve(badMagic), TALOS_RT_INVALID_ARGUMENT);
 }
 
+/// Queues of 64-bit words that programs over 8-bit variables take as captures.
+class RowQueue {
+public:
+  RowQueue(talos_rt_context *context, unsigned count)
+      : context(context), queues(count), roots(count) {
+    EXPECT_EQ(talos_rt_v1_gc_lane_create(context, &lane), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_gc_lane_enter(lane), TALOS_RT_OK);
+    element.version = TALOS_RT_VERSION;
+    element.kind = TALOS_RT_ELEMENT_BITS;
+    element.type_id = 64;
+    element.value_size = 8;
+    element.alignment = 8;
+    element.bit_width = 64;
+    for (unsigned index = 0; index != count; ++index) {
+      EXPECT_EQ(
+          talos_rt_v1_queue_create(lane, &element, UINT64_MAX, &queues[index]),
+          TALOS_RT_OK);
+      EXPECT_EQ(talos_rt_v1_gc_root_push(lane, &roots[index], &queues[index]),
+                TALOS_RT_OK);
+    }
+  }
+  ~RowQueue() {
+    for (size_t index = roots.size(); index-- != 0;)
+      EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[index]), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+  }
+
+  void push(unsigned index, std::initializer_list<uint64_t> words) {
+    for (uint64_t word : words)
+      EXPECT_EQ(talos_rt_v1_queue_push(lane, queues[index], 0, &word, nullptr),
+                TALOS_RT_OK);
+  }
+  talos_rt_status solve(const std::vector<uint8_t> &bytes) {
+    std::vector<uint64_t> captures;
+    for (talos_rt_object_v1 *queue : queues)
+      captures.push_back(talos_rt_managed_word_from_object(queue));
+    std::vector<uint32_t> widths(queues.size(), 64);
+    uint64_t start = 0, mask = 0xff;
+    return talos_rt_v1_random_solve_wide_modes_state(
+        context, bytes.data(), bytes.size(), &start, &mask, 1, 0, 1, state, 15,
+        captures.data(), captures.size(), widths.data(), widths.size(),
+        &assignment, &success, &state);
+  }
+  std::set<uint64_t> values(const std::vector<uint8_t> &bytes) {
+    std::set<uint64_t> seen;
+    for (unsigned draw = 0; draw != 200; ++draw) {
+      EXPECT_EQ(solve(bytes), TALOS_RT_OK);
+      if (success)
+        seen.insert(assignment);
+    }
+    return seen;
+  }
+
+private:
+  talos_rt_context *context;
+  // The queues refer to it.
+  talos_rt_element_type_v1 element{};
+  talos_rt_gc_lane_v1 *lane = nullptr;
+  std::vector<talos_rt_object_v1 *> queues;
+  std::vector<talos_rt_gc_root_v1> roots;
+  uint64_t state = 71, assignment = 0;
+  uint32_t success = 0;
+};
+
 // A foreach body holds for every row of its queue (IEEE 1800-2023 18.5.7.1),
 // and a program that reads a row outside of its body is rejected.
 TEST_F(RandSolveWideTest, ForeachBodyHoldsForEveryRow) {
@@ -2292,7 +2358,7 @@ TEST_F(RandSolveWideTest, ForeachBodyHoldsForEveryRow) {
   rejects(3, [](uint8_t *p) { p[0] = TALOS_RT_RANDOM_PUSH_ROW_V2; });
   // The end of another body.
   rejects(10, [](uint8_t *p) { p[8] = 2; });
-  // A body inside a body.
+  // A body inside a body, without an end of its own.
   rejects(4, [](uint8_t *p) { p[0] = TALOS_RT_RANDOM_FOREACH_BEGIN_V2; });
   // A constraint that ends inside a body.
   rejects(10, [](uint8_t *p) { p[0] = TALOS_RT_RANDOM_END_HARD_V1; });
@@ -2304,6 +2370,49 @@ TEST_F(RandSolveWideTest, ForeachBodyHoldsForEveryRow) {
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_gc_lane_leave(lane), TALOS_RT_OK);
   EXPECT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
+}
+
+// A body inside another one covers the part of its queue that the outer row
+// names, and holds for one of these rows here, as membership does.
+TEST_F(RandSolveWideTest, NestedForeachBodyReadsPartOfItsQueue) {
+  RowQueue rows(context, 2);
+  const uint32_t flags = TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM |
+                         TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES;
+  const std::vector<Instruction> body = {
+      {TALOS_RT_RANDOM_FOREACH_BEGIN_V2, 2, 0, 0},
+      {TALOS_RT_RANDOM_FOREACH_BEGIN_V2, 1, 0, 1, 0},
+      {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8},
+      {TALOS_RT_RANDOM_PUSH_ROW_V2, 8, 0, 0},
+      {TALOS_RT_RANDOM_EQ_V1, 1},
+      {TALOS_RT_RANDOM_FOREACH_END_V2, 1, 0, 1, 1},
+      {TALOS_RT_RANDOM_FOREACH_END_V2, 1, 0, 0},
+      {TALOS_RT_RANDOM_END_HARD_V1, 1, 0,
+       TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1}};
+  auto bytes = program(8, 2, body, flags);
+  rows.push(1, {3, 5, 7, 5, 7, 9, 200});
+  // Without an outer row every value is legal.
+  EXPECT_GT(rows.values(bytes).size(), 50u);
+  rows.push(0, {0, 3});
+  EXPECT_EQ(rows.values(bytes), (std::set<uint64_t>{3, 5, 7}));
+  rows.push(0, {3, 6});
+  EXPECT_EQ(rows.values(bytes), (std::set<uint64_t>{5, 7}));
+  // An empty part has no member.
+  rows.push(0, {4, 4});
+  EXPECT_TRUE(rows.values(bytes).empty());
+  // A part that ends after the queue does.
+  RowQueue shorter(context, 2);
+  shorter.push(1, {3});
+  shorter.push(0, {0, 2});
+  EXPECT_EQ(shorter.solve(bytes), TALOS_RT_INVALID_ARGUMENT);
+
+  // The part is in words that the outer row does not have.
+  auto outside = bytes;
+  outside[32 + 16 + 12] = 1;
+  EXPECT_EQ(rows.solve(outside), TALOS_RT_INVALID_ARGUMENT);
+  // The bodies end in the wrong order.
+  auto crossed = bytes;
+  crossed[32 + 5 * 16 + 8] = 0;
+  EXPECT_EQ(rows.solve(crossed), TALOS_RT_INVALID_ARGUMENT);
 }
 
 #endif

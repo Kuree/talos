@@ -7,12 +7,29 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "llvm/ADT/FoldingSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include <limits>
 #include <optional>
 
 using namespace mlir;
 
 namespace talos::simlowering {
+
+std::optional<StateSequenceElement>
+getStateSequenceElement(Operation *expression) {
+  auto attribute = expression->getAttrOfType<TypeAttr>("semantic_type");
+  Type element =
+      attribute ? TypeSwitch<Type, Type>(attribute.getValue())
+                      .Case<semantic::DynArrayType, semantic::QueueType>(
+                          [](auto array) { return array.getElementType(); })
+                      .Default(Type{})
+                : Type{};
+  auto width = element ? getSemanticPackedWidth(element) : std::nullopt;
+  if (!width || *width == 0)
+    return std::nullopt;
+  return StateSequenceElement{static_cast<unsigned>(*width),
+                              isSignedSemanticType(element)};
+}
 
 struct RandomArithmetic::Impl {
   using Binary = semantic::SVBinaryOperator;
@@ -1268,6 +1285,27 @@ struct RandomArithmetic::Impl {
                    bitOr(expression, lowerMatch.value, lowerMatch.unknown, 1),
                    1),
             1);
+      } else if (auto element = getStateSequenceElement(item)) {
+        // Each element of an array is a member of the set (11.4.13).
+        unsigned precision = std::max(*width(input->value), element->width);
+        bool commonSigned = sign(operands.front()) && element->isSigned;
+        auto value = resize(expression, *input, precision, commonSigned);
+        auto matches = [&](bool possible) {
+          return make(
+              expression, semantic::SVInsideExpressionOp::getOperationName(), 1,
+              false,
+              {builder.getNamedAttr("item_count", builder.getI64IntegerAttr(1)),
+               sim::named<sim::metadata::RandomSequenceMatch>(
+                   builder.getI32IntegerAttr(commonSigned | possible << 1))},
+              {value.value,
+               value.unknown ? value.unknown : zero(expression, precision),
+               item});
+        };
+        match.value = matches(/*possible=*/false);
+        match.unknown = isZero(value.unknown)
+                            ? nullptr
+                            : bitAnd(expression, matches(/*possible=*/true),
+                                     notBool(expression, match.value), 1);
       } else {
         auto entry = get(item);
         if (failed(entry))

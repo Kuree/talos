@@ -2456,6 +2456,124 @@ FailureOr<std::optional<Value>> lowerTwoStatePatternComparison(
   return std::optional<Value>{compared};
 }
 
+Value UnitLowering::readElement(Value collection, Value index,
+                                Location location) {
+  auto dynamic = dyn_cast<sim::DynamicArrayType>(collection.getType());
+  Type type = dynamic
+                  ? dynamic.getElementType()
+                  : cast<sim::QueueType>(collection.getType()).getElementType();
+  return sim::SimContainerReadOp::create(builder, location, type, collection,
+                                         index);
+}
+
+FailureOr<SmallVector<Value>> UnitLowering::lowerElementLoop(
+    Value collection, ValueRange initial, Location location,
+    function_ref<FailureOr<SmallVector<Value>>(Value, ValueRange)> body) {
+  auto constant = [&](int64_t value) -> Value {
+    return arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                     builder.getI64IntegerAttr(value));
+  };
+  Value count = sim::SimContainerSizeOp::create(
+      builder, location, builder.getI64Type(), collection);
+  SmallVector<Value> entry{constant(0)};
+  llvm::append_range(entry, initial);
+  Block *header = addBlock();
+  for (Value value : entry)
+    header->addArgument(value.getType(), location);
+  Block *element = addBlock();
+  Block *exit = addBlock();
+  for (Value value : initial)
+    exit->addArgument(value.getType(), location);
+  cf::BranchOp::create(builder, location, header, entry);
+  setCurrent(header);
+  Value index = header->getArgument(0);
+  ValueRange carried = header->getArguments().drop_front();
+  Value more = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::ult, index, count);
+  cf::CondBranchOp::create(builder, location, more, element, ValueRange{}, exit,
+                           carried);
+  setCurrent(element);
+  FailureOr<SmallVector<Value>> results = body(index, carried);
+  if (failed(results))
+    return failure();
+  SmallVector<Value> next{
+      arith::AddIOp::create(builder, location, index, constant(1))};
+  llvm::append_range(next, *results);
+  cf::BranchOp::create(builder, location, header, next);
+  setCurrent(exit);
+  return SmallVector<Value>(exit->getArguments());
+}
+
+FailureOr<Value> UnitLowering::lowerSequenceMatch(Value value, Value unknown,
+                                                  Value collection,
+                                                  bool signExtend,
+                                                  bool possible,
+                                                  Location location) {
+  auto type = cast<IntegerType>(value.getType());
+  auto constant = [&](const APInt &bits) -> Value {
+    auto integer = builder.getIntegerType(bits.getBitWidth());
+    return arith::ConstantOp::create(builder, location, integer,
+                                     builder.getIntegerAttr(integer, bits));
+  };
+  auto matches = lowerElementLoop(
+      collection, constant(APInt(1, 0)), location,
+      [&](Value index, ValueRange carried) -> FailureOr<SmallVector<Value>> {
+        auto planes =
+            elementPlanes(readElement(collection, index, location), location);
+        if (failed(planes))
+          return failure();
+        auto bits =
+            convert(planes->first, type, signExtend, location, signExtend);
+        if (failed(bits))
+          return failure();
+        Value different =
+            arith::XOrIOp::create(builder, location, value, *bits);
+        // An unknown bit of the value differs from every known one.
+        Value known =
+            arith::XOrIOp::create(builder, location, unknown,
+                                  constant(APInt::getAllOnes(type.getWidth())));
+        different = possible ? Value(arith::AndIOp::create(builder, location,
+                                                           different, known))
+                             : Value(arith::OrIOp::create(builder, location,
+                                                          different, unknown));
+        if (planes->second) {
+          auto wild =
+              convert(planes->second, type, signExtend, location, signExtend);
+          if (failed(wild))
+            return failure();
+          Value compared = arith::XOrIOp::create(
+              builder, location, *wild,
+              constant(APInt::getAllOnes(type.getWidth())));
+          different =
+              arith::AndIOp::create(builder, location, different, compared);
+        }
+        Value equal = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, different,
+            constant(APInt::getZero(type.getWidth())));
+        return SmallVector<Value>{
+            arith::OrIOp::create(builder, location, carried.front(), equal)};
+      });
+  return succeeded(matches) ? FailureOr<Value>(matches->front())
+                            : FailureOr<Value>(failure());
+}
+
+FailureOr<std::pair<Value, Value>>
+UnitLowering::elementPlanes(Value element, Location location) {
+  FailureOr<Value> scalar = toPackedScalar(element, location);
+  if (failed(scalar))
+    return failure();
+  auto logic = dyn_cast<sim::LogicType>(scalar->getType());
+  if (!logic)
+    return std::pair<Value, Value>{*scalar, Value{}};
+  auto type = builder.getIntegerType(logic.getWidth());
+  Value bits = sim::SimLogicToBitsOp::create(builder, location, type, *scalar);
+  Value restored =
+      sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+  return std::pair<Value, Value>{
+      bits, sim::SimLogicCaseDifferenceMaskOp::create(builder, location, type,
+                                                      *scalar, restored)};
+}
+
 /// Whether an expression is an array whose singular elements are signed.
 static bool hasSignedArrayElements(Operation *expression) {
   auto attribute = expression->getAttrOfType<TypeAttr>("semantic_type");
@@ -2480,6 +2598,18 @@ static bool hasSignedArrayElements(Operation *expression) {
 FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
+  if (auto match = sim::get<sim::metadata::RandomSequenceMatch>(op)) {
+    if (children.size() != 3)
+      return failure();
+    auto value = lowerExpression(children[0]);
+    auto unknown = lowerExpression(children[1]);
+    auto collection = lowerExpression(children[2]);
+    if (failed(value) || failed(unknown) || failed(collection))
+      return failure();
+    int64_t flags = match.getInt();
+    return lowerSequenceMatch(*value, *unknown, *collection, flags & 1,
+                              flags & 2, location);
+  }
   if (children.empty() ||
       children.size() != static_cast<size_t>(1 + op.getItemCount())) {
     emitError(location) << "malformed inside item inventory";

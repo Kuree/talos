@@ -79,8 +79,9 @@ enum class PlanOpcode : uint32_t {
   InsideSequence = 11,
   // Bit b of the current row of the FOREACH_BEGIN instruction a.
   RowBit = 12,
-  // The conjunction of the handle a over all rows of the FOREACH_BEGIN
+  // The conjunction of the handle a over the rows of the FOREACH_BEGIN
   // instruction b. Nodes that depend on a row are read only through this.
+  // Inside another body it depends on the row of that one.
   ForEach = 13,
 };
 
@@ -542,6 +543,8 @@ struct RowLoop {
   unsigned capture;
   // Words in a row.
   unsigned words;
+  // The word of the enclosing row that holds the part of the queue, if any.
+  unsigned range;
 };
 
 inline std::optional<RowLoop> readRowLoop(const uint8_t *instructions,
@@ -551,9 +554,10 @@ inline std::optional<RowLoop> readRowLoop(const uint8_t *instructions,
     return std::nullopt;
   const uint8_t *begin =
       instructions + size_t(index) * TALOS_RT_RANDOM_INSTRUCTION_SIZE_V2;
-  RowLoop loop{planRead32(begin + 8), planRead32(begin + 4)};
+  RowLoop loop{planRead32(begin + 8), planRead32(begin + 4),
+               planRead32(begin + 12)};
   if (begin[0] != TALOS_RT_RANDOM_FOREACH_BEGIN_V2 || begin[1] ||
-      planRead32(begin + 12) || loop.capture >= captureCount || !loop.words ||
+      loop.capture >= captureCount || !loop.words ||
       loop.words > UINT32_MAX / 64)
     return std::nullopt;
   return loop;
@@ -573,25 +577,23 @@ public:
              unsigned operand, uint64_t auxiliary, size_t depth,
              unsigned topWidth) {
     switch (opcode) {
-    case TALOS_RT_RANDOM_FOREACH_BEGIN_V2:
-      if (active)
+    case TALOS_RT_RANDOM_FOREACH_BEGIN_V2: {
+      auto loop = readRowLoop(instructions, index, count, captureCount);
+      if (!loop ||
+          (open.empty() ? loop->range != 0
+                        : open.back().loop.words < 2 ||
+                              loop->range > open.back().loop.words - 2))
         return false;
-      active = readRowLoop(instructions, index, count, captureCount);
-      beginIndex = index;
-      beginDepth = depth;
-      beginTemporaries = temporaries.size();
-      return active.has_value();
-    case TALOS_RT_RANDOM_PUSH_ROW_V2:
-      return active && !auxiliary && width && operand < active->words &&
-             (uint64_t(width) + 63) / 64 <= active->words - operand;
-    case TALOS_RT_RANDOM_FOREACH_END_V2:
-      if (!active || operand != beginIndex || width != 1 || flags ||
-          auxiliary || depth != beginDepth + 1 || topWidth != 1)
-        return false;
-      active.reset();
-      std::fill(temporaries.begin() + beginTemporaries, temporaries.end(),
-                false);
+      open.push_back({*loop, index, depth, temporaries.size()});
       return true;
+    }
+    case TALOS_RT_RANDOM_PUSH_ROW_V2:
+      return !open.empty() && !auxiliary && width &&
+             operand < open.back().loop.words &&
+             (uint64_t(width) + 63) / 64 <= open.back().loop.words - operand;
+    case TALOS_RT_RANDOM_FOREACH_END_V2:
+      return width == 1 && auxiliary <= 1 && !open.empty() &&
+             operand == open.back().index && close(flags, depth, topWidth);
     case TALOS_RT_RANDOM_STORE_VALUE_V1:
       temporaries.push_back(true);
       return true;
@@ -600,23 +602,77 @@ public:
     case TALOS_RT_RANDOM_END_HARD_V1:
     case TALOS_RT_RANDOM_END_SOFT_V1:
     case TALOS_RT_RANDOM_END_DIST_GUARD_V1:
-      return !active;
+      return open.empty();
     default:
-      return !active || !isDistExportInstruction(opcode);
+      return open.empty() || !isDistExportInstruction(opcode);
     }
   }
-  bool complete() const { return !active; }
-  /// The FOREACH_BEGIN of the current body, and its loop.
-  unsigned begin() const { return beginIndex; }
-  const std::optional<RowLoop> &loop() const { return active; }
+  bool complete() const { return open.empty(); }
+  /// The FOREACH_BEGIN of the innermost body.
+  unsigned begin() const { return open.back().index; }
 
 private:
+  struct Body {
+    RowLoop loop;
+    unsigned index;
+    size_t depth, temporaries;
+  };
+
+  bool close(unsigned flags, size_t depth, unsigned topWidth) {
+    if (flags || depth != open.back().depth + 1 || topWidth != 1)
+      return false;
+    std::fill(temporaries.begin() + open.back().temporaries, temporaries.end(),
+              false);
+    open.pop_back();
+    return true;
+  }
+
   const uint8_t *instructions;
   unsigned count, captureCount;
-  std::optional<RowLoop> active;
-  unsigned beginIndex = 0;
-  size_t beginDepth = 0, beginTemporaries = 0;
+  std::vector<Body> open;
   std::vector<bool> temporaries;
+};
+
+/// The foreach body that each instruction of a program is in: one plus the
+/// index of its FOREACH_BEGIN, or zero. An instruction that begins or ends a
+/// body is in the one around it.
+class RowLoopNesting {
+public:
+  bool read(const uint8_t *instructions, unsigned count) {
+    enclosing.assign(count, 0);
+    uint32_t current = 0;
+    for (unsigned index = 0; index != count; ++index) {
+      unsigned opcode =
+          instructions[size_t(index) * TALOS_RT_RANDOM_INSTRUCTION_SIZE_V2];
+      if (opcode == TALOS_RT_RANDOM_FOREACH_END_V2) {
+        if (!current)
+          return false;
+        current = enclosing[current - 1];
+      }
+      enclosing[index] = current;
+      if (opcode == TALOS_RT_RANDOM_FOREACH_BEGIN_V2)
+        current = index + 1;
+    }
+    return true;
+  }
+  uint32_t of(unsigned instruction) const { return enclosing[instruction]; }
+  /// The inner one of two bodies whose rows one value reads, which has to be
+  /// inside the other. Zero stands for a value that reads no row.
+  std::optional<uint32_t> inner(uint32_t left, uint32_t right) const {
+    if (contains(left, right))
+      return right;
+    if (contains(right, left))
+      return left;
+    return std::nullopt;
+  }
+
+private:
+  bool contains(uint32_t outer, uint32_t body) const {
+    while (body > outer)
+      body = enclosing[body - 1];
+    return body == outer;
+  }
+  std::vector<uint32_t> enclosing;
 };
 
 /// An optional section after the roots lists free fields: a node D and the
@@ -757,8 +813,11 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
   std::vector<bool> physical(width, false), order(width, false);
   bool containers = wide && (planRead32(program + 20) &
                              TALOS_RT_RANDOM_PROGRAM_HAS_SEQUENCE_QUERIES);
-  // One plus the FOREACH_BEGIN whose row a node depends on, or zero.
+  // One plus the innermost FOREACH_BEGIN whose row a node depends on, or zero.
   std::vector<uint32_t> rows(containers ? nodes : 0);
+  RowLoopNesting nesting;
+  if (containers && !nesting.read(program + instructionHeader, instructions))
+    return false;
   auto rowOf = [&](uint32_t handle) {
     return containers ? rows[handle / 2] : 0;
   };
@@ -818,9 +877,10 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
       if (!index || a / 2 >= index || b / 2 >= index)
         return false;
       if (containers) {
-        if (rowOf(a) && rowOf(b) && rowOf(a) != rowOf(b))
+        auto row = nesting.inner(rowOf(a), rowOf(b));
+        if (!row)
           return false;
-        rows[index] = std::max(rowOf(a), rowOf(b));
+        rows[index] = *row;
       }
       break;
     case PlanOpcode::RowBit: {
@@ -836,8 +896,9 @@ inline bool readSamplerPlan(const uint8_t *program, size_t size,
       if (!index || !containers || a / 2 >= index ||
           !readRowLoop(program + instructionHeader, b, instructions,
                        captures) ||
-          (rowOf(a) && rowOf(a) != b + 1))
+          nesting.inner(rowOf(a), b + 1) != b + 1)
         return false;
+      rows[index] = nesting.of(b);
       break;
     }
   }

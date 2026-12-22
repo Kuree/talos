@@ -6097,18 +6097,21 @@ typedef enum talos_rt_random_opcode_v1 {
   // state queue or dynamic array. Operand names its capture slot; auxiliary
   // is the sequence element width before comparison sizing.
   TALOS_RT_RANDOM_INSIDE_SEQUENCE_V2 = 60,
-  // Start the body of a foreach constraint, which holds for every row of a
-  // captured queue of 64-bit words. Operand names its capture slot; width is
-  // the number of words in a row; flags and auxiliary are zero. Bodies do not
-  // nest, and end with FOREACH_END before the constraint does.
+  // Start a body that applies to each row of a captured queue of 64-bit words.
+  // Operand names its capture slot; width is the number of words in a row;
+  // flags are zero. A body inside another one covers a part of its queue for
+  // each row of the outer body: auxiliary is the first of two words of that
+  // row, which hold the first word of the part and the word after it. Auxiliary
+  // is zero in an outermost body, which covers the whole queue.
   TALOS_RT_RANDOM_FOREACH_BEGIN_V2 = 61,
-  // Push a value of the current row. Operand is the word of the row where it
-  // starts; auxiliary is zero.
+  // Push a value of the current row of the innermost body. Operand is the word
+  // of the row where it starts; auxiliary is zero.
   TALOS_RT_RANDOM_PUSH_ROW_V2 = 62,
-  // Pop the Boolean of the body and push its conjunction over all rows, which
-  // is true without rows. Operand is the index of the FOREACH_BEGIN; width is
-  // one; flags and auxiliary are zero. A temporary that the body stores is not
-  // available after it.
+  // Pop the Boolean of the body and push its conjunction over the rows, which
+  // is true without rows, or with an auxiliary of one its disjunction, which is
+  // false without rows. Operand is the index of the FOREACH_BEGIN; width is
+  // one; flags are zero. A temporary that the body stores is not available
+  // after it.
   TALOS_RT_RANDOM_FOREACH_END_V2 = 63
 } talos_rt_random_opcode_v1;
 

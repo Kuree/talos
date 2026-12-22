@@ -20,6 +20,14 @@ enum class RandomArithmeticPlane : int32_t {
   FrozenHighImpedance,
 };
 
+/// The packed elements of a dynamic array or queue.
+struct StateSequenceElement {
+  unsigned width;
+  bool isSigned;
+};
+std::optional<StateSequenceElement>
+getStateSequenceElement(mlir::Operation *expression);
+
 /// Compiler-only, two-state expression graphs for IEEE integral arithmetic. A
 /// null unknown plane means every bit is known. Unknown value bits are
 /// canonical zero, so a two-state cast can consume them without a target-side
