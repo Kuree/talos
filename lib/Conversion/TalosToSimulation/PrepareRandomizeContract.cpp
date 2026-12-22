@@ -1627,8 +1627,10 @@ bool DesignPreparation::freezeRandomizeContract(
               concreteClasses.size() != unfilteredConcreteClassCount;
           // A non-null object with no rand state, active constraints, or
           // lifecycle hooks contributes exactly the same singleton solution
-          // as a null rand handle. It therefore belongs to the default
-          // branch and must not multiply the active-object plan space.
+          // as a null rand handle; only reads of its state differ, which
+          // check the handle when they are evaluated. It therefore belongs to
+          // the default branch and must not multiply the active-object plan
+          // space.
           if (concreteClasses.empty())
             continue;
           // Only an element needs a path to tell it from its siblings.
@@ -3419,6 +3421,27 @@ bool DesignPreparation::freezeRandomizeContract(
                : std::nullopt;
   };
 
+  // Whether the plan that a dispatch chooses for null is also the one for some
+  // objects: those of a class that randomize() has nothing to do for.
+  auto mayBeObject = [&](sim::RandomNestedSelectionAttr plan) {
+    auto target = cast<sim::RandomObjectStepAttr>(
+        plan.getSteps()[plan.getSteps().size() - 1]);
+    auto declared =
+        llvm::find_if(classSources, [&](semantic::SVClassTypeOp candidate) {
+          return classSymbols.lookup(candidate) ==
+                 target.getStorage().getClassName().getLeafReference();
+        });
+    if (declared == classSources.end())
+      return true;
+    auto compatible =
+        getCompatibleConcreteClasses(*declared, "nested object randomization");
+    return failed(compatible) ||
+           llvm::any_of(*compatible, [&](const CompatibleConcreteClass &entry) {
+             auto hasBehavior =
+                 hasObservableRandomizationBehavior(entry.classType);
+             return failed(hasBehavior) || !*hasBehavior;
+           });
+  };
   // Whether a member access reads through an object that the enclosing
   // dispatch found to be null, or an element that an array does not have.
   // Such a read is an evaluation error like that of a null state handle.
@@ -3435,7 +3458,8 @@ bool DesignPreparation::freezeRandomizeContract(
                                                ? plan.getPath().getValue()
                                                : ArrayRef<Attribute>(field);
             return !plan.getTarget() && path.size() >= selected.size() &&
-                   path.take_front(selected.size()) == selected;
+                   path.take_front(selected.size()) == selected &&
+                   !mayBeObject(plan);
           });
     return !member && selectsMissingElement(expression, evaluateConstant);
   };

@@ -283,13 +283,8 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
     cf::BranchOp::create(builder, location, done, ValueRange{*result});
     unit.setCurrent(next);
   }
-  FailureOr<Value> noPlan = unit.convert(
-      arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                builder.getBoolAttr(false)),
-      *resultType, false, location);
-  if (failed(noPlan))
-    return failure();
-  cf::BranchOp::create(builder, location, done, ValueRange{*noPlan});
+  // An object of any other class has nothing to randomize, like null.
+  cf::BranchOp::create(builder, location, nullBlock);
   unit.setCurrent(done);
   return dispatchResult;
 }

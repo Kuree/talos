@@ -492,8 +492,8 @@ def SimRandomNestedSelectionAttr
   let description = [{
     Selects the alternative of a nested randomize() dispatch whose target,
     reached through `field` or the field symbols of `path`, is an instance of
-    class `target`; without `target` the alternative handles a null object. In
-    `path`, a `#simulation.random_array_element` follows the field symbol of an
+    class `target`; without `target` the alternative handles null and an object
+    of any class that no other alternative handles. In `path`, a `#simulation.random_array_element` follows the field symbol of an
     array. The target is no instance of the classes in `others`, whose
     alternatives come first. `steps` is its path of
     `#simulation.random_object_step`s, whose last one has no concrete class.
