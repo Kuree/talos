@@ -597,6 +597,38 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       initializer->walk(visit);
   };
 
+  // Visits the covergroups whose expressions a unit evaluates.
+  auto walkSampledCovergroups = [&](const PreparedUnit &unit, auto &&visit) {
+    // Manual covergroup sampling evaluates declaration expressions in the
+    // caller, so their enclosing design storage is part of the sampling ABI.
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
+      if (call.getIsSystemCall() || call.getCalleeName() != "sample" ||
+          !call.getReferencedSymbol())
+        return;
+      auto symbol =
+          semanticSymbols.find(call.getReferencedSymbol()->getLeafReference());
+      if (symbol == semanticSymbols.end())
+        return;
+      if (auto covergroup =
+              symbol->second->getParentOfType<semantic::SVCovergroupTypeOp>())
+        visit(covergroup);
+    });
+    // A clock-triggered covergroup evaluates its event and sample expressions
+    // in the detached waiter created at each new-expression site. Seed the
+    // constructing unit with the same descriptor and constant bindings so
+    // that waiter can inherit them without consulting sibling IR later.
+    walkExecutedCode(
+        unit, [&](semantic::SVNewCovergroupExpressionOp construct) {
+          auto type = construct->getAttrOfType<TypeAttr>("semantic_type");
+          auto found = type ? covergroupsByType.find(type.getValue())
+                            : covergroupsByType.end();
+          if (found != covergroupsByType.end() &&
+              found->second.getCoverageEventKind() ==
+                  semantic::SVCoverageEventKind::Clocking)
+            visit(found->second);
+        });
+  };
+
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::StringSet<> seenPaths;
     llvm::StringSet<> seenLocals;
@@ -1185,37 +1217,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             call, ArrayAttr::get(call.getContext(), rewrittenProperties));
     });
 
-    // Manual covergroup sampling evaluates declaration expressions in the
-    // caller, so their enclosing design storage is part of the sampling ABI.
-    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
-      if (call.getIsSystemCall() || call.getCalleeName() != "sample" ||
-          !call.getReferencedSymbol())
-        return;
-      auto symbol =
-          semanticSymbols.find(call.getReferencedSymbol()->getLeafReference());
-      if (symbol == semanticSymbols.end())
-        return;
-      auto covergroup =
-          symbol->second->getParentOfType<semantic::SVCovergroupTypeOp>();
-      if (!covergroup)
-        return;
+    walkSampledCovergroups(unit, [&](semantic::SVCovergroupTypeOp covergroup) {
       covergroup->walk<WalkOrder::PreOrder>(
-          [&](Operation *nested) { collectBinding(nested); });
-    });
-    // A clock-triggered covergroup evaluates its event and sample expressions
-    // in the detached waiter created at each new-expression site. Seed the
-    // constructing unit with the same descriptor and constant bindings so
-    // that waiter can inherit them without consulting sibling IR later.
-    walkExecutedCode(unit, [&](semantic::SVNewCovergroupExpressionOp
-                                   construct) {
-      auto type = construct->getAttrOfType<TypeAttr>("semantic_type");
-      auto found = type ? covergroupsByType.find(type.getValue())
-                        : covergroupsByType.end();
-      if (found == covergroupsByType.end() ||
-          found->second.getCoverageEventKind() !=
-              semantic::SVCoverageEventKind::Clocking)
-        return;
-      found->second->walk<WalkOrder::PreOrder>(
           [&](Operation *nested) { collectBinding(nested); });
     });
     if (auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit.source)) {
@@ -1267,7 +1270,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::SmallDenseSet<Operation *> targets;
-    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
+    auto recordCall = [&](semantic::SVCallExpressionOp call) {
       Operation *target =
           analysisUnits.resolveDirectCallee(call, semanticSymbols);
       if (target && targets.insert(target).second)
@@ -1336,6 +1339,12 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           addRandomizeHook(nested.getPre());
           addRandomizeHook(nested.getPost());
         }
+    };
+    walkExecutedCode(unit, recordCall);
+    // A unit that samples a covergroup calls the functions that its
+    // coverpoints name (IEEE 1800-2023 19.5).
+    walkSampledCovergroups(unit, [&](semantic::SVCovergroupTypeOp covergroup) {
+      covergroup->walk(recordCall);
     });
   }
   // A member reached through a virtual interface handle is the member of

@@ -408,6 +408,10 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
   if (coverageCall)
     retainedCoverageSymbols.insert(
         FlatSymbolRefAttr::get(context, target->second));
+  if (coverageCall)
+    for (const PreparedVirtualInterfaceCallee *record : virtualTargets)
+      retainedCoverageSymbols.insert(FlatSymbolRefAttr::get(
+          context, directCalleeNames.lookup(record->source)));
   if (auto targetSubroutine =
           dyn_cast<semantic::SVSubroutineSymbolOp>(targetSource);
       targetSubroutine && getOwningClass(targetSubroutine) &&
