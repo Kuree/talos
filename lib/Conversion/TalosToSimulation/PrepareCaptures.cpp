@@ -10,6 +10,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <functional>
@@ -1165,7 +1166,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     // Runtime foreach lowering binds each iterator by the frozen path stored
     // in loop_dimensions. Keep that metadata in lockstep with body uses when
     // an iterator shadows storage carrying the same source hierarchy.
-    unit.source->walk([&](semantic::SVForeachLoopStatementOp foreach) {
+    auto qualifyIterators = [&](auto foreach) {
       SmallVector<Attribute> dimensions;
       dimensions.reserve(foreach.getLoopDimensions().size());
       bool changed = false;
@@ -1201,6 +1202,11 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         foreach
           ->setAttr("loop_dimensions",
                     ArrayAttr::get(foreach.getContext(), dimensions));
+    };
+    unit.source->walk([&](Operation *nested) {
+      llvm::TypeSwitch<Operation *>(nested)
+          .Case<semantic::SVForeachLoopStatementOp,
+                semantic::SVForeachConstraintOp>(qualifyIterators);
     });
 
     walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
