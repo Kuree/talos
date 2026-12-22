@@ -6556,10 +6556,10 @@ LogicalResult UnitLowering::writeStreamingRange(const CapturedLValue &target,
   cf::CondBranchOp::create(builder, location, more, body, exit);
   setCurrent(body);
   Value offset = arith::ExtUIOp::create(builder, location, indexType, ordinal);
-  Value index = arith::SelectOp::create(
-      builder, location, ascends,
-      arith::AddIOp::create(builder, location, first, offset),
-      arith::SubIOp::create(builder, location, first, offset));
+  Value above = arith::AddIOp::create(builder, location, first, offset);
+  Value below = arith::SubIOp::create(builder, location, first, offset);
+  Value index =
+      arith::SelectOp::create(builder, location, ascends, above, below);
   CapturedLValue element;
   element.kind = CapturedLValue::Kind::AggregateDynamicElement;
   element.semanticNode = target.semanticNode;
