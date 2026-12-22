@@ -72,7 +72,8 @@ RandomizeLowering::lowerSharedHelper(semantic::SVCallExpressionOp alternative,
   unit.recordRandomizeHookWrites(alternative);
   llvm::StringSet<> readCaptures;
   if (auto reads =
-          sim::get<sim::metadata::RandomizeHelperReadCaptures>(alternative))
+          sim::get<sim::metadata::RandomizeHelperReadCaptures>(alternative);
+      reads && unit.methodBodyReadsAreSensitive())
     for (Attribute read : reads)
       readCaptures.insert(cast<StringAttr>(read).getValue());
   for (const auto &read : readCaptures) {
@@ -570,12 +571,127 @@ void UnitLowering::recordRandomizeHookWrites(semantic::SVCallExpressionOp op) {
   recordCalleeWrites(op, CalleeKind::ConditionalMethod, location);
 }
 
+namespace {
+/// What randomize() with an inline constraint reads in the scope of the call,
+/// which is what its implicit sensitivity gets: the constraints of the class
+/// are its own, and a method call of an object adds nothing but what the
+/// arguments read (IEEE 1800-2023 9.2.2.2.1, 18.7).
+struct InlineRandomizeReads {
+  llvm::SmallPtrSet<Value, 8> captures;
+  llvm::SmallPtrSet<Value, 2> receiver;
+  bool properties = false;
+  bool virtualInterfaces = false;
+
+  /// Whether the call reads `read`: a variable, or a net or watch.
+  bool contains(Value read) const;
+};
+} // namespace
+
+bool InlineRandomizeReads::contains(Value read) const {
+  if (isa<sim::RefType>(read.getType()))
+    return captures.contains(read) || receiver.contains(read);
+  // A net view, or a watch of a container or a property, belongs to the
+  // variable that it was reached from.
+  SmallVector<Value> pending{read};
+  llvm::SmallPtrSet<Value, 8> visited;
+  while (!pending.empty()) {
+    Value value = pending.pop_back_val();
+    if (!visited.insert(value).second)
+      continue;
+    if (captures.contains(value) || (properties && receiver.contains(value)))
+      return true;
+    if (Operation *definition = value.getDefiningOp())
+      llvm::append_range(pending, definition->getOperands());
+  }
+  return false;
+}
+
+static InlineRandomizeReads
+collectInlineRandomizeReads(semantic::SVCallExpressionOp op,
+                            const llvm::StringMap<Value> &values,
+                            const llvm::StringMap<Value> &lvalues) {
+  InlineRandomizeReads reads;
+  auto add = [&](StringRef path, llvm::SmallPtrSetImpl<Value> &set) {
+    if (Value value = values.lookup(path))
+      set.insert(value);
+    if (Value value = lvalues.lookup(path))
+      set.insert(value);
+  };
+  SmallVector<Operation *> children = getChildren(op);
+  auto receiverIndex = sim::get<sim::metadata::RandomReceiverIndex>(op);
+  Operation *receiver =
+      receiverIndex && receiverIndex.getValue().ult(children.size())
+          ? children[receiverIndex.getValue().getZExtValue()]
+          : nullptr;
+  op->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+    if (nested != op && sim::has<sim::metadata::RandomConstraintBlock>(nested))
+      return WalkResult::skip();
+    bool inReceiver = receiver && receiver->isAncestor(nested);
+    llvm::SmallPtrSetImpl<Value> *set = &reads.captures;
+    if (inReceiver)
+      set = &reads.receiver;
+    if (auto path = nested->getAttrOfType<StringAttr>("referenced_path")) {
+      add(path.getValue(), *set);
+      // A clocking input is read through the storage of its sample.
+      add(getClockingSamplePath(path.getValue()), *set);
+    }
+    if (auto callee = sim::get<sim::metadata::CalleeReadCaptures>(nested))
+      for (Attribute path : callee)
+        add(cast<StringAttr>(path).getValue(), *set);
+    auto type = nested->getAttrOfType<TypeAttr>("semantic_type");
+    reads.virtualInterfaces |=
+        type && isa<semantic::VirtualInterfaceType>(type.getValue());
+    reads.properties |= !inReceiver &&
+                        sim::has<sim::metadata::ClassField>(nested) &&
+                        !sim::has<sim::metadata::RandomVariable>(nested);
+    return WalkResult::advance();
+  });
+  return reads;
+}
+
 FailureOr<Value>
 UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              Value receiverOverride,
                              const RandomElementBindings *elementBindings) {
   recordRandomizeHookWrites(op);
-  return RandomizeLowering(*this, op, receiverOverride, elementBindings).run();
+  auto run = [&] {
+    return RandomizeLowering(*this, op, receiverOverride, elementBindings)
+        .run();
+  };
+  if (sensitivityExcluded || methodBodyReadsAreSensitive() ||
+      sim::has<sim::metadata::RandomizeScope>(op))
+    return run();
+  // The class constraints are lowered together with the inline ones, which may
+  // share a value they read. Drop afterwards what only the class reads.
+  llvm::SetVector<Value> savedSensitivity = sensitivity;
+  llvm::SetVector<Value> savedInterfaceReads = virtualInterfaceReadSensitivity;
+  llvm::DenseMap<Value, ReferenceWindows> savedWindows = sensitivityReadWindows;
+  llvm::SetVector<Value> savedDependencies;
+  if (observedDependencies)
+    savedDependencies = *observedDependencies;
+  FailureOr<Value> result = run();
+  if (failed(result))
+    return failure();
+  InlineRandomizeReads reads = collectInlineRandomizeReads(op, values, lvalues);
+  auto isInput = [&](Value read) {
+    if (virtualInterfaceReadSensitivity.contains(read))
+      return reads.virtualInterfaces;
+    return reads.contains(isa<sim::RefType>(read.getType())
+                              ? getReferenceWindow(read).root
+                              : read);
+  };
+  auto dropped = [&](const llvm::SetVector<Value> &saved) {
+    return [&](Value read) { return !saved.contains(read) && !isInput(read); };
+  };
+  sensitivity.remove_if(dropped(savedSensitivity));
+  if (observedDependencies)
+    observedDependencies->remove_if(dropped(savedDependencies));
+  for (auto &[read, windows] : sensitivityReadWindows)
+    if (isInput(read))
+      savedWindows[read] = windows;
+  sensitivityReadWindows = std::move(savedWindows);
+  virtualInterfaceReadSensitivity.remove_if(dropped(savedInterfaceReads));
+  return result;
 }
 
 } // namespace talos::simlowering
