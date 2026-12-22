@@ -648,10 +648,13 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // What each unit reads itself, without the constraints of the classes it
   // randomizes, which belong to the randomize() method (IEEE 1800-2023 18.6.1).
   llvm::DenseMap<Operation *, llvm::StringSet<>> procedureReads;
-  auto inRandomConstraint = [](Operation *reader, Operation *unit) {
+  // Nor are the expressions of a covergroup that a unit samples in the unit
+  // itself (19.8).
+  auto inMethodOfObject = [](Operation *reader, Operation *unit) {
     for (Operation *parent = reader; parent && parent != unit;
          parent = parent->getParentOp())
-      if (sim::has<sim::metadata::RandomConstraintBlock>(parent))
+      if (sim::has<sim::metadata::RandomConstraintBlock>(parent) ||
+          isa<semantic::SVCovergroupTypeOp>(parent))
         return true;
     return false;
   };
@@ -694,14 +697,14 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     auto recordPathRead = [&](Operation *reader, StringRef path) {
       result.readDescriptors[unit.source].insert(path);
       llvm::StringSet<> &reads = procedureReads[unit.source];
-      if (reads.contains(path) || inRandomConstraint(reader, unit.source))
+      if (reads.contains(path) || inMethodOfObject(reader, unit.source))
         return;
       reads.insert(path);
     };
     const bool keepsWindows = keepsReadWindows(unit.source);
     auto recordRead = [&](Operation *reader, StringRef path) {
       recordPathRead(reader, path);
-      if (keepsWindows && !inRandomConstraint(reader, unit.source))
+      if (keepsWindows && !inMethodOfObject(reader, unit.source))
         recordReadWindow(unit.source, reader, path);
     };
     llvm::StringSet<> seenPaths;
@@ -1345,6 +1348,9 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       randomizeHooks;
   // A call of super.f() runs that method whatever class the object has (8.15).
   llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
+  // The calls that a unit makes only to solve the constraints of a class or to
+  // sample a covergroup.
+  llvm::DenseSet<std::pair<Operation *, Operation *>> objectCalls;
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::SmallDenseSet<Operation *> targets;
     auto recordCall = [&](semantic::SVCallExpressionOp call) {
@@ -1417,21 +1423,36 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           addRandomizeHook(nested.getPost());
         }
     };
-    walkExecutedCode(unit, recordCall);
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
+      if (!inMethodOfObject(call, unit.source))
+        recordCall(call);
+    });
+    size_t ownCalls = callEdges[unit.source].size();
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
+      if (inMethodOfObject(call, unit.source))
+        recordCall(call);
+    });
     // A unit that samples a covergroup calls the functions that its
     // coverpoints name (IEEE 1800-2023 19.5).
     walkSampledCovergroups(unit, [&](semantic::SVCovergroupTypeOp covergroup) {
       covergroup->walk(recordCall);
     });
+    for (Operation *target :
+         ArrayRef<Operation *>(callEdges[unit.source]).drop_front(ownCalls))
+      objectCalls.insert({unit.source, target});
   }
   // A member reached through a virtual interface handle is the member of
   // whichever instance the handle selects (IEEE 1800-2023 25.9). A caller of
   // the unit watches it in each instance.
+  llvm::DenseMap<Operation *, llvm::StringSet<>> virtualProcedureReads;
   for (const PreparedUnit &unit : analysisUnits.units)
     walkExecutedCode(unit, [&](semantic::SVMemberAccessExpressionOp access) {
       // A read of a clocking input depends on its sampled value (14.13).
       auto recordMemberRead = [&](StringRef key) {
         result.virtualInterfaceReadMembers[unit.source].insert(key);
+        if (inMethodOfObject(access, unit.source))
+          return;
+        virtualProcedureReads[unit.source].insert(key);
         if (keepsReadWindows(unit.source))
           recordReadWindow(unit.source, access, key);
       };
@@ -1893,8 +1914,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   numberPaths(result.nonblockingWrittenDescriptors, nonblockingWrittenPaths);
   llvm::DenseMap<Operation *, PathSet> virtualReadPaths;
   numberPaths(result.virtualInterfaceReadMembers, virtualReadPaths);
-  llvm::DenseMap<Operation *, PathSet> virtualProcedureReadPaths =
-      virtualReadPaths;
+  llvm::DenseMap<Operation *, PathSet> virtualProcedureReadPaths;
+  numberPaths(virtualProcedureReads, virtualProcedureReadPaths);
   llvm::DenseMap<Operation *, PathSet> uncertainVirtualWrittenPaths;
   llvm::DenseMap<Operation *, PathSet> virtualPartWrittenPaths;
   numberPaths(result.virtualInterfacePartWrittenMembers,
@@ -2059,7 +2080,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
                uncertainVirtualWrittenPaths[destination],
                dependency.uncertainVirtualWrittenCursor);
       auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(source);
-      if (!method || !isInstanceMethod(method)) {
+      if ((!method || !isInstanceMethod(method)) &&
+          !objectCalls.contains({destination, source})) {
         addPaths(procedureReadPaths[source], procedureReadPaths[destination],
                  dependency.procedureReadCursor);
         addPaths(virtualProcedureReadPaths[source],
@@ -2133,7 +2155,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
                              read.second);
       if (auto targets = callEdges.find(reader); targets != callEdges.end())
         for (Operation *target : targets->second)
-          if (keepsReadWindows(target))
+          if (keepsReadWindows(target) &&
+              !objectCalls.contains({reader, target}))
             readers.insert(target);
     }
     for (auto [reads, procedure] :

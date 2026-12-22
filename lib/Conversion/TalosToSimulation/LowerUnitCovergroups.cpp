@@ -16,6 +16,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 using namespace mlir;
 
@@ -2487,6 +2488,11 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
     }
   });
 
+  // What the expressions of the covergroup read is not read within the block
+  // that samples it (IEEE 1800-2023 9.2.2.2.1, 19.8).
+  llvm::SaveAndRestore excluded(sensitivityExcluded,
+                                sensitivityExcluded ||
+                                    !methodBodyReadsAreSensitive());
   return emitCovergroupSample(covergroup, handle, classOwner, location,
                               defaultValues, defaultExpressionIDs,
                               defaultResultOrdinals);
