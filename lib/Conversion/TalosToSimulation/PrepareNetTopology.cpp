@@ -130,9 +130,13 @@ static bool isMosSwitch(Operation *unit) {
                   name.getValue() == "rpmos" || name.getValue() == "rcmos");
 }
 
+/// The clocking variable of which a synchronous drive selects bits, elements or
+/// members (IEEE 1800-2023 14.16).
 static Operation *peelClockingOutputSelects(Operation *destination) {
   while (isa<semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(destination)) {
+             semantic::SVRangeSelectExpressionOp>(destination) ||
+         (isa<semantic::SVMemberAccessExpressionOp>(destination) &&
+          destination->hasAttr("field_ordinal"))) {
     SmallVector<Operation *> children = getChildren(destination);
     if (children.empty())
       return nullptr;
