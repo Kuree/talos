@@ -2860,9 +2860,7 @@ LogicalResult SimNetDeclOp::verify() {
     return emitOpError("only trireg nets may declare charge strength");
   }
   if (auto delays = getPropagationDelays()) {
-    std::optional<unsigned> width = getPackedWidth(getType());
-    if (auto floating = dyn_cast<FloatType>(getType()))
-      width = floating.getWidth();
+    std::optional<uint64_t> width = getElementStorageSpan(getType());
     if (!width ||
         (delays->size() != 3 && delays->size() != uint64_t{*width} * 3))
       return emitOpError(

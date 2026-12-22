@@ -1212,12 +1212,22 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       return bit.net;
     return std::nullopt;
   };
+  // An unpacked array of nets has a delay on every bit of its elements too
+  // (10.3.3). It can be large, so look at its bits only if there are delays.
+  bool delayedNets = llvm::any_of(netDeclarations, [](const auto &entry) {
+    return static_cast<bool>(
+        sim::SimNetDeclOp(entry.second).getPropagationDelays());
+  });
   DenseMap<uint64_t, SmallVector<std::optional<DelayTriple>>> effectiveDelays;
   llvm::DenseSet<uint64_t> runtimeDelays;
   for (auto entry : netDeclarations) {
     uint64_t netId = entry.first;
     sim::SimNetDeclOp declaration = entry.second;
     std::optional<unsigned> width = sim::getPackedWidth(declaration.getType());
+    if (!width && delayedNets &&
+        isa<sim::UnpackedArrayType, sim::UnpackedStructType>(
+            declaration.getType()))
+      width = analysis::getSimulationStorageBitWidth(declaration.getType());
     if (!width)
       continue;
     effectiveDelays[netId].resize(*width);

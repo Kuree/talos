@@ -691,7 +691,7 @@ LogicalResult DesignVerifier::verifyOmittedDecay() {
       auto delays = net.getPropagationDelays();
       if (!delays)
         continue;
-      uint64_t width = *getPackedWidth(net.getType());
+      uint64_t width = *getElementStorageSpan(net.getType());
       for (uint64_t bit = 0; bit != width; ++bit) {
         size_t index = delays->size() == 3 ? 0 : static_cast<size_t>(bit) * 3;
         if ((*delays)[index] == -1 || (*delays)[index + 2] != -1)
