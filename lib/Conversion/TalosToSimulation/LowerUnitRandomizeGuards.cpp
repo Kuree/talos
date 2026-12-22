@@ -620,6 +620,18 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           builder, location, builder.getI1Type(), safeValues.front().value);
       requireSafeRead(guardNot(isNull));
     }
+    // So does a member of a virtual interface that is null (25.9).
+    if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
+        !safeValues.empty())
+      if (auto handleType = dyn_cast<sim::VirtualInterfaceType>(
+              safeValues.front().value.getType())) {
+        Value null = sim::SimVirtualInterfaceNullOp::create(builder, location,
+                                                            handleType);
+        Value isNull = sim::SimVirtualInterfaceEqualOp::create(
+            builder, location, builder.getI1Type(), safeValues.front().value,
+            null);
+        requireSafeRead(guardNot(isNull));
+      }
     if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
         !safeValues.empty() && !dependsOnCandidate(inputs.front())) {
       Type aggregate = safeValues.front().value.getType();
