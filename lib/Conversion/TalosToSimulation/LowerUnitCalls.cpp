@@ -1368,14 +1368,14 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           };
           // Check the widened index before narrowing. Otherwise a large or
           // unknown index could accidentally select an existing mode bit.
-          Value inRange = arith::AndIOp::create(
-              builder, location,
-              arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::sge, index,
-                  indexConstant(std::min(array.getLeft(), array.getRight()))),
-              arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::sle, index,
-                  indexConstant(std::max(array.getLeft(), array.getRight()))));
+          Value aboveLow = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::sge, index,
+              indexConstant(std::min(array.getLeft(), array.getRight())));
+          Value belowHigh = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::sle, index,
+              indexConstant(std::max(array.getLeft(), array.getRight())));
+          Value inRange =
+              arith::AndIOp::create(builder, location, aboveLow, belowHigh);
           valid = arith::AndIOp::create(
               builder, location, valid,
               arith::AndIOp::create(builder, location, known, inRange));

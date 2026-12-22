@@ -390,12 +390,12 @@ FailureOr<Value> UnitLowering::formatAssignmentPattern(Value value,
                       builder, location, builder.getI1Type(), element,
                       sim::SimChandleNullOp::create(builder, location))
                       .getResult();
-      appendRendered(arith::SelectOp::create(
-          builder, location, isNull,
-          sim::SimStringLiteralOp::create(builder, location, stringType,
-                                          "null"),
-          sim::SimStringLiteralOp::create(builder, location, stringType,
-                                          event ? "event" : "chandle")));
+      Value nullText = sim::SimStringLiteralOp::create(builder, location,
+                                                       stringType, "null");
+      Value otherText = sim::SimStringLiteralOp::create(
+          builder, location, stringType, event ? "event" : "chandle");
+      appendRendered(arith::SelectOp::create(builder, location, isNull,
+                                             nullText, otherText));
       return success();
     }
     format.append("%p");

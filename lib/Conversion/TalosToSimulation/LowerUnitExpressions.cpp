@@ -6240,12 +6240,12 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
                 indexType, APInt(indexType.getWidth(),
                                  static_cast<uint64_t>(value), true)));
       };
-      Value valid = arith::AndIOp::create(
-          builder, location,
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
-                                position, bound(low)),
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
-                                position, bound(high)));
+      Value aboveLow = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::sge, position, bound(low));
+      Value belowHigh = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::sle, position, bound(high));
+      Value valid =
+          arith::AndIOp::create(builder, location, aboveLow, belowHigh);
       if (known)
         valid = arith::AndIOp::create(builder, location, valid, known);
       auto narrowed = convert(position, builder.getI64Type(), true, location);
