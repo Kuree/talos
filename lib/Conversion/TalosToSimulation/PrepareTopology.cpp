@@ -688,8 +688,11 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
     if (isWholeEvent(candidate))
       continue;
     // A computed actual cannot share one descriptor or cell. Retain a formal
-    // cell and executable propagation so handle replacement remains live.
+    // cell and executable propagation so handle replacement remains live. An
+    // event has no value for a net to resolve, so the formal is a cell also
+    // where the port is declared as a net.
     result.eventCellPaths.insert(candidate.internal);
+    result.valueInputPorts.insert(candidate.internal);
   }
   using EventDependents = llvm::StringMap<SmallVector<StringRef>>;
   auto addDependents = [](llvm::StringSet<> &paths,
