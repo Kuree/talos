@@ -1249,6 +1249,7 @@ bool DesignPreparation::freezeRandomizeContract(
                         classSymbols.lookup(rhs).getValue();
                });
     SmallVector<semantic::SVCallExpressionOp> alternatives;
+    SmallVector<Attribute> others;
     auto addAlternative = [&](FlatSymbolRefAttr dynamicClass) {
       auto alternative = cast<semantic::SVCallExpressionOp>(call->clone());
       SmallVector<Attribute> selections;
@@ -1256,14 +1257,19 @@ bool DesignPreparation::freezeRandomizeContract(
               sim::get<sim::metadata::RandomizeNestedPlans>(alternative))
         llvm::append_range(selections, existing);
       selections.push_back(sim::RandomNestedSelectionAttr::get(
-          context, field, selectionPath, dynamicClass));
+          context, field, selectionPath, dynamicClass,
+          others.empty() ? ArrayAttr{} : builder.getArrayAttr(others),
+          dispatchPath));
       sim::set<sim::metadata::RandomizeNestedPlans>(
           alternative, builder.getArrayAttr(selections));
       alternatives.push_back(alternative);
     };
-    for (semantic::SVClassTypeOp candidate : candidates)
-      addAlternative(FlatSymbolRefAttr::get(
-          context, classSymbols.lookup(candidate).getValue()));
+    for (semantic::SVClassTypeOp candidate : candidates) {
+      auto dynamicClass = FlatSymbolRefAttr::get(
+          context, classSymbols.lookup(candidate).getValue());
+      addAlternative(dynamicClass);
+      others.push_back(dynamicClass);
+    }
     addAlternative({});
     OpBuilder alternativeBuilder =
         OpBuilder::atBlockEnd(&call->getRegion(0).front());
@@ -1271,6 +1277,15 @@ bool DesignPreparation::freezeRandomizeContract(
       alternativeBuilder.insert(alternative);
       freezeRandomizeContract(alternative);
     }
+    // pre_randomize() of the receiver may assign the handles, so it runs before
+    // the first dispatch looks at their classes (18.6.2).
+    if (!sim::has<sim::metadata::RandomizeNestedPlans>(call))
+      for (semantic::SVCallExpressionOp alternative : alternatives)
+        for (semantic::SVCallExpressionOp plan : getRandomizePlans(alternative))
+          if (auto hook = sim::get<sim::metadata::RandomPreHook>(plan)) {
+            sim::set<sim::metadata::RandomPreHook>(call, hook);
+            sim::remove<sim::metadata::RandomPreHook>(plan);
+          }
     sim::mark<sim::metadata::RandomizeNestedDispatch>(call);
     sim::set<sim::metadata::RandomizeNestedDispatchField>(call, field);
     sim::set<sim::metadata::RandomizeNestedDispatchStorageType>(

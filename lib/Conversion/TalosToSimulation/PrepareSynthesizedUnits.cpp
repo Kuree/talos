@@ -403,9 +403,16 @@ void DesignPreparation::synthesizeCodeUnits() {
                       getNameStr()))
             path.print(stream);
           stream << '|';
-          if (Attribute selections =
+          // The other parts of a selection follow from these.
+          SmallVector<Attribute> selections;
+          if (auto plans =
                   sim::get<sim::metadata::RandomizeNestedPlans>(alternative))
-            selections.print(stream);
+            for (auto plan : plans.getAsRange<sim::RandomNestedSelectionAttr>())
+              selections.push_back(sim::RandomNestedSelectionAttr::get(
+                  plan.getContext(), plan.getField(), plan.getPath(),
+                  plan.getTarget(), ArrayAttr{}, ArrayAttr{}));
+          if (!selections.empty())
+            ArrayAttr::get(call.getContext(), selections).print(stream);
         }
         sharedPlans[key].push_back({alternative, unit.function, depth});
       }

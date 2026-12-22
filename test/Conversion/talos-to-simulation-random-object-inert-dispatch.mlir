@@ -78,10 +78,10 @@ module {
 // A dynamic object with no rand state, constraints, or lifecycle hooks adds
 // neither a variable nor a predicate nor an observable call. It shares the
 // null/default branch instead of receiving a separate frozen plan.
-// PREPARED-DAG: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @__talos_class_s22_Parent_field_1, target = @__talos_class_s7_Active>]
-// PREPARED-DAG: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @__talos_class_s22_Parent_field_1, target = @__talos_class_s10_Constrained>]
-// PREPARED-DAG: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @__talos_class_s22_Parent_field_1, target = @__talos_class_s17_Hooked>]
-// PREPARED: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @__talos_class_s22_Parent_field_1>]
+// PREPARED-DAG: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @__talos_class_s22_Parent_field_1, target = @__talos_class_s7_Active, others = [@__talos_class_s10_Constrained, @__talos_class_s17_Hooked], steps = [#simulation.random_object_step<field = @__talos_class_s22_Parent_field_1, storage = <@__talos_class_s3_Base>>]>]
+// PREPARED-DAG: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @__talos_class_s22_Parent_field_1, target = @__talos_class_s10_Constrained, steps = [#simulation.random_object_step<field = @__talos_class_s22_Parent_field_1, storage = <@__talos_class_s3_Base>>]>]
+// PREPARED-DAG: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @__talos_class_s22_Parent_field_1, target = @__talos_class_s17_Hooked, others = [@__talos_class_s10_Constrained], steps = [#simulation.random_object_step<field = @__talos_class_s22_Parent_field_1, storage = <@__talos_class_s3_Base>>]>]
+// PREPARED: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @__talos_class_s22_Parent_field_1, others = [@__talos_class_s10_Constrained, @__talos_class_s17_Hooked, @__talos_class_s7_Active], steps = [#simulation.random_object_step<field = @__talos_class_s22_Parent_field_1, storage = <@__talos_class_s3_Base>>]>]
 
 // LOWERED-LABEL: simulation.func private @{{unit_[0-9]+}}{{.*}}simulation.hierarchical_name = "top"
 // LOWERED-DAG: simulation.class.is_instance {{.*}} is @__talos_class_s7_Active

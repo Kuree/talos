@@ -58,6 +58,9 @@ private:
   mlir::LogicalResult planProperties();
   // Nested random objects: their hooks, and the constraints of null ones.
   mlir::LogicalResult planNestedObjects();
+  // Stops the simulation if a pre_randomize() of a contained object has changed
+  // the class of an object that a dispatch selected this plan for.
+  mlir::LogicalResult checkNestedSelections();
   // Constraint modes and runtime element plans.
   mlir::LogicalResult planElements();
   // Random streams and property domains.

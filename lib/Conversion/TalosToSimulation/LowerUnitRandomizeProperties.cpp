@@ -730,6 +730,89 @@ Value RandomizeLowering::constantLike(Value exemplar, uint64_t value) {
       builder.getIntegerAttr(type, APInt(type.getWidth(), value)));
 }
 
+LogicalResult RandomizeLowering::checkNestedSelections() {
+  auto plans = sim::get<sim::metadata::RandomizeNestedPlans>(op);
+  if (!plans ||
+      llvm::none_of(nestedHooks.getAsRange<sim::RandomNestedHooksAttr>(),
+                    [](sim::RandomNestedHooksAttr hooks) {
+                      return static_cast<bool>(hooks.getPre());
+                    }))
+    return success();
+  Value unchanged = arith::ConstantOp::create(
+      builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+  auto isInstance = [&](Value object, FlatSymbolRefAttr classSymbol) -> Value {
+    return sim::SimClassIsInstanceOp::create(builder, location, object,
+                                             classSymbol);
+  };
+  for (auto plan : plans.getAsRange<sim::RandomNestedSelectionAttr>()) {
+    // The dispatch chose the plan of the first class that the object is an
+    // instance of, or the last plan for null and every other object.
+    ArrayAttr steps = plan.getSteps();
+    if (!steps || steps.empty()) {
+      emitError(location) << "nested randomize selection has no object path";
+      return failure();
+    }
+    auto falseValue = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+    Block *merge = unit.addBlock();
+    Value matches = merge->addArgument(builder.getI1Type(), location);
+    Value object = receiver;
+    for (auto step : steps.getAsRange<sim::RandomObjectStepAttr>()) {
+      FailureOr<Value> loaded = unit.loadRandomObject(
+          object, RandomObjectSlot(step), step.getStorage(), location);
+      if (failed(loaded))
+        return failure();
+      object = *loaded;
+      Value isNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), object);
+      Value nullMatches =
+          arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                    builder.getBoolAttr(!plan.getTarget()));
+      Block *present = unit.addBlock();
+      cf::CondBranchOp::create(builder, location, isNull, merge,
+                               ValueRange{nullMatches}, present, ValueRange{});
+      unit.setCurrent(present);
+      sim::ClassHandleType concrete = step.getConcrete();
+      if (!concrete || object.getType() == concrete)
+        continue;
+      // The selection of this object is checked on its own.
+      Block *castBlock = unit.addBlock();
+      cf::CondBranchOp::create(
+          builder, location,
+          isInstance(object, cast<FlatSymbolRefAttr>(concrete.getClassName())),
+          castBlock, ValueRange{}, merge, ValueRange{falseValue});
+      unit.setCurrent(castBlock);
+      object = sim::SimClassCastOp::create(builder, location, concrete, object);
+    }
+    Value selected = falseValue;
+    if (ArrayAttr others = plan.getOthers())
+      for (auto other : others.getAsRange<FlatSymbolRefAttr>())
+        selected = arith::OrIOp::create(builder, location, selected,
+                                        isInstance(object, other));
+    selected = arith::XOrIOp::create(
+        builder, location, selected,
+        arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                  builder.getBoolAttr(true)));
+    if (plan.getTarget())
+      selected = arith::AndIOp::create(builder, location, selected,
+                                       isInstance(object, plan.getTarget()));
+    cf::BranchOp::create(builder, location, merge, ValueRange{selected});
+    unit.setCurrent(merge);
+    unchanged = arith::AndIOp::create(builder, location, unchanged, matches);
+  }
+  Block *changedBlock = unit.addBlock();
+  Block *continueBlock = unit.addBlock();
+  cf::CondBranchOp::create(builder, location, unchanged, continueBlock,
+                           ValueRange{}, changedBlock, ValueRange{});
+  unit.setCurrent(changedBlock);
+  if (failed(unit.emitRuntimeFatal(
+          location, "pre_randomize() of a contained random object changed the "
+                    "class of a random object of the same randomize() call")))
+    return failure();
+  unit.setCurrent(continueBlock);
+  return success();
+}
+
 LogicalResult RandomizeLowering::planNestedObjects() {
   for (auto guard :
        recursiveAliasGuards.getAsRange<sim::RandomAliasGuardAttr>()) {
@@ -991,6 +1074,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
     unit.setCurrent(mergeBlock);
     nestedHookRuntimes.push_back({hooks, object, callEnabled, objectID});
   }
+  if (failed(checkNestedSelections()))
+    return failure();
   nullNestedConstraintMask = constant64(0);
   for (auto constraints :
        nestedConstraintModes.getAsRange<sim::RandomNestedConstraintsAttr>()) {

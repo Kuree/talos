@@ -154,6 +154,10 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
   if (!receiverType)
     return failure();
 
+  if (failed(callHook(sim::get<sim::metadata::RandomPreHook>(op),
+                      *loweredReceiver)))
+    return failure();
+
   SmallVector<semantic::SVCallExpressionOp> alternatives;
   semantic::SVCallExpressionOp nullAlternative;
   auto getSelectedPlan = [&](semantic::SVCallExpressionOp alternative) {
@@ -550,20 +554,30 @@ void UnitLowering::recordRandomizeHookWrites(semantic::SVCallExpressionOp op) {
   // 18.6.2). The call writes only what the hooks of every class write.
   if (!isRandomizeAlternative(op)) {
     SmallVector<semantic::SVCallExpressionOp> plans = getRandomizePlans(op);
-    auto getWholeWrites = [](semantic::SVCallExpressionOp plan) {
+    // The calls that dispatch to a plan have hooks of their own.
+    auto getCalls = [&](semantic::SVCallExpressionOp plan) {
+      SmallVector<semantic::SVCallExpressionOp> calls{plan};
+      while (calls.back() != op)
+        calls.push_back(
+            calls.back()->getParentOfType<semantic::SVCallExpressionOp>());
+      return calls;
+    };
+    auto getWholeWrites = [&](semantic::SVCallExpressionOp plan) {
       llvm::DenseSet<Attribute> keys;
-      for (ArrayAttr whole :
-           {sim::get<sim::metadata::CalleeWholeWrittenCaptures>(plan),
-            sim::get<sim::metadata::CalleeVirtualInterfaceWholeWrites>(plan)})
-        if (whole)
-          keys.insert(whole.begin(), whole.end());
+      for (semantic::SVCallExpressionOp call : getCalls(plan))
+        for (ArrayAttr whole :
+             {sim::get<sim::metadata::CalleeWholeWrittenCaptures>(call),
+              sim::get<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call)})
+          if (whole)
+            keys.insert(whole.begin(), whole.end());
       return keys;
     };
     llvm::DenseSet<Attribute> certain = getWholeWrites(plans.front());
     for (semantic::SVCallExpressionOp plan : ArrayRef(plans).drop_front())
       llvm::set_intersect(certain, getWholeWrites(plan));
     if (!certain.empty())
-      recordCalleeWrites(plans.front(), CalleeKind::Method, location, &certain);
+      for (semantic::SVCallExpressionOp call : getCalls(plans.front()))
+        recordCalleeWrites(call, CalleeKind::Method, location, &certain);
   }
   recordCalleeWrites(op, CalleeKind::ConditionalMethod, location);
 }

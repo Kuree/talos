@@ -494,11 +494,15 @@ def SimRandomNestedSelectionAttr
     reached through `field` or the field symbols of `path`, is an instance of
     class `target`; without `target` the alternative handles a null object. In
     `path`, a `#simulation.random_array_element` follows the field symbol of an
-    array.
+    array. The target is no instance of the classes in `others`, whose
+    alternatives come first. `steps` is its path of
+    `#simulation.random_object_step`s, whose last one has no concrete class.
   }];
   let parameters = (ins "::mlir::FlatSymbolRefAttr":$field,
       OptionalParameter<"::mlir::ArrayAttr">:$path,
-      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$target);
+      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$target,
+      OptionalParameter<"::mlir::ArrayAttr">:$others,
+      OptionalParameter<"::mlir::ArrayAttr">:$steps);
   let assemblyFormat = "`<` struct(params) `>`";
 }
 

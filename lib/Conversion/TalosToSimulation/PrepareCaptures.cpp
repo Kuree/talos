@@ -1434,10 +1434,15 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             randomizeHooks[unit.source].emplace_back();
         for (semantic::SVCallExpressionOp plan : getRandomizePlans(call)) {
           SmallVector<Operation *> &hooks = classes.emplace_back();
-          for (auto hook : {sim::get<sim::metadata::RandomPreHook>(plan),
-                            sim::get<sim::metadata::RandomPostHook>(plan)})
-            if (Operation *source = findHook(hook))
-              hooks.push_back(source);
+          for (auto step = plan;;
+               step = step->getParentOfType<semantic::SVCallExpressionOp>()) {
+            for (auto hook : {sim::get<sim::metadata::RandomPreHook>(step),
+                              sim::get<sim::metadata::RandomPostHook>(step)})
+              if (Operation *source = findHook(hook))
+                hooks.push_back(source);
+            if (step == call)
+              break;
+          }
         }
       }
       if (auto nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(call))
