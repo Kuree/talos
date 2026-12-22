@@ -20,7 +20,7 @@ endmodule
 // CHECK: %[[EVENT:.*]] = simulation.event.null{{ *$}}
 // CHECK-NEXT: %[[CLASS:.*]] = simulation.class.null : !simulation.class_handle<@__talos_class_{{.*}}C>
 // CHECK-NEXT: %[[CHANDLE:.*]] = simulation.chandle.null
-// CHECK: %[[EVENTS:.*]] = simulation.aggregate.construct %[[EVENT]], %[[EVENT]] :
+// CHECK: %[[EVENTS:.*]] = simulation.aggregate.splat %[[EVENT]] :
 // CHECK-NEXT: simulation.aggregate.construct %[[EVENTS]], %[[CLASS]], %[[CHANDLE]], %{{.*}} :
 
 // CHECK-LABEL: simulation.func private @unit_

@@ -5346,26 +5346,31 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
         .getResult();
   }
   uint64_t elementCount = sim::getAggregateNumElements(*resultType);
-  auto constructElements = [&](ArrayRef<Value> elements) -> FailureOr<Value> {
+  // Whether elements of `type` may share one value. A managed element owns its
+  // object, so each one is built on its own.
+  auto isShareable = [](Type type) {
+    SmallVector<sim::ManagedHandleSlot> managedSlots;
+    return sim::getManagedHandleSlots(type, managedSlots) &&
+           managedSlots.empty();
+  };
+  auto constructAggregate = [&](Type type, ArrayRef<Value> elements) -> Value {
     // Preserve a homogeneous fixed-array pattern as one operation instead of
     // building a width-linear operand list and native OR chain. Managed and
     // direct floating-point elements retain aggregate.construct so ownership
     // and value representation remain explicit.
     if (!elements.empty() &&
-        isa<sim::PackedArrayType, sim::UnpackedArrayType>(*resultType) &&
+        isa<sim::PackedArrayType, sim::UnpackedArrayType>(type) &&
         llvm::all_equal(elements)) {
-      SmallVector<sim::ManagedHandleSlot> managedSlots;
       Type elementType = elements.front().getType();
-      if (!isa<FloatType>(elementType) &&
-          sim::getManagedHandleSlots(elementType, managedSlots) &&
-          managedSlots.empty())
-        return sim::SimAggregateSplatOp::create(builder, location, *resultType,
-                                                elements.front())
-            .getResult();
+      if (!isa<FloatType>(elementType) && isShareable(elementType))
+        return sim::SimAggregateSplatOp::create(builder, location, type,
+                                                elements.front());
     }
-    return sim::SimAggregateConstructOp::create(builder, location, *resultType,
-                                                elements)
-        .getResult();
+    return sim::SimAggregateConstructOp::create(builder, location, type,
+                                                elements);
+  };
+  auto constructElements = [&](ArrayRef<Value> elements) -> FailureOr<Value> {
+    return constructAggregate(*resultType, elements);
   };
   if (structured) {
     // IEEE 1800-2017 10.9.1 and 10.9.2 match a pattern's setters in a fixed
@@ -5473,8 +5478,19 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
     // through fixed arrays and structures and repeat the same selection. All
     // of this is resolved while lowering, so simulation sees only ordinary
     // aggregate construction.
-    std::function<FailureOr<Value>(Type)> materializeSetterElement;
-    materializeSetterElement = [&](Type elementType) -> FailureOr<Value> {
+    // An element type always selects the same setter, so its elements share one
+    // value where they may.
+    llvm::SmallDenseMap<Type, Value> sharedElements;
+    std::function<FailureOr<Value>(Type)> createSetterElement;
+    auto materializeSetterElement = [&](Type elementType) -> FailureOr<Value> {
+      if (Value shared = sharedElements.lookup(elementType))
+        return shared;
+      FailureOr<Value> value = createSetterElement(elementType);
+      if (succeeded(value) && isShareable(elementType))
+        sharedElements[elementType] = *value;
+      return value;
+    };
+    createSetterElement = [&](Type elementType) -> FailureOr<Value> {
       for (const LoweredTypeSetter &setter :
            llvm::reverse(loweredTypeSetters)) {
         if (setter.type != elementType)
@@ -5511,9 +5527,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
             return failure();
           nested.push_back(*value);
         }
-        return sim::SimAggregateConstructOp::create(builder, location,
-                                                    elementType, nested)
-            .getResult();
+        return constructAggregate(elementType, nested);
       }
 
       if (defaultNode && !nullDefault)
@@ -5528,6 +5542,26 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
                           << elementType << " unset";
       return failure();
     };
+
+    // A few index setters replace elements of a large array of the default, so
+    // that the operands do not grow with the array.
+    if (defaultNode && indexSetters != 0 && elementCount > 256 &&
+        indexSetters < elementCount / 64 &&
+        isa<sim::UnpackedArrayType>(*resultType)) {
+      Type elementType = sim::getAggregateElementType(*resultType, 0);
+      if (!isa<FloatType>(elementType) && isShareable(elementType)) {
+        FailureOr<Value> element = materializeSetterElement(elementType);
+        if (failed(element))
+          return failure();
+        Value result = sim::SimAggregateSplatOp::create(builder, location,
+                                                        *resultType, *element);
+        for (auto [index, value] : llvm::enumerate(elements))
+          if (value)
+            result = sim::SimAggregateInsertOp::create(
+                builder, location, *resultType, result, value, index);
+        return result;
+      }
+    }
 
     for (uint64_t index = 0; index != elementCount; ++index) {
       if (elements[index])
@@ -5589,10 +5623,18 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
     for (uint64_t repetition = 0; repetition < repetitions; ++repetition)
       for (auto [itemIndex, item] : llvm::enumerate(items)) {
         uint64_t elementIndex = elements.size();
+        Type elementType =
+            sim::getAggregateElementType(*resultType, elementIndex);
+        if (repetition != 0) {
+          Value previous = elements[elementIndex - items.size()];
+          if (previous.getType() == elementType && isShareable(elementType)) {
+            elements.push_back(previous);
+            continue;
+          }
+        }
         FailureOr<Value> converted =
-            convert(itemValues[itemIndex],
-                    sim::getAggregateElementType(*resultType, elementIndex),
-                    isSignedNode(item), getSemanticLocation(item));
+            convert(itemValues[itemIndex], elementType, isSignedNode(item),
+                    getSemanticLocation(item));
         if (failed(converted))
           return failure();
         elements.push_back(*converted);
