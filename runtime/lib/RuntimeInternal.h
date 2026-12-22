@@ -3632,6 +3632,8 @@ struct talos_rt_context {
   uint64_t liveProgramInstances = 0;
   bool programTrackingSeen = false;
   bool programTrackingSealed = false;
+  // All programs have ended; the $finish waits for the end of the time slot.
+  bool programFinishPending = false;
   // Mirrored as a full word for generated code, which keeps its address for
   // the context's lifetime: the periodic loop's control block and the eval
   // coordinator (talos_rt_v1_scheduler_termination_word) read it. Set by

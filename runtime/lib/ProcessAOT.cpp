@@ -110,6 +110,7 @@ bool nativeAOTTransientBoundaryClean(const talos_rt_context *context) {
 
 bool nativePeriodicAOTEnvironmentClean(const talos_rt_context *context) {
   if (!nativeAOTTransientBoundaryClean(context) ||
+      context->programFinishPending ||
       !context->nativeConditionalSignalWaiters.empty() ||
       !context->designConditionalSignalWaiters.empty())
     return false;

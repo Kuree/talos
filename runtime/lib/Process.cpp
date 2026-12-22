@@ -2312,13 +2312,14 @@ talos_rt_v1_process_instance_destroy(talos_rt_process_instance_v1 *instance) {
   return TALOS_RT_OK;
 }
 
+// The last program has ended, which calls $finish (IEEE 1800-2023 24.3). The
+// design still reacts to what the program did last: the scheduler makes the
+// request once the time slot has no other work.
 static void requestImplicitProgramFinishUnlocked(talos_rt_context *context) {
   if (!context->programTrackingSeen || !context->programTrackingSealed ||
-      context->liveProgramInstances != 0)
+      context->liveProgramInstances != 0 || context->schedulerRunningFinals)
     return;
-  context->schedulerFinishRequested.store(1, std::memory_order_relaxed);
-  context->nativePeriodicTerminationRequested = 1;
-  context->schedulerFinishVerbosity = 0;
+  context->programFinishPending = true;
 }
 
 void talos_rt_program_register_unlocked(talos_rt_context *context,
@@ -4775,8 +4776,8 @@ talos_rt_v1_scheduler_termination_requested(talos_rt_context *context) {
 extern "C" uint32_t *
 talos_rt_v1_scheduler_termination_word(talos_rt_context *context) {
   // IEEE 1800-2023 20.2/20.10/24.7: every finish/stop/fatal request
-  // (requestExplicitFinishUnlocked) and program completion
-  // (requestImplicitProgramFinishUnlocked) sets this word; the periodic loop
+  // (requestExplicitFinishUnlocked), also the one a program's end makes at
+  // the end of its time slot, sets this word; the periodic loop
   // receives the same address in its control block (termination_requested).
   return context ? &context->nativePeriodicTerminationRequested : nullptr;
 }
@@ -9004,6 +9005,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
             return context->schedulerStatus;
           if (triggered)
             continue;
+        }
+        if (context->programFinishPending && !options.stopBeforeNBA &&
+            options.completeNBABarrier == UINT32_MAX) {
+          context->programFinishPending = false;
+          requestExplicitFinishUnlocked(context, 0, TALOS_RT_OK);
+          continue;
         }
         if (context->staticNBASlowRootsPresent) {
           std::fill(context->staticNBASlowRoots.begin(),
