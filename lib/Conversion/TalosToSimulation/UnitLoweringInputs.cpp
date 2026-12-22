@@ -183,7 +183,6 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
       if (failed(owner))
         return WalkResult::advance();
       entry->second.owner = *owner;
-      uint64_t next = 0;
       for (unsigned index = 0; index < sim::getAggregateNumElements(type);
            ++index) {
         Type child = sim::getAggregateElementType(type, index);
@@ -197,43 +196,10 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
         }
         if (!element->second)
           break;
-        uint64_t offset = 0;
-        auto record = dyn_cast<sim::UnpackedStructType>(type);
-        auto unionType = dyn_cast<sim::UnpackedUnionType>(type);
-        if (record || (unionType && unionType.getIsTagged())) {
-          Attribute layoutAttr = record ? record.getLayout() : Attribute{};
-          if (auto layout =
-                  dyn_cast_or_null<sim::StorageLayoutAttr>(layoutAttr)) {
-            offset = layout.getOffsets()[index] * 8;
-          } else {
-            auto alignment = sim::getProvenanceAlignment(child);
-            if (!alignment || !*alignment ||
-                next > UINT64_MAX - (*alignment - 1))
-              break;
-            offset = llvm::alignTo(next, *alignment);
-            uint64_t span = element->second->bitWidth
-                                ? element->second->bitWidth
-                                : element->second->valueSize * 8;
-            if (auto tagged = dyn_cast<sim::UnpackedUnionType>(child);
-                tagged && tagged.getIsTagged()) {
-              uint64_t tagBits = llvm::Log2_64_Ceil(
-                  uint64_t{sim::getAggregateNumElements(child)} + 1);
-              if (span > UINT64_MAX - tagBits)
-                break;
-              span += tagBits;
-            }
-            if (span > UINT64_MAX - offset)
-              break;
-            next = offset + span;
-          }
-        } else {
-          // Packed fields carry their offset; unpacked unions overlap.
-          auto slice = sim::getAggregateProvenanceSubelement(type, index);
-          if (!slice)
-            break;
-          offset = slice->first;
-        }
-        entry->second.members.push_back({offset, element->second.get()});
+        auto slice = sim::getAggregateProvenanceSubelement(type, index);
+        if (!slice)
+          break;
+        entry->second.members.push_back({slice->first, element->second.get()});
       }
     }
     if (auto group = dyn_cast<ir::SVCovergroupTypeOp>(operation)) {
