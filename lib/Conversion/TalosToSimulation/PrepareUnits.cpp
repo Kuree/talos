@@ -428,14 +428,16 @@ static LogicalResult validateBackgroundFunctionCallers(
 }
 
 /// Whether a $monitor argument of this type, which is no scalar, is watched by
-/// comparing it with a copy of the displayed value. A real is not, because a
-/// NaN differs from itself, nor is a fixed array too long to compare element by
-/// element in line.
+/// comparing it with a copy of the displayed value. An aggregate with too many
+/// different members to compare them in line is not.
 static bool comparesWithDisplayed(Type type, unsigned &budget) {
   if (budget == 0)
     return false;
   --budget;
-  if (isa<sim::StringType, sim::ClassHandleType>(type) ||
+  if (isa<sim::StringType, sim::ClassHandleType, FloatType, sim::EventType,
+          sim::ChandleType, sim::VirtualInterfaceType, sim::ProcessType,
+          sim::SemaphoreType, sim::MailboxType, sim::CovergroupHandleType>(
+          type) ||
       sim::getPackedScalarType(type))
     return true;
   if (auto array = dyn_cast<sim::DynamicArrayType>(type))
@@ -444,10 +446,14 @@ static bool comparesWithDisplayed(Type type, unsigned &budget) {
     return comparesWithDisplayed(queue.getElementType(), budget);
   if (auto array = dyn_cast<sim::AssocArrayType>(type))
     return comparesWithDisplayed(array.getElementType(), budget);
-  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type))
+  if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType,
+           sim::UnpackedUnionType>(type))
     return false;
-  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
-       index != count; ++index)
+  unsigned count = sim::getAggregateNumElements(type);
+  // A longer array is compared in a loop.
+  if (isa<sim::UnpackedArrayType>(type) && count > maxInlineComparedElements)
+    count = 1;
+  for (unsigned index = 0; index != count; ++index)
     if (!comparesWithDisplayed(sim::getAggregateElementType(type, index),
                                budget))
       return false;

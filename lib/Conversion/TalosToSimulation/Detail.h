@@ -134,6 +134,9 @@ enum class ObserverResult : uint32_t {
   Differs,
 };
 
+/// The longest fixed array that such an evaluator compares without a loop.
+inline constexpr unsigned maxInlineComparedElements = 8;
+
 /// The path that binds the displayed value in such an evaluator.
 inline constexpr ::llvm::StringLiteral displayedValuePath = "$displayed";
 

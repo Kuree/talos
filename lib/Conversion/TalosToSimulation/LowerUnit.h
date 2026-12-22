@@ -1958,6 +1958,9 @@ private:
   ::llvm::StringMap<uint64_t> assertionControlIDs;
   ::mlir::SmallVector<MonitorObservation> monitorObservations;
   bool monitorObservationComplete = false;
+  /// Whether conditionalEqual compares a value with an earlier one of the same
+  /// expression, to find a change.
+  bool comparesForChange = false;
   uint64_t nextForkOrdinal = 0;
   /// The code-unit ID of a process outlined from source code with the prepared
   /// `id`. A randsequence production is lowered once for each of its uses, so

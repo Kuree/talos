@@ -1415,10 +1415,19 @@ FailureOr<Value> UnitLowering::conditionalEqual(Value lhs, Value rhs, Type type,
                                  *left, *right)
         .getResult();
   }
-  if (isa<FloatType>(type))
-    return arith::CmpFOp::create(builder, location, arith::CmpFPredicate::OEQ,
-                                 lhs, rhs)
-        .getResult();
+  if (auto real = dyn_cast<FloatType>(type)) {
+    Value equal = arith::CmpFOp::create(builder, location,
+                                        arith::CmpFPredicate::OEQ, lhs, rhs);
+    if (!comparesForChange)
+      return equal;
+    // A NaN differs from itself, but one that stays is no change.
+    Type bits = builder.getIntegerType(real.getWidth());
+    Value left = arith::BitcastOp::create(builder, location, bits, lhs);
+    Value right = arith::BitcastOp::create(builder, location, bits, rhs);
+    Value same = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::eq, left, right);
+    return arith::OrIOp::create(builder, location, equal, same).getResult();
+  }
   if (isa<sim::StringType>(type)) {
     Value compared =
         sim::SimStringCompareOp::create(builder, location, builder.getI32Type(),
@@ -1663,9 +1672,48 @@ FailureOr<Value> UnitLowering::conditionalEqual(Value lhs, Value rhs, Type type,
   if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType>(type))
     return falseValue();
 
+  unsigned count = sim::getAggregateNumElements(type);
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
+      array && comparesForChange && count > maxInlineComparedElements) {
+    Type elementType = array.getElementType();
+    Type indexType = builder.getI64Type();
+    Block *loop = addBlock();
+    Block *body = addBlock();
+    Block *result = addBlock();
+    loop->addArgument(indexType, location);
+    result->addArgument(builder.getI1Type(), location);
+    Value first = arith::ConstantIntOp::create(
+        builder, location, std::min(array.getLeft(), array.getRight()), 64);
+    Value last = arith::ConstantIntOp::create(
+        builder, location, std::max(array.getLeft(), array.getRight()), 64);
+    Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
+    Value trueValue = arith::ConstantIntOp::create(builder, location, 1, 1);
+    cf::BranchOp::create(builder, location, loop, ValueRange{first});
+    setCurrent(loop);
+    Value index = loop->getArgument(0);
+    Value more = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::sle, index, last);
+    cf::CondBranchOp::create(builder, location, more, body, ValueRange{},
+                             result, ValueRange{trueValue});
+    setCurrent(body);
+    Value left = sim::SimArrayDynExtractOp::create(builder, location,
+                                                   elementType, lhs, index);
+    Value right = sim::SimArrayDynExtractOp::create(builder, location,
+                                                    elementType, rhs, index);
+    FailureOr<Value> elementEqual =
+        conditionalEqual(left, right, elementType, location, caseEquality);
+    if (failed(elementEqual))
+      return failure();
+    Value next = arith::AddIOp::create(builder, location, index, one);
+    cf::CondBranchOp::create(builder, location, *elementEqual, loop,
+                             ValueRange{next}, result,
+                             ValueRange{*elementEqual});
+    setCurrent(result);
+    return result->getArgument(0);
+  }
+
   Value equal = arith::ConstantOp::create(
       builder, location, builder.getI1Type(), builder.getBoolAttr(true));
-  unsigned count = sim::getAggregateNumElements(type);
   for (unsigned index = 0; index < count; ++index) {
     Type elementType = sim::getAggregateElementType(type, index);
     if (!elementType)

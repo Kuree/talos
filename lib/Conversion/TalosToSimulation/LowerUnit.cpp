@@ -7726,6 +7726,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         function.emitError("observer has no displayed value to compare with");
         return failure();
       }
+      llvm::SaveAndRestore change(comparesForChange, true);
       FailureOr<Value> equal =
           conditionalEqual(*result, displayed, (*result).getType(),
                            function.getLoc(), /*caseEquality=*/true);
