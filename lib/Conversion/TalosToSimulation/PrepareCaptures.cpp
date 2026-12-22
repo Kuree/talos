@@ -1574,6 +1574,51 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       if (overridden != semanticSymbols.end())
         virtualOverrideEdges.emplace_back(method, overridden->second);
     }
+  // A call through an interface class reaches the method of the same name that
+  // the object's class declares or inherits (IEEE 1800-2023 8.26), which names
+  // no overridden method for the interface's prototype.
+  auto resolveClassType = [&](Type type) {
+    auto handle = dyn_cast<semantic::ClassHandleType>(type);
+    return handle ? classesBySymbol.lookup(
+                        handle.getClassName().getLeafReference())
+                  : semantic::SVClassTypeOp{};
+  };
+  for (semantic::SVClassTypeOp classType : classSources) {
+    if (classType.getIsInterface())
+      continue;
+    llvm::SetVector<Operation *> interfaces;
+    SmallVector<semantic::SVClassTypeOp> bases;
+    auto addInterfaces = [&](semantic::SVClassTypeOp source) {
+      for (Attribute attribute : source.getImplementedInterfaces())
+        if (auto type = dyn_cast<TypeAttr>(attribute))
+          if (semantic::SVClassTypeOp interface =
+                  resolveClassType(type.getValue()))
+            interfaces.insert(interface);
+    };
+    for (semantic::SVClassTypeOp current = classType; current;) {
+      bases.push_back(current);
+      addInterfaces(current);
+      std::optional<Type> base = current.getBaseClass();
+      current = base ? resolveClassType(*base) : semantic::SVClassTypeOp{};
+    }
+    if (interfaces.empty())
+      continue;
+    llvm::StringMap<Operation *> methods;
+    for (semantic::SVClassTypeOp base : bases)
+      for (Operation *child : getChildren(base))
+        if (semantic::SVSubroutineSymbolOp method = getClassMethod(child))
+          methods.try_emplace(method.getName().value_or(""), method);
+    // An interface class lists the interface classes it extends.
+    for (size_t index = 0; index < interfaces.size(); ++index) {
+      auto interface = cast<semantic::SVClassTypeOp>(interfaces[index]);
+      addInterfaces(interface);
+      for (Operation *child : getChildren(interface))
+        if (semantic::SVSubroutineSymbolOp prototype = getClassMethod(child))
+          if (Operation *method =
+                  methods.lookup(prototype.getName().value_or("")))
+            virtualOverrideEdges.emplace_back(method, prototype);
+    }
+  }
 
   for (const PreparedUnit &unit : analysisUnits.units)
     if (unit.entryKind == sim::EntryKind::Function ||
