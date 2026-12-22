@@ -475,12 +475,12 @@ SimulationScheduleAnalysis::compute(ModuleOp module) {
 }
 
 // The rank of a spawned helper would otherwise follow its symbol name. One
-// common rank leaves the order of ready helpers to their creation order.
+// common rank leaves the order of ready helpers to their creation order. One
+// function needs it too: a process that starts and one that resumes from its
+// wait may both be ready.
 static void equalizeRanks(ArrayRef<sim::SimFuncOp> helpers,
                           DenseMap<Operation *, uint32_t> &entries,
                           DenseMap<Block *, uint32_t> &blocks) {
-  if (helpers.size() < 2)
-    return;
   uint32_t common = std::numeric_limits<uint32_t>::max();
   for (sim::SimFuncOp function : helpers) {
     common = std::min(common, entries.lookup(function.getOperation()));
