@@ -21,7 +21,9 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetOperations.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <limits>
 #include <optional>
@@ -104,6 +106,179 @@ RandomizeLowering::lowerSharedHelper(semantic::SVCallExpressionOp alternative,
   auto invocation = sim::SimClassDirectCallOp::create(
       builder, location, TypeRange{resultType}, helper, loweredReceiver,
       arguments);
+  if (failed(unit.emitTerminationPoll(location)))
+    return failure();
+  return invocation.getResult(0);
+}
+
+FailureOr<Value>
+RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
+                                    Value loweredReceiver, Type resultType) {
+  if (sim::has<sim::metadata::RandomizeHelper>(alternative))
+    return lowerSharedHelper(alternative, loweredReceiver, resultType);
+  // An array of objects needs a plan for each combination of the classes of its
+  // elements. The time and memory of the passes on one function grow faster
+  // than its size, so that each plan gets a function of its own.
+  auto plans = sim::get<sim::metadata::RandomizeNestedPlans>(alternative);
+  auto selectsElement = [](sim::RandomNestedSelectionAttr plan) {
+    return plan.getPath() &&
+           llvm::any_of(plan.getPath(),
+                        llvm::IsaPred<sim::RandomArrayElementAttr>);
+  };
+  // A plan stays where what it reads is watched, as in an event control or an
+  // always_comb procedure: the values to watch are those of this function.
+  bool watchesReads = unit.observedDependencies ||
+                      function.getEntryKind() == sim::EntryKind::Observer;
+  if (!plans || !sim::has<sim::metadata::Randomize>(alternative) ||
+      llvm::none_of(plans.getAsRange<sim::RandomNestedSelectionAttr>(),
+                    selectsElement) ||
+      watchesReads)
+    return unit.lowerRandomize(alternative, loweredReceiver);
+  Block *caller = current;
+  Block *plan = unit.addBlock();
+  unit.setCurrent(plan);
+  FailureOr<Value> result = failure();
+  {
+    llvm::SaveAndRestore<Type> outlined(unit.randomPlanResult, resultType);
+    result = unit.lowerRandomize(alternative, loweredReceiver);
+  }
+  if (failed(result))
+    return failure();
+  return outlinePlan(caller, plan, *result);
+}
+
+FailureOr<Value> RandomizeLowering::outlinePlan(Block *caller, Block *plan,
+                                                Value result) {
+  Block *last = current;
+  Region &body = function.getBody();
+  llvm::SmallPtrSet<Block *, 16> inside;
+  for (Block &block : llvm::make_range(plan->getIterator(), body.end()))
+    inside.insert(&block);
+  // A constant is repeated, and any other value from outside an argument.
+  auto isRepeated = [](Value value) {
+    Operation *definition = value.getDefiningOp();
+    return definition && definition->getNumOperands() == 0 &&
+           definition->hasTrait<OpTrait::ConstantLike>();
+  };
+  auto isArgumentType = [](Type type) {
+    return isa<sim::RefType, sim::ArgumentRefType, sim::NetType,
+               sim::DriverType, sim::EventType, sim::ProcessType,
+               sim::ManagedRefType, IntegerType, sim::LogicType, sim::TimeType,
+               sim::VirtualInterfaceType, sim::ChandleType, FloatType>(type) ||
+           sim::isManagedHandleType(type) || sim::isAggregateType(type);
+  };
+  Value context = body.front().getArgument(0);
+  llvm::SetVector<Value> captures;
+  SmallVector<sim::SimReturnOp> exits;
+  bool closed = true;
+  for (Block &block : llvm::make_range(plan->getIterator(), body.end())) {
+    auto isInsideBlock = [&](Block *other) { return inside.contains(other); };
+    closed &= llvm::all_of(block.getPredecessors(), isInsideBlock) &&
+              llvm::all_of(block.getSuccessors(), isInsideBlock);
+    block.walk([&](Operation *op) {
+      if (auto exit = dyn_cast<sim::SimReturnOp>(op))
+        exits.push_back(exit);
+      for (Value operand : op->getOperands()) {
+        if (operand == context ||
+            inside.contains(
+                body.findAncestorBlockInRegion(*operand.getParentBlock())))
+          continue;
+        closed &= isRepeated(operand) || isArgumentType(operand.getType());
+        captures.insert(operand);
+      }
+    });
+  }
+  if (!closed) {
+    // The plan stays in this function, whose exits are its own.
+    unit.setCurrent(caller);
+    cf::BranchOp::create(builder, location, plan);
+    for (sim::SimReturnOp exit : exits) {
+      unit.setCurrent(exit->getBlock());
+      Location exitLocation = exit.getLoc();
+      exit.erase();
+      if (failed(unit.emitFunctionReturn(exitLocation, std::nullopt, false,
+                                         /*emitBlockEventEnd=*/false)))
+        return failure();
+    }
+    unit.setCurrent(last);
+    return result;
+  }
+
+  MLIRContext *mlirContext = function.getContext();
+  std::string suffix =
+      (Twine(".$randomize.") + Twine(unit.nextRandomPlanOrdinal++)).str();
+  auto [scopeID, parentHierarchy] = unit.getCodeUnit();
+  std::string symbol = (Twine(function.getSymName()) + suffix).str();
+  std::string hierarchy = (Twine(parentHierarchy) + suffix).str();
+  uint64_t codeUnitID = stableCodeUnitID(symbol);
+  OpBuilder outlineBuilder = unit.getOutlineBuilder();
+  sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Function,
+      outlineBuilder.getStringAttr(hierarchy),
+      outlineBuilder.getStringAttr("object randomization plan"), UnitAttr{});
+  SmallVector<NamedAttribute> attributes{
+      sim::named<sim::metadata::Bindings>(outlineBuilder.getArrayAttr({})),
+      outlineBuilder.getNamedAttr("code_unit_id",
+                                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
+      outlineBuilder.getNamedAttr(
+          "home_region",
+          sim::EventRegionAttr::get(mlirContext, sim::EventRegion::Active)),
+      outlineBuilder.getNamedAttr(
+          "domain", sim::ExecutionDomainAttr::get(
+                        mlirContext, sim::ExecutionDomain::Design)),
+      sim::named<sim::metadata::HierarchicalName>(
+          outlineBuilder.getStringAttr(hierarchy))};
+  for (StringRef name : {sim::metadata::DelayScale::getNameStr(),
+                         sim::metadata::DelayQuantum::getNameStr()})
+    if (Attribute attribute = function->getAttr(name))
+      attributes.push_back(outlineBuilder.getNamedAttr(name, attribute));
+  SmallVector<Value> arguments{context};
+  SmallVector<DictionaryAttr> argumentAttrs{
+      captureMetadata(outlineBuilder, sim::CaptureKind::Context)};
+  for (Value capture : captures) {
+    if (isRepeated(capture))
+      continue;
+    auto argument = dyn_cast<BlockArgument>(capture);
+    arguments.push_back(capture);
+    argumentAttrs.push_back(
+        argument && argument.getOwner() == &body.front()
+            ? function.getArgAttrDict(argument.getArgNumber())
+            : captureMetadata(outlineBuilder, sim::CaptureKind::Formal));
+  }
+  auto outlined = sim::SimFuncOp::create(
+      outlineBuilder, location, symbol,
+      FunctionType::get(mlirContext, ValueRange(arguments).getTypes(),
+                        {result.getType()}),
+      sim::EntryKind::Function, attributes, argumentAttrs);
+  SymbolTable::setSymbolVisibility(outlined, SymbolTable::Visibility::Private);
+  sim::mark<sim::metadata::Lowered>(outlined);
+
+  sim::SimReturnOp::create(builder, location, result);
+  Block &entry = outlined.getBody().front();
+  outlined.getBody().getBlocks().splice(outlined.getBody().end(),
+                                        body.getBlocks(), plan->getIterator(),
+                                        body.end());
+  auto isInside = [&](OpOperand &use) {
+    return outlined->isAncestor(use.getOwner());
+  };
+  OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
+  for (Value capture : captures)
+    if (isRepeated(capture)) {
+      Operation *repeated = entryBuilder.clone(*capture.getDefiningOp());
+      capture.replaceUsesWithIf(
+          repeated->getResult(cast<OpResult>(capture).getResultNumber()),
+          isInside);
+    }
+  for (auto [argument, parameter] :
+       llvm::zip_equal(arguments, entry.getArguments()))
+    argument.replaceUsesWithIf(parameter, isInside);
+  cf::BranchOp::create(entryBuilder, location, plan);
+
+  unit.setCurrent(caller);
+  auto invocation =
+      sim::SimCallOp::create(builder, location, TypeRange{result.getType()},
+                             FlatSymbolRefAttr::get(outlined.getSymNameAttr()),
+                             arguments, ArrayAttr{}, ArrayAttr{});
   if (failed(unit.emitTerminationPoll(location)))
     return failure();
   return invocation.getResult(0);
@@ -252,9 +427,7 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
                            nonNullBlock, ValueRange{});
   unit.setCurrent(nullBlock);
   FailureOr<Value> nullResult =
-      sim::has<sim::metadata::RandomizeHelper>(nullAlternative)
-          ? lowerSharedHelper(nullAlternative, *loweredReceiver, *resultType)
-          : unit.lowerRandomize(nullAlternative, *loweredReceiver);
+      lowerAlternative(nullAlternative, *loweredReceiver, *resultType);
   if (failed(nullResult))
     return failure();
   cf::BranchOp::create(builder, location, done, ValueRange{*nullResult});
@@ -275,9 +448,7 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
                              next, ValueRange{});
     unit.setCurrent(selected);
     FailureOr<Value> result =
-        sim::has<sim::metadata::RandomizeHelper>(alternative)
-            ? lowerSharedHelper(alternative, *loweredReceiver, *resultType)
-            : unit.lowerRandomize(alternative, *loweredReceiver);
+        lowerAlternative(alternative, *loweredReceiver, *resultType);
     if (failed(result))
       return failure();
     cf::BranchOp::create(builder, location, done, ValueRange{*result});
@@ -335,9 +506,7 @@ FailureOr<Value> RandomizeLowering::lowerDispatch() {
                              next, ValueRange{});
     unit.setCurrent(selected);
     FailureOr<Value> result =
-        sim::has<sim::metadata::RandomizeHelper>(alternative)
-            ? lowerSharedHelper(alternative, *loweredReceiver, *resultType)
-            : unit.lowerRandomize(alternative, *loweredReceiver);
+        lowerAlternative(alternative, *loweredReceiver, *resultType);
     if (failed(result))
       return failure();
     cf::BranchOp::create(builder, location, done, ValueRange{*result});

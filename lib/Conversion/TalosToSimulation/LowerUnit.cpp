@@ -4208,7 +4208,11 @@ LogicalResult UnitLowering::emitTerminationPoll(Location location) {
   cf::CondBranchOp::create(builder, location, requested, terminate,
                            ValueRange{}, resume, ValueRange{});
   setCurrent(terminate);
-  if (function.getEntryKind() == sim::EntryKind::Observer) {
+  if (randomPlanResult) {
+    sim::SimReturnOp::create(
+        builder, location,
+        createDefaultValue(builder, location, randomPlanResult));
+  } else if (function.getEntryKind() == sim::EntryKind::Observer) {
     SmallVector<Value> results;
     for (Type type : function.getFunctionType().getResults()) {
       Value result = createDefaultValue(builder, location, type);
@@ -4263,7 +4267,10 @@ LogicalResult UnitLowering::emitRuntimeFatal(Location location,
   // timing observers are value-returning code units rather than semantic
   // functions, so emitFunctionReturn would otherwise choose a void return.
   SmallVector<Value> defaults;
-  for (Type type : function.getFunctionType().getResults()) {
+  SmallVector<Type> resultTypes(function.getFunctionType().getResults());
+  if (randomPlanResult)
+    resultTypes.assign(1, randomPlanResult);
+  for (Type type : resultTypes) {
     Value value = createDefaultValue(builder, location, type);
     if (!value) {
       function.emitError() << "cannot materialize fatal-path result for type "

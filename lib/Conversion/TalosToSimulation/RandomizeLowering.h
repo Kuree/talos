@@ -52,6 +52,14 @@ private:
   mlir::FailureOr<mlir::Value> lowerNestedDispatch();
   // A call dispatched on the receiver's class.
   mlir::FailureOr<mlir::Value> lowerDispatch();
+  // One alternative of a dispatched call.
+  mlir::FailureOr<mlir::Value>
+  lowerAlternative(semantic::SVCallExpressionOp alternative,
+                   mlir::Value loweredReceiver, mlir::Type resultType);
+  // Moves the blocks from `plan` to the end of the function, which compute
+  // `result`, into a function of their own and calls it at the end of `caller`.
+  mlir::FailureOr<mlir::Value>
+  outlinePlan(mlir::Block *caller, mlir::Block *plan, mlir::Value result);
   // The call's metadata, receiver and constraint template.
   mlir::LogicalResult readCallMetadata();
   // Randomize hooks and the planned random properties.

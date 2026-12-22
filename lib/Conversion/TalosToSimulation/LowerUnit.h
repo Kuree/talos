@@ -2028,6 +2028,11 @@ private:
   /// expression, to find a change.
   bool comparesForChange = false;
   uint64_t nextForkOrdinal = 0;
+  uint64_t nextRandomPlanOrdinal = 0;
+  /// The result type of the randomize() plan being lowered for a function of
+  /// its own. An early exit returns its default value to the caller, which
+  /// polls for termination itself.
+  ::mlir::Type randomPlanResult;
   /// The code-unit ID of a process outlined from source code with the prepared
   /// `id`. A randsequence production is lowered once for each of its uses, so
   /// a later use gets a hierarchy and an ID of its own.
