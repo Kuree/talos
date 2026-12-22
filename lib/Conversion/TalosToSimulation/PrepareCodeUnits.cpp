@@ -662,7 +662,8 @@ void DesignPreparation::materializeCodeUnits() {
           context, builder.getStringAttr(value.path), argument,
           sim::UnitArgumentKind::Direct, /*copyOut=*/false, IntegerAttr{},
           /*copyIn=*/true));
-      if (value.path != displayedValuePath)
+      if (value.path != displayedValuePath && value.path != latestValuePath &&
+          value.path != flippedBitPath)
         observerThisArgument = argument;
     }
 
@@ -894,7 +895,8 @@ void DesignPreparation::materializeCodeUnits() {
       Type resultType;
       if (unit.observerResult == ObserverResult::Truth ||
           unit.observerResult == ObserverResult::Event ||
-          unit.observerResult == ObserverResult::Differs) {
+          unit.observerResult == ObserverResult::Differs ||
+          unit.observerResult == ObserverResult::Flips) {
         resultType = builder.getI1Type();
       } else if (unit.observerResult == ObserverResult::NetDelay) {
         resultType = builder.getIntegerType(3 * 64);
@@ -911,13 +913,8 @@ void DesignPreparation::materializeCodeUnits() {
                          ? *normalized
                          : sim::getPackedScalarType(*normalized);
         if (!resultType) {
-          if (isa<sim::StringType>(*normalized))
-            emitError(getSemanticLocation(unit.source))
-                << "an event expression with a string value and an iff "
-                   "condition is not supported";
-          else
-            emitError(getSemanticLocation(unit.source))
-                << "observer expression does not have a packed scalar result";
+          emitError(getSemanticLocation(unit.source))
+              << "observer expression does not have a packed scalar result";
           invalid = true;
           continue;
         }

@@ -1092,6 +1092,7 @@ private:
   /// Whether the observer of `expression` tells that its value differs from a
   /// given one, instead of its value.
   static bool observesDifference(::mlir::Operation *expression);
+  static bool observesFlips(::mlir::Operation *expression);
   /// Binds such an observer. It compares with a copy of `current`.
   ::mlir::FailureOr<::mlir::Value>
   bindDifferenceObserver(::mlir::Operation *expression, ::mlir::Value current,

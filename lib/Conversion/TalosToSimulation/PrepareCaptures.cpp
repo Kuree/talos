@@ -826,6 +826,19 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           result.observerValues[unit.source].push_back(
               {displayedValuePath.str(), getDisplayedValueType(*type)});
       }
+      if (unit.observerResult == ObserverResult::Flips) {
+        FailureOr<Type> type = getNormalizedSemanticType(unit.source);
+        MLIRContext *context = unit.source->getContext();
+        if (failed(type)) {
+          invalid = true;
+        } else {
+          result.observerValues[unit.source].push_back(
+              {latestValuePath.str(), sim::RefType::get(context, *type)});
+          result.observerValues[unit.source].push_back(
+              {flippedBitPath.str(),
+               sim::RefType::get(context, IntegerType::get(context, 1))});
+        }
+      }
     }
     auto qualifiedAutomaticPath =
         [&](StringRef path, SymbolRefAttr reference,

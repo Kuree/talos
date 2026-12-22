@@ -153,6 +153,9 @@ enum class ObserverResult : uint32_t {
   NetDelay,
   /// Whether the value differs from the displayed one, which it is given.
   Differs,
+  /// A bit that flips when the value changes. The evaluator keeps the bit and
+  /// the latest value in two variables that it is given.
+  Flips,
 };
 
 /// The longest fixed array that such an evaluator compares without a loop.
@@ -160,6 +163,10 @@ inline constexpr unsigned maxInlineComparedElements = 8;
 
 /// The path that binds the displayed value in such an evaluator.
 inline constexpr ::llvm::StringLiteral displayedValuePath = "$displayed";
+
+/// The paths that bind the variables of a `Flips` evaluator.
+inline constexpr ::llvm::StringLiteral latestValuePath = "$latest";
+inline constexpr ::llvm::StringLiteral flippedBitPath = "$flipped";
 
 /// The type of that binding: a container is given as it is, and any other
 /// value as the one element of a dynamic array.
@@ -286,6 +293,8 @@ parseObserverResult(::mlir::IntegerAttr attribute) {
     return ObserverResult::NetDelay;
   case static_cast<uint32_t>(ObserverResult::Differs):
     return ObserverResult::Differs;
+  case static_cast<uint32_t>(ObserverResult::Flips):
+    return ObserverResult::Flips;
   default:
     return std::nullopt;
   }

@@ -1324,12 +1324,12 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
         sim::set<sim::metadata::ObserverCoercedType>(
             children.front(),
             TypeAttr::get(IntegerType::get(module.getContext(), 64)));
-      else if (succeeded(primaryType) && isa<sim::StringType>(*primaryType) &&
-               !event.getHasIff())
+      else if (succeeded(primaryType) && isa<sim::StringType>(*primaryType))
         // A string is no packed value: compare it with the one that the wait
         // starts from. With an iff condition a change may leave the process
         // waiting, and the next one is a change from another value.
-        primaryResult = ObserverResult::Differs;
+        primaryResult =
+            event.getHasIff() ? ObserverResult::Flips : ObserverResult::Differs;
       observerCandidates.push_back({children.front(), primaryResult, "primary",
                                     unit.id, unit.hierarchy});
       if (event.getHasIff() && children.size() == 2)

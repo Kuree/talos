@@ -850,7 +850,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         children.front()->hasAttr("virtual_interface_clocking");
     bool computed =
         !clockingBlockEvent &&
-        (sampledClockingVariable ||
+        (sampledClockingVariable || observesFlips(children.front()) ||
          !isAddressableExpression(children.front()) ||
          !hasWatchableSignalHandle(children.front()) ||
          (event.getHasIff() && (!isAddressableExpression(children[1]) ||

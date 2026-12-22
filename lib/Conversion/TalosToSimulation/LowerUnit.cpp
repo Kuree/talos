@@ -2648,8 +2648,10 @@ FailureOr<Value> UnitLowering::bindObserver(
                         << resultKind.getValue().getZExtValue();
     return failure();
   }
-  if (*parsedResult == ObserverResult::Differs &&
-      !(overrides && overrides->contains(displayedValuePath))) {
+  if ((*parsedResult == ObserverResult::Differs &&
+       !(overrides && overrides->contains(displayedValuePath))) ||
+      (*parsedResult == ObserverResult::Flips &&
+       !(overrides && overrides->contains(latestValuePath)))) {
     emitError(location)
         << "an event expression with a string value is not supported here";
     return failure();
@@ -2796,7 +2798,8 @@ FailureOr<Value> UnitLowering::bindObserver(
   Type resultType;
   if (*parsedResult == ObserverResult::Truth ||
       *parsedResult == ObserverResult::Event ||
-      *parsedResult == ObserverResult::Differs) {
+      *parsedResult == ObserverResult::Differs ||
+      *parsedResult == ObserverResult::Flips) {
     resultType = builder.getI1Type();
   } else if (auto coerced =
                  sim::get<sim::metadata::ObserverCoercedType>(expression)) {
@@ -2829,7 +2832,13 @@ FailureOr<Value> UnitLowering::bindObserver(
 
 bool UnitLowering::observesDifference(Operation *expression) {
   auto kind = sim::get<sim::metadata::ObserverResult>(expression);
-  return kind && parseObserverResult(kind) == ObserverResult::Differs;
+  std::optional<ObserverResult> result = parseObserverResult(kind);
+  return result == ObserverResult::Differs || result == ObserverResult::Flips;
+}
+
+bool UnitLowering::observesFlips(Operation *expression) {
+  return parseObserverResult(sim::get<sim::metadata::ObserverResult>(
+             expression)) == ObserverResult::Flips;
 }
 
 FailureOr<Value>
@@ -2837,7 +2846,17 @@ UnitLowering::bindDifferenceObserver(Operation *expression, Value current,
                                      ValueRange dynamicDependencies,
                                      Location location) {
   llvm::StringMap<Value> compared;
-  if (getDisplayedValueType(current.getType()) != current.getType()) {
+  if (observesFlips(expression)) {
+    MLIRContext *context = builder.getContext();
+    Type bitType = builder.getI1Type();
+    Value bit = arith::ConstantOp::create(builder, location, bitType,
+                                          builder.getBoolAttr(false));
+    compared[latestValuePath] = sim::SimRefAllocOp::create(
+        builder, location, sim::RefType::get(context, current.getType()),
+        cloneSequentialValue(current, location));
+    compared[flippedBitPath] = sim::SimRefAllocOp::create(
+        builder, location, sim::RefType::get(context, bitType), bit);
+  } else if (getDisplayedValueType(current.getType()) != current.getType()) {
     FailureOr<Value> box = boxValue(current, location);
     if (failed(box))
       return failure();
@@ -7787,6 +7806,34 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       result =
           arith::XOrIOp::create(builder, function.getLoc(), *equal, differs)
               .getResult();
+    } else if (*parsedResult == ObserverResult::Flips) {
+      Location location = function.getLoc();
+      Value latest = values.lookup(latestValuePath);
+      Value flipped = values.lookup(flippedBitPath);
+      auto latestType =
+          latest ? dyn_cast<sim::RefType>(latest.getType()) : sim::RefType{};
+      if (!latestType || !flipped ||
+          latestType.getElementType() != (*result).getType()) {
+        function.emitError("observer has no latest value to compare with");
+        return failure();
+      }
+      Value previous = sim::SimRefLoadOp::create(builder, location,
+                                                 (*result).getType(), latest);
+      FailureOr<Value> equal =
+          conditionalEqual(*result, previous, (*result).getType(), location,
+                           /*caseEquality=*/true);
+      if (failed(equal))
+        return failure();
+      Value bit = sim::SimRefLoadOp::create(builder, location,
+                                            builder.getI1Type(), flipped);
+      Value unchanged = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+      Value changed =
+          arith::XOrIOp::create(builder, location, *equal, unchanged);
+      Value next = arith::XOrIOp::create(builder, location, bit, changed);
+      sim::SimRefStoreOp::create(builder, location, *result, latest);
+      sim::SimRefStoreOp::create(builder, location, next, flipped);
+      result = next;
     } else if (*parsedResult == ObserverResult::Truth) {
       if (roots.front()->hasAttr("talos.timing_path_condition_truth")) {
         FailureOr<Value> scalar = toPackedScalar(*result, function.getLoc());
