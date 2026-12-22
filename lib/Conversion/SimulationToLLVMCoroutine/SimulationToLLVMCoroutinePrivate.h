@@ -774,14 +774,15 @@ mlir::Value getIncomingHandleOperand(
     const mlir::TypeConverter *converter = nullptr);
 std::optional<uint64_t> resolveCFGConstantInteger(mlir::Value value);
 // Load a finite selection of certified static handles, or return null without
-// emitting loads. A conversion caller remaps incoming CFG values; knownZero
-// suppresses plane reads after the same bounds and ownership proof succeeds.
+// emitting loads. A conversion caller remaps incoming CFG values. isKnownZero
+// tells whether the plane is zero in a range of state bits, given its offset
+// and width; the result is zero without a load where that holds for each leaf.
 // A fixed projection is checked against every leaf and the handle offset ABI.
 mlir::Value tryLoadSelectedStaticStatePlane(
     mlir::OpBuilder &builder, mlir::Location location, mlir::Value handle,
     mlir::IntegerType resultType, schedule::StatePlane plane,
     const NativeStateLayout *directLayout, bool assumeClean,
-    bool knownZero = false,
+    llvm::function_ref<bool(uint64_t, uint64_t)> isKnownZero = nullptr,
     llvm::function_ref<mlir::Value(mlir::Value)> remap = {},
     uint64_t additionalOffset = 0,
     const mlir::TypeConverter *converter = nullptr);

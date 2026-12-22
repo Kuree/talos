@@ -10,8 +10,9 @@
 // 1 in the unknown plane (IEEE 1800-2023 7.4.5, 11.5.1). The array is three
 // 68-bit elements at a 128-bit stride: a 65-bit read overlaps the 384-bit root
 // from offset -64 to 383.
-// The two-state variant reads no unknown plane, but an invalid index still
-// selects the all-ones unknown fallback.
+// The guard of the two-state variant checks the index alone, since a forced
+// array can hold X/Z. The variant therefore reads the unknown plane of the
+// array too, and an invalid index still selects the all-ones fallback.
 // The input is SystemVerilog because the guarded root and the selection
 // chain come from native planning of a forced root.
 module top;
@@ -68,6 +69,7 @@ endmodule
 // CHECK: return
 
 // CHECK-LABEL: func.func private @unit_3.__talos_eval_body_0.__talos_two_state_0(
+// CHECK-SAME: schedule.eval.local_promotion_ranges = array<i64: 448, 2>
 // CHECK: %[[TWO_STATE_INVALID:[^ ]+]] = arith.constant -1 : i64
 // CHECK-NEXT: %[[TWO_STATE_NOT_INVALID:[0-9]+]] = arith.cmpi ne, %{{[^ ]+}}, %[[TWO_STATE_INVALID]] : i64
 // CHECK-NEXT: %[[TWO_STATE_VALID:[0-9]+]] = arith.andi %{{[0-9]+}}, %[[TWO_STATE_NOT_INVALID]] : i1
@@ -78,10 +80,7 @@ endmodule
 // CHECK: arith.addi %[[TWO_STATE_ELEMENT]], %{{[^ ]+}} : i64
 // CHECK: %[[TWO_STATE_IN_ROOT:[0-9]+]] = arith.andi %{{[0-9]+}}, %{{[0-9]+}} : i1
 // CHECK-NEXT: %[[TWO_STATE_OVERLAPS:[0-9]+]] = arith.andi %[[TWO_STATE_VALID]], %[[TWO_STATE_IN_ROOT]] : i1
-// CHECK-NOT: schedule.state.load
-// CHECK: %[[NO_UNKNOWN:[^ ]+]] = arith.constant 0 : i65
-// CHECK-NOT: schedule.state.load
-// CHECK: arith.shli %[[NO_UNKNOWN]], %{{[0-9]+}} : i65
+// CHECK: schedule.state.load @__talos_state_unknown[%{{[0-9]+}}] <{alignment = 1 : i64}> : i72
 // CHECK: %[[TWO_STATE_MASK:[0-9]+]] = arith.select %[[TWO_STATE_OVERLAPS]], %{{[0-9]+}}, %{{[^ ]+}} : i65
 // CHECK-NEXT: %[[TWO_STATE_FALLBACK:[^ ]+]] = arith.constant -1 : i65
 // CHECK-NEXT: arith.andi %{{[0-9]+}}, %[[TWO_STATE_MASK]] : i65

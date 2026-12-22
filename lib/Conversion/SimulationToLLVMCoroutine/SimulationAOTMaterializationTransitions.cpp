@@ -39,6 +39,33 @@ using namespace mlir;
 
 namespace talos::detail {
 
+/// Whether the guard of the two-state body `function` proves that `width` state
+/// bits at `offset` are known. It checks each range that a conditionally
+/// two-state body reads, but only the promotion ranges of any other body.
+static bool isKnownOnEntry(sim::SimFuncOp function, uint64_t offset,
+                           uint64_t width) {
+  if (!function ||
+      !schedule::has<schedule::Field::EvalSelectedTwoState>(function))
+    return false;
+  if (schedule::has<schedule::Field::EvalConditionallyTwoState>(function))
+    return true;
+  auto ranges =
+      schedule::get<schedule::Field::EvalLocalPromotionRanges>(function);
+  if (!ranges)
+    return false;
+  // Pairs of offset and width, sorted by offset.
+  uint64_t known = offset, end = offset + width;
+  ArrayRef<int64_t> encoded = ranges.asArrayRef();
+  for (size_t index = 0; index + 1 < encoded.size() && known < end;
+       index += 2) {
+    uint64_t low = encoded[index], high = low + encoded[index + 1];
+    if (low > known)
+      break;
+    known = std::max(known, high);
+  }
+  return known >= end;
+}
+
 // Generated and runtime captures share a summary and leaf bit for each NBA
 // root. The coordinator consults these at the Active/Inactive to NBA cut.
 static void markPendingNBARoot(OpBuilder &builder, Location loc,
@@ -1758,23 +1785,20 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
     // root. Keep the dynamic subscript, its source-language validity guard,
     // and the root bounds check, but do not re-enter the runtime for each
     // register-file read.
-    SmallVector<std::pair<Operation *, bool>> dynamicPlaneLoads;
+    SmallVector<Operation *> dynamicPlaneLoads;
     ::talos::detail::walkNativeFunctions<sim::SimFuncOp>(
         module, [&](sim::SimFuncOp function) {
           if (!isGeneratedEvalBody(function, selectedRawBodies))
             return;
-          bool twoState = ::talos::schedule::has<
-              ::talos::schedule::Field::EvalSelectedTwoState>(function);
           function.walk([&](Operation *op) {
             if (DynamicPlaneLoad::get(op))
-              dynamicPlaneLoads.push_back({op, twoState});
+              dynamicPlaneLoads.push_back(op);
           });
         });
-    for (const auto &entry : dynamicPlaneLoads) {
+    for (Operation *dynamicLoad : dynamicPlaneLoads) {
       // Read the access when it is rewritten: replacing an earlier read's
       // value may have replaced its handle.
-      DynamicPlaneLoad load = *DynamicPlaneLoad::get(entry.first);
-      const bool twoState = entry.second;
+      DynamicPlaneLoad load = *DynamicPlaneLoad::get(dynamicLoad);
       Operation *access = load.access;
       // The selection below is integer arithmetic of the field's own width, so
       // a field wider than a machine word lowers the same way. Producers size
@@ -1793,6 +1817,11 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
       // A bit the handle does not name reads as X: 0 in the value plane and 1
       // in the unknown plane (IEEE 1800-2023 7.4.5, 11.5.1).
       const bool unknownPlane = plane == schedule::StatePlane::Unknown;
+      auto isKnownZero = [&](uint64_t offset, uint64_t bits) {
+        return unknownPlane &&
+               isKnownOnEntry(access->getParentOfType<sim::SimFuncOp>(), offset,
+                              bits);
+      };
 
       Value handle = load.handle;
       // Incoming handles in a CFG join may only become constants after the
@@ -1802,7 +1831,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
       if (Value selected = tryLoadSelectedStaticStatePlane(
               selectedBuilder, access->getLoc(), handle,
               selectedBuilder.getIntegerType(width), plane, &stateLayout, true,
-              twoState && unknownPlane)) {
+              isKnownZero)) {
         load.replace(selectedBuilder, selected);
         continue;
       }
@@ -1905,7 +1934,7 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
         if (Value selected = tryLoadSelectedStaticStatePlane(
                 chainBuilder, access->getLoc(), chainBase,
                 chainBuilder.getIntegerType(width), plane, &stateLayout, true,
-                twoState && unknownPlane, {}, *projectedOffset)) {
+                isKnownZero, {}, *projectedOffset)) {
           load.replace(chainBuilder, selected);
           if (handleOffset->op->use_empty())
             handleOffset->op->erase();
@@ -1996,9 +2025,9 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
           llvmConstant(loadBuilder, loc, i64, bound->offset));
       IntegerType resultType = IntegerType::get(context, width);
       Value loaded;
-      if (twoState && unknownPlane) {
-        // The two-state handover certifies that every live canonical unknown
-        // bit is zero.  Its generated body therefore omits unknown-plane
+      if (isKnownZero(bound->offset, bound->width)) {
+        // The two-state handover certifies that the unknown bits of this root
+        // are zero.  The generated body therefore omits its unknown-plane
         // traffic, but an invalid source-language index must still select the
         // ABI fallback below (all ones for a four-state integral result).
         loaded = arith::ConstantOp::create(

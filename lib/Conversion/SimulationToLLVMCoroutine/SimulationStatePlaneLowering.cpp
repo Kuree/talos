@@ -703,8 +703,9 @@ namespace detail {
 Value tryLoadSelectedStaticStatePlane(
     OpBuilder &builder, Location location, Value handle, IntegerType resultType,
     schedule::StatePlane statePlane, const NativeStateLayout *directLayout,
-    bool assumeClean, bool knownZero, llvm::function_ref<Value(Value)> remap,
-    uint64_t additionalOffset, const TypeConverter *converter) {
+    bool assumeClean, llvm::function_ref<bool(uint64_t, uint64_t)> isKnownZero,
+    llvm::function_ref<Value(Value)> remap, uint64_t additionalOffset,
+    const TypeConverter *converter) {
   // CFG canonicalization can merge reads into selects or block arguments of
   // distinct handles. Every incoming leaf must be in bounds and free of
   // runtime overlays before its read can be speculated. Keep the loads at the
@@ -797,7 +798,9 @@ Value tryLoadSelectedStaticStatePlane(
       }
     }
     if (direct && !leaves.empty()) {
-      if (knownZero)
+      if (isKnownZero && llvm::all_of(leaves, [&](const auto &leaf) {
+            return isKnownZero(leaf.second.offset, resultType.getWidth());
+          }))
         return llvmConstant(builder, location, resultType, 0);
       Value result;
       for (const auto &[encoded, range] : leaves) {
@@ -843,7 +846,7 @@ Value loadStatePlane(ConversionPatternRewriter &rewriter,
         resultType);
   if (Value selected = tryLoadSelectedStaticStatePlane(
           rewriter, location, handle, resultType, statePlane, directLayout,
-          assumeClean, false,
+          assumeClean, /*isKnownZero=*/nullptr,
           [&](Value value) { return rewriter.getRemappedValue(value); }, 0,
           &converter))
     return selected;
