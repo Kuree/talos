@@ -20,7 +20,7 @@ enum class RandomArithmeticPlane : int32_t {
   FrozenHighImpedance,
 };
 
-/// The packed elements of a dynamic array or queue.
+/// The packed elements of a dynamic array, queue or associative array.
 struct StateSequenceElement {
   unsigned width;
   bool isSigned;

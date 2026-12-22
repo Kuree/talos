@@ -153,7 +153,8 @@ bool RandomizeLowering::canEncodeRowConstraint(Operation *constraint) {
       return false;
     FailureOr<Type> type = getNormalizedSemanticType(operands.front());
     return succeeded(type) &&
-           isa<sim::DynamicArrayType, sim::QueueType>(*type) &&
+           isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+               *type) &&
            isRowState(operands.front()) && encodable(operands.back());
   }
   return false;
@@ -469,7 +470,10 @@ RandomizeLowering::withIterator(semantic::SVForeachConstraintOp loop,
       getSemanticLocation(loop), function);
   if (failed(type))
     return failure();
-  FailureOr<Value> value = unit.convert(index, *type, true, location, true);
+  auto associative = dyn_cast<sim::AssocArrayType>(collection.getType());
+  FailureOr<Value> value =
+      unit.convert(index, *type, !associative || associative.getSignedKey(),
+                   location, /*targetSigned=*/true);
   if (failed(value))
     return failure();
   StringRef name =

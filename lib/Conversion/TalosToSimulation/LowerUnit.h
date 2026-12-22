@@ -473,7 +473,7 @@ private:
                          ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   lowerInside(semantic::SVInsideExpressionOp op);
-  /// Loops over the elements of a dynamic array or queue.
+  /// Loops over the elements of a dynamic array, queue or associative array.
   /// `body` gets the index of an element and the carried values, and returns
   /// the next ones. Returns those after the last element.
   ::mlir::FailureOr<::mlir::SmallVector<::mlir::Value>>

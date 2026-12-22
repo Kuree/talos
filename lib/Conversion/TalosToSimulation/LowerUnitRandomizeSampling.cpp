@@ -1004,10 +1004,11 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
       if (failed(safe))
         return failure();
       Value collection = safe->value;
-      if (!isa<sim::DynamicArrayType, sim::QueueType>(collection.getType())) {
+      if (!isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+              collection.getType())) {
         emitError(getSemanticLocation(nested.front()))
-            << "runtime foreach constraint requires a dynamic array or "
-               "queue";
+            << "runtime foreach constraint requires a dynamic array, queue or "
+               "associative array";
         return failure();
       }
       auto results = unit.lowerElementLoop(

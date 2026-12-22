@@ -2486,11 +2486,13 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         auto itemType = getNormalizedSemanticType(item);
         if (failed(itemType))
           return failure();
-        Type element =
-            TypeSwitch<Type, Type>(*itemType)
-                .Case<sim::DynamicArrayType, sim::QueueType>(
-                    [](auto sequence) { return sequence.getElementType(); })
-                .Default(Type{});
+        Type element = TypeSwitch<Type, Type>(*itemType)
+                           .Case<sim::DynamicArrayType, sim::QueueType,
+                                 sim::AssocArrayType>([](auto sequence) {
+                             return sequence.getElementType();
+                           })
+                           .Default(Type{});
+        bool associative = isa<sim::AssocArrayType>(*itemType);
         if (element) {
           // This sequence supplies state to a direct scalar membership
           // test (11.4.13, lrm-2023.txt:18602–18625).
@@ -2515,7 +2517,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
             return failure();
           }
           // A direct variable outside of a foreach reads the array itself.
-          if (activeRowLoop || !variable ||
+          if (activeRowLoop || !variable || associative ||
               variable.getValue().getActiveBits() > 32 ||
               variable.getValue().getZExtValue() >= planned.size() ||
               comparisonWidth !=

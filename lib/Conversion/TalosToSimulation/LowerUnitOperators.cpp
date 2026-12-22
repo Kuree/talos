@@ -2458,6 +2458,9 @@ FailureOr<std::optional<Value>> lowerTwoStatePatternComparison(
 
 Value UnitLowering::readElement(Value collection, Value index,
                                 Location location) {
+  if (auto type = dyn_cast<sim::AssocArrayType>(collection.getType()))
+    return sim::SimAssocReadOp::create(builder, location, type.getElementType(),
+                                       collection, index);
   auto dynamic = dyn_cast<sim::DynamicArrayType>(collection.getType());
   Type type = dynamic
                   ? dynamic.getElementType()
@@ -2469,13 +2472,24 @@ Value UnitLowering::readElement(Value collection, Value index,
 FailureOr<SmallVector<Value>> UnitLowering::lowerElementLoop(
     Value collection, ValueRange initial, Location location,
     function_ref<FailureOr<SmallVector<Value>>(Value, ValueRange)> body) {
-  auto constant = [&](int64_t value) -> Value {
-    return arith::ConstantOp::create(builder, location, builder.getI64Type(),
-                                     builder.getI64IntegerAttr(value));
-  };
-  Value count = sim::SimContainerSizeOp::create(
-      builder, location, builder.getI64Type(), collection);
-  SmallVector<Value> entry{constant(0)};
+  auto associative = dyn_cast<sim::AssocArrayType>(collection.getType());
+  SmallVector<Value> entry;
+  Value count;
+  if (associative) {
+    auto first = traverseAssoc(
+        collection,
+        createDefaultValue(builder, location, associative.getKeyType()), 1,
+        /*endpoint=*/true, location);
+    if (failed(first))
+      return failure();
+    entry = {first->first, first->second};
+  } else {
+    count = sim::SimContainerSizeOp::create(builder, location,
+                                            builder.getI64Type(), collection);
+    entry = {arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                       builder.getI64IntegerAttr(0))};
+  }
+  unsigned position = entry.size();
   llvm::append_range(entry, initial);
   Block *header = addBlock();
   for (Value value : entry)
@@ -2487,17 +2501,31 @@ FailureOr<SmallVector<Value>> UnitLowering::lowerElementLoop(
   cf::BranchOp::create(builder, location, header, entry);
   setCurrent(header);
   Value index = header->getArgument(0);
-  ValueRange carried = header->getArguments().drop_front();
-  Value more = arith::CmpIOp::create(builder, location,
-                                     arith::CmpIPredicate::ult, index, count);
+  ValueRange carried = header->getArguments().drop_front(position);
+  Value more = associative ? Value(header->getArgument(1))
+                           : arith::CmpIOp::create(builder, location,
+                                                   arith::CmpIPredicate::ult,
+                                                   index, count)
+                                 .getResult();
   cf::CondBranchOp::create(builder, location, more, element, ValueRange{}, exit,
                            carried);
   setCurrent(element);
   FailureOr<SmallVector<Value>> results = body(index, carried);
   if (failed(results))
     return failure();
-  SmallVector<Value> next{
-      arith::AddIOp::create(builder, location, index, constant(1))};
+  SmallVector<Value> next;
+  if (associative) {
+    auto following =
+        traverseAssoc(collection, index, 1, /*endpoint=*/false, location);
+    if (failed(following))
+      return failure();
+    next = {following->first, following->second};
+  } else {
+    next = {arith::AddIOp::create(
+        builder, location, index,
+        arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                  builder.getI64IntegerAttr(1)))};
+  }
   llvm::append_range(next, *results);
   cf::BranchOp::create(builder, location, header, next);
   setCurrent(exit);
@@ -2584,7 +2612,7 @@ static bool hasSignedArrayElements(Operation *expression) {
         TypeSwitch<Type, Type>(type)
             .Case<semantic::RangedUnpackedArrayType,
                   semantic::UnpackedArrayType, semantic::DynArrayType,
-                  semantic::QueueType>(
+                  semantic::QueueType, semantic::AssocArrayType>(
                 [](auto collection) { return collection.getElementType(); })
             .Default(Type{});
     if (!element)
@@ -2781,6 +2809,25 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
                      next});
       setCurrent(exit);
       matched = exit->getArgument(0);
+      return success();
+    }
+    if (isa<sim::AssocArrayType>(candidate.getType())) {
+      auto results = lowerElementLoop(
+          candidate, matched, itemLocation,
+          [&](Value index,
+              ValueRange carried) -> FailureOr<SmallVector<Value>> {
+            FailureOr<Value> equal =
+                compare(readElement(candidate, index, itemLocation),
+                        sim::CompareKind::WildEq, arith::CmpIPredicate::eq,
+                        itemLocation, signedElement);
+            if (failed(equal))
+              return failure();
+            return SmallVector<Value>{
+                combine(carried.front(), *equal, false, itemLocation)};
+          });
+      if (failed(results))
+        return failure();
+      matched = results->front();
       return success();
     }
     FailureOr<Value> equal =

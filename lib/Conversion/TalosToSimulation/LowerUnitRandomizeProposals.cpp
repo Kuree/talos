@@ -347,10 +347,10 @@ LogicalResult RandomizeLowering::serializeProgram() {
   if (hasRuntimeForeachConstraint && !checkerOnly && !useForeachRankSampler &&
       !triesEachRandC) {
     emitError(location)
-        << "a foreach constraint over a dynamic array or queue with this body "
-           "requires at most 2^20 values of the random variables, no soft or "
-           "dist constraint and no random container, or a single randc "
-           "variable";
+        << "a foreach constraint over a dynamic array, queue or associative "
+           "array with this body requires at most 2^20 values of the random "
+           "variables, no soft or dist constraint and no random container, or "
+           "a single randc variable";
     return failure();
   }
   if (!rawDistWeights && hasFiniteDomains && !distPlans.empty() &&

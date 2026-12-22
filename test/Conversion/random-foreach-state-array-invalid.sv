@@ -6,7 +6,7 @@
 // The solver does not take these loops, and no search of every value is
 // possible, so randomize() could return 0 although a solution exists (IEEE
 // 1800-2023 18.6.1).
-// CHECK: error: a foreach constraint over a dynamic array or queue with this body requires at most 2^20 values
+// CHECK: error: a foreach constraint over a dynamic array, queue or associative array with this body requires at most 2^20 values
 module top;
   class C;
     int q[$] = '{3, 5}, m[$][$] = '{'{4, 9}, '{2}};

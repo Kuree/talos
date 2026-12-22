@@ -18,12 +18,14 @@ namespace talos::simlowering {
 std::optional<StateSequenceElement>
 getStateSequenceElement(Operation *expression) {
   auto attribute = expression->getAttrOfType<TypeAttr>("semantic_type");
-  Type element =
-      attribute ? TypeSwitch<Type, Type>(attribute.getValue())
-                      .Case<semantic::DynArrayType, semantic::QueueType>(
-                          [](auto array) { return array.getElementType(); })
-                      .Default(Type{})
-                : Type{};
+  Type element = attribute
+                     ? TypeSwitch<Type, Type>(attribute.getValue())
+                           .Case<semantic::DynArrayType, semantic::QueueType,
+                                 semantic::AssocArrayType>([](auto array) {
+                             return array.getElementType();
+                           })
+                           .Default(Type{})
+                     : Type{};
   auto width = element ? getSemanticPackedWidth(element) : std::nullopt;
   if (!width || *width == 0)
     return std::nullopt;
