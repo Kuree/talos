@@ -3337,15 +3337,50 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       }
     }
 
-    // Reify a statically selected fixed-aggregate path as an exact ordinary
-    // reference. Its element type is the view boundary used by the bounded
-    // packed-slice NBA path, so an overhang cannot reach an adjacent member.
+    // The bits that a packed selection writes, as a reference into `base`. The
+    // selection cannot reach outside the value that `base` refers to.
+    auto selectBits = [&](const CapturedLValue &selection,
+                          Value base) -> FailureOr<Value> {
+      Value low = selection.index;
+      if (!low)
+        low = arith::ConstantOp::create(
+            builder, location, builder.getI64Type(),
+            builder.getI64IntegerAttr(selection.lowBit));
+      if (selection.padding) {
+        if (auto integer = dyn_cast<IntegerType>(low.getType())) {
+          Value padding = arith::ConstantOp::create(
+              builder, location, integer,
+              builder.getIntegerAttr(integer, selection.padding));
+          low = arith::SubIOp::create(builder, location, low, padding);
+        } else if (auto logic = dyn_cast<sim::LogicType>(low.getType())) {
+          auto plane = builder.getIntegerType(logic.getWidth());
+          Value padding = sim::SimLogicConstantOp::create(
+              builder, location, logic,
+              builder.getIntegerAttr(plane, selection.padding),
+              builder.getIntegerAttr(plane, 0));
+          low = sim::SimLogicBinaryOp::create(
+              builder, location, logic, sim::BinaryKind::Sub, low, padding);
+        } else {
+          return failure();
+        }
+      }
+      return sim::SimRefDynExtractOp::create(
+                 builder, location,
+                 sim::RefType::get(function.getContext(), selection.type), base,
+                 low)
+          .getResult();
+    };
+    // Reify a path of packed selections of a statically selected
+    // fixed-aggregate path as an exact ordinary reference. Its element type is
+    // the view boundary used by the bounded packed-slice NBA path, so an
+    // overhang cannot reach an adjacent member.
     std::function<FailureOr<Value>(CapturedLValue &)> exactReference =
         [&](CapturedLValue &captured) -> FailureOr<Value> {
       if (captured.kind == CapturedLValue::Kind::Reference &&
           isa<sim::RefType>(captured.reference.getType()))
         return captured.reference;
-      if (captured.kind != CapturedLValue::Kind::AggregateElement ||
+      bool slice = captured.kind == CapturedLValue::Kind::PackedValueSlice;
+      if ((!slice && captured.kind != CapturedLValue::Kind::AggregateElement) ||
           captured.children.size() != 1)
         return failure();
       if (auto choice =
@@ -3353,8 +3388,11 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           choice && choice.getIsTagged())
         return failure();
       FailureOr<Value> parent = exactReference(captured.children.front());
-      if (failed(parent) ||
-          sim::getAggregateElementType(captured.children.front().type,
+      if (failed(parent))
+        return failure();
+      if (slice)
+        return selectBits(captured, *parent);
+      if (sim::getAggregateElementType(captured.children.front().type,
                                        captured.ordinal) != captured.type)
         return failure();
       return sim::SimRefSubelementOp::create(
@@ -3370,36 +3408,13 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
             ? exactReference(destination.children.front())
             : FailureOr<Value>(failure());
     if (succeeded(boundedBase)) {
-      Value low = destination.index;
-      if (!low)
-        low = arith::ConstantOp::create(
-            builder, location, builder.getI64Type(),
-            builder.getI64IntegerAttr(destination.lowBit));
-      if (destination.padding) {
-        if (auto integer = dyn_cast<IntegerType>(low.getType())) {
-          Value padding = arith::ConstantOp::create(
-              builder, location, integer,
-              builder.getIntegerAttr(integer, destination.padding));
-          low = arith::SubIOp::create(builder, location, low, padding);
-        } else if (auto logic = dyn_cast<sim::LogicType>(low.getType())) {
-          auto plane = builder.getIntegerType(logic.getWidth());
-          Value padding = sim::SimLogicConstantOp::create(
-              builder, location, logic,
-              builder.getIntegerAttr(plane, destination.padding),
-              builder.getIntegerAttr(plane, 0));
-          low = sim::SimLogicBinaryOp::create(
-              builder, location, logic, sim::BinaryKind::Sub, low, padding);
-        } else {
-          return failure();
-        }
-      }
-      Type selectedReference =
-          sim::RefType::get(function.getContext(), destination.type);
+      FailureOr<Value> reference = selectBits(destination, *boundedBase);
+      if (failed(reference))
+        return failure();
       CapturedLValue selected;
       selected.semanticNode = destination.semanticNode;
       selected.type = destination.type;
-      selected.reference = sim::SimRefDynExtractOp::create(
-          builder, location, selectedReference, *boundedBase, low);
+      selected.reference = *reference;
       return writeCapturedLValue(selected, *converted, false, true, location,
                                  delay);
     }
