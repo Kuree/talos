@@ -5,7 +5,7 @@
 // B instead supplies the sole physical rising edge. Both are functional:
 // reference matching must cross causal input identities at the same signal.
 // CHECK-DAG: (da {{.*}}(TC 0) (IG 2) (IK 0.5))
-// CHECK-DAG: (y (T0 3000000) (T1 7000000) (TX 4000000) (TZ 1000000) (TC 1))
+// CHECK-DAG: (y (T0 3000000) (T1 7000000) (TX 5000000) (TZ 0) (TC 1))
 //--- design.sv
 module top;
   timeunit 1ns; timeprecision 1ns;

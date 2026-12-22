@@ -4,7 +4,7 @@
 // B changes after the causal input A, while Y is pending. Y's state and
 // path conditions must come from the pre-A state, not the delivery-time state.
 // CHECK: (INSTANCE "gate" u
-// CHECK: (Y (T0 5000000) (T1 2000000) (TX 0) (TZ 3000000) (TC 1)
+// CHECK: (Y (T0 5000000) (T1 2000000) (TX 3000000) (TZ 0) (TC 1)
 // CHECK-SAME: COND (!B) (RISE) (IOPATH A (TC 1)
 // CHECK: (LEAKAGE (COND A (T1 5000000) (T0 5000000) COND_DEFAULT (T1 5000000) (T0 5000000)
 //--- design.sv

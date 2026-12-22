@@ -25,7 +25,7 @@ module top;
     #6 $display("fall %b", delayed_q);
   end
 endmodule
-// CHECK: initial z1
+// CHECK: initial x1
 // CHECK-NEXT: settled 11 00
 // CHECK-NEXT: path 11 11
 // CHECK-NEXT: pulse 11

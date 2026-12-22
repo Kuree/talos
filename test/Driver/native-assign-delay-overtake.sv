@@ -23,6 +23,6 @@ module top;
   end
 endmodule
 
-// CHECK: first 01 01 zz zz
+// CHECK: first 01 01 xx xx
 // CHECK-NEXT: final 01 01 01 01 zeros=0
 // CHECK-NEXT: held 01 01 01 01

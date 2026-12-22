@@ -2,9 +2,10 @@
 
 #include "DesignBytecodeNets.h"
 #include "DesignBytecodeLogic.h"
+#include "ProcessObservers.h"
 #include "ProcessPacking.h"
-#include "ProcessValidation.h"
 #include "ProcessShared.h"
+#include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 
 #include "talos/Runtime/StrengthResolution.h"
@@ -1238,6 +1239,12 @@ static bool resolveNetRootsFromDrivers(
     const NetAliasCache &cache, talos_rt_context *context,
     std::vector<uint64_t> affectedRoots, bool &changed, bool useNativeState,
     const std::vector<uint64_t> *releasedRoots) {
+  const ScheduledProcess *active =
+      !context->programTrackingSealed && context->activeNativeProcess
+          ? findScheduledProcess(context, context->activeLogicalProcessToken &
+                                              ~kNativeLogicalProcessTag)
+          : nullptr;
+  const bool rootInitializing = active && active->rootProcess;
   if (affectedRoots.empty())
     return false;
   expandResolutionRoots(cache, affectedRoots);
@@ -1415,10 +1422,12 @@ static bool resolveNetRootsFromDrivers(
               ? noDelay
               : net->propagationDelays[destination - net->valueOffset];
       // Release reveals the driver immediately (LRM 16495-16497). Remote
-      // switch nodes and charge decay still have their own delays.
-      if (delays && !(releasedRoots && resolution != 9 &&
-                      std::binary_search(releasedRoots->begin(),
-                                         releasedRoots->end(), root))) {
+      // switch nodes and charge decay still have their own delays. The root
+      // initializer sets the values that nets start with.
+      if (delays && !rootInitializing &&
+          !(releasedRoots && resolution != 9 &&
+            std::binary_search(releasedRoots->begin(), releasedRoots->end(),
+                               root))) {
         const auto *dynamic = cache.dynamicDelays.get();
         const auto *evaluator = dynamic ? dynamic->forRoot(root) : nullptr;
         if (resolution == 9 && resolvedZ) {

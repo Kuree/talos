@@ -35,6 +35,6 @@ module optimization_lrm_2023;
   // CHECK: loops=6,9,2
   // CHECK: slices=z,23
   // CHECK: wildcard=1 shift=0000
-  // CHECK: before=z
+  // CHECK: before=x
   // CHECK: after=1
 endmodule

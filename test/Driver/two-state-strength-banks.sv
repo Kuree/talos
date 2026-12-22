@@ -2,7 +2,8 @@
 // RUN: %t | FileCheck %s
 
 // IEEE 1800-2023 28.6, 28.16 and 30.5.1. A disabled gate releases
-// its contribution. A pull-up makes a released low bank observable.
+// its contribution. A pull-up makes a released low bank observable. Before its
+// first update a delayed gate drives x, which a two-state run reads as 0.
 module path_gate(input wire d, en, output wire y);
   bufif1 (y, d, en);
   specify
@@ -29,7 +30,7 @@ module top;
     #2 $display("off %b%b%b", direct_out, delayed_out, path_out);
   end
 endmodule
-// CHECK: initial 011
+// CHECK: initial 001
 // CHECK-NEXT: low 000
 // CHECK-NEXT: high 111
 // CHECK-NEXT: releasing 100

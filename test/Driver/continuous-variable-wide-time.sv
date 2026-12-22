@@ -19,5 +19,5 @@ module top;
     $finish;
   end
 endmodule
-// CHECK: xx1 zz
-// CHECK-NEXT: xx1 zz
+// CHECK: xx1 xx
+// CHECK-NEXT: xx1 xx

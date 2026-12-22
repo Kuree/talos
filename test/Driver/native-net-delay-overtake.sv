@@ -21,5 +21,5 @@ module top;
   end
 endmodule
 
-// CHECK: first 1zz
+// CHECK: first 1xx
 // CHECK-NEXT: final 111 falls=0

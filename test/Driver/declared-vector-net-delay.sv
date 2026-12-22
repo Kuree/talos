@@ -19,7 +19,7 @@ module top;
   end
 endmodule
 
-// CHECK: startup 1z0
+// CHECK: startup 1x0
 // CHECK-NEXT: settled 110
 // CHECK-NEXT: first 100
 // CHECK-NEXT: second 101

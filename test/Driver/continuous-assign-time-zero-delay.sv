@@ -13,7 +13,7 @@ module continuous_assign_time_zero_delay;
 
   initial begin
     source = 1'b0;
-    #9 if (delayed !== 1'bz)
+    #9 if (delayed !== 1'bx)
       $fatal(0, "time-zero drive fired early");
     #1 if (delayed !== 1'b0)
       $fatal(0, "time-zero drive was omitted");

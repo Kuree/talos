@@ -28,6 +28,9 @@ struct DriverInfo {
   std::optional<unsigned> strengthBank{};
   /// Exact primitive output assignment occurrence, independent of net aliasing.
   mlir::Operation *primitiveTerminalSource = nullptr;
+  /// The bits of the net that the target of a continuous driver names, as
+  /// offset and width, within the driven ones; null when not known.
+  std::optional<std::pair<uint64_t, uint64_t>> reachable{};
 };
 
 using ContinuousDriverMap =

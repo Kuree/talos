@@ -36,6 +36,8 @@ struct DescriptorInfo {
   mlir::SmallVector<int64_t> viewIndices{};
   mlir::Type aggregateViewType{};
   bool delayedNet = false;
+  /// Whether the delay of the net is evaluated at run time.
+  bool runtimeNetDelay = false;
 };
 
 struct StaticStorageView {

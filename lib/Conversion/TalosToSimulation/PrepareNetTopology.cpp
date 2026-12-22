@@ -156,6 +156,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     std::string path;
     std::optional<uint64_t> nodeId;
     Operation *primitiveTerminalSource = nullptr;
+    /// The bits that are driven, as offset and width; null when not known.
+    std::optional<std::pair<uint64_t, uint64_t>> reachable =
+        std::pair(offset, width);
   };
   auto appendInterconnectLeaves = [&](StringRef root,
                                       SmallVectorImpl<NetRun> &runs) {
@@ -199,6 +202,30 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           {descriptor->second, 0, *width, path.getValue().str(), std::nullopt});
     }
     return !runs.empty();
+  };
+  // The value of a constant index, or null when it is not constant. It holds
+  // no number when that cannot name an element: an x or z, or a huge one.
+  auto constantIndex =
+      [&](Operation *node) -> std::optional<std::optional<int64_t>> {
+    // Elaboration folds generate-time index arithmetic such as `chain[i+1]`,
+    // so a folded spelling names the driven bits as exactly as a literal.
+    std::optional<StringRef> spelling = getElaboratedConstantSpelling(node);
+    if (!spelling)
+      if (auto reference =
+              node->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
+        if (auto symbol = semanticSymbols.find(reference.getLeafReference());
+            symbol != semanticSymbols.end())
+          if (auto constant =
+                  symbol->second->getAttrOfType<StringAttr>("constant_value"))
+            spelling = constant.getValue();
+    if (!spelling)
+      return std::nullopt;
+    auto value = parseConstantIndex(node, *spelling, getSemanticLocation(node));
+    if (failed(value))
+      return std::nullopt;
+    if (!*value || !(**value).isSignedIntN(62))
+      return std::optional<int64_t>();
+    return std::optional<int64_t>((**value).getSExtValue());
   };
   std::function<bool(Operation *, SmallVectorImpl<NetRun> &)> flattenNetExpr;
   flattenNetExpr = [&](Operation *expression,
@@ -304,24 +331,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     if (!flattenNetExpr(children.front(), base) || base.size() != 1)
       return false;
     auto literalValue = [&](Operation *node) -> std::optional<int64_t> {
-      // Elaboration folds generate-time index arithmetic such as `chain[i+1]`,
-      // so a folded spelling names the driven bits as exactly as a literal.
-      std::optional<StringRef> spelling = getElaboratedConstantSpelling(node);
-      if (!spelling)
-        if (auto reference =
-                node->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
-          if (auto symbol = semanticSymbols.find(reference.getLeafReference());
-              symbol != semanticSymbols.end())
-            if (auto constant =
-                    symbol->second->getAttrOfType<StringAttr>("constant_value"))
-              spelling = constant.getValue();
-      if (!spelling)
-        return std::nullopt;
-      auto value =
-          parseConstantIndex(node, *spelling, getSemanticLocation(node));
-      if (failed(value) || !*value || !(**value).isSignedIntN(64))
-        return std::nullopt;
-      return (**value).getSExtValue();
+      return constantIndex(node).value_or(std::nullopt);
     };
     std::optional<int64_t> first = literalValue(children[1]);
     if (!first)
@@ -1198,6 +1208,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     return std::nullopt;
   };
   DenseMap<uint64_t, SmallVector<std::optional<DelayTriple>>> effectiveDelays;
+  llvm::DenseSet<uint64_t> runtimeDelays;
   for (auto entry : netDeclarations) {
     uint64_t netId = entry.first;
     sim::SimNetDeclOp declaration = entry.second;
@@ -1238,6 +1249,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       analysis::NetBit effective =
           dominatingBits.empty() ? dominance.bit : dominatingBits.front();
       effectiveDelays[netId][bit] = declaredDelay(effective);
+      if (delayEvaluator(effective))
+        runtimeDelays.insert(netId);
     }
   }
   for (auto entry : netDeclarations) {
@@ -1280,6 +1293,65 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
 
   ContinuousDriverMap continuousDrivers;
   uint64_t nextDriverId = 0;
+  // The bits of `run`, the whole operand of the select `expression`, that the
+  // select names, as offset and width: a constant index outside the declared
+  // range names none (IEEE 1800-2023 11.5.1, 7.4.5). Null when not known.
+  auto getSelectedBits =
+      [&](Operation *expression,
+          const NetRun &run) -> std::optional<std::pair<uint64_t, uint64_t>> {
+    auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(expression);
+    SmallVector<Operation *> children = getChildren(expression);
+    SmallVector<NetRun> operand;
+    if ((!range && !isa<semantic::SVElementSelectExpressionOp>(expression)) ||
+        children.size() < (range ? 3u : 2u) ||
+        !flattenNetExpr(children.front(), operand) || operand.size() != 1)
+      return std::nullopt;
+    FailureOr<Type> source = getNormalizedSemanticType(children.front());
+    if (failed(source))
+      return std::nullopt;
+    int64_t left, right;
+    if (auto packed = dyn_cast<sim::PackedArrayType>(*source))
+      std::tie(left, right) = std::pair(packed.getLeft(), packed.getRight());
+    else if (auto unpacked = dyn_cast<sim::UnpackedArrayType>(*source))
+      std::tie(left, right) =
+          std::pair(unpacked.getLeft(), unpacked.getRight());
+    else
+      return std::nullopt;
+    const std::pair<uint64_t, uint64_t> nothing(run.offset, 0);
+    std::optional<std::optional<int64_t>> first = constantIndex(children[1]);
+    std::optional<std::optional<int64_t>> second =
+        range ? constantIndex(children[2]) : first;
+    if (!first || !second)
+      return std::nullopt;
+    if (!*first || !*second)
+      return nothing;
+    int64_t low = std::min(**first, **second);
+    int64_t high = std::max(**first, **second);
+    if (range &&
+        range.getSelectionKind() != semantic::SVRangeSelectionKind::Simple) {
+      bool up =
+          range.getSelectionKind() == semantic::SVRangeSelectionKind::IndexedUp;
+      low = up ? **first : **first - **second + 1;
+      high = up ? **first + **second - 1 : **first;
+    }
+    low = std::max(low, std::min(left, right));
+    high = std::min(high, std::max(left, right));
+    if (low > high)
+      return nothing;
+    uint64_t begin = UINT64_MAX, end = 0;
+    for (int64_t index : {low, high}) {
+      std::optional<unsigned> ordinal =
+          sim::getArrayElementOrdinal(*source, index);
+      auto element =
+          ordinal ? sim::getAggregateProvenanceSubelement(*source, *ordinal)
+                  : std::nullopt;
+      if (!element)
+        return std::nullopt;
+      begin = std::min<uint64_t>(begin, element->first);
+      end = std::max<uint64_t>(end, element->first + element->second);
+    }
+    return std::pair(operand.front().offset + begin, end - begin);
+  };
   std::function<void(Operation *, SmallVectorImpl<NetRun> &)> collectDriverRuns;
   collectDriverRuns = [&](Operation *expression,
                           SmallVectorImpl<NetRun> &runs) {
@@ -1301,8 +1373,14 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     for (Operation *child : getChildren(expression)) {
       size_t before = runs.size();
       collectDriverRuns(child, runs);
-      if (runs.size() != before)
-        return;
+      if (runs.size() == before)
+        continue;
+      // The run names the whole operand. Note the bits this select of it can
+      // reach: a select of nothing has none.
+      for (NetRun &run : MutableArrayRef<NetRun>(runs).drop_front(before))
+        if (!run.reachable || run.reachable->second != 0)
+          run.reachable = getSelectedBits(expression, run);
+      return;
     }
   };
   for (Operation *unit : sourceUnits) {
@@ -1419,10 +1497,11 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
                             sink.descriptor.type, sink.descriptor.netKind};
         info.rootType = sink.descriptor.type;
         info.delayedNet = sink.descriptor.delayedNet;
+        info.runtimeNetDelay = runtimeDelays.contains(sink.descriptor.id);
         continuousDrivers[unit].push_back(
             {sink.path, info, sink.nodeId, sink.offset, sink.width,
              strengthBanks ? std::optional<unsigned>(bank) : std::nullopt,
-             sink.primitiveTerminalSource});
+             sink.primitiveTerminalSource, sink.reachable});
         auto driver = sim::SimDriverDeclOp::create(
             builder, getSemanticLocation(unit), id, scopeId, sink.descriptor.id,
             sink.descriptor.type, sim::Lifetime::Design,

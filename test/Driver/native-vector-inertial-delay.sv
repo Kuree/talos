@@ -18,8 +18,8 @@ module native_vector_inertial_delay;
     // Bits 3:2 fall at 5 and bit 1 rises at 11. Each earlier event for
     // bit 0 is replaced. Its last rise and the vector assignment are due at 15.
     #2 begin
-      assert (net_delayed === 4'b001z) else $fatal;
-      assert (assignment_delayed === 4'bzzzz) else $fatal;
+      assert (net_delayed === 4'b001x) else $fatal;
+      assert (assignment_delayed === 4'bxxxx) else $fatal;
     end
     #5 begin
       assert (net_delayed === 3) else $fatal;

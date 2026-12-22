@@ -9,13 +9,16 @@
 // statement shall be delayed" (10.3.3, 28.16); with a continuous assignment
 // delay (d), the delay is the time "between a right-hand operand value change
 // and the assignment made to the left-hand side" (10.3.3). Each callback comes
-// when the change takes effect, 2 units later: z to 0 at t=2 (6.7.1), the rise
+// when the change takes effect, 2 units later: the unknown start value of the
+// delayed driver becomes 0 at t=2 (6.7.1), the rise
 // at t=7 and the fall at t=17. The one-unit pulse at t=10 is shorter than the
 // delay: its value "differs from the value currently scheduled to propagate",
 // so that event "is descheduled", and the value after it "equals the current
 // left-hand side value", so "no event is scheduled" (10.3.3 b, c, stated for
 // continuous assignments; the net delay rejects the pulse the same way).
 // Neither net changes at t=12 or t=13.
+// CHECK-DAG: top.n t=0 value=1/1
+// CHECK-DAG: top.d t=0 value=1/1
 // CHECK-DAG: top.n t=2 value=0/0
 // CHECK-DAG: top.d t=2 value=0/0
 // CHECK: @5
@@ -27,7 +30,7 @@
 // CHECK-DAG: top.n t=17 value=0/0
 // CHECK-DAG: top.d t=17 value=0/0
 // CHECK: @20
-// CHECK-NEXT: changes=6
+// CHECK-NEXT: changes=8
 
 //--- design.sv
 module top;

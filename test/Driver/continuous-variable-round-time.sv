@@ -16,5 +16,5 @@ module top;
     #0.1 #0 $display("%b%b%b %b%b", a, b, c, x, y);
   end
 endmodule
-// CHECK: xxx zz
+// CHECK: xxx xx
 // CHECK-NEXT: 111 11

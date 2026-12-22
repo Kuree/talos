@@ -10,7 +10,7 @@ module native_net_declaration_delay;
   initial begin
     source = 1'b0;
     #1 source = 1'b1;
-    #3 assert (delayed === 1'bz);
+    #3 assert (delayed === 1'bx);
     #2 assert (delayed === 1'b1);
     $display("native net delay passed");
   end

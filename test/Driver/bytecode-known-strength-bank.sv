@@ -9,5 +9,5 @@ module top;
     #2 $display("%b", n);
   end
 endmodule
-// CHECK: zzz
+// CHECK: zxz
 // CHECK-NEXT: z1z

@@ -3,13 +3,13 @@
 // RUN: talos-translate --import-saif %t.saif -o /dev/null
 // Functional buffers, pure function calls, and sequential boundaries must
 // never be mistaken for glitches. Closing parentheses exclude a stray TG.
-// CHECK-DAG: (buffered (T0 5000000) (T1 9000000) (TX 0) (TZ 1000000) (TC 1))
-// CHECK-DAG: (called (T0 7000000) (T1 5000000) (TX 0) (TZ 3000000) (TC 1))
+// CHECK-DAG: (buffered (T0 5000000) (T1 9000000) (TX 1000000) (TZ 0) (TC 1))
+// CHECK-DAG: (called (T0 7000000) (T1 5000000) (TX 3000000) (TZ 0) (TC 1))
 // CHECK-DAG: (q (T0 6000000) (T1 9000000) (TX 0) (TZ 0) (TC 1))
-// CHECK-DAG: (sequential (T0 6000000) (T1 8000000) (TX 0) (TZ 1000000) (TC 1))
+// CHECK-DAG: (sequential (T0 6000000) (T1 8000000) (TX 1000000) (TZ 0) (TC 1))
 // Reference execution follows the pure callee through reconvergence too.
-// CHECK-DAG: (transport (T0 3000000) (T1 8000000) (TX 3000000) (TZ 1000000) (TC 2) (TG 2))
-// CHECK-DAG: (behavioral (T0 3000000) (T1 11000000) (TX 0) (TZ 1000000) (TC 2) (TG 2))
+// CHECK-DAG: (transport (T0 3000000) (T1 8000000) (TX 4000000) (TZ 0) (TC 2) (TG 2))
+// CHECK-DAG: (behavioral (T0 3000000) (T1 11000000) (TX 1000000) (TZ 0) (TC 2) (TG 2))
 //--- design.sv
 module top;
   timeunit 1ns; timeprecision 1ns;

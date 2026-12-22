@@ -41,23 +41,23 @@ module native_min_typ_max;
 endmodule
 
 // TYP: constraint status=1 scope=42
-// TYP-NEXT: snapshot time=0 delayed=z
-// TYP-NEXT: snapshot time=1 delayed=z
+// TYP-NEXT: snapshot time=0 delayed=x
+// TYP-NEXT: snapshot time=1 delayed=x
 // TYP-NEXT: snapshot time=2 delayed=1
 // TYP-NEXT: snapshot time=3 delayed=1
 // TYP-NEXT: selected=22 time=5 delayed=1
 
 // MIN: constraint status=1 scope=41
-// MIN-NEXT: snapshot time=0 delayed=z
+// MIN-NEXT: snapshot time=0 delayed=x
 // MIN-NEXT: snapshot time=1 delayed=1
 // MIN-NEXT: snapshot time=2 delayed=1
 // MIN-NEXT: snapshot time=3 delayed=1
 // MIN-NEXT: selected=11 time=4 delayed=1
 
 // MAX: constraint status=1 scope=43
-// MAX-NEXT: snapshot time=0 delayed=z
-// MAX-NEXT: snapshot time=1 delayed=z
-// MAX-NEXT: snapshot time=2 delayed=z
+// MAX-NEXT: snapshot time=0 delayed=x
+// MAX-NEXT: snapshot time=1 delayed=x
+// MAX-NEXT: snapshot time=2 delayed=x
 // MAX-NEXT: snapshot time=3 delayed=1
 // MAX-NEXT: selected=33 time=6 delayed=1
 

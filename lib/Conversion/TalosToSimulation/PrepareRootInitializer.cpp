@@ -64,6 +64,116 @@ void DesignPreparation::fillRootInitializer() {
         initializationActivation);
   }
 
+  // Until its first delayed update, a net driver with a delay, or one of a net
+  // with a delay, has an unknown output. IEEE 1800-2023 6.7.1 gives a net the
+  // value of its drivers but names no value for this time.
+  llvm::DenseMap<uint64_t, sim::SimNetDeclOp> nets;
+  llvm::DenseMap<uint64_t, sim::SimDriverDeclOp> drivers;
+  for (Operation &declaration : design.getBody().front()) {
+    if (auto net = dyn_cast<sim::SimNetDeclOp>(declaration))
+      nets[net.getId()] = net;
+    else if (auto driver = dyn_cast<sim::SimDriverDeclOp>(declaration))
+      drivers[driver.getId()] = driver;
+  }
+  // The bits each driver reaches: those a select out of range misses have no
+  // driver and stay z.
+  llvm::DenseMap<uint64_t, std::pair<uint64_t, uint64_t>> reachable;
+  llvm::DenseSet<uint64_t> runtimeNetDelays;
+  for (const auto &entry : continuousDrivers)
+    for (const DriverInfo &driver : entry.second) {
+      if (driver.reachable)
+        reachable[driver.descriptor.id] = *driver.reachable;
+      if (driver.descriptor.runtimeNetDelay)
+        runtimeNetDelays.insert(driver.descriptor.id);
+    }
+  std::function<void(Value, uint64_t, uint64_t)> driveUnknown;
+  driveUnknown = [&](Value target, uint64_t low, uint64_t width) {
+    Location location = target.getLoc();
+    Type type = cast<sim::DriverType>(target.getType()).getElementType();
+    std::optional<uint64_t> span = sim::getProvenanceSpan(type);
+    if (width == 0 || !span)
+      return;
+    if (low == 0 && width == *span) {
+      sim::SimDriverDriveOp::create(
+          rootBuilder, location, target,
+          createDefaultValue(rootBuilder, location, type));
+      return;
+    }
+    if (sim::getPackedWidth(type)) {
+      Type bits = isa<IntegerType>(sim::getPackedScalarType(type))
+                      ? Type(IntegerType::get(context, width))
+                      : Type(sim::LogicType::get(context, width));
+      target = sim::SimDriverExtractOp::create(
+          rootBuilder, location, sim::DriverType::get(context, bits), target,
+          low);
+      driveUnknown(target, 0, width);
+      return;
+    }
+    for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+         index != count; ++index) {
+      auto element = sim::getAggregateProvenanceSubelement(type, index);
+      if (!element)
+        return;
+      uint64_t begin = std::max(low, element->first);
+      uint64_t end =
+          std::min(low + width, element->first + uint64_t(element->second));
+      if (begin >= end)
+        continue;
+      Type elementType = sim::getAggregateElementType(type, index);
+      Value part = sim::SimDriverSubelementOp::create(
+          rootBuilder, location, sim::DriverType::get(context, elementType),
+          target,
+          rootBuilder.getDenseI64ArrayAttr({static_cast<int64_t>(index)}));
+      driveUnknown(part, begin - element->first, end - begin);
+    }
+  };
+  llvm::DenseSet<uint64_t> unknownDrivers;
+  auto delayed = [](ArrayRef<int64_t> delays) {
+    return llvm::any_of(delays, [](int64_t delay) { return delay > 0; });
+  };
+  for (PreparedUnit &unit : units) {
+    if (!unit.function || (unit.entryKind != sim::EntryKind::Continuous &&
+                           unit.entryKind != sim::EntryKind::PortInitialize &&
+                           unit.entryKind != sim::EntryKind::PortInput &&
+                           unit.entryKind != sim::EntryKind::PortOutput))
+      continue;
+    // A delay does not apply to the initial value of a sequential user-defined
+    // primitive (29.7).
+    auto primitive = sim::get<sim::metadata::UdpMetadata>(unit.function);
+    if (primitive && primitive.getInitValue())
+      continue;
+    auto unitDelays = sim::get<sim::metadata::PropagationDelays>(unit.function);
+    bool unitDelayed =
+        (unitDelays && delayed(unitDelays.asArrayRef())) ||
+        sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit.function);
+    for (unsigned index = 1; index < unit.function.getNumArguments(); ++index) {
+      if (!isa<sim::DriverType>(unit.function.getArgumentTypes()[index]))
+        continue;
+      auto descriptor = unit.function.getArgAttrOfType<IntegerAttr>(
+          index, sim::metadata::DescriptorId::getNameStr());
+      sim::SimDriverDeclOp driver =
+          descriptor ? drivers.lookup(descriptor.getValue().getZExtValue())
+                     : sim::SimDriverDeclOp{};
+      sim::SimNetDeclOp net =
+          driver ? nets.lookup(driver.getNetId()) : sim::SimNetDeclOp{};
+      if (!net || sim::has<sim::metadata::UserDefinedNet>(net))
+        continue;
+      auto netDelays = net.getPropagationDelays();
+      bool netDelayed = (netDelays && delayed(*netDelays)) ||
+                        runtimeNetDelays.contains(driver.getId());
+      if ((!unitDelayed && !netDelayed) ||
+          !unknownDrivers.insert(driver.getId()).second)
+        continue;
+      Location location = driver.getLoc();
+      Type type = driver.getType();
+      Value target = sim::SimContextDriverOp::create(
+          rootBuilder, location, sim::DriverType::get(context, type),
+          simContext, rootBuilder.getI64IntegerAttr(driver.getId()));
+      if (auto bits = reachable.find(driver.getId()); bits != reachable.end())
+        driveUnknown(target, bits->second.first, bits->second.second);
+    }
+  }
+
   // Initialize every implicit delayed copy after static variable
   // initialization but before any timing coordinator can subscribe.  The
   // once-spawned monitor then transports only real source publications; its
