@@ -3663,6 +3663,20 @@ void SlangASTImporter::importNode(const Node &node,
     if (emittedSymbolPaths.contains(&node))
       return;
   }
+  // A modport that imports a task or function of its own interface refers to
+  // that member (IEEE 1800-2023 25.7), which may be declared after the modport
+  // and is imported where it is declared.
+  if constexpr (std::same_as<BareNode, slang::ast::SubroutineSymbol>) {
+    ArrayRef<const slang::ast::Scope *> scopes = currentScopes;
+    if (scopes.size() >= 2 &&
+        scopes.back()->asSymbol().kind ==
+            slang::ast::SymbolKind::MethodPrototype &&
+        scopes.drop_back().back()->asSymbol().kind ==
+            slang::ast::SymbolKind::Modport &&
+        node.getParentScope() ==
+            scopes.drop_back().back()->asSymbol().getParentScope())
+      return;
+  }
   int64_t id = nextNodeId++;
   NamedAttrList attrs;
   OperationName operationName(Op::getOperationName(), builder.getContext());
