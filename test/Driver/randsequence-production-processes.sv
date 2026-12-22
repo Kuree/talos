@@ -47,6 +47,28 @@ module top;
     #5;
     // CHECK-NEXT: 11 77
     $display("%0t %h", $time, q);
+    in_task();
     $finish(0);
   end
+  // In a task, and in a production of another randsequence.
+  int count;
+  task automatic in_task();
+    randsequence(outer)
+      outer : part part;
+      part : {
+        randsequence(inner)
+          inner : leaf leaf;
+          leaf : {
+            fork
+              #1 count++;
+              q <= @(posedge clk) 8'h33;
+            join_none
+          };
+        endsequence
+      };
+    endsequence
+    #5;
+    // CHECK-NEXT: 16 4 33
+    $display("%0t %0d %h", $time, count, q);
+  endtask
 endmodule

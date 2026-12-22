@@ -55,6 +55,16 @@ void DesignPreparation::computeCaptureSets() {
   semanticRoot->walk([&](semantic::SVRandSequenceStatementOp statement) {
     randSequences.push_back(statement);
   });
+  // A production is copied with the randsequence statements in its code blocks,
+  // so those take their own productions first. Theirs are declared in a deeper
+  // scope.
+  llvm::stable_sort(randSequences, [](auto lhs, auto rhs) {
+    auto depth = [](semantic::SVRandSequenceStatementOp statement) -> size_t {
+      auto first = statement->getAttrOfType<SymbolRefAttr>("first_production");
+      return first ? first.getNestedReferences().size() : 0;
+    };
+    return depth(lhs) > depth(rhs);
+  });
   auto getSemanticSymbolReference = [&](Operation *symbol) {
     SmallVector<StringAttr> path;
     for (Operation *current = symbol; current; current = current->getParentOp())
