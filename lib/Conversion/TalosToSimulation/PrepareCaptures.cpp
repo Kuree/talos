@@ -567,6 +567,32 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     automaticPrefix.insert(automaticPrefix.size() - 1, 1, '$');
   llvm::DenseMap<Operation *, std::string> automaticKeys;
 
+  // The initializer of an automatic variable runs where the variable is
+  // declared (IEEE 1800-2023 6.21), but it stays on the symbol, which may be
+  // outside the source of the unit that executes the declaration.
+  llvm::DenseMap<Operation *, SmallVector<Operation *>> localInitializers;
+  for (const PreparedUnit &unit : analysisUnits.units) {
+    if (localInitializers.contains(unit.source))
+      continue;
+    llvm::SetVector<Operation *> initializers;
+    unit.source->walk([&](semantic::SVVariableDeclStatementOp declaration) {
+      auto symbol = semanticSymbols.find(
+          declaration.getReferencedSymbol().getLeafReference());
+      if (symbol == semanticSymbols.end() ||
+          unit.source->isAncestor(symbol->second) ||
+          !isAutomaticLocalSymbol(symbol->second))
+        return;
+      for (Operation *initializer : getChildren(symbol->second))
+        initializers.insert(initializer);
+    });
+    localInitializers[unit.source] = initializers.takeVector();
+  }
+  auto walkExecutedCode = [&](const PreparedUnit &unit, auto &&visit) {
+    unit.source->walk(visit);
+    for (Operation *initializer : localInitializers.lookup(unit.source))
+      initializer->walk(visit);
+  };
+
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::StringSet<> seenPaths;
     llvm::StringSet<> seenLocals;
@@ -1029,7 +1055,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
                     ArrayAttr::get(foreach.getContext(), dimensions));
     });
 
-    unit.source->walk([&](semantic::SVCallExpressionOp call) {
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
       auto reference = call.getIteratorVariableSymbolAttr();
       auto path = call.getIteratorVariablePathAttr();
       if (!reference || !path)
@@ -1078,7 +1104,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     // ABI. Freeze those descriptor captures from the prepared property plan;
     // they are writes, while any genuine constraint read is discovered from
     // the cloned constraint expressions above.
-    unit.source->walk([&](semantic::SVCallExpressionOp call) {
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
       auto properties = sim::get<sim::metadata::RandomProperties>(call);
       if (!properties)
         return;
@@ -1141,7 +1167,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
 
     // Manual covergroup sampling evaluates declaration expressions in the
     // caller, so their enclosing design storage is part of the sampling ABI.
-    unit.source->walk([&](semantic::SVCallExpressionOp call) {
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
       if (call.getIsSystemCall() || call.getCalleeName() != "sample" ||
           !call.getReferencedSymbol())
         return;
@@ -1160,7 +1186,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     // in the detached waiter created at each new-expression site. Seed the
     // constructing unit with the same descriptor and constant bindings so
     // that waiter can inherit them without consulting sibling IR later.
-    unit.source->walk([&](semantic::SVNewCovergroupExpressionOp construct) {
+    walkExecutedCode(unit, [&](semantic::SVNewCovergroupExpressionOp
+                                   construct) {
       auto type = construct->getAttrOfType<TypeAttr>("semantic_type");
       auto found = type ? covergroupsByType.find(type.getValue())
                         : covergroupsByType.end();
@@ -1220,7 +1247,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::SmallDenseSet<Operation *> targets;
-    unit.source->walk([&](semantic::SVCallExpressionOp call) {
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
       Operation *target =
           analysisUnits.resolveDirectCallee(call, semanticSymbols);
       if (target && targets.insert(target).second)
@@ -1295,7 +1322,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // whichever instance the handle selects (IEEE 1800-2023 25.9). A caller of
   // the unit watches it in each instance.
   for (const PreparedUnit &unit : analysisUnits.units)
-    unit.source->walk([&](semantic::SVMemberAccessExpressionOp access) {
+    walkExecutedCode(unit, [&](semantic::SVMemberAccessExpressionOp access) {
       // A read of a clocking input depends on its sampled value (14.13).
       if (auto sample = getVirtualInterfaceClockingSampleKey(access)) {
         if (!isWriteOnly(access))
@@ -1341,7 +1368,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
            !subroutine.getIsStatic().value_or(false);
   };
   for (const PreparedUnit &unit : analysisUnits.units)
-    unit.source->walk([&](semantic::SVCallExpressionOp call) {
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
       SmallVector<Operation *> targets;
       for (const PreparedVirtualInterfaceCallee *candidate :
            analysisUnits.resolveVirtualInterfaceCallees(call))
@@ -1556,7 +1583,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   // therefore has no semantic call operation from which to infer an edge.
   // Explicit constructor calls are harmlessly deduplicated here as well.
   for (const PreparedUnit &unit : analysisUnits.units)
-    unit.source->walk([&](semantic::SVNewClassExpressionOp construct) {
+    walkExecutedCode(unit, [&](semantic::SVNewClassExpressionOp construct) {
       semantic::SVClassTypeOp classType = resolveClass(construct);
       if (classType)
         addEdge(unit.source, constructorSources.lookup(classType));
