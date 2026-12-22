@@ -2249,7 +2249,7 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
     setCurrent(bodyBlock);
     return lowerStatement(children[1]);
   }
-  FailureOr<Value> watched = lowerExpression(children[0], true);
+  FailureOr<Value> watched = lowerWatchedHandle(children[0], /*lvalue=*/true);
   if (failed(watched))
     return failure();
   if (!isa<sim::RefType, sim::NetType>((*watched).getType())) {

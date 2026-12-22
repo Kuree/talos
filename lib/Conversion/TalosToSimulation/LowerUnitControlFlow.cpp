@@ -1074,8 +1074,20 @@ UnitLowering::outlineForkBranch(
   llvm::StringSet<> liveReferences;
   for (StringRef path : liveReferencePaths)
     liveReferences.insert(path);
+  // The driver of a net has no value to read: the branch reads the net itself
+  // (IEEE 1800-2023 6.6) and binds the driver for lvalue uses only.
+  SmallVector<StringRef> separateLvaluePaths(liveReferencePaths.begin(),
+                                             liveReferencePaths.end());
   auto addCapture = [&](StringRef path) {
     bool byReference = captureReferences && !liveReferences.contains(path);
+    Value net = values.lookup(path);
+    Value driver = lvalues.lookup(path);
+    if (byReference && !capturedPaths.contains(path) && net && driver &&
+        isa<sim::NetType>(net.getType()) &&
+        isa<sim::DriverType>(driver.getType())) {
+      byReference = false;
+      separateLvaluePaths.push_back(path);
+    }
     Value capture = byReference ? lvalues.lookup(path) : values.lookup(path);
     if (!capture)
       capture = byReference ? values.lookup(path) : lvalues.lookup(path);
@@ -1247,7 +1259,7 @@ UnitLowering::outlineForkBranch(
   llvm::sort(lexicalPaths);
   for (StringRef path : lexicalPaths)
     addCapture(path);
-  for (StringRef path : liveReferencePaths) {
+  for (StringRef path : separateLvaluePaths) {
     Value captured = capturedValues.lookup(path);
     Value reference = lvalues.lookup(path);
     if (!captured || !reference || captured == reference)
