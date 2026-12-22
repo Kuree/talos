@@ -2380,6 +2380,67 @@ void UnitLowering::recordCalleePartWrite(Value value, bool nonblocking) {
     calleePartWrites[window.root] |= nonblocking;
 }
 
+void UnitLowering::shareInterfaceMemberWrites(
+    llvm::MapVector<Value, ReferenceWindows> &writes) {
+  if (virtualInterfaceStorageHandles.empty())
+    return;
+  // A member of a single instance is the one that every handle selects.
+  llvm::DenseSet<uint64_t> soleInstances;
+  for (const auto &member : virtualInterfaceStorageMembers)
+    if (member.second.size() == 1)
+      soleInstances.insert(member.second.front().second);
+  auto windowsOf = [&](Value reference) {
+    auto found = writes.find(reference);
+    return found != writes.end() ? found->second : ReferenceWindows{};
+  };
+  auto share = [&](Value from, Value to, const ReferenceWindows &windows,
+                   bool certain) {
+    bool nonblocking = observedNonblockingWrites.contains(from);
+    auto part = calleePartWrites.find(from);
+    bool writesPart = part != calleePartWrites.end();
+    bool partNonblocking = writesPart && part->second;
+    if (certain) {
+      if (!windows.empty())
+        llvm::append_range(writes[to], windows);
+      if (nonblocking)
+        observedNonblockingWrites.insert(to);
+      if (auto whole = wholeContainerWrites.find(from);
+          whole != wholeContainerWrites.end()) {
+        ReferenceWindows containers = whole->second;
+        llvm::append_range(wholeContainerWrites[to], containers);
+      }
+      if (writesPart)
+        calleePartWrites[to] |= partNonblocking;
+    } else if ((!windows.empty() && !nonblocking) ||
+               (writesPart && !partNonblocking)) {
+      // The handle may select another instance: watch the variable, without
+      // waking on what the process stores itself.
+      calleePartWrites.try_emplace(to, false);
+    }
+  };
+  Block &entry = function.getBody().front();
+  for (BlockArgument argument : entry.getArguments()) {
+    auto descriptor = function.getArgAttrOfType<IntegerAttr>(
+        argument.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
+    if (!descriptor || !isa<sim::RefType>(argument.getType()))
+      continue;
+    uint64_t id = descriptor.getValue().getZExtValue();
+    Value handle = virtualInterfaceStorageHandles.lookup(id);
+    if (!handle || handle.getType() != argument.getType())
+      continue;
+    ReferenceWindows named = windowsOf(argument), selected = windowsOf(handle);
+    bool namedPart = calleePartWrites.contains(argument);
+    if (!selected.empty() || calleePartWrites.contains(handle))
+      share(handle, argument, selected, soleInstances.contains(id));
+    if (!named.empty() || namedPart)
+      share(argument, handle, named, /*certain=*/true);
+    if (selectedNonblockingWrites.contains(argument)) {
+      writes[handle].push_back({0, UINT64_MAX});
+      observedNonblockingWrites.insert(handle);
+    }
+  }
+}
+
 LogicalResult UnitLowering::recordReferenceRead(Value reference,
                                                 Location location) {
   // A reference to an element of a queue, dynamic or associative array is
@@ -8683,6 +8744,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         calleePartWrites[target] |= calleeNonblocking;
     }
   }
+  shareInterfaceMemberWrites(implicitProcessWrites);
   // Longest-static-prefix sensitivity also applies when this procedure does
   // not write the declaration. Watching the whole input in that case wakes
   // on unrelated fields and elements and can create false combinational

@@ -1734,6 +1734,14 @@ private:
   /// The variables of which a called function writes a part not known here,
   /// and whether it writes them with a nonblocking assignment.
   ::llvm::DenseMap<::mlir::Value, bool> calleePartWrites;
+  /// The variables that a call through a virtual interface updates whole with
+  /// a nonblocking assignment if the handle selects their instance.
+  ::llvm::SetVector<::mlir::Value> selectedNonblockingWrites;
+  /// A variable of an interface instance that the process names and that a
+  /// virtual interface handle can select too has a reference for each: what is
+  /// recorded in `writes` for one of them counts for the other.
+  void shareInterfaceMemberWrites(
+      ::llvm::MapVector<::mlir::Value, ReferenceWindows> &writes);
   /// Set while writing an aggregate back after one member changed, when that
   /// member's window is already recorded as written.
   bool memberWriteRecorded = false;

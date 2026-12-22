@@ -2314,6 +2314,26 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     llvm::StringSet<> seen;
     for (const auto &capture : captures)
       seen.insert(capture.first);
+    // A handle may select the variable that a called subroutine writes by
+    // another name, and what it writes is no input then either (9.2.2.2.1(b)).
+    if (auto members = result.virtualInterfaceReadMembers.find(unit.source);
+        members != result.virtualInterfaceReadMembers.end() &&
+        implicitlySensitive.contains(unit.source))
+      for (const auto &written : writtenDescriptors[unit.source]) {
+        StringRef path = written.getKey();
+        auto descriptor = descriptors.find(path);
+        if (descriptor != descriptors.end() &&
+            descriptor->second.kind == DescriptorInfo::Kind::Storage &&
+            llvm::any_of(members->second,
+                         [&](const auto &member) {
+                           StringRef name = member.getKey().split('\n').second;
+                           StringRef scope = path;
+                           return scope.consume_back(name) &&
+                                  scope.ends_with(".");
+                         }) &&
+            seen.insert(path).second)
+          captures.push_back({path.str(), descriptor->second});
+      }
     for (const auto &read : result.readDescriptors[unit.source]) {
       auto descriptor = descriptors.find(read.getKey());
       if (descriptor != descriptors.end() && seen.insert(read.getKey()).second)

@@ -362,10 +362,17 @@ void UnitLowering::recordCalleeWrites(Operation *call, CalleeKind kind,
   auto whole = sim::get<sim::metadata::CalleeWholeWrittenCaptures>(call);
   auto nonblocking =
       sim::get<sim::metadata::CalleeNonblockingWrittenCaptures>(call);
-  // A call through a virtual interface names one of several subroutines, each
-  // with the variables of its own instance.
-  auto written = sim::get<sim::metadata::CalleeWrittenCaptures>(call);
-  if (written && !sim::has<sim::metadata::VirtualInterfaceCallees>(call))
+  // A call through a virtual interface runs one of several subroutines, each
+  // with the variables of its own instance (25.9). The variables of the others
+  // stay inputs, so only what each of them writes is certain.
+  auto callees = sim::get<sim::metadata::VirtualInterfaceCallees>(call);
+  auto everyCalleeWrites = [&](Attribute path) {
+    return !callees ||
+           llvm::all_of(
+               callees.getAsRange<sim::VirtualInterfaceCalleeAttr>(),
+               [&](auto callee) { return contains(callee.getWrites(), path); });
+  };
+  if (auto written = sim::get<sim::metadata::CalleeWrittenCaptures>(call))
     for (Attribute path : written) {
       if (only && !only->contains(path))
         continue;
@@ -373,9 +380,19 @@ void UnitLowering::recordCalleeWrites(Operation *call, CalleeKind kind,
       Value capture = values.lookup(name);
       if (!capture)
         capture = lvalues.lookup(name);
-      if (capture)
-        record(capture, contains(part, path), contains(whole, path),
-               contains(nonblocking, path), /*certain=*/true);
+      if (!capture)
+        continue;
+      bool certain = everyCalleeWrites(path);
+      if (callees && contains(nonblocking, path) &&
+          (!certain || !contains(whole, path))) {
+        // The process cannot tell the update of the instance that the handle
+        // selects from a change of another one.
+        if (contains(whole, path))
+          selectedNonblockingWrites.insert(capture);
+        continue;
+      }
+      record(capture, contains(part, path), contains(whole, path),
+             contains(nonblocking, path), certain);
     }
   auto memberPart =
       sim::get<sim::metadata::CalleeVirtualInterfacePartWrites>(call);
@@ -3448,7 +3465,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         for (Attribute readAttr : candidate.getReads()) {
           StringRef path = cast<StringAttr>(readAttr).getValue();
           if (!includeCalleeReadSensitivity ||
-              (excludeWrittenSensitivity && candidateWrites.contains(path)))
+              (excludeWrittenSensitivity && candidateWrites.contains(path) &&
+               !partWrittenCaptures.contains(path)))
             continue;
           Value capture = values.lookup(path);
           if (capture)
@@ -3492,7 +3510,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         for (Attribute readAttr : candidate.getReads()) {
           StringRef path = cast<StringAttr>(readAttr).getValue();
           if (!includeCalleeReadSensitivity ||
-              (excludeWrittenSensitivity && candidateWrites.contains(path)))
+              (excludeWrittenSensitivity && candidateWrites.contains(path) &&
+               !partWrittenCaptures.contains(path)))
             continue;
           Value capture = values.lookup(path);
           if (capture)

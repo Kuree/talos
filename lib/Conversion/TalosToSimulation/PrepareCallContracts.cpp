@@ -496,7 +496,8 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
   if (!methodReads.empty())
     sim::set<sim::metadata::CalleeMethodReads>(
         call, builder.getArrayAttr(methodReads.getArrayRef()));
-  setCalleeWriteContract(call, targetSource);
+  // Which of them the handle selects is known only when the call runs.
+  setCalleeWriteContract(call, readers);
   // Most callees read no dynamic array; an absent list is empty.
   if (ArrayAttr containers = containerReadCaptureAttributes(targetSource);
       !containers.empty())
