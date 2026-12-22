@@ -497,18 +497,33 @@ void DesignPreparation::materializeCodeUnits() {
       }
     }
 
-    // A continuous assignment may read its own target. Keep the ordinary net
-    // bindings for reads and add role-specific driver bindings for each
-    // syntactic net sink.
-    if (auto found = continuousDrivers.find(unit.source);
-        found != continuousDrivers.end())
-      for (const DriverInfo &driver : found->second)
-        captures.push_back({driver.path, driver.descriptor});
-
     SmallVector<Type> inputs{sim::ContextType::get(context)};
     SmallVector<DictionaryAttr> argAttrs{
         captureMetadata(builder, sim::CaptureKind::Context)};
     SmallVector<Attribute> bindings;
+    // A continuous assignment may read its own target. Keep the ordinary net
+    // bindings for reads and add role-specific driver bindings for each
+    // syntactic net sink.
+    if (auto found = continuousDrivers.find(unit.source);
+        found != continuousDrivers.end()) {
+      auto subroutine = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);
+      bool method = subroutine && getOwningClass(subroutine);
+      llvm::SmallDenseSet<uint64_t, 4> boundNodes;
+      for (const DriverInfo &driver : found->second) {
+        // A method has the signature of the method it overrides, so the driver
+        // of a clocking output (14.16) cannot be one of its arguments. Two
+        // drives of one output share its nodes.
+        if (method && driver.nodeId) {
+          if (boundNodes.insert(*driver.nodeId).second)
+            bindings.push_back(sim::DriverBindingAttr::get(
+                context, driver.descriptor.id,
+                sim::DriverType::get(context, driver.descriptor.type),
+                *driver.nodeId));
+        } else {
+          captures.push_back({driver.path, driver.descriptor});
+        }
+      }
+    }
     for (const auto &capture : captures) {
       if (usesContextStorage(unit.source, capture)) {
         Type storageType = sim::RefType::get(context, capture.second.type);

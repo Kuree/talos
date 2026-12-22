@@ -392,6 +392,11 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
         lvalues.try_emplace(path, value);
       continue;
     }
+    if (auto driver = dyn_cast<sim::DriverBindingAttr>(attr)) {
+      nodeLvalues[driver.getLvalueNode()] = getVirtualInterfaceHandle(
+          driver.getDescriptor(), driver.getType(), function.getLoc());
+      continue;
+    }
     if (auto constant = dyn_cast<sim::ConstantBindingAttr>(attr)) {
       FailureOr<Value> value = sim::materializeFrozenConstant(
           builder, function.getLoc(), constant.getValue());

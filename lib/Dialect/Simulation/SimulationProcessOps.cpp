@@ -259,6 +259,7 @@ LogicalResult verifyUnitBindings(SimFuncOp function,
   SmallVector<std::optional<unsigned>> argumentBindings(type.getNumInputs());
   std::optional<unsigned> returnBinding;
   llvm::DenseSet<Attribute> localDeclarations;
+  llvm::DenseSet<uint64_t> driverNodes;
   auto verifyLocal = [&](FlatSymbolRefAttr reference,
                          Type valueType) -> LogicalResult {
     if (!reference)
@@ -334,6 +335,14 @@ LogicalResult verifyUnitBindings(SimFuncOp function,
       }
       continue;
     }
+    if (auto driver = dyn_cast<DriverBindingAttr>(binding)) {
+      if (!driverNodes.insert(driver.getLvalueNode()).second)
+        return function.emitOpError()
+               << "has malformed " << sim::metadata::Bindings::getNameStr()
+               << " entry #" << index << ": lvalue node "
+               << driver.getLvalueNode() << " has two driver bindings";
+      continue;
+    }
     if (auto constant = dyn_cast<ConstantBindingAttr>(binding)) {
       if (failed(claimProvider(constant.getPath().getValue(), index,
                                ProviderKind::Constant)))
@@ -345,8 +354,8 @@ LogicalResult verifyUnitBindings(SimFuncOp function,
       return function.emitOpError()
              << "has malformed " << sim::metadata::Bindings::getNameStr()
              << " entry #" << index
-             << ": expected an argument, descriptor, local, or constant "
-                "binding";
+             << ": expected an argument, descriptor, driver, local, or "
+                "constant binding";
     if (argument.getArgument() >= type.getNumInputs())
       return function.emitOpError()
              << "has malformed " << sim::metadata::Bindings::getNameStr()

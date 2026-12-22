@@ -3178,25 +3178,31 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   // A callee that drives a net through a clocking output also takes that
   // output's driver (IEEE 1800-2023 14.16), after its other captures. A caller
   // that does not drive the net holds none: take it from the design.
+  auto appendDrivers = [&](FlatSymbolRefAttr target,
+                           SmallVectorImpl<Value> &arguments) {
+    const auto *signature = snapshot.getCallable(target);
+    if (!signature)
+      return;
+    for (unsigned position = arguments.size(),
+                  end = signature->type.getNumInputs();
+         position < end; ++position) {
+      auto driverType =
+          dyn_cast<sim::DriverType>(signature->type.getInput(position));
+      auto attrs =
+          signature->argAttrs
+              ? dyn_cast_or_null<DictionaryAttr>(signature->argAttrs[position])
+              : DictionaryAttr{};
+      auto descriptor = attrs ? attrs.getAs<IntegerAttr>(
+                                    sim::metadata::DescriptorId::getNameStr())
+                              : IntegerAttr{};
+      if (!driverType || !descriptor)
+        return;
+      arguments.push_back(getVirtualInterfaceHandle(
+          descriptor.getValue().getZExtValue(), driverType, location));
+    }
+  };
   if (!virtualCallees)
-    if (const auto *signature = snapshot.getCallable(callee))
-      for (unsigned position = operands.size(),
-                    end = signature->type.getNumInputs();
-           position < end; ++position) {
-        auto driverType =
-            dyn_cast<sim::DriverType>(signature->type.getInput(position));
-        auto attrs = signature->argAttrs
-                         ? dyn_cast_or_null<DictionaryAttr>(
-                               signature->argAttrs[position])
-                         : DictionaryAttr{};
-        auto descriptor = attrs ? attrs.getAs<IntegerAttr>(
-                                      sim::metadata::DescriptorId::getNameStr())
-                                : IntegerAttr{};
-        if (!driverType || !descriptor)
-          break;
-        operands.push_back(getVirtualInterfaceHandle(
-            descriptor.getValue().getZExtValue(), driverType, location));
-      }
+    appendDrivers(callee, operands);
   // The function's stores are the process's own. A variable it writes in part
   // stays watched, without waking on those stores; one it is known to write
   // whole leaves the sensitivity, also where the process reads it directly.
@@ -3375,6 +3381,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                    failure();
           candidateOperands.push_back(capture);
         }
+        appendDrivers(candidate.getCallee(), candidateOperands);
         llvm::StringSet<> candidateWrites;
         if (ArrayAttr writes = candidate.getWrites())
           for (Attribute writeAttr : writes)
@@ -3418,6 +3425,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                    failure();
           candidateOperands.push_back(capture);
         }
+        appendDrivers(candidate.getCallee(), candidateOperands);
         llvm::StringSet<> candidateWrites;
         if (ArrayAttr writes = candidate.getWrites())
           for (Attribute writeAttr : writes)

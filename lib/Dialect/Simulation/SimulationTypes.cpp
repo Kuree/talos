@@ -287,6 +287,14 @@ LogicalResult DescriptorBindingAttr::verify(
 }
 
 LogicalResult
+DriverBindingAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
+                          uint64_t, Type type, uint64_t) {
+  if (!isa_and_nonnull<DriverType>(type))
+    return emitError() << "driver binding requires a net driver type";
+  return success();
+}
+
+LogicalResult
 LocalBindingAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
                          StringAttr path, Type type, bool automatic,
                          bool patternVariable, bool, FlatSymbolRefAttr) {

@@ -175,6 +175,19 @@ def SimDescriptorBindingAttr
   let genVerifyDecl = 1;
 }
 
+def SimDriverBindingAttr : SimAttr<"DriverBinding", "driver_binding"> {
+  let summary = "lvalue node bound to a net driver of the design";
+  let description = [{
+    The function drives the net through the driver `descriptor` where it lowers
+    the lvalue node `lvalueNode`, and takes the driver from its simulation
+    context instead of an argument.
+  }];
+  let parameters = (ins "uint64_t":$descriptor, "::mlir::Type":$type,
+      "uint64_t":$lvalueNode);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+}
+
 def SimLocalBindingAttr : SimAttr<"LocalBinding", "local_binding"> {
   let summary = "source name bound to activation-local storage";
   let parameters = (ins "::mlir::StringAttr":$path, "::mlir::Type":$type,
