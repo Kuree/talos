@@ -5439,8 +5439,11 @@ talos_rt_promote_post_observed_design_task_unlocked(talos_rt_context *context,
                                                     uint64_t taskID);
 talos_rt_status talos_rt_promote_inactive_design_tasks_unlocked(
     talos_rt_context *context, uint32_t region, bool &promoted);
+// Runs one task up to its next wait inside the statement that is executing.
+// `restart`: the task may end the simulation instead.
 talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
-                                           uint64_t taskID) noexcept;
+                                           uint64_t taskID,
+                                           bool restart = false) noexcept;
 talos_rt_status talos_rt_apply_managed_nba(talos_rt_context *context,
                                            const ScheduledManagedNBA &update);
 

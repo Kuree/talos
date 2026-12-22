@@ -4352,20 +4352,6 @@ void talos_rt_cancel_file_monitors_unlocked(talos_rt_context *context) {
   }
 }
 
-extern "C" talos_rt_status
-talos_rt_v1_monitor_control(talos_rt_context *context, uint32_t enabled) {
-  if (!context || enabled > 1)
-    return TALOS_RT_INVALID_ARGUMENT;
-  TALOS_RT_TRY {
-    ContextMutexLock lock(context);
-    context->monitorEnabled = enabled != 0;
-    if (enabled)
-      wakeMonitorProcessUnlocked(context, context->monitorLogicalProcessToken);
-    return TALOS_RT_OK;
-  }
-  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
-}
-
 extern "C" uint32_t talos_rt_v1_monitor_current(talos_rt_context *context) {
   if (!context)
     return 0;
@@ -9632,9 +9618,11 @@ static talos_rt_status executeSelectedDescriptor(
   return recordSlotProgress(context);
 }
 
-extern "C" talos_rt_status
-talos_rt_v1_scheduler_prime(talos_rt_context *context,
-                            talos_rt_process_instance_v1 *instance) {
+// Runs one process up to its next wait inside the statement that is executing.
+// `restart` also accepts a process that already ran and was made runnable.
+static talos_rt_status
+runScheduledProcessNow(talos_rt_context *context,
+                       talos_rt_process_instance_v1 *instance, bool restart) {
   if (!context || !instance)
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
@@ -9691,7 +9679,8 @@ talos_rt_v1_scheduler_prime(talos_rt_context *context,
                              [&](const ScheduledProcess &entry) {
                                return entry.instance == instance;
                              });
-      if (found == context->scheduledProcesses.end() || found->started) {
+      if (found == context->scheduledProcesses.end() ||
+          (found->started && !restart)) {
         return TALOS_RT_INVALID_LIFECYCLE;
       }
       token = found->token;
@@ -9766,6 +9755,15 @@ talos_rt_v1_scheduler_prime(talos_rt_context *context,
         ScheduledProcess &scheduled =
             context->scheduledProcesses[indexed->second];
         scheduled.controls = std::move(context->activeControls);
+        if (restart && context->schedulerFinishRequested.load(
+                           std::memory_order_relaxed) != 0) {
+          // It ended the simulation (IEEE 1800-2023 20.2) and never runs again.
+          talos_rt_unregister_signal_wait_unlocked(
+              context, scheduled.signalSubscriptions, token, false);
+          scheduled.suspendKind = TALOS_RT_SUSPEND_FOREVER;
+          context->nativePollCandidates.erase(token);
+          return TALOS_RT_OK;
+        }
         if (status == TALOS_RT_OK && action.kind == TALOS_RT_FRAGMENT_SUSPEND)
           status = adoptScheduledSuspendUnlocked(context, scheduled, action);
         else if (status == TALOS_RT_OK &&
@@ -9795,6 +9793,67 @@ talos_rt_v1_scheduler_prime(talos_rt_context *context,
     return TALOS_RT_OUT_OF_RESOURCES;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_scheduler_prime(talos_rt_context *context,
+                            talos_rt_process_instance_v1 *instance) {
+  return runScheduledProcessNow(context, instance, false);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_monitor_control(talos_rt_context *context, uint32_t enabled) {
+  if (!context || enabled > 1)
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextTransaction transaction(context);
+  TALOS_RT_TRY {
+    uint64_t monitor = 0;
+    talos_rt_process_instance_v1 *instance = nullptr;
+    {
+      ContextMutexLock lock(context);
+      context->monitorEnabled = enabled != 0;
+      monitor = context->monitorLogicalProcessToken;
+      // An argument of the $monitor that calls $monitoron is already being
+      // displayed.
+      if (!enabled || monitor == 0 ||
+          monitor == context->activeLogicalProcessToken)
+        return TALOS_RT_OK;
+      if ((monitor & kNativeLogicalProcessTag) != 0) {
+        ScheduledProcess *process =
+            findScheduledProcess(context, monitor & ~kNativeLogicalProcessTag);
+        if (!process || !process->instance ||
+            process->instance->lifecycle == TALOS_RT_PROCESS_EXECUTING ||
+            process->instance->lifecycle == TALOS_RT_PROCESS_TERMINATED)
+          return TALOS_RT_OK;
+        instance = process->instance;
+      } else if (std::none_of(context->scheduledDesignTasks.begin(),
+                              context->scheduledDesignTasks.end(),
+                              [&](const ScheduledDesignTask &task) {
+                                return task.id == monitor && !task.terminated;
+                              })) {
+        return TALOS_RT_OK;
+      }
+      // IEEE 1800-2023 21.2.3: $monitoron displays at once, whether or not a
+      // value changed. The process then waits for changes from here on.
+      context->monitorReported = false;
+      context->monitorReport.clear();
+      wakeMonitorProcessUnlocked(context, monitor);
+    }
+    // A final procedure runs after a $finish (9.2.3), which must not end the
+    // monitor after its first display there. One of its own arguments still
+    // can.
+    struct FinishRequest {
+      std::atomic<uint32_t> &request;
+      uint32_t earlier = request.exchange(0, std::memory_order_relaxed);
+      ~FinishRequest() {
+        if (earlier)
+          request.store(earlier, std::memory_order_relaxed);
+      }
+    } finish{context->schedulerFinishRequested};
+    return instance ? runScheduledProcessNow(context, instance, true)
+                    : talos_rt_prime_design_task(context, monitor, true);
+  }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 

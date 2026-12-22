@@ -1846,7 +1846,7 @@ TEST(RuntimeInternals, ClosingAChannelDisablesTheMonitorWritingToIt) {
   std::filesystem::remove(path);
 }
 
-TEST(RuntimeInternals, ReplacedAndReenabledMonitorsAreWokenInPostponed) {
+TEST(RuntimeInternals, ReplacedMonitorsAreWokenInPostponed) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
   uint64_t selectionGeneration = context->schedulerSelectionGeneration;
@@ -1858,17 +1858,6 @@ TEST(RuntimeInternals, ReplacedAndReenabledMonitorsAreWokenInPostponed) {
 
   ASSERT_EQ(talos_rt_v1_monitor_register(context, 17, 1), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_monitor_register(context, 18, 1), TALOS_RT_OK);
-  EXPECT_EQ(context->scheduledDesignTasks.front().suspendKind,
-            TALOS_RT_SUSPEND_NONE);
-  EXPECT_EQ(context->scheduledDesignTasks.front().queuedRegion,
-            TALOS_RT_REGION_POSTPONED);
-  EXPECT_NE(context->schedulerSelectionGeneration, selectionGeneration);
-
-  context->scheduledDesignTasks.front().suspendKind = TALOS_RT_SUSPEND_FOREVER;
-  selectionGeneration = context->schedulerSelectionGeneration;
-  ASSERT_EQ(talos_rt_v1_monitor_register(context, 17, 1), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_monitor_control(context, 0), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_monitor_control(context, 1), TALOS_RT_OK);
   EXPECT_EQ(context->scheduledDesignTasks.front().suspendKind,
             TALOS_RT_SUSPEND_NONE);
   EXPECT_EQ(context->scheduledDesignTasks.front().queuedRegion,

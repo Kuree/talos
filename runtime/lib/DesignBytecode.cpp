@@ -9535,7 +9535,8 @@ talos_rt_status talos_rt_run_one_design_task(
 }
 
 talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
-                                           uint64_t taskID) noexcept {
+                                           uint64_t taskID,
+                                           bool restart) noexcept {
   if (!context || taskID == 0)
     return TALOS_RT_INVALID_ARGUMENT;
   struct ActiveStateGuard {
@@ -9555,9 +9556,13 @@ talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
     talos_rt_random_state_v1 *random = context->activeRandom;
     bool designFilter = context->nativeScheduleDesignTaskFilterActive;
     uint64_t forcedDesignTask = context->nativeScheduleForcedDesignTask;
+    bool drainingReactive = context->schedulerDrainingReactive;
+    bool runningFinals = context->schedulerRunningFinals;
     std::vector<uint64_t> controls = std::move(context->activeControls);
 
     ~ActiveStateGuard() noexcept {
+      context->schedulerDrainingReactive = drainingReactive;
+      context->schedulerRunningFinals = runningFinals;
       context->activeControls = std::move(controls);
       context->activeNativeProcess = native;
       context->activeLogicalProcessToken = logical;
@@ -9596,6 +9601,12 @@ talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
     context->controlEscapePending = false;
     context->activeRandom = nullptr;
     talos_rt_set_design_task_filter_unlocked(context, true, taskID);
+    if (restart) {
+      // It runs as part of the calling statement, also when that is in a
+      // program (IEEE 1800-2023 24.3.1) or a final procedure.
+      context->schedulerDrainingReactive = false;
+      context->schedulerRunningFinals = false;
+    }
 
     for (uint32_t step = 0; step != 1024; ++step) {
       bool progress = false;
@@ -9603,6 +9614,10 @@ talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
           context, UINT32_MAX, UINT32_MAX, UINT64_MAX, &progress);
       if (status != TALOS_RT_OK || !progress)
         return status != TALOS_RT_OK ? status : TALOS_RT_INVALID_LIFECYCLE;
+      // It ended the simulation (IEEE 1800-2023 20.2), and itself.
+      if (restart && context->schedulerFinishRequested.load(
+                         std::memory_order_relaxed) != 0)
+        return TALOS_RT_OK;
       auto indexed = context->scheduledDesignTaskIndices.find(taskID);
       if (indexed == context->scheduledDesignTaskIndices.end() ||
           indexed->second >= context->scheduledDesignTasks.size())

@@ -37,6 +37,8 @@ endmodule
 // CHECK-NEXT: monitor=3
 // CHECK-NEXT: strobe=3
 // CHECK-NEXT: pure-call=3
+// $monitoron displays at once (IEEE 1800-2023 21.2.3).
+// CHECK-NEXT: monitor=4
 // CHECK-NEXT: monitor=5
 // CHECK-NEXT: final=5
 // CHECK-NOT: old-monitor

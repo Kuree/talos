@@ -5435,9 +5435,25 @@ def SimMonitorRegisterOp : SimOp<"monitor.register", [
 }
 
 def SimMonitorControlOp : SimOp<"monitor.control", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>]>
+    MemoryEffects<[
+      MemRead<SimStorageResource>, MemWrite<SimStorageResource>,
+      MemRead<SimNetResource>, MemWrite<SimNetResource>,
+      MemRead<SimSchedulerResource>, MemWrite<SimSchedulerResource>,
+      MemRead<SimProcessResource>, MemWrite<SimProcessResource>,
+      MemRead<SimHeapResource>, MemWrite<SimHeapResource>,
+      MemRead<SimIOResource>, MemWrite<SimIOResource>,
+      MemRead<SimRNGResource>, MemWrite<SimRNGResource>,
+      MemRead<SimCoverageResource>, MemWrite<SimCoverageResource>,
+      MemRead<SimExternalResource>, MemWrite<SimExternalResource>
+    ]>
   ]> {
   let summary = "enable or disable context-wide SystemVerilog monitor output";
+  let description = [{
+    Enabling the output runs the current $monitor process up to its next wait
+    before the operation returns (IEEE 1800-2023 21.2.3). That evaluates the
+    argument list, which may read any storage and call functions, so the
+    operation has the effects of a call.
+  }];
   let arguments = (ins BoolAttr:$enabled);
   let assemblyFormat = "$enabled attr-dict";
 }
