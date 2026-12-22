@@ -1,6 +1,7 @@
 //===- PrepareInterfaceDispatch.cpp - Source-owned VIF dispatch proof
 //-------===//
 
+#include "PrepareCaptures.h"
 #include "PrepareStatements.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/DenseSet.h"
@@ -62,7 +63,7 @@ interfaceOwner(semantic::SVSubroutineSymbolOp source) {
 LogicalResult materializeVPIInterfaceDispatch(
     sim::SimDesignOp design, semantic::SVRootSymbolOp semanticRoot,
     const PreparedUnits &units, const PreparedScopeDeclarations &scopes,
-    OpBuilder &builder) {
+    const llvm::StringMap<Operation *> &semanticSymbols, OpBuilder &builder) {
   SymbolTable symbols(design);
   llvm::DenseMap<std::pair<Attribute, Attribute>,
                  sim::SimVPIInterfaceMemberDeclOp>
@@ -123,9 +124,11 @@ LogicalResult materializeVPIInterfaceDispatch(
   if (walkResult.wasInterrupted())
     return failure();
   // Instance membership is frozen from the interface body, independently of
-  // the declarations and calls that will consume it.
+  // the declarations and calls that will consume it. The body that only gives a
+  // virtual interface type its members, with the instances nested in it, is no
+  // instance of the design.
   semanticRoot.walk([&](semantic::SVInstanceBodySymbolOp body) {
-    if (body->hasAttr("is_virtual_interface_type_instance"))
+    if (isCompileTimeOnlyInstanceMember(body))
       return;
     auto identity =
         body->getAttrOfType<SymbolRefAttr>("virtual_interface_identity");
@@ -202,6 +205,9 @@ LogicalResult materializeVPIInterfaceDispatch(
     if (!interface)
       return WalkResult::advance();
     auto identity = interface.getInterfaceName();
+    freezeVirtualInterfaceReceiverMembers(source, children.front(),
+                                          source.getReferencedSymbolAttr(),
+                                          semanticSymbols, builder);
     if (auto receiverMembers =
             sim::get<sim::metadata::VirtualInterfaceReceiverMembers>(source);
         receiverMembers && !receiverMembers.empty())

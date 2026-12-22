@@ -299,9 +299,9 @@ void DesignPreparation::inventoryCodeUnits() {
   if (failed(materializeProceduralCalls(design, preparedUnits, semanticSymbols,
                                         builder)))
     return abort();
-  if (preserveVPIMethodBindings &&
-      failed(materializeVPIInterfaceDispatch(design, semanticRoot,
-                                             preparedUnits, scopes, builder)))
+  if (preserveVPIMethodBindings && failed(materializeVPIInterfaceDispatch(
+                                       design, semanticRoot, preparedUnits,
+                                       scopes, semanticSymbols, builder)))
     return abort();
   rootCodeUnitID = preparedUnits.rootID;
   SymbolTableCollection anchorSymbols;

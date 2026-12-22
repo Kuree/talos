@@ -26,6 +26,7 @@ mlir::LogicalResult materializeProceduralCalls(
 mlir::LogicalResult materializeVPIInterfaceDispatch(
     sim::SimDesignOp design, ir::SVRootSymbolOp semanticRoot,
     const PreparedUnits &units, const PreparedScopeDeclarations &scopes,
+    const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     mlir::OpBuilder &builder);
 } // namespace talos::simlowering
 #endif
