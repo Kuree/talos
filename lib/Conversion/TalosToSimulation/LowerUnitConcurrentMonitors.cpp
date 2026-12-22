@@ -1012,7 +1012,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
                    << "virtual multi-clock event has no frozen receiver, "
                       "clock, and iff inventory",
                failure();
-      FailureOr<Value> receiver = unit.lowerExpression(accessChildren.front());
+      FailureOr<Value> receiver = unit.lowerVirtualInterfaceReceiver(access);
       if (failed(receiver))
         return failure();
       handle = unit.lowerVirtualInterfaceClock(access, *receiver);

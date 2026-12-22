@@ -4361,6 +4361,12 @@ LogicalResult UnitLowering::lowerClockingOutputAssignment(
           sim::RefType::get(function.getContext(), *elementType), *target,
           low));
   }
+  // The clock is one of the instance that has the clocking block, which the
+  // handle may reach through instances nested in its own.
+  interface = lowerVirtualInterfaceReceiverMembers(clockingVariable, *interface,
+                                                   location);
+  if (failed(interface))
+    return failure();
   FailureOr<Value> clock =
       lowerVirtualInterfaceClock(clockingVariable, *interface);
   if (failed(target) || failed(clock))

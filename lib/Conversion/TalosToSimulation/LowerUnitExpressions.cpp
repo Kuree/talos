@@ -3819,6 +3819,15 @@ Value UnitLowering::getVirtualInterfaceHandle(uint64_t descriptorID,
   return handle;
 }
 
+FailureOr<Value> UnitLowering::lowerVirtualInterfaceReceiver(
+    semantic::SVMemberAccessExpressionOp op) {
+  FailureOr<Value> receiver = lowerExpression(getChildren(op).front());
+  if (failed(receiver))
+    return failure();
+  return lowerVirtualInterfaceReceiverMembers(op, *receiver,
+                                              getSemanticLocation(op));
+}
+
 FailureOr<std::pair<const UnitLowering::VirtualMemberTargets *, Type>>
 UnitLowering::lookupVirtualInterfaceReadTargets(
     semantic::SVMemberAccessExpressionOp op) {
@@ -4635,11 +4644,14 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
   FailureOr<Type> receiverType = getNormalizedSemanticType(children.front());
   if (succeeded(receiverType) &&
       isa<sim::VirtualInterfaceType>(*receiverType)) {
+    if (op->hasAttr("virtual_interface_clocking_block_event")) {
+      FailureOr<Value> receiver = lowerVirtualInterfaceReceiver(op);
+      return succeeded(receiver) ? lowerVirtualInterfaceClock(op, *receiver)
+                                 : FailureOr<Value>(failure());
+    }
     FailureOr<Value> virtualInput = lowerExpression(children.front());
     if (failed(virtualInput))
       return failure();
-    if (op->hasAttr("virtual_interface_clocking_block_event"))
-      return lowerVirtualInterfaceClock(op, *virtualInput);
     FailureOr<Type> virtualResultType = getNormalizedSemanticType(op);
     if (failed(virtualResultType))
       return failure();

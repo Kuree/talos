@@ -278,6 +278,10 @@ private:
   lowerVirtualInterfaceReceiverMembers(::mlir::Operation *expression,
                                        ::mlir::Value interface,
                                        ::mlir::Location location);
+  /// The handle that the member access `op` selects from, after the interface
+  /// instances nested in it that `op` names.
+  ::mlir::FailureOr<::mlir::Value>
+  lowerVirtualInterfaceReceiver(semantic::SVMemberAccessExpressionOp op);
   /// The cached storage, net or driver handle of one virtual-interface target
   /// descriptor, created at function entry so every use is dominated.
   ::mlir::Value getVirtualInterfaceHandle(uint64_t descriptorID,

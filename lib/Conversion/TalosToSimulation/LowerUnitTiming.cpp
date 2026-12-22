@@ -794,7 +794,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
               << "monitored virtual clocking event has no receiver";
           return failure();
         }
-        FailureOr<Value> receiver = lowerExpression(clockingChildren.front());
+        FailureOr<Value> receiver =
+            lowerVirtualInterfaceReceiver(virtualAccess);
         if (failed(receiver))
           return failure();
         virtualInterface = *receiver;
@@ -872,7 +873,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                "expressions";
         return failure();
       }
-      FailureOr<Value> receiver = lowerExpression(clockingChildren.front());
+      FailureOr<Value> receiver =
+          lowerVirtualInterfaceReceiver(virtualClockingAccess);
       if (failed(receiver))
         return failure();
       virtualInterface = *receiver;
