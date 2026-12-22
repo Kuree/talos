@@ -1020,7 +1020,7 @@ bool design::validateExpressions(
           if ((oneStep && kind != Kind::DelayControl) ||
               (expressionFloatingKind(database, read32(childNode + 4)) &&
                kind != Kind::DelayControl && !letTemplate && !minTypMax &&
-               !realArithmetic && !delayList &&
+               !realArithmetic && !delayList && !definitionDefault &&
                !(matchProjection && child == 0)))
             return false;
           if (!zeroChild && read32(childNode + 4) == UINT32_MAX &&
