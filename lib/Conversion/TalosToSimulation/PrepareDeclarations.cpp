@@ -662,17 +662,22 @@ materializeInheritedCovergroupPlans(semantic::SVRootSymbolOp semanticRoot,
               child))
         copy(*child);
 
+    // A component without a label and a single variable has no name (19.5), so
+    // it overrides none.
     llvm::StringSet<> directPoints;
     llvm::StringSet<> directPointSymbols;
     llvm::StringSet<> directCrosses;
     llvm::DenseSet<uint64_t> directOptions;
     for (Operation *member : getChildren(derivedBody)) {
       if (auto point = dyn_cast<semantic::SVCoverpointSymbolOp>(member)) {
-        directPoints.insert(getDebugName(point));
+        if (StringRef name = getDebugName(point); !name.empty())
+          directPoints.insert(name);
         directPointSymbols.insert(point.getSymName());
-      } else if (auto cross = dyn_cast<semantic::SVCoverCrossSymbolOp>(member))
-        directCrosses.insert(getDebugName(cross));
-      else if (auto option = dyn_cast<semantic::SVCoverageOptionOp>(member))
+      } else if (auto cross =
+                     dyn_cast<semantic::SVCoverCrossSymbolOp>(member)) {
+        if (StringRef name = getDebugName(cross); !name.empty())
+          directCrosses.insert(name);
+      } else if (auto option = dyn_cast<semantic::SVCoverageOptionOp>(member))
         directOptions.insert(
             (uint64_t{static_cast<uint32_t>(option.getScopeKind())} << 32) |
             static_cast<uint32_t>(option.getOptionKind()));

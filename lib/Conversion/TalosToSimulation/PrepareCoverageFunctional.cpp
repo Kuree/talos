@@ -988,6 +988,16 @@ void CoveragePreparation::inventoryItems() {
   // building plans. Cross targets are sibling symbol references, so a
   // complete item map avoids making their validity depend on whether a
   // target appears textually before or after the cross.
+  //
+  // An item without a label or a single variable gets a name for the reports
+  // only (IEEE 1800-2023 19.5), which no other item of the covergroup has.
+  llvm::StringSet<> names;
+  for (Operation *child : simlowering::getChildren(semanticCovergroup))
+    if (isa<ir::SVCovergroupBodySymbolOp>(child))
+      for (Operation *member : simlowering::getChildren(child))
+        if (isa<ir::SVCoverpointSymbolOp, ir::SVCoverCrossSymbolOp>(member))
+          if (StringRef name = simlowering::getDebugName(member); !name.empty())
+            names.insert(name);
   for (Operation *child : simlowering::getChildren(semanticCovergroup)) {
     auto body = dyn_cast<ir::SVCovergroupBodySymbolOp>(child);
     if (!body)
@@ -999,6 +1009,11 @@ void CoveragePreparation::inventoryItems() {
         continue;
       std::string name = reportName(simlowering::getDebugName(member),
                                     simlowering::getHierarchyName(member));
+      if (simlowering::getDebugName(member).empty()) {
+        const std::string base = name;
+        for (unsigned index = 1; !names.insert(name).second; ++index)
+          name = (Twine(base) + "$" + Twine(index)).str();
+      }
       uint32_t itemFlags = 0;
       if (cov::has<cov::InheritedOverridden>(member)) {
         itemFlags |= coverage::FunctionalItemNonAggregating;
