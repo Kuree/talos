@@ -227,8 +227,14 @@ DesignPreparation::resolveConstraintHelperReceiver(
   if (!target.getIsVirtual().value_or(false) || call.getIsSuperClass())
     return RandomConstraintCallTarget{target, {target}};
 
+  // A method of an interface class has no slot. The method of the same name
+  // that the object's class declares or inherits implements it (IEEE 1800-2023
+  // 8.26).
+  semantic::SVClassTypeOp owner = getOwningClass(target);
+  bool interfaceMethod = owner && owner.getIsInterface();
   auto slot = virtualMethodSlots.find(target);
-  if (slot == virtualMethodSlots.end() || slot->second == UINT32_MAX) {
+  if (!interfaceMethod &&
+      (slot == virtualMethodSlots.end() || slot->second == UINT32_MAX)) {
     emitError(getSemanticLocation(call))
         << "constraint helper function has no virtual dispatch slot";
     return failure();
@@ -247,9 +253,12 @@ DesignPreparation::resolveConstraintHelperReceiver(
     for (semantic::SVClassTypeOp classType : llvm::reverse(hierarchy)) {
       for (Operation *member : getChildren(classType)) {
         auto override = getClassMethod(member);
+        if (!override || !override.getIsVirtual().value_or(false))
+          continue;
         auto candidateSlot = virtualMethodSlots.find(override);
-        if (override && candidateSlot != virtualMethodSlots.end() &&
-            candidateSlot->second == slot->second) {
+        if (interfaceMethod ? override.getName() == target.getName()
+                            : candidateSlot != virtualMethodSlots.end() &&
+                                  candidateSlot->second == slot->second) {
           method = override;
           break;
         }
