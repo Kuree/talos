@@ -80,6 +80,50 @@ private:
   DenseMap<StringAttr, unsigned> functionUserCounts;
   DenseMap<Operation *, llvm::SmallDenseSet<StringAttr, 2>> functionRefs;
 };
+
+/// The operations that make `value` from `context` when it names a design
+/// object or a fixed part of one, such as the element of an array that a ref
+/// port is connected to. Empty for any other value.
+SmallVector<Operation *, 2> getFixedCapture(Value value, Value context) {
+  SmallVector<Operation *, 2> operations;
+  Operation *producer = value.getDefiningOp();
+  while (isa_and_nonnull<sim::SimRefSubelementOp, sim::SimRefExtractOp>(
+      producer)) {
+    operations.push_back(producer);
+    producer = producer->getOperand(0).getDefiningOp();
+  }
+  if (!isa_and_nonnull<sim::SimContextStorageOp, sim::SimContextNetOp,
+                       sim::SimContextDriverOp, sim::SimContextEventOp>(
+          producer) ||
+      producer->getOperand(0) != context)
+    return {};
+  operations.push_back(producer);
+  std::reverse(operations.begin(), operations.end());
+  return operations;
+}
+
+/// Make the fixed capture `argument` anew in each block of `function` that
+/// uses it.
+void specializeArgument(sim::SimFuncOp function, BlockArgument argument,
+                        ArrayRef<Operation *> capture, Value context) {
+  SmallVector<OpOperand *> uses;
+  for (OpOperand &use : argument.getUses())
+    uses.push_back(&use);
+  DenseMap<Block *, Value> specializedByBlock;
+  for (OpOperand *use : uses) {
+    Block *block = use->getOwner()->getBlock();
+    auto [position, inserted] = specializedByBlock.try_emplace(block, Value{});
+    if (inserted) {
+      OpBuilder builder(function.getContext());
+      builder.setInsertionPointToStart(block);
+      IRMapping mapping;
+      mapping.map(context, function.getArgument(0));
+      for (Operation *operation : capture)
+        position->second = builder.clone(*operation, mapping)->getResult(0);
+    }
+    use->set(position->second);
+  }
+}
 } // namespace
 
 LogicalResult
@@ -149,40 +193,18 @@ specializeNativeAOTCaptures(ModuleOp module,
     }
 
     for (unsigned index = 1; index != entry.getNumArguments(); ++index) {
-      Operation *producer = spawn.getOperand(index).getDefiningOp();
-      if (!producer ||
-          !isa<sim::SimContextStorageOp, sim::SimContextNetOp,
-               sim::SimContextDriverOp, sim::SimContextEventOp>(producer))
+      Value context = spawn.getOperand(0);
+      auto capture = getFixedCapture(spawn.getOperand(index), context);
+      if (capture.empty())
         continue;
-      if (producer->getNumOperands() != 1 ||
-          producer->getOperand(0) != spawn.getOperand(0) ||
-          producer->getNumResults() != 1 ||
-          producer->getResult(0) != spawn.getOperand(index))
-        continue;
-
-      auto specializeFunctionArgument = [&](sim::SimFuncOp function) {
-        Block &functionEntry = function.getBody().front();
-        SmallVector<OpOperand *> uses;
-        for (OpOperand &use : functionEntry.getArgument(index).getUses())
-          uses.push_back(&use);
-        DenseMap<Block *, Value> specializedByBlock;
-        for (OpOperand *use : uses) {
-          Block *block = use->getOwner()->getBlock();
-          auto [position, inserted] =
-              specializedByBlock.try_emplace(block, Value{});
-          if (inserted) {
-            OpBuilder builder(function.getContext());
-            builder.setInsertionPointToStart(block);
-            IRMapping mapping;
-            mapping.map(spawn.getOperand(0), functionEntry.getArgument(0));
-            position->second = builder.clone(*producer, mapping)->getResult(0);
-          }
-          use->set(position->second);
-        }
-      };
-      specializeFunctionArgument(target);
+      // Generated bodies have no other way to know which part of the state a
+      // view names. The process itself reads it through its handle, and the
+      // clock plans take the part from the argument's descriptor.
+      if (capture.size() == 1)
+        specializeArgument(target, entry.getArgument(index), capture, context);
       for (sim::SimFuncOp evalBody : evalBodies)
-        specializeFunctionArgument(evalBody);
+        specializeArgument(evalBody, evalBody.getArgument(index), capture,
+                           context);
     }
     for (sim::SimFuncOp evalBody : evalBodies) {
       // Eval bodies consume persistent captures through canonical state
@@ -222,21 +244,10 @@ specializeNativeAOTCaptures(ModuleOp module,
         callee.getNumArguments() == 0 ||
         !isa<sim::ContextType>(callee.getArgument(0).getType()))
       continue;
-    auto getStaticProjection = [&](Value actual) -> Operation * {
-      Operation *producer = actual.getDefiningOp();
-      if (!producer ||
-          !isa<sim::SimContextStorageOp, sim::SimContextNetOp,
-               sim::SimContextDriverOp, sim::SimContextEventOp>(producer) ||
-          producer->getNumOperands() != 1 ||
-          producer->getOperand(0) != call.getOperand(0) ||
-          producer->getNumResults() != 1 || producer->getResult(0) != actual)
-        return nullptr;
-      return producer;
-    };
     // Pure value calls cannot change their ABI here. Do not scan the design's
     // symbol uses unless at least one operand is a specializable projection.
     if (llvm::none_of(call.getOperands().drop_front(), [&](Value actual) {
-          return getStaticProjection(actual) != nullptr;
+          return !getFixedCapture(actual, call.getOperand(0)).empty();
         }))
       continue;
 
@@ -250,29 +261,13 @@ specializeNativeAOTCaptures(ModuleOp module,
 
     llvm::BitVector erase(callee.getNumArguments());
     for (unsigned index = 1; index != callee.getNumArguments(); ++index) {
-      Value actual = call.getOperand(index);
-      Operation *producer = getStaticProjection(actual);
-      if (!producer)
+      Value context = call.getOperand(0);
+      auto capture = getFixedCapture(call.getOperand(index), context);
+      if (capture.empty())
         continue;
 
       BlockArgument argument = callee.getArgument(index);
-      SmallVector<OpOperand *> uses;
-      for (OpOperand &use : argument.getUses())
-        uses.push_back(&use);
-      DenseMap<Block *, Value> specializedByBlock;
-      for (OpOperand *use : uses) {
-        Block *block = use->getOwner()->getBlock();
-        auto [position, inserted] =
-            specializedByBlock.try_emplace(block, Value{});
-        if (inserted) {
-          OpBuilder builder(callee.getContext());
-          builder.setInsertionPointToStart(block);
-          IRMapping mapping;
-          mapping.map(call.getOperand(0), callee.getArgument(0));
-          position->second = builder.clone(*producer, mapping)->getResult(0);
-        }
-        use->set(position->second);
-      }
+      specializeArgument(callee, argument, capture, context);
       if (argument.use_empty())
         erase.set(index);
     }
