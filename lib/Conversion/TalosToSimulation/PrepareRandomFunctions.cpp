@@ -705,8 +705,27 @@ LogicalResult freezeRandomConstraintPriorityInputs(
     if (function && !function.getIsSystemCall()) {
       if (function.getArgumentCount() > children.size())
         return failure();
-      children.erase(children.begin(),
-                     children.end() - function.getArgumentCount());
+      // The object that a call returns is the receiver of another call. It is
+      // chosen before the solution, so it cannot depend on it.
+      size_t receivers = children.size() - function.getArgumentCount();
+      for (Operation *receiver : ArrayRef(children).take_front(receivers)) {
+        bool calls = false;
+        receiver->walk([&](semantic::SVCallExpressionOp nested) {
+          calls |= !nested.getIsSystemCall();
+        });
+        if (!calls)
+          continue;
+        FailureOr<APInt> receiverInputs = guardInputs(receiver);
+        if (failed(receiverInputs))
+          return failure();
+        if (!receiverInputs->isZero()) {
+          emitError(getSemanticLocation(receiver))
+              << "the object whose method a constraint calls cannot depend on "
+                 "a random variable";
+          return failure();
+        }
+      }
+      children.erase(children.begin(), children.begin() + receivers);
     } else {
       FailureOr<std::optional<RandomConstraintPath>> path =
           getRandomConstraintPath(expression);
@@ -2754,7 +2773,15 @@ static bool canExecuteNativeConstraintFunction(
     auto result = function.getReturnVariableSymbol();
     Operation *returnVariable =
         result ? symbols.lookup(result->getLeafReference()) : nullptr;
-    if (!returnVariable || !valueSymbol(returnVariable) ||
+    // A returned handle only selects the object that the constraint uses
+    // next, which checks it for null.
+    auto returnType =
+        returnVariable
+            ? returnVariable->getAttrOfType<TypeAttr>("semantic_type")
+            : TypeAttr{};
+    bool returnsHandle = requireDirectBodyCalls && returnType &&
+                         isa<semantic::ClassHandleType>(returnType.getValue());
+    if (!returnVariable || (!returnsHandle && !valueSymbol(returnVariable)) ||
         (!automatic && !setsResultFirst(function, returnVariable, symbols)))
       return false;
     visited.insert(function);
@@ -2768,6 +2795,10 @@ static bool canExecuteNativeConstraintFunction(
             function.getThisVariableSymbol()->getLeafReference() ==
                 local.getSymName())
           return;
+        if (returnsHandle && local == returnVariable) {
+          writable.insert(local);
+          return;
+        }
         if (!valueSymbol(local) ||
             (local.getLifetime() != semantic::SVVariableLifetime::Automatic &&
              (automatic || local.getOperation() != returnVariable))) {
@@ -3126,6 +3157,22 @@ LogicalResult expandRandomConstraintFunctions(
               << "constraint helper call requires a checked side-effect-free "
                  "body for every possible receiver";
           return failure();
+        }
+        // The call yields an object before the constraints are solved, so a
+        // random property read through it would be its old value.
+        if (auto member =
+                dyn_cast_or_null<semantic::SVMemberAccessExpressionOp>(
+                    source->getParentOp())) {
+          auto property = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
+              semanticSymbols.lookup(
+                  member.getReferencedSymbol().getLeafReference()));
+          if (property &&
+              property.getRandMode() != semantic::SVRandMode::None) {
+            emitError(getSemanticLocation(member))
+                << "a constraint cannot name a random property of an object "
+                   "that a function returns";
+            return failure();
+          }
         }
       } else if (canUseNative) {
         canUseNative = canExecuteNativeConstraintFunction(
