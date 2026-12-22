@@ -341,6 +341,17 @@ SlangASTImporter::getGlobalClocking(const slang::ast::CallExpression &call) {
   return nullptr;
 }
 
+/// The signal that a clocking event names, or null for another expression. An
+/// input of another clocking block is no signal: it changes when that block
+/// samples it (IEEE 1800-2023 14.13).
+static const slang::ast::Symbol *
+getDirectClockSignal(const slang::ast::Expression &expression) {
+  const auto *named = expression.as_if<slang::ast::ValueExpressionBase>();
+  return named && named->symbol.kind != slang::ast::SymbolKind::ClockVar
+             ? &named->symbol
+             : nullptr;
+}
+
 bool SlangASTImporter::requiresClockingEventMonitor(
     const slang::ast::ClockingBlockSymbol &clocking) const {
   const slang::ast::TimingControl &control = clocking.getEvent();
@@ -349,8 +360,7 @@ bool SlangASTImporter::requiresClockingEventMonitor(
   const auto *event = control.as_if<slang::ast::SignalEventControl>();
   if (!event)
     return false;
-  bool direct = event->expr.as_if<slang::ast::NamedValueExpression>() ||
-                event->expr.as_if<slang::ast::HierarchicalValueExpression>();
+  bool direct = getDirectClockSignal(event->expr) != nullptr;
   // A named event occurs where it is triggered; the clocking block event it
   // starts is triggered in the Observed region (IEEE 1800-2023 14.10).
   return !direct || event->iffCondition || event->expr.type->isEvent();
@@ -370,13 +380,7 @@ void SlangASTImporter::addStaticClockingEventDescriptor(
                        builder.getStringAttr("clocking_event_path"));
     if (const auto *event =
             clocking.getEvent().as_if<slang::ast::SignalEventControl>()) {
-      const slang::ast::Symbol *clockSymbol = nullptr;
-      if (auto *named = event->expr.as_if<slang::ast::NamedValueExpression>())
-        clockSymbol = &named->symbol;
-      else if (auto *hierarchical =
-                   event->expr.as_if<slang::ast::HierarchicalValueExpression>())
-        clockSymbol = &hierarchical->symbol;
-      if (clockSymbol) {
+      if (const auto *clockSymbol = getDirectClockSignal(event->expr)) {
         attrs.set("clocking_event_raw_edge",
                   slangir::EdgeKindAttr::get(builder.getContext(),
                                              convertEnum(event->edge)));
@@ -396,12 +400,7 @@ void SlangASTImporter::addStaticClockingEventDescriptor(
                                        convertEnum(event->edge)));
   if (event->iffCondition)
     attrs.set("clocking_event_has_iff", builder.getUnitAttr());
-  const slang::ast::Symbol *clockSymbol = nullptr;
-  if (auto *named = event->expr.as_if<slang::ast::NamedValueExpression>())
-    clockSymbol = &named->symbol;
-  else if (auto *hierarchical =
-               event->expr.as_if<slang::ast::HierarchicalValueExpression>())
-    clockSymbol = &hierarchical->symbol;
+  const slang::ast::Symbol *clockSymbol = getDirectClockSignal(event->expr);
   if (!clockSymbol)
     return;
   setSymbolReference(attrs, *clockSymbol,
@@ -422,13 +421,7 @@ void SlangASTImporter::addVirtualClockingEventDescriptor(
               builder.getStringAttr(getInterfaceMemberPath(clocking)));
     if (const auto *event =
             clocking.getEvent().as_if<slang::ast::SignalEventControl>()) {
-      const slang::ast::Symbol *clockSymbol = nullptr;
-      if (auto *named = event->expr.as_if<slang::ast::NamedValueExpression>())
-        clockSymbol = &named->symbol;
-      else if (auto *hierarchical =
-                   event->expr.as_if<slang::ast::HierarchicalValueExpression>())
-        clockSymbol = &hierarchical->symbol;
-      if (clockSymbol) {
+      if (const auto *clockSymbol = getDirectClockSignal(event->expr)) {
         attrs.set("virtual_interface_clock_raw_event_edge",
                   slangir::EdgeKindAttr::get(builder.getContext(),
                                              convertEnum(event->edge)));
@@ -445,12 +438,7 @@ void SlangASTImporter::addVirtualClockingEventDescriptor(
   attrs.set("virtual_interface_clock_event_edge",
             slangir::EdgeKindAttr::get(builder.getContext(),
                                        convertEnum(event->edge)));
-  const slang::ast::Symbol *clockSymbol = nullptr;
-  if (auto *named = event->expr.as_if<slang::ast::NamedValueExpression>())
-    clockSymbol = &named->symbol;
-  else if (auto *hierarchical =
-               event->expr.as_if<slang::ast::HierarchicalValueExpression>())
-    clockSymbol = &hierarchical->symbol;
+  const slang::ast::Symbol *clockSymbol = getDirectClockSignal(event->expr);
   if (clockSymbol)
     attrs.set("virtual_interface_clock_member",
               builder.getStringAttr(getInterfaceMemberPath(*clockSymbol)));
