@@ -568,6 +568,7 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$is_task,
     "::mlir::UnitAttr":$lowered,
     "::mlir::IntegerAttr":$nba_event_code_unit_id,
+    "::mlir::UnitAttr":$nba_event_action,
     "::mlir::StringAttr":$nba_event_hierarchy,
     "::mlir::FlatSymbolRefAttr":$observer,
     "::mlir::ArrayAttr":$observer_captures,

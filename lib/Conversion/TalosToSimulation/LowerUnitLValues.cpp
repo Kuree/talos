@@ -6905,6 +6905,7 @@ LogicalResult UnitLowering::emitDeferredEventAction(
       ::talos::schedule::named<::talos::schedule::Field::PrimeOnSpawn>(
           outlineBuilder.getUnitAttr()),
       sim::named<sim::metadata::HierarchicalName>(hierarchyAttr),
+      sim::named<sim::metadata::NbaEventAction>(outlineBuilder.getUnitAttr()),
   };
   if (outlinedThisArgument)
     attributes.push_back(sim::named<sim::metadata::ThisArgument>(

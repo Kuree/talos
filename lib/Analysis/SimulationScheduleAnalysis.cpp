@@ -500,7 +500,7 @@ static void
 equalizeCreationOrderedRanks(sim::SimDesignOp design,
                              DenseMap<Operation *, uint32_t> &entries,
                              DenseMap<Block *, uint32_t> &blocks) {
-  SmallVector<sim::SimFuncOp> drives, postponed;
+  SmallVector<sim::SimFuncOp> drives, eventActions, postponed;
   for (sim::SimFuncOp function : design.getBody().getOps<sim::SimFuncOp>()) {
     if (function.getEntryKind() != sim::EntryKind::Fork ||
         !entries.contains(function.getOperation()))
@@ -509,6 +509,12 @@ equalizeCreationOrderedRanks(sim::SimDesignOp design,
     // no dependency orders them. $strobe calls display in the order they ran.
     if (function.getHomeRegion() == sim::EventRegion::Postponed) {
       postponed.push_back(function);
+      continue;
+    }
+    // 4.6(b), 10.4.2: nonblocking assignments that one event releases take
+    // effect in the order their statements executed.
+    if (sim::has<sim::metadata::NbaEventAction>(function)) {
+      eventActions.push_back(function);
       continue;
     }
     // 4.6(b), 14.16.2: synchronous drives mature in the order their drive
@@ -523,6 +529,7 @@ equalizeCreationOrderedRanks(sim::SimDesignOp design,
       drives.push_back(function);
   }
   equalizeRanks(drives, entries, blocks);
+  equalizeRanks(eventActions, entries, blocks);
   equalizeRanks(postponed, entries, blocks);
 }
 
