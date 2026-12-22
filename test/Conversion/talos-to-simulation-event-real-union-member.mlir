@@ -1,15 +1,16 @@
 // RUN: talos-opt %s --lower-talos-to-sim | FileCheck %s
 
-// A real member of an untagged union with a 4-state member is watched by its
-// value, because X and Z bits of the shared storage read as zeros in it (IEEE
-// 1800-2023 9.4.2, 6.11.2, 7.3). Without 4-state members its storage is watched
-// directly.
+// A real member of an untagged union is watched by its value: X and Z bits that
+// a 4-state member stores read as zeros in it, and 0.0 and -0.0 are one number
+// although a union stores different bits for them (IEEE 1800-2023 9.4.2, 6.11.2,
+// 7.3).
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-NOT: simulation.suspend.change
 // CHECK: simulation.suspend.observe {{.*}} : !simulation.observer<f64>, f64
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK: simulation.suspend.change {{.*}} : !simulation.ref<f64>
+// CHECK-NOT: simulation.suspend.change
+// CHECK: simulation.suspend.observe {{.*}} : !simulation.observer<f64>, f64
 
 !bits = !talos.ranged_packed_array<63 : 0 x !talos.integral<1, false, false, 0 : 0, bit>>
 !logic = !talos.ranged_packed_array<63 : 0 x !talos.integral<1, false, true, 0 : 0, logic>>

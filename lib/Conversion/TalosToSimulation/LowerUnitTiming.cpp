@@ -364,11 +364,14 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
           succeeded(memberType) && !sim::containsFourStateLeaf(*memberType))
         return false;
     // So does a 2-state or real value anywhere below an untagged union with
-    // 4-state members, which share its storage (6.11.2, 7.3).
+    // 4-state members, which share its storage (6.11.2, 7.3). A real changes as
+    // a number, so 0.0 and -0.0 are one value, but any union stores its bits.
     auto choice = dyn_cast<sim::UnpackedUnionType>(*sourceType);
-    if (choice && !choice.getIsTagged() && sim::containsFourStateLeaf(choice))
+    if (choice && !choice.getIsTagged())
       if (FailureOr<Type> watched = getNormalizedSemanticType(expression);
-          succeeded(watched) && hasTwoStateBits(*watched))
+          succeeded(watched) &&
+          (isa<FloatType>(*watched) ||
+           (sim::containsFourStateLeaf(choice) && hasTwoStateBits(*watched))))
         return false;
     if (!sim::getPackedWidth(*sourceType))
       unpackedStep = true;
