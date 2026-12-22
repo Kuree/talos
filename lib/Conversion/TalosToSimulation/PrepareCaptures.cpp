@@ -982,6 +982,14 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
               return value.path == path;
             }))
           return;
+      // A constraint function expanded into this unit names the object that
+      // randomize() was called on, which is no variable of the unit.
+      auto variable = dyn_cast<semantic::SVVariableSymbolOp>(referencedSymbol);
+      if (variable && variable.getIsCompilerGenerated().value_or(false) &&
+          variable.getName().value_or("") == "this" &&
+          unit.entryKind != sim::EntryKind::Observer &&
+          !unit.source->isAncestor(referencedSymbol))
+        return;
       FailureOr<Type> type = getNormalizedSemanticType(referencedSymbol);
       if (failed(type)) {
         invalid = true;
