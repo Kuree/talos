@@ -3757,6 +3757,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
       sim::remove<sim::metadata::ForkCodeUnitId>(op);
     if (failed(resolver))
       return failure();
+    dropCarriedVPILocals(resolver->first);
     sim::mark<sim::metadata::GlobalFutureResolver>(resolver->first);
     ::talos::schedule::set<::talos::schedule::Field::DetachedControls>(
         resolver->first, builder.getUnitAttr());

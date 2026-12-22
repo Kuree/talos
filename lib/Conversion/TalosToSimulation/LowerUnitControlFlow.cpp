@@ -973,6 +973,30 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
   return success();
 }
 
+void UnitLowering::recordThreadOrigin(sim::SimFuncOp thread,
+                                      Operation *source) {
+  auto statement = sim::get<sim::metadata::VpiStatementId>(source);
+  if (!statement)
+    return;
+  OpBuilder inventoryBuilder(thread);
+  sim::SimVPIThreadOriginBindingOp::create(
+      inventoryBuilder, getSemanticLocation(source), *thread.getCodeUnitId(),
+      statement.getValue().getZExtValue());
+}
+
+void dropCarriedVPILocals(sim::SimFuncOp helper) {
+  auto bindings = sim::get<sim::metadata::Bindings>(helper);
+  if (!bindings)
+    return;
+  SmallVector<Attribute> kept;
+  llvm::copy_if(bindings, std::back_inserter(kept), [](Attribute binding) {
+    auto local = dyn_cast<sim::LocalBindingAttr>(binding);
+    return !local || !local.getVpiLocal();
+  });
+  sim::set<sim::metadata::Bindings>(helper,
+                                    ArrayAttr::get(helper.getContext(), kept));
+}
+
 FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>>
 UnitLowering::outlineForkBranch(
     Operation *branch, uint64_t forkNode, unsigned branchIndex,
@@ -1245,7 +1269,11 @@ UnitLowering::outlineForkBranch(
           (local.getAutomatic() ||
            (hasVPIFrameInstrumentation() && local.getVpiLocal())) &&
           branchDeclarations.contains(path)) {
-        if (capturedPaths.insert(path).second)
+        // The default report of an assertion is outlined from the whole
+        // assertion, but runs none of its action blocks.
+        if (!sim::has<sim::metadata::DefaultAssertionFailure>(branch) &&
+            !sim::has<sim::metadata::AssertionCoverageReport>(branch) &&
+            capturedPaths.insert(path).second)
           bindings.push_back(attribute);
         continue;
       }
@@ -1844,15 +1872,7 @@ LogicalResult UnitLowering::lowerFork(semantic::SVBlockStatementOp op) {
         outlineForkBranch(branch, forkNode, index, std::nullopt);
     if (failed(outlined))
       return failure();
-    // The branch retains its lexical statement owner. Only the explicit
-    // source fork establishes a new thread origin; helper outlining does not.
-    if (auto statement = sim::get<sim::metadata::VpiStatementId>(branch)) {
-      OpBuilder inventoryBuilder(outlined->first);
-      sim::SimVPIThreadOriginBindingOp::create(
-          inventoryBuilder, getSemanticLocation(branch),
-          *outlined->first.getCodeUnitId(),
-          statement.getValue().getZExtValue());
-    }
+    recordThreadOrigin(outlined->first, branch);
     processes.push_back(sim::SimSpawnOp::create(
                             builder, location, outlined->first.getSymNameAttr(),
                             outlined->second, ArrayAttr{}, ArrayAttr{})

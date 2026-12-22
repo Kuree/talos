@@ -983,6 +983,11 @@ private:
           nullptr,
       bool *monitorObservationComplete = nullptr,
       ::mlir::ArrayRef<::llvm::StringRef> liveReferencePaths = {});
+  /// Record that `thread` runs the source statement `source`: a branch of a
+  /// fork or the action block of an assertion. The declarations in it keep
+  /// their lexical owner. Helpers that are outlined for other reasons are no
+  /// threads of the source.
+  void recordThreadOrigin(sim::SimFuncOp thread, mlir::Operation *source);
   /// Outlines the display of `call` into a Postponed process. With `epoch` it
   /// writes to the channels `descriptor` named at that `file.epoch`.
   ::mlir::FailureOr<
@@ -2044,6 +2049,11 @@ private:
   bool invalidBindings = false;
   ::mlir::Operation *runtimePropagationControl = nullptr;
 };
+
+/// Drop the VPI declarations that `helper`, a process that evaluates an
+/// assertion, passed on to the action blocks lowered from it. They belong to
+/// the action blocks' own activations.
+void dropCarriedVPILocals(sim::SimFuncOp helper);
 
 } // namespace talos::simlowering
 

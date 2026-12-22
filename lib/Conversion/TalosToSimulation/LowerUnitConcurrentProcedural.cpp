@@ -174,6 +174,7 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
     sim::remove<sim::metadata::ForkCodeUnitId>(op);
   if (failed(attempt))
     return failure();
+  dropCarriedVPILocals(attempt->first);
   // IEEE 1800-2023 16.14.6.4: once matured, an attempt is not affected by
   // any disable, and it is no child of the queuing process for wait fork.
   // A pending instance is flushed through its queue epoch instead.
@@ -280,6 +281,7 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
     sim::remove<sim::metadata::ForkCodeUnitId>(op);
   if (failed(monitor))
     return failure();
+  dropCarriedVPILocals(monitor->first);
   sim::mark<sim::metadata::ExpectMonitorActor>(monitor->first);
   Value monitorProcess = sim::SimSpawnOp::create(
       builder, location, monitor->first.getSymNameAttr(), monitor->second,

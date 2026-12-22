@@ -720,6 +720,8 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
       sim::remove<sim::metadata::ForkCodeUnitId>(outlined);
     if (failed(callback))
       return failure();
+    if (selected)
+      unit.recordThreadOrigin(callback->first, selected);
     if (coveragePoint && !coverageOnly) {
       // The pass action's report also records the success, ahead of the
       // kill-epoch guard that splits this entry block.
