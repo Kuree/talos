@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <tuple>
 #include <vector>
@@ -666,6 +667,18 @@ talos_rt_v1_native_state_frame_release(talos_rt_context *context,
   return updateFrameReferenceHold(context, handle, false);
 }
 
+// Automatic storage of a two-state variable has no unknown plane.
+static bool hasUnknownPlane(talos_rt_context *context, uint64_t handle) {
+  uint32_t id = 0;
+  int64_t offset = 0;
+  if (!decodeAutomatic(handle, id, offset))
+    return true;
+  ContextMutexLock lock(context);
+  auto found = context->nativeAutomaticStates.find(id);
+  return found != context->nativeAutomaticStates.end() &&
+         !found->second.unknown.empty();
+}
+
 extern "C" talos_rt_status talos_rt_v1_argument_ref_load(
     talos_rt_context *context, const uint8_t *stateValue,
     const uint8_t *stateUnknown, uint64_t stateBitCount,
@@ -746,11 +759,31 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_load(
     std::memcpy(&string, outValue, sizeof(string));
     return talos_rt_validate_string(context, string);
   }
-  if (!fourState)
+  if (fourState)
+    return talos_rt_v1_native_state_load_plane(
+        context, stateUnknown, stateBitCount, payload, bitWidth, 1, 1,
+        static_cast<uint8_t *>(outUnknown));
+  if (valueKind != TALOS_RT_ARGUMENT_VALUE_BITS || !stateUnknown ||
+      context->twoState() || !hasUnknownPlane(context, payload))
     return TALOS_RT_OK;
-  return talos_rt_v1_native_state_load_plane(
-      context, stateUnknown, stateBitCount, payload, bitWidth, 1, 1,
-      static_cast<uint8_t *>(outUnknown));
+  // A two-state formal can alias a member of an untagged union with four-state
+  // members, whose X and Z bits it reads as zeros (IEEE 1800-2023 6.11.2).
+  uint8_t word[8];
+  std::unique_ptr<uint8_t[]> large;
+  uint8_t *unknown = word;
+  if (planeSize > sizeof(word)) {
+    large.reset(new (std::nothrow) uint8_t[static_cast<size_t>(planeSize)]);
+    if (!large)
+      return TALOS_RT_OUT_OF_MEMORY;
+    unknown = large.get();
+  }
+  status = talos_rt_v1_native_state_load_plane(
+      context, stateUnknown, stateBitCount, payload, bitWidth, 1, 0, unknown);
+  if (status == TALOS_RT_OK)
+    for (uint64_t index = 0; index != (bitWidth + 7) / 8; ++index)
+      static_cast<uint8_t *>(outValue)[index] &=
+          static_cast<uint8_t>(~unknown[index]);
+  return status;
 }
 
 extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
@@ -826,10 +859,20 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
   struct TransitionScratch {
     std::vector<uint8_t> value;
     std::vector<uint8_t> unknown;
+    std::vector<uint8_t> known;
   };
   thread_local TransitionScratch scratch;
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
+    // A two-state formal stores known bits, also over the X and Z bits of a
+    // four-state member of the same untagged union.
+    if (!fourState && valueKind == TALOS_RT_ARGUMENT_VALUE_BITS &&
+        stateUnknown && !context->twoState() &&
+        hasUnknownPlane(context, payload)) {
+      scratch.known.assign(static_cast<size_t>(planeSize), 0);
+      unknown = scratch.known.data();
+      fourState = 1;
+    }
     scratch.value.resize(static_cast<size_t>(planeSize));
     if (fourState)
       scratch.unknown.resize(static_cast<size_t>(planeSize));

@@ -1269,6 +1269,12 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             return;
           }
         }
+        // Storage of an untagged union with four-state members can hold X and Z
+        // bits that a two-state actual reads as zeros (6.11.2), which a direct
+        // two-state reference does not reach.
+        FailureOr<Type> referenced = getNormalizedSemanticType(actual);
+        bool twoState =
+            succeeded(referenced) && !sim::containsFourStateLeaf(*referenced);
         // An element of a dynamic container, also a fixed-array element or
         // member inside one, is not direct storage, nor is a class property,
         // also one named inside a method, or a member reached through a
@@ -1288,6 +1294,13 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
             result.indirectRefTasks.insert(target);
             return;
           }
+          if (twoState && succeeded(base))
+            if (auto choice = dyn_cast<sim::UnpackedUnionType>(*base);
+                choice && !choice.getIsTagged() &&
+                sim::containsFourStateLeaf(choice)) {
+              result.indirectRefTasks.insert(target);
+              return;
+            }
         }
         auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(node);
         auto reference =

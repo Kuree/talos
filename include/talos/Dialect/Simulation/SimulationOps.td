@@ -5642,6 +5642,7 @@ def SimRefLoadOp : SimOp<"ref.load", [
   let arguments = (ins Arg<SimRefType, "", [MemRead<SimStorageResource>]>:$reference);
   let results = (outs AnyType:$result);
   let assemblyFormat = "$reference attr-dict `:` qualified(type($reference)) `->` type($result)";
+  let hasCanonicalizer = 1;
 }
 
 def SimRefStoreOp : SimOp<"ref.store", [
@@ -5654,6 +5655,7 @@ def SimRefStoreOp : SimOp<"ref.store", [
   let arguments = (ins AnyType:$value,
                        Arg<SimRefType, "", [MemWrite<SimStorageResource>]>:$reference);
   let assemblyFormat = "$value `to` $reference attr-dict `:` type($value) `,` qualified(type($reference))";
+  let hasCanonicalizer = 1;
 }
 
 def SimRefCopyOp : SimOp<"ref.copy", [SameTypeOperands]> {
@@ -5735,6 +5737,14 @@ def SimRefExtractOp : SimOp<"ref.extract", [
     DeclareOpInterfaceMethods<SafeMemorySlotAccessOpInterface>
   ]> {
   let summary = "select a constant packed slice of a variable reference";
+  let description = [{
+    Selects packed bits in the state domain of the input, or gives access to
+    the X and Z bits of two-state storage that shares the four-state storage
+    of an untagged union. Such a view of a packed input has a four-state
+    packed type. A whole two-state unpacked input is viewed, from bit zero, as
+    an untagged unpacked union of the same size with the input type as a
+    member.
+  }];
   let arguments = (ins SimRefType:$input, I64Attr:$low_bit);
   let results = (outs SimRefType:$result);
   let assemblyFormat = "$input `from` $low_bit attr-dict `:` qualified(type($input)) `->` qualified(type($result))";
@@ -6236,6 +6246,7 @@ def SimNBAEnqueueOp : SimOp<"nba.enqueue", [
   let assemblyFormat = [{$value `to` $destination (`after` $delay^)? prop-dict attr-dict
     `:` functional-type(operands, results)}];
   let hasVerifier = 1;
+  let hasCanonicalizer = 1;
 }
 
 //===----------------------------------------------------------------------===//

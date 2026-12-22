@@ -2441,7 +2441,24 @@ LogicalResult SimRefArrayElementOp::ensureOnlySafeAccesses(
 LogicalResult SimRefExtractOp::verify() {
   Type inputType = getInput().getType().getElementType();
   Type resultType = getResult().getType().getElementType();
-  if (failed(verifyMatchingStateDomain(*this, inputType, resultType)))
+  // A view of two-state storage inside a four-state union.
+  if (auto view = dyn_cast<UnpackedUnionType>(resultType)) {
+    if (view.getIsTagged() || getLowBit() != 0 ||
+        !llvm::any_of(view.getFields(),
+                      [&](Attribute field) {
+                        return cast<FieldAttr>(field).getType() == inputType;
+                      }) ||
+        getProvenanceSpan(view) != getProvenanceSpan(inputType))
+      return emitOpError(
+          "a union view must cover exactly the input and have it as a member");
+    return success();
+  }
+  Type inputScalar = getPackedScalarType(inputType);
+  Type resultScalar = getPackedScalarType(resultType);
+  bool addsUnknownBits = isa_and_nonnull<IntegerType>(inputScalar) &&
+                         isa_and_nonnull<LogicType>(resultScalar);
+  if (!addsUnknownBits &&
+      failed(verifyMatchingStateDomain(*this, inputType, resultType)))
     return failure();
   auto input = getPackedWidth(inputType);
   auto result = getPackedWidth(resultType);
