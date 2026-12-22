@@ -196,6 +196,11 @@ inline std::string getClockingSampleMember(::llvm::StringRef block,
                                            ::llvm::StringRef clockVariable) {
   return getClockingSamplePath((block + "." + clockVariable).str());
 }
+/// Visits the path of each capture that a subroutine called by `call` needs.
+/// A call through a virtual interface needs those of every subroutine that the
+/// handle can select (IEEE 1800-2023 25.9).
+void forEachCalleeCapture(::mlir::Operation *call,
+                          ::llvm::function_ref<void(::mlir::StringRef)> visit);
 inline constexpr ::mlir::StringLiteral clockingSourcePathAttrName =
     "clocking_source_path";
 inline constexpr ::mlir::StringLiteral clockingSourceSymbolAttrName =

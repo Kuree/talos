@@ -3728,6 +3728,19 @@ Value createDefaultValue(OpBuilder &builder, Location location, Type type) {
   return {};
 }
 
+void forEachCalleeCapture(Operation *call,
+                          function_ref<void(StringRef)> visit) {
+  auto visitAll = [&](ArrayAttr captures) {
+    for (auto path : captures.getAsRange<StringAttr>())
+      visit(path.getValue());
+  };
+  if (auto captures = sim::get<sim::metadata::CalleeCaptures>(call))
+    visitAll(captures);
+  if (auto callees = sim::get<sim::metadata::VirtualInterfaceCallees>(call))
+    for (auto callee : callees.getAsRange<sim::VirtualInterfaceCalleeAttr>())
+      visitAll(callee.getCaptures());
+}
+
 DictionaryAttr captureMetadata(OpBuilder &builder, sim::CaptureKind kind,
                                std::optional<uint64_t> descriptorId) {
   SmallVector<NamedAttribute> values;

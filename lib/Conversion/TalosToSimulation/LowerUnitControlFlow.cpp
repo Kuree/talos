@@ -1111,9 +1111,8 @@ UnitLowering::outlineForkBranch(
       if (auto path = nested->getAttrOfType<StringAttr>("referenced_path");
           path && !path.getValue().empty())
         referencedPaths.insert(path.getValue());
-      if (auto callCaptures = sim::get<sim::metadata::CalleeCaptures>(nested))
-        for (Attribute capture : callCaptures)
-          referencedPaths.insert(cast<StringAttr>(capture).getValue());
+      forEachCalleeCapture(
+          nested, [&](StringRef capture) { referencedPaths.insert(capture); });
       if (auto observerCaptures =
               sim::get<sim::metadata::ObserverCaptures>(nested))
         for (Attribute capture : observerCaptures)
@@ -1182,9 +1181,8 @@ UnitLowering::outlineForkBranch(
       branchUsesThis |=
           superCall || (formals && getChildren(call).size() == formals.size());
     }
-    if (auto callCaptures = sim::get<sim::metadata::CalleeCaptures>(nested))
-      for (Attribute capture : callCaptures)
-        referencedPaths.insert(cast<StringAttr>(capture).getValue());
+    forEachCalleeCapture(
+        nested, [&](StringRef capture) { referencedPaths.insert(capture); });
     if (auto observerCaptures =
             sim::get<sim::metadata::ObserverCaptures>(nested))
       for (Attribute capture : observerCaptures) {
@@ -1596,9 +1594,8 @@ UnitLowering::outlineAsyncPla(semantic::SVCallExpressionOp call,
         path = member.getReferencedPath();
       if (!path.empty())
         dependencyPaths.insert(path);
-      if (auto callCaptures = sim::get<sim::metadata::CalleeCaptures>(nested))
-        for (Attribute capture : callCaptures)
-          dependencyPaths.insert(cast<StringAttr>(capture).getValue());
+      forEachCalleeCapture(
+          nested, [&](StringRef capture) { dependencyPaths.insert(capture); });
       if (auto observerCaptures =
               sim::get<sim::metadata::ObserverCaptures>(nested))
         for (Attribute capture : observerCaptures)

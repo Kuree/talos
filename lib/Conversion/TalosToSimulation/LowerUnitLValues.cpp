@@ -6819,9 +6819,8 @@ LogicalResult UnitLowering::emitDeferredEventAction(
       eventUsesThis |=
           superCall || (formals && getChildren(call).size() == formals.size());
     }
-    if (auto callCaptures = sim::get<sim::metadata::CalleeCaptures>(nested))
-      for (Attribute capture : callCaptures)
-        referencedPaths.insert(cast<StringAttr>(capture).getValue());
+    forEachCalleeCapture(
+        nested, [&](StringRef capture) { referencedPaths.insert(capture); });
     if (auto observerCaptures =
             sim::get<sim::metadata::ObserverCaptures>(nested))
       for (Attribute capture : observerCaptures) {

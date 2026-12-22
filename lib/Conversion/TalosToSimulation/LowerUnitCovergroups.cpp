@@ -1417,9 +1417,8 @@ LogicalResult UnitLowering::deferCovergroupBlockEventSampler(
     if (auto path = nested->getAttrOfType<StringAttr>("referenced_path");
         path && !path.getValue().empty())
       referencedPaths.insert(path.getValue());
-    if (auto callCaptures = sim::get<sim::metadata::CalleeCaptures>(nested))
-      for (Attribute capture : callCaptures)
-        referencedPaths.insert(cast<StringAttr>(capture).getValue());
+    forEachCalleeCapture(
+        nested, [&](StringRef capture) { referencedPaths.insert(capture); });
     if (auto observerCaptures =
             sim::get<sim::metadata::ObserverCaptures>(nested))
       for (Attribute capture : observerCaptures)
@@ -1578,9 +1577,8 @@ LogicalResult UnitLowering::deferCovergroupClockingSampler(
     if (auto path = nested->getAttrOfType<StringAttr>("referenced_path");
         path && !path.getValue().empty())
       referencedPaths.insert(path.getValue());
-    if (auto callCaptures = sim::get<sim::metadata::CalleeCaptures>(nested))
-      for (Attribute capture : callCaptures)
-        referencedPaths.insert(cast<StringAttr>(capture).getValue());
+    forEachCalleeCapture(
+        nested, [&](StringRef capture) { referencedPaths.insert(capture); });
     if (auto observerCaptures =
             sim::get<sim::metadata::ObserverCaptures>(nested))
       for (Attribute capture : observerCaptures)
