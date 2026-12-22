@@ -625,6 +625,7 @@ def TalosSimulationDialect : Dialect {
     // Names the interface member whose elaborated instance owns a child scope.
     // This avoids recovering escaped or indexed identifiers from display paths
     // when a virtual-interface member selects another interface instance.
+    "::mlir::StringAttr":$clocking_sample_block,
     "::mlir::StringAttr":$virtual_interface_parent_member,
     // Ordered nested-interface selections omitted from a flattened semantic
     // call receiver, as `#simulation.virtual_interface_member` entries.

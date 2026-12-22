@@ -50,17 +50,19 @@
 // CHECK: simulation.assert.clocked_sample_update %{{.*}} from %[[SAMPLE]] {{.*}} id [[VALUE_SITE]]
 // CHECK-NEXT: cf.br
 
+// One process publishes both samples: what the change of one wakes may cause
+// the next clock edge, which must not replace the other before it is seen.
+// CHECK-NOT: .change(
 // CHECK: simulation.func private @observer_{{[0-9]+}}_{{[0-9]+}}.$clocking_input.[[VALUE_SITE]].change(
 // CHECK-SAME: %[[PUBLISHED:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[VALUE]] : i64}
+// CHECK-SAME: %[[SECOND:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[FLAG]] : i64}
 // CHECK: simulation.suspend.edge posedge {{.*}}resume_region = 17 : i32
 // CHECK: %[[CHANGE:.*]] = simulation.assert.clocked_sample_read %{{.*}} id [[VALUE_SITE]]
 // CHECK-NEXT: simulation.ref.store %[[CHANGE]] to %[[PUBLISHED]]
-
-// CHECK: simulation.func private @observer_{{[0-9]+}}_{{[0-9]+}}.$clocking_input.{{[0-9]+}}.change(
-// CHECK-SAME: simulation.descriptor_id = [[FLAG]] : i64
-// CHECK: simulation.suspend.edge posedge {{.*}}resume_region = 17 : i32
-// CHECK: simulation.assert.clocked_sample_read
-// CHECK-NEXT: simulation.ref.store
+// CHECK-NEXT: %[[SECOND_CHANGE:.*]] = simulation.assert.clocked_sample_read
+// CHECK-NEXT: simulation.ref.store %[[SECOND_CHANGE]] to %[[SECOND]]
+// CHECK-NEXT: cf.br
+// CHECK-NOT: .change(
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

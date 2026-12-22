@@ -9,6 +9,8 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlow.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/SymbolTable.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -26,6 +28,94 @@ namespace talos {
 #include "talos/Conversion/Passes.h.inc"
 
 namespace {
+
+/// A process that publishes the sample of one clocking input: it waits for the
+/// clocking event and then stores the sample.
+struct SamplePublisher {
+  sim::SimFuncOp function;
+  Block *publish;
+  /// The clocking block, and the clock edge that samples the input.
+  std::string event;
+};
+
+std::optional<SamplePublisher>
+matchSamplePublisher(sim::SimFuncOp function,
+                     const llvm::DenseMap<int64_t, StringAttr> &sampleBlocks) {
+  if (function.getBody().empty() || function.getNumArguments() == 0)
+    return std::nullopt;
+  Operation *suspend = nullptr;
+  for (Block &block : function.getBody())
+    if (isa<sim::SimSuspendEdgeOp, sim::SimSuspendEventOp,
+            sim::SimSuspendObserveOp>(block.getTerminator())) {
+      if (suspend)
+        return std::nullopt;
+      suspend = block.getTerminator();
+    }
+  auto region =
+      suspend ? suspend->getAttrOfType<sim::EventRegionAttr>("resume_region")
+              : sim::EventRegionAttr{};
+  if (!region || region.getValue() != sim::EventRegion::ObservedEnd ||
+      suspend->getNumSuccessors() != 1)
+    return std::nullopt;
+  Block *publish = suspend->getSuccessor(0);
+  auto loop = dyn_cast<cf::BranchOp>(publish->getTerminator());
+  if (!loop || loop.getDest() != suspend->getBlock() ||
+      publish->getNumArguments() != 0)
+    return std::nullopt;
+  // The block can run in another process only if it computes all it uses.
+  Block *entry = &function.getBody().front();
+  for (Operation &operation : *publish)
+    for (Value operand : operation.getOperands())
+      if (operand.getParentBlock() != publish &&
+          !(isa<BlockArgument>(operand) && operand.getParentBlock() == entry))
+        return std::nullopt;
+  DictionaryAttr attrs =
+      function.getArgAttrDict(function.getNumArguments() - 1);
+  auto descriptor =
+      attrs
+          ? attrs.getAs<IntegerAttr>(sim::metadata::DescriptorId::getNameStr())
+          : IntegerAttr{};
+  auto block =
+      descriptor ? sampleBlocks.lookup(descriptor.getInt()) : StringAttr{};
+  if (!block)
+    return std::nullopt;
+  std::string event;
+  llvm::raw_string_ostream stream(event);
+  stream << block.getValue() << '\n';
+  if (auto edge = dyn_cast<sim::SimSuspendEdgeOp>(suspend))
+    stream << static_cast<uint32_t>(edge.getEdge());
+  else
+    stream << suspend->getName();
+  return SamplePublisher{function, publish, std::move(event)};
+}
+
+/// The clocking event samples all inputs of a clocking block (IEEE 1800-2023
+/// 14.13). Publishes the samples of inputs with the same event in one
+/// activation of `leader`: what the change of one of them wakes may cause the
+/// next clocking event, which must not replace a sample that another has yet to
+/// publish.
+void mergeSamplePublisher(SamplePublisher &leader, SamplePublisher &publisher) {
+  IRMapping mapping;
+  mapping.map(publisher.function.getArgument(0),
+              leader.function.getArgument(0));
+  for (BlockArgument argument :
+       publisher.function.getArguments().drop_front()) {
+    if (llvm::none_of(argument.getUsers(), [&](Operation *user) {
+          return publisher.publish->findAncestorOpInBlock(*user);
+        }))
+      continue;
+    unsigned index = leader.function.getNumArguments();
+    (void)leader.function.insertArgument(
+        index, argument.getType(),
+        publisher.function.getArgAttrDict(argument.getArgNumber()),
+        argument.getLoc());
+    mapping.map(argument, leader.function.getArgument(index));
+  }
+  OpBuilder builder(leader.publish->getTerminator());
+  for (Operation &operation : publisher.publish->without_terminator())
+    builder.clone(operation, mapping);
+  publisher.function.erase();
+}
 
 class TalosSimMaterializeClockedSamplesPass
     : public impl::TalosSimMaterializeClockedSamplesPassBase<
@@ -201,6 +291,13 @@ public:
     auto spawns = root.getBody().front().getOps<sim::SimSpawnOp>();
     if (!spawns.empty())
       rootBuilder.setInsertionPoint(*spawns.begin());
+    llvm::DenseMap<int64_t, StringAttr> sampleBlocks;
+    for (auto storage :
+         design.getBody().front().getOps<sim::SimStorageDeclOp>())
+      if (auto block = sim::get<sim::metadata::ClockingSampleBlock>(storage))
+        sampleBlocks[storage.getId()] = block;
+    llvm::StringMap<SamplePublisher> publishers;
+    SmallVector<sim::SimFuncOp> samplers;
     OpBuilder declarationBuilder(&design.getBody().front(),
                                  design.getBody().front().begin());
     llvm::DenseMap<uint64_t, Operation *> codeUnitIDs;
@@ -244,6 +341,17 @@ public:
         invalid = true;
         continue;
       }
+      if (std::optional<SamplePublisher> publisher =
+              matchSamplePublisher(sampler, sampleBlocks)) {
+        auto [leader, first] =
+            publishers.try_emplace(publisher->event, *publisher);
+        if (!first) {
+          for (sim::SimFuncOp duplicate : duplicates.drop_front())
+            duplicate.erase();
+          mergeSamplePublisher(leader->second, *publisher);
+          continue;
+        }
+      }
       auto [collision, inserted] =
           codeUnitIDs.try_emplace(codeUnitID, sampler.getOperation());
       if (!inserted) {
@@ -264,7 +372,9 @@ public:
           sim::EntryKind::Always, hierarchy,
           declarationBuilder.getStringAttr("alternate-clock sampler"),
           declarationBuilder.getUnitAttr());
-
+      samplers.push_back(sampler);
+    }
+    for (sim::SimFuncOp sampler : samplers) {
       SmallVector<Value> operands{context};
       for (unsigned index = 1; index < sampler.getNumArguments(); ++index) {
         DictionaryAttr attrs = sampler.getArgAttrDict(index);

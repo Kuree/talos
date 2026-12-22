@@ -717,6 +717,10 @@ using VirtualInterfaceClockingOutput =
     TalosSimulationDialect::VirtualInterfaceClockingOutputAttrHelper;
 using VirtualInterfaceMember =
     TalosSimulationDialect::VirtualInterfaceMemberAttrHelper;
+/// The clocking block, by hierarchical name, of the clocking input whose sample
+/// a storage holds.
+using ClockingSampleBlock =
+    TalosSimulationDialect::ClockingSampleBlockAttrHelper;
 using VirtualInterfaceParentMember =
     TalosSimulationDialect::VirtualInterfaceParentMemberAttrHelper;
 using VirtualInterfaceReceiverMembers =

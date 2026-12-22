@@ -278,6 +278,9 @@ void DesignPreparation::computeCaptureSets() {
           builder.getStringAttr("__talos_clocking_sample"),
           schedule::ComputeObservabilityKindAttr{},
           sim::VPITypeSemanticsAttr{});
+      sim::set<sim::metadata::ClockingSampleBlock>(
+          declaration,
+          builder.getStringAttr(getHierarchyName(clockVar->getParentOp())));
       if (getInterface(clockVar))
         sim::set<sim::metadata::VirtualInterfaceMember>(
             declaration, builder.getStringAttr(getSampleMember(clockVar)));
