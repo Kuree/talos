@@ -105,9 +105,6 @@ module {
 
 // Virtual selection multiplexes the two event handles by interface scope and
 // waits for the selected occurrence, resuming after Observed.
-// The use-site iff gets a compact primary evaluator for the selected event.
-// CHECK: observer hierarchy "unit_2.$clocking_event_primary.52"
-// CHECK: simulation.event.triggered
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-DAG: %[[EVENT1:.*]] = simulation.context.event %{{.*}}[1]
 // CHECK-DAG: %[[EVENT0:.*]] = simulation.context.event %{{.*}}[0]
@@ -115,9 +112,8 @@ module {
 // CHECK: cf.cond_br %{{.*}}, ^{{.*}}(%[[EVENT0]] : !simulation.event), ^{{.*}}
 // CHECK: simulation.suspend.event %{{[^ ]+}} {{.*}}resume_region = 9 : i32
 // CHECK: cf.cond_br %{{.*}}, ^{{.*}}(%[[EVENT1]] : !simulation.event), ^{{.*}}
-// The additional iff remains a separate observer over the selected virtual
-// interface and gates the published clocking event.
-// CHECK: simulation.observer.bind {{.*}}schedule.event_primary
-// CHECK: simulation.suspend.observe %{{.*}} conditions 1 edges [0] indices [0]
-// CHECK-SAME: resume_region = 9 : i32
+// The additional iff is read at the end of Observed, once the samples of this
+// clocking event are published (14.13).
+// CHECK: simulation.suspend.event %{{[^ ]+}} {{.*}}resume_region = 17 : i32
+// CHECK: simulation.suspend.delay {{.*}}resume_region = 9 : i32
 // CHECK-NOT: talos.sv.

@@ -771,6 +771,68 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
           globalClockEvent ? ClockingOccurrence{clock, {}, edge, false}
                            : ClockingOccurrence{clock, {}, edge};
     };
+    auto emitZeroWait = [&](Block *successor, ValueRange operands,
+                            sim::EventRegionAttr region) {
+      Value zero = sim::SimTimeConstantOp::create(
+          builder, location, sim::TimeType::get(function.getContext()),
+          builder.getI64IntegerAttr(0));
+      sim::SimSuspendDelayOp::create(
+          builder, location, zero, schedule::TimingSiteAttr{}, operands,
+          schedule::ContinuationSiteAttr{}, region, successor);
+    };
+    // IEEE 1800-2023 9.4.2.3: the event occurs when the event expression
+    // occurs with the iff condition true (lrm-2023.txt:14964-14967). Evaluate
+    // the qualifier at the end of Observed after the block samples its inputs
+    // and before its waiters run (14.10, 14.13, lines 23310-23329 and
+    // 23484-23499). A successful wait runs its body in the following region
+    // iteration, just like @(cb). `dispatch` branches to what its first
+    // argument emits where the block event of this time step is still to come,
+    // and else to what its second one does.
+    auto emitCheckedBlockEvent =
+        [&](Value handle, sim::EdgeKind edge,
+            llvm::function_ref<void(llvm::function_ref<void()>,
+                                    llvm::function_ref<void()>)>
+                dispatch) -> LogicalResult {
+      auto addCarrier = [&] {
+        Block *block = addBlock();
+        for (Value operand : continuationOperands)
+          block->addArgument(operand.getType(), location);
+        return block;
+      };
+      auto checkRegion = sim::EventRegionAttr::get(
+          function.getContext(), sim::EventRegion::ObservedEnd);
+      Block *wait = addCarrier();
+      Block *check = addCarrier();
+      Block *enabled = addCarrier();
+      dispatch([&] { emitZeroWait(check, continuationOperands, checkRegion); },
+               [&] {
+                 cf::BranchOp::create(builder, location, wait,
+                                      continuationOperands);
+               });
+      setCurrent(wait);
+      emitDirect(handle, edge, check, wait->getArguments(), checkRegion);
+      setCurrent(check);
+      FailureOr<Value> condition = [&]() -> FailureOr<Value> {
+        llvm::SaveAndRestore<llvm::SetVector<Value> *> dependencies(
+            observedDependencies, nullptr);
+        llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
+        FailureOr<Value> value = lowerExpression(children[1]);
+        if (failed(value))
+          return failure();
+        return truthValue(*value, location);
+      }();
+      if (failed(condition))
+        return failure();
+      cf::CondBranchOp::create(builder, location, *condition, enabled,
+                               check->getArguments(), wait,
+                               check->getArguments());
+      setCurrent(enabled);
+      emitZeroWait(continuation, enabled->getArguments(), clockingResume());
+      recordClockingOccurrence(handle, edge);
+      // The wait on the edge is the one an always repeats.
+      setCurrent(wait);
+      return success();
+    };
     bool virtualClockingIff =
         children.front()->hasAttr("virtual_interface_clock_event_has_iff");
     bool staticClockingIff =
@@ -809,6 +871,14 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
               << "monitored clocking event did not resolve to an event";
         return failure();
       }
+      // The monitor of the block triggers its event before the samples of the
+      // block are published.
+      if (proceduralEventControl && !globalClockEvent)
+        return emitCheckedBlockEvent(
+            *handle, sim::EdgeKind::Change,
+            [](llvm::function_ref<void()>, llvm::function_ref<void()> next) {
+              next();
+            });
       FailureOr<Value> primary = bindEventPrimary(*handle, event);
       FailureOr<Value> condition =
           virtualClockingBlockEvent
@@ -923,16 +993,6 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                               children.front()->getAttrOfType<StringAttr>(
                                   clockingEventPathAttrName))
             : std::nullopt;
-    auto emitZeroWait = [&](Block *successor, ValueRange operands,
-                            sim::EventRegionAttr region) {
-      Value zero = sim::SimTimeConstantOp::create(
-          builder, location, sim::TimeType::get(function.getContext()),
-          builder.getI64IntegerAttr(0));
-      sim::SimSuspendDelayOp::create(builder, location, zero,
-                                     schedule::TimingSiteAttr{}, operands,
-                                     schedule::ContinuationSiteAttr{}, region,
-                                     successor);
-    };
     // Branch to the pending block event of this time step, waited for by
     // `waitPending`, or else to what `waitNext` emits.
     auto emitBlockEventDispatch = [&](llvm::function_ref<void()> waitPending,
@@ -1075,54 +1135,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       return success();
     }
 
-    // IEEE 1800-2023 9.4.2.3: the event occurs when the event expression
-    // occurs with the iff condition true (lrm-2023.txt:14964-14967). Evaluate
-    // the qualifier at the end of Observed after the block samples its inputs
-    // and before its waiters run (14.10, 14.13, lines 23310-23329 and
-    // 23484-23499). A successful wait runs its body in the following region
-    // iteration, just like @(cb).
-    if (proceduralEventControl && clockingBlockEvent && !globalClockEvent) {
-      auto addCarrier = [&] {
-        Block *block = addBlock();
-        for (Value operand : continuationOperands)
-          block->addArgument(operand.getType(), location);
-        return block;
-      };
-      auto checkRegion = sim::EventRegionAttr::get(
-          function.getContext(), sim::EventRegion::ObservedEnd);
-      Block *wait = addCarrier();
-      Block *check = addCarrier();
-      Block *enabled = addCarrier();
-      emitBlockEventDispatch(
-          [&] { emitZeroWait(check, continuationOperands, checkRegion); },
-          [&] {
-            cf::BranchOp::create(builder, location, wait,
-                                 continuationOperands);
-          });
-      setCurrent(wait);
-      emitDirect(*handle, edge, check, wait->getArguments(), checkRegion);
-      setCurrent(check);
-      FailureOr<Value> condition = [&]() -> FailureOr<Value> {
-        llvm::SaveAndRestore<llvm::SetVector<Value> *> dependencies(
-            observedDependencies, nullptr);
-        llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
-        FailureOr<Value> value = lowerExpression(children[1]);
-        if (failed(value))
-          return failure();
-        return truthValue(*value, location);
-      }();
-      if (failed(condition))
-        return failure();
-      cf::CondBranchOp::create(builder, location, *condition, enabled,
-                               check->getArguments(), wait,
-                               check->getArguments());
-      setCurrent(enabled);
-      emitZeroWait(continuation, enabled->getArguments(), clockingResume());
-      recordClockingOccurrence(*handle, edge);
-      // The wait on the edge is the one an always repeats.
-      setCurrent(wait);
-      return success();
-    }
+    if (proceduralEventControl && clockingBlockEvent && !globalClockEvent)
+      return emitCheckedBlockEvent(*handle, edge, emitBlockEventDispatch);
     FailureOr<Value> condition = lowerWatchedHandle(children[1], true);
     if (failed(condition))
       return failure();

@@ -52,15 +52,13 @@ module {
 // CHECK: simulation.suspend.edge_iff posedge
 // CHECK: simulation.event.trigger %{{.*}} nonblocking = false
 
-// The use-site iff observes the published event and applies its independent
-// condition before resuming after Observed.
-// CHECK: observer hierarchy "unit_1.$clocking_event_primary.14"
-// CHECK: simulation.event.triggered
+// The use-site iff waits for the published event and applies its independent
+// condition at the end of Observed, once the samples are published (14.13).
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK: simulation.observer.bind {{.*}}schedule.event_primary
-// CHECK: simulation.observer.bind
-// CHECK: simulation.suspend.observe %{{.*}} conditions 1 edges [0] indices [0]
-// CHECK-SAME: resume_region = 9 : i32
+// CHECK: simulation.suspend.event {{.*}} to ^[[CONDITION:bb[0-9]+]] <{resume_region = 17 : i32
+// CHECK: ^[[CONDITION]]:
+// CHECK: cf.cond_br
+// CHECK: simulation.suspend.delay {{.*}}resume_region = 9 : i32
 
 // An asynchronous distinct-edge output first waits for the qualified clocking
 // occurrence, then waits for the selected raw-signal edge before driving.
