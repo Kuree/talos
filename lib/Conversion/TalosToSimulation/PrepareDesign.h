@@ -285,6 +285,16 @@ private:
   mlir::ArrayAttr wholeWrittenCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr nonblockingWrittenCaptureAttributes(mlir::Operation *source);
   mlir::ArrayAttr calleeCaptureAttributes(mlir::Operation *source);
+  mlir::ArrayAttr virtualInterfaceMembers(
+      const llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> &units,
+      llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> &cache,
+      mlir::Operation *source);
+  /// Records on `call` what the subroutines `sources` that it runs write.
+  /// Records what `sources`, which the call runs, and `conditionalSources`,
+  /// which it may run, write.
+  void setCalleeWriteContract(
+      mlir::Operation *call, mlir::ArrayRef<mlir::Operation *> sources,
+      mlir::ArrayRef<mlir::Operation *> conditionalSources = {});
   mlir::LogicalResult
   freezeRandomizeHookCaptures(semantic::SVCallExpressionOp call);
   void freezeCallContract(semantic::SVCallExpressionOp call);
@@ -457,7 +467,8 @@ private:
       containerReadCaptureCache, nonblockingWrittenCaptureCache,
       calleeCaptureCache, virtualInterfaceReadCache,
       virtualInterfacePartWrittenCache, virtualInterfaceWholeWrittenCache,
-      virtualInterfaceNonblockingWrittenCache;
+      virtualInterfaceNonblockingWrittenCache,
+      virtualInterfaceMethodWrittenCache;
   llvm::SetVector<mlir::Attribute> retainedCoverageSymbols;
 
   // Code-unit functions and the root initializer's builder.

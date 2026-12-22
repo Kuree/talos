@@ -501,6 +501,7 @@ def TalosSimulationDialect : Dialect {
     // a nonblocking assignment, each named by the interface and member as
     // "interface\nmember".
     "::mlir::ArrayAttr":$callee_virtual_interface_nonblocking_writes,
+    "::mlir::ArrayAttr":$callee_virtual_interface_method_writes,
     "::mlir::ArrayAttr":$callee_virtual_interface_part_writes,
     "::mlir::ArrayAttr":$callee_virtual_interface_reads,
     "::mlir::ArrayAttr":$callee_virtual_interface_whole_writes,

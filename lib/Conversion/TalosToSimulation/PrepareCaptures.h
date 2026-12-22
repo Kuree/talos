@@ -66,6 +66,10 @@ struct PreparedCaptures {
       virtualInterfaceWholeWrittenMembers;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
       virtualInterfaceNonblockingWrittenMembers;
+  // The members that only some method of a virtual family may write, and that
+  // the unit reads in no other way than through a method.
+  llvm::DenseMap<mlir::Operation *, llvm::StringSet<>>
+      virtualInterfaceMethodWrittenMembers;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>> locals;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedConstant>>
       constants;

@@ -540,6 +540,15 @@ getSimulationCovergroupSymbol(::mlir::SymbolRefAttr semanticCovergroup);
 /// Declared name of a semantic symbol, for diagnostics and debug info.
 ::mlir::StringRef getDebugName(::mlir::Operation *op);
 
+/// The calls that a randomize() call selects one of when it runs, each for one
+/// class that the object, or an object it contains, may have. The hooks of the
+/// one selected run (IEEE 1800-2023 18.6.2).
+::llvm::SmallVector<semantic::SVCallExpressionOp>
+getRandomizePlans(semantic::SVCallExpressionOp randomize);
+
+/// Whether another randomize() call selects this one.
+bool isRandomizeAlternative(semantic::SVCallExpressionOp call);
+
 /// Creates semantic operations with fresh node IDs.
 class SemanticOpFactory {
 public:

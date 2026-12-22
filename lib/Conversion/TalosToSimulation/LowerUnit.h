@@ -1054,6 +1054,8 @@ private:
   /// Whether the variables a called subroutine's body reads join the implicit
   /// sensitivity being collected; `task` names a task callee.
   bool calleeBodyReadsAreSensitive(bool task);
+  /// The same for a constructor or randomize callback, which are methods.
+  bool methodBodyReadsAreSensitive();
   /// Records a read through a constant `net.extract` view of `net`.
   void recordNetViewSensitivity(::mlir::Value view, ::mlir::Value net);
   void recordImplicitEventActivationLocal(::mlir::Value reference);
@@ -1081,10 +1083,22 @@ private:
       ::mlir::Attribute key, ::mlir::Location location,
       ::llvm::function_ref<void(::mlir::Value)> each);
   /// Watches the interface members a called subroutine reads through a
-  /// virtual interface handle in every instance, and with `writes` records
-  /// what it writes there as the process's own writes.
-  void recordCalleeVirtualInterfaceMembers(::mlir::Operation *call, bool writes,
-                                           ::mlir::Location location);
+  /// virtual interface handle in every instance. An implicit sensitivity
+  /// leaves out what only a method reads and may write.
+  void recordCalleeVirtualInterfaceReads(::mlir::Operation *call,
+                                         bool implicitSensitivity,
+                                         ::mlir::Location location);
+  /// Records what a called subroutine writes as the own writes of an
+  /// always_comb or always_latch process, or only those of the given captures
+  /// and members. A conditional method may not run.
+  enum class CalleeKind { Function, Method, ConditionalMethod };
+  void
+  recordCalleeWrites(::mlir::Operation *call, CalleeKind kind,
+                     ::mlir::Location location,
+                     const ::llvm::DenseSet<::mlir::Attribute> *only = nullptr);
+  /// Records what the pre_randomize and post_randomize methods write that a
+  /// randomize() call may run.
+  void recordRandomizeHookWrites(semantic::SVCallExpressionOp op);
   void reserveCalleeReads(::mlir::Operation *root,
                           ::mlir::SmallVectorImpl<::mlir::Value> &dependencies);
   /// Reports the managed watch `watch`, which the wait point does not see and

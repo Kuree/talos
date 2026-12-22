@@ -3003,6 +3003,45 @@ StringRef getDebugName(Operation *op) {
   return {};
 }
 
+/// The plans, one per class or contained object that the call may find, among
+/// the children of a randomize() call that selects one of them.
+static SmallVector<semantic::SVCallExpressionOp>
+getRandomizeAlternatives(semantic::SVCallExpressionOp call) {
+  SmallVector<semantic::SVCallExpressionOp> alternatives;
+  if (sim::has<sim::metadata::RandomizeDispatch>(call) ||
+      sim::has<sim::metadata::RandomizeNestedDispatch>(call))
+    for (Operation *child : getChildren(call))
+      if (auto alternative = dyn_cast<semantic::SVCallExpressionOp>(child);
+          alternative &&
+          (sim::has<sim::metadata::Randomize>(alternative) ||
+           sim::has<sim::metadata::RandomizeNestedDispatch>(alternative)) &&
+          (sim::has<sim::metadata::RandomizePlanClass>(alternative) ||
+           sim::has<sim::metadata::RandomizeNestedPlans>(alternative)))
+        alternatives.push_back(alternative);
+  return alternatives;
+}
+
+SmallVector<semantic::SVCallExpressionOp>
+getRandomizePlans(semantic::SVCallExpressionOp randomize) {
+  SmallVector<semantic::SVCallExpressionOp> plans{randomize};
+  for (size_t index = 0; index < plans.size();) {
+    SmallVector<semantic::SVCallExpressionOp> alternatives =
+        getRandomizeAlternatives(plans[index]);
+    if (alternatives.empty()) {
+      ++index;
+      continue;
+    }
+    plans.erase(plans.begin() + index);
+    plans.append(alternatives);
+  }
+  return plans;
+}
+
+bool isRandomizeAlternative(semantic::SVCallExpressionOp call) {
+  auto parent = call->getParentOfType<semantic::SVCallExpressionOp>();
+  return parent && llvm::is_contained(getRandomizeAlternatives(parent), call);
+}
+
 FailureOr<ParsedConstant> parseSVInteger(StringRef spelling, unsigned width,
                                          Location location) {
   if (width == 0) {

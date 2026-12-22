@@ -20,6 +20,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/StringSet.h"
 
 #include <limits>
@@ -68,6 +69,7 @@ RandomizeLowering::lowerSharedHelper(semantic::SVCallExpressionOp alternative,
   auto planClass = sim::get<sim::metadata::RandomizePlanClass>(alternative);
   if (!helper || !planClass)
     return failure();
+  unit.recordRandomizeHookWrites(alternative);
   llvm::StringSet<> readCaptures;
   if (auto reads =
           sim::get<sim::metadata::RandomizeHelperReadCaptures>(alternative))
@@ -541,10 +543,38 @@ FailureOr<Value> RandomizeLowering::run() {
   return emitStagesAndWriteback();
 }
 
+void UnitLowering::recordRandomizeHookWrites(semantic::SVCallExpressionOp op) {
+  if (!calleeBodyReadsAreSensitive(/*task=*/false))
+    return;
+  Location location = getSemanticLocation(op);
+  // pre_randomize and post_randomize are methods of the object that a class
+  // may override, and so are those of the objects it contains (IEEE 1800-2023
+  // 18.6.2). The call writes only what the hooks of every class write.
+  if (!isRandomizeAlternative(op)) {
+    SmallVector<semantic::SVCallExpressionOp> plans = getRandomizePlans(op);
+    auto getWholeWrites = [](semantic::SVCallExpressionOp plan) {
+      llvm::DenseSet<Attribute> keys;
+      for (ArrayAttr whole :
+           {sim::get<sim::metadata::CalleeWholeWrittenCaptures>(plan),
+            sim::get<sim::metadata::CalleeVirtualInterfaceWholeWrites>(plan)})
+        if (whole)
+          keys.insert(whole.begin(), whole.end());
+      return keys;
+    };
+    llvm::DenseSet<Attribute> certain = getWholeWrites(plans.front());
+    for (semantic::SVCallExpressionOp plan : ArrayRef(plans).drop_front())
+      llvm::set_intersect(certain, getWholeWrites(plan));
+    if (!certain.empty())
+      recordCalleeWrites(plans.front(), CalleeKind::Method, location, &certain);
+  }
+  recordCalleeWrites(op, CalleeKind::ConditionalMethod, location);
+}
+
 FailureOr<Value>
 UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
                              Value receiverOverride,
                              const RandomElementBindings *elementBindings) {
+  recordRandomizeHookWrites(op);
   return RandomizeLowering(*this, op, receiverOverride, elementBindings).run();
 }
 

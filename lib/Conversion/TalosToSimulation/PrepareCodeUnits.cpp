@@ -428,6 +428,7 @@ void DesignPreparation::materializeCodeUnits() {
                                             calleeCaptureAttributes(source));
     sim::set<sim::metadata::CalleeReadCaptures>(construct,
                                                 readCaptureAttributes(source));
+    setCalleeWriteContract(construct, source);
   });
 
   // Most executable subroutines have exactly one frozen implementation. Move

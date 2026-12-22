@@ -200,8 +200,99 @@ ArrayAttr DesignPreparation::calleeCaptureAttributes(Operation *source) {
   return cached;
 }
 
+// What a callee reaches through a virtual interface handle, or null; most
+// callees reach nothing.
+ArrayAttr DesignPreparation::virtualInterfaceMembers(
+    const llvm::DenseMap<Operation *, llvm::StringSet<>> &units,
+    llvm::DenseMap<Operation *, ArrayAttr> &cache, Operation *source) {
+  auto [cached, inserted] = cache.try_emplace(source);
+  if (inserted)
+    if (auto found = units.find(source);
+        found != units.end() && !found->second.empty())
+      cached->second = sortedPaths(found->second);
+  return cached->second;
+}
+
+void DesignPreparation::setCalleeWriteContract(
+    Operation *call, ArrayRef<Operation *> sources,
+    ArrayRef<Operation *> conditionalSources) {
+  SmallVector<Operation *> all(sources);
+  llvm::append_range(all, conditionalSources);
+  // Most callees write no module variable; an absent list is empty.
+  auto mergeOf = [&](ArrayRef<Operation *> units, auto &&listOf) -> ArrayAttr {
+    if (units.size() == 1)
+      return listOf(units.front());
+    llvm::SetVector<Attribute> merged;
+    for (Operation *source : units)
+      if (ArrayAttr list = listOf(source))
+        merged.insert(list.begin(), list.end());
+    return builder.getArrayAttr(merged.getArrayRef());
+  };
+  auto merge = [&](auto &&listOf) { return mergeOf(all, listOf); };
+  auto members =
+      [&](const llvm::DenseMap<Operation *, llvm::StringSet<>> &units,
+          llvm::DenseMap<Operation *, ArrayAttr> &cache) {
+        return merge([&](Operation *source) {
+          return virtualInterfaceMembers(units, cache, source);
+        });
+      };
+  sim::set<sim::metadata::CalleeWrittenCaptures>(
+      call, merge([&](Operation *source) {
+        return writtenCaptureAttributes(source);
+      }));
+  if (ArrayAttr part = merge([&](Operation *source) {
+        return partWrittenCaptureAttributes(source);
+      });
+      !part.empty())
+    sim::set<sim::metadata::CalleePartWrittenCaptures>(call, part);
+  if (ArrayAttr whole = mergeOf(sources,
+                                [&](Operation *source) {
+                                  return wholeWrittenCaptureAttributes(source);
+                                });
+      !whole.empty())
+    sim::set<sim::metadata::CalleeWholeWrittenCaptures>(call, whole);
+  if (ArrayAttr nonblocking = merge([&](Operation *source) {
+        return nonblockingWrittenCaptureAttributes(source);
+      });
+      !nonblocking.empty())
+    sim::set<sim::metadata::CalleeNonblockingWrittenCaptures>(call,
+                                                              nonblocking);
+  if (ArrayAttr part =
+          members(preparedCaptures.virtualInterfacePartWrittenMembers,
+                  virtualInterfacePartWrittenCache);
+      part && !part.empty())
+    sim::set<sim::metadata::CalleeVirtualInterfacePartWrites>(call, part);
+  auto wholeMembers = [&](Operation *source) {
+    return virtualInterfaceMembers(
+        preparedCaptures.virtualInterfaceWholeWrittenMembers,
+        virtualInterfaceWholeWrittenCache, source);
+  };
+  if (ArrayAttr whole = mergeOf(sources, wholeMembers); whole && !whole.empty())
+    sim::set<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call, whole);
+  if (ArrayAttr nonblocking =
+          members(preparedCaptures.virtualInterfaceNonblockingWrittenMembers,
+                  virtualInterfaceNonblockingWrittenCache);
+      nonblocking && !nonblocking.empty())
+    sim::set<sim::metadata::CalleeVirtualInterfaceNonblockingWrites>(
+        call, nonblocking);
+  ArrayAttr method =
+      members(preparedCaptures.virtualInterfaceMethodWrittenMembers,
+              virtualInterfaceMethodWrittenCache);
+  if (!conditionalSources.empty()) {
+    llvm::SetVector<Attribute> written;
+    if (method)
+      written.insert(method.begin(), method.end());
+    if (ArrayAttr whole = mergeOf(conditionalSources, wholeMembers))
+      written.insert(whole.begin(), whole.end());
+    method = builder.getArrayAttr(written.getArrayRef());
+  }
+  if (method && !method.empty())
+    sim::set<sim::metadata::CalleeVirtualInterfaceMethodWrites>(call, method);
+}
+
 LogicalResult DesignPreparation::freezeRandomizeHookCaptures(
     semantic::SVCallExpressionOp call) {
+  SmallVector<Operation *> hookSources;
   // Records the captures and reads of `hook`'s source subroutine.
   auto freeze =
       [&](sim::RandomizeHookAttr hook) -> FailureOr<sim::RandomizeHookAttr> {
@@ -213,6 +304,7 @@ LogicalResult DesignPreparation::freezeRandomizeHookCaptures(
           << "randomization hook source no longer resolves";
       return failure();
     }
+    hookSources.push_back(found->second);
     return sim::RandomizeHookAttr::get(context, hook.getCallee(),
                                        hook.getOwner(), hook.getSource(),
                                        calleeCaptureAttributes(found->second),
@@ -231,8 +323,13 @@ LogicalResult DesignPreparation::freezeRandomizeHookCaptures(
     sim::set<sim::metadata::RandomPostHook>(call, *frozen);
   }
   auto nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(call);
-  if (!nestedHooks)
+  if (!nestedHooks) {
+    if (!hookSources.empty())
+      setCalleeWriteContract(call, hookSources);
     return success();
+  }
+  // Whether there is an object with the hooks of a contained one is not known.
+  const size_t ownHooks = hookSources.size();
   SmallVector<Attribute> frozenHooks;
   for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
     FailureOr<sim::RandomizeHookAttr> pre = freeze(hooks.getPre());
@@ -244,6 +341,9 @@ LogicalResult DesignPreparation::freezeRandomizeHookCaptures(
   }
   sim::set<sim::metadata::RandomNestedHooks>(call,
                                              builder.getArrayAttr(frozenHooks));
+  if (!hookSources.empty())
+    setCalleeWriteContract(call, ArrayRef(hookSources).take_front(ownHooks),
+                           ArrayRef(hookSources).drop_front(ownHooks));
   return success();
 }
 
@@ -351,51 +451,15 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
       call, calleeCaptureAttributes(targetSource));
   sim::set<sim::metadata::CalleeReadCaptures>(
       call, readCaptureAttributes(targetSource));
-  sim::set<sim::metadata::CalleeWrittenCaptures>(
-      call, writtenCaptureAttributes(targetSource));
-  // Most callees read no dynamic array and write no module variable; an
-  // absent list is empty.
+  setCalleeWriteContract(call, targetSource);
+  // Most callees read no dynamic array; an absent list is empty.
   if (ArrayAttr containers = containerReadCaptureAttributes(targetSource);
       !containers.empty())
     sim::set<sim::metadata::CalleeContainerReadCaptures>(call, containers);
-  if (ArrayAttr part = partWrittenCaptureAttributes(targetSource);
-      !part.empty())
-    sim::set<sim::metadata::CalleePartWrittenCaptures>(call, part);
-  if (ArrayAttr whole = wholeWrittenCaptureAttributes(targetSource);
-      !whole.empty())
-    sim::set<sim::metadata::CalleeWholeWrittenCaptures>(call, whole);
-  if (ArrayAttr nonblocking = nonblockingWrittenCaptureAttributes(targetSource);
-      !nonblocking.empty())
-    sim::set<sim::metadata::CalleeNonblockingWrittenCaptures>(call,
-                                                              nonblocking);
-  // What the callee reaches through a virtual interface handle; most callees
-  // reach nothing.
-  auto members =
-      [&](const llvm::DenseMap<Operation *, llvm::StringSet<>> &units,
-          llvm::DenseMap<Operation *, ArrayAttr> &cache) {
-        auto [cached, inserted] = cache.try_emplace(targetSource);
-        if (inserted)
-          if (auto found = units.find(targetSource);
-              found != units.end() && !found->second.empty())
-            cached->second = sortedPaths(found->second);
-        return cached->second;
-      };
-  if (ArrayAttr reads = members(preparedCaptures.virtualInterfaceReadMembers,
-                                virtualInterfaceReadCache))
+  if (ArrayAttr reads =
+          virtualInterfaceMembers(preparedCaptures.virtualInterfaceReadMembers,
+                                  virtualInterfaceReadCache, targetSource))
     sim::set<sim::metadata::CalleeVirtualInterfaceReads>(call, reads);
-  if (ArrayAttr part =
-          members(preparedCaptures.virtualInterfacePartWrittenMembers,
-                  virtualInterfacePartWrittenCache))
-    sim::set<sim::metadata::CalleeVirtualInterfacePartWrites>(call, part);
-  if (ArrayAttr whole =
-          members(preparedCaptures.virtualInterfaceWholeWrittenMembers,
-                  virtualInterfaceWholeWrittenCache))
-    sim::set<sim::metadata::CalleeVirtualInterfaceWholeWrites>(call, whole);
-  if (ArrayAttr nonblocking =
-          members(preparedCaptures.virtualInterfaceNonblockingWrittenMembers,
-                  virtualInterfaceNonblockingWrittenCache))
-    sim::set<sim::metadata::CalleeVirtualInterfaceNonblockingWrites>(
-        call, nonblocking);
   if (!virtualTargets.empty()) {
     SmallVector<Attribute> candidates;
     for (const PreparedVirtualInterfaceCallee *record : virtualTargets) {

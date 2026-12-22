@@ -40,7 +40,8 @@ LogicalResult RandomizeLowering::callHook(sim::RandomizeHookAttr hook,
     hookReceiver =
         sim::SimClassCastOp::create(builder, location, ownerType, hookReceiver);
   llvm::StringSet<> readCaptures;
-  if (ArrayAttr reads = hook.getReads())
+  if (ArrayAttr reads = hook.getReads();
+      reads && unit.methodBodyReadsAreSensitive())
     for (auto read : reads.getAsRange<StringAttr>())
       readCaptures.insert(read.getValue());
   for (const auto &read : readCaptures) {

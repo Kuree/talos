@@ -844,6 +844,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::CalleeFormals, metadata::CalleeNonblockingWrittenCaptures,
       metadata::CalleePartWrittenCaptures, metadata::CalleeReadCaptures,
       metadata::CalleeVirtualInterfaceNonblockingWrites,
+      metadata::CalleeVirtualInterfaceMethodWrites,
       metadata::CalleeVirtualInterfacePartWrites,
       metadata::CalleeVirtualInterfaceReads,
       metadata::CalleeVirtualInterfaceWholeWrites,

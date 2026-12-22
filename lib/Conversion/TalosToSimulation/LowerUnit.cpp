@@ -1622,6 +1622,14 @@ bool UnitLowering::calleeBodyReadsAreSensitive(bool task) {
   }
 }
 
+bool UnitLowering::methodBodyReadsAreSensitive() {
+  // IEEE 1800-2023 9.2.2.2.1: a method call of an object adds nothing to the
+  // sensitivity of always_comb and always_latch but what its arguments read.
+  return function.getEntryKind() != sim::EntryKind::AlwaysComb &&
+         function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
+         calleeBodyReadsAreSensitive(/*task=*/false);
+}
+
 FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
   value = getStoredElement(value);
   if (auto extract = value.getDefiningOp<sim::SimAggregateExtractOp>()) {

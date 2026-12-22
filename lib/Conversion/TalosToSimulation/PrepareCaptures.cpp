@@ -6,6 +6,7 @@
 
 #include "talos/Dialect/ForeachLoopMetadata.h"
 
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
@@ -1204,6 +1205,19 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
            });
   };
   llvm::DenseMap<Operation *, SmallVector<Operation *>> callEdges;
+  // A call through a virtual interface runs the subroutine of one instance
+  // (IEEE 1800-2023 25.9), so what that of another writes is not certain.
+  llvm::DenseSet<std::pair<Operation *, Operation *>> uncertainCalls;
+  // randomize() runs the hooks of the class that the object has (18.6.2), so
+  // another class's hook, or that of an object it may contain, may not run.
+  llvm::DenseSet<std::pair<Operation *, Operation *>> conditionalCalls;
+  // For each randomize() call of a unit, the own hooks of each class that the
+  // object may have. What each class's hooks write, the call writes.
+  llvm::DenseMap<Operation *,
+                 SmallVector<SmallVector<SmallVector<Operation *>>>>
+      randomizeHooks;
+  // A call of super.f() runs that method whatever class the object has (8.15).
+  llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::SmallDenseSet<Operation *> targets;
     unit.source->walk([&](semantic::SVCallExpressionOp call) {
@@ -1211,11 +1225,18 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           analysisUnits.resolveDirectCallee(call, semanticSymbols);
       if (target && targets.insert(target).second)
         callEdges[unit.source].push_back(target);
+      if (target)
+        conditionalCalls.erase({unit.source, target});
+      if (target && call.getIsSuperClass() && !call.getHasThisClass())
+        superCalls.insert({unit.source, target});
       SmallVector<const PreparedVirtualInterfaceCallee *> candidates =
           analysisUnits.resolveVirtualInterfaceCallees(call);
-      for (const PreparedVirtualInterfaceCallee *candidate : candidates)
+      for (const PreparedVirtualInterfaceCallee *candidate : candidates) {
         if (targets.insert(candidate->source).second)
           callEdges[unit.source].push_back(candidate->source);
+        if (candidates.size() > 1)
+          uncertainCalls.insert({unit.source, candidate->source});
+      }
       if (hasWritableReference(target) ||
           (!candidates.empty() &&
            hasWritableReference(candidates.front()->source)))
@@ -1234,16 +1255,34 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
                      !call.getIsBuiltinMethod());
       if (foreign)
         result.mayRunForeignCode.insert(unit.source);
+      auto findHook = [&](sim::RandomizeHookAttr hook) -> Operation * {
+        return hook
+                   ? semanticSymbols.lookup(hook.getSource().getLeafReference())
+                   : nullptr;
+      };
       auto addRandomizeHook = [&](sim::RandomizeHookAttr hook) {
-        auto source =
-            hook ? semanticSymbols.find(hook.getSource().getLeafReference())
-                 : semanticSymbols.end();
-        if (source != semanticSymbols.end() &&
-            targets.insert(source->second).second)
-          callEdges[unit.source].push_back(source->second);
+        Operation *source = findHook(hook);
+        if (source && targets.insert(source).second) {
+          callEdges[unit.source].push_back(source);
+          conditionalCalls.insert({unit.source, source});
+        }
       };
       addRandomizeHook(sim::get<sim::metadata::RandomPreHook>(call));
       addRandomizeHook(sim::get<sim::metadata::RandomPostHook>(call));
+      if ((sim::has<sim::metadata::Randomize>(call) ||
+           sim::has<sim::metadata::RandomizeDispatch>(call) ||
+           sim::has<sim::metadata::RandomizeNestedDispatch>(call)) &&
+          !isRandomizeAlternative(call)) {
+        SmallVector<SmallVector<Operation *>> &classes =
+            randomizeHooks[unit.source].emplace_back();
+        for (semantic::SVCallExpressionOp plan : getRandomizePlans(call)) {
+          SmallVector<Operation *> &hooks = classes.emplace_back();
+          for (auto hook : {sim::get<sim::metadata::RandomPreHook>(plan),
+                            sim::get<sim::metadata::RandomPostHook>(plan)})
+            if (Operation *source = findHook(hook))
+              hooks.push_back(source);
+        }
+      }
       if (auto nestedHooks = sim::get<sim::metadata::RandomNestedHooks>(call))
         for (auto nested :
              nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
@@ -1571,6 +1610,18 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     size_t virtualPartWrittenCursor = 0;
     size_t virtualWholeWrittenCursor = 0;
     size_t virtualNonblockingWrittenCursor = 0;
+    size_t procedureReadCursor = 0;
+    size_t uncertainWrittenCursor = 0;
+    size_t uncertainWrittenByMethodCursor = 0;
+    size_t virtualProcedureReadCursor = 0;
+    size_t uncertainWholeWrittenCursor = 0;
+    size_t uncertainWholeWrittenByMethodCursor = 0;
+    size_t uncertainVirtualWrittenCursor = 0;
+    size_t uncertainVirtualWrittenByMethodCursor = 0;
+    size_t familyWrittenCursor = 0;
+    size_t familyWrittenByMethodCursor = 0;
+    size_t familyVirtualWrittenCursor = 0;
+    size_t familyVirtualWrittenByMethodCursor = 0;
   };
   llvm::DenseMap<Operation *, SmallVector<CaptureDependency>> dependents;
   auto addDependency = [&](Operation *destination, Operation *source) {
@@ -1586,6 +1637,13 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   for (auto [method, overridden] : virtualOverrideEdges) {
     addDependency(method, overridden);
     addDependency(overridden, method);
+  }
+  // A call of a virtual method runs one declaration of the family, so what
+  // the family writes is not certain to be written.
+  llvm::DenseSet<Operation *> familyMembers;
+  for (auto [method, overridden] : virtualOverrideEdges) {
+    familyMembers.insert(method);
+    familyMembers.insert(overridden);
   }
   for (const auto &edge : callEdges)
     for (Operation *target : edge.second)
@@ -1630,6 +1688,15 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       };
   llvm::DenseMap<Operation *, PathSet> readPaths;
   numberPaths(result.readDescriptors, readPaths);
+  // The reads that reach a unit without passing through a method call, which
+  // adds nothing to an implicit sensitivity (IEEE 1800-2023 9.2.2.2.1), and
+  // the writes that a unit makes only through a virtual family or interface.
+  llvm::DenseMap<Operation *, PathSet> procedureReadPaths = readPaths;
+  llvm::DenseMap<Operation *, PathSet> uncertainWrittenPaths;
+  llvm::DenseMap<Operation *, PathSet> uncertainWholeWrittenPaths;
+  // Of the uncertain writes, those that a virtual family makes.
+  llvm::DenseMap<Operation *, PathSet> familyWrittenPaths;
+  llvm::DenseMap<Operation *, PathSet> familyVirtualWrittenPaths;
   llvm::DenseMap<Operation *, PathSet> containerReadPaths;
   numberPaths(result.containerReadDescriptors, containerReadPaths);
   llvm::DenseMap<Operation *, PathSet> writtenPaths;
@@ -1642,6 +1709,9 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   numberPaths(result.nonblockingWrittenDescriptors, nonblockingWrittenPaths);
   llvm::DenseMap<Operation *, PathSet> virtualReadPaths;
   numberPaths(result.virtualInterfaceReadMembers, virtualReadPaths);
+  llvm::DenseMap<Operation *, PathSet> virtualProcedureReadPaths =
+      virtualReadPaths;
+  llvm::DenseMap<Operation *, PathSet> uncertainVirtualWrittenPaths;
   llvm::DenseMap<Operation *, PathSet> virtualPartWrittenPaths;
   numberPaths(result.virtualInterfacePartWrittenMembers,
               virtualPartWrittenPaths);
@@ -1669,6 +1739,13 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     (void)result.virtualInterfaceNonblockingWrittenMembers[node];
     (void)capturedPaths[node];
     (void)readPaths[node];
+    (void)procedureReadPaths[node];
+    (void)uncertainWrittenPaths[node];
+    (void)virtualProcedureReadPaths[node];
+    (void)uncertainWholeWrittenPaths[node];
+    (void)uncertainVirtualWrittenPaths[node];
+    (void)familyWrittenPaths[node];
+    (void)familyVirtualWrittenPaths[node];
     (void)containerReadPaths[node];
     (void)writtenPaths[node];
     (void)partWrittenPaths[node];
@@ -1759,14 +1836,56 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
                dependency.writtenCursor);
       addPaths(sourcePartWrites, partWrittenPaths[destination],
                dependency.partWrittenCursor);
-      addPaths(sourceWholeWrites, wholeWrittenPaths[destination],
-               dependency.wholeWrittenCursor);
+      const bool mayNotRun = familyMembers.contains(source) ||
+                             conditionalCalls.contains({destination, source});
+      if (mayNotRun || uncertainCalls.contains({destination, source})) {
+        addPaths(sourceWrites, uncertainWrittenPaths[destination],
+                 dependency.uncertainWrittenByMethodCursor);
+        addPaths(sourceWholeWrites, uncertainWholeWrittenPaths[destination],
+                 dependency.uncertainWholeWrittenByMethodCursor);
+        addPaths(sourceVirtualWholeWrites,
+                 uncertainVirtualWrittenPaths[destination],
+                 dependency.uncertainVirtualWrittenByMethodCursor);
+      } else {
+        addPaths(sourceWholeWrites, wholeWrittenPaths[destination],
+                 dependency.wholeWrittenCursor);
+        addPaths(sourceVirtualWholeWrites,
+                 virtualWholeWrittenPaths[destination],
+                 dependency.virtualWholeWrittenCursor);
+      }
+      if (mayNotRun) {
+        addPaths(sourceWrites, familyWrittenPaths[destination],
+                 dependency.familyWrittenByMethodCursor);
+        addPaths(sourceVirtualWholeWrites,
+                 familyVirtualWrittenPaths[destination],
+                 dependency.familyVirtualWrittenByMethodCursor);
+      }
+      addPaths(familyWrittenPaths[source], familyWrittenPaths[destination],
+               dependency.familyWrittenCursor);
+      addPaths(familyVirtualWrittenPaths[source],
+               familyVirtualWrittenPaths[destination],
+               dependency.familyVirtualWrittenCursor);
+      addPaths(uncertainWrittenPaths[source],
+               uncertainWrittenPaths[destination],
+               dependency.uncertainWrittenCursor);
+      addPaths(uncertainWholeWrittenPaths[source],
+               uncertainWholeWrittenPaths[destination],
+               dependency.uncertainWholeWrittenCursor);
+      addPaths(uncertainVirtualWrittenPaths[source],
+               uncertainVirtualWrittenPaths[destination],
+               dependency.uncertainVirtualWrittenCursor);
+      auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(source);
+      if (!method || !isInstanceMethod(method)) {
+        addPaths(procedureReadPaths[source], procedureReadPaths[destination],
+                 dependency.procedureReadCursor);
+        addPaths(virtualProcedureReadPaths[source],
+                 virtualProcedureReadPaths[destination],
+                 dependency.virtualProcedureReadCursor);
+      }
       addPaths(sourceNonblockingWrites, nonblockingWrittenPaths[destination],
                dependency.nonblockingWrittenCursor);
       addPaths(sourceVirtualPartWrites, virtualPartWrittenPaths[destination],
                dependency.virtualPartWrittenCursor);
-      addPaths(sourceVirtualWholeWrites, virtualWholeWrittenPaths[destination],
-               dependency.virtualWholeWrittenCursor);
       addPaths(sourceVirtualNonblockingWrites,
                virtualNonblockingWrittenPaths[destination],
                dependency.virtualNonblockingWrittenCursor);
@@ -1807,6 +1926,187 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         names.insert(pathNames[path]);
     }
 
+  // What a unit may write and also reads itself stays an input, like a
+  // variable that it writes in part: the process ignores a store that it makes
+  // while it runs. It cannot tell its own nonblocking update from another
+  // one, so a variable that a call updates so counts as written. For a call
+  // of a method that takes every implementation the call may run: one that the
+  // object does not have must not hide the changes that others make.
+  llvm::EquivalenceClasses<Operation *> families;
+  for (auto [method, overridden] : virtualOverrideEdges)
+    families.unionSets(method, overridden);
+  auto implementations = [&](Operation *member) {
+    SmallVector<Operation *> methods;
+    for (Operation *method : families.members(member))
+      if (auto declaration = dyn_cast<semantic::SVSubroutineSymbolOp>(method);
+          !declaration || !declaration.getIsPure().value_or(false))
+        methods.push_back(method);
+    return methods;
+  };
+  auto getCallees = [&](Operation *caller, Operation *target) {
+    return familyMembers.contains(target) &&
+                   !superCalls.contains({caller, target})
+               ? implementations(target)
+               : SmallVector<Operation *>{target};
+  };
+  // Only the implicit sensitivity of always_comb and always_latch uses this.
+  llvm::SetVector<Operation *> implicitlySensitive;
+  for (const PreparedUnit &unit : analysisUnits.units)
+    if (unit.entryKind == sim::EntryKind::AlwaysComb ||
+        unit.entryKind == sim::EntryKind::AlwaysLatch)
+      implicitlySensitive.insert(unit.source);
+  for (unsigned index = 0; index < implicitlySensitive.size(); ++index) {
+    Operation *caller = implicitlySensitive[index];
+    if (auto targets = callEdges.find(caller); targets != callEdges.end())
+      for (Operation *target : targets->second) {
+        implicitlySensitive.insert(target);
+        for (Operation *method : getCallees(caller, target))
+          implicitlySensitive.insert(method);
+      }
+  }
+  // The paths that each of these units writes whole, whatever implementation
+  // of a method runs in it.
+  using PathMap = llvm::DenseMap<Operation *, PathSet>;
+  auto contains = [](const PathMap &paths, Operation *node, unsigned path) {
+    auto found = paths.find(node);
+    return found != paths.end() && found->second.members.contains(path);
+  };
+  auto getAlwaysWritten = [&](const PathMap &certain, const PathMap &uncertain,
+                              const PathMap &nonblocking) {
+    llvm::DenseMap<Operation *, llvm::DenseSet<unsigned>> always;
+    llvm::DenseSet<unsigned> wanted;
+    for (Operation *node : implicitlySensitive)
+      if (auto found = uncertain.find(node); found != uncertain.end())
+        wanted.insert(found->second.members.begin(),
+                      found->second.members.end());
+    if (wanted.empty())
+      return always;
+    for (Operation *node : implicitlySensitive)
+      if (auto found = certain.find(node); found != certain.end())
+        for (unsigned path : found->second.ordered)
+          if (wanted.contains(path))
+            always[node].insert(path);
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (Operation *caller : llvm::reverse(implicitlySensitive)) {
+        if (auto calls = randomizeHooks.find(caller);
+            calls != randomizeHooks.end())
+          for (ArrayRef<SmallVector<Operation *>> classes : calls->second) {
+            llvm::DenseSet<unsigned> written;
+            for (Operation *hook : classes.front())
+              if (auto found = always.find(hook); found != always.end())
+                written.insert(found->second.begin(), found->second.end());
+            for (unsigned path : written)
+              if (llvm::all_of(
+                      classes.drop_front(), [&](ArrayRef<Operation *> hooks) {
+                        return llvm::any_of(hooks, [&](Operation *hook) {
+                          auto found = always.find(hook);
+                          return found != always.end() &&
+                                 found->second.contains(path);
+                        });
+                      }))
+                changed |= always[caller].insert(path).second;
+          }
+        auto targets = callEdges.find(caller);
+        if (targets == callEdges.end())
+          continue;
+        for (Operation *target : targets->second) {
+          if (conditionalCalls.contains({caller, target}))
+            continue;
+          SmallVector<Operation *> methods = getCallees(caller, target);
+          if (methods.empty())
+            continue;
+          const llvm::DenseSet<unsigned> written =
+              always.lookup(methods.front());
+          // Which instance a virtual interface selects matters for a blocking
+          // write, which leaves the variable watched.
+          bool selected = uncertainCalls.contains({caller, target});
+          for (unsigned path : written)
+            if ((!selected || contains(nonblocking, target, path)) &&
+                llvm::all_of(ArrayRef(methods).drop_front(),
+                             [&](Operation *method) {
+                               auto found = always.find(method);
+                               return found != always.end() &&
+                                      found->second.contains(path);
+                             }))
+              changed |= always[caller].insert(path).second;
+        }
+      }
+    }
+    return always;
+  };
+  auto alwaysWritten = getAlwaysWritten(
+      wholeWrittenPaths, uncertainWrittenPaths, nonblockingWrittenPaths);
+  auto alwaysVirtualWritten =
+      getAlwaysWritten(virtualWholeWrittenPaths, uncertainVirtualWrittenPaths,
+                       virtualNonblockingWrittenPaths);
+  // Whether a call of `node` writes `path` whole whatever implementation runs.
+  auto everyCallWrites =
+      [&](Operation *node, unsigned path,
+          const llvm::DenseMap<Operation *, llvm::DenseSet<unsigned>> &always) {
+        auto writes = [&](Operation *method) {
+          auto found = always.find(method);
+          return found != always.end() && found->second.contains(path);
+        };
+        return familyMembers.contains(node)
+                   ? llvm::all_of(implementations(node), writes)
+                   : writes(node);
+      };
+  auto isClassMethod = [&](Operation *node) {
+    // The class itself stands for its implicit constructor (8.7).
+    auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(node);
+    return isa<semantic::SVClassTypeOp>(node) ||
+           (method && isInstanceMethod(method));
+  };
+  for (Operation *node : implicitlySensitive) {
+    auto found = uncertainWrittenPaths.find(node);
+    if (found == uncertainWrittenPaths.end())
+      continue;
+    const PathSet &certain = wholeWrittenPaths[node];
+    const PathSet &family = familyWrittenPaths[node];
+    const PathSet &whole = uncertainWholeWrittenPaths[node];
+    const PathSet &reads = procedureReadPaths[node];
+    auto &wholeWritten = result.wholeWrittenDescriptors[node];
+    for (unsigned path : found->second.ordered) {
+      bool nonblocking = contains(nonblockingWrittenPaths, node, path);
+      if (everyCallWrites(node, path, alwaysWritten) ||
+          (nonblocking && !isClassMethod(node) && whole.members.contains(path)))
+        wholeWritten.insert(pathNames[path]);
+      else if (certain.members.contains(path) && familyMembers.contains(node))
+        wholeWritten.erase(pathNames[path]);
+      else if (!nonblocking && !certain.members.contains(path) &&
+               family.members.contains(path) && reads.members.contains(path))
+        result.partWrittenDescriptors[node].insert(pathNames[path]);
+    }
+  }
+  for (Operation *node : implicitlySensitive) {
+    auto found = uncertainVirtualWrittenPaths.find(node);
+    if (found == uncertainVirtualWrittenPaths.end())
+      continue;
+    const PathSet &certain = virtualWholeWrittenPaths[node];
+    const PathSet &family = familyVirtualWrittenPaths[node];
+    const PathSet &reads = virtualProcedureReadPaths[node];
+    auto &wholeWritten = result.virtualInterfaceWholeWrittenMembers[node];
+    for (unsigned path : found->second.ordered) {
+      bool nonblocking = contains(virtualNonblockingWrittenPaths, node, path);
+      if (everyCallWrites(node, path, alwaysVirtualWritten) ||
+          (nonblocking && !isClassMethod(node))) {
+        wholeWritten.insert(pathNames[path]);
+        continue;
+      }
+      if (certain.members.contains(path)) {
+        if (!familyMembers.contains(node))
+          continue;
+        wholeWritten.erase(pathNames[path]);
+      }
+      auto &kind = !nonblocking && family.members.contains(path) &&
+                           reads.members.contains(path)
+                       ? result.virtualInterfacePartWrittenMembers
+                       : result.virtualInterfaceMethodWrittenMembers;
+      kind[node].insert(pathNames[path]);
+    }
+  }
+
   // IEEE 1800-2023 9.2.2.2.1(b) excludes from the implicit sensitivity of an
   // always_comb procedure what it writes, including in called functions;
   // always_latch follows the same rules (9.2.2.3). Direct writes are also
@@ -1820,9 +2120,29 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     if (unit.entryKind != sim::EntryKind::AlwaysComb &&
         unit.entryKind != sim::EntryKind::AlwaysLatch)
       continue;
+    // An update that a call may not make does not hide the changes of others.
+    llvm::StringSet<> uncertainUpdates;
+    if (auto uncertain = uncertainWrittenPaths.find(unit.source);
+        uncertain != uncertainWrittenPaths.end())
+      for (unsigned path : uncertain->second.ordered) {
+        if (!contains(nonblockingWrittenPaths, unit.source, path) ||
+            contains(wholeWrittenPaths, unit.source, path))
+          continue;
+        if (auto always = alwaysWritten.find(unit.source);
+            always != alwaysWritten.end() && always->second.contains(path))
+          continue;
+        auto countsAsWritten = [&](Operation *target) {
+          return !conditionalCalls.contains({unit.source, target}) &&
+                 result.wholeWrittenDescriptors[target].contains(
+                     pathNames[path]);
+        };
+        if (llvm::none_of(callEdges[unit.source], countsAsWritten))
+          uncertainUpdates.insert(pathNames[path]);
+      }
     for (const auto &written : writtenDescriptors[unit.source])
       if (!result.partWrittenDescriptors[unit.source].contains(
-              written.getKey()))
+              written.getKey()) &&
+          !uncertainUpdates.contains(written.getKey()))
         result.readDescriptors[unit.source].erase(written.getKey());
   }
 
