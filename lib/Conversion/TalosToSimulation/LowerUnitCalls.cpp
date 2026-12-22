@@ -315,10 +315,9 @@ void UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
     forEachVirtualInterfaceInstanceMember(key, location, [&](Value member) {
       recordSensitivity(member);
       virtualInterfaceReadSensitivity.insert(member);
-      if (isa<sim::RefType>(member.getType()))
-        recordReadWindows(member, implicitSensitivity && windows
-                                      ? windows.getAs<DenseI64ArrayAttr>(name)
-                                      : DenseI64ArrayAttr{});
+      recordReadWindows(member, implicitSensitivity && windows
+                                    ? windows.getAs<DenseI64ArrayAttr>(name)
+                                    : DenseI64ArrayAttr{});
     });
   }
 }

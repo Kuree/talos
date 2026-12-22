@@ -1930,6 +1930,19 @@ static bool holdsContainer(Type type) {
   return false;
 }
 
+/// The `width` bits of the packed net `net` from bit `low`.
+static Value createNetPartView(OpBuilder &builder, Location location, Value net,
+                               uint64_t low, uint64_t width) {
+  MLIRContext *context = builder.getContext();
+  bool fourState = sim::containsFourStateLeaf(
+      cast<sim::NetType>(net.getType()).getElementType());
+  Type type = fourState ? Type(sim::LogicType::get(context, width))
+                        : Type(IntegerType::get(context, width));
+  return sim::SimNetExtractOp::create(builder, location,
+                                      sim::NetType::get(context, type), net,
+                                      builder.getI64IntegerAttr(low));
+}
+
 LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
                                              DenseI64ArrayAttr windows,
                                              Location location) {
@@ -1944,17 +1957,10 @@ LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
       (net && !netWidth)) {
     recordSensitivity(capture);
   } else if (net) {
-    bool fourState = sim::containsFourStateLeaf(net.getElementType());
     ArrayRef<int64_t> parts = windows;
     for (size_t part = 0; part < parts.size(); part += 2) {
-      Type type =
-          fourState
-              ? Type(
-                    sim::LogicType::get(function.getContext(), parts[part + 1]))
-              : Type(IntegerType::get(function.getContext(), parts[part + 1]));
-      Value view = sim::SimNetExtractOp::create(
-          builder, location, sim::NetType::get(function.getContext(), type),
-          capture, builder.getI64IntegerAttr(parts[part]));
+      Value view = createNetPartView(builder, location, capture, parts[part],
+                                     parts[part + 1]);
       recordNetViewSensitivity(view, capture);
     }
   } else {
@@ -8889,6 +8895,22 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   // that a called function writes in a part not known here.
   bool watchesOwnWrites =
       sim::has<sim::metadata::PassesWritableReference>(function);
+  // The parts of a declaration of `span` bits that `windows` name.
+  auto merged = [&](const ReferenceWindows &windows, uint64_t span) {
+    SmallVector<std::pair<uint64_t, uint64_t>> spans;
+    for (auto [offset, width] : windows)
+      if (offset < span)
+        spans.push_back(
+            {offset, width < span - offset ? offset + width : span});
+    llvm::sort(spans);
+    SmallVector<std::pair<uint64_t, uint64_t>> result;
+    for (auto part : spans)
+      if (!result.empty() && part.first <= result.back().second)
+        result.back().second = std::max(result.back().second, part.second);
+      else
+        result.push_back(part);
+    return result;
+  };
   SmallVector<Value> originalSensitivity(sensitivity.getArrayRef());
   for (Value watched : originalSensitivity) {
     auto writes = implicitProcessWrites.find(watched);
@@ -8899,6 +8921,23 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     std::optional<uint64_t> span =
         reference ? sim::getProvenanceSpan(reference) : std::nullopt;
     auto reads = sensitivityReadWindows.find(watched);
+    // A net that is a member of an interface instance; a captured net has a
+    // view for each part it reads already (recordNetViewSensitivity).
+    if (auto net = dyn_cast<sim::NetType>(watched.getType());
+        net && !written && reads != sensitivityReadWindows.end()) {
+      std::optional<unsigned> width = sim::getPackedWidth(net.getElementType());
+      if (!width)
+        continue;
+      auto parts = merged(reads->second, *width);
+      if (parts.size() == 1 &&
+          parts.front() == std::pair<uint64_t, uint64_t>{0, *width})
+        continue;
+      sensitivity.remove(watched);
+      for (auto [begin, end] : parts)
+        sensitivity.insert(createNetPartView(builder, function.getLoc(),
+                                             watched, begin, end - begin));
+      continue;
+    }
     if (!span || reads == sensitivityReadWindows.end()) {
       if (written)
         sensitivity.remove(watched);
@@ -8908,27 +8947,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     // the read bits no write covers. A process watches only the parts it
     // reads, so processes that each pass their own element by ref do not wake
     // each other when the subroutine writes it.
-    auto merged = [&](const ReferenceWindows &windows) {
-      SmallVector<std::pair<uint64_t, uint64_t>> spans;
-      for (auto [offset, width] : windows)
-        if (offset < *span)
-          spans.push_back(
-              {offset, width < *span - offset ? offset + width : *span});
-      llvm::sort(spans);
-      SmallVector<std::pair<uint64_t, uint64_t>> result;
-      for (auto span : spans)
-        if (!result.empty() && span.first <= result.back().second)
-          result.back().second = std::max(result.back().second, span.second);
-        else
-          result.push_back(span);
-      return result;
-    };
-    auto readSpans = merged(reads->second);
+    auto readSpans = merged(reads->second, *span);
     if (!written && readSpans.size() == 1 && readSpans.front().first == 0 &&
         readSpans.front().second == *span)
       continue;
     auto covered = writes != implicitProcessWrites.end()
-                       ? merged(writes->second)
+                       ? merged(writes->second, *span)
                        : SmallVector<std::pair<uint64_t, uint64_t>>{};
     // A packed variable needs at most one view for each part it reads.
     bool nonblocking = observedNonblockingWrites.contains(watched) ||

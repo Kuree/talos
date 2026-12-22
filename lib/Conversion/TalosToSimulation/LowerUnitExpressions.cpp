@@ -4089,12 +4089,12 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   // storage in each instance that mirrors its published sample (IEEE 1800-2023
   // 14.13, 14.15); sensitivity to the input is sensitivity to that storage.
   DenseMap<uint64_t, std::pair<Value, uint64_t>> publications;
-  auto recordRead = [&](Value selected, bool isNet) {
+  auto recordRead = [&](Value selected) {
     if (!sensitivityExcluded) {
       virtualInterfaceReadSensitivity.insert(selected);
       // A select of the member with a static index has recorded the
       // part it reads (recordStaticReadWindow).
-      if (!isNet && !selectionRecordsReadWindow)
+      if (!selectionRecordsReadWindow)
         sensitivityReadWindows[selected].push_back({0, UINT64_MAX});
     }
     // An implicit event list waits on the variables its statement reads
@@ -4119,7 +4119,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
           Value publication =
               getVirtualInterfaceHandle(descriptorID, sampleType, location);
           publications[scopeID] = {publication, descriptorID};
-          recordRead(publication, /*isNet=*/false);
+          recordRead(publication);
         }
     }
   }
@@ -4131,7 +4131,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
       if (publications.contains(scopeID))
         continue;
       if (!lvalue || passedByReference) {
-        recordRead(selected, isNet);
+        recordRead(selected);
       } else if (!isNet && !writesSelection)
         virtualInterfaceWrittenSensitivity.insert(selected);
     }
@@ -4402,7 +4402,8 @@ UnitLowering::getStaticReadWindow(Operation *op) {
       isa<semantic::VirtualInterfaceType>(receiverType.getValue())) {
     auto lookup = lookupVirtualInterfaceReadTargets(
         cast<semantic::SVMemberAccessExpressionOp>(op));
-    if (failed(lookup) || !lookup->first || !isa<sim::RefType>(lookup->second))
+    if (failed(lookup) || !lookup->first ||
+        !isa<sim::RefType, sim::NetType>(lookup->second))
       return std::nullopt;
     auto resultType = getNormalizedSemanticType(op);
     if (failed(resultType))
