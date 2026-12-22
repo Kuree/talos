@@ -2516,18 +2516,78 @@ private:
 
 } // namespace
 
+/// Whether a static function gives its result a value before anything reads it
+/// or the function ends, so that the result keeps no state between calls (IEEE
+/// 1800-2023 18.5.11): a statement of its body that always runs returns a value
+/// or assigns the whole result, and none before it names the result.
+static bool setsResultFirst(semantic::SVSubroutineSymbolOp function,
+                            Operation *result,
+                            const llvm::StringMap<Operation *> &symbols) {
+  auto namesResult = [&](Operation *node) {
+    auto reference = node->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    return reference && symbols.lookup(reference.getLeafReference()) == result;
+  };
+  auto readsResult = [&](Operation *node) {
+    return node
+        ->walk([&](Operation *nested) {
+          return namesResult(nested) ? WalkResult::interrupt()
+                                     : WalkResult::advance();
+        })
+        .wasInterrupted();
+  };
+  enum class State { Unset, Set, Unknown };
+  std::function<State(Operation *)> run = [&](Operation *statement) {
+    auto block = dyn_cast<semantic::SVBlockStatementOp>(statement);
+    if (isa<semantic::SVStatementListOp>(statement) ||
+        (block &&
+         block.getBlockKind() == semantic::SVStatementBlockKind::Sequential)) {
+      for (Operation *child : getChildren(statement))
+        if (State state = run(child); state != State::Unset)
+          return state;
+      return State::Unset;
+    }
+    if (isa<semantic::SVReturnStatementOp>(statement))
+      return readsResult(statement) ? State::Unknown : State::Set;
+    if (isa<semantic::SVExpressionStatementOp>(statement)) {
+      SmallVector<Operation *> parts = getChildren(statement);
+      auto assignment =
+          parts.size() == 1
+              ? dyn_cast<semantic::SVAssignmentExpressionOp>(parts.front())
+              : semantic::SVAssignmentExpressionOp{};
+      SmallVector<Operation *> sides =
+          assignment ? getChildren(assignment) : SmallVector<Operation *>{};
+      // A compound assignment reads its target.
+      if (sides.size() == 2 &&
+          isa<semantic::SVNamedValueExpressionOp>(sides.front()) &&
+          namesResult(sides.front()) && !readsResult(sides.back()) &&
+          !sides.back()
+               ->walk([](semantic::SVLValueReferenceExpressionOp) {
+                 return WalkResult::interrupt();
+               })
+               .wasInterrupted())
+        return State::Set;
+    }
+    return readsResult(statement) ? State::Unknown : State::Unset;
+  };
+  for (Operation *child : getChildren(function))
+    if (child->getName().getStringRef().starts_with("talos.sv.statement."))
+      if (State state = run(child); state != State::Unset)
+        return state == State::Set;
+  return false;
+}
+
 // Native function captures need no expression-tree expansion. Admit a closed
 // automatic value call graph only after checking every write and call,
 // including in unused initializers or return values. Operations whose ERROR
 // state needs constraint-specific instrumentation retain expression lowering.
 // With requireDirectBodyCalls, the caller has inventoried the receiver's
 // entry overrides, and each checked body must make only direct calls.
-static bool
-canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
-                                   const llvm::StringMap<Operation *> &symbols,
-                                   bool &hasCallees, bool &hasRealValues,
-                                   bool &hasAggregateValues,
-                                   bool requireDirectBodyCalls = false) {
+// With allowStatic, a static function that keeps no state is admitted too.
+static bool canExecuteNativeConstraintFunction(
+    semantic::SVSubroutineSymbolOp entry,
+    const llvm::StringMap<Operation *> &symbols, bool &hasCallees,
+    bool &hasRealValues, bool &hasAggregateValues,
+    bool requireDirectBodyCalls = false, bool allowStatic = false) {
   llvm::SmallPtrSet<Operation *, 16> visited;
   auto resolve = [&](Operation *expression) -> Operation * {
     auto reference =
@@ -2681,9 +2741,10 @@ canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
   validate = [&](semantic::SVSubroutineSymbolOp function, bool exact) -> bool {
     if (visited.contains(function))
       return true;
+    bool automatic = function.getDefaultLifetime() ==
+                     semantic::SVVariableLifetime::Automatic;
     if (function.getSubroutineKind() != semantic::SVSubroutineKind::Function ||
-        function.getDefaultLifetime() !=
-            semantic::SVVariableLifetime::Automatic ||
+        (!automatic && !allowStatic) ||
         function.getIsDpiImport().value_or(false) ||
         function.getIsConstructor().value_or(false) ||
         function.getIsBuiltin().value_or(false) ||
@@ -2693,7 +2754,8 @@ canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
     auto result = function.getReturnVariableSymbol();
     Operation *returnVariable =
         result ? symbols.lookup(result->getLeafReference()) : nullptr;
-    if (!returnVariable || !valueSymbol(returnVariable))
+    if (!returnVariable || !valueSymbol(returnVariable) ||
+        (!automatic && !setsResultFirst(function, returnVariable, symbols)))
       return false;
     visited.insert(function);
     llvm::SmallPtrSet<Operation *, 16> writable;
@@ -2707,7 +2769,8 @@ canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
                 local.getSymName())
           return;
         if (!valueSymbol(local) ||
-            local.getLifetime() != semantic::SVVariableLifetime::Automatic) {
+            (local.getLifetime() != semantic::SVVariableLifetime::Automatic &&
+             (automatic || local.getOperation() != returnVariable))) {
           valid = false;
           return;
         }
@@ -3042,6 +3105,11 @@ LogicalResult expandRandomConstraintFunctions(
       bool hasRealValues = false;
       bool hasAggregateValues = false;
       const bool preserveReceiver = !target->receiverMethods.empty();
+      // The functions of an interface are static unless declared otherwise
+      // (IEEE 1800-2023 13.4.2).
+      const bool throughInterface =
+          preserveReceiver && !target->receiverMethods.front()
+                                   ->getParentOfType<semantic::SVClassTypeOp>();
       bool canUseNative = !functionBody && inputs;
       if (preserveReceiver) {
         canUseNative = canUseNative &&
@@ -3050,7 +3118,8 @@ LogicalResult expandRandomConstraintFunctions(
                                       return canExecuteNativeConstraintFunction(
                                           method, semanticSymbols, hasCallees,
                                           hasRealValues, hasAggregateValues,
-                                          /*requireDirectBodyCalls=*/true);
+                                          /*requireDirectBodyCalls=*/true,
+                                          throughInterface);
                                     });
         if (!canUseNative) {
           emitError(getSemanticLocation(callExpression))

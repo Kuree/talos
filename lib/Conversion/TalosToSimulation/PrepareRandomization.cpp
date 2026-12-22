@@ -214,6 +214,28 @@ DesignPreparation::resolveConstraintHelperReceiver(
     semantic::SVCallExpressionOp call, semantic::SVSubroutineSymbolOp target,
     Operation *receiver) {
   auto type = receiver->getAttrOfType<TypeAttr>("semantic_type");
+  // A call through a virtual interface runs the function of the instance that
+  // the handle selects then (IEEE 1800-2023 25.9).
+  if (type && isa<semantic::VirtualInterfaceType>(type.getValue())) {
+    RandomConstraintCallTarget result{target, {}};
+    for (const PreparedVirtualInterfaceCallee *callee :
+         preparedUnits.resolveVirtualInterfaceCallees(call)) {
+      auto function = dyn_cast<semantic::SVSubroutineSymbolOp>(callee->source);
+      if (!function) {
+        result.receiverMethods.clear();
+        break;
+      }
+      if (!llvm::is_contained(result.receiverMethods, function))
+        result.receiverMethods.push_back(function);
+    }
+    if (result.receiverMethods.empty()) {
+      emitError(getSemanticLocation(call))
+          << "constraint function call through a virtual interface has no "
+             "instance that provides the function";
+      return failure();
+    }
+    return result;
+  }
   auto handle = type ? dyn_cast<semantic::ClassHandleType>(type.getValue())
                      : semantic::ClassHandleType{};
   auto declaredClass =

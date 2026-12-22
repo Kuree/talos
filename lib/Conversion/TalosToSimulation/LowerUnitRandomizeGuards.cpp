@@ -620,8 +620,14 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           builder, location, builder.getI1Type(), safeValues.front().value);
       requireSafeRead(guardNot(isNull));
     }
-    // So does a member of a virtual interface that is null (25.9).
-    if (isa<semantic::SVMemberAccessExpressionOp>(expression) &&
+    // So does a member of a virtual interface that is null, or a call through
+    // it (25.9).
+    auto nativeCall = dyn_cast<semantic::SVCallExpressionOp>(expression);
+    bool interfaceCall =
+        nativeCall && nativeCall.getHasThisClass() &&
+        sim::has<sim::metadata::RandomNativeFunction>(nativeCall);
+    if ((isa<semantic::SVMemberAccessExpressionOp>(expression) ||
+         interfaceCall) &&
         !safeValues.empty())
       if (auto handleType = dyn_cast<sim::VirtualInterfaceType>(
               safeValues.front().value.getType())) {

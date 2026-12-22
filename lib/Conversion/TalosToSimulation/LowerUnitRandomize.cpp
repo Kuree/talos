@@ -606,6 +606,20 @@ bool InlineRandomizeReads::contains(Value read) const {
   return false;
 }
 
+/// Visits the variables that a call of a function in an inline constraint
+/// reads. One through a virtual interface runs a function of any instance
+/// (25.9).
+static void forEachCalleeRead(Operation *call,
+                              function_ref<void(StringRef path)> visit) {
+  if (auto reads = sim::get<sim::metadata::CalleeReadCaptures>(call))
+    for (Attribute path : reads)
+      visit(cast<StringAttr>(path).getValue());
+  if (auto callees = sim::get<sim::metadata::VirtualInterfaceCallees>(call))
+    for (auto callee : callees.getAsRange<sim::VirtualInterfaceCalleeAttr>())
+      for (Attribute path : callee.getReads())
+        visit(cast<StringAttr>(path).getValue());
+}
+
 static InlineRandomizeReads
 collectInlineRandomizeReads(semantic::SVCallExpressionOp op,
                             const llvm::StringMap<Value> &values,
@@ -635,9 +649,7 @@ collectInlineRandomizeReads(semantic::SVCallExpressionOp op,
       // A clocking input is read through the storage of its sample.
       add(getClockingSamplePath(path.getValue()), *set);
     }
-    if (auto callee = sim::get<sim::metadata::CalleeReadCaptures>(nested))
-      for (Attribute path : callee)
-        add(cast<StringAttr>(path).getValue(), *set);
+    forEachCalleeRead(nested, [&](StringRef path) { add(path, *set); });
     auto type = nested->getAttrOfType<TypeAttr>("semantic_type");
     reads.virtualInterfaces |=
         type && isa<semantic::VirtualInterfaceType>(type.getValue());
@@ -693,10 +705,22 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     if (nested != op.getOperation() &&
         sim::has<sim::metadata::RandomConstraintBlock>(nested))
       return WalkResult::skip();
-    if (auto callee = sim::get<sim::metadata::CalleeReadCaptures>(nested))
-      for (Attribute path : callee)
-        if (Value value = values.lookup(cast<StringAttr>(path).getValue()))
-          inlineWindows[value].push_back({0, UINT64_MAX});
+    auto calleeWindows = sim::get<sim::metadata::CalleeReadWindows>(nested);
+    forEachCalleeRead(nested, [&](StringRef path) {
+      Value value = values.lookup(path);
+      if (!value)
+        return;
+      auto parts = calleeWindows ? calleeWindows.getAs<DenseI64ArrayAttr>(path)
+                                 : DenseI64ArrayAttr{};
+      if (!parts) {
+        inlineWindows[value].push_back({0, UINT64_MAX});
+        return;
+      }
+      for (int64_t part = 0; part + 1 < parts.size(); part += 2)
+        inlineWindows[value].push_back(
+            {static_cast<uint64_t>(parts[part]),
+             static_cast<uint64_t>(parts[part + 1])});
+    });
     if (std::optional<StaticReadWindow> window = getStaticReadWindow(nested);
         window && window->reference) {
       inlineWindows[window->reference].push_back(

@@ -36,6 +36,15 @@ namespace talos::simlowering {
 
 namespace {
 
+/// Whether a virtual interface selects the function that a call runs.
+static bool callsThroughVirtualInterface(semantic::SVCallExpressionOp call) {
+  SmallVector<Operation *> operands = getChildren(call);
+  if (!call.getHasThisClass() || operands.size() != call.getArgumentCount() + 1)
+    return false;
+  auto type = operands.front()->getAttrOfType<TypeAttr>("semantic_type");
+  return type && isa<semantic::VirtualInterfaceType>(type.getValue());
+}
+
 /// Constraint branches are evaluated eagerly while building the candidate
 /// predicate. Keep that legal by admitting only expression nodes that are
 /// intrinsically total and side-effect-free. Admitted constraint functions are
@@ -499,9 +508,11 @@ bool DesignPreparation::freezeScopeRandomizeContract(
              "function";
       return failure();
     }
+    auto operands = getChildren(function);
+    if (callsThroughVirtualInterface(function))
+      return resolveConstraintHelperReceiver(function, target, operands[0]);
     bool instanceMethod =
         getOwningClass(target) && !target.getIsStatic().value_or(false);
-    auto operands = getChildren(function);
     if (instanceMethod && function.getHasThisClass() &&
         operands.size() == function.getArgumentCount() + 1)
       return resolveConstraintHelperReceiver(function, target, operands[0]);
@@ -3462,9 +3473,12 @@ bool DesignPreparation::freezeRandomizeContract(
       return failure();
     }
 
+    SmallVector<Operation *> callChildren = getChildren(function);
+    if (callsThroughVirtualInterface(function))
+      return resolveConstraintHelperReceiver(function, target,
+                                             callChildren.front());
     semantic::SVClassTypeOp owner = getOwningClass(target);
     bool instanceMethod = owner && !target.getIsStatic().value_or(false);
-    SmallVector<Operation *> callChildren = getChildren(function);
     uint64_t argumentCount = function.getArgumentCount();
     if (argumentCount > callChildren.size()) {
       emitError(getSemanticLocation(function))
