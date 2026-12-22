@@ -313,12 +313,17 @@ FailureOr<Value> UnitLowering::lowerStaticClockingVariable(Operation *op,
     if (auto rawPath =
             op->getAttrOfType<StringAttr>(clockingEventRawPathAttrName))
       clockPath = rawPath;
-  FailureOr<Value> source =
-      sourcePath
-          ? lowerReferencedValue(op, sourcePath.getValue(), /*lvalue=*/true)
-          : FailureOr<Value>(Value{});
-  FailureOr<Value> clock =
-      lowerReferencedValue(op, clockPath.getValue(), /*lvalue=*/true);
+  // A process that also drives a net through a clocking output names its driver
+  // as the target of an assignment. The sample is that of the net.
+  auto lowerSignal = [&](StringRef path) -> FailureOr<Value> {
+    if (Value net = values.lookup(path);
+        net && isa<sim::NetType>(net.getType()))
+      return net;
+    return lowerReferencedValue(op, path, /*lvalue=*/true);
+  };
+  FailureOr<Value> source = sourcePath ? lowerSignal(sourcePath.getValue())
+                                       : FailureOr<Value>(Value{});
+  FailureOr<Value> clock = lowerSignal(clockPath.getValue());
   auto sourceDescriptor = sourcePath ? descriptorIDs.find(sourcePath.getValue())
                                      : descriptorIDs.end();
   auto clockDescriptor = descriptorIDs.find(clockPath.getValue());
@@ -2903,7 +2908,8 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
     if (auto net = dyn_cast<sim::NetType>(source.getType()))
       sourceType = net.getElementType();
   if (!sourceType)
-    return failure();
+    return emitError(location) << "clocking input is not a readable signal",
+           failure();
   if (isa<sim::EventType>(clock.getType()) && edge != sim::EdgeKind::Change)
     return emitError(location)
                << "an edge-only input skew requires a single-signal "
