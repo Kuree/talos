@@ -361,14 +361,12 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
       if (FailureOr<Type> memberType = getNormalizedSemanticType(node);
           succeeded(memberType) && !sim::containsFourStateLeaf(*memberType))
         return false;
-    // So does a 2-state value anywhere below an untagged union with 4-state
-    // members, which share its storage (6.11.2, 7.3). A real is watched by its
-    // bits.
+    // So does a 2-state or real value anywhere below an untagged union with
+    // 4-state members, which share its storage (6.11.2, 7.3).
     auto choice = dyn_cast<sim::UnpackedUnionType>(*sourceType);
     if (choice && !choice.getIsTagged() && sim::containsFourStateLeaf(choice))
       if (FailureOr<Type> watched = getNormalizedSemanticType(expression);
-          succeeded(watched) && !isa<FloatType>(*watched) &&
-          hasTwoStateBits(*watched))
+          succeeded(watched) && hasTwoStateBits(*watched))
         return false;
     if (!sim::getPackedWidth(*sourceType))
       unpackedStep = true;
@@ -546,6 +544,14 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                                          builder.getUnitAttr());
     return binding.getResult();
   };
+  // The value an observer compares with: a real as a number, anything else as
+  // its bits.
+  auto getObservedScalar = [&](Value value,
+                               Location valueLocation) -> FailureOr<Value> {
+    if (isa<FloatType>(value.getType()))
+      return value;
+    return toPackedScalar(value, valueLocation);
+  };
   // Where the process starts evaluating the event expressions.
   Block *readsBlock = nullptr;
   Operation *readsAfter = nullptr;
@@ -600,7 +606,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         }))
       dynamicDependencies.push_back(
           sim::SimManagedWatchNullOp::create(builder, location));
-    return toPackedScalar(*value, getSemanticLocation(expression));
+    return getObservedScalar(*value, getSemanticLocation(expression));
   };
   auto emitObserved =
       [&](ArrayRef<semantic::SVSignalEventControlOp> events) -> LogicalResult {
@@ -995,7 +1001,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                                            builder.getI64Type(),
                                                            *initial)
                                      .getResult())
-              : toPackedScalar(*initial, getSemanticLocation(children.front()));
+              : getObservedScalar(*initial,
+                                  getSemanticLocation(children.front()));
       if (failed(scalar))
         return failure();
       FailureOr<Value> observer =
@@ -1100,7 +1107,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       if (failed(initial))
         return failure();
       FailureOr<Value> scalar =
-          toPackedScalar(*initial, getSemanticLocation(children.front()));
+          getObservedScalar(*initial, getSemanticLocation(children.front()));
       if (failed(scalar))
         return failure();
       auto bindManaged = [&](Operation *expression,
