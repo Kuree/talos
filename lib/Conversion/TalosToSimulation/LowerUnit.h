@@ -734,6 +734,14 @@ private:
                                       ::mlir::Location location,
                                       ::mlir::Value clock,
                                       std::optional<uint64_t> bit);
+  /// The edge that a clocking input skew names, of the signal of the clocking
+  /// event or of one bit of it, where that event is at another edge.
+  struct ClockingSkewEdge {
+    ::mlir::Value clock;
+    uint64_t descriptor;
+    sim::EdgeKind edge;
+    std::optional<uint64_t> bit;
+  };
   ::mlir::FailureOr<::mlir::Value> lowerClockingInputSample(
       ::mlir::Value source, uint64_t sourceDescriptor, ::mlir::Value clock,
       uint64_t clockDescriptor, sim::EdgeKind edge, bool oneStep,
@@ -741,7 +749,7 @@ private:
       ::mlir::Value sourceObserver = {}, ::mlir::Value primaryObserver = {},
       ::mlir::Value conditionObserver = {}, ::mlir::Value publication = {},
       uint64_t publicationDescriptor = 0, bool dynamicSource = false,
-      std::optional<uint64_t> clockBit = std::nullopt);
+      std::optional<ClockingSkewEdge> skewEdge = std::nullopt);
   ::mlir::FailureOr<::mlir::Value>
   lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>

@@ -680,6 +680,8 @@ using IsTask = TalosSimulationDialect::IsTaskAttrHelper;
 using Lowered = TalosSimulationDialect::LoweredAttrHelper;
 using NbaEventCodeUnitId = TalosSimulationDialect::NbaEventCodeUnitIdAttrHelper;
 using NbaEventAction = TalosSimulationDialect::NbaEventActionAttrHelper;
+using ClockingEdgeSampler =
+    TalosSimulationDialect::ClockingEdgeSamplerAttrHelper;
 using NbaEventHierarchy = TalosSimulationDialect::NbaEventHierarchyAttrHelper;
 using Observer = TalosSimulationDialect::ObserverAttrHelper;
 using ObserverCaptures = TalosSimulationDialect::ObserverCapturesAttrHelper;

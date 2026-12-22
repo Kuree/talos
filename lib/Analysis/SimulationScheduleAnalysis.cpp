@@ -533,6 +533,36 @@ equalizeCreationOrderedRanks(sim::SimDesignOp design,
   equalizeRanks(postponed, entries, blocks);
 }
 
+// Gives the processes that sample clocking inputs at the edge of a skew a rank
+// below all others. The clocking event may occur at the same edge and must find
+// their samples (IEEE 1800-2023 14.13), while no dependency of the compute
+// graph need order them.
+static void rankEdgeSamplersFirst(sim::SimDesignOp design,
+                                  DenseMap<Operation *, uint32_t> &entries,
+                                  DenseMap<Block *, uint32_t> &blocks) {
+  SmallVector<sim::SimFuncOp> samplers;
+  for (sim::SimFuncOp function : design.getBody().getOps<sim::SimFuncOp>())
+    if (sim::has<sim::metadata::ClockingEdgeSampler>(function) &&
+        entries.contains(function.getOperation()))
+      samplers.push_back(function);
+  if (samplers.empty())
+    return;
+  auto raise = [](uint32_t &rank) {
+    if (rank != std::numeric_limits<uint32_t>::max())
+      ++rank;
+  };
+  for (auto &entry : entries)
+    raise(entry.second);
+  for (auto &block : blocks)
+    raise(block.second);
+  for (sim::SimFuncOp sampler : samplers) {
+    entries[sampler.getOperation()] = 0;
+    for (Block &block : sampler.getBody())
+      if (auto rank = blocks.find(&block); rank != blocks.end())
+        rank->second = 0;
+  }
+}
+
 FailureOr<SimulationScheduleAnalysis>
 SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
   SimulationScheduleAnalysis result;
@@ -559,6 +589,7 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
   schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
   if (!graph) {
     equalizeCreationOrderedRanks(design, result.entryRanks, result.blockRanks);
+    rankEdgeSamplersFirst(design, result.entryRanks, result.blockRanks);
     return result;
   }
   ArrayAttr nodes = graph.getNodes();
@@ -1000,6 +1031,7 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
         result.blockRanks[block] = phase.rank;
     }
   }
+  rankEdgeSamplersFirst(design, result.entryRanks, result.blockRanks);
   return result;
 }
 

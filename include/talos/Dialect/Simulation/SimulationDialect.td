@@ -574,6 +574,10 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$lowered,
     "::mlir::IntegerAttr":$nba_event_code_unit_id,
     "::mlir::UnitAttr":$nba_event_action,
+    // A process that samples a clocking input at the edge that its skew names.
+    // It runs before the others of its region, so that a clocking event at that
+    // edge finds the sample (IEEE 1800-2023 14.13).
+    "::mlir::UnitAttr":$clocking_edge_sampler,
     "::mlir::StringAttr":$nba_event_hierarchy,
     "::mlir::FlatSymbolRefAttr":$observer,
     "::mlir::ArrayAttr":$observer_captures,
