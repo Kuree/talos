@@ -528,6 +528,11 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       uniteNetAliases(paths.front(), path);
   };
 
+  // A virtual interface selects the event of the instance it holds when the
+  // access runs (IEEE 1800-2023 25.9), so such events live in cells.
+  llvm::StringSet<> virtualEventMembers;
+  SmallVector<Operation *> interfaceEvents;
+
   // Fold alias, port, and event-cell collection into one semantic-tree walk.
   semanticRoot->walk([&](Operation *op) {
     if (optimizeInputs && requiresResolvedNets(op))
@@ -550,8 +555,25 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
         result.eventCellPaths.insert(getHierarchyName(op));
       return;
     }
+    if (isa<semantic::SVMemberAccessExpressionOp>(op)) {
+      auto type = op->getAttrOfType<TypeAttr>("semantic_type");
+      auto member = op->getAttrOfType<StringAttr>("member_name");
+      SmallVector<Operation *> receiver = getChildren(op);
+      auto handle =
+          receiver.empty()
+              ? TypeAttr{}
+              : receiver.front()->getAttrOfType<TypeAttr>("semantic_type");
+      if (type && member && handle &&
+          isa<semantic::EventType>(type.getValue()) &&
+          isa<semantic::VirtualInterfaceType>(handle.getValue()))
+        virtualEventMembers.insert(member.getValue());
+      return;
+    }
     if (auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op)) {
       auto type = variable->getAttrOfType<TypeAttr>("semantic_type");
+      if (type && isa<semantic::EventType>(type.getValue()) &&
+          getInterfaceMemberOwner(op))
+        interfaceEvents.push_back(op);
       if (type && isa<semantic::EventType>(type.getValue()) &&
           (!getChildren(op).empty() || isStaticReturnVariable(op)))
         result.eventCellPaths.insert(getHierarchyName(op));
@@ -641,6 +663,9 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
     result.aliases[internal] = view->path;
     result.refViews[internal] = *view;
   });
+  for (Operation *event : interfaceEvents)
+    if (virtualEventMembers.contains(getInstanceMemberPath(event)))
+      result.eventCellPaths.insert(getHierarchyName(event));
   auto isWholeEvent = [](const EventInputCandidate &candidate) {
     return candidate.actual && candidate.actual->identity &&
            candidate.actual->offset == 0 &&
