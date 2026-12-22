@@ -80,6 +80,35 @@ static bool packedRangeContainsFourState(Type type, uint64_t low,
   return containsFourStateLeaf(type);
 }
 
+/// Whether the storage bits [low, low + width) of `type` lie in one packed
+/// value whose bits there are four-state exactly if `fourState` is set. In an
+/// unpacked aggregate the bits are those of an element or member; the members
+/// of a union share theirs, so one that fits is enough.
+static bool hasPackedView(Type type, uint64_t low, uint64_t width,
+                          bool fourState) {
+  if (std::optional<unsigned> packed = getPackedWidth(type))
+    return low <= *packed && width <= *packed - low &&
+           packedRangeContainsFourState(type, low, width) == fourState;
+  if (!isAggregateType(type))
+    return false;
+  unsigned begin = 0, end = getAggregateNumElements(type);
+  if (isa<UnpackedArrayType>(type) && end > 1) {
+    auto second = getAggregateProvenanceSubelement(type, 1);
+    if (!second || !second->first || low / second->first >= end)
+      return false;
+    begin = low / second->first;
+    end = begin + 1;
+  }
+  for (unsigned index = begin; index != end; ++index) {
+    auto child = getAggregateProvenanceSubelement(type, index);
+    if (child && low >= child->first && low - child->first < child->second &&
+        hasPackedView(getAggregateElementType(type, index), low - child->first,
+                      width, fourState))
+      return true;
+  }
+  return false;
+}
+
 LogicalResult DesignVerifier::collectDeclarations() {
   llvm::StringMap<SimCodeUnitDeclOp> sourceProcesses;
   llvm::DenseSet<uint64_t> vpiLocalIds;
@@ -464,20 +493,11 @@ LogicalResult DesignVerifier::verifyScopeReferences() {
     } else if (auto port = dyn_cast<SimPortDeclOp>(op)) {
       auto &sourceTypes = port.getSourceIsNet() ? netTypes : storageTypes;
       auto source = sourceTypes.find(port.getSourceId());
-      std::optional<unsigned> sourceWidth;
-      if (source != sourceTypes.end())
-        sourceWidth = getPackedWidth(source->second);
       std::optional<unsigned> portWidth = getPackedWidth(port.getType());
-      uint64_t low = port.getSourceLow();
-      bool invalidRange = !sourceWidth || !portWidth;
-      if (!invalidRange)
-        invalidRange = low > sourceWidth.value() ||
-                       portWidth.value() > sourceWidth.value() - low;
       if (!scopeIds.count(port.getScopeId()) || source == sourceTypes.end() ||
-          invalidRange ||
-          (!invalidRange && packedRangeContainsFourState(source->second, low,
-                                                         portWidth.value()) !=
-                                containsFourStateLeaf(port.getType())))
+          !portWidth ||
+          !hasPackedView(source->second, port.getSourceLow(), *portWidth,
+                         containsFourStateLeaf(port.getType())))
         return port.emitOpError(
             "references an incompatible scope or source descriptor");
     } else if (auto connection = dyn_cast<SimNetConnectDeclOp>(op)) {

@@ -33,6 +33,26 @@ module {
 
 // -----
 
+module {
+  // A port may be an element or member of an unpacked aggregate, and a
+  // four-state member of a union with a two-state one of its size.
+  simulation.design @unpacked_port_source {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !simulation.unpacked_array<0 : 3 x i32> design hierarchy "top.a"
+    simulation.storage.decl 1 in 0 : !simulation.unpacked_union<fields = [
+      #simulation.field<name = "i", type = i8, ordinal = 0, packedOffset = 0>,
+      #simulation.field<name = "w", type = !simulation.logic<8>, ordinal = 1, packedOffset = 0>
+    ], isTagged = false> design hierarchy "top.u"
+    simulation.port.decl 0 in 0 source 0 net = false at 64 : i32 inout ordinal 0 hierarchy "top.element"
+    simulation.port.decl 1 in 0 source 1 net = false at 0 : !simulation.logic<8> inout ordinal 1 hierarchy "top.w"
+    simulation.port.decl 2 in 0 source 1 net = false at 0 : i8 inout ordinal 2 hierarchy "top.i"
+    // expected-error @+1 {{references an incompatible scope or source descriptor}}
+    simulation.port.decl 3 in 0 source 0 net = false at 48 : i32 inout ordinal 3 hierarchy "top.across"
+  }
+}
+
+// -----
+
 !mixed_port_source = !simulation.packed_struct<[
   #simulation.field<name = "bits", type = i1, ordinal = 0, packedOffset = 0>,
   #simulation.field<name = "logic", type = !simulation.logic<1>, ordinal = 1, packedOffset = 1>
