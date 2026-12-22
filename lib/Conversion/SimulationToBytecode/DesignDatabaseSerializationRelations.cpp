@@ -749,6 +749,10 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
       // member and a primitive nested in a generate scope both return their
       // enclosing vpiModule. Derive each such relation from the generated
       // target set and select its nearest matching ancestor.
+      const bool heldByInstance =
+          target.table == TableKind::Object &&
+          objects[target.index].kind == TALOS_RT_DESIGN_RECORD_STORAGE &&
+          !(objects[target.index].caps & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR);
       auto [parentFirst, parentLast] = automaticEdges(target.vpiKind);
       for (auto edge = parentFirst; edge != parentLast; ++edge) {
         if (edge->mode != VPITraversalMode::Handle ||
@@ -771,6 +775,14 @@ LogicalResult DesignDatabaseSerializer::addLexicalAndTypeRelations() {
                   ? blockRef(enclosing)
                   : lexicalOwnerRef(ancestor);
           if (vpiObjectSetContains(edge->targets, ancestorRef.vpiKind)) {
+            // Storage that its own instance holds, such as an event of an
+            // interface, has no relation to an instance further out, like a
+            // variable beside it.
+            if (heldByInstance &&
+                (ancestorRef.table != TableKind::Scope ||
+                 ancestorRef.index !=
+                     scopeIndices.lookup(objects[target.index].scope)))
+              break;
             if (failed(addRelation(anchor, target.table, target.index,
                                    target.vpiKind, edge->selector,
                                    VPITraversalMode::Handle, ancestorRef.table,
