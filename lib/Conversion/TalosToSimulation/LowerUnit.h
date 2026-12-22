@@ -729,13 +729,19 @@ private:
       ::mlir::FlatSymbolRefAttr evaluator, ::mlir::IntegerAttr captureCount,
       ::mlir::ArrayRef<::mlir::Value> values,
       ::mlir::ArrayRef<::mlir::DictionaryAttr> valueAttrs, std::string &key);
+  /// The bit of a clock signal that a clocking event selects, if it does.
+  static ::mlir::Value selectClockBit(::mlir::OpBuilder &builder,
+                                      ::mlir::Location location,
+                                      ::mlir::Value clock,
+                                      std::optional<uint64_t> bit);
   ::mlir::FailureOr<::mlir::Value> lowerClockingInputSample(
       ::mlir::Value source, uint64_t sourceDescriptor, ::mlir::Value clock,
       uint64_t clockDescriptor, sim::EdgeKind edge, bool oneStep,
       uint64_t skewTicks, ::mlir::Location location,
       ::mlir::Value sourceObserver = {}, ::mlir::Value primaryObserver = {},
       ::mlir::Value conditionObserver = {}, ::mlir::Value publication = {},
-      uint64_t publicationDescriptor = 0, bool dynamicSource = false);
+      uint64_t publicationDescriptor = 0, bool dynamicSource = false,
+      std::optional<uint64_t> clockBit = std::nullopt);
   ::mlir::FailureOr<::mlir::Value>
   lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>

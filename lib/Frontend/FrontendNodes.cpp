@@ -792,47 +792,10 @@ static std::optional<
     std::pair<const slang::ast::ValueExpressionBase *, uint64_t>>
 getClockingOutputBits(const slang::ast::ClockVarSymbol &clockVar,
                       const slang::ast::Expression &source) {
-  if (!source.type->isIntegral())
+  auto bits = SlangASTImporter::getConstantPackedBits(clockVar, source);
+  if (!bits || !getClockingSignal(clockVar, *bits->first))
     return std::nullopt;
-  slang::ast::EvalContext context(clockVar);
-  const slang::ast::Expression *expression = &source;
-  uint64_t low = 0;
-  while (true) {
-    if (const auto *named =
-            expression->as_if<slang::ast::ValueExpressionBase>()) {
-      if (!getClockingSignal(clockVar, *named))
-        return std::nullopt;
-      return std::pair{named, low};
-    }
-    const slang::ast::Expression *base = nullptr;
-    if (const auto *member =
-            expression->as_if<slang::ast::MemberAccessExpression>()) {
-      if (member->member.kind != slang::ast::SymbolKind::Field)
-        return std::nullopt;
-      base = &member->value();
-      low += member->member.as<slang::ast::FieldSymbol>().bitOffset;
-    } else {
-      if (const auto *element =
-              expression->as_if<slang::ast::ElementSelectExpression>())
-        base = &element->value();
-      else if (const auto *range =
-                   expression->as_if<slang::ast::RangeSelectExpression>())
-        base = &range->value();
-      else
-        return std::nullopt;
-      std::optional<slang::ConstantRange> bits =
-          base->type->isIntegral()
-              ? expression->evalSelector(context, /*enforceBounds=*/true)
-              : std::nullopt;
-      if (!bits || bits->lower() < 0 ||
-          bits->fullWidth() != expression->type->getBitWidth())
-        return std::nullopt;
-      low += static_cast<uint64_t>(bits->lower());
-    }
-    if (!base->type->isIntegral())
-      return std::nullopt;
-    expression = base;
-  }
+  return bits;
 }
 
 void SlangASTImporter::addMemberAccessAttributes(

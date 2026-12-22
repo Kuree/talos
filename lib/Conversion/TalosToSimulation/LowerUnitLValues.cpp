@@ -4361,6 +4361,10 @@ LogicalResult UnitLowering::lowerClockingOutputAssignment(
     if (failed(raw))
       return failure();
     edgeSkewClock = *raw;
+    if (auto bit = clockingVariable->getAttrOfType<IntegerAttr>(
+            "virtual_interface_clock_raw_bit"))
+      edgeSkewClock = selectClockBit(builder, location, edgeSkewClock,
+                                     bit.getValue().getZExtValue());
   }
   return emitClockingOutputDrive(clockingVariable, *target, *clock, value,
                                  /*virtualInterface=*/true, location,
@@ -4487,6 +4491,10 @@ LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
       return emitError(location)
              << "clocking output has no raw edge clock binding: "
              << rawPath.getValue();
+    if (auto bit = clockingVariable->getAttrOfType<IntegerAttr>(
+            clockingEventRawBitAttrName))
+      edgeSkewClock = selectClockBit(builder, location, edgeSkewClock,
+                                     bit.getValue().getZExtValue());
   }
   if (expressionTarget) {
     unsigned component = 0;

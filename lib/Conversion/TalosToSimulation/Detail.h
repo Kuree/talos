@@ -179,6 +179,8 @@ inline constexpr ::mlir::StringLiteral clockingEventSymbolAttrName =
     "clocking_event_symbol";
 inline constexpr ::mlir::StringLiteral clockingEventRawEdgeAttrName =
     "clocking_event_raw_edge";
+inline constexpr ::mlir::StringLiteral clockingEventRawBitAttrName =
+    "clocking_event_raw_bit";
 inline constexpr ::mlir::StringLiteral clockingEventRawPathAttrName =
     "clocking_event_raw_path";
 inline constexpr ::mlir::StringLiteral clockingEventRawSymbolAttrName =

@@ -221,6 +221,13 @@ class SlangASTImporter
                                     slang::ast::VisitFlags::AllGood |
                                         slang::ast::VisitFlags::Bad> {
 public:
+  /// The signal and the constant packed bits of it that an expression such as
+  /// `bus[3:1]` selects.
+  static std::optional<
+      std::pair<const slang::ast::ValueExpressionBase *, uint64_t>>
+  getConstantPackedBits(const slang::ast::Symbol &location,
+                        const slang::ast::Expression &source);
+
   SlangASTImporter(
       mlir::ModuleOp module, const slang::SourceManager &sourceManager,
       const slang::ast::Compilation &compilation,
