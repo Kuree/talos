@@ -1430,14 +1430,12 @@ Value UnitLowering::referenceDenotesStorage(Value reference,
       int64_t low = std::min(element.getLeft(), element.getRight());
       int64_t high = std::max(element.getLeft(), element.getRight());
       Value index = element.getIndex();
+      Value aboveLow = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::sge, index, bound(low));
+      Value belowHigh = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::sle, index, bound(high));
       valid = conjoin(builder, location, valid,
-                      conjoin(builder, location,
-                              arith::CmpIOp::create(builder, location,
-                                                    arith::CmpIPredicate::sge,
-                                                    index, bound(low)),
-                              arith::CmpIOp::create(builder, location,
-                                                    arith::CmpIPredicate::sle,
-                                                    index, bound(high))));
+                      conjoin(builder, location, aboveLow, belowHigh));
       reference = element.getOwnerReference();
     } else if (auto element =
                    reference.getDefiningOp<sim::SimReferencePathIndexOp>()) {

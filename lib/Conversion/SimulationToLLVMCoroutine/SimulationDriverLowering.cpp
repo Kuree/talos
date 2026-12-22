@@ -1575,12 +1575,13 @@ public:
               publication.directRange,
               ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
         } else {
+          Value oldValue = packBits(run, &Publication::oldValue);
+          Value oldUnknown = packBits(run, &Publication::oldUnknown);
+          Value value = packBits(run, &Publication::value);
+          Value unknown = packBits(run, &Publication::unknown);
           notifySignal(
-              rewriter, op.getLoc(), run.front().handle, run.size(),
-              packBits(run, &Publication::oldValue),
-              packBits(run, &Publication::oldUnknown),
-              packBits(run, &Publication::value),
-              packBits(run, &Publication::unknown), firstRange,
+              rewriter, op.getLoc(), run.front().handle, run.size(), oldValue,
+              oldUnknown, value, unknown, firstRange,
               ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op));
         }
         begin = end;

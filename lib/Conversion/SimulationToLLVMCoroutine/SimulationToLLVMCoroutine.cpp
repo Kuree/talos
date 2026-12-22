@@ -4558,10 +4558,10 @@ static Block *guardNBAChunkBoundary(OpBuilder &builder, LLVM::LoadOp size,
   // the same site have equal keys, so they always start separate updates.
   Value mask =
       detail::llvmConstant(builder, loc, i64, ~detail::evalNBAChunkMask);
-  Value same =
-      arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
-                            arith::AndIOp::create(builder, loc, previous, mask),
-                            arith::AndIOp::create(builder, loc, next, mask));
+  Value previousKey = arith::AndIOp::create(builder, loc, previous, mask);
+  Value nextKey = arith::AndIOp::create(builder, loc, next, mask);
+  Value same = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
+                                     previousKey, nextKey);
   Value advances = arith::CmpIOp::create(
       builder, loc, arith::CmpIPredicate::ult, previous, next);
   cf::CondBranchOp::create(builder, loc,

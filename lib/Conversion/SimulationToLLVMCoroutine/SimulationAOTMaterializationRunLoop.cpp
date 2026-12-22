@@ -1005,10 +1005,10 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
                           ->getResult(0);
       Value mask = llvmConstant(builder, location, builder.getI8Type(),
                                 uint8_t{1} << (bit % 8));
+      Value masked = arith::AndIOp::create(builder, location, unknown, mask);
+      Value zero = llvmConstant(builder, location, builder.getI8Type(), 0);
       Value known = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq,
-          arith::AndIOp::create(builder, location, unknown, mask),
-          llvmConstant(builder, location, builder.getI8Type(), 0));
+          builder, location, arith::CmpIPredicate::eq, masked, zero);
       Block *next = new Block;
       run.getBody().push_back(next);
       cf::CondBranchOp::create(
