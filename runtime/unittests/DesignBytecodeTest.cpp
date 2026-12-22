@@ -18353,12 +18353,14 @@ struct DepositWait {
     struct {
       talos_rt_wait_record_v1 wait;
       talos_rt_wait_entry_v1 entries[2];
-    } record{{TALOS_RT_VERSION,
-              first.edge == TALOS_RT_WAIT_EDGE_CHANGE ? TALOS_RT_SUSPEND_CHANGE
-                                                      : TALOS_RT_SUSPEND_EDGE,
-              flags, second.reserved ? 2u : 1u,
-              flags & TALOS_RT_WAIT_CLOCK_OCCURRENCE ? 1u : 0u, 0},
-             {first, second}};
+    } record{
+        {TALOS_RT_VERSION,
+         static_cast<talos_rt_suspend_kind>(
+             first.edge == TALOS_RT_WAIT_EDGE_CHANGE ? TALOS_RT_SUSPEND_CHANGE
+                                                     : TALOS_RT_SUSPEND_EDGE),
+         flags, second.reserved ? 2u : 1u,
+         flags & TALOS_RT_WAIT_CLOCK_OCCURRENCE ? 1u : 0u, 0},
+        {first, second}};
     return talos_rt_register_signal_wait_unlocked(
         context, &record.wait, subscriptions, latch, token, design);
   }

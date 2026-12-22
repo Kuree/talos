@@ -2587,7 +2587,7 @@ LogicalResult NativePipelineAnalysis::materialize() {
   // The Schedule pass has already selected each shared implementation. IEEE
   // 1800-2023 4.9.1, 4.9.6 and 9.4.2 require the original initial activation,
   // source-change wait and update events; only executable code is shared.
-  SmallVector<PreparedSuspendableProcess> transferKernels;
+  SmallVector<PreparedSuspendableProcess, 0> transferKernels;
   llvm::StringMap<LLVM::LLVMFuncOp> transferBodies;
   for (auto &[op, frame] : transferKernelFrames) {
     auto function = cast<sim::SimFuncOp>(op);
@@ -2636,8 +2636,8 @@ LogicalResult NativePipelineAnalysis::materialize() {
   });
 
   SmallVector<PreparedPlainNativeProcess> plainProcesses;
-  SmallVector<PreparedSuspendableProcess> suspendableProcesses;
-  SmallVector<PreparedSuspendableProcess> transferProcesses;
+  SmallVector<PreparedSuspendableProcess, 0> suspendableProcesses;
+  SmallVector<PreparedSuspendableProcess, 0> transferProcesses;
   // The coordinator owns these activations. A virtual owner starts at its
   // wait. A readable owner keeps its ordinary entry and frame for callbacks,
   // and can run that entry or a fallback activation through retained bytecode.

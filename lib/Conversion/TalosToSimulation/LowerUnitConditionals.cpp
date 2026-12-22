@@ -2166,7 +2166,7 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
     std::optional<CapturedLValue> destination;
     bool sourceSigned = false;
   };
-  SmallVector<Actual> explicitValues;
+  SmallVector<Actual, 0> explicitValues;
   SmallVector<RandSequenceProductionReturn::CopyOut> copyOuts;
   // Each recursive call stores value parameters in slots and stacks the
   // aliases of ref parameters (18.17, lrm-2023.txt:37162–37169,37441–37447).

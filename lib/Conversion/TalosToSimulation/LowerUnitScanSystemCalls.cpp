@@ -386,7 +386,7 @@ UnitLowering::lowerScanSystemCall(semantic::SVCallExpressionOp op) {
       uint64_t rawTwoStateBytes;
       uint64_t rawFourStateBytes;
     };
-    SmallVector<DynamicDestination> destinations;
+    SmallVector<DynamicDestination, 0> destinations;
     destinations.reserve(children.size() - 2);
     for (size_t destinationIndex = 2; destinationIndex != children.size();
          ++destinationIndex) {
