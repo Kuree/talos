@@ -2,10 +2,10 @@
 
 // A clocking input with a positive skew samples the value at the Postponed
 // region of the time step skew before the clocking event (IEEE 1800-2023
-// 14.13). The monitor that delays the input publishes its Preponed value for
-// the clocking events before skew, and then the value it reads before its
-// first wait too: a change made before that wait, such as a continuous
-// assignment's at time zero, wakes no wait.
+// 14.13). For the clocking events before skew, which sample before time zero,
+// the monitor that delays the input publishes the default value of the type,
+// and then the value it reads before its first wait too: a change made before
+// that wait, such as a continuous assignment's at time zero, wakes no wait.
 //
 //   module top;
 //     bit clk, d;
@@ -14,8 +14,9 @@
 //   endmodule
 
 // CHECK-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}(
-// CHECK: %[[INITIAL:.*]] = simulation.assert.sampled_read %arg0 from %arg1
-// CHECK: simulation.assert.clocked_sample_update %arg0 from %[[INITIAL]]
+// CHECK-NOT: simulation.assert.sampled_read
+// CHECK: %[[DEFAULT:.*]] = arith.constant false
+// CHECK: simulation.assert.clocked_sample_update %arg0 from %[[DEFAULT]]
 // CHECK-NEXT: cf.br ^[[CHANGED:bb[0-9]+]]
 // CHECK: ^[[CHANGED]]:
 // CHECK-NEXT: %[[CURRENT:.*]] = simulation.ref.load %arg1

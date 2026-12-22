@@ -74,7 +74,8 @@ module {
 // SKEW-SAME: resume_region = 16 : i32
 // SKEW: simulation.assert.clocked_sample_update
 // SKEW-LABEL: simulation.func private @unit_0.$clocking_input_delay.{{[0-9]+}}(
-// SKEW: simulation.assert.sampled_read
+// SKEW: %[[UNKNOWN:.*]] = simulation.logic.constant false, true
+// SKEW: simulation.assert.clocked_sample_update %arg0 from %[[UNKNOWN]]
 // SKEW: simulation.ref.load
 // SKEW: simulation.spawn @unit_0.$clocking_input_delay.{{[0-9]+}}.commit
 // SKEW: simulation.suspend.change

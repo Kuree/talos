@@ -3173,16 +3173,14 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
                    sourcePlan->evaluator, operands, ArrayAttr{}, ArrayAttr{})
             .getResult(0);
       };
-      Value initial;
-      if (sourcePlan) {
-        initial = evaluateSource(monitorBuilder);
-      } else {
-        FailureOr<Value> initialSample = emitPreponedSampleRead(
-            monitorBuilder, location, monitorEntry.getArgument(0),
-            monitorEntry.getArgument(1), sourceType);
-        if (failed(initialSample))
-          return failure();
-        initial = *initialSample;
+      // A clocking event earlier than the skew samples a time step before time
+      // zero, for which IEEE 1800-2023 14.13 names no value: it is unknown, the
+      // default value of the type, and not the initializer of the signal.
+      Value initial = createDefaultValue(monitorBuilder, location, sourceType);
+      if (!initial) {
+        emitError(location)
+            << "clocking input sampling does not support type " << sourceType;
+        return failure();
       }
       Value initialGate = arith::ConstantOp::create(
           monitorBuilder, location, monitorBuilder.getI1Type(),
