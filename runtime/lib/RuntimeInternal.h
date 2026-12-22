@@ -5433,6 +5433,14 @@ talos_rt_status talos_rt_run_one_design_task(
 // not yet ready wait for a later Observed region.
 void talos_rt_promote_post_observed_resumptions_unlocked(
     talos_rt_context *context);
+// Runs the other ready work of the end of Observed right after the selected
+// one, by its logical token, before what that one wakes in Active: every
+// clocking block samples and publishes in the same Observed region (IEEE
+// 1800-2023 14.13, 4.4.2.5). Returns whether there was any.
+bool talos_rt_promote_observed_end_unlocked(talos_rt_context *context,
+                                            uint64_t selected);
+bool talos_rt_promote_observed_end_design_tasks_unlocked(
+    talos_rt_context *context, uint64_t selected);
 enum class PostObservedPromotion { Stale, Waiting, Promoted };
 PostObservedPromotion
 talos_rt_promote_post_observed_design_task_unlocked(talos_rt_context *context,

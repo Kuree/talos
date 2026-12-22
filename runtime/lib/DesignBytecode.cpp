@@ -8369,6 +8369,34 @@ talos_rt_promote_post_observed_design_task_unlocked(talos_rt_context *context,
   return PostObservedPromotion::Promoted;
 }
 
+bool talos_rt_promote_observed_end_design_tasks_unlocked(
+    talos_rt_context *context, uint64_t selected) {
+  uint32_t activePhase = context->schedulerRunningFinals ? 1u : 0u;
+  bool promoted = false;
+  for (uint64_t taskID : context->designPollCandidates) {
+    auto indexed = context->scheduledDesignTaskIndices.find(taskID);
+    if (taskID == selected ||
+        indexed == context->scheduledDesignTaskIndices.end() ||
+        indexed->second >= context->scheduledDesignTasks.size())
+      continue;
+    ScheduledDesignTask &task = context->scheduledDesignTasks[indexed->second];
+    if (task.id != taskID || task.terminated ||
+        task.observedResumption != ObservedResumption::End ||
+        task.queuedRegion != TALOS_RT_REGION_OBSERVED)
+      continue;
+    DesignTaskReadiness readiness;
+    if (inspectDesignTaskReadiness(
+            context, task, activePhase,
+            talos_rt_peek_unstarted_actor_region(context, activePhase), false,
+            readiness) != TALOS_RT_OK ||
+        !readiness.runnable)
+      continue;
+    task.urgent = true;
+    promoted = true;
+  }
+  return promoted;
+}
+
 talos_rt_status talos_rt_promote_inactive_design_tasks_unlocked(
     talos_rt_context *context, uint32_t region, bool &promoted) {
   uint32_t phase = context->schedulerRunningFinals ? 1u : 0u;
@@ -8877,8 +8905,14 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         talos_rt_promote_post_observed_resumptions_unlocked(context);
       // Observed work comes with its clocking block event (IEEE 1800-2023
       // 14.10, 14.13), so a process it wakes runs after that event.
-      else if (!foundUrgent && found->queuedRegion == TALOS_RT_REGION_OBSERVED)
+      else if (!foundUrgent &&
+               found->queuedRegion == TALOS_RT_REGION_OBSERVED) {
         ++context->observedRegionEpoch;
+        if (found->observedResumption == ObservedResumption::End &&
+            talos_rt_promote_observed_end_unlocked(context, found->id) &&
+            readyCohort)
+          readyCohort->valid = false;
+      }
       task = std::move(context->scheduledDesignTasks[selectedIndex]);
       if (!context->schedulerRunningFinals &&
           isReactiveSchedulerRegion(task.queuedRegion))

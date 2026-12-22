@@ -1317,6 +1317,27 @@ void talos_rt_promote_post_observed_resumptions_unlocked(
   }
 }
 
+bool talos_rt_promote_observed_end_unlocked(talos_rt_context *context,
+                                            uint64_t selected) {
+  bool promoted =
+      talos_rt_promote_observed_end_design_tasks_unlocked(context, selected);
+  for (uint64_t token : context->nativePollCandidates) {
+    if ((kNativeLogicalProcessTag | token) == selected)
+      continue;
+    ScheduledProcess *process = findScheduledProcess(context, token);
+    if (!process || !process->instance ||
+        process->observedResumption != ObservedResumption::End ||
+        process->queuedRegion != TALOS_RT_REGION_OBSERVED ||
+        !nativeProcessReadyImpl<false>(*context, *process))
+      continue;
+    process->urgent = true;
+    promoted = true;
+  }
+  if (promoted && ++context->schedulerSelectionGeneration == 0)
+    context->schedulerSelectionGeneration = 1;
+  return promoted;
+}
+
 /// Whether an exact index publishes the process's readiness, so the poll
 /// candidates need not hold it: a signal subscription latches its trigger, and
 /// the delay calendar admits a future delay when that time slot begins (see
@@ -7563,8 +7584,13 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // clocking block event (IEEE 1800-2023 14.10, 14.13), so a process it
         // wakes runs after that event.
         if (!candidate.urgent && !afterObserved &&
-            candidate.queuedRegion == TALOS_RT_REGION_OBSERVED)
+            candidate.queuedRegion == TALOS_RT_REGION_OBSERVED) {
           ++context->observedRegionEpoch;
+          if (candidate.observedResumption == ObservedResumption::End &&
+              talos_rt_promote_observed_end_unlocked(
+                  context, kNativeLogicalProcessTag | candidate.token))
+            clearCachedNativeReady();
+        }
         // A Reactive home follows what the same promotion returns to Active.
         if (afterObserved && candidate.homeRegion != TALOS_RT_REGION_ACTIVE) {
           talos_rt_promote_post_observed_resumptions_unlocked(context);
