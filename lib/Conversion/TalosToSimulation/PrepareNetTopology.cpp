@@ -1539,12 +1539,41 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   // resolved net itself.
   llvm::DenseSet<Operation *> sourceUnitSet(sourceUnits.begin(),
                                             sourceUnits.end());
+  // Visits what `unit` executes: its own operations without those of a nested
+  // unit, and the productions of its randsequence statements, which are
+  // declared beside the statement (IEEE 1800-2023 18.17).
+  auto walkUnit = [&](Operation *unit,
+                      function_ref<WalkResult(Operation *)> visit) {
+    llvm::SmallPtrSet<Operation *, 4> visited;
+    SmallVector<Operation *> roots{unit};
+    while (!roots.empty()) {
+      Operation *root = roots.pop_back_val();
+      WalkResult result =
+          root->walk<WalkOrder::PreOrder>([&](Operation *nested) -> WalkResult {
+            if (nested != root && sourceUnitSet.contains(nested))
+              return WalkResult::skip();
+            if (isa<semantic::SVRandSeqProductionSymbolOp>(nested) &&
+                !visited.insert(nested).second)
+              return WalkResult::skip();
+            if (isa<semantic::SVRandSequenceStatementOp>(nested))
+              if (auto first =
+                      nested->getAttrOfType<SymbolRefAttr>("first_production"))
+                if (Operation *production =
+                        semanticSymbols.lookup(first.getLeafReference()))
+                  for (Operation *child :
+                       getChildren(production->getParentOp()))
+                    if (isa<semantic::SVRandSeqProductionSymbolOp>(child))
+                      roots.push_back(child);
+            return visit(nested);
+          });
+      if (result.wasInterrupted())
+        return;
+    }
+  };
   llvm::StringMap<DescriptorInfo> staticClockingDrivers;
   llvm::StringMap<sim::SimDriverDeclOp> staticClockingDriverDecls;
   for (Operation *unit : sourceUnits) {
-    unit->walk<WalkOrder::PreOrder>([&](Operation *nested) -> WalkResult {
-      if (nested != unit && sourceUnitSet.contains(nested))
-        return WalkResult::skip();
+    walkUnit(unit, [&](Operation *nested) -> WalkResult {
       auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(nested);
       if (!assignment)
         return WalkResult::advance();
@@ -1727,9 +1756,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   };
   llvm::StringMap<VirtualClockingDriver> virtualClockingDrivers;
   for (Operation *unit : sourceUnits) {
-    unit->walk<WalkOrder::PreOrder>([&](Operation *nested) -> WalkResult {
-      if (nested != unit && sourceUnitSet.contains(nested))
-        return WalkResult::skip();
+    walkUnit(unit, [&](Operation *nested) -> WalkResult {
       auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(nested);
       if (!assignment)
         return WalkResult::advance();
