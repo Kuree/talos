@@ -3020,7 +3020,10 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
             Twine(descriptor.getValue().getZExtValue()))
         .str();
   };
-  std::string sourceIdentity = Twine(sourceDescriptor).str();
+  // A net and a variable of one descriptor are two signals.
+  std::string sourceIdentity;
+  if (source)
+    sourceIdentity = captureKey(sourceAttrs);
   if (sourcePlan) {
     sourceIdentity = sourcePlan->evaluator.getValue().str();
     for (DictionaryAttr attrs : sourcePlan->valueAttrs)
@@ -3243,7 +3246,7 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
                                 ? (Twine("skew:") + Twine(skewTicks)).str()
                                 : "zero";
   std::string key = (Twine("clocking-input|") + sourceIdentity + "|" +
-                     Twine(clockDescriptor) + "|" +
+                     captureKey(clockAttrs) + "|" +
                      Twine(static_cast<uint32_t>(edge)) + "|" + samplingKey)
                         .str();
   auto appendPlanKey = [&](StringRef name, const ObserverPlan &plan) {
