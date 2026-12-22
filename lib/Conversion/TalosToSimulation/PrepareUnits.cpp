@@ -1558,8 +1558,21 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       }
       return;
     }
+    // The productions of a randsequence are declared beside the statement (IEEE
+    // 1800-2023 18.17), which runs their code blocks.
+    if (isa<semantic::SVRandSequenceStatementOp>(operation))
+      if (auto first =
+              operation->getAttrOfType<SymbolRefAttr>("first_production"))
+        if (Operation *production =
+                semanticSymbols.lookup(first.getLeafReference()))
+          for (Operation *sibling : getChildren(production->getParentOp()))
+            if (isa<semantic::SVRandSeqProductionSymbolOp>(sibling))
+              for (Operation *child : getChildren(sibling))
+                assignForkCodeUnits(child, parentHierarchy);
+    // In a task or function they are also children of a scope walked here.
     for (Operation *child : getChildren(operation))
-      assignForkCodeUnits(child, parentHierarchy);
+      if (!isa<semantic::SVRandSeqProductionSymbolOp>(child))
+        assignForkCodeUnits(child, parentHierarchy);
   };
   for (PreparedUnit &unit : result.units)
     assignForkCodeUnits(unit.source, unit.hierarchy);

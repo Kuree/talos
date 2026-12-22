@@ -1297,7 +1297,8 @@ UnitLowering::outlineForkBranch(
   if (!codeUnitIDAttr || !codeUnitIDAttr.getValue().isStrictlyPositive())
     return emitError(location) << "fork branch has no prepared code-unit ID",
            failure();
-  uint64_t codeUnitID = codeUnitIDAttr.getValue().getZExtValue();
+  uint64_t preparedID = codeUnitIDAttr.getValue().getZExtValue();
+  uint64_t codeUnitID = getOutlinedUseID(preparedID, hierarchy);
 
   OpBuilder outlineBuilder = getOutlineBuilder();
   auto declaration = sim::SimCodeUnitDeclOp::create(
@@ -1373,6 +1374,7 @@ UnitLowering::outlineForkBranch(
   Operation *root = bodyBuilder.clone(*branch, mapping);
   UnitLowering nested(outlined, loweringInputs, designOp, declaration);
   nested.outlinedLexicalScope = getLexicalScope(branch);
+  nested.repeatedUse = codeUnitID != preparedID;
   for (auto [expression, argument] : expressionCaptureArguments) {
     Operation *cloned = mapping.lookupOrNull(expression);
     if (!cloned) {

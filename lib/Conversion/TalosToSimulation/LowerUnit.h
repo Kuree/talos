@@ -1928,6 +1928,13 @@ private:
   ::mlir::SmallVector<MonitorObservation> monitorObservations;
   bool monitorObservationComplete = false;
   uint64_t nextForkOrdinal = 0;
+  /// The code-unit ID of a process outlined from source code with the prepared
+  /// `id`. A randsequence production is lowered once for each of its uses, so
+  /// a later use gets a hierarchy and an ID of its own.
+  uint64_t getOutlinedUseID(uint64_t id, std::string &hierarchy);
+  ::llvm::DenseMap<uint64_t, unsigned> outlinedUses;
+  /// This process is outlined from a later use, and so is what it contains.
+  bool repeatedUse = false;
   uint64_t nextPostponedOrdinal = 0;
   uint64_t nextPlaOrdinal = 0;
   bool invalidBindings = false;

@@ -240,6 +240,13 @@ UnitLoweringInputs::CodeUnit UnitLowering::getCodeUnit() {
   return {0, function.getSymName()};
 }
 
+uint64_t UnitLowering::getOutlinedUseID(uint64_t id, std::string &hierarchy) {
+  unsigned use = outlinedUses[id]++;
+  if (use)
+    hierarchy += (Twine(".$use.") + Twine(use)).str();
+  return use || repeatedUse ? stableCodeUnitID(hierarchy) : id;
+}
+
 UnitLowering::UnitLowering(sim::SimFuncOp function,
                            const UnitLoweringInputs &loweringInputs,
                            sim::SimDesignOp design,

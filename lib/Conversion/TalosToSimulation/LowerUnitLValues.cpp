@@ -4833,7 +4833,7 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
       (function.getSymName() + ".$clocking_output." + Twine(node)).str();
   if (component)
     identity += (Twine(".") + Twine(component)).str();
-  uint64_t codeUnitID = stableCodeUnitID(identity);
+  uint64_t codeUnitID = getOutlinedUseID(stableCodeUnitID(identity), identity);
   auto clockingOutputPath =
       destination->getAttrOfType<StringAttr>("referenced_path");
   if (!clockingOutputPath)
@@ -6884,8 +6884,14 @@ LogicalResult UnitLowering::emitDeferredEventAction(
       !hierarchyAttr)
     return emitError(location)
            << "deferred event action has no prepared code-unit identity";
-  uint64_t codeUnitID = codeUnitIDAttr.getValue().getZExtValue();
-  uint64_t scopeID = getCodeUnit().scopeID;
+  auto [scopeID, parentHierarchy] = getCodeUnit();
+  uint64_t preparedID = codeUnitIDAttr.getValue().getZExtValue();
+  std::string hierarchy =
+      repeatedUse
+          ? (Twine(parentHierarchy) + ".$nba_event." + Twine(preparedID)).str()
+          : hierarchyAttr.getValue().str();
+  uint64_t codeUnitID = getOutlinedUseID(preparedID, hierarchy);
+  hierarchyAttr = builder.getStringAttr(hierarchy);
 
   std::string symbol =
       (function.getSymName() + ".$nba_event." + Twine(codeUnitID)).str();
