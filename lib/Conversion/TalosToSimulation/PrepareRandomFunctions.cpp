@@ -2676,8 +2676,9 @@ canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
            count.getActiveBits() <= 32 &&
            count.getZExtValue() * layout->elementWidth == *width;
   };
-  std::function<bool(semantic::SVSubroutineSymbolOp)> validate;
-  validate = [&](semantic::SVSubroutineSymbolOp function) -> bool {
+  // `exact` when the call cannot select an override of the function.
+  std::function<bool(semantic::SVSubroutineSymbolOp, bool)> validate;
+  validate = [&](semantic::SVSubroutineSymbolOp function, bool exact) -> bool {
     if (visited.contains(function))
       return true;
     if (function.getSubroutineKind() != semantic::SVSubroutineKind::Function ||
@@ -2686,7 +2687,7 @@ canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
         function.getIsDpiImport().value_or(false) ||
         function.getIsConstructor().value_or(false) ||
         function.getIsBuiltin().value_or(false) ||
-        (function.getIsVirtual().value_or(false) &&
+        (function.getIsVirtual().value_or(false) && !exact &&
          !(requireDirectBodyCalls && function == entry)))
       return false;
     auto result = function.getReturnVariableSymbol();
@@ -2792,7 +2793,7 @@ canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
           hasCallees = true;
           auto target =
               dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(resolve(call));
-          if (!target || !validate(target))
+          if (!target || !validate(target, call.getIsSuperClass()))
             return WalkResult::interrupt();
           if (requireDirectBodyCalls && target.getIsVirtual().value_or(false) &&
               !call.getIsSuperClass())
@@ -2828,7 +2829,7 @@ canExecuteNativeConstraintFunction(semantic::SVSubroutineSymbolOp entry,
     });
     return !checked.wasInterrupted();
   };
-  return validate(entry);
+  return validate(entry, /*exact=*/false);
 }
 
 static FailureOr<Operation *> getConstraintFunctionResult(
