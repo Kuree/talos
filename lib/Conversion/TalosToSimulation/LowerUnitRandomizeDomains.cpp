@@ -1035,6 +1035,9 @@ LogicalResult RandomizeLowering::planOrdering() {
           objectOwnerType(left) != objectOwnerType(right) ||
           sameObjectOccurrence(left, right))
         continue;
+      // A container has two plans, one of its size and one of its elements.
+      if (left.isContainerSize != right.isContainerSize)
+        continue;
       if (left.type != right.type || left.width != right.width) {
         emitError(location)
             << "aliased random-object field plans have inconsistent types";
