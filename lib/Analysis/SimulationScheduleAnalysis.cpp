@@ -474,43 +474,56 @@ SimulationScheduleAnalysis::compute(ModuleOp module) {
   return compute(design);
 }
 
-// IEEE 1800-2023 4.6(b), 14.16.2: synchronous drives mature in the order
-// their drive statements executed, so the last drive of a clocking output is
-// the only value driven. Every drive runs in its own spawned helper, whose
-// rank would otherwise follow its symbol name. One common rank leaves the
-// order of ready helpers to their creation order, which is that order.
-static void equalizeClockingDriveRanks(sim::SimDesignOp design,
-                                       DenseMap<Operation *, uint32_t> &entries,
-                                       DenseMap<Block *, uint32_t> &blocks) {
-  SmallVector<sim::SimFuncOp> helpers;
-  std::optional<uint32_t> common;
-  for (sim::SimFuncOp function : design.getBody().getOps<sim::SimFuncOp>()) {
-    if (function.getEntryKind() != sim::EntryKind::Fork)
-      continue;
-    bool drives = function
-                      .walk([](sim::SimNBAEnqueueOp enqueue) {
-                        return enqueue.getClockingOutputAttr()
-                                   ? WalkResult::interrupt()
-                                   : WalkResult::advance();
-                      })
-                      .wasInterrupted();
-    auto entry = entries.find(function.getOperation());
-    if (!drives || entry == entries.end())
-      continue;
-    helpers.push_back(function);
-    common = std::min(common.value_or(entry->second), entry->second);
-    for (Block &block : function.getBody())
-      if (auto rank = blocks.find(&block); rank != blocks.end())
-        common = std::min(*common, rank->second);
-  }
+// The rank of a spawned helper would otherwise follow its symbol name. One
+// common rank leaves the order of ready helpers to their creation order.
+static void equalizeRanks(ArrayRef<sim::SimFuncOp> helpers,
+                          DenseMap<Operation *, uint32_t> &entries,
+                          DenseMap<Block *, uint32_t> &blocks) {
   if (helpers.size() < 2)
     return;
+  uint32_t common = std::numeric_limits<uint32_t>::max();
   for (sim::SimFuncOp function : helpers) {
-    entries[function.getOperation()] = *common;
+    common = std::min(common, entries.lookup(function.getOperation()));
     for (Block &block : function.getBody())
       if (auto rank = blocks.find(&block); rank != blocks.end())
-        rank->second = *common;
+        common = std::min(common, rank->second);
   }
+  for (sim::SimFuncOp function : helpers) {
+    entries[function.getOperation()] = common;
+    for (Block &block : function.getBody())
+      if (auto rank = blocks.find(&block); rank != blocks.end())
+        rank->second = common;
+  }
+}
+
+static void
+equalizeCreationOrderedRanks(sim::SimDesignOp design,
+                             DenseMap<Operation *, uint32_t> &entries,
+                             DenseMap<Block *, uint32_t> &blocks) {
+  SmallVector<sim::SimFuncOp> drives, postponed;
+  for (sim::SimFuncOp function : design.getBody().getOps<sim::SimFuncOp>()) {
+    if (function.getEntryKind() != sim::EntryKind::Fork ||
+        !entries.contains(function.getOperation()))
+      continue;
+    // IEEE 1800-2023 4.4.2.9, 21.2.2: Postponed processes change no value, so
+    // no dependency orders them. $strobe calls display in the order they ran.
+    if (function.getHomeRegion() == sim::EventRegion::Postponed) {
+      postponed.push_back(function);
+      continue;
+    }
+    // 4.6(b), 14.16.2: synchronous drives mature in the order their drive
+    // statements executed, so the last drive of a clocking output is the only
+    // value driven. Every drive runs in its own spawned helper.
+    if (function
+            .walk([](sim::SimNBAEnqueueOp enqueue) {
+              return enqueue.getClockingOutputAttr() ? WalkResult::interrupt()
+                                                     : WalkResult::advance();
+            })
+            .wasInterrupted())
+      drives.push_back(function);
+  }
+  equalizeRanks(drives, entries, blocks);
+  equalizeRanks(postponed, entries, blocks);
 }
 
 FailureOr<SimulationScheduleAnalysis>
@@ -538,7 +551,7 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
 
   schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
   if (!graph) {
-    equalizeClockingDriveRanks(design, result.entryRanks, result.blockRanks);
+    equalizeCreationOrderedRanks(design, result.entryRanks, result.blockRanks);
     return result;
   }
   ArrayAttr nodes = graph.getNodes();
@@ -711,7 +724,7 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
         ++rank;
     }
   }
-  equalizeClockingDriveRanks(design, result.entryRanks, result.blockRanks);
+  equalizeCreationOrderedRanks(design, result.entryRanks, result.blockRanks);
   SmallVector<Operation *> preemptions;
   design.walk([&](Operation *op) {
     if (schedule::has<schedule::Field::ActivePreemptionAfter>(op) ||
