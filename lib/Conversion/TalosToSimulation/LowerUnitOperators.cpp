@@ -2532,6 +2532,67 @@ FailureOr<SmallVector<Value>> UnitLowering::lowerElementLoop(
   return SmallVector<Value>(exit->getArguments());
 }
 
+FailureOr<Value> UnitLowering::foldSingularValues(
+    Value member, Value initial, Location location,
+    function_ref<FailureOr<Value>(Value, Value)> body) {
+  Value accumulated = initial;
+  auto descend = [&](Value element) -> LogicalResult {
+    FailureOr<Value> next =
+        foldSingularValues(element, accumulated, location, body);
+    if (failed(next))
+      return failure();
+    accumulated = *next;
+    return success();
+  };
+  // An assertion samples an array of state element by element.
+  if (auto reference = dyn_cast<sim::RefType>(member.getType()))
+    if (auto array =
+            dyn_cast<sim::UnpackedArrayType>(reference.getElementType())) {
+      unsigned count = sim::getAggregateNumElements(array);
+      Type element =
+          sim::RefType::get(function.getContext(), array.getElementType());
+      for (unsigned index = 0; index < count; ++index) {
+        Value position = arith::ConstantOp::create(
+            builder, location, builder.getI64Type(),
+            builder.getI64IntegerAttr(
+                std::min(array.getLeft(), array.getRight()) + index));
+        FailureOr<Value> loaded =
+            loadReference(sim::SimRefArrayElementOp::create(
+                              builder, location, element, member, position),
+                          location);
+        if (failed(loaded) || failed(descend(*loaded)))
+          return failure();
+      }
+      return accumulated;
+    }
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(member.getType())) {
+    unsigned count = sim::getAggregateNumElements(array);
+    for (unsigned index = 0; index < count; ++index)
+      if (failed(descend(sim::SimAggregateExtractOp::create(
+              builder, location, array.getElementType(), member, index))))
+        return failure();
+    return accumulated;
+  }
+  // Only the run knows how many elements the other arrays have.
+  if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+          member.getType())) {
+    auto results = lowerElementLoop(
+        member, accumulated, location,
+        [&](Value index, ValueRange carried) -> FailureOr<SmallVector<Value>> {
+          FailureOr<Value> next =
+              foldSingularValues(readElement(member, index, location),
+                                 carried.front(), location, body);
+          if (failed(next))
+            return failure();
+          return SmallVector<Value>{*next};
+        });
+    if (failed(results))
+      return failure();
+    return results->front();
+  }
+  return body(accumulated, member);
+}
+
 FailureOr<Value> UnitLowering::lowerSequenceMatch(Value value, Value unknown,
                                                   Value collection,
                                                   bool signExtend,
@@ -2706,118 +2767,6 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
   // The operands have one common type (11.8.2, Table 11-21): the frontend has
   // converted all but the elements of arrays, which are signed if it is.
   bool signedSelector = isSignedNode(children.front());
-  std::function<LogicalResult(Value, Location)> addCandidate =
-      [&](Value candidate, Location itemLocation) -> LogicalResult {
-    // An assertion samples an array of state element by element.
-    if (auto reference = dyn_cast<sim::RefType>(candidate.getType()))
-      if (auto array =
-              dyn_cast<sim::UnpackedArrayType>(reference.getElementType())) {
-        unsigned count = sim::getAggregateNumElements(array);
-        Type element =
-            sim::RefType::get(function.getContext(), array.getElementType());
-        for (unsigned index = 0; index < count; ++index) {
-          Value position = arith::ConstantOp::create(
-              builder, itemLocation, builder.getI64Type(),
-              builder.getI64IntegerAttr(
-                  std::min(array.getLeft(), array.getRight()) + index));
-          FailureOr<Value> loaded = loadReference(
-              sim::SimRefArrayElementOp::create(builder, itemLocation, element,
-                                                candidate, position),
-              itemLocation);
-          if (failed(loaded) || failed(addCandidate(*loaded, itemLocation)))
-            return failure();
-        }
-        return success();
-      }
-    if (auto array = dyn_cast<sim::UnpackedArrayType>(candidate.getType())) {
-      unsigned count = sim::getAggregateNumElements(array);
-      for (unsigned index = 0; index < count; ++index) {
-        Value element = sim::SimAggregateExtractOp::create(
-            builder, itemLocation, array.getElementType(), candidate, index);
-        if (failed(addCandidate(element, itemLocation)))
-          return failure();
-      }
-      return success();
-    }
-    // IEEE 1800-2017 11.4.13: an array operand of an inside set contributes
-    // every one of its elements. A dynamic array or queue only knows how many
-    // that is at run time, so the disjunction is accumulated by a loop over
-    // the container instead of by unrolling.
-    if (isa<sim::DynamicArrayType, sim::QueueType>(candidate.getType())) {
-      Type elementType =
-          isa<sim::DynamicArrayType>(candidate.getType())
-              ? cast<sim::DynamicArrayType>(candidate.getType())
-                    .getElementType()
-              : cast<sim::QueueType>(candidate.getType()).getElementType();
-      Type indexType = builder.getI64Type();
-      auto indexConstant = [&](int64_t value) {
-        return arith::ConstantOp::create(builder, itemLocation, indexType,
-                                         builder.getI64IntegerAttr(value))
-            .getResult();
-      };
-      Value size = sim::SimContainerSizeOp::create(builder, itemLocation,
-                                                   indexType, candidate);
-      Block *header = addBlock();
-      header->addArgument(indexType, itemLocation);
-      header->addArgument(matched.getType(), itemLocation);
-      Block *body = addBlock();
-      Block *exit = addBlock();
-      exit->addArgument(matched.getType(), itemLocation);
-      cf::BranchOp::create(builder, itemLocation, header,
-                           ValueRange{indexConstant(0), matched});
-      setCurrent(header);
-      Value index = header->getArgument(0);
-      Value accumulator = header->getArgument(1);
-      Value more = arith::CmpIOp::create(
-          builder, itemLocation, arith::CmpIPredicate::ult, index, size);
-      cf::CondBranchOp::create(builder, itemLocation, more, body, ValueRange{},
-                               exit, ValueRange{accumulator});
-      setCurrent(body);
-      Value element = sim::SimContainerReadOp::create(
-          builder, itemLocation, elementType, candidate, index);
-      FailureOr<Value> elementEqual =
-          compare(element, sim::CompareKind::WildEq, arith::CmpIPredicate::eq,
-                  itemLocation, signedSelector);
-      if (failed(elementEqual))
-        return failure();
-      Value next = combine(accumulator, *elementEqual, false, itemLocation);
-      cf::BranchOp::create(
-          builder, itemLocation, header,
-          ValueRange{arith::AddIOp::create(builder, itemLocation, index,
-                                           indexConstant(1)),
-                     next});
-      setCurrent(exit);
-      matched = exit->getArgument(0);
-      return success();
-    }
-    if (isa<sim::AssocArrayType>(candidate.getType())) {
-      auto results = lowerElementLoop(
-          candidate, matched, itemLocation,
-          [&](Value index,
-              ValueRange carried) -> FailureOr<SmallVector<Value>> {
-            FailureOr<Value> equal =
-                compare(readElement(candidate, index, itemLocation),
-                        sim::CompareKind::WildEq, arith::CmpIPredicate::eq,
-                        itemLocation, signedSelector);
-            if (failed(equal))
-              return failure();
-            return SmallVector<Value>{
-                combine(carried.front(), *equal, false, itemLocation)};
-          });
-      if (failed(results))
-        return failure();
-      matched = results->front();
-      return success();
-    }
-    FailureOr<Value> equal =
-        compare(candidate, sim::CompareKind::WildEq, arith::CmpIPredicate::eq,
-                itemLocation, signedSelector);
-    if (failed(equal))
-      return failure();
-    matched = combine(matched, *equal, false, itemLocation);
-    return success();
-  };
-
   for (Operation *item : ArrayRef<Operation *>(children).drop_front()) {
     Location itemLocation = getSemanticLocation(item);
     auto pattern = lowerTwoStatePatternComparison(
@@ -2911,8 +2860,21 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
       continue;
     }
     FailureOr<Value> candidate = lowerExpression(item);
-    if (failed(candidate) || failed(addCandidate(*candidate, itemLocation)))
+    if (failed(candidate))
       return failure();
+    FailureOr<Value> next = foldSingularValues(
+        *candidate, matched, itemLocation,
+        [&](Value accumulated, Value value) -> FailureOr<Value> {
+          FailureOr<Value> equal =
+              compare(value, sim::CompareKind::WildEq, arith::CmpIPredicate::eq,
+                      itemLocation, signedSelector);
+          if (failed(equal))
+            return failure();
+          return combine(accumulated, *equal, false, itemLocation);
+        });
+    if (failed(next))
+      return failure();
+    matched = *next;
   }
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   if (failed(resultType))

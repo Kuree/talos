@@ -1412,40 +1412,38 @@ UnitLowering::lowerCaseLabel(Value selector, Type selectorType,
     FailureOr<Value> candidate = lowerExpression(label);
     if (failed(candidate))
       return failure();
-    // 11.4.13 and 12.5.4 descend through every unpacked dimension to a
-    // singular member before comparison. A multidimensional subarray is
-    // never converted as though it were one packed label.
-    std::function<LogicalResult(Value)> addCandidate = [&](Value value) {
-      if (auto array = dyn_cast<sim::UnpackedArrayType>(value.getType())) {
-        unsigned count = sim::getAggregateNumElements(array);
-        for (unsigned index = 0; index < count; ++index) {
-          Value element = sim::SimAggregateExtractOp::create(
-              builder, location, array.getElementType(), value, index);
-          if (failed(addCandidate(element)))
-            return failure();
-        }
-        return success();
-      }
-      FailureOr<Value> equal = compareValue(value, sim::CompareKind::WildEq,
-                                            arith::CmpIPredicate::eq);
-      if (failed(equal))
-        return failure();
-      if (!result)
-        result = *equal;
-      else if (selectorLogic)
-        result = sim::SimLogicLogicalOp::create(
+    // The elements of an array are members of the set (11.4.13, 12.5.4). It
+    // may have none.
+    auto falseValue = [&]() -> Value {
+      Type i1 = builder.getI1Type();
+      if (selectorLogic)
+        return sim::SimLogicConstantOp::create(
             builder, location, sim::LogicType::get(function.getContext(), 1),
-            sim::LogicalKind::Or, result, *equal);
-      else
-        result = arith::OrIOp::create(builder, location, result, *equal);
-      return success();
+            builder.getIntegerAttr(i1, 0), builder.getIntegerAttr(i1, 0));
+      return arith::ConstantOp::create(builder, location, i1,
+                                       builder.getBoolAttr(false));
     };
-    if (failed(addCandidate(*candidate)))
+    bool array = isa<sim::UnpackedArrayType, sim::DynamicArrayType,
+                     sim::QueueType, sim::AssocArrayType>(candidate->getType());
+    FailureOr<Value> matched = foldSingularValues(
+        *candidate, array ? falseValue() : Value{}, location,
+        [&](Value accumulated, Value value) -> FailureOr<Value> {
+          FailureOr<Value> equal = compareValue(value, sim::CompareKind::WildEq,
+                                                arith::CmpIPredicate::eq);
+          if (failed(equal) || !accumulated)
+            return equal;
+          if (selectorLogic)
+            return sim::SimLogicLogicalOp::create(
+                       builder, location,
+                       sim::LogicType::get(function.getContext(), 1),
+                       sim::LogicalKind::Or, accumulated, *equal)
+                .getResult();
+          return arith::OrIOp::create(builder, location, accumulated, *equal)
+              .getResult();
+        });
+    if (failed(matched))
       return failure();
-    if (!result)
-      return arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                       builder.getBoolAttr(false))
-          .getResult();
+    result = *matched;
   }
   if (!result) {
     emitError(location) << "case inside item has no comparable value";

@@ -484,6 +484,16 @@ private:
                        ::mlir::FailureOr<::mlir::SmallVector<::mlir::Value>>(
                            ::mlir::Value index, ::mlir::ValueRange carried)>
                        body);
+  /// Visits the singular values of a member of a set, descending through every
+  /// dimension of an array (IEEE 1800-2023 11.4.13). `body` gets the
+  /// accumulated value and a singular value, and returns the next accumulated
+  /// value. Returns the last one.
+  ::mlir::FailureOr<::mlir::Value>
+  foldSingularValues(::mlir::Value member, ::mlir::Value initial,
+                     ::mlir::Location location,
+                     ::llvm::function_ref<::mlir::FailureOr<::mlir::Value>(
+                         ::mlir::Value accumulated, ::mlir::Value value)>
+                         body);
   /// The value bits of a packed element, and a mask of its X and Z bits, null
   /// for a two-state one.
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>

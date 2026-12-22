@@ -112,6 +112,16 @@ module top;
     // CHECK-NEXT: other elements 1 0 1 0 1
     $display("other elements %b %b %b %b %b", s inside {wide}, s inside {wf},
              s inside {uq}, n inside {uq}, 253 inside {q, uq});
+    // CHECK-NEXT: case arrays 1100 01
+    $write("case arrays ");
+    `CASE(n, q)
+    `CASE(n, f)
+    case (n) inside q: $write("1"); 32'd9: $write("1"); default: $write("0");
+    endcase
+    case (n) inside f, 32'd9: $write("1"); default: $write("0"); endcase
+    $write(" ");
+    `CASE(n, uq)
+    case (253) inside q, uq: $display("1"); default: $display("0"); endcase
 
     // The left operand is evaluated once.
     // CHECK-NEXT: once 1 1
