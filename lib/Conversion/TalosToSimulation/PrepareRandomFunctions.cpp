@@ -143,6 +143,54 @@ getRandomSelectionWindow(Operation *selection) {
   return RandomSelectionWindow{*layout, *width, adjustment, first, last};
 }
 
+SmallVector<RandomObjectSlot> getRandomObjectSlots(FlatSymbolRefAttr field,
+                                                   Type type) {
+  if (isa<sim::ClassHandleType>(type))
+    return {RandomObjectSlot(field)};
+  SmallVector<unsigned> extents;
+  Type element = type;
+  for (; isa<sim::UnpackedArrayType>(element);
+       element = sim::getAggregateElementType(element, 0))
+    extents.push_back(sim::getAggregateNumElements(element));
+  if (!isa<sim::ClassHandleType>(element))
+    return {};
+  SmallVector<RandomObjectSlot> slots;
+  SmallVector<int64_t> ordinals(extents.size(), 0);
+  for (;;) {
+    slots.push_back(
+        {field, sim::RandomArrayElementAttr::get(
+                    type.getContext(), type,
+                    DenseI64ArrayAttr::get(type.getContext(), ordinals))});
+    // Advance like an odometer whose last dimension runs fastest.
+    unsigned dimension = extents.size();
+    while (dimension != 0 && ++ordinals[dimension - 1] ==
+                                 static_cast<int64_t>(extents[dimension - 1]))
+      ordinals[--dimension] = 0;
+    if (dimension == 0)
+      return slots;
+  }
+}
+
+sim::RandomArrayElementAttr getRandomArrayElement(Type type,
+                                                  ArrayRef<int64_t> indices) {
+  SmallVector<int64_t> ordinals;
+  Type element = type;
+  for (int64_t index : indices) {
+    auto array = dyn_cast<sim::UnpackedArrayType>(element);
+    auto ordinal =
+        array ? sim::getArrayElementOrdinal(array, index) : std::nullopt;
+    if (!ordinal)
+      return {};
+    ordinals.push_back(*ordinal);
+    element = array.getElementType();
+  }
+  if (!isa<sim::ClassHandleType>(element))
+    return {};
+  return sim::RandomArrayElementAttr::get(
+      type.getContext(), type,
+      DenseI64ArrayAttr::get(type.getContext(), ordinals));
+}
+
 std::optional<FixedRandomArrayLayout> getFixedRandomArrayLayout(Type type) {
   if (!isa<sim::UnpackedArrayType>(type))
     return std::nullopt;

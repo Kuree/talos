@@ -10,6 +10,7 @@
 
 #include "ContainerElementDescriptor.h"
 #include "Detail.h"
+#include "PrepareRandomFunctions.h"
 #include "UnitLoweringInputs.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -1359,6 +1360,20 @@ private:
   /// The selects through which `reference` names its storage, starting at the
   /// one nearest to the variable.
   ::llvm::SmallVector<ReadSelect> getReadSelects(::mlir::Value reference) const;
+  /// The field of `owner` where `slot` is, whose class handles have type
+  /// `storageType`.
+  ::mlir::Value randomObjectReference(::mlir::Value owner,
+                                      const RandomObjectSlot &slot,
+                                      ::mlir::Type storageType,
+                                      ::mlir::Location location);
+  /// The class handle in `slot`, given the field that randomObjectReference
+  /// names or the object that owns it.
+  ::mlir::FailureOr<::mlir::Value>
+  loadRandomObject(::mlir::Value reference, const RandomObjectSlot &slot,
+                   ::mlir::Location location);
+  ::mlir::FailureOr<::mlir::Value>
+  loadRandomObject(::mlir::Value owner, const RandomObjectSlot &slot,
+                   ::mlir::Type storageType, ::mlir::Location location);
   /// Reads the storage `reference` names.
   ::mlir::FailureOr<::mlir::Value> loadStorage(::mlir::Value reference,
                                                ::mlir::Location location);

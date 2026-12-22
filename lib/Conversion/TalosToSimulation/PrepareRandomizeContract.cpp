@@ -715,6 +715,42 @@ bool DesignPreparation::freezeScopeRandomizeContract(
   return true;
 }
 
+LogicalResult DesignPreparation::countArrayAlternatives(ArrayAttr path,
+                                                        uint64_t alternatives,
+                                                        Location location) {
+  uint64_t total = randomizeAlternativeCount + alternatives - 1;
+  bool inArray =
+      path && llvm::any_of(path, llvm::IsaPred<sim::RandomArrayElementAttr>);
+  if (inArray)
+    if (auto element =
+            dyn_cast<sim::RandomArrayElementAttr>(path.getValue().back())) {
+      // The elements that follow in the array dispatch in the same way.
+      uint64_t extent = 1, index = 0;
+      Type type = element.getType();
+      for (int64_t ordinal : element.getOrdinals().asArrayRef()) {
+        uint64_t count = sim::getAggregateNumElements(type);
+        index = index * count + ordinal;
+        extent *= count;
+        type = sim::getAggregateElementType(type, 0);
+      }
+      total = 1;
+      for (; index != extent && total <= maxArrayAlternatives; ++index)
+        total *= alternatives;
+      total += randomizeAlternativeCount - 1;
+    }
+  if (inArray && total > maxArrayAlternatives) {
+    if (!randomizeAlternativesRefused)
+      emitError(location) << "randomize() of an array of random objects needs "
+                             "a plan for each combination of the classes of "
+                             "its elements, which are more than "
+                          << maxArrayAlternatives << " here";
+    randomizeAlternativesRefused = true;
+    return failure();
+  }
+  randomizeAlternativeCount += alternatives - 1;
+  return success();
+}
+
 // Freeze object randomization into each call before its semantic class and
 // constraint declarations are erased. The unit-lowering pass is isolated,
 // so the cloned constraint expressions and this compact field inventory are
@@ -871,6 +907,8 @@ bool DesignPreparation::freezeRandomizeContract(
       return classSymbols.lookup(lhs.classType).getValue() <
              classSymbols.lookup(rhs.classType).getValue();
     });
+    randomizeAlternativeCount = dynamicPlans->size();
+    randomizeAlternativesRefused = false;
     {
       SmallVector<semantic::SVCallExpressionOp> alternatives;
       alternatives.reserve(dynamicPlans->size());
@@ -930,7 +968,7 @@ bool DesignPreparation::freezeRandomizeContract(
   }
 
   struct RandomObjectPathElement {
-    FlatSymbolRefAttr field;
+    RandomObjectSlot slot;
     Type concreteType;
     Type storageType;
     unsigned modeIndex;
@@ -946,7 +984,7 @@ bool DesignPreparation::freezeRandomizeContract(
     Type containerType;
     uint64_t sizeConstraintMask;
     bool hasUnconditionalSizeConstraint;
-    FlatSymbolRefAttr nestedObjectField;
+    RandomObjectSlot nestedObjectSlot;
     Type nestedObjectType;
     Type nestedObjectStorageType;
     unsigned nestedModeIndex;
@@ -979,7 +1017,7 @@ bool DesignPreparation::freezeRandomizeContract(
     Type elementType;
     unsigned elementWidth;
     unsigned modeIndex;
-    FlatSymbolRefAttr nestedObjectField{};
+    RandomObjectSlot nestedObjectSlot{};
     Type nestedObjectType{};
     Type nestedObjectStorageType{};
     unsigned nestedModeIndex{};
@@ -989,7 +1027,7 @@ bool DesignPreparation::freezeRandomizeContract(
   };
   struct NestedObjectPlan {
     Operation *source;
-    FlatSymbolRefAttr field;
+    RandomObjectSlot slot;
     Type concreteType;
     Type storageType;
     SmallVector<semantic::SVClassTypeOp> hierarchy;
@@ -1001,7 +1039,7 @@ bool DesignPreparation::freezeRandomizeContract(
     SmallVector<RandomObjectPathElement> nestedObjectPath;
   };
   struct RecursiveAliasGuard {
-    FlatSymbolRefAttr field;
+    RandomObjectSlot slot;
     Type concreteType;
     Type storageType;
     unsigned outerModeIndex;
@@ -1010,11 +1048,12 @@ bool DesignPreparation::freezeRandomizeContract(
   };
   auto objectStep = [&](const RandomObjectPathElement &element) {
     return sim::RandomObjectStepAttr::get(
-        context, element.field, cast<sim::ClassHandleType>(element.storageType),
+        context, element.slot.field,
+        cast<sim::ClassHandleType>(element.storageType),
         cast<sim::ClassHandleType>(element.concreteType), element.modeIndex,
-        sim::RandomArrayElementAttr{});
+        element.slot.element);
   };
-  auto nestedObject = [&](FlatSymbolRefAttr field, Type concreteType,
+  auto nestedObject = [&](const RandomObjectSlot &slot, Type concreteType,
                           Type storageType, unsigned outerModeIndex,
                           ArrayRef<RandomObjectPathElement> path) {
     ArrayAttr steps;
@@ -1024,9 +1063,9 @@ bool DesignPreparation::freezeRandomizeContract(
             return objectStep(element);
           }));
     return sim::RandomNestedObjectAttr::get(
-        context, field, cast<sim::ClassHandleType>(concreteType),
+        context, slot.field, cast<sim::ClassHandleType>(concreteType),
         cast<sim::ClassHandleType>(storageType), outerModeIndex, steps,
-        sim::RandomArrayElementAttr{});
+        slot.element);
   };
   // IEEE 1800-2023 18.4: every element of a rand dynamic array, queue, or
   // associative array is randomized; an associative array keeps its keys.
@@ -1040,6 +1079,7 @@ bool DesignPreparation::freezeRandomizeContract(
   SmallVector<RandomContainerProperty> containerProperties;
   SmallVector<NestedObjectPlan, 0> nestedObjectPlans;
   SmallVector<RecursiveAliasGuard, 0> recursiveAliasGuards;
+  llvm::SmallPtrSet<Operation *, 4> objectArrays;
   SmallVector<Operation *> constraintRoots;
   SmallVector<EffectiveConstraintGroup> constraintGroups;
   semantic::SVSubroutineSymbolOp preRandomizeHook;
@@ -1125,6 +1165,130 @@ bool DesignPreparation::freezeRandomizeContract(
         result = ClassElementSource{leaf, *normalized, 0};
       }
     return result;
+  };
+  // The class of the handles that a property holds, itself or in an array.
+  auto getRandomObjectClass = [](semantic::SVClassPropertySymbolOp property) {
+    Type type = property.getSemanticType().value_or(Type{});
+    while (type && !isa<semantic::ClassHandleType>(type))
+      type = TypeSwitch<Type, Type>(type)
+                 .Case<semantic::RangedUnpackedArrayType,
+                       semantic::UnpackedArrayType>(
+                     [](auto array) { return array.getElementType(); })
+                 .Default(Type{});
+    return cast_if_present<semantic::ClassHandleType>(type);
+  };
+  // The objects that a property of type `type` holds. The plan compares each
+  // object with every other one, so that arrays of them are bounded.
+  uint64_t arrayObjects = 0;
+  auto getObjectSlots =
+      [&](semantic::SVClassPropertySymbolOp property,
+          Type type) -> FailureOr<SmallVector<RandomObjectSlot>> {
+    constexpr uint64_t maxArrayObjects = 64;
+    uint64_t count = 1;
+    Type element = type;
+    while (auto array = dyn_cast<sim::UnpackedArrayType>(element)) {
+      count = llvm::SaturatingMultiply<uint64_t>(
+          count, sim::getAggregateNumElements(array));
+      element = array.getElementType();
+    }
+    if (element != type && isa<sim::ClassHandleType>(element)) {
+      arrayObjects = llvm::SaturatingAdd(arrayObjects, count);
+      if (arrayObjects > maxArrayObjects) {
+        emitError(getSemanticLocation(property))
+            << "randomize() supports at most " << maxArrayObjects
+            << " random objects in arrays, but this array makes them "
+            << arrayObjects;
+        return failure();
+      }
+    }
+    return getRandomObjectSlots(classFieldSymbols.lookup(property), type);
+  };
+  // What an enclosing dispatch selected for the object at `path`, or for the
+  // one in the receiver's `field` without a path.
+  auto findNestedSelection =
+      [&](FlatSymbolRefAttr field,
+          ArrayAttr path) -> sim::RandomNestedSelectionAttr {
+    if (auto plans = sim::get<sim::metadata::RandomizeNestedPlans>(call))
+      for (auto selected : plans.getAsRange<sim::RandomNestedSelectionAttr>())
+        if (selected.getPath() == path &&
+            (path || selected.getField() == field))
+          return selected;
+    return {};
+  };
+  auto dispatchStep = [&](const RandomObjectSlot &slot, Type storage,
+                          Type concrete) -> Attribute {
+    return sim::RandomObjectStepAttr::get(
+        context, slot.field, cast<sim::ClassHandleType>(storage),
+        cast_if_present<sim::ClassHandleType>(concrete), std::nullopt,
+        slot.element);
+  };
+  // Dispatch on the dynamic class of one contained object: one alternative of
+  // the call per class in `candidates`, and one for null and every other class.
+  auto dispatchNestedObject =
+      [&](FlatSymbolRefAttr field, Type storageType, ArrayAttr selectionPath,
+          ArrayAttr dispatchPath,
+          SmallVector<semantic::SVClassTypeOp> candidates,
+          Location objectLocation) -> LogicalResult {
+    if (failed(countArrayAlternatives(selectionPath, candidates.size() + 1,
+                                      objectLocation)))
+      return failure();
+    llvm::DenseMap<Operation *, size_t> depths;
+    for (semantic::SVClassTypeOp candidate : candidates) {
+      SmallVector<semantic::SVClassTypeOp> candidateHierarchy;
+      if (failed(collectClassHierarchy(candidate, candidateHierarchy,
+                                       "nested object randomization "
+                                       "dispatch")))
+        return failure();
+      depths[candidate] = candidateHierarchy.size();
+    }
+    llvm::sort(candidates,
+               [&](semantic::SVClassTypeOp lhs, semantic::SVClassTypeOp rhs) {
+                 if (depths.at(lhs) != depths.at(rhs))
+                   return depths.at(lhs) > depths.at(rhs);
+                 return classSymbols.lookup(lhs).getValue() <
+                        classSymbols.lookup(rhs).getValue();
+               });
+    SmallVector<semantic::SVCallExpressionOp> alternatives;
+    auto addAlternative = [&](FlatSymbolRefAttr dynamicClass) {
+      auto alternative = cast<semantic::SVCallExpressionOp>(call->clone());
+      SmallVector<Attribute> selections;
+      if (auto existing =
+              sim::get<sim::metadata::RandomizeNestedPlans>(alternative))
+        llvm::append_range(selections, existing);
+      selections.push_back(sim::RandomNestedSelectionAttr::get(
+          context, field, selectionPath, dynamicClass));
+      sim::set<sim::metadata::RandomizeNestedPlans>(
+          alternative, builder.getArrayAttr(selections));
+      alternatives.push_back(alternative);
+    };
+    for (semantic::SVClassTypeOp candidate : candidates)
+      addAlternative(FlatSymbolRefAttr::get(
+          context, classSymbols.lookup(candidate).getValue()));
+    addAlternative({});
+    OpBuilder alternativeBuilder =
+        OpBuilder::atBlockEnd(&call->getRegion(0).front());
+    for (semantic::SVCallExpressionOp alternative : alternatives) {
+      alternativeBuilder.insert(alternative);
+      freezeRandomizeContract(alternative);
+    }
+    sim::mark<sim::metadata::RandomizeNestedDispatch>(call);
+    sim::set<sim::metadata::RandomizeNestedDispatchField>(call, field);
+    sim::set<sim::metadata::RandomizeNestedDispatchStorageType>(
+        call, TypeAttr::get(storageType));
+    if (selectionPath) {
+      sim::set<sim::metadata::RandomizeNestedDispatchPath>(call, dispatchPath);
+      sim::set<sim::metadata::RandomizeNestedDispatchSelectionPath>(
+          call, selectionPath);
+    }
+    sim::set<sim::metadata::RandomReceiverIndex>(
+        call, builder.getI32IntegerAttr(receiverIndex));
+    if (explicitPropertyList) {
+      for (Operation *argument : explicitPropertyArguments)
+        argument->erase();
+      call->setAttr("argument_count", builder.getI64IntegerAttr(1));
+      call->setAttr("defaulted_arguments", builder.getDenseI64ArrayAttr({0}));
+    }
+    return success();
   };
   // A name in an inline constraint that is no member of the randomized object,
   // or that local:: qualifies, belongs to the scope of the randomize() call
@@ -1388,7 +1552,14 @@ bool DesignPreparation::freezeRandomizeContract(
               {property, field, *type, elementType, *elementWidth, modeIndex});
           continue;
         }
-        if (auto objectType = dyn_cast<sim::ClassHandleType>(*type)) {
+        // Each element of a fixed-size array of class handles is a random
+        // object of its own (18.4, 18.5.8).
+        auto slots = getObjectSlots(property, *type);
+        if (failed(slots)) {
+          invalid = true;
+          return true;
+        }
+        if (!slots->empty()) {
           if (isStatic) {
             emitError(getSemanticLocation(property))
                 << "static rand object handles are not executable yet";
@@ -1401,8 +1572,12 @@ bool DesignPreparation::freezeRandomizeContract(
             invalid = true;
             continue;
           }
-          auto semanticObjectType = dyn_cast<semantic::ClassHandleType>(
-              property.getSemanticType().value_or(Type{}));
+        }
+        for (const RandomObjectSlot &slot : *slots) {
+          if (slot.element)
+            objectArrays.insert(property);
+          Type objectType = slot.element ? slot.element.getHandleType() : *type;
+          auto semanticObjectType = getRandomObjectClass(property);
           auto declaredClass =
               semanticObjectType
                   ? semanticClasses.find(
@@ -1441,86 +1616,21 @@ bool DesignPreparation::freezeRandomizeContract(
           // branch and must not multiply the active-object plan space.
           if (concreteClasses.empty())
             continue;
-          sim::RandomNestedSelectionAttr selectedPlan;
-          if (auto selectedPlans =
-                  sim::get<sim::metadata::RandomizeNestedPlans>(call))
-            for (auto selected :
-                 selectedPlans.getAsRange<sim::RandomNestedSelectionAttr>())
-              if (!selected.getPath() && selected.getField() == field) {
-                selectedPlan = selected;
-                break;
-              }
+          // Only an element needs a path to tell it from its siblings.
+          ArrayAttr slotPath;
+          if (slot.element)
+            slotPath = builder.getArrayAttr({slot.field, slot.element});
+          sim::RandomNestedSelectionAttr selectedPlan =
+              findNestedSelection(slot.field, slotPath);
           bool selectedProperty = static_cast<bool>(selectedPlan);
           if ((concreteClasses.size() != 1 || hasBehaviorlessCandidate) &&
               !selectedProperty) {
-            struct NestedDynamicPlan {
-              semantic::SVClassTypeOp classType;
-              unsigned depth;
-            };
-            SmallVector<NestedDynamicPlan> dynamicPlans;
-            for (semantic::SVClassTypeOp candidate : concreteClasses) {
-              SmallVector<semantic::SVClassTypeOp> candidateHierarchy;
-              if (failed(collectClassHierarchy(
-                      candidate, candidateHierarchy,
-                      "nested object randomization dispatch"))) {
-                invalid = true;
-                return true;
-              }
-              dynamicPlans.push_back(
-                  {candidate,
-                   static_cast<unsigned>(candidateHierarchy.size())});
-            }
-            llvm::sort(dynamicPlans, [&](const NestedDynamicPlan &lhs,
-                                         const NestedDynamicPlan &rhs) {
-              if (lhs.depth != rhs.depth)
-                return lhs.depth > rhs.depth;
-              return classSymbols.lookup(lhs.classType).getValue() <
-                     classSymbols.lookup(rhs.classType).getValue();
-            });
-            SmallVector<semantic::SVCallExpressionOp> alternatives;
-            auto addSelection = [&](semantic::SVCallExpressionOp alternative,
-                                    FlatSymbolRefAttr dynamicClass) {
-              SmallVector<Attribute> selections;
-              if (auto existing = sim::get<sim::metadata::RandomizeNestedPlans>(
-                      alternative))
-                llvm::append_range(selections, existing);
-              selections.push_back(sim::RandomNestedSelectionAttr::get(
-                  context, field, ArrayAttr{}, dynamicClass));
-              sim::set<sim::metadata::RandomizeNestedPlans>(
-                  alternative, builder.getArrayAttr(selections));
-            };
-            for (const NestedDynamicPlan &plan : dynamicPlans) {
-              auto alternative =
-                  cast<semantic::SVCallExpressionOp>(call->clone());
-              addSelection(
-                  alternative,
-                  FlatSymbolRefAttr::get(
-                      context, classSymbols.lookup(plan.classType).getValue()));
-              alternatives.push_back(alternative);
-            }
-            auto nullAlternative =
-                cast<semantic::SVCallExpressionOp>(call->clone());
-            addSelection(nullAlternative, {});
-            alternatives.push_back(nullAlternative);
-            OpBuilder alternativeBuilder =
-                OpBuilder::atBlockEnd(&call->getRegion(0).front());
-            for (semantic::SVCallExpressionOp alternative : alternatives) {
-              alternativeBuilder.insert(alternative);
-              freezeRandomizeContract(alternative);
-            }
-            sim::mark<sim::metadata::RandomizeNestedDispatch>(call);
-            sim::set<sim::metadata::RandomizeNestedDispatchField>(call, field);
-            sim::set<sim::metadata::RandomizeNestedDispatchStorageType>(
-                call, TypeAttr::get(objectType));
-            sim::set<sim::metadata::RandomReceiverIndex>(
-                call, builder.getI32IntegerAttr(receiverIndex));
-            if (explicitPropertyList) {
-              for (Operation *argument : explicitPropertyArguments)
-                argument->erase();
-              call->setAttr("argument_count", builder.getI64IntegerAttr(1));
-              call->setAttr("defaulted_arguments",
-                            builder.getDenseI64ArrayAttr({0}));
-            }
+            ArrayAttr dispatchPath =
+                builder.getArrayAttr({dispatchStep(slot, objectType, {})});
+            if (failed(dispatchNestedObject(slot.field, objectType, slotPath,
+                                            dispatchPath, concreteClasses,
+                                            getSemanticLocation(property))))
+              invalid = true;
             return true;
           }
           if (selectedProperty && !selectedPlan.getTarget())
@@ -1576,19 +1686,21 @@ bool DesignPreparation::freezeRandomizeContract(
           // aliased object coherent. A recursive type cycle still needs a
           // runtime graph walk because static path expansion cannot know
           // whether the next edge is an alias or a fresh object.
-          std::function<LogicalResult(semantic::SVClassPropertySymbolOp, Type,
-                                      unsigned,
+          std::function<LogicalResult(semantic::SVClassPropertySymbolOp,
+                                      RandomObjectSlot, Type, unsigned,
                                       SmallVector<RandomObjectPathElement>,
                                       llvm::SmallPtrSet<Operation *, 8>)>
               collectRecursiveObject;
           collectRecursiveObject =
               [&](semantic::SVClassPropertySymbolOp edgeProperty,
-                  Type edgeStorageType, unsigned edgeModeIndex,
+                  RandomObjectSlot edgeSlot, Type edgeStorageType,
+                  unsigned edgeModeIndex,
                   SmallVector<RandomObjectPathElement> path,
                   llvm::SmallPtrSet<Operation *, 8> ancestors)
               -> LogicalResult {
-            auto semanticObjectType = dyn_cast<semantic::ClassHandleType>(
-                edgeProperty.getSemanticType().value_or(Type{}));
+            if (edgeSlot.element)
+              objectArrays.insert(edgeProperty);
+            auto semanticObjectType = getRandomObjectClass(edgeProperty);
             auto declaredClass =
                 semanticObjectType
                     ? semanticClasses.find(
@@ -1605,22 +1717,14 @@ bool DesignPreparation::freezeRandomizeContract(
               for (const CompatibleConcreteClass &candidate : *compatible)
                 candidates.push_back(candidate.classType);
             }
-            SmallVector<Attribute> selectionPath{Attribute(field)};
+            SmallVector<Attribute> selectionPath;
+            slot.appendTo(selectionPath);
             for (const RandomObjectPathElement &element : path)
-              selectionPath.push_back(element.field);
-            FlatSymbolRefAttr edgeField =
-                classFieldSymbols.lookup(edgeProperty);
-            selectionPath.push_back(edgeField);
+              element.slot.appendTo(selectionPath);
+            edgeSlot.appendTo(selectionPath);
             ArrayAttr selectionPathAttr = builder.getArrayAttr(selectionPath);
-            sim::RandomNestedSelectionAttr selectedPlan;
-            if (auto selectedPlans =
-                    sim::get<sim::metadata::RandomizeNestedPlans>(call))
-              for (auto selected :
-                   selectedPlans.getAsRange<sim::RandomNestedSelectionAttr>())
-                if (selected.getPath() == selectionPathAttr) {
-                  selectedPlan = selected;
-                  break;
-                }
+            sim::RandomNestedSelectionAttr selectedPlan =
+                findNestedSelection(slot.field, selectionPathAttr);
             if (candidates.empty() && !selectedPlan) {
               emitError(getSemanticLocation(edgeProperty))
                   << "recursive rand object handle has no concrete "
@@ -1628,106 +1732,33 @@ bool DesignPreparation::freezeRandomizeContract(
               return failure();
             }
             if (candidates.size() != 1 && !selectedPlan) {
-              struct RecursiveDynamicPlan {
-                semantic::SVClassTypeOp classType;
-                unsigned depth;
-              };
-              SmallVector<RecursiveDynamicPlan> dynamicPlans;
+              // Null and a concrete object with no rand state, constraints,
+              // or lifecycle hooks have identical recursive randomization
+              // behavior: they contribute no variables or predicates and
+              // invoke no callbacks. Share one default dispatch alternative
+              // for every such concrete class.
+              SmallVector<semantic::SVClassTypeOp> behavioral;
               for (semantic::SVClassTypeOp candidate : candidates) {
-                SmallVector<semantic::SVClassTypeOp> candidateHierarchy;
-                if (failed(collectClassHierarchy(
-                        candidate, candidateHierarchy,
-                        "recursive nested object dispatch")))
-                  return failure();
-                // Null and a concrete object with no rand state,
-                // constraints, or lifecycle hooks have identical recursive
-                // randomization behavior: they contribute no variables or
-                // predicates and invoke no callbacks. Share one default
-                // dispatch alternative for every such concrete class.
                 FailureOr<bool> hasBehavior =
                     hasObservableRandomizationBehavior(candidate);
                 if (failed(hasBehavior))
                   return failure();
-                if (!*hasBehavior)
-                  continue;
-                dynamicPlans.push_back(
-                    {candidate,
-                     static_cast<unsigned>(candidateHierarchy.size())});
-              }
-              llvm::sort(dynamicPlans, [&](const RecursiveDynamicPlan &lhs,
-                                           const RecursiveDynamicPlan &rhs) {
-                if (lhs.depth != rhs.depth)
-                  return lhs.depth > rhs.depth;
-                return classSymbols.lookup(lhs.classType).getValue() <
-                       classSymbols.lookup(rhs.classType).getValue();
-              });
-              SmallVector<semantic::SVCallExpressionOp> alternatives;
-              auto addSelection = [&](semantic::SVCallExpressionOp alternative,
-                                      FlatSymbolRefAttr dynamicClass) {
-                SmallVector<Attribute> selections;
-                if (auto existing =
-                        sim::get<sim::metadata::RandomizeNestedPlans>(
-                            alternative))
-                  llvm::append_range(selections, existing);
-                selections.push_back(sim::RandomNestedSelectionAttr::get(
-                    context, field, selectionPathAttr, dynamicClass));
-                sim::set<sim::metadata::RandomizeNestedPlans>(
-                    alternative, builder.getArrayAttr(selections));
-              };
-              for (const RecursiveDynamicPlan &plan : dynamicPlans) {
-                auto alternative =
-                    cast<semantic::SVCallExpressionOp>(call->clone());
-                addSelection(
-                    alternative,
-                    FlatSymbolRefAttr::get(
-                        context,
-                        classSymbols.lookup(plan.classType).getValue()));
-                alternatives.push_back(alternative);
-              }
-              auto nullAlternative =
-                  cast<semantic::SVCallExpressionOp>(call->clone());
-              addSelection(nullAlternative, {});
-              alternatives.push_back(nullAlternative);
-              OpBuilder alternativeBuilder =
-                  OpBuilder::atBlockEnd(&call->getRegion(0).front());
-              for (semantic::SVCallExpressionOp alternative : alternatives) {
-                alternativeBuilder.insert(alternative);
-                freezeRandomizeContract(alternative);
+                if (*hasBehavior)
+                  behavioral.push_back(candidate);
               }
               // The dispatched object's path: intermediate steps name their
               // concrete class, the final field only its declared type.
-              auto step = [&](FlatSymbolRefAttr stepField, Type storage,
-                              Type concrete) -> Attribute {
-                return sim::RandomObjectStepAttr::get(
-                    context, stepField, cast<sim::ClassHandleType>(storage),
-                    cast_if_present<sim::ClassHandleType>(concrete),
-                    std::nullopt, sim::RandomArrayElementAttr{});
-              };
               SmallVector<Attribute> dispatchPath{
-                  step(field, objectType, rootNestedConcreteType)};
+                  dispatchStep(slot, objectType, rootNestedConcreteType)};
               for (const RandomObjectPathElement &element : path)
-                dispatchPath.push_back(step(element.field, element.storageType,
-                                            element.concreteType));
-              dispatchPath.push_back(step(edgeField, edgeStorageType, {}));
-              sim::mark<sim::metadata::RandomizeNestedDispatch>(call);
-              sim::set<sim::metadata::RandomizeNestedDispatchField>(call,
-                                                                    field);
-              sim::set<sim::metadata::RandomizeNestedDispatchStorageType>(
-                  call, TypeAttr::get(objectType));
-              sim::set<sim::metadata::RandomizeNestedDispatchPath>(
-                  call, builder.getArrayAttr(dispatchPath));
-              sim::set<sim::metadata::RandomizeNestedDispatchSelectionPath>(
-                  call, selectionPathAttr);
-              sim::set<sim::metadata::RandomReceiverIndex>(
-                  call, builder.getI32IntegerAttr(receiverIndex));
-              if (explicitPropertyList) {
-                for (Operation *argument : explicitPropertyArguments)
-                  argument->erase();
-                call->setAttr("argument_count", builder.getI64IntegerAttr(1));
-                call->setAttr("defaulted_arguments",
-                              builder.getDenseI64ArrayAttr({0}));
-              }
-              recursiveDispatchCreated = true;
+                dispatchPath.push_back(dispatchStep(
+                    element.slot, element.storageType, element.concreteType));
+              dispatchPath.push_back(
+                  dispatchStep(edgeSlot, edgeStorageType, {}));
+              recursiveDispatchCreated = succeeded(dispatchNestedObject(
+                  slot.field, objectType, selectionPathAttr,
+                  builder.getArrayAttr(dispatchPath), behavioral,
+                  getSemanticLocation(edgeProperty)));
               return failure();
             }
             if (selectedPlan && !selectedPlan.getTarget())
@@ -1784,9 +1815,9 @@ bool DesignPreparation::freezeRandomizeContract(
                     static_cast<unsigned>(std::distance(path.begin(), alias)) +
                     1;
               }
-              path.push_back({classFieldSymbols.lookup(edgeProperty),
-                              concreteType, edgeStorageType, edgeModeIndex});
-              recursiveAliasGuards.push_back({field, rootNestedConcreteType,
+              path.push_back(
+                  {edgeSlot, concreteType, edgeStorageType, edgeModeIndex});
+              recursiveAliasGuards.push_back({slot, rootNestedConcreteType,
                                               objectType, modeIndex,
                                               std::move(path), aliasDepth});
               return success();
@@ -1838,12 +1869,12 @@ bool DesignPreparation::freezeRandomizeContract(
                     return failure();
                   }
                 }
-            path.push_back({classFieldSymbols.lookup(edgeProperty),
-                            concreteType, edgeStorageType, edgeModeIndex});
+            path.push_back(
+                {edgeSlot, concreteType, edgeStorageType, edgeModeIndex});
             if (!recursiveConstraints.empty() || recursivePreHook ||
                 recursivePostHook) {
               NestedObjectPlan recursivePlan{edgeProperty,
-                                             field,
+                                             slot,
                                              rootNestedConcreteType,
                                              objectType,
                                              recursiveHierarchy,
@@ -1898,7 +1929,7 @@ bool DesignPreparation::freezeRandomizeContract(
                     containerProperties.push_back(
                         {recursiveProperty,
                          classFieldSymbols.lookup(recursiveProperty),
-                         *recursiveType, elementType, 0, modeIndex, field,
+                         *recursiveType, elementType, 0, modeIndex, slot,
                          rootNestedConcreteType, objectType, leafModeIndex,
                          path, true});
                     continue;
@@ -1915,17 +1946,23 @@ bool DesignPreparation::freezeRandomizeContract(
                       {recursiveProperty,
                        classFieldSymbols.lookup(recursiveProperty),
                        *recursiveType, elementType, *elementWidth, modeIndex,
-                       field, rootNestedConcreteType, objectType, leafModeIndex,
+                       slot, rootNestedConcreteType, objectType, leafModeIndex,
                        path});
                   continue;
                 }
-                if (isa<sim::ClassHandleType>(*recursiveType)) {
+                auto childSlots =
+                    getObjectSlots(recursiveProperty, *recursiveType);
+                if (failed(childSlots))
+                  return failure();
+                for (const RandomObjectSlot &childSlot : *childSlots)
                   if (failed(collectRecursiveObject(
-                          recursiveProperty, *recursiveType, leafModeIndex,
-                          path, ancestors)))
+                          recursiveProperty, childSlot,
+                          childSlot.element ? childSlot.element.getHandleType()
+                                            : *recursiveType,
+                          leafModeIndex, path, ancestors)))
                     return failure();
+                if (!childSlots->empty())
                   continue;
-                }
                 std::optional<unsigned> width =
                     getRandomPropertyWidth(*recursiveType);
                 if (!width || *width == 0) {
@@ -1950,7 +1987,7 @@ bool DesignPreparation::freezeRandomizeContract(
                      {},
                      0,
                      false,
-                     field,
+                     slot,
                      rootNestedConcreteType,
                      objectType,
                      leafModeIndex,
@@ -2049,7 +2086,7 @@ bool DesignPreparation::freezeRandomizeContract(
                        elementType,
                        0,
                        modeIndex,
-                       field,
+                       slot,
                        sim::ClassHandleType::get(
                            context,
                            FlatSymbolRefAttr::get(
@@ -2078,7 +2115,7 @@ bool DesignPreparation::freezeRandomizeContract(
                 }
                 containerProperties.push_back(
                     {nestedProperty, classFieldSymbols.lookup(nestedProperty),
-                     *nestedType, elementType, *elementWidth, modeIndex, field,
+                     *nestedType, elementType, *elementWidth, modeIndex, slot,
                      sim::ClassHandleType::get(
                          context,
                          FlatSymbolRefAttr::get(
@@ -2088,8 +2125,16 @@ bool DesignPreparation::freezeRandomizeContract(
                      objectType, childModeIndex});
                 continue;
               }
-              if (succeeded(nestedType) && semanticNestedType &&
-                  isa<sim::ClassHandleType>(*nestedType)) {
+              SmallVector<RandomObjectSlot> nestedSlots;
+              if (succeeded(nestedType) && semanticNestedType) {
+                auto slots = getObjectSlots(nestedProperty, *nestedType);
+                if (failed(slots)) {
+                  unsupportedNestedSemantics = true;
+                  continue;
+                }
+                nestedSlots = std::move(*slots);
+              }
+              if (!nestedSlots.empty()) {
                 if (nestedProperty.getRandMode() ==
                         semantic::SVRandMode::RandC ||
                     nestedProperty.getLifetime() ==
@@ -2098,13 +2143,20 @@ bool DesignPreparation::freezeRandomizeContract(
                       << "recursive rand object handles must be non-static "
                          "rand values";
                   unsupportedNestedSemantics = true;
-                } else if (failed(collectRecursiveObject(
-                               nestedProperty, *nestedType, childModeIndex, {},
-                               nestedAncestors))) {
-                  if (recursiveDispatchCreated)
-                    return true;
-                  unsupportedNestedSemantics = true;
+                  continue;
                 }
+                for (const RandomObjectSlot &nestedSlot : nestedSlots)
+                  if (failed(collectRecursiveObject(
+                          nestedProperty, nestedSlot,
+                          nestedSlot.element
+                              ? nestedSlot.element.getHandleType()
+                              : *nestedType,
+                          childModeIndex, {}, nestedAncestors))) {
+                    if (recursiveDispatchCreated)
+                      return true;
+                    unsupportedNestedSemantics = true;
+                    break;
+                  }
                 continue;
               }
               // Fixed arrays remain rand inside a rand object handle
@@ -2145,7 +2197,7 @@ bool DesignPreparation::freezeRandomizeContract(
                    {},
                    0,
                    false,
-                   field,
+                   slot,
                    sim::ClassHandleType::get(
                        context,
                        FlatSymbolRefAttr::get(
@@ -2165,7 +2217,7 @@ bool DesignPreparation::freezeRandomizeContract(
           }
           NestedObjectPlan nestedPlan{
               property,
-              field,
+              slot,
               sim::ClassHandleType::get(
                   context,
                   FlatSymbolRefAttr::get(
@@ -2183,8 +2235,9 @@ bool DesignPreparation::freezeRandomizeContract(
           nestedObjectPlans.push_back(std::move(nestedPlan));
           if (unsupportedNestedSemantics)
             invalid = true;
-          continue;
         }
+        if (!slots->empty())
+          continue;
         std::optional<unsigned> width = getRandomPropertyWidth(*type);
         if (!width || *width == 0 || (!field && !referencePath)) {
           emitError(getSemanticLocation(property))
@@ -2327,9 +2380,10 @@ bool DesignPreparation::freezeRandomizeContract(
     };
     SmallVector<PathNode> nodes(1);
     for (auto [planIndex, plan] : llvm::enumerate(nestedObjectPlans)) {
-      SmallVector<Attribute> path{plan.field};
+      SmallVector<Attribute> path;
+      plan.slot.appendTo(path);
       for (const RandomObjectPathElement &element : plan.nestedObjectPath)
-        path.push_back(element.field);
+        element.slot.appendTo(path);
       unsigned node = 0;
       for (Attribute step : path) {
         auto [found, inserted] =
@@ -2467,7 +2521,7 @@ bool DesignPreparation::freezeRandomizeContract(
                             property.type,
                             constraintMask,
                             unconditionalConstraint,
-                            property.nestedObjectField,
+                            property.nestedObjectSlot,
                             property.nestedObjectType,
                             property.nestedObjectStorageType,
                             property.nestedModeIndex,
@@ -2504,7 +2558,7 @@ bool DesignPreparation::freezeRandomizeContract(
       recursiveAliasGuards.empty() &&
       llvm::all_of(properties, [](const RandomProperty &property) {
         return property.field && !property.referencePath &&
-               !property.isContainerSize && !property.nestedObjectField &&
+               !property.isContainerSize && !property.nestedObjectSlot &&
                !property.storagePath &&
                !getRandomRealElementType(property.type);
       });
@@ -2561,7 +2615,7 @@ bool DesignPreparation::freezeRandomizeContract(
            llvm::equal(lhs, rhs,
                        [](const RandomObjectPathElement &left,
                           const RandomObjectPathElement &right) {
-                         return left.field == right.field &&
+                         return left.slot == right.slot &&
                                 left.concreteType == right.concreteType &&
                                 left.storageType == right.storageType;
                        });
@@ -2641,7 +2695,7 @@ bool DesignPreparation::freezeRandomizeContract(
     // both keep their current indices. When each body reads only its own
     // candidate, the per-element solution sets are independent.
     // 18.4 and 18.5.8 (lrm-2023.txt:34423–34426,35141–35157).
-    if (container->inertClassHandles || container->nestedObjectField ||
+    if (container->inertClassHandles || container->nestedObjectSlot ||
         !container->field)
       return false;
     Operation *source = container->source;
@@ -2904,10 +2958,10 @@ bool DesignPreparation::freezeRandomizeContract(
         SymbolTable::getSymbolAttrName());
     auto ownsRoot = [&](Operation *root) {
       NestedObjectPlan *owner = getNestedConstraintOwner(root);
-      return owner ? owner->field == size.nestedObjectField &&
+      return owner ? owner->slot == size.nestedObjectSlot &&
                          objectPathsEqual(owner->nestedObjectPath,
                                           size.nestedObjectPath)
-                   : !size.nestedObjectField;
+                   : !size.nestedObjectSlot;
     };
     auto matchesContainerReference = [&](Operation *operand) {
       if (size.storagePath) {
@@ -2993,10 +3047,10 @@ bool DesignPreparation::freezeRandomizeContract(
     // extent. Lowering randomizes those elements through its member path.
     if (elementReferences.empty() && (!size.storagePath || !sizeCall))
       continue;
-    if (!sizeCall && !size.storagePath && !size.nestedObjectField) {
+    if (!sizeCall && !size.storagePath && !size.nestedObjectSlot) {
       auto container =
           llvm::find_if(containerProperties, [&](const auto &entry) {
-            return entry.source == size.source && !entry.nestedObjectField;
+            return entry.source == size.source && !entry.nestedObjectSlot;
           });
       if (container != containerProperties.end() &&
           extractRuntimeElementPlan(container, elementReferences)) {
@@ -3016,10 +3070,10 @@ bool DesignPreparation::freezeRandomizeContract(
     auto bound =
         getBoundedRandomSize(activeRoots, isSizeOperand, referencedConstant);
     if (!bound && sizeCall && softSize && !size.storagePath &&
-        !size.nestedObjectField) {
+        !size.nestedObjectSlot) {
       auto container =
           llvm::find_if(containerProperties, [&](const auto &entry) {
-            return entry.source == size.source && !entry.nestedObjectField &&
+            return entry.source == size.source && !entry.nestedObjectSlot &&
                    !entry.classElement;
           });
       if (container != containerProperties.end() &&
@@ -3121,7 +3175,7 @@ bool DesignPreparation::freezeRandomizeContract(
     llvm::erase_if(
         containerProperties, [&](const RandomContainerProperty &container) {
           return container.source == elements.source &&
-                 container.nestedObjectField == elements.nestedObjectField &&
+                 container.nestedObjectSlot == elements.nestedObjectSlot &&
                  objectPathsEqual(container.nestedObjectPath,
                                   elements.nestedObjectPath);
         });
@@ -3206,30 +3260,30 @@ bool DesignPreparation::freezeRandomizeContract(
         },
         evaluateConstant, builder);
   NestedObjectPlan *randomValueOwner = nullptr;
-  auto getObjectFieldPath = [&](FlatSymbolRefAttr field,
+  auto getObjectFieldPath = [&](const RandomObjectSlot &slot,
                                 ArrayRef<RandomObjectPathElement> path) {
     SmallVector<Attribute> fields;
-    if (field)
-      fields.push_back(field);
+    if (slot)
+      slot.appendTo(fields);
     for (const RandomObjectPathElement &element : path)
-      fields.push_back(element.field);
+      element.slot.appendTo(fields);
     return builder.getArrayAttr(fields);
   };
   ArrayAttr rootObjectPath = builder.getArrayAttr({});
   llvm::DenseMap<NestedObjectPlan *, ArrayAttr> randomOwnerPaths;
   for (NestedObjectPlan &plan : nestedObjectPlans)
     randomOwnerPaths[&plan] =
-        getObjectFieldPath(plan.field, plan.nestedObjectPath);
+        getObjectFieldPath(plan.slot, plan.nestedObjectPath);
   llvm::DenseMap<std::pair<Operation *, ArrayAttr>, unsigned>
       randomValueIndices;
   llvm::SmallPtrSet<Operation *, 16> nestedRandomSources;
   for (auto [index, property] : llvm::enumerate(properties)) {
     if (!property.storagePath && !property.containerElementsOf)
       randomValueIndices[{property.source,
-                          getObjectFieldPath(property.nestedObjectField,
+                          getObjectFieldPath(property.nestedObjectSlot,
                                              property.nestedObjectPath)}] =
           index;
-    if (property.nestedObjectField)
+    if (property.nestedObjectSlot)
       nestedRandomSources.insert(property.source);
   }
   auto getRandomPropertyIndex =
@@ -3269,6 +3323,16 @@ bool DesignPreparation::freezeRandomizeContract(
     Operation *rootSource = nullptr;
     bool rootReceiver = false;
     while (address) {
+      SmallVector<int64_t> indices;
+      while (isa<semantic::SVElementSelectExpressionOp>(address)) {
+        auto parts = getChildren(address);
+        std::optional<llvm::APSInt> index =
+            parts.size() == 2 ? evaluateConstant(parts.back()) : std::nullopt;
+        if (!index || !index->isSignedIntN(64))
+          return std::nullopt;
+        indices.insert(indices.begin(), index->getSExtValue());
+        address = parts.front();
+      }
       auto reference =
           address->getAttrOfType<SymbolRefAttr>("referenced_symbol");
       auto symbol = reference
@@ -3301,6 +3365,14 @@ bool DesignPreparation::freezeRandomizeContract(
       FlatSymbolRefAttr field = classFieldSymbols.lookup(property);
       if (!field)
         return std::nullopt;
+      if (!indices.empty()) {
+        FailureOr<Type> type = getNormalizedSemanticType(property);
+        auto element = succeeded(type) ? getRandomArrayElement(*type, indices)
+                                       : sim::RandomArrayElementAttr{};
+        if (!element)
+          return std::nullopt;
+        reversedFields.push_back(element);
+      }
       reversedFields.push_back(field);
       rootSource = property;
       if (!isa<semantic::SVMemberAccessExpressionOp>(address))
@@ -3332,6 +3404,27 @@ bool DesignPreparation::freezeRandomizeContract(
                : std::nullopt;
   };
 
+  // Whether a member access reads through an object that the enclosing
+  // dispatch found to be null, or an element that an array does not have.
+  // Such a read is an evaluation error like that of a null state handle.
+  auto readsNoObject = [&](Operation *expression) {
+    auto member = getMemberSourceAndOwner(expression);
+    auto plans = sim::get<sim::metadata::RandomizeNestedPlans>(call);
+    if (member && plans)
+      return llvm::any_of(
+          plans.getAsRange<sim::RandomNestedSelectionAttr>(),
+          [&](sim::RandomNestedSelectionAttr plan) {
+            ArrayRef<Attribute> path = member->second.getValue();
+            Attribute field = plan.getField();
+            ArrayRef<Attribute> selected = plan.getPath()
+                                               ? plan.getPath().getValue()
+                                               : ArrayRef<Attribute>(field);
+            return !plan.getTarget() && path.size() >= selected.size() &&
+                   path.take_front(selected.size()) == selected;
+          });
+    return !member && selectsMissingElement(expression, evaluateConstant);
+  };
+
   SmallVector<uint64_t> randomPropertyWidths;
   for (const RandomProperty &property : properties)
     randomPropertyWidths.push_back(property.width);
@@ -3345,7 +3438,7 @@ bool DesignPreparation::freezeRandomizeContract(
   for (auto [index, property] : llvm::enumerate(properties))
     if (property.storagePath && !property.containerElementsOf) {
       structureValueIndices[{property.source,
-                             getObjectFieldPath(property.nestedObjectField,
+                             getObjectFieldPath(property.nestedObjectSlot,
                                                 property.nestedObjectPath),
                              property.storagePath}] = index;
       if (auto source =
@@ -3411,6 +3504,36 @@ bool DesignPreparation::freezeRandomizeContract(
         });
   };
 
+  if (!objectArrays.empty()) {
+    auto symbolOf = [&](Operation *node) -> Operation * {
+      auto symbol = node->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      return symbol ? semanticSymbols.lookup(symbol.getLeafReference())
+                    : nullptr;
+    };
+    for (Operation *root : constraintRoots) {
+      randomValueOwner = getNestedConstraintOwner(root);
+      if (failed(expandRandomObjectSelections(
+              root,
+              [&](Operation *node) {
+                return objectArrays.contains(symbolOf(node));
+              },
+              [&](Operation *node) {
+                return nestedRandomSources.contains(symbolOf(node));
+              },
+              [&](Operation *node) {
+                Operation *symbol = symbolOf(node);
+                return symbol &&
+                       (getNestedMemberIndex(node) ||
+                        getStructureMemberIndex(node) ||
+                        (!isa<semantic::SVMemberAccessExpressionOp>(node) &&
+                         getRandomPropertyIndex(symbol)));
+              },
+              evaluateConstant, builder))) {
+        invalid = true;
+        return true;
+      }
+    }
+  }
   for (Operation *root : constraintRoots) {
     randomValueOwner = getNestedConstraintOwner(root);
     if (randomValueOwner)
@@ -3423,7 +3546,7 @@ bool DesignPreparation::freezeRandomizeContract(
                         : semanticSymbols.end();
       if (source == semanticSymbols.end() ||
           !nestedRandomSources.contains(source->second) ||
-          getNestedMemberIndex(expression) ||
+          getNestedMemberIndex(expression) || readsNoObject(expression) ||
           (!isa<semantic::SVMemberAccessExpressionOp>(expression) &&
            getRandomPropertyIndex(source->second)))
         return;
@@ -3737,9 +3860,9 @@ bool DesignPreparation::freezeRandomizeContract(
           context, property.containerType, property.sizeConstraintMask,
           property.hasUnconditionalSizeConstraint);
     sim::RandomNestedObjectAttr nested;
-    if (property.nestedObjectField)
+    if (property.nestedObjectSlot)
       nested =
-          nestedObject(property.nestedObjectField, property.nestedObjectType,
+          nestedObject(property.nestedObjectSlot, property.nestedObjectType,
                        property.nestedObjectStorageType,
                        property.nestedModeIndex, property.nestedObjectPath);
     sim::RandomMemberStorageAttr member;
@@ -3812,9 +3935,9 @@ bool DesignPreparation::freezeRandomizeContract(
   SmallVector<Attribute> containerPropertyAttrs;
   for (const RandomContainerProperty &property : containerProperties) {
     sim::RandomNestedObjectAttr nested;
-    if (property.nestedObjectField)
+    if (property.nestedObjectSlot)
       nested =
-          nestedObject(property.nestedObjectField, property.nestedObjectType,
+          nestedObject(property.nestedObjectSlot, property.nestedObjectType,
                        property.nestedObjectStorageType,
                        property.nestedModeIndex, property.nestedObjectPath);
     containerPropertyAttrs.push_back(sim::RandomContainerAttr::get(
@@ -3832,7 +3955,7 @@ bool DesignPreparation::freezeRandomizeContract(
                                  plan.globalConstraintIndices.end());
     nestedConstraintModeAttrs.push_back(sim::RandomNestedConstraintsAttr::get(
         context,
-        nestedObject(plan.field, plan.concreteType, plan.storageType,
+        nestedObject(plan.slot, plan.concreteType, plan.storageType,
                      plan.outerModeIndex, plan.nestedObjectPath),
         builder.getDenseI64ArrayAttr(indices)));
   }
@@ -3860,7 +3983,7 @@ bool DesignPreparation::freezeRandomizeContract(
     };
     nestedHookAttrs.push_back(sim::RandomNestedHooksAttr::get(
         context,
-        nestedObject(plan.field, plan.concreteType, plan.storageType,
+        nestedObject(plan.slot, plan.concreteType, plan.storageType,
                      plan.outerModeIndex, plan.nestedObjectPath),
         hookAttr(plan.preHook), hookAttr(plan.postHook)));
   }
@@ -3870,7 +3993,7 @@ bool DesignPreparation::freezeRandomizeContract(
   for (const RecursiveAliasGuard &guard : recursiveAliasGuards)
     recursiveAliasGuardAttrs.push_back(sim::RandomAliasGuardAttr::get(
         context,
-        nestedObject(guard.field, guard.concreteType, guard.storageType,
+        nestedObject(guard.slot, guard.concreteType, guard.storageType,
                      guard.outerModeIndex, guard.path),
         guard.aliasDepth));
   sim::set<sim::metadata::RandomRecursiveAliasGuards>(
@@ -3964,7 +4087,9 @@ bool DesignPreparation::freezeRandomizeContract(
                    llvm::is_contained(frozenNestedOwner->hierarchy,
                                       getOwningClass(property))))) {
         sim::set<sim::metadata::RandomNestedStateField>(
-            nested, frozenNestedOwner->field);
+            nested, frozenNestedOwner->slot.field);
+        if (auto element = frozenNestedOwner->slot.element)
+          sim::set<sim::metadata::RandomNestedStateElement>(nested, element);
         sim::set<sim::metadata::RandomNestedStateConcreteType>(
             nested, TypeAttr::get(frozenNestedOwner->concreteType));
         sim::set<sim::metadata::RandomNestedStateStorageType>(
@@ -3974,10 +4099,10 @@ bool DesignPreparation::freezeRandomizeContract(
           for (const RandomObjectPathElement &element :
                frozenNestedOwner->nestedObjectPath)
             path.push_back(sim::RandomObjectStepAttr::get(
-                context, element.field,
+                context, element.slot.field,
                 cast<sim::ClassHandleType>(element.storageType),
                 cast<sim::ClassHandleType>(element.concreteType), std::nullopt,
-                sim::RandomArrayElementAttr{}));
+                element.slot.element));
           sim::set<sim::metadata::RandomNestedStatePath>(
               nested, builder.getArrayAttr(path));
         }

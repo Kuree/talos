@@ -410,7 +410,8 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
     FailureOr<Value> propertyValue = [&]() -> FailureOr<Value> {
       if (property.nestedObjectReference) {
         FailureOr<Value> loadedObject =
-            unit.loadReference(property.nestedObjectReference, location);
+            unit.loadRandomObject(property.nestedObjectReference,
+                                  property.nestedObjectSlot, location);
         if (failed(loadedObject))
           return failure();
         Value isNull = sim::SimManagedIsNullOp::create(
@@ -471,13 +472,8 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
                                                     pathEnabled, edgeEnabled)
                                   .getResult()
                             : edgeEnabled;
-          Type edgeReferenceType = sim::ManagedRefType::get(
-              function.getContext(), element.storageType,
-              concreteType.getClassName());
-          Value edgeReference = sim::SimClassFieldRefOp::create(
-              builder, location, edgeReferenceType, object, element.field);
-          FailureOr<Value> loadedEdge =
-              unit.loadReference(edgeReference, location);
+          FailureOr<Value> loadedEdge = unit.loadRandomObject(
+              object, element.slot, element.storageType, location);
           if (failed(loadedEdge))
             return failure();
           Value edgeNull = sim::SimManagedIsNullOp::create(
@@ -1010,13 +1006,13 @@ LogicalResult RandomizeLowering::planOrdering() {
         includeCyclicBits(property.width, propertyOffsets[index],
                           propertyEnabled[index]);
   auto sameObjectOccurrence = [](const Property &left, const Property &right) {
-    if (left.nestedObjectRootField != right.nestedObjectRootField ||
+    if (left.nestedObjectSlot != right.nestedObjectSlot ||
         left.nestedObjectPath.size() != right.nestedObjectPath.size())
       return false;
     return llvm::equal(left.nestedObjectPath, right.nestedObjectPath,
                        [](const ObjectPathElement &leftElement,
                           const ObjectPathElement &rightElement) {
-                         return leftElement.field == rightElement.field;
+                         return leftElement.slot == rightElement.slot;
                        });
   };
   auto objectOwnerType = [](const Property &property) {
@@ -1030,8 +1026,7 @@ LogicalResult RandomizeLowering::planOrdering() {
     for (auto [relativeRightIndex, right] :
          llvm::enumerate(ArrayRef(planned).drop_front(leftIndex + 1))) {
       unsigned rightIndex = leftIndex + 1 + relativeRightIndex;
-      if (!right.nestedObjectReference ||
-          left.nestedField != right.nestedField ||
+      if (!right.nestedObjectReference || left.nestedField != right.nestedField ||
           objectOwnerType(left) != objectOwnerType(right) ||
           sameObjectOccurrence(left, right))
         continue;

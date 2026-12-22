@@ -1348,6 +1348,42 @@ FailureOr<Value> UnitLowering::loadReference(Value reference,
   return readElementOrDefault(reference, *loaded, location);
 }
 
+Value UnitLowering::randomObjectReference(Value owner,
+                                          const RandomObjectSlot &slot,
+                                          Type storageType, Location location) {
+  auto ownerType = cast<sim::ClassHandleType>(owner.getType());
+  Type fieldType = slot.element ? slot.element.getType() : storageType;
+  return sim::SimClassFieldRefOp::create(
+      builder, location,
+      sim::ManagedRefType::get(function.getContext(), fieldType,
+                               ownerType.getClassName()),
+      owner, slot.field);
+}
+
+FailureOr<Value> UnitLowering::loadRandomObject(Value reference,
+                                                const RandomObjectSlot &slot,
+                                                Location location) {
+  FailureOr<Value> loaded = loadReference(reference, location);
+  if (failed(loaded) || !slot.element)
+    return loaded;
+  Value object = *loaded;
+  for (int64_t ordinal : slot.element.getOrdinals().asArrayRef())
+    object = sim::SimAggregateExtractOp::create(
+        builder, location,
+        sim::getAggregateElementType(object.getType(), ordinal), object,
+        builder.getI64IntegerAttr(ordinal));
+  return object;
+}
+
+FailureOr<Value> UnitLowering::loadRandomObject(Value owner,
+                                                const RandomObjectSlot &slot,
+                                                Type storageType,
+                                                Location location) {
+  return loadRandomObject(
+      randomObjectReference(owner, slot, storageType, location), slot,
+      location);
+}
+
 FailureOr<Value> UnitLowering::loadStorage(Value reference, Location location) {
   if (auto type = dyn_cast<sim::RefType>(reference.getType())) {
     if (sampleAssertionValues && isSampledReference(reference) &&

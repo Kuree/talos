@@ -281,6 +281,12 @@ private:
                   llvm::ArrayRef<semantic::SVClassTypeOp> randomized,
                   mlir::Operation *randomizedObject);
   bool freezeRandomizeContract(semantic::SVCallExpressionOp call);
+  /// Count the plans that a dispatch of the current randomize() call on the
+  /// class of the object at `path` adds. Fails above maxArrayAlternatives if
+  /// an element of an array of objects multiplies them.
+  mlir::LogicalResult countArrayAlternatives(mlir::ArrayAttr path,
+                                             uint64_t alternatives,
+                                             mlir::Location location);
   bool freezeRandModeContract(semantic::SVCallExpressionOp call);
   bool freezeConstraintModeContract(semantic::SVCallExpressionOp call);
   bool freezeObjectRandomDispatch(semantic::SVCallExpressionOp call);
@@ -445,6 +451,10 @@ private:
   llvm::DenseSet<mlir::Type> ambiguousFrozenEnumDomains;
   static constexpr size_t maxRandomDomainPatterns = 4096;
   llvm::DenseMap<mlir::Operation *, bool> randomizationBehaviorCache;
+  /// Each plan is compiled on its own.
+  static constexpr uint64_t maxArrayAlternatives = 256;
+  uint64_t randomizeAlternativeCount = 0;
+  bool randomizeAlternativesRefused = false;
 
   // Capture sets and call contracts.
   PreparedCaptures preparedCaptures;

@@ -207,11 +207,8 @@ FailureOr<Value> RandomizeLowering::lowerNestedDispatch() {
         emitError(location) << "nested randomize dispatch path is malformed";
         return failure();
       }
-      Type referenceType = sim::ManagedRefType::get(
-          function.getContext(), step.getStorage(), ownerType.getClassName());
-      Value reference = sim::SimClassFieldRefOp::create(
-          builder, location, referenceType, owner, pathField);
-      FailureOr<Value> loaded = unit.loadReference(reference, location);
+      FailureOr<Value> loaded = unit.loadRandomObject(
+          owner, RandomObjectSlot(step), step.getStorage(), location);
       if (failed(loaded))
         return failure();
       if (isTarget) {

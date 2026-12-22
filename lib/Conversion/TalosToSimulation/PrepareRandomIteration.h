@@ -141,6 +141,25 @@ void replaceInvalidRandomContainerReads(
     llvm::function_ref<std::optional<llvm::APSInt>(mlir::Operation *)> evaluate,
     mlir::Builder &builder);
 
+/// Whether the path of a member access selects an element at a constant index
+/// that a fixed array does not have. The read is an evaluation error.
+bool selectsMissingElement(
+    mlir::Operation *member,
+    llvm::function_ref<std::optional<llvm::APSInt>(mlir::Operation *)>
+        evaluate);
+
+/// Replace each read of a random member through an element of an array of
+/// random objects at a state index, as in m[k].v, by a conditional expression
+/// that selects among the elements, so that every read names one object. An
+/// index out of range reads an element that the array does not have.
+mlir::LogicalResult expandRandomObjectSelections(
+    mlir::Operation *root,
+    llvm::function_ref<bool(mlir::Operation *)> isObjectArray,
+    llvm::function_ref<bool(mlir::Operation *)> isRandomMember,
+    llvm::function_ref<bool(mlir::Operation *)> isRandomRead,
+    llvm::function_ref<std::optional<llvm::APSInt>(mlir::Operation *)> evaluate,
+    mlir::Builder &builder);
+
 } // namespace talos::simlowering
 
 #endif

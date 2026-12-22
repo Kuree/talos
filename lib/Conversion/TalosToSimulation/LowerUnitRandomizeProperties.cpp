@@ -133,7 +133,7 @@ LogicalResult RandomizeLowering::parseNestedObjectPath(
       emitError(location) << "nested random-object path has no rand_mode field";
       return failure();
     }
-    path.push_back({step.getField(), concreteType, step.getStorage(),
+    path.push_back({RandomObjectSlot(step), concreteType, step.getStorage(),
                     *modeIndex, modeField});
   }
   return success();
@@ -160,8 +160,8 @@ LogicalResult RandomizeLowering::planProperties() {
         property.getContainerElements();
     sim::RandomNestedObjectAttr nested = property.getNested();
     bool isNestedObject = static_cast<bool>(nested);
-    FlatSymbolRefAttr nestedObjectField =
-        nested ? nested.getField() : FlatSymbolRefAttr{};
+    RandomObjectSlot nestedObjectSlot =
+        nested ? RandomObjectSlot(nested) : RandomObjectSlot{};
     uint64_t width = property.getWidth();
     if (width > UINT32_MAX - plannedWidth) {
       emitError(location)
@@ -203,11 +203,8 @@ LogicalResult RandomizeLowering::planProperties() {
     Value nestedObjectReference;
     FlatSymbolRefAttr nestedModeField;
     if (isNestedObject) {
-      Type objectReferenceType =
-          sim::ManagedRefType::get(function.getContext(), nested.getStorage(),
-                                   objectType.getClassName());
-      nestedObjectReference = sim::SimClassFieldRefOp::create(
-          builder, location, objectReferenceType, receiver, nestedObjectField);
+      nestedObjectReference = unit.randomObjectReference(
+          receiver, nestedObjectSlot, nested.getStorage(), location);
       auto nestedDeclaration =
           unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
               function, nested.getConcrete().getClassName());
@@ -449,7 +446,7 @@ LogicalResult RandomizeLowering::planProperties() {
          randomModeStorage,
          std::move(propertyDomains),
          std::move(nestedObjectPath),
-         nestedObjectField,
+         nestedObjectSlot,
          {}});
     planned.back().elementModeReference = elementModeReference;
     planned.back().nestedElementModeField = nestedElementModeField;
@@ -492,8 +489,8 @@ LogicalResult RandomizeLowering::planProperties() {
        containerProperties.getAsRange<sim::RandomContainerAttr>()) {
     FlatSymbolRefAttr field = property.getField();
     sim::RandomNestedObjectAttr nested = property.getNested();
-    FlatSymbolRefAttr nestedObjectField =
-        nested ? nested.getField() : FlatSymbolRefAttr{};
+    RandomObjectSlot nestedObjectSlot =
+        nested ? RandomObjectSlot(nested) : RandomObjectSlot{};
     bool inertClassHandles = property.getInertClassHandles();
     bool isNestedObject = static_cast<bool>(nested);
     Type containerElementType;
@@ -516,11 +513,8 @@ LogicalResult RandomizeLowering::planProperties() {
     Value nestedObjectReference;
     FlatSymbolRefAttr nestedModeField;
     if (isNestedObject) {
-      Type objectReferenceType =
-          sim::ManagedRefType::get(function.getContext(), nested.getStorage(),
-                                   objectType.getClassName());
-      nestedObjectReference = sim::SimClassFieldRefOp::create(
-          builder, location, objectReferenceType, receiver, nestedObjectField);
+      nestedObjectReference = unit.randomObjectReference(
+          receiver, nestedObjectSlot, nested.getStorage(), location);
       auto nestedDeclaration =
           unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
               function, nested.getConcrete().getClassName());
@@ -554,7 +548,7 @@ LogicalResult RandomizeLowering::planProperties() {
          property.getModeIndex(), reference, nestedObjectReference,
          nested ? Type(nested.getConcrete()) : Type{}, field,
          nested ? nested.getOuterModeIndex() : 0, nestedModeField,
-         std::move(nestedObjectPath), inertClassHandles, nestedObjectField});
+         std::move(nestedObjectPath), inertClassHandles, nestedObjectSlot});
   }
   // An unconstrained container member randomizes the elements of its
   // existing value (18.4, lrm-2023.txt:34401–34405). Its size property is
@@ -594,13 +588,13 @@ LogicalResult RandomizeLowering::planProperties() {
   containerNeedsIdentity = SmallVector<bool>(plannedContainers.size(), false);
   auto sameContainerOccurrence = [](const ContainerProperty &left,
                                     const ContainerProperty &right) {
-    if (left.nestedObjectRootField != right.nestedObjectRootField ||
+    if (left.nestedObjectSlot != right.nestedObjectSlot ||
         left.nestedObjectPath.size() != right.nestedObjectPath.size())
       return false;
     return llvm::equal(left.nestedObjectPath, right.nestedObjectPath,
                        [](const ObjectPathElement &leftElement,
                           const ObjectPathElement &rightElement) {
-                         return leftElement.field == rightElement.field;
+                         return leftElement.slot == rightElement.slot;
                        });
   };
   for (auto [leftIndex, left] : llvm::enumerate(plannedContainers)) {
@@ -740,7 +734,6 @@ LogicalResult RandomizeLowering::planNestedObjects() {
   for (auto guard :
        recursiveAliasGuards.getAsRange<sim::RandomAliasGuardAttr>()) {
     sim::RandomNestedObjectAttr nested = guard.getObject();
-    FlatSymbolRefAttr field = nested.getField();
     sim::ClassHandleType rootConcreteType = nested.getConcrete();
     SmallVector<ObjectPathElement> path;
     if (failed(parseNestedObjectPath(nested.getPath(), path)))
@@ -764,11 +757,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
       return failure();
     }
 
-    Type rootReferenceType = sim::ManagedRefType::get(
-        function.getContext(), nested.getStorage(), objectType.getClassName());
-    Value rootReference = sim::SimClassFieldRefOp::create(
-        builder, location, rootReferenceType, receiver, field);
-    FailureOr<Value> loadedRoot = unit.loadReference(rootReference, location);
+    FailureOr<Value> loadedRoot = unit.loadRandomObject(
+        receiver, RandomObjectSlot(nested), nested.getStorage(), location);
     if (failed(loadedRoot))
       return failure();
     Value rootNull = sim::SimManagedIsNullOp::create(
@@ -812,12 +802,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
       Value edgeEnabled =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                 edgeModeBit, constant64(0));
-      Type edgeReferenceType =
-          sim::ManagedRefType::get(function.getContext(), element.storageType,
-                                   currentType.getClassName());
-      Value edgeReference = sim::SimClassFieldRefOp::create(
-          builder, location, edgeReferenceType, currentObject, element.field);
-      FailureOr<Value> loadedEdge = unit.loadReference(edgeReference, location);
+      FailureOr<Value> loadedEdge = unit.loadRandomObject(
+          currentObject, element.slot, element.storageType, location);
       if (failed(loadedEdge))
         return failure();
       Value edgeNull = sim::SimManagedIsNullOp::create(
@@ -861,17 +847,12 @@ LogicalResult RandomizeLowering::planNestedObjects() {
   }
   for (auto hooks : nestedHooks.getAsRange<sim::RandomNestedHooksAttr>()) {
     sim::RandomNestedObjectAttr nested = hooks.getObject();
-    FlatSymbolRefAttr field = nested.getField();
     ArrayAttr pathAttr = nested.getPath();
     SmallVector<ObjectPathElement> path;
     if (failed(parseNestedObjectPath(pathAttr, path)))
       return failure();
-    Type objectReferenceType = sim::ManagedRefType::get(
-        function.getContext(), nested.getStorage(), objectType.getClassName());
-    Value objectReference = sim::SimClassFieldRefOp::create(
-        builder, location, objectReferenceType, receiver, field);
-    FailureOr<Value> loadedObject =
-        unit.loadReference(objectReference, location);
+    FailureOr<Value> loadedObject = unit.loadRandomObject(
+        receiver, RandomObjectSlot(nested), nested.getStorage(), location);
     if (failed(loadedObject))
       return failure();
     Value object = *loadedObject;
@@ -945,13 +926,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
         Value edgeEnabled =
             arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                   edgeModeBit, constant64(0));
-        Type edgeReferenceType =
-            sim::ManagedRefType::get(function.getContext(), element.storageType,
-                                     currentType.getClassName());
-        Value edgeReference = sim::SimClassFieldRefOp::create(
-            builder, location, edgeReferenceType, object, element.field);
-        FailureOr<Value> loadedEdge =
-            unit.loadReference(edgeReference, location);
+        FailureOr<Value> loadedEdge = unit.loadRandomObject(
+            object, element.slot, element.storageType, location);
         if (failed(loadedEdge))
           return failure();
         Value edgeNull = sim::SimManagedIsNullOp::create(
@@ -1014,7 +990,6 @@ LogicalResult RandomizeLowering::planNestedObjects() {
   for (auto constraints :
        nestedConstraintModes.getAsRange<sim::RandomNestedConstraintsAttr>()) {
     sim::RandomNestedObjectAttr nested = constraints.getObject();
-    FlatSymbolRefAttr field = nested.getField();
     DenseI64ArrayAttr globalIndices = constraints.getGlobalIndices();
     ArrayAttr pathAttr = nested.getPath();
     if (globalIndices.empty() || globalIndices.size() > 64) {
@@ -1033,12 +1008,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
     SmallVector<ObjectPathElement> path;
     if (failed(parseNestedObjectPath(pathAttr, path)))
       return failure();
-    Type objectReferenceType = sim::ManagedRefType::get(
-        function.getContext(), nested.getStorage(), objectType.getClassName());
-    Value objectReference = sim::SimClassFieldRefOp::create(
-        builder, location, objectReferenceType, receiver, field);
-    FailureOr<Value> loadedObject =
-        unit.loadReference(objectReference, location);
+    FailureOr<Value> loadedObject = unit.loadRandomObject(
+        receiver, RandomObjectSlot(nested), nested.getStorage(), location);
     if (failed(loadedObject))
       return failure();
     Value isNull = sim::SimManagedIsNullOp::create(
@@ -1104,12 +1075,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
       Value edgeDisabled =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                 edgeModeBit, constant64(0));
-      Type edgeReferenceType =
-          sim::ManagedRefType::get(function.getContext(), element.storageType,
-                                   concreteType.getClassName());
-      Value edgeReference = sim::SimClassFieldRefOp::create(
-          builder, location, edgeReferenceType, object, element.field);
-      FailureOr<Value> loadedEdge = unit.loadReference(edgeReference, location);
+      FailureOr<Value> loadedEdge = unit.loadRandomObject(
+          object, element.slot, element.storageType, location);
       if (failed(loadedEdge))
         return failure();
       Value edgeNull = sim::SimManagedIsNullOp::create(

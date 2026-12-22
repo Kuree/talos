@@ -135,7 +135,7 @@ private:
     uint64_t cardinality;
   };
   struct ObjectPathElement {
-    mlir::FlatSymbolRefAttr field;
+    RandomObjectSlot slot;
     mlir::Type concreteType;
     mlir::Type storageType;
     unsigned modeIndex;
@@ -165,7 +165,7 @@ private:
     std::optional<uint64_t> randomModeStorage;
     mlir::SmallVector<PropertyDomain> domains;
     mlir::SmallVector<ObjectPathElement> nestedObjectPath;
-    mlir::FlatSymbolRefAttr nestedObjectRootField;
+    RandomObjectSlot nestedObjectSlot;
     mlir::Value nestedObjectID;
     mlir::Value elementModeReference{};
     mlir::FlatSymbolRefAttr nestedElementModeField{};
@@ -200,7 +200,7 @@ private:
     mlir::FlatSymbolRefAttr nestedModeField;
     mlir::SmallVector<ObjectPathElement> nestedObjectPath;
     bool inertClassHandles;
-    mlir::FlatSymbolRefAttr nestedObjectRootField;
+    RandomObjectSlot nestedObjectSlot;
     std::optional<unsigned> memberSizeProperty = std::nullopt;
   };
   mlir::SmallVector<ContainerProperty> plannedContainers;

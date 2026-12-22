@@ -4,6 +4,7 @@
 #include "Detail.h"
 #include "talos/Dialect/ForeachLoopMetadata.h"
 
+#include "mlir/IR/IRMapping.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -180,6 +181,20 @@ bool isRandomArrayReductionMethod(StringRef method) {
   return getArrayReductionJoiner(method).has_value();
 }
 
+/// A detached semantic node over `children`.
+static Operation *create(StringRef name, Location location, Attribute nodeID,
+                         ArrayRef<NamedAttribute> attributes,
+                         ArrayRef<Operation *> children) {
+  OperationState state(location, name);
+  state.addAttribute("node_id", nodeID);
+  state.addAttributes(attributes);
+  Block *body = new Block();
+  state.addRegion()->push_back(body);
+  for (Operation *child : children)
+    body->push_back(child);
+  return Operation::create(state);
+}
+
 /// Expand the reductions over fixed arrays, or with `shadows`, only those over
 /// the shadowed leading elements of a dynamic array or queue.
 static LogicalResult expandRandomArrayReductions(
@@ -187,18 +202,6 @@ static LogicalResult expandRandomArrayReductions(
     const llvm::DenseMap<Operation *, RandomContainerShadow> *shadows,
     Builder &builder) {
   MLIRContext *context = builder.getContext();
-  auto create = [&](StringRef name, Location location, Attribute nodeID,
-                    ArrayRef<NamedAttribute> attributes,
-                    ArrayRef<Operation *> children) {
-    OperationState state(location, name);
-    state.addAttribute("node_id", nodeID);
-    state.addAttributes(attributes);
-    Block *body = new Block();
-    state.addRegion()->push_back(body);
-    for (Operation *child : children)
-      body->push_back(child);
-    return Operation::create(state);
-  };
   for (Operation *&root : roots) {
     WalkResult result = root->walk<WalkOrder::PostOrder>(
         [&](semantic::SVCallExpressionOp call) {
@@ -1124,18 +1127,6 @@ LogicalResult guardRandomContainerElements(
   MLIRContext *context = builder.getContext();
   Type bitType = semantic::IntegralType::get(context, 1, false, false, 0, 0,
                                              semantic::SVIntegralFlavor::Bit);
-  auto create = [&](StringRef name, Location location, Attribute nodeID,
-                    ArrayRef<NamedAttribute> attributes,
-                    ArrayRef<Operation *> children) {
-    OperationState state(location, name);
-    state.addAttribute("node_id", nodeID);
-    state.addAttributes(attributes);
-    Block *body = new Block();
-    state.addRegion()->push_back(body);
-    for (Operation *child : children)
-      body->push_back(child);
-    return Operation::create(state);
-  };
   // `index < size()` compared as unsigned, so that a negative index is
   // invalid too.
   auto createValidity = [&](Operation *index, Operation *sizeCall,
@@ -1461,6 +1452,178 @@ LogicalResult guardRandomContainerElements(
     body->moveBefore(&implicationBody, implicationBody.end());
   }
   return success();
+}
+
+/// The declared bounds of a fixed unpacked array type.
+static std::optional<std::pair<int64_t, int64_t>> getArrayBounds(Type type) {
+  if (auto array = dyn_cast<semantic::RangedUnpackedArrayType>(type))
+    return std::make_pair(array.getLeft(), array.getRight());
+  if (auto array = dyn_cast<semantic::UnpackedArrayType>(type))
+    return std::make_pair(int64_t{0},
+                          static_cast<int64_t>(array.getSize()) - 1);
+  return std::nullopt;
+}
+
+static bool isPathExpression(Operation *op) {
+  return isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(op);
+}
+
+bool selectsMissingElement(
+    Operation *member,
+    function_ref<std::optional<APSInt>(Operation *)> evaluate) {
+  for (Operation *node = member; isPathExpression(node);
+       node = getChildren(node).front()) {
+    if (node == member || !isa<semantic::SVElementSelectExpressionOp>(node))
+      continue;
+    SmallVector<Operation *> parts = getChildren(node);
+    auto type = parts.front()->getAttrOfType<TypeAttr>("semantic_type");
+    auto bounds = type ? getArrayBounds(type.getValue()) : std::nullopt;
+    std::optional<APSInt> index =
+        bounds && parts.size() == 2 ? evaluate(parts.back()) : std::nullopt;
+    if (index && (*index < std::min(bounds->first, bounds->second) ||
+                  *index > std::max(bounds->first, bounds->second)))
+      return true;
+  }
+  return false;
+}
+
+LogicalResult expandRandomObjectSelections(
+    Operation *root, function_ref<bool(Operation *)> isObjectArray,
+    function_ref<bool(Operation *)> isRandomMember,
+    function_ref<bool(Operation *)> isRandomRead,
+    function_ref<std::optional<APSInt>(Operation *)> evaluate,
+    Builder &builder) {
+  MLIRContext *context = builder.getContext();
+  Type indexType = semantic::IntegralType::get(context, 32, true, false, 31, 0,
+                                               semantic::SVIntegralFlavor::Int);
+  // The read of a member of an element that `select` picks, with every
+  // selection inside that member.
+  auto getMemberRead = [&](Operation *select) -> Operation * {
+    Operation *read = select, *member = nullptr;
+    for (Operation *parent = select->getParentOp();
+         isPathExpression(parent) && getChildren(parent).front() == read;
+         parent = read->getParentOp()) {
+      read = parent;
+      if (isa<semantic::SVMemberAccessExpressionOp>(read))
+        member = isRandomMember(read) ? read : nullptr;
+    }
+    auto type = read->getAttrOfType<TypeAttr>("semantic_type");
+    return member && type && getSemanticPackedWidth(type.getValue()) ? read
+                                                                     : nullptr;
+  };
+  for (;;) {
+    Operation *select = nullptr, *read = nullptr;
+    root->walk([&](semantic::SVElementSelectExpressionOp candidate) {
+      SmallVector<Operation *> parts = getChildren(candidate);
+      Operation *base = parts.front();
+      while (isa<semantic::SVElementSelectExpressionOp>(base))
+        base = getChildren(base).front();
+      if (parts.size() != 2 || !isObjectArray(base) || evaluate(parts.back()))
+        return WalkResult::advance();
+      select = candidate;
+      read = getMemberRead(select);
+      return read ? WalkResult::interrupt() : WalkResult::advance();
+    });
+    if (!read)
+      return success();
+    SmallVector<Operation *> parts = getChildren(select);
+    Operation *index = parts.back();
+    auto sourceType = index->getAttrOfType<TypeAttr>("semantic_type");
+    auto arrayType = parts.front()->getAttrOfType<TypeAttr>("semantic_type");
+    auto bounds =
+        arrayType ? getArrayBounds(arrayType.getValue()) : std::nullopt;
+    std::optional<uint64_t> indexWidth =
+        sourceType ? getSemanticPackedWidth(sourceType.getValue())
+                   : std::nullopt;
+    if (!bounds || !indexWidth) {
+      emitError(getSemanticLocation(select))
+          << "the index of an array of random objects must be integral";
+      return failure();
+    }
+    // The index of a constrained element is a constant, a loop variable or a
+    // state variable (18.4).
+    if (index
+            ->walk([&](Operation *node) {
+              return isRandomRead(node) ? WalkResult::interrupt()
+                                        : WalkResult::advance();
+            })
+            .wasInterrupted()) {
+      emitError(getSemanticLocation(select))
+          << "the index of an array of random objects in a constraint cannot "
+             "depend on a random variable";
+      return failure();
+    }
+    Location location = read->getLoc();
+    Attribute nodeID = read->getAttr("node_id");
+    auto literal = [&](int64_t value) {
+      return create(
+          semantic::SVIntegerLiteralOp::getOperationName(), location, nodeID,
+          {builder.getNamedAttr("semantic_type", TypeAttr::get(indexType)),
+           builder.getNamedAttr("is_signed", builder.getBoolAttr(true)),
+           builder.getNamedAttr("constant_value",
+                                builder.getStringAttr(std::to_string(value)))},
+          {});
+    };
+    auto readElement = [&](int64_t value) {
+      IRMapping mapping;
+      Operation *element = read->clone(mapping);
+      SmallVector<Operation *> selected =
+          getChildren(mapping.lookup(static_cast<Operation *>(select)));
+      selected.back()->erase();
+      selected.front()->getBlock()->push_back(literal(value));
+      return element;
+    };
+    // Compare in a signed type that holds every index and every bound.
+    bool fourState = isFourStateSemanticType(sourceType.getValue());
+    unsigned width = std::max<uint64_t>(65, *indexWidth + 1);
+    auto flavor = fourState ? semantic::SVIntegralFlavor::Logic
+                            : semantic::SVIntegralFlavor::Bit;
+    Type compareType = semantic::IntegralType::get(
+        context, width, true, fourState, width - 1, 0, flavor);
+    Type bitType =
+        semantic::IntegralType::get(context, 1, false, fourState, 0, 0, flavor);
+    auto convert = [&](Operation *value) {
+      return create(
+          semantic::SVConversionExpressionOp::getOperationName(), location,
+          nodeID,
+          {builder.getNamedAttr("semantic_type", TypeAttr::get(compareType)),
+           builder.getNamedAttr("is_signed", builder.getBoolAttr(true)),
+           builder.getNamedAttr("is_implicit", builder.getBoolAttr(true))},
+          {value});
+    };
+    auto [low, high] = std::minmax(bounds->first, bounds->second);
+    // No element has the last index, whose read is an evaluation error.
+    Operation *selected = readElement(high + 1);
+    for (int64_t value = high; value >= low; --value) {
+      Operation *matches = create(
+          semantic::SVBinaryExpressionOp::getOperationName(), location, nodeID,
+          {builder.getNamedAttr("semantic_type", TypeAttr::get(bitType)),
+           builder.getNamedAttr("is_signed", builder.getBoolAttr(false)),
+           builder.getNamedAttr(
+               "operator_kind",
+               semantic::SVBinaryOperatorAttr::get(
+                   context, semantic::SVBinaryOperator::Equality))},
+          {convert(index->clone()), convert(literal(value))});
+      selected = create(
+          semantic::SVConditionalExpressionOp::getOperationName(), location,
+          nodeID,
+          {builder.getNamedAttr("semantic_type",
+                                read->getAttr("semantic_type")),
+           builder.getNamedAttr(
+               "is_signed",
+               builder.getBoolAttr(isSignedSemanticType(
+                   read->getAttrOfType<TypeAttr>("semantic_type").getValue()))),
+           builder.getNamedAttr("condition_count",
+                                builder.getI64IntegerAttr(1)),
+           builder.getNamedAttr("condition_pattern_flags",
+                                builder.getDenseI64ArrayAttr({0}))},
+          {matches, readElement(value), selected});
+    }
+    read->getBlock()->getOperations().insert(read->getIterator(), selected);
+    read->erase();
+  }
 }
 
 void replaceInvalidRandomContainerReads(

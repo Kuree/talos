@@ -3,6 +3,7 @@
 #ifndef TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPARERANDOMFUNCTIONS_H
 #define TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPARERANDOMFUNCTIONS_H
 
+#include "Detail.h"
 #include "mlir/IR/Builders.h"
 #include "talos/Dialect/Talos/TalosOps.h"
 #include "llvm/ADT/DenseMap.h"
@@ -59,6 +60,46 @@ getRandomSelectionWindow(mlir::Operation *selection);
 
 /// The IEEE scalar leaf of a real property or fixed unpacked real array.
 mlir::FloatType getRandomRealElementType(mlir::Type type);
+
+/// Where an object holds the handle of a random object that it contains: a
+/// class field, or one element of a field that is a fixed-size array (18.4).
+struct RandomObjectSlot {
+  mlir::FlatSymbolRefAttr field;
+  sim::RandomArrayElementAttr element{};
+
+  RandomObjectSlot() = default;
+  RandomObjectSlot(mlir::FlatSymbolRefAttr field,
+                   sim::RandomArrayElementAttr element = {})
+      : field(field), element(element) {}
+  explicit RandomObjectSlot(sim::RandomObjectStepAttr step)
+      : field(step.getField()), element(step.getElement()) {}
+  explicit RandomObjectSlot(sim::RandomNestedObjectAttr object)
+      : field(object.getField()), element(object.getElement()) {}
+  explicit operator bool() const { return static_cast<bool>(field); }
+  bool operator==(const RandomObjectSlot &other) const {
+    return field == other.field && element == other.element;
+  }
+  bool operator!=(const RandomObjectSlot &other) const {
+    return !(*this == other);
+  }
+  /// Append what identifies the slot in the path of an object.
+  void appendTo(llvm::SmallVectorImpl<mlir::Attribute> &path) const {
+    path.push_back(field);
+    if (element)
+      path.push_back(element);
+  }
+};
+
+/// The slots of a field of type `type`, in the order of a foreach loop: one
+/// if it is a class handle, one per element if it is a fixed-size array of
+/// class handles, and none otherwise.
+llvm::SmallVector<RandomObjectSlot>
+getRandomObjectSlots(mlir::FlatSymbolRefAttr field, mlir::Type type);
+
+/// The element of the array of class handles `type` at the declared `indices`,
+/// one per dimension, or null if it has none there.
+sim::RandomArrayElementAttr
+getRandomArrayElement(mlir::Type type, llvm::ArrayRef<int64_t> indices);
 
 struct FixedRandomArrayLayout {
   unsigned elementWidth;

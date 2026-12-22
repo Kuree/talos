@@ -436,13 +436,13 @@ FailureOr<Value> UnitLowering::lowerNestedObjectValue(Operation *op,
     return failure();
   }
   Location location = getSemanticLocation(op);
-  Type objectReferenceType = sim::ManagedRefType::get(
-      function.getContext(), storageType, parentType.getClassName());
-  Value objectReference = sim::SimClassFieldRefOp::create(
-      builder, location, objectReferenceType, thisObject, objectField);
-  recordManagedRead(objectReference, location);
-  Value object = sim::SimManagedLoadOp::create(builder, location, storageType,
-                                               objectReference);
+  FailureOr<Value> loaded = loadRandomObject(
+      thisObject,
+      {objectField, sim::get<sim::metadata::RandomNestedStateElement>(op)},
+      storageType, location);
+  if (failed(loaded))
+    return failure();
+  Value object = *loaded;
   Value isNull = sim::SimManagedIsNullOp::create(builder, location,
                                                  builder.getI1Type(), object);
   Block *missing = addBlock();
@@ -466,27 +466,22 @@ FailureOr<Value> UnitLowering::lowerNestedObjectValue(Operation *op,
         sim::SimClassCastOp::create(builder, location, concreteType, object);
   if (pathAttr) {
     for (auto step : pathAttr.getAsRange<sim::RandomObjectStepAttr>()) {
-      FlatSymbolRefAttr pathField = step.getField();
       sim::ClassHandleType pathConcreteType = step.getConcrete();
-      sim::ClassHandleType pathStorageType = step.getStorage();
       if (!pathConcreteType) {
         emitError(location) << "nested randomization state path is malformed";
         return failure();
       }
-      Type pathReferenceType = sim::ManagedRefType::get(
-          function.getContext(), pathStorageType, concreteType.getClassName());
-      Value pathReference = sim::SimClassFieldRefOp::create(
-          builder, location, pathReferenceType, object, pathField);
-      recordManagedRead(pathReference, location);
-      Value nextObject = sim::SimManagedLoadOp::create(
-          builder, location, pathStorageType, pathReference);
+      FailureOr<Value> nextObject = loadRandomObject(
+          object, RandomObjectSlot(step), step.getStorage(), location);
+      if (failed(nextObject))
+        return failure();
       Value pathNull = sim::SimManagedIsNullOp::create(
-          builder, location, builder.getI1Type(), nextObject);
+          builder, location, builder.getI1Type(), *nextObject);
       Block *nextPresent = addBlock();
       cf::CondBranchOp::create(builder, location, pathNull, missing,
                                ValueRange{}, nextPresent, ValueRange{});
       setCurrent(nextPresent);
-      object = nextObject;
+      object = *nextObject;
       if (object.getType() != pathConcreteType)
         object = sim::SimClassCastOp::create(builder, location,
                                              pathConcreteType, object);

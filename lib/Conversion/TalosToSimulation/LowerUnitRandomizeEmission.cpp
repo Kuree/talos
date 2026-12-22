@@ -509,9 +509,17 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
 
   unit.setCurrent(fallbackBlock);
   if (analysis.satisfiability == solver::Satisfiability::Unsatisfiable) {
-    emitWarning(location)
-        << "randomize hard constraints are statically unsatisfiable ("
-        << analysis.backend << ")";
+    // A plan for a null handle often has none, which the call finds out only if
+    // the handle is null.
+    auto plans = sim::get<sim::metadata::RandomizeNestedPlans>(op);
+    if (!plans ||
+        llvm::all_of(plans.getAsRange<sim::RandomNestedSelectionAttr>(),
+                     [](sim::RandomNestedSelectionAttr plan) {
+                       return static_cast<bool>(plan.getTarget());
+                     }))
+      emitWarning(location)
+          << "randomize hard constraints are statically unsatisfiable ("
+          << analysis.backend << ")";
     cf::BranchOp::create(builder, location, failedBlock, ValueRange{});
   } else if (wideProgram) {
     Value fallbackState = loadRandomState();
@@ -724,8 +732,8 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
       candidate = *array;
     }
     if (property.nestedObjectReference) {
-      FailureOr<Value> loadedObject =
-          unit.loadReference(property.nestedObjectReference, location);
+      FailureOr<Value> loadedObject = unit.loadRandomObject(
+          property.nestedObjectReference, property.nestedObjectSlot, location);
       if (failed(loadedObject))
         return failure();
       Value object = *loadedObject;
@@ -734,13 +742,8 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
                                              property.nestedObjectType, object);
       auto concreteType = cast<sim::ClassHandleType>(property.nestedObjectType);
       for (const ObjectPathElement &element : property.nestedObjectPath) {
-        Type edgeReferenceType =
-            sim::ManagedRefType::get(function.getContext(), element.storageType,
-                                     concreteType.getClassName());
-        Value edgeReference = sim::SimClassFieldRefOp::create(
-            builder, location, edgeReferenceType, object, element.field);
-        FailureOr<Value> loadedEdge =
-            unit.loadReference(edgeReference, location);
+        FailureOr<Value> loadedEdge = unit.loadRandomObject(
+            object, element.slot, element.storageType, location);
         if (failed(loadedEdge))
           return failure();
         object = *loadedEdge;
@@ -906,8 +909,8 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
       cf::CondBranchOp::create(builder, location, enabled, entryBlock,
                                ValueRange{}, inactiveBlock, ValueRange{});
       unit.setCurrent(entryBlock);
-      FailureOr<Value> loadedObject =
-          unit.loadReference(property.nestedObjectReference, location);
+      FailureOr<Value> loadedObject = unit.loadRandomObject(
+          property.nestedObjectReference, property.nestedObjectSlot, location);
       if (failed(loadedObject))
         return failure();
       Value isNull = sim::SimManagedIsNullOp::create(
@@ -935,13 +938,8 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
         Value edgeEnabled =
             arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                   edgeModeBit, constant64(0));
-        Type edgeReferenceType =
-            sim::ManagedRefType::get(function.getContext(), element.storageType,
-                                     concreteType.getClassName());
-        Value edgeReference = sim::SimClassFieldRefOp::create(
-            builder, location, edgeReferenceType, object, element.field);
-        FailureOr<Value> loadedEdge =
-            unit.loadReference(edgeReference, location);
+        FailureOr<Value> loadedEdge = unit.loadRandomObject(
+            object, element.slot, element.storageType, location);
         if (failed(loadedEdge))
           return failure();
         Value edgeNull = sim::SimManagedIsNullOp::create(
