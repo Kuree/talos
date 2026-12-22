@@ -2136,8 +2136,13 @@ bool DatabaseValidator::checkDefinitionBindings() {
             !findDefinitionMemberSemanticRoot(database, specializationIndex,
                                               read32(definition + 16) + ordinal,
                                               memberSemanticType) ||
-            !semanticBitWidth(database, memberSemanticType, memberBitWidth) ||
-            (memberBitWidth != 0 && read64(target + 56) != memberBitWidth))
+            memberSemanticType >= database.semanticTypeCount)
+          return false;
+        // A type that is not packed has no width in bits to compare.
+        talos_rt_status width = semanticPackedBitWidth(
+            database, memberSemanticType, &memberBitWidth);
+        if (width != TALOS_RT_EOF &&
+            (width != TALOS_RT_OK || read64(target + 56) != memberBitWidth))
           return false;
       } else if (!talos::reflection::vpiObjectSetContains(exprEdge->targets,
                                                           targetType)) {
