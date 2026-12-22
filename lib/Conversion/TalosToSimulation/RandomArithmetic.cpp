@@ -1597,12 +1597,23 @@ struct RandomArithmetic::Impl {
     }
     if (isa<semantic::SVInsideExpressionOp>(expression))
       return inside(expression);
+    // An array has no planes of its own, so a method of one, such as sum(), is
+    // a single value of the state.
+    auto method = dyn_cast<semantic::SVCallExpressionOp>(expression);
+    bool readsArray =
+        method && llvm::any_of(children, [](Operation *child) {
+          auto type = getNormalizedSemanticType(child);
+          return succeeded(type) &&
+                 isa<sim::UnpackedArrayType, sim::DynamicArrayType,
+                     sim::QueueType, sim::AssocArrayType>(*type);
+        });
     if (!candidate(expression) &&
-        !isa<semantic::SVConversionExpressionOp, semantic::SVUnaryExpressionOp,
-             semantic::SVBinaryExpressionOp,
-             semantic::SVConditionalExpressionOp,
-             semantic::SVConcatenationExpressionOp,
-             semantic::SVCallExpressionOp>(expression))
+        (readsArray ||
+         !isa<semantic::SVConversionExpressionOp, semantic::SVUnaryExpressionOp,
+              semantic::SVBinaryExpressionOp,
+              semantic::SVConditionalExpressionOp,
+              semantic::SVConcatenationExpressionOp,
+              semantic::SVCallExpressionOp>(expression)))
       return RandomArithmeticPlanes{
           projection(expression, precision, Plane::Value),
           fourState(expression)
