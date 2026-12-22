@@ -60,6 +60,63 @@ static bool hasFixedBitLayout(Type type) {
   return true;
 }
 
+// Whether a value of `type` is exactly the bits of its storage: it holds no
+// handle, event or tag of a tagged unpacked union, which those bits leave out.
+static bool holdsOnlyBits(Type type) {
+  if (sim::getPackedWidth(type) || isa<Float32Type, Float64Type>(type))
+    return true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return holdsOnlyBits(array.getElementType());
+  auto choice = dyn_cast<sim::UnpackedUnionType>(type);
+  if (!isa<sim::UnpackedStructType>(type) && (!choice || choice.getIsTagged()))
+    return false;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (!holdsOnlyBits(sim::getAggregateElementType(type, index)))
+      return false;
+  return true;
+}
+
+// An untagged union that views the storage of the unpacked type `type` as one
+// packed value, its member 0. Null for a type without a fixed size.
+static sim::UnpackedUnionType getStorageBitsViewType(Type type,
+                                                     bool unknownBits = false) {
+  std::optional<uint64_t> width = sim::getProvenanceSpan(type);
+  if (!width || *width == 0 || *width > IntegerType::kMaxWidth)
+    return {};
+  MLIRContext *context = type.getContext();
+  Builder builder(context);
+  unsigned bitWidth = static_cast<unsigned>(*width);
+  Type bits = unknownBits || sim::containsFourStateLeaf(type)
+                  ? Type(sim::LogicType::get(context, bitWidth))
+                  : Type(builder.getIntegerType(bitWidth));
+  return sim::UnpackedUnionType::get(
+      context,
+      builder.getArrayAttr(
+          {sim::FieldAttr::get(context, builder.getStringAttr("bits"), bits, 0,
+                               0),
+           sim::FieldAttr::get(context, builder.getStringAttr("value"), type, 1,
+                               0)}),
+      false, 0);
+}
+
+// The storage of the unpacked value `value` as one packed value.
+static Value toStorageBits(OpBuilder &builder, Location location, Value value) {
+  sim::UnpackedUnionType view = getStorageBitsViewType(value.getType());
+  Value viewed =
+      sim::SimUnionConstructOp::create(builder, location, view, value, 1);
+  return sim::SimUnionExtractOp::create(
+      builder, location, sim::getAggregateElementType(view, 0), viewed, 0);
+}
+
+// The value of the unpacked type `type` whose storage holds `bits`.
+static Value fromStorageBits(OpBuilder &builder, Location location, Value bits,
+                             Type type) {
+  Value viewed = sim::SimUnionConstructOp::create(
+      builder, location, getStorageBitsViewType(type), bits, 0);
+  return sim::SimUnionExtractOp::create(builder, location, type, viewed, 1);
+}
+
 static bool isUserNetDriver(Value value) {
   while (value) {
     if (auto argument = dyn_cast<BlockArgument>(value)) {
@@ -927,6 +984,11 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
         return failure();
       scalar = *padded;
     }
+    // Bits of 4-state storage are read as 4-state bits, also for a 2-state
+    // member of a packed union, and converted below.
+    if (isa<sim::LogicType>((*scalar).getType()))
+      resultScalarType = sim::LogicType::get(
+          function.getContext(), *sim::getPackedWidth(resultScalarType));
     Value selected;
     if (destination.index) {
       if (isa<sim::LogicType>((*scalar).getType()))
@@ -1299,6 +1361,13 @@ UnitLowering::insertCapturedPackedSlice(const CapturedLValue &selection,
                                         Value base, Value replacement,
                                         Location location) {
   Type unpaddedType = base.getType();
+  if (isa<sim::LogicType>(unpaddedType) &&
+      isa<IntegerType>(replacement.getType()))
+    replacement = sim::SimLogicFromBitsOp::create(
+        builder, location,
+        sim::LogicType::get(function.getContext(),
+                            *sim::getPackedWidth(replacement.getType())),
+        replacement);
   if (selection.padding) {
     FailureOr<Value> padded =
         padSelectionWindow(base, selection.padding, location);
@@ -1604,7 +1673,21 @@ FailureOr<Value> UnitLowering::createFixedBitConstant(Type type, bool ones,
     return Value(arith::ConstantOp::create(builder, location, real,
                                            builder.getFloatAttr(real, bits)));
   }
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
+  // A union has no element to build it from, and reals have no splat.
+  auto array = dyn_cast<sim::UnpackedArrayType>(type);
+  auto choice = dyn_cast<sim::UnpackedUnionType>(type);
+  if ((choice && !choice.getIsTagged()) ||
+      (array && isa<FloatType>(array.getElementType()))) {
+    sim::UnpackedUnionType view = getStorageBitsViewType(type);
+    FailureOr<Value> bits =
+        view ? createFixedBitConstant(sim::getAggregateElementType(view, 0),
+                                      ones, location)
+             : FailureOr<Value>(failure());
+    if (failed(bits))
+      return failure();
+    return fromStorageBits(builder, location, *bits, type);
+  }
+  if (array) {
     FailureOr<Value> element =
         createFixedBitConstant(array.getElementType(), ones, location);
     if (failed(element))
@@ -1681,10 +1764,334 @@ FailureOr<Value> UnitLowering::createAggregateElementPath(Value reference,
       builder.getDenseI32ArrayAttr(descriptor->traceKinds)));
 }
 
+// The storage of the outermost untagged union with 4-state members that holds
+// the 2-state storage `reference` names, or null.
+static Value findFourStateUnionStorage(Value reference) {
+  auto type = dyn_cast<sim::RefType>(reference.getType());
+  if (!type || !hasTwoStateBits(type.getElementType()))
+    return {};
+  Value storage;
+  while (Operation *view = reference.getDefiningOp()) {
+    if (!isa<sim::SimRefSubelementOp, sim::SimRefArrayElementOp,
+             sim::SimRefExtractOp, sim::SimRefDynExtractOp>(view))
+      break;
+    reference = view->getOperand(0);
+    if (auto member = dyn_cast<sim::SimRefSubelementOp>(view)) {
+      Type parent = member.getInput().getType().getElementType();
+      for (int64_t index : member.getIndices()) {
+        auto choice = dyn_cast<sim::UnpackedUnionType>(parent);
+        if (choice && !choice.getIsTagged() &&
+            sim::containsFourStateLeaf(choice))
+          storage = reference;
+        parent = sim::getAggregateElementType(parent, index);
+      }
+    }
+  }
+  return storage;
+}
+
+// Whether `node` selects a part of an untagged union with 4-state members.
+static bool isFourStateUnionPart(Operation *node) {
+  while (isa_and_nonnull<semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp,
+                         semantic::SVMemberAccessExpressionOp>(node)) {
+    SmallVector<Operation *> children = getChildren(node);
+    if (children.empty())
+      return false;
+    if (isa<semantic::SVMemberAccessExpressionOp>(node))
+      if (FailureOr<Type> parent = getNormalizedSemanticType(children.front());
+          succeeded(parent))
+        if (auto choice = dyn_cast<sim::UnpackedUnionType>(*parent);
+            choice && !choice.getIsTagged() &&
+            sim::containsFourStateLeaf(choice))
+          return true;
+    node = children.front();
+  }
+  return false;
+}
+
+LogicalResult UnitLowering::positionInParent(const CapturedLValue &level,
+                                             Value &patch, Value &mask,
+                                             Location location) {
+  Type parentType = level.children.front().type;
+  FailureOr<Value> zero = createFixedBitConstant(parentType, false, location);
+  if (failed(zero))
+    return failure();
+  if (level.kind == CapturedLValue::Kind::PackedValueSlice) {
+    FailureOr<Value> base = toPackedScalar(*zero, location);
+    FailureOr<Value> patchBits = toPackedScalar(patch, location);
+    FailureOr<Value> maskBits = toPackedScalar(mask, location);
+    if (failed(base) || failed(patchBits) || failed(maskBits))
+      return failure();
+    FailureOr<Value> positioned =
+        insertCapturedPackedSlice(level, *base, *patchBits, location);
+    FailureOr<Value> positionedMask =
+        insertCapturedPackedSlice(level, *base, *maskBits, location);
+    if (failed(positioned) || failed(positionedMask))
+      return failure();
+    positioned = convert(*positioned, parentType, false, location);
+    positionedMask = convert(*positionedMask, parentType, false, location);
+    if (failed(positioned) || failed(positionedMask))
+      return failure();
+    patch = *positioned;
+    mask = *positionedMask;
+    return success();
+  }
+  auto position = [&](Value part) -> FailureOr<Value> {
+    switch (level.kind) {
+    case CapturedLValue::Kind::AggregateElement:
+      return Value(sim::SimAggregateInsertOp::create(
+          builder, location, parentType, *zero, part, level.ordinal));
+    case CapturedLValue::Kind::AggregateDynamicElement:
+      return Value(sim::SimArrayDynInsertOp::create(
+          builder, location, parentType, *zero, part, level.index));
+    case CapturedLValue::Kind::AggregateSlice: {
+      Type elementType = sim::getAggregateElementType(parentType, 0);
+      Value updated = *zero;
+      for (auto [ordinal, index] : llvm::enumerate(level.indices)) {
+        Value element = sim::SimAggregateExtractOp::create(
+            builder, location,
+            sim::getAggregateElementType(part.getType(), ordinal), part,
+            ordinal);
+        FailureOr<Value> converted =
+            convert(element, elementType, false, location);
+        if (failed(converted))
+          return failure();
+        updated = sim::SimArrayDynInsertOp::create(
+            builder, location, parentType, updated, *converted, index);
+      }
+      return updated;
+    }
+    default:
+      return failure();
+    }
+  };
+  FailureOr<Value> positioned = position(patch);
+  FailureOr<Value> positionedMask = position(mask);
+  if (failed(positioned) || failed(positionedMask))
+    return failure();
+  patch = *positioned;
+  mask = *positionedMask;
+  return success();
+}
+
+// The 4-state bits of the 2-state unpacked storage `reference` names in an
+// untagged union with 4-state members, or null.
+static Value viewUnknownStorageBits(OpBuilder &builder, Location location,
+                                    Value reference, Type type) {
+  if (!reference || !isa<sim::RefType>(reference.getType()) ||
+      sim::getPackedWidth(type) || !holdsOnlyBits(type) ||
+      sim::containsFourStateLeaf(type) || !findFourStateUnionStorage(reference))
+    return {};
+  sim::UnpackedUnionType view =
+      getStorageBitsViewType(type, /*unknownBits=*/true);
+  if (!view)
+    return {};
+  MLIRContext *context = type.getContext();
+  Value viewed = sim::SimRefExtractOp::create(
+      builder, location, sim::RefType::get(context, view), reference,
+      builder.getI64IntegerAttr(0));
+  return sim::SimRefSubelementOp::create(
+      builder, location,
+      sim::RefType::get(context, sim::getAggregateElementType(view, 0)), viewed,
+      builder.getDenseI64ArrayAttr({0}));
+}
+
+UnitLowering::CapturedLValue *UnitLowering::getUnknownBitsOwner(
+    CapturedLValue &destination,
+    SmallVectorImpl<const CapturedLValue *> &levels, CapturedLValue **base) {
+  CapturedLValue *owner = nullptr;
+  size_t count = 0;
+  for (CapturedLValue *level = &destination; level->children.size() == 1;
+       level = &level->children.front()) {
+    Type parent = level->children.front().type;
+    bool packed = static_cast<bool>(sim::getPackedWidth(parent));
+    auto choice = dyn_cast<sim::UnpackedUnionType>(parent);
+    bool selection = false;
+    switch (level->kind) {
+    case CapturedLValue::Kind::PackedValueSlice:
+      selection = packed;
+      break;
+    case CapturedLValue::Kind::AggregateDynamicElement:
+      selection = isa<sim::UnpackedArrayType>(parent);
+      break;
+    case CapturedLValue::Kind::AggregateSlice:
+      selection =
+          isa<sim::UnpackedArrayType>(parent) && !level->indices.empty();
+      break;
+    case CapturedLValue::Kind::AggregateElement:
+      // A write to a member of a tagged union replaces its whole value.
+      selection =
+          choice
+              ? !choice.getIsTagged()
+              : packed || isa<sim::UnpackedStructType, sim::UnpackedArrayType>(
+                              parent);
+      break;
+    default:
+      break;
+    }
+    if (!selection)
+      break;
+    levels.push_back(level);
+    if (base)
+      *base = &level->children.front();
+    // The target's own bits are all replaced; only a value read in between
+    // drops the others.
+    if (level != &destination && !holdsEveryBitState(level->type) &&
+        holdsOnlyBits(parent) &&
+        (packed ? isa<sim::LogicType>(sim::getPackedScalarType(parent))
+                : choice && sim::containsFourStateLeaf(choice))) {
+      owner = &level->children.front();
+      count = levels.size();
+    }
+  }
+  if (owner || !base)
+    levels.truncate(count);
+  return owner;
+}
+
 LogicalResult
-UnitLowering::enqueueClassBackedSelectionNBA(const CapturedLValue &destination,
-                                             Value value, Location location,
-                                             Value delay) {
+UnitLowering::getBitPositionInOwner(ArrayRef<const CapturedLValue *> levels,
+                                    std::optional<Value> &position,
+                                    Location location) {
+  // Look first: nothing is emitted for a target without one position, such as
+  // a slice with an index per element, or bits that may leave their element.
+  for (const CapturedLValue *level : levels) {
+    Type parent = level->children.front().type;
+    if (level->kind == CapturedLValue::Kind::PackedValueSlice
+            ? level->index || level->padding || level->sourceLow
+        : level->kind == CapturedLValue::Kind::AggregateDynamicElement
+            ? !sim::getArrayElementStorageStride(
+                  cast<sim::UnpackedArrayType>(parent))
+            : level->kind != CapturedLValue::Kind::AggregateElement ||
+                  !sim::getAggregateProvenanceSubelement(parent,
+                                                         level->ordinal))
+      return success();
+  }
+  Type i64 = builder.getI64Type();
+  auto constant = [&](int64_t number) -> Value {
+    return arith::ConstantOp::create(builder, location, i64,
+                                     builder.getI64IntegerAttr(number));
+  };
+  uint64_t offset = 0;
+  Value dynamic, valid;
+  for (const CapturedLValue *level : levels) {
+    Type parent = level->children.front().type;
+    if (level->kind == CapturedLValue::Kind::PackedValueSlice) {
+      offset += level->lowBit;
+      continue;
+    }
+    if (level->kind == CapturedLValue::Kind::AggregateElement) {
+      offset +=
+          sim::getAggregateProvenanceSubelement(parent, level->ordinal)->first;
+      continue;
+    }
+    auto array = cast<sim::UnpackedArrayType>(parent);
+    FailureOr<Value> scalar = toPackedScalar(level->index, location);
+    if (failed(scalar))
+      return failure();
+    auto [bits, known] = splitKnownBits(*scalar, location);
+    FailureOr<Value> index =
+        convertIndexToI64(bits, /*sourceSigned=*/true, location);
+    if (failed(index))
+      return failure();
+    Value left = constant(array.getLeft());
+    Value ordinal =
+        array.getLeft() <= array.getRight()
+            ? arith::SubIOp::create(builder, location, *index, left).getResult()
+            : arith::SubIOp::create(builder, location, left, *index)
+                  .getResult();
+    Value inside = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ult, ordinal,
+        constant(sim::getAggregateNumElements(array)));
+    valid = conjoin(builder, location, valid,
+                    conjoin(builder, location, known, inside));
+    Value distance = arith::MulIOp::create(
+        builder, location, ordinal,
+        constant(*sim::getArrayElementStorageStride(array)));
+    dynamic = dynamic
+                  ? arith::AddIOp::create(builder, location, dynamic, distance)
+                        .getResult()
+                  : distance;
+  }
+  Value low = constant(offset);
+  if (dynamic) {
+    low = arith::AddIOp::create(builder, location, low, dynamic);
+    // An index that is unknown or out of range writes nothing (7.4.5).
+    low =
+        arith::SelectOp::create(builder, location, valid, low,
+                                constant(std::numeric_limits<int64_t>::min()));
+  }
+  position = low;
+  return success();
+}
+
+LogicalResult
+UnitLowering::mergeIntoUnknownBitsOwner(CapturedLValue &owner,
+                                        ArrayRef<const CapturedLValue *> levels,
+                                        Value value, Location location) {
+  std::optional<Value> low;
+  if (failed(getBitPositionInOwner(levels, low, location)))
+    return failure();
+  Value patch = value;
+  FailureOr<Value> mask = Value{};
+  if (!low) {
+    mask = createFixedBitConstant(patch.getType(), true, location);
+    if (failed(mask))
+      return failure();
+    for (const CapturedLValue *level : levels)
+      if (failed(positionInParent(*level, patch, *mask, location)))
+        return failure();
+  }
+  FailureOr<Value> current = loadCapturedLValue(owner, location);
+  if (failed(current))
+    return failure();
+  bool packed = static_cast<bool>(sim::getPackedWidth(owner.type));
+  auto toBits = [&](Value whole) -> FailureOr<Value> {
+    return toLogic(sim::getPackedWidth(whole.getType())
+                       ? whole
+                       : toStorageBits(builder, location, whole),
+                   location);
+  };
+  FailureOr<Value> currentBits = toBits(*current);
+  if (failed(currentBits))
+    return failure();
+  Value merged;
+  if (low) {
+    FailureOr<Value> partBits = toBits(value);
+    if (failed(partBits))
+      return failure();
+    merged = sim::SimLogicDynInsertOp::create(builder, location,
+                                              currentBits->getType(),
+                                              *currentBits, *partBits, *low);
+  } else {
+    FailureOr<Value> patchBits = toBits(patch);
+    FailureOr<Value> maskBits = toBits(*mask);
+    if (failed(patchBits) || failed(maskBits))
+      return failure();
+    merged = sim::SimLogicBitwiseMuxOp::create(builder, location, *maskBits,
+                                               *patchBits, *currentBits);
+  }
+  FailureOr<Value> updated =
+      packed ? convert(merged, owner.type, false, location,
+                       isSignedNode(owner.semanticNode))
+             : FailureOr<Value>(
+                   fromStorageBits(builder, location, merged, owner.type));
+  if (failed(updated))
+    return failure();
+  // Only the member below a variable is written (11.5.3).
+  const CapturedLValue &top = *levels.back();
+  if (owner.kind == CapturedLValue::Kind::Reference &&
+      sim::isAggregateType(owner.type) &&
+      top.kind == CapturedLValue::Kind::AggregateElement)
+    memberWriteRecorded =
+        recordImplicitMemberWrite(owner.reference, top.ordinal, false);
+  return writeCapturedLValue(owner, *updated, false, false, location, {},
+                             StoredValue::Owned);
+}
+
+LogicalResult UnitLowering::enqueueClassBackedSelectionNBA(
+    CapturedLValue &destination, Value value, Location location, Value delay) {
   // IEEE 1800-2023 10.4.2: a nonblocking assignment updates only its selected
   // target when it commits. Class-backed storage has no interior reference, so
   // position the value and the bits it covers in the class property, or in the
@@ -1693,41 +2100,23 @@ UnitLowering::enqueueClassBackedSelectionNBA(const CapturedLValue &destination,
   const CapturedLValue *root = getClassBackedSelectionRoot(destination, levels);
   if (!root || levels.empty())
     return failure();
+  // A 2-state value has no place for the X and Z bits around the target, so
+  // merge in the 4-state storage around it instead (6.11.2, 7.3).
+  SmallVector<const CapturedLValue *> unknownLevels;
+  const CapturedLValue *owner = getUnknownBitsOwner(destination, unknownLevels);
+  if (owner && unknownLevels.size() > levels.size()) {
+    root = owner;
+    levels = std::move(unknownLevels);
+  }
 
   Value patch = value;
   FailureOr<Value> mask =
       createFixedBitConstant(patch.getType(), true, location);
   if (failed(mask))
     return failure();
-  for (const CapturedLValue *level : levels) {
-    Type parentType = level->children.front().type;
-    FailureOr<Value> zero = createFixedBitConstant(parentType, false, location);
-    if (failed(zero))
+  for (const CapturedLValue *level : levels)
+    if (failed(positionInParent(*level, patch, *mask, location)))
       return failure();
-    if (level->kind == CapturedLValue::Kind::AggregateElement) {
-      patch = sim::SimAggregateInsertOp::create(builder, location, parentType,
-                                                *zero, patch, level->ordinal);
-      mask = Value(sim::SimAggregateInsertOp::create(
-          builder, location, parentType, *zero, *mask, level->ordinal));
-      continue;
-    }
-    FailureOr<Value> base = toPackedScalar(*zero, location);
-    FailureOr<Value> patchBits = toPackedScalar(patch, location);
-    FailureOr<Value> maskBits = toPackedScalar(*mask, location);
-    if (failed(base) || failed(patchBits) || failed(maskBits))
-      return failure();
-    FailureOr<Value> positioned =
-        insertCapturedPackedSlice(*level, *base, *patchBits, location);
-    FailureOr<Value> positionedMask =
-        insertCapturedPackedSlice(*level, *base, *maskBits, location);
-    if (failed(positioned) || failed(positionedMask))
-      return failure();
-    FailureOr<Value> typed = convert(*positioned, parentType, false, location);
-    mask = convert(*positionedMask, parentType, false, location);
-    if (failed(typed) || failed(mask))
-      return failure();
-    patch = *typed;
-  }
 
   Value target = root->reference;
   if (root->kind != CapturedLValue::Kind::Reference) {
@@ -1931,6 +2320,30 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
   if ((!nonblocking || observeNonblockingWrites) && !memberWriteRecorded)
     recordImplicitWrite(destination.reference, nonblocking);
   llvm::SaveAndRestore<bool> memberRecorded(memberWriteRecorded, false);
+  // IEEE 1800-2023 6.11.2, 7.3: a blocking write to a part of 2-state
+  // storage that shares 4-state storage leaves the X and Z bits around it. The
+  // cases below read the 2-state value around the part, which has lost them.
+  if (!nonblocking && !continuousProjection && timingPathMaskedPlans.empty()) {
+    SmallVector<const CapturedLValue *> levels;
+    CapturedLValue *base = nullptr, bits;
+    CapturedLValue *owner = getUnknownBitsOwner(destination, levels, &base);
+    if (!owner && base)
+      if (Value storage = viewUnknownStorageBits(builder, location,
+                                                 base->reference, base->type)) {
+        bits.semanticNode = base->semanticNode;
+        bits.type = cast<sim::RefType>(storage.getType()).getElementType();
+        bits.reference = storage;
+        owner = &bits;
+      }
+    if (owner) {
+      FailureOr<Value> converted =
+          convert(value, destination.type, sourceSigned, location,
+                  isSignedNode(destination.semanticNode));
+      if (failed(converted))
+        return failure();
+      return mergeIntoUnknownBitsOwner(*owner, levels, *converted, location);
+    }
+  }
   switch (destination.kind) {
   case CapturedLValue::Kind::CovergroupOption:
     if (nonblocking) {
@@ -3502,6 +3915,27 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
               sim::getAggregateNumElements(destination.type))
         return failure();
       CapturedLValue &base = destination.children.front();
+      // A 2-state array in 4-state union storage reads its X and Z bits as
+      // zeros, so writing it whole would clear them in the other elements.
+      if (!nonblocking && base.kind == CapturedLValue::Kind::Reference &&
+          hasTwoStateBits(base.type) &&
+          isFourStateUnionPart(base.semanticNode)) {
+        for (auto [ordinal, index] : llvm::enumerate(destination.indices)) {
+          Value element = sim::SimAggregateExtractOp::create(
+              builder, location,
+              sim::getAggregateElementType(destination.type, ordinal),
+              *converted, ordinal);
+          FailureOr<Value> replacement =
+              convert(element, sim::getAggregateElementType(base.type, 0),
+                      false, location);
+          FailureOr<Value> path =
+              createAggregateElementPath(base, index, location);
+          if (failed(replacement) || failed(path) ||
+              failed(storeReference(*path, *replacement, location)))
+            return failure();
+        }
+        return success();
+      }
       FailureOr<Value> aggregate = loadCapturedLValue(base, location);
       auto source =
           succeeded(aggregate)

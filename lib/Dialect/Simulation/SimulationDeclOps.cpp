@@ -4271,14 +4271,15 @@ LogicalResult SimManagedNBAEnqueueOp::verify() {
   return success();
 }
 
-// Packed and real values, and unpacked structs and arrays of them, which a
-// mask covers.
+// Packed and real values, and unpacked structs, arrays and untagged unions of
+// them, which a mask covers.
 static bool hasFixedBitLayout(Type type) {
   if (getPackedWidth(type) || isa<Float32Type, Float64Type>(type))
     return true;
   if (auto array = dyn_cast<UnpackedArrayType>(type))
     return hasFixedBitLayout(array.getElementType());
-  if (!isa<UnpackedStructType>(type))
+  auto choice = dyn_cast<UnpackedUnionType>(type);
+  if (!isa<UnpackedStructType>(type) && (!choice || choice.getIsTagged()))
     return false;
   for (unsigned index = 0, count = getAggregateNumElements(type);
        index != count; ++index)

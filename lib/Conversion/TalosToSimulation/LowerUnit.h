@@ -563,6 +563,33 @@ private:
   /// Whether `captured` is a member or element of a class property, reached
   /// through struct members and array elements.
   bool isPropertyPart(const CapturedLValue &captured);
+  /// Place the written value `patch` of `level`, and the ones of `mask` that
+  /// cover it, in a zero value of the storage that holds `level`.
+  ::mlir::LogicalResult positionInParent(const CapturedLValue &level,
+                                         ::mlir::Value &patch,
+                                         ::mlir::Value &mask,
+                                         ::mlir::Location location);
+  /// The outermost 4-state storage of which a 2-state part holds the target of
+  /// a write as a part of its own, or null: reading that part drops the X and Z
+  /// bits around the target. `levels` receives the selections from
+  /// `destination` up to it. Without such storage, `base` receives the value
+  /// that all the selections start from.
+  CapturedLValue *
+  getUnknownBitsOwner(CapturedLValue &destination,
+                      ::mlir::SmallVectorImpl<const CapturedLValue *> &levels,
+                      CapturedLValue **base = nullptr);
+  /// Set `position` to the low bit of the target within its owner when every
+  /// one of `levels` selects one run of bits; it lies outside the owner when an
+  /// index selects nothing.
+  ::mlir::LogicalResult
+  getBitPositionInOwner(::mlir::ArrayRef<const CapturedLValue *> levels,
+                        std::optional<::mlir::Value> &position,
+                        ::mlir::Location location);
+  /// Write `value` through `levels` into the bits of `owner` that it covers.
+  ::mlir::LogicalResult
+  mergeIntoUnknownBitsOwner(CapturedLValue &owner,
+                            ::mlir::ArrayRef<const CapturedLValue *> levels,
+                            ::mlir::Value value, ::mlir::Location location);
   /// The class property, or the member or element of one, under
   /// a chain of fixed selections ending at `destination`; `levels` collects
   /// the selections from `destination` upward. Null for any other target.
@@ -588,7 +615,7 @@ private:
   /// Enqueue a nonblocking update of a fixed selection of class-backed storage
   /// as a masked merge at commit.
   ::mlir::LogicalResult
-  enqueueClassBackedSelectionNBA(const CapturedLValue &destination,
+  enqueueClassBackedSelectionNBA(CapturedLValue &destination,
                                  ::mlir::Value value, ::mlir::Location location,
                                  ::mlir::Value delay);
   struct CovergroupOptionOwner {

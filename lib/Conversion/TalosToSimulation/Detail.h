@@ -604,6 +604,12 @@ freezeConstantSpelling(::mlir::Type normalized, ::mlir::Type source,
                        ::llvm::StringRef spelling, ::mlir::Location location,
                        bool escapedStrings = false);
 
+/// Whether a value of `type` holds bits or real numbers that have no X or Z
+/// state. A packed value has one state domain, also one with 2-state members.
+bool hasTwoStateBits(::mlir::Type type);
+/// Whether a value of `type` holds the X and Z state of every bit of the
+/// storage it covers: it has no 2-state bits and no padding.
+bool holdsEveryBitState(::mlir::Type type);
 /// Whether a value of `type` holds a named event.
 bool holdsEvent(::mlir::Type type);
 /// The default initial value of a normalized type (IEEE 1800-2023 Table 6-7):

@@ -3594,6 +3594,50 @@ Value createNullValue(OpBuilder &builder, Location location, Type type) {
   return {};
 }
 
+bool hasTwoStateBits(Type type) {
+  if (Type scalar = sim::getPackedScalarType(type))
+    return isa<IntegerType>(scalar);
+  if (isa<FloatType>(type))
+    return true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return hasTwoStateBits(array.getElementType());
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (hasTwoStateBits(sim::getAggregateElementType(type, index)))
+      return true;
+  return false;
+}
+
+bool holdsEveryBitState(Type type) {
+  if (Type scalar = sim::getPackedScalarType(type))
+    return isa<sim::LogicType>(scalar);
+  std::optional<uint64_t> span = sim::getProvenanceSpan(type);
+  unsigned count = sim::getAggregateNumElements(type);
+  if (!span || count == 0)
+    return false;
+  auto elementSpan = [&](unsigned index) {
+    Type element = sim::getAggregateElementType(type, index);
+    return holdsEveryBitState(element) ? sim::getProvenanceSpan(element)
+                                       : std::nullopt;
+  };
+  if (isa<sim::UnpackedArrayType>(type)) {
+    std::optional<uint64_t> element = elementSpan(0);
+    return element && *element * count == *span;
+  }
+  bool shared = isa<sim::UnpackedUnionType>(type);
+  uint64_t covered = 0;
+  for (unsigned index = 0; index != count; ++index) {
+    std::optional<uint64_t> element = elementSpan(index);
+    // One member that covers a union holds the state of all its bits.
+    if (shared && element == span)
+      return true;
+    if (!shared && !element)
+      return false;
+    covered += element.value_or(0);
+  }
+  return !shared && covered == *span;
+}
+
 Value createDefaultValue(OpBuilder &builder, Location location, Type type) {
   if (isa<sim::ProcessType>(type))
     return sim::SimProcessNullOp::create(builder, location);
