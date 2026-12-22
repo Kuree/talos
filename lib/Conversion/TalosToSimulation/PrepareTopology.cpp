@@ -639,10 +639,21 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       }
       return;
     }
-    if (connection.getDirection() != semantic::SVArgumentDirection::Ref)
+    // Only an output port assigns the event it connects to (IEEE 1800-2023
+    // 6.5), so the two always name one event, as with a ref port.
+    bool eventOutput =
+        connection.getDirection() == semantic::SVArgumentDirection::Out &&
+        isa<semantic::EventType>(connection.getFormalType()) &&
+        !connection.getIsNet();
+    if (connection.getDirection() != semantic::SVArgumentDirection::Ref &&
+        !eventOutput)
       return;
     StringRef internal = connection.getInternalPath().value_or(StringRef{});
-    Operation *actual = getSingleRegionRoot(connection.getActual());
+    Operation *actual = eventOutput
+                            ? getPortActualLValue(connection)
+                            : getSingleRegionRoot(connection.getActual());
+    if (eventOutput && !actual)
+      return;
     FailureOr<StaticStorageView> view =
         actual ? getStaticStorageView(actual)
                : FailureOr<StaticStorageView>(failure());
@@ -666,12 +677,12 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   for (Operation *event : interfaceEvents)
     if (virtualEventMembers.contains(getInstanceMemberPath(event)))
       result.eventCellPaths.insert(getHierarchyName(event));
-  auto isWholeEvent = [](const EventInputCandidate &candidate) {
-    return candidate.actual && candidate.actual->identity &&
-           candidate.actual->offset == 0 &&
-           candidate.actual->packedOffset == 0 &&
-           candidate.actual->indices.empty() &&
-           isa<sim::EventType>(candidate.actual->rootType);
+  auto isWholeEventView = [](const StaticStorageView &view) {
+    return view.identity && view.offset == 0 && view.packedOffset == 0 &&
+           view.indices.empty() && isa<sim::EventType>(view.rootType);
+  };
+  auto isWholeEvent = [&](const EventInputCandidate &candidate) {
+    return candidate.actual && isWholeEventView(*candidate.actual);
   };
   for (const EventInputCandidate &candidate : eventInputs) {
     if (isWholeEvent(candidate))
@@ -680,43 +691,44 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
     // cell and executable propagation so handle replacement remains live.
     result.eventCellPaths.insert(candidate.internal);
   }
-  // Classify the full event-input graph before choosing aliases or executable
-  // connections. A live cell may flow through any number of read-only input
-  // formals before reaching a child-written formal that needs its own cell.
-  // The fixpoint keeps that last edge live instead of freezing a time-zero
-  // handle merely because its immediate source formal is itself aliased.
-  if (!eventInputs.empty()) {
-    llvm::StringSet<> liveEventPaths = result.eventCellPaths;
-    // LRM 15.5: aliases share event identity, including future triggers.
-    // Propagate the finite live-cell set over an indexed dependency graph.
-    llvm::StringMap<SmallVector<StringRef>> liveDependents;
-    for (const auto &[path, view] : result.refViews) {
-      bool wholeEvent = view.identity && view.offset == 0 &&
-                        view.packedOffset == 0 && view.indices.empty() &&
-                        isa<sim::EventType>(view.rootType) &&
-                        isa<sim::EventType>(view.viewType);
-      if (wholeEvent) {
-        liveDependents[path].push_back(view.path);
-        liveDependents[view.path].push_back(path);
-      }
-    }
-    for (const EventInputCandidate &candidate : eventInputs)
-      if (isWholeEvent(candidate))
-        liveDependents[candidate.actual->path].push_back(candidate.internal);
+  using EventDependents = llvm::StringMap<SmallVector<StringRef>>;
+  auto addDependents = [](llvm::StringSet<> &paths,
+                          const EventDependents &dependents) {
     SmallVector<StringRef> pending;
-    for (const auto &path : liveEventPaths)
+    for (const auto &path : paths)
       pending.push_back(path.getKey());
     while (!pending.empty()) {
-      StringRef path = pending.pop_back_val();
-      auto found = liveDependents.find(path);
-      if (found == liveDependents.end())
+      auto found = dependents.find(pending.pop_back_val());
+      if (found == dependents.end())
         continue;
       for (StringRef dependent : found->second) {
-        auto [entry, inserted] = liveEventPaths.insert(dependent);
+        auto [entry, inserted] = paths.insert(dependent);
         if (inserted)
           pending.push_back(entry->getKey());
       }
     }
+  };
+  // A ref port is the variable it connects to (IEEE 1800-2023 23.3.3.2), so an
+  // event that one of them needs in a cell is in that cell for all.
+  EventDependents eventDependents;
+  for (const auto &[path, view] : result.refViews)
+    if (isWholeEventView(view)) {
+      eventDependents[path].push_back(view.path);
+      eventDependents[view.path].push_back(path);
+    }
+  addDependents(result.eventCellPaths, eventDependents);
+  // Classify the full event-input graph before choosing aliases or executable
+  // connections. A live cell may flow through any number of read-only input
+  // formals before reaching a child-written formal that needs its own cell.
+  // The closure keeps that last edge live instead of freezing a time-zero
+  // handle merely because its immediate source formal is itself aliased.
+  if (!eventInputs.empty()) {
+    llvm::StringSet<> liveEventPaths = result.eventCellPaths;
+    // LRM 15.5: aliases share event identity, including future triggers.
+    for (const EventInputCandidate &candidate : eventInputs)
+      if (isWholeEvent(candidate))
+        eventDependents[candidate.actual->path].push_back(candidate.internal);
+    addDependents(liveEventPaths, eventDependents);
     std::function<bool(Operation *)> isDependencyFreeEventExpression =
         [&](Operation *expression) {
           if (expression->hasAttr("folded_constant"))
@@ -805,16 +817,13 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
             BoolAttr::get(candidate.connection.getContext(), true));
     }
   }
-  if (!eventInputs.empty())
-    llvm::erase_if(
-        result.connections, [&](semantic::SVPortConnectionOp connection) {
-          if (connection.getDirection() != semantic::SVArgumentDirection::In ||
-              !isa<semantic::EventType>(connection.getFormalType()))
-            return false;
-          StringRef internal =
-              connection.getInternalPath().value_or(StringRef{});
-          return !internal.empty() && result.aliases.count(internal);
-        });
+  // An event port that names the event of its actual needs no assignment.
+  llvm::erase_if(
+      result.connections, [&](semantic::SVPortConnectionOp connection) {
+        StringRef internal = connection.getInternalPath().value_or(StringRef{});
+        return isa<semantic::EventType>(connection.getFormalType()) &&
+               !internal.empty() && result.aliases.count(internal);
+      });
   auto isWholeRefView = [](const StaticStorageView &view) {
     return view.identity && view.offset == 0 && view.packedOffset == 0 &&
            view.indices.empty() && view.rootType == view.viewType;

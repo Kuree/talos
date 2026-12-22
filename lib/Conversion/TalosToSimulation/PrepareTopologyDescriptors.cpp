@@ -1144,7 +1144,8 @@ void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
       continue;
     }
     if (portAliases.refViews.count(path) &&
-        target->second.kind != DescriptorInfo::Kind::Storage) {
+        target->second.kind != DescriptorInfo::Kind::Storage &&
+        target->second.kind != DescriptorInfo::Kind::Event) {
       emitError(getSemanticLocation(op))
           << "ref port cannot alias a net or driver";
       invalid = true;
@@ -1386,6 +1387,8 @@ void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
       invalid = true;
       continue;
     }
+    if (source->second.kind == DescriptorInfo::Kind::Event)
+      continue; // It is the event of its actual, and has no value for EVCD.
     if (source->second.kind != DescriptorInfo::Kind::Storage &&
         source->second.kind != DescriptorInfo::Kind::Net) {
       emitError(getSemanticLocation(connection))
