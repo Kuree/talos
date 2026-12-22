@@ -519,10 +519,10 @@ void storePart(ConversionPatternRewriter &rewriter, Location location,
                              llvmConstant(rewriter, location, i64, width / 8),
                              false);
     } else if (!value && isWideAggregate(type)) {
-      LLVM::MemsetOp::create(
-          rewriter, location, window.address,
-          llvmConstant(rewriter, location, rewriter.getI8Type(), 0),
-          llvmConstant(rewriter, location, i64, width / 8), false);
+      Value zero = llvmConstant(rewriter, location, rewriter.getI8Type(), 0);
+      Value bytes = llvmConstant(rewriter, location, i64, width / 8);
+      LLVM::MemsetOp::create(rewriter, location, window.address, zero, bytes,
+                             false);
     } else {
       IntegerType bits = rewriter.getIntegerType(width);
       storeWindow(
@@ -837,12 +837,12 @@ public:
     SmallVector<Value> planes = allocateAggregate(rewriter, op.getResult());
     // Elements that share bytes, and padding, start as zeros.
     if (!aligned || covered != bytes * 8)
-      for (Value plane : planes)
-        LLVM::MemsetOp::create(
-            rewriter, location, plane,
-            llvmConstant(rewriter, location, rewriter.getI8Type(), 0),
-            llvmConstant(rewriter, location, rewriter.getI64Type(), bytes),
-            false);
+      for (Value plane : planes) {
+        Value zero = llvmConstant(rewriter, location, rewriter.getI8Type(), 0);
+        Value size =
+            llvmConstant(rewriter, location, rewriter.getI64Type(), bytes);
+        LLVM::MemsetOp::create(rewriter, location, plane, zero, size, false);
+      }
     for (auto [index, element] : llvm::enumerate(op.getElements()))
       storePart(rewriter, location, element.getType(),
                 getPartPlanes(rewriter, location, adaptor.getElements()[index],
@@ -869,12 +869,12 @@ public:
     if (failed(member))
       return failure();
     SmallVector<Value> planes = allocateAggregate(rewriter, op.getResult());
-    for (Value plane : planes)
-      LLVM::MemsetOp::create(
-          rewriter, location, plane,
-          llvmConstant(rewriter, location, rewriter.getI8Type(), 0),
-          llvmConstant(rewriter, location, rewriter.getI64Type(), bytes),
-          false);
+    for (Value plane : planes) {
+      Value zero = llvmConstant(rewriter, location, rewriter.getI8Type(), 0);
+      Value size =
+          llvmConstant(rewriter, location, rewriter.getI64Type(), bytes);
+      LLVM::MemsetOp::create(rewriter, location, plane, zero, size, false);
+    }
     storePart(
         rewriter, location, op.getValue().getType(),
         getPartPlanes(rewriter, location, adaptor.getValue(), planes.size()),

@@ -997,10 +997,10 @@ public:
     auto storePlane = [&](Value address, unsigned plane, Value value) {
       uint64_t offset = plane * storage->size;
       if (isa<LLVM::LLVMPointerType>(value.getType())) {
-        LLVM::MemcpyOp::create(
-            rewriter, location,
-            createAddressAt(rewriter, location, address, Value(), offset),
-            value, llvmConstant(rewriter, location, i64, storage->size), false);
+        Value target =
+            createAddressAt(rewriter, location, address, Value(), offset);
+        Value size = llvmConstant(rewriter, location, i64, storage->size);
+        LLVM::MemcpyOp::create(rewriter, location, target, value, size, false);
         return;
       }
       storeAt(rewriter, location, address, offset, value,

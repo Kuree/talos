@@ -162,20 +162,18 @@ void repeatPrefix(ConversionPatternRewriter &rewriter, Location location,
                   Value address, uint64_t prefix, uint64_t total) {
   while (prefix < total) {
     uint64_t bytes = std::min(prefix, total - prefix);
-    LLVM::MemcpyOp::create(
-        rewriter, location, byteGEP(rewriter, location, address, prefix),
-        address, llvmConstant(rewriter, location, rewriter.getI64Type(), bytes),
-        false);
+    Value target = byteGEP(rewriter, location, address, prefix);
+    Value size = llvmConstant(rewriter, location, rewriter.getI64Type(), bytes);
+    LLVM::MemcpyOp::create(rewriter, location, target, address, size, false);
     prefix += bytes;
   }
 }
 
 void fillBytes(ConversionPatternRewriter &rewriter, Location location,
                Value address, uint8_t byte, uint64_t bytes) {
-  LLVM::MemsetOp::create(
-      rewriter, location, address,
-      llvmConstant(rewriter, location, rewriter.getI8Type(), byte),
-      llvmConstant(rewriter, location, rewriter.getI64Type(), bytes), false);
+  Value value = llvmConstant(rewriter, location, rewriter.getI8Type(), byte);
+  Value size = llvmConstant(rewriter, location, rewriter.getI64Type(), bytes);
+  LLVM::MemsetOp::create(rewriter, location, address, value, size, false);
 }
 
 /// Store the constant `plane` of a `type` at `address`. The code grows with
