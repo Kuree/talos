@@ -31,6 +31,26 @@ using namespace mlir;
 
 namespace talos::sim {
 
+/// Whether an array element of this kind is one more dimension that a foreach
+/// loop may index: a type that is equivalent to a simple bit vector (IEEE
+/// 1800-2023 12.7.3, 20.7).
+static bool isVectorElement(VPITypeKind kind) {
+  switch (kind) {
+  case VPITypeKind::Byte:
+  case VPITypeKind::ShortInt:
+  case VPITypeKind::Int:
+  case VPITypeKind::LongInt:
+  case VPITypeKind::Integer:
+  case VPITypeKind::Time:
+  case VPITypeKind::Enum:
+  case VPITypeKind::PackedStruct:
+  case VPITypeKind::PackedUnion:
+    return true;
+  default:
+    return false;
+  }
+}
+
 LogicalResult DesignVerifier::verifyLocals() {
   llvm::DenseMap<std::pair<uint64_t, uint64_t>, SmallVector<uint32_t>>
       localOrdinals, sourceLocalOrdinals;
@@ -100,6 +120,8 @@ LogicalResult DesignVerifier::verifyLocals() {
       ++dimensions;
       element = cast<VPITypeSemanticsAttr>(element.getChildren()[0]);
     }
+    if (dimensions && element && isVectorElement(element.getKind()))
+      ++dimensions;
     const uint32_t collectionKind =
         semantic ? vpiKindForClassMember(semantic) : 0;
     if (!dimensions || declaration.getLoopVariables().size() > dimensions ||

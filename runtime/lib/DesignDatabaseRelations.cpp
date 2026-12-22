@@ -33,6 +33,13 @@ bool isWholePortConnection(const uint8_t *port, const uint8_t *canonical) {
 
 } // namespace
 
+static bool isVectorSemantic(uint32_t kind) {
+  return (kind >= TALOS_RT_DESIGN_SEMANTIC_BYTE &&
+          kind <= TALOS_RT_DESIGN_SEMANTIC_TIME) ||
+         kind == TALOS_RT_DESIGN_SEMANTIC_PACKED_STRUCT ||
+         kind == TALOS_RT_DESIGN_SEMANTIC_PACKED_UNION;
+}
+
 bool DatabaseValidator::checkRelations() {
   using PortConnectionIdentity =
       std::tuple<uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t>;
@@ -1884,6 +1891,13 @@ bool DatabaseValidator::checkRelationProofs() {
           uint64_t{read32(semantic + 4)} * kSemanticTypeEdgeSize;
       semanticIndex = read32(child);
     }
+    // The bits of an element such as an int or a packed structure are one more
+    // dimension (IEEE 1800-2023 12.7.3, 20.7).
+    if (dimensions &&
+        isVectorSemantic(read32(database.data + database.semanticTypes +
+                                uint64_t{semanticIndex} * kSemanticTypeSize) &
+                         UINT32_C(0xff)))
+      ++dimensions;
     if (!count || count > dimensions)
       return false;
   }

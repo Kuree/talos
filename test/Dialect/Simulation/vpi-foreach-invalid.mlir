@@ -100,8 +100,10 @@ module {
   simulation.statement.decl 12 in 44 scope 1 type 675 <{is_scope}>
   simulation.storage.decl 0 in 1 : !simulation.unpacked_array<1 : 0 x !simulation.unpacked_array<2 : 3 x i32>> design hierarchy "top.a" debug "a" <{vpi_type = #array}>
   simulation.vpi_local.decl @i id 1 in 44 scope 1 within 11 ordinal 0 hierarchy "top.i" debug "i" : i32 <{vpi_type = #word}>
-  // expected-error @+1 {{collection must prove all retained fixed-array dimensions}}
+  // The bits of an int are a dimension too (IEEE 1800-2023 12.7.3, 20.7).
   simulation.vpi_foreach.decl 11 collection <kind = storage, id = 0 : i64> indices [@i, unit, unit]
+  // expected-error @+1 {{collection must prove all retained fixed-array dimensions}}
+  simulation.vpi_foreach.decl 12 collection <kind = storage, id = 0 : i64> indices [unit, unit, unit, unit]
  }
 }
 
