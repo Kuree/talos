@@ -3425,6 +3425,13 @@ bool DesignPreparation::freezeRandomizeContract(
   }
   randomValueOwner = nullptr;
 
+  // The classes of the object whose constraint is being expanded: the one
+  // randomize() was called on, or a random object that it contains.
+  auto constraintHierarchy = [&]() -> ArrayRef<semantic::SVClassTypeOp> {
+    if (randomValueOwner)
+      return randomValueOwner->hierarchy;
+    return hierarchy;
+  };
   auto resolveConstraintFunction = [&](semantic::SVCallExpressionOp function)
       -> FailureOr<RandomConstraintCallTarget> {
     if (function.getIsSystemCall()) {
@@ -3494,7 +3501,7 @@ bool DesignPreparation::freezeRandomizeContract(
                "metadata";
         return failure();
       }
-      if (!llvm::is_contained(hierarchy, owner)) {
+      if (!llvm::is_contained(constraintHierarchy(), owner)) {
         emitError(getSemanticLocation(function))
             << "constraint instance function has no compatible this";
         return failure();
@@ -3515,7 +3522,8 @@ bool DesignPreparation::freezeRandomizeContract(
                "slot";
         return failure();
       }
-      for (semantic::SVClassTypeOp classType : llvm::reverse(hierarchy)) {
+      for (semantic::SVClassTypeOp classType :
+           llvm::reverse(constraintHierarchy())) {
         bool found = false;
         for (Operation *member : getChildren(classType)) {
           semantic::SVSubroutineSymbolOp candidate = getClassMethod(member);
@@ -3565,10 +3573,14 @@ bool DesignPreparation::freezeRandomizeContract(
                      isRandomArrayReductionMethod(expression.getCalleeName()) ||
                      expression.getCalleeName() == "index"));
           },
-          resolveConstraintFunction))) {
+          resolveConstraintFunction,
+          [&](Operation *root) {
+            randomValueOwner = getNestedConstraintOwner(root);
+          }))) {
     invalid = true;
     return true;
   }
+  randomValueOwner = nullptr;
 
   uint64_t totalWidth = 0;
   for (const RandomProperty &property : properties) {
@@ -3817,6 +3829,16 @@ bool DesignPreparation::freezeRandomizeContract(
     call->setAttr("defaulted_arguments", builder.getDenseI64ArrayAttr({0}));
   }
 
+  // Whether an expression is `this`, or calls a method on it implicitly.
+  auto namesConstraintObject = [&](Operation *expression, Operation *symbol) {
+    if (auto variable = dyn_cast<semantic::SVVariableSymbolOp>(symbol))
+      return variable.getIsCompilerGenerated().value_or(false) &&
+             variable.getName().value_or("") == "this";
+    auto function = dyn_cast<semantic::SVSubroutineSymbolOp>(symbol);
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+    return function && call && !call.getHasThisClass() &&
+           getOwningClass(function) && !function.getIsStatic().value_or(false);
+  };
   auto annotateConstraint = [&](Operation *constraint) {
     NestedObjectPlan *frozenNestedOwner = getNestedConstraintOwner(constraint);
     randomValueOwner = frozenNestedOwner;
@@ -3864,11 +3886,13 @@ bool DesignPreparation::freezeRandomizeContract(
           sim::set<sim::metadata::RandomVariable>(
               nested, builder.getI32IntegerAttr(*index));
         }
-      } else if (property && frozenNestedOwner &&
-                 property.getLifetime() !=
-                     semantic::SVVariableLifetime::Static &&
-                 llvm::is_contained(frozenNestedOwner->hierarchy,
-                                    getOwningClass(property))) {
+      } else if (frozenNestedOwner &&
+                 (namesConstraintObject(nested, symbol->second) ||
+                  (property &&
+                   property.getLifetime() !=
+                       semantic::SVVariableLifetime::Static &&
+                   llvm::is_contained(frozenNestedOwner->hierarchy,
+                                      getOwningClass(property))))) {
         sim::set<sim::metadata::RandomNestedStateField>(
             nested, frozenNestedOwner->field);
         sim::set<sim::metadata::RandomNestedStateConcreteType>(

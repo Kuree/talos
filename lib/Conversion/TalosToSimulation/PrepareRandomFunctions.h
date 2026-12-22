@@ -125,7 +125,8 @@ mlir::LogicalResult expandRandomConstraintFunctions(
     llvm::function_ref<bool(ir::SVCallExpressionOp)> isAdmittedCall,
     llvm::function_ref<
         mlir::FailureOr<RandomConstraintCallTarget>(ir::SVCallExpressionOp)>
-        resolveFunction);
+        resolveFunction,
+    llvm::function_ref<void(mlir::Operation *)> enterRoot = nullptr);
 
 } // namespace talos::simlowering
 

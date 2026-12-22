@@ -2962,7 +2962,8 @@ LogicalResult expandRandomConstraintFunctions(
     llvm::function_ref<bool(semantic::SVCallExpressionOp)> isAdmittedCall,
     llvm::function_ref<
         FailureOr<RandomConstraintCallTarget>(semantic::SVCallExpressionOp)>
-        resolveConstraintFunction) {
+        resolveConstraintFunction,
+    llvm::function_ref<void(Operation *)> enterRoot) {
   ExpansionBudget budget;
   std::function<FailureOr<Operation *>(
       Operation *, const llvm::DenseMap<Operation *, Operation *> &, bool,
@@ -3241,6 +3242,8 @@ LogicalResult expandRandomConstraintFunctions(
   };
 
   for (Operation *&root : constraintRoots) {
+    if (enterRoot)
+      enterRoot(root);
     llvm::DenseMap<Operation *, Operation *> substitutions;
     SmallVector<Operation *> callStack;
     FailureOr<Operation *> expanded =

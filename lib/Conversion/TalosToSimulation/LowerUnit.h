@@ -228,6 +228,8 @@ private:
                          ::mlir::Value queue, ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
   lowerContextDeterminedExpression(::mlir::Operation *op);
+  ::mlir::FailureOr<::mlir::Value> lowerNestedObjectValue(::mlir::Operation *op,
+                                                          bool lvalue);
   ::mlir::FailureOr<::mlir::Value>
   lowerNamedValue(semantic::SVNamedValueExpressionOp op, bool lvalue);
   ::mlir::FailureOr<::mlir::Value>
@@ -1682,6 +1684,10 @@ private:
   // resolves a name that the randomize() with object class does not
   // declare in that scope instead, so both objects are addressable.
   ::mlir::Value enclosingThisObject;
+  /// The random object inside `thisObject` that a constraint function call
+  /// runs on, while that call is lowered.
+  ::mlir::Operation *nestedObjectCall = nullptr;
+  ::mlir::Value nestedObject;
   ::mlir::Value taskControlActivation;
   ::llvm::SetVector<::mlir::Value> sensitivity;
   /// A null container read is normalized to a temporary empty container by a

@@ -369,6 +369,122 @@ FailureOr<Value> UnitLowering::lowerStaticClockingVariable(Operation *op,
                  isSignedNode(op));
 }
 
+// What a constraint of a random object inside `thisObject` reads of its own
+// object: a property, `this`, or the result of a method called on it.
+FailureOr<Value> UnitLowering::lowerNestedObjectValue(Operation *op,
+                                                      bool lvalue) {
+  auto objectField = sim::get<sim::metadata::RandomNestedStateField>(op);
+  auto concreteTypeAttr =
+      sim::get<sim::metadata::RandomNestedStateConcreteType>(op);
+  auto storageTypeAttr =
+      sim::get<sim::metadata::RandomNestedStateStorageType>(op);
+  auto pathAttr = sim::get<sim::metadata::RandomNestedStatePath>(op);
+  auto childField = sim::get<sim::metadata::ClassField>(op);
+  auto parentType = thisObject
+                        ? dyn_cast<sim::ClassHandleType>(thisObject.getType())
+                        : sim::ClassHandleType{};
+  auto concreteType =
+      concreteTypeAttr
+          ? dyn_cast<sim::ClassHandleType>(concreteTypeAttr.getValue())
+          : sim::ClassHandleType{};
+  auto storageType =
+      storageTypeAttr
+          ? dyn_cast<sim::ClassHandleType>(storageTypeAttr.getValue())
+          : sim::ClassHandleType{};
+  FailureOr<Type> elementType = getNormalizedSemanticType(op);
+  if (lvalue || !parentType || !concreteType || !storageType ||
+      failed(elementType)) {
+    emitError(getSemanticLocation(op))
+        << "nested randomization state capture is malformed";
+    return failure();
+  }
+  Location location = getSemanticLocation(op);
+  Type objectReferenceType = sim::ManagedRefType::get(
+      function.getContext(), storageType, parentType.getClassName());
+  Value objectReference = sim::SimClassFieldRefOp::create(
+      builder, location, objectReferenceType, thisObject, objectField);
+  recordManagedRead(objectReference, location);
+  Value object = sim::SimManagedLoadOp::create(builder, location, storageType,
+                                               objectReference);
+  Value isNull = sim::SimManagedIsNullOp::create(builder, location,
+                                                 builder.getI1Type(), object);
+  Block *missing = addBlock();
+  Block *present = addBlock();
+  Block *resume = addBlock();
+  resume->addArgument(*elementType, location);
+  // A null random child contributes neither variables nor constraints. Its
+  // constraint-mode bits are disabled by lowerRandomize; provide a default
+  // SSA capture here solely to keep eagerly materialized solver operands
+  // null-safe.
+  cf::CondBranchOp::create(builder, location, isNull, missing, ValueRange{},
+                           present, ValueRange{});
+  setCurrent(missing);
+  Value defaultValue = createDefaultValue(builder, location, *elementType);
+  if (!defaultValue)
+    return failure();
+  cf::BranchOp::create(builder, location, resume, ValueRange{defaultValue});
+  setCurrent(present);
+  if (object.getType() != concreteType)
+    object =
+        sim::SimClassCastOp::create(builder, location, concreteType, object);
+  if (pathAttr) {
+    for (auto step : pathAttr.getAsRange<sim::RandomObjectStepAttr>()) {
+      FlatSymbolRefAttr pathField = step.getField();
+      sim::ClassHandleType pathConcreteType = step.getConcrete();
+      sim::ClassHandleType pathStorageType = step.getStorage();
+      if (!pathConcreteType) {
+        emitError(location) << "nested randomization state path is malformed";
+        return failure();
+      }
+      Type pathReferenceType = sim::ManagedRefType::get(
+          function.getContext(), pathStorageType, concreteType.getClassName());
+      Value pathReference = sim::SimClassFieldRefOp::create(
+          builder, location, pathReferenceType, object, pathField);
+      recordManagedRead(pathReference, location);
+      Value nextObject = sim::SimManagedLoadOp::create(
+          builder, location, pathStorageType, pathReference);
+      Value pathNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), nextObject);
+      Block *nextPresent = addBlock();
+      cf::CondBranchOp::create(builder, location, pathNull, missing,
+                               ValueRange{}, nextPresent, ValueRange{});
+      setCurrent(nextPresent);
+      object = nextObject;
+      if (object.getType() != pathConcreteType)
+        object = sim::SimClassCastOp::create(builder, location,
+                                             pathConcreteType, object);
+      concreteType = pathConcreteType;
+    }
+  }
+  Value value;
+  if (childField) {
+    Type childReferenceType = sim::ManagedRefType::get(
+        function.getContext(), *elementType, concreteType.getClassName());
+    Value childReference = sim::SimClassFieldRefOp::create(
+        builder, location, childReferenceType, object, childField);
+    recordManagedRead(childReference, location);
+    value = sim::SimManagedLoadOp::create(builder, location, *elementType,
+                                          childReference);
+  } else if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op)) {
+    llvm::SaveAndRestore<Operation *> bindCall(nestedObjectCall, op);
+    llvm::SaveAndRestore<Value> bindObject(nestedObject, object);
+    FailureOr<Value> result = lowerCall(call);
+    if (succeeded(result))
+      result = convert(*result, *elementType, isSignedNode(op), location);
+    if (failed(result))
+      return failure();
+    value = *result;
+  } else {
+    value = object;
+    if (value.getType() != *elementType)
+      value =
+          sim::SimClassCastOp::create(builder, location, *elementType, value);
+  }
+  cf::BranchOp::create(builder, location, resume, ValueRange{value});
+  setCurrent(resume);
+  return resume->getArgument(0);
+}
+
 FailureOr<Value>
 UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
                               bool lvalue) {
@@ -422,101 +538,8 @@ UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
     }
     return convert(value, *type, isSignedNode(op), getSemanticLocation(op));
   }
-  if (auto objectField = sim::get<sim::metadata::RandomNestedStateField>(op)) {
-    auto concreteTypeAttr =
-        sim::get<sim::metadata::RandomNestedStateConcreteType>(op);
-    auto storageTypeAttr =
-        sim::get<sim::metadata::RandomNestedStateStorageType>(op);
-    auto pathAttr = sim::get<sim::metadata::RandomNestedStatePath>(op);
-    auto childField = sim::get<sim::metadata::ClassField>(op);
-    auto parentType = thisObject
-                          ? dyn_cast<sim::ClassHandleType>(thisObject.getType())
-                          : sim::ClassHandleType{};
-    auto concreteType =
-        concreteTypeAttr
-            ? dyn_cast<sim::ClassHandleType>(concreteTypeAttr.getValue())
-            : sim::ClassHandleType{};
-    auto storageType =
-        storageTypeAttr
-            ? dyn_cast<sim::ClassHandleType>(storageTypeAttr.getValue())
-            : sim::ClassHandleType{};
-    FailureOr<Type> elementType = getNormalizedSemanticType(op);
-    if (lvalue || !parentType || !concreteType || !storageType || !childField ||
-        failed(elementType)) {
-      emitError(getSemanticLocation(op))
-          << "nested randomization state capture is malformed";
-      return failure();
-    }
-    Location location = getSemanticLocation(op);
-    Type objectReferenceType = sim::ManagedRefType::get(
-        function.getContext(), storageType, parentType.getClassName());
-    Value objectReference = sim::SimClassFieldRefOp::create(
-        builder, location, objectReferenceType, thisObject, objectField);
-    recordManagedRead(objectReference, location);
-    Value object = sim::SimManagedLoadOp::create(builder, location, storageType,
-                                                 objectReference);
-    Value isNull = sim::SimManagedIsNullOp::create(builder, location,
-                                                   builder.getI1Type(), object);
-    Block *missing = addBlock();
-    Block *present = addBlock();
-    Block *resume = addBlock();
-    resume->addArgument(*elementType, location);
-    // A null random child contributes neither variables nor constraints. Its
-    // constraint-mode bits are disabled by lowerRandomize; provide a default
-    // SSA capture here solely to keep eagerly materialized solver operands
-    // null-safe.
-    cf::CondBranchOp::create(builder, location, isNull, missing, ValueRange{},
-                             present, ValueRange{});
-    setCurrent(missing);
-    Value defaultValue = createDefaultValue(builder, location, *elementType);
-    if (!defaultValue)
-      return failure();
-    cf::BranchOp::create(builder, location, resume, ValueRange{defaultValue});
-    setCurrent(present);
-    if (object.getType() != concreteType)
-      object =
-          sim::SimClassCastOp::create(builder, location, concreteType, object);
-    if (pathAttr) {
-      for (auto step : pathAttr.getAsRange<sim::RandomObjectStepAttr>()) {
-        FlatSymbolRefAttr pathField = step.getField();
-        sim::ClassHandleType pathConcreteType = step.getConcrete();
-        sim::ClassHandleType pathStorageType = step.getStorage();
-        if (!pathConcreteType) {
-          emitError(location) << "nested randomization state path is malformed";
-          return failure();
-        }
-        Type pathReferenceType =
-            sim::ManagedRefType::get(function.getContext(), pathStorageType,
-                                     concreteType.getClassName());
-        Value pathReference = sim::SimClassFieldRefOp::create(
-            builder, location, pathReferenceType, object, pathField);
-        recordManagedRead(pathReference, location);
-        Value nextObject = sim::SimManagedLoadOp::create(
-            builder, location, pathStorageType, pathReference);
-        Value pathNull = sim::SimManagedIsNullOp::create(
-            builder, location, builder.getI1Type(), nextObject);
-        Block *nextPresent = addBlock();
-        cf::CondBranchOp::create(builder, location, pathNull, missing,
-                                 ValueRange{}, nextPresent, ValueRange{});
-        setCurrent(nextPresent);
-        object = nextObject;
-        if (object.getType() != pathConcreteType)
-          object = sim::SimClassCastOp::create(builder, location,
-                                               pathConcreteType, object);
-        concreteType = pathConcreteType;
-      }
-    }
-    Type childReferenceType = sim::ManagedRefType::get(
-        function.getContext(), *elementType, concreteType.getClassName());
-    Value childReference = sim::SimClassFieldRefOp::create(
-        builder, location, childReferenceType, object, childField);
-    recordManagedRead(childReference, location);
-    Value value = sim::SimManagedLoadOp::create(builder, location, *elementType,
-                                                childReference);
-    cf::BranchOp::create(builder, location, resume, ValueRange{value});
-    setCurrent(resume);
-    return resume->getArgument(0);
-  }
+  if (sim::has<sim::metadata::RandomNestedStateField>(op))
+    return lowerNestedObjectValue(op, lvalue);
   if (auto field = sim::get<sim::metadata::ClassField>(op)) {
     if (!thisObject) {
       emitError(getSemanticLocation(op))

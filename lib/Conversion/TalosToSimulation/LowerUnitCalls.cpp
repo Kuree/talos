@@ -403,6 +403,9 @@ void UnitLowering::recordCalleeWrites(Operation *call, CalleeKind kind,
 }
 
 FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
+  if (nestedObjectCall != op &&
+      sim::has<sim::metadata::RandomNestedStateField>(op))
+    return lowerNestedObjectValue(op, /*lvalue=*/false);
   const bool reportingCall = reportsCalleeReads(op);
   auto retainCallSite = [&](auto lowered) {
     if (auto site = sim::get<sim::metadata::VpiCallSite>(op))
@@ -2375,9 +2378,11 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           << "instance call has no receiver or complete formal inventory";
       return failure();
     }
-    FailureOr<Value> receiver = superCall || implicitThis
-                                    ? FailureOr<Value>(thisObject)
-                                    : lowerExpression(children.front());
+    FailureOr<Value> receiver =
+        superCall || implicitThis
+            ? FailureOr<Value>(nestedObjectCall == op ? nestedObject
+                                                      : thisObject)
+            : lowerExpression(children.front());
     if (failed(receiver) || !isa<sim::ClassHandleType>((*receiver).getType()))
       return failure();
     auto method = sim::get<sim::metadata::ClassMethod>(op);
