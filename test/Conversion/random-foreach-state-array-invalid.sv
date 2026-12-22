@@ -1,0 +1,27 @@
+// RUN: not %talos --std=1800-2023 -DWIDE -emit-sim %s 2>&1 | FileCheck %s
+// RUN: not %talos --std=1800-2023 -DSOFT -emit-sim %s 2>&1 | FileCheck %s
+// RUN: not %talos --std=1800-2023 -DCYCLIC -emit-sim %s 2>&1 | FileCheck %s
+// REQUIRES: compiled-sampler
+
+// The solver does not take these loops, and no search of every value is
+// possible, so randomize() could return 0 although a solution exists (IEEE
+// 1800-2023 18.6.1).
+// CHECK: error: a foreach constraint over a dynamic array or queue with this body requires at most 2^20 values
+module top;
+  class C;
+    int q[$] = '{3, 5}, r[$] = '{4, 9};
+`ifdef WIDE
+    rand int y;
+    constraint c { foreach (q[i]) y inside {r, q[i]}; }
+`elsif SOFT
+    rand bit [3:0] y;
+    constraint c { foreach (q[i]) soft y > q[i]; }
+`else
+    rand bit [3:0] y;
+    randc bit [3:0] z;
+    constraint c { foreach (q[i]) { y > q[i]; z > q[i]; } }
+`endif
+  endclass
+  C c = new;
+  initial void'(c.randomize());
+endmodule

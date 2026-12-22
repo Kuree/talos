@@ -337,12 +337,18 @@ LogicalResult RandomizeLowering::serializeProgram() {
       hasRuntimeForeachConstraint && completeFallbackDomain && !hasRandC &&
       !hasSoftConstraint && !hasRealProgram && !hasFunctionPriority &&
       !hasSolveBefore && distPlans.empty() && plannedContainers.empty();
-  if (hasRuntimeForeachConstraint && hasFiniteDomains &&
-      !useForeachRankSampler) {
+  // The candidate checker decides a foreach that the solver does not take.
+  // Only a search of every value can then tell that no solution exists, which
+  // is when randomize() returns 0 (IEEE 1800-2023 18.6.1).
+  bool triesEachRandC = hasRandC && planned.size() == 1 && !hasSoftConstraint &&
+                        plannedContainers.empty();
+  if (hasRuntimeForeachConstraint && !checkerOnly && !useForeachRankSampler &&
+      !triesEachRandC) {
     emitError(location)
-        << "foreach constraints over finite semantic random domains require "
-           "complete integral rank traversal without cyclic, soft, ordered "
-           "or randomized-container stages";
+        << "a foreach constraint over a dynamic array or queue with this body "
+           "requires at most 2^20 values of the random variables, no soft or "
+           "dist constraint and no random container, or a single randc "
+           "variable";
     return failure();
   }
   if (!rawDistWeights && hasFiniteDomains && !distPlans.empty() &&
