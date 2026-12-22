@@ -2,8 +2,8 @@
 // RUN: FileCheck %s < %t.mlir
 // RUN: talos-opt %t.mlir --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null
 // RUN: talos-opt %t.mlir --encode-talos-sim-to-bytecode='vpi=off' -o /dev/null
-// RUN: not talos-opt %t.mlir '--test-talos-edit-attributes=op=simulation.covergroup.decl match={sym_name = "__talos_covergroup_observer_2DB884449AC9C6C6"} set={base = @__talos_covergroup_s5_37DD88C459488151}' --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null 2>&1 | FileCheck %s --check-prefix=BASE
-// RUN: not talos-opt %t.mlir '--test-talos-edit-attributes=op=simulation.covergroup.decl match={sym_name = "__talos_covergroup_observer_2DB884449AC9C6C6"} set={base = @__talos_covergroup_s5_37DD88C459488151}' --encode-talos-sim-to-bytecode='vpi=off' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BASE
+// RUN: not talos-opt %t.mlir '--test-talos-edit-attributes=op=simulation.covergroup.decl match={sym_name = "__talos_covergroup_observer_6486870F5143164A"} set={base = @__talos_covergroup_s5_3AE8CC18D99426C5}' --convert-talos-sim-processes-to-llvm-coroutines -o /dev/null 2>&1 | FileCheck %s --check-prefix=BASE
+// RUN: not talos-opt %t.mlir '--test-talos-edit-attributes=op=simulation.covergroup.decl match={sym_name = "__talos_covergroup_observer_6486870F5143164A"} set={base = @__talos_covergroup_s5_3AE8CC18D99426C5}' --encode-talos-sim-to-bytecode='vpi=off' -o /dev/null 2>&1 | FileCheck %s --check-prefix=BASE
 
 // IEEE 1800-2023 19.4.1: `covergroup extends` records the base covergroup as
 // the declaration's ancestor, a derived instance is cast to the base handle

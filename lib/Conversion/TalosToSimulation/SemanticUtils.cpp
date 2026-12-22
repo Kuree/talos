@@ -203,12 +203,11 @@ StringAttr getSimulationCovergroupSymbol(SymbolRefAttr semanticCovergroup) {
     }
     return component;
   };
-  std::string identity =
-      semanticName(semanticCovergroup.getRootReference()).str();
-  for (FlatSymbolRefAttr nested : semanticCovergroup.getNestedReferences()) {
-    identity.push_back('.');
-    identity.append(semanticName(nested.getValue()));
-  }
+  // The path names definitions, not instances: only the frontend's symbol
+  // numbers tell apart the groups of two instances of one module, and a group
+  // is a type of its own in each.
+  std::string identity;
+  llvm::raw_string_ostream(identity) << semanticCovergroup;
   std::string name = "__talos_covergroup_";
   StringRef leaf = semanticName(semanticCovergroup.getLeafReference());
   for (char character : leaf)
