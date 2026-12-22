@@ -4618,15 +4618,16 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   std::optional<unsigned> trackedClockWidth;
   SmallVector<int64_t> trackedClockDescriptors;
   bool trackRuntimeOccurrence = false;
-  // IEEE 1800-2023 14.16 uses the current clocking event when a zero-skew
-  // drive executes anywhere in that event's time step. Static CFG provenance
-  // handles direct @(cb) continuations above. For an indirect wakeup in the
-  // same slot, or a wakeup on the clocking event itself through a virtual
-  // interface, whose clock is not known statically, register the clock in the
-  // root initializer and let the outlined helper query its sparse occurrence
-  // history before waiting. Through a virtual interface the clock is the
-  // clock member of whichever instance the handle selects, so register each.
-  if (!currentOccurrence && !hasIff && !distinctEdgeSkew) {
+  // IEEE 1800-2023 14.16 uses the current clocking event when a drive executes
+  // anywhere in that event's time step; an output skew counts from it. Static
+  // CFG provenance handles direct @(cb) continuations above. For an indirect
+  // wakeup in the same slot, or a wakeup on the clocking event itself through a
+  // virtual interface, whose clock is not known statically, register the clock
+  // in the root initializer and let the outlined helper query its sparse
+  // occurrence history before waiting. Through a virtual interface the clock is
+  // the clock member of whichever instance the handle selects, so register
+  // each.
+  if (!currentOccurrence && !hasIff) {
     Type clockElement;
     if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
       clockElement = reference.getElementType();
