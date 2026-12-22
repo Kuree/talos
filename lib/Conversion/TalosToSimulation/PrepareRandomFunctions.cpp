@@ -3163,6 +3163,14 @@ LogicalResult expandRandomConstraintFunctions(
           // opaque return capture is ready.
           Operation *cloned = source->cloneWithoutRegions();
           sim::mark<sim::metadata::RandomNativeFunction>(cloned);
+          // A static method takes no object from the handle that qualifies it
+          // (IEEE 1800-2023 8.10), so a null one is no error either.
+          Operation *ignoredReceiver = nullptr;
+          if (callExpression.getHasThisClass() &&
+              function.getIsStatic().value_or(false)) {
+            ignoredReceiver = children.front();
+            cast<semantic::SVCallExpressionOp>(cloned).setHasThisClass(false);
+          }
           if (!budget.spend(cloned)) {
             cloned->destroy();
             budget.diagnose(getSemanticLocation(source));
@@ -3174,6 +3182,8 @@ LogicalResult expandRandomConstraintFunctions(
               auto *clonedBlock = new Block();
               clonedRegion.push_back(clonedBlock);
               for (Operation &child : block) {
+                if (&child == ignoredReceiver)
+                  continue;
                 auto input = cloneConstraintExpression(&child, substitutions,
                                                        false, callStack);
                 if (failed(input)) {

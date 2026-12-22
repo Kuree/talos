@@ -3520,7 +3520,10 @@ bool DesignPreparation::freezeRandomizeContract(
             << "constraint instance function has no compatible this";
         return failure();
       }
-    } else if (!receiverChildren.empty()) {
+    } else if (!receiverChildren.empty() &&
+               !(owner && function.getHasThisClass() &&
+                 receiverChildren.size() == 1)) {
+      // The object that qualifies a static method is not an argument of it.
       emitError(getSemanticLocation(function))
           << "constraint non-instance function has unexpected receiver "
              "metadata";
