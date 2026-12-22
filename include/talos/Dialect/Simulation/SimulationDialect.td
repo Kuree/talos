@@ -135,6 +135,8 @@ def TalosSimulationDialect : Dialect {
     // `#simulation.random_nested_hooks` entries.
     "::mlir::ArrayAttr":$random_nested_hooks,
     "::mlir::TypeAttr":$random_nested_state_concrete_type,
+    // The object's element of `random_nested_state_field`, if that is an array.
+    "::talos::sim::RandomArrayElementAttr":$random_nested_state_element,
     "::mlir::FlatSymbolRefAttr":$random_nested_state_field,
     // `#simulation.random_object_step` entries without mode indices.
     "::mlir::ArrayAttr":$random_nested_state_path,
@@ -179,7 +181,7 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$randomize_nested_dispatch,
     "::mlir::FlatSymbolRefAttr":$randomize_nested_dispatch_field,
     // `#simulation.random_object_step` entries from the receiver to the
-    // dispatched object, and the field symbols along them.
+    // dispatched object, and the field symbols and array elements along them.
     "::mlir::ArrayAttr":$randomize_nested_dispatch_path,
     "::mlir::ArrayAttr":$randomize_nested_dispatch_selection_path,
     "::mlir::TypeAttr":$randomize_nested_dispatch_storage_type,

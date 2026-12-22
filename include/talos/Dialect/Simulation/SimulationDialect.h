@@ -121,6 +121,8 @@ using RandomNestedConstraintModes =
 using RandomNestedHooks = TalosSimulationDialect::RandomNestedHooksAttrHelper;
 using RandomNestedStateConcreteType =
     TalosSimulationDialect::RandomNestedStateConcreteTypeAttrHelper;
+using RandomNestedStateElement =
+    TalosSimulationDialect::RandomNestedStateElementAttrHelper;
 using RandomNestedStateField =
     TalosSimulationDialect::RandomNestedStateFieldAttrHelper;
 using RandomNestedStatePath =

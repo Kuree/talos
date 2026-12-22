@@ -59,6 +59,35 @@ module attributes {simulation.gc_polled, simulation.pulse_on_detect = true,
                                           target = @Leaf>,
       #simulation.random_nested_selection<field = @child>]}
 
+  // Elements of fixed-size arrays of handles.
+  // CHECK-LABEL: func.func private @randomize_array_plan
+  // CHECK-SAME: simulation.random_nested_state_element = #simulation.random_array_element<type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@Node>>, ordinals = [1]>
+  // CHECK-SAME: simulation.random_recursive_alias_guards = [#simulation.random_alias_guard<object = <field = @children, concrete = <@Leaf>, storage = <@Node>, outerModeIndex = 1, path = [#simulation.random_object_step<field = @grid, storage = <@Node>, concrete = <@Leaf>, modeIndex = 0, element = <type = !simulation.unpacked_array<0 : 1 x !simulation.unpacked_array<0 : 2 x !simulation.class_handle<@Node>>>, ordinals = [1, 2]>>], element = <type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@Node>>, ordinals = [0]>>, aliasDepth = 0>]
+  // CHECK-SAME: simulation.randomize_nested_plans = [#simulation.random_nested_selection<field = @children, path = [@children, #simulation.random_array_element<type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@Node>>, ordinals = [1]>], target = @Leaf>]
+  func.func private @randomize_array_plan() attributes {
+    simulation.random_nested_state_element = #simulation.random_array_element<
+      type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@Node>>,
+      ordinals = [1]>,
+    simulation.random_recursive_alias_guards = [#simulation.random_alias_guard<
+      object = #simulation.random_nested_object<field = @children,
+        concrete = !simulation.class_handle<@Leaf>,
+        storage = !simulation.class_handle<@Node>, outerModeIndex = 1,
+        path = [#simulation.random_object_step<field = @grid,
+          storage = !simulation.class_handle<@Node>,
+          concrete = !simulation.class_handle<@Leaf>, modeIndex = 0,
+          element = <type = !simulation.unpacked_array<0 : 1 x
+            !simulation.unpacked_array<0 : 2 x !simulation.class_handle<@Node>>>,
+            ordinals = [1, 2]>>],
+        element = <type = !simulation.unpacked_array<0 : 1 x
+          !simulation.class_handle<@Node>>, ordinals = [0]>>,
+      aliasDepth = 0>],
+    simulation.randomize_nested_plans = [
+      #simulation.random_nested_selection<field = @children,
+        path = [@children, #simulation.random_array_element<
+          type = !simulation.unpacked_array<0 : 1 x
+            !simulation.class_handle<@Node>>, ordinals = [1]>],
+        target = @Leaf>]}
+
   // CHECK-LABEL: func.func private @random_properties
   // CHECK-SAME: simulation.random_container_properties = [#simulation.random_container<field = @queue, type = !simulation.queue<i8, 0>, elementType = i8, elementWidth = 8, modeIndex = 2>]
   // CHECK-SAME: simulation.random_properties = [#simulation.random_property<field = @mode, type = i4, width = 4, modeIndex = 0, isSigned = false, isRandC = true, cycle = <key = @key, position = @position, domain = @domain>, domains = [#simulation.random_domain<offset = 0, width = 4, patterns = [#simulation.random_pattern<mask = -4 : i64, value = 4 : i64>]>]>, #simulation.random_property<path = "top.s", type = i8, width = 8, modeIndex = 1, isSigned = true, isRandC = false, modeStorage = 3, member = <path = [1], type = !simulation.unpacked_struct<[#simulation.field<name = "a", type = i1, ordinal = 0, packedOffset = 0>, #simulation.field<name = "b", type = i8, ordinal = 1, packedOffset = 0>]>, parentModeMask = 0, staticModeMask = 3>>]

@@ -1011,7 +1011,8 @@ bool DesignPreparation::freezeRandomizeContract(
   auto objectStep = [&](const RandomObjectPathElement &element) {
     return sim::RandomObjectStepAttr::get(
         context, element.field, cast<sim::ClassHandleType>(element.storageType),
-        cast<sim::ClassHandleType>(element.concreteType), element.modeIndex);
+        cast<sim::ClassHandleType>(element.concreteType), element.modeIndex,
+        sim::RandomArrayElementAttr{});
   };
   auto nestedObject = [&](FlatSymbolRefAttr field, Type concreteType,
                           Type storageType, unsigned outerModeIndex,
@@ -1024,7 +1025,8 @@ bool DesignPreparation::freezeRandomizeContract(
           }));
     return sim::RandomNestedObjectAttr::get(
         context, field, cast<sim::ClassHandleType>(concreteType),
-        cast<sim::ClassHandleType>(storageType), outerModeIndex, steps);
+        cast<sim::ClassHandleType>(storageType), outerModeIndex, steps,
+        sim::RandomArrayElementAttr{});
   };
   // IEEE 1800-2023 18.4: every element of a rand dynamic array, queue, or
   // associative array is randomized; an associative array keeps its keys.
@@ -1699,7 +1701,7 @@ bool DesignPreparation::freezeRandomizeContract(
                 return sim::RandomObjectStepAttr::get(
                     context, stepField, cast<sim::ClassHandleType>(storage),
                     cast_if_present<sim::ClassHandleType>(concrete),
-                    std::nullopt);
+                    std::nullopt, sim::RandomArrayElementAttr{});
               };
               SmallVector<Attribute> dispatchPath{
                   step(field, objectType, rootNestedConcreteType)};
@@ -3974,8 +3976,8 @@ bool DesignPreparation::freezeRandomizeContract(
             path.push_back(sim::RandomObjectStepAttr::get(
                 context, element.field,
                 cast<sim::ClassHandleType>(element.storageType),
-                cast<sim::ClassHandleType>(element.concreteType),
-                std::nullopt));
+                cast<sim::ClassHandleType>(element.concreteType), std::nullopt,
+                sim::RandomArrayElementAttr{}));
           sim::set<sim::metadata::RandomNestedStatePath>(
               nested, builder.getArrayAttr(path));
         }

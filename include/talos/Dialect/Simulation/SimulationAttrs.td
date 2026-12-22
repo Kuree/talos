@@ -383,6 +383,23 @@ def SimBooleanMinimizationAttr
 // 18.6.2, 18.8). They are compile-time hand-offs from preparation to unit
 // lowering and vanish with the semantic call.
 
+def SimRandomArrayElementAttr
+    : SimAttr<"RandomArrayElement", "random_array_element"> {
+  let summary = "one class handle of a fixed-size array of random objects";
+  let description = [{
+    The handle at the declaration-order `ordinals`, one per unpacked
+    dimension, of a class field of type `type` (IEEE 1800 18.4).
+  }];
+  let parameters = (ins "::mlir::Type":$type,
+      "::mlir::DenseI64ArrayAttr":$ordinals);
+  let assemblyFormat = "`<` struct(params) `>`";
+  let genVerifyDecl = 1;
+  let extraClassDeclaration = [{
+    /// The class-handle type of the element.
+    ClassHandleType getHandleType() const;
+  }];
+}
+
 def SimRandomObjectStepAttr
     : SimAttr<"RandomObjectStep", "random_object_step"> {
   let summary = "one class-handle field on a path to a nested random object";
@@ -390,12 +407,14 @@ def SimRandomObjectStepAttr
     Loads `field`, declared with class-handle type `storage`, from the
     previous object on the path. An intermediate step casts the loaded
     handle to its `concrete` class; a step that controls rand_mode() also
-    names the field's effective `modeIndex` in its owner.
+    names the field's effective `modeIndex` in its owner. With `element`, the
+    field is an array and the step loads that element of it.
   }];
   let parameters = (ins "::mlir::FlatSymbolRefAttr":$field,
       "::talos::sim::ClassHandleType":$storage,
       OptionalParameter<"::talos::sim::ClassHandleType">:$concrete,
-      OptionalParameter<"std::optional<uint32_t>">:$modeIndex);
+      OptionalParameter<"std::optional<uint32_t>">:$modeIndex,
+      OptionalParameter<"::talos::sim::RandomArrayElementAttr">:$element);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }
@@ -407,11 +426,13 @@ def SimRandomNestedObjectAttr
     The receiver's `field`, with class-handle type `storage` and constant
     `concrete` class, followed by the `#simulation.random_object_step`s of
     `path`. `outerModeIndex` is the receiver's rand_mode() index of `field`.
+    With `element`, the field is an array that holds the object at `element`.
   }];
   let parameters = (ins "::mlir::FlatSymbolRefAttr":$field,
       "::talos::sim::ClassHandleType":$concrete,
       "::talos::sim::ClassHandleType":$storage, "uint32_t":$outerModeIndex,
-      OptionalParameter<"::mlir::ArrayAttr">:$path);
+      OptionalParameter<"::mlir::ArrayAttr">:$path,
+      OptionalParameter<"::talos::sim::RandomArrayElementAttr">:$element);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;
 }
@@ -471,7 +492,9 @@ def SimRandomNestedSelectionAttr
   let description = [{
     Selects the alternative of a nested randomize() dispatch whose target,
     reached through `field` or the field symbols of `path`, is an instance of
-    class `target`; without `target` the alternative handles a null object.
+    class `target`; without `target` the alternative handles a null object. In
+    `path`, a `#simulation.random_array_element` follows the field symbol of an
+    array.
   }];
   let parameters = (ins "::mlir::FlatSymbolRefAttr":$field,
       OptionalParameter<"::mlir::ArrayAttr">:$path,

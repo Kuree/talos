@@ -612,19 +612,55 @@ IntegerExpressionAttr::verify(function_ref<InFlightDiagnostic()> emitError,
 /// rand_mode() controls at most 64 effective properties of one class.
 static constexpr uint32_t kRandomModeBits = 64;
 
-LogicalResult RandomObjectStepAttr::verify(
-    function_ref<InFlightDiagnostic()> emitError, FlatSymbolRefAttr,
-    ClassHandleType, ClassHandleType, std::optional<uint32_t> modeIndex) {
-  if (modeIndex && *modeIndex >= kRandomModeBits)
-    return emitError() << "random object step mode index is out of range";
+/// The type that `ordinals` select in the unpacked array `type`, if they do.
+static Type getRandomArrayElementType(Type type, ArrayRef<int64_t> ordinals) {
+  for (int64_t ordinal : ordinals) {
+    if (!isa_and_nonnull<UnpackedArrayType>(type) || ordinal < 0 ||
+        ordinal >= getAggregateNumElements(type))
+      return {};
+    type = getAggregateElementType(type, ordinal);
+  }
+  return type;
+}
+
+LogicalResult
+RandomArrayElementAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                               Type type, DenseI64ArrayAttr ordinals) {
+  if (ordinals.empty() || !isa_and_nonnull<ClassHandleType>(
+                              getRandomArrayElementType(type, ordinals)))
+    return emitError() << "random array element must select a class handle of "
+                          "an unpacked array";
   return success();
 }
 
-LogicalResult RandomNestedObjectAttr::verify(
-    function_ref<InFlightDiagnostic()> emitError, FlatSymbolRefAttr,
-    ClassHandleType, ClassHandleType, uint32_t outerModeIndex, ArrayAttr path) {
+ClassHandleType RandomArrayElementAttr::getHandleType() const {
+  return cast<ClassHandleType>(
+      getRandomArrayElementType(getType(), getOrdinals()));
+}
+
+LogicalResult
+RandomObjectStepAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                             FlatSymbolRefAttr, ClassHandleType storage,
+                             ClassHandleType, std::optional<uint32_t> modeIndex,
+                             RandomArrayElementAttr element) {
+  if (modeIndex && *modeIndex >= kRandomModeBits)
+    return emitError() << "random object step mode index is out of range";
+  if (element && element.getHandleType() != storage)
+    return emitError() << "random object step storage is not the type of its "
+                          "array element";
+  return success();
+}
+
+LogicalResult
+RandomNestedObjectAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                               FlatSymbolRefAttr, ClassHandleType,
+                               ClassHandleType storage, uint32_t outerModeIndex,
+                               ArrayAttr path, RandomArrayElementAttr element) {
   if (outerModeIndex >= kRandomModeBits)
     return emitError() << "nested random object mode index is out of range";
+  if (element && element.getHandleType() != storage)
+    return emitError() << "nested random object storage is not the type of its "
+                          "array element";
   if (path && (path.empty() || !llvm::all_of(path, [](Attribute step) {
                  auto typed = dyn_cast<RandomObjectStepAttr>(step);
                  return typed && typed.getConcrete() && typed.getModeIndex();

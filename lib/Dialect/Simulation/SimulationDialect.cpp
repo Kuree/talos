@@ -706,23 +706,23 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::RandomIncrementField, metadata::RandomModeField,
       metadata::RandomModeIndex, metadata::RandomNestedConstraintModes,
       metadata::RandomNestedHooks, metadata::RandomNestedStateConcreteType,
-      metadata::RandomNestedStateField, metadata::RandomNestedStatePath,
-      metadata::RandomNestedStateStorageType, metadata::RandomObjectEdge,
-      metadata::RandomPostHook, metadata::RandomPreHook,
-      metadata::RandomPriorityArguments, metadata::RandomPriorityCondition,
-      metadata::RandomPriorityContexts, metadata::RandomPriorityPaths,
-      metadata::RandomPriorityInputs, metadata::RandomProperties,
-      metadata::RandomRealFinite, metadata::RandomReceiverIndex,
-      metadata::RandomRecursiveAliasGuards, metadata::RandomStateField,
-      metadata::RandomStructMembers, metadata::RandomTotalWidth,
-      metadata::RandomVariable, metadata::RandomVariableBitOffset,
-      metadata::RandomVariableKind, metadata::RandomVariableSigned,
-      metadata::Randomize, metadata::RandomizeCheckerOnly,
-      metadata::RandomizeConstraintTemplate, metadata::RandomizeDispatch,
-      metadata::RandomizeExplicitProperties, metadata::RandomizeHelper,
-      metadata::RandomizeHelperCaptures, metadata::RandomizeHelperReadCaptures,
-      metadata::RandomizeHelperReceiver, metadata::RandomizeNestedDispatch,
-      metadata::RandomizeNestedDispatchField,
+      metadata::RandomNestedStateElement, metadata::RandomNestedStateField,
+      metadata::RandomNestedStatePath, metadata::RandomNestedStateStorageType,
+      metadata::RandomObjectEdge, metadata::RandomPostHook,
+      metadata::RandomPreHook, metadata::RandomPriorityArguments,
+      metadata::RandomPriorityCondition, metadata::RandomPriorityContexts,
+      metadata::RandomPriorityPaths, metadata::RandomPriorityInputs,
+      metadata::RandomProperties, metadata::RandomRealFinite,
+      metadata::RandomReceiverIndex, metadata::RandomRecursiveAliasGuards,
+      metadata::RandomStateField, metadata::RandomStructMembers,
+      metadata::RandomTotalWidth, metadata::RandomVariable,
+      metadata::RandomVariableBitOffset, metadata::RandomVariableKind,
+      metadata::RandomVariableSigned, metadata::Randomize,
+      metadata::RandomizeCheckerOnly, metadata::RandomizeConstraintTemplate,
+      metadata::RandomizeDispatch, metadata::RandomizeExplicitProperties,
+      metadata::RandomizeHelper, metadata::RandomizeHelperCaptures,
+      metadata::RandomizeHelperReadCaptures, metadata::RandomizeHelperReceiver,
+      metadata::RandomizeNestedDispatch, metadata::RandomizeNestedDispatchField,
       metadata::RandomizeNestedDispatchPath,
       metadata::RandomizeNestedDispatchSelectionPath,
       metadata::RandomizeNestedDispatchStorageType,
@@ -1124,8 +1124,8 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
       !allOf(llvm::IsaPred<RandomObjectStepAttr>))
     return error() << "must contain #simulation.random_object_step entries";
   if (name == RandomizeNestedDispatchSelectionPath::getNameStr() &&
-      !allOf(llvm::IsaPred<FlatSymbolRefAttr>))
-    return error() << "must contain field symbols";
+      !allOf(llvm::IsaPred<FlatSymbolRefAttr, RandomArrayElementAttr>))
+    return error() << "must contain field symbols and array elements";
   if (name == ContributionMirrorsNet::getNameStr() &&
       !isa<SimDriverDeclOp>(operation))
     return error() << "belongs on a driver declaration";

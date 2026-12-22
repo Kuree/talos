@@ -73,6 +73,41 @@ func.func private @untyped_path() attributes {
 
 // -----
 
+func.func private @element_of_no_handle() attributes {
+  // expected-error @+1 {{random array element must select a class handle of an unpacked array}}
+  element = #simulation.random_array_element<
+    type = !simulation.unpacked_array<0 : 1 x !simulation.unpacked_array<0 : 2 x
+      !simulation.class_handle<@C>>>, ordinals = [1]>}
+
+// -----
+
+func.func private @element_out_of_range() attributes {
+  // expected-error @+1 {{random array element must select a class handle of an unpacked array}}
+  element = #simulation.random_array_element<
+    type = !simulation.unpacked_array<0 : 1 x !simulation.class_handle<@C>>,
+    ordinals = [2]>}
+
+// -----
+
+func.func private @step_element_storage() attributes {
+  // expected-error @+1 {{random object step storage is not the type of its array element}}
+  steps = [#simulation.random_object_step<field = @f,
+    storage = !simulation.class_handle<@D>,
+    element = <type = !simulation.unpacked_array<0 : 1 x
+      !simulation.class_handle<@C>>, ordinals = [0]>>]}
+
+// -----
+
+func.func private @object_element_storage() attributes {
+  // expected-error @+1 {{nested random object storage is not the type of its array element}}
+  object = #simulation.random_nested_object<field = @f,
+    concrete = !simulation.class_handle<@C>,
+    storage = !simulation.class_handle<@D>, outerModeIndex = 0,
+    element = <type = !simulation.unpacked_array<0 : 1 x
+      !simulation.class_handle<@C>>, ordinals = [0]>>}
+
+// -----
+
 func.func private @guard_depth() attributes {
   // expected-error @+1 {{random alias guard depth must index its path}}
   guard = #simulation.random_alias_guard<
