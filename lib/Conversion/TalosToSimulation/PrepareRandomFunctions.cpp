@@ -2861,7 +2861,7 @@ static bool canExecuteNativeConstraintFunction(
       }
       if (isa<semantic::SVElementSelectExpressionOp,
               semantic::SVRangeSelectExpressionOp>(node) &&
-          !totalSelection(node))
+          !totalSelection(node) && !requireDirectBodyCalls)
         return WalkResult::interrupt();
       if (isa<semantic::SVNewClassExpressionOp,
               semantic::SVCopyClassExpressionOp,
@@ -2881,7 +2881,8 @@ static bool canExecuteNativeConstraintFunction(
       }
       if (auto call = dyn_cast<semantic::SVCallExpressionOp>(node)) {
         if (call.getIsSystemCall()) {
-          if (!isRandomConstraintSystemFunction(call.getCalleeName()))
+          if (!isRandomConstraintSystemFunction(call.getCalleeName()) &&
+              !(requireDirectBodyCalls && isContainerQueryMethod(call)))
             return WalkResult::interrupt();
         } else {
           hasCallees = true;
@@ -2914,6 +2915,7 @@ static bool canExecuteNativeConstraintFunction(
                semantic::SVExpressionStatementOp, semantic::SVReturnStatementOp,
                semantic::SVConditionalStatementOp, semantic::SVCaseStatementOp,
                semantic::SVForLoopStatementOp, semantic::SVWhileLoopStatementOp,
+               semantic::SVForeachLoopStatementOp,
                semantic::SVDoWhileLoopStatementOp,
                semantic::SVRepeatLoopStatementOp,
                semantic::SVForeverLoopStatementOp, semantic::SVBreakStatementOp,
