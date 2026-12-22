@@ -462,9 +462,15 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   llvm::DenseMap<Operation *, SmallVector<Operation *>> propertyInitializers;
   llvm::StringMap<semantic::SVClassTypeOp> classesBySymbol;
   llvm::DenseMap<Type, semantic::SVCovergroupTypeOp> covergroupsByType;
+  llvm::DenseMap<Type, SmallVector<semantic::SVCovergroupTypeOp>>
+      derivedCovergroups;
   for (const auto &entry : semanticSymbols)
-    if (auto covergroup = dyn_cast<semantic::SVCovergroupTypeOp>(entry.second))
+    if (auto covergroup =
+            dyn_cast<semantic::SVCovergroupTypeOp>(entry.second)) {
       covergroupsByType.try_emplace(covergroup.getSemanticType(), covergroup);
+      if (auto base = cov::get<cov::BaseGroup>(covergroup))
+        derivedCovergroups[base.getValue()].push_back(covergroup);
+    }
   for (semantic::SVClassTypeOp classType : classSources) {
     auto handle =
         dyn_cast<semantic::ClassHandleType>(classType.getSemanticType());
@@ -615,6 +621,18 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
 
   // Visits the covergroups whose expressions a unit evaluates.
   auto walkSampledCovergroups = [&](const PreparedUnit &unit, auto &&visit) {
+    // The object may be of a class that extends the covergroup, and then has
+    // one of the derived type (IEEE 1800-2023 19.4.1).
+    auto visitFamily = [&](semantic::SVCovergroupTypeOp covergroup) {
+      llvm::SetVector<Operation *> family;
+      family.insert(covergroup);
+      for (unsigned index = 0; index < family.size(); ++index) {
+        auto member = cast<semantic::SVCovergroupTypeOp>(family[index]);
+        visit(member);
+        for (auto derived : derivedCovergroups.lookup(member.getSemanticType()))
+          family.insert(derived);
+      }
+    };
     // Manual covergroup sampling evaluates declaration expressions in the
     // caller, so their enclosing design storage is part of the sampling ABI.
     walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
@@ -627,7 +645,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         return;
       if (auto covergroup =
               symbol->second->getParentOfType<semantic::SVCovergroupTypeOp>())
-        visit(covergroup);
+        visitFamily(covergroup);
     });
     // A clock-triggered covergroup evaluates its event and sample expressions
     // in the detached waiter created at each new-expression site. Seed the
@@ -641,7 +659,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           if (found != covergroupsByType.end() &&
               found->second.getCoverageEventKind() ==
                   semantic::SVCoverageEventKind::Clocking)
-            visit(found->second);
+            visitFamily(found->second);
         });
   };
 
