@@ -171,9 +171,16 @@ bool hasExplicitDefault(Type type) {
     });
   // IEEE 1800-2023 7.3: an unpacked union starts as its first member. An
   // uninitialized tagged union is undefined (11.9).
-  if (auto choice = dyn_cast<sim::UnpackedUnionType>(type))
-    return !choice.getIsTagged() && sim::getAggregateNumElements(type) != 0 &&
-           hasExplicitDefault(sim::getAggregateElementType(type, 0));
+  if (auto choice = dyn_cast<sim::UnpackedUnionType>(type)) {
+    if (choice.getIsTagged() || sim::getAggregateNumElements(type) == 0)
+      return false;
+    Type first = sim::getAggregateElementType(type, 0);
+    // The 2-state bits of the first member start as 0 also where another
+    // member is 4-state.
+    return hasExplicitDefault(first) ||
+           (sim::containsFourStateLeaf(type) &&
+            getDefaultUnknownMask(first) != getLogicalStorageMask(first));
+  }
   return false;
 }
 
