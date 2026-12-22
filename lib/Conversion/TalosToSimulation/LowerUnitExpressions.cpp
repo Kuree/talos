@@ -4066,8 +4066,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
           clockDescriptor, static_cast<sim::EdgeKind>(selectedEdge), oneStep,
           skewTicks, location, sourceObserver, primaryObserver,
           conditionObserver, publication, publicationDescriptor,
-          compositeClockedRead &&
-              readsDynamicContainerValueWithin(clockingChildren[1]));
+          /*dynamicSource=*/compositeClockedRead);
       if (failed(sample))
         return failure();
       Value converted = *sample;
