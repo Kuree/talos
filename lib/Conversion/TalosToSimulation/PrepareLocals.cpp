@@ -269,8 +269,16 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
             sim::has<sim::metadata::VpiIdentityDelegated>(storage) ||
             !reflection::vpiObjectSetContains(
                 reflection::VPIObjectSetID::DataVariableObjects,
-                sim::vpiKindForStorage(semantic)))
+                sim::vpiKindForStorage(semantic))) {
+          // The formal's io decl is a declaration of its own.
+          if (storage && isStaticFormal(candidate.source))
+            emitFormalIO(
+                candidate.source, semantic,
+                sim::VPIObjectRefAttr::get(builder.getContext(),
+                                           sim::VPIObjectRefKind::Storage,
+                                           storage.getIdAttr()));
           return success();
+        }
         storage.setVpiTypeAttr(semantic);
         persistent->second.vpiType = semantic;
         if (auto identity = candidate.source->getAttrOfType<IntegerAttr>(

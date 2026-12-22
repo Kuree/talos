@@ -276,13 +276,17 @@ void DesignDescriptorMaterializer::collectArrayShapes() {
       }
     }
   });
-  module.walk([&](semantic::SVVariableSymbolOp variable) {
+  module.walk([&](Operation *operation) {
+    auto variable = dyn_cast<semantic::SVVariableSymbolOp>(operation);
+    if (!variable && !isStaticFormal(operation))
+      return;
     // An automatic event or event array belongs to the frame of each
     // activation (IEEE 1800-2023 37.43), which lists it as a frame local. A
     // static anchor beside it would be a second declaration of the same event.
-    if (variable.getLifetime() == semantic::SVVariableLifetime::Automatic)
+    if (variable &&
+        variable.getLifetime() == semantic::SVVariableLifetime::Automatic)
       return;
-    TypeAttr semanticType = variable->getAttrOfType<TypeAttr>("semantic_type");
+    TypeAttr semanticType = operation->getAttrOfType<TypeAttr>("semantic_type");
     if (!semanticType)
       return;
     Type current = semanticType.getValue();
@@ -305,9 +309,9 @@ void DesignDescriptorMaterializer::collectArrayShapes() {
     if (!isa<semantic::EventType>(current))
       return;
     if (ranges.empty())
-      scalarNamedEvents.insert(variable);
+      scalarNamedEvents.insert(operation);
     else
-      namedEventArrayRanges.try_emplace(variable, std::move(ranges));
+      namedEventArrayRanges.try_emplace(operation, std::move(ranges));
   });
 }
 
@@ -404,8 +408,9 @@ void DesignDescriptorMaterializer::collectAnchorSources() {
             semantic::SVSequenceSymbolOp, semantic::SVLetDeclSymbolOp,
             semantic::SVClockingBlockSymbolOp, semantic::SVClockVarSymbolOp,
             semantic::SVModportSymbolOp, semantic::SVModportPortSymbolOp,
-            semantic::SVVariableSymbolOp, semantic::SVParameterSymbolOp,
-            semantic::SVSpecparamSymbolOp, semantic::SVTypeParameterSymbolOp,
+            semantic::SVVariableSymbolOp, semantic::SVFormalArgumentSymbolOp,
+            semantic::SVParameterSymbolOp, semantic::SVSpecparamSymbolOp,
+            semantic::SVTypeParameterSymbolOp,
             semantic::SVSourceTypeParameterSymbolOp,
             semantic::SVSourceValueParameterSymbolOp,
             semantic::SVInstanceArraySymbolOp,
@@ -590,7 +595,8 @@ void DesignDescriptorMaterializer::collectAnchorSources() {
                                        : std::nullopt;
     if (isa<semantic::SVModportSymbolOp>(operation))
       return VPIKind::Modport;
-    if (isa<semantic::SVVariableSymbolOp>(operation)) {
+    if (isa<semantic::SVVariableSymbolOp, semantic::SVFormalArgumentSymbolOp>(
+            operation)) {
       if (namedEventArrayRanges.count(operation))
         return VPIKind::NamedEventArray;
       return scalarNamedEvents.contains(operation)
