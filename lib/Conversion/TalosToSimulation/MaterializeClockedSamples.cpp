@@ -196,6 +196,11 @@ public:
     }
     if (planGroups.empty())
       return;
+    // A sampler waits before any other process runs, so that it also samples
+    // at a clocking event of time zero (IEEE 1800-2023 14.13).
+    auto spawns = root.getBody().front().getOps<sim::SimSpawnOp>();
+    if (!spawns.empty())
+      rootBuilder.setInsertionPoint(*spawns.begin());
     OpBuilder declarationBuilder(&design.getBody().front(),
                                  design.getBody().front().begin());
     llvm::DenseMap<uint64_t, Operation *> codeUnitIDs;
