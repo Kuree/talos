@@ -99,6 +99,8 @@ UnitLowering::getTrackedVirtualClock(Value clock, Operation *access,
     if (auto found = members->find(key); found != members->end()) {
       for (auto [scope, descriptor] : found->second) {
         (void)scope;
+        if (virtualInterfacePortViews.contains(descriptor))
+          return std::nullopt;
         tracked.descriptors.push_back(static_cast<int64_t>(descriptor));
       }
       return tracked;

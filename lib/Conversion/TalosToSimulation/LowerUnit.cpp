@@ -702,6 +702,24 @@ void UnitLowering::ensureVirtualInterfaceInventory() {
           }
         }
       }
+      auto ports = sim::get<sim::metadata::VirtualInterfacePorts>(scope);
+      if (identity && ports)
+        for (auto port : ports.getAsRange<sim::VirtualInterfacePortAttr>()) {
+          uint64_t storage = port.getDescriptor();
+          Type type = snapshot.storageTypes.lookup(storage);
+          if (ArrayRef<int64_t> indices = port.getIndices(); !indices.empty()) {
+            for (int64_t index : indices)
+              type = type ? sim::getAggregateElementType(type, index) : Type{};
+            uint64_t view = UINT64_MAX - virtualInterfacePortViews.size() - 2;
+            virtualInterfacePortViews[view] = {storage,
+                                               llvm::to_vector<2>(indices)};
+            storage = view;
+          }
+          virtualInterfaceStorageTypes[storage] = type;
+          virtualInterfaceStorageMembers[memberKey(identity.getValue(),
+                                                   port.getMember().getValue())]
+              .push_back({scope.getId(), storage});
+        }
       auto events = sim::get<sim::metadata::VirtualInterfaceClockEvents>(scope);
       if (!identity || !events)
         continue;

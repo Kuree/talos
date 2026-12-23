@@ -1095,6 +1095,7 @@ void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
     }
   });
 
+  DenseMap<uint64_t, SmallVector<Attribute>> interfacePorts;
   for (Operation *op : designObjects) {
     StringRef path = getHierarchyName(op);
     auto alias = portAliases.aliases.find(path);
@@ -1214,7 +1215,25 @@ void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
       }
       descriptor.vpiType = *viewType;
     }
+    // A virtual interface names the port of the instance it holds (IEEE
+    // 1800-2023 25.9), which has no declaration of its own.
+    if (getInterfaceMemberOwner(op) &&
+        descriptor.kind == DescriptorInfo::Kind::Storage &&
+        descriptor.packedViewOffset == 0 &&
+        descriptor.type == (descriptor.viewIndices.empty()
+                                ? descriptor.rootType
+                                : descriptor.aggregateViewType))
+      interfacePorts[scopes.lookup(op)].push_back(
+          sim::VirtualInterfacePortAttr::get(
+              builder.getContext(),
+              builder.getStringAttr(getInstanceMemberPath(op)), descriptor.id,
+              descriptor.viewIndices));
   }
+  for (sim::SimScopeDeclOp scope : scopes.declarations)
+    if (auto ports = interfacePorts.find(scope.getId());
+        ports != interfacePorts.end())
+      sim::set<sim::metadata::VirtualInterfacePorts>(
+          scope, builder.getArrayAttr(ports->second));
 }
 
 void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {

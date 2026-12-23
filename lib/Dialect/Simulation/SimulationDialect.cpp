@@ -928,8 +928,9 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::SubroutineStorage, metadata::ThisArgument,
       metadata::TypeOptionItemQualifier, metadata::VirtualInterfaceCallees,
       metadata::VirtualInterfaceClockEvents,
-      metadata::VirtualInterfaceClockingOutput, metadata::ClockingSampleBlock,
-      metadata::VirtualInterfaceMember, metadata::VirtualInterfaceParentMember,
+      metadata::VirtualInterfaceClockingOutput, metadata::VirtualInterfacePorts,
+      metadata::ClockingSampleBlock, metadata::VirtualInterfaceMember,
+      metadata::VirtualInterfaceParentMember,
       metadata::VirtualInterfaceReceiverMembers, metadata::VoidFunction,
       metadata::PassesWritableReference, metadata::ActivationDefaultSlot,
       metadata::BytecodeReadOnly, metadata::DescriptorAggregateType,
@@ -1070,6 +1071,9 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
       !allOf(llvm::IsaPred<VirtualInterfaceEventAttr>))
     return error()
            << "must contain #simulation.virtual_interface_event entries";
+  if (name == VirtualInterfacePorts::getNameStr() &&
+      !allOf(llvm::IsaPred<VirtualInterfacePortAttr>))
+    return error() << "must contain #simulation.virtual_interface_port entries";
   if (name == RandModeStaticDispatch::getNameStr() &&
       !allOf(llvm::IsaPred<RandModeDispatchAttr>))
     return error() << "must contain #simulation.rand_mode_dispatch entries";

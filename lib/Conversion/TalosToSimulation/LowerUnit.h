@@ -1834,6 +1834,11 @@ private:
   ::llvm::DenseMap<uint64_t, ::mlir::Value> virtualInterfaceEventHandles;
   ::llvm::DenseMap<uint64_t, ::mlir::Value> virtualInterfaceDriverHandles;
   ::llvm::DenseMap<uint64_t, ::mlir::Type> virtualInterfaceStorageTypes;
+  /// The variable and the selects of it that a port of an interface instance
+  /// connects to, by an identity in place of a storage descriptor.
+  ::llvm::DenseMap<uint64_t,
+                   std::pair<uint64_t, ::llvm::SmallVector<int64_t, 2>>>
+      virtualInterfacePortViews;
   ::llvm::DenseMap<uint64_t, ::mlir::Type> virtualInterfaceNetTypes;
   ::llvm::SetVector<::mlir::Value> virtualInterfaceReadSensitivity;
   ::llvm::SetVector<::mlir::Value> virtualInterfaceWrittenSensitivity;

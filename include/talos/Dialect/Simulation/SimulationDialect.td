@@ -644,6 +644,9 @@ def TalosSimulationDialect : Dialect {
     // `#simulation.virtual_interface_event` entries of an interface scope.
     "::mlir::ArrayAttr":$virtual_interface_clock_events,
     "::mlir::StringAttr":$virtual_interface_clocking_output,
+    // The output and ref ports of an interface scope that are the variable they
+    // connect to, as `#simulation.virtual_interface_port` entries.
+    "::mlir::ArrayAttr":$virtual_interface_ports,
     "::mlir::StringAttr":$virtual_interface_member,
     // Names the interface member whose elaborated instance owns a child scope.
     // This avoids recovering escaped or indexed identifiers from display paths

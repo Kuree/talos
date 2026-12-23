@@ -965,6 +965,19 @@ def SimVirtualInterfaceEventAttr
   let assemblyFormat = "`<` struct(params) `>`";
 }
 
+def SimVirtualInterfacePortAttr
+    : SimAttr<"VirtualInterfacePort", "virtual_interface_port"> {
+  let summary = "a port of an interface instance that names outside storage";
+  let description = [{
+    The port `member` of the interface instance is the variable with storage
+    descriptor `descriptor`, which it connects to (IEEE 1800-2023 23.3.3.2), or
+    the element or member of it that `indices` select one after another.
+  }];
+  let parameters = (ins "::mlir::StringAttr":$member, "uint64_t":$descriptor,
+                    OptionalArrayRefParameter<"int64_t">:$indices);
+  let assemblyFormat = "`<` struct(params) `>`";
+}
+
 def SimVPIDelaySiteAttr : SimAttr<"VPIDelaySite", "vpi_delay_site"> {
   let summary = "an output drive of a VPI-writable gate without delays";
   let description = [{

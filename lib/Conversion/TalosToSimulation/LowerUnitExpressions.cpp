@@ -2636,9 +2636,7 @@ UnitLowering::lowerVirtualInterfaceSignal(Value interface, StringRef member,
           entryBuilder, location, handleType, context,
           entryBuilder.getI64IntegerAttr(descriptorID));
     else
-      handle = sim::SimContextStorageOp::create(
-          entryBuilder, location, handleType, context,
-          entryBuilder.getI64IntegerAttr(descriptorID));
+      return getVirtualInterfaceHandle(descriptorID, handleType, location);
     (*cache)[descriptorID] = handle;
     return handle;
   };
@@ -3833,10 +3831,23 @@ Value UnitLowering::getVirtualInterfaceHandle(uint64_t descriptorID,
       isa<sim::DriverType>(handleType) ? virtualInterfaceDriverHandles
       : isa<sim::NetType>(handleType)  ? virtualInterfaceNetHandles
                                        : virtualInterfaceStorageHandles;
-  Value &handle = handleCache[descriptorID];
-  if (handle)
+  if (Value handle = handleCache.lookup(descriptorID))
     return handle;
   OpBuilder entryBuilder(function.getContext());
+  if (auto view = virtualInterfacePortViews.find(descriptorID);
+      view != virtualInterfacePortViews.end()) {
+    auto [storage, indices] = view->second;
+    Value root = getVirtualInterfaceHandle(
+        storage,
+        sim::RefType::get(function.getContext(),
+                          snapshot.storageTypes.lookup(storage)),
+        location);
+    entryBuilder.setInsertionPointAfterValue(root);
+    return handleCache[descriptorID] = sim::SimRefSubelementOp::create(
+               entryBuilder, location, handleType, root,
+               entryBuilder.getDenseI64ArrayAttr(indices));
+  }
+  Value &handle = handleCache[descriptorID];
   entryBuilder.setInsertionPointToStart(&function.getBody().front());
   Value context = function.getBody().front().getArgument(0);
   IntegerAttr descriptor = entryBuilder.getI64IntegerAttr(descriptorID);
@@ -4243,6 +4254,12 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
                    << "clocking input source and clock instances do not match",
                failure();
       uint64_t descriptor = target->second;
+      if (virtualInterfacePortViews.contains(descriptor))
+        return emitError(location)
+                   << "a clocking block reached through a virtual interface "
+                      "cannot have a clock port that connects to an element "
+                      "or member of a variable",
+               failure();
       DenseMap<uint64_t, Value> &cache =
           clock.isEvent ? virtualInterfaceEventHandles
           : clock.isNet ? virtualInterfaceNetHandles
