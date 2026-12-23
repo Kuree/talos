@@ -26,6 +26,7 @@
 #include "NativeModulePruning.h"
 #include "NativePartitionCost.h"
 #include "NativeSplitClusters.h"
+#include "PassFailure.h"
 #include "PassIRDump.h"
 #include "WasmBackend.h"
 
@@ -998,14 +999,13 @@ static bool formattedOutputMayReadNetStrength(ValueRange items,
   return false;
 }
 
-LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
-                          StringRef triple, bool bytecode, StringRef vpi,
-                          StringRef bytecodeScope,
-                          talos::schedule::NativeSchedulerMode nativeScheduler,
-                          talos::analysis::NativeRankStrategy rankStrategy,
-                          uint32_t optLevel, bool planSemanticPartitions,
-                          bool timing, bool verifyEach,
-                          const PassIRDumpOptions &irDump) {
+LogicalResult
+lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
+            bool bytecode, StringRef vpi, StringRef bytecodeScope,
+            talos::schedule::NativeSchedulerMode nativeScheduler,
+            talos::analysis::NativeRankStrategy rankStrategy, uint32_t optLevel,
+            bool planSemanticPartitions, bool timing, bool verifyEach,
+            const PassIRDumpOptions &irDump, PassFailureRecord *passFailure) {
   if (bytecode && nativeScheduler == talos::schedule::NativeSchedulerMode::Auto)
     nativeScheduler = talos::schedule::NativeSchedulerMode::Generic;
   module->setAttr("llvm.target_triple",
@@ -1025,6 +1025,7 @@ LogicalResult lowerToLLVM(ModuleOp module, TargetMachine &targetMachine,
   if (timing)
     manager.enableTiming();
   addPassIRDump(manager, irDump);
+  recordPassFailure(manager, passFailure);
   if (timing)
     native::mark<native::DebugTiming>(module);
   else
@@ -1694,7 +1695,8 @@ LogicalResult emitTargetOutput(ModuleOp module,
                          useBytecode, options.vpi, options.bytecodeScope,
                          *nativeScheduler, options.nativeRank, options.optLevel,
                          backend->supportsSemanticPartitions() && !useBytecode,
-                         options.timing, options.verifyEach, options.irDump)))
+                         options.timing, options.verifyEach, options.irDump,
+                         options.passFailure)))
     return failure();
   auto lastBackendTiming = std::chrono::steady_clock::now();
   auto markBackendTiming = [&](StringRef name) {

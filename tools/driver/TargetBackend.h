@@ -66,6 +66,8 @@ struct NativeLinkInput {
   size_t sharedLibraryIndex = 0;
 };
 
+class PassFailureRecord;
+
 /// Writes the whole module before or after the first run of the pass with a
 /// given argument, then exits, so that one slow pass of a large design can be
 /// replayed with talos-opt. A path ending in ".mlirbc" receives bytecode;
@@ -100,6 +102,8 @@ struct NativeOutputOptions {
   bool verifyEach = false;
   bool debugNativeExecutionCounts = false;
   PassIRDumpOptions irDump;
+  /// Receives the name of a pass that fails, if set.
+  PassFailureRecord *passFailure = nullptr;
   uint32_t optLevel = 3;
   uint32_t compileThreads = 1;
 };

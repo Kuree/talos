@@ -16,6 +16,7 @@
 #endif
 #include "DriverMain.h"
 #include "Options.h"
+#include "PassFailure.h"
 #include "PassIRDump.h"
 #include "TargetBackend.h"
 
@@ -1502,6 +1503,15 @@ static int executeCompilation(const InputArgList &args,
     print(diagnostic);
     return success();
   });
+  // A pass that fails without an error leaves the user nothing to act on.
+  talos::driver::PassFailureRecord passFailure;
+  auto reportSilentFailure = [&] {
+    std::string pass = passFailure.get();
+    if (!reportedError && !pass.empty())
+      emitDriverError("the design uses something that the compiler does not "
+                      "support, but pass '" +
+                      Twine(pass) + "' did not report what it is");
+  };
 
   frontendOptions.enableUPF = args.hasArg(OPT_upf);
   // Source IR can be lowered later with a different VPI profile.
@@ -1706,6 +1716,7 @@ static int executeCompilation(const InputArgList &args,
       talos::native::mark<talos::native::DebugTiming>(*module);
     }
     talos::driver::addPassIRDump(passManager, irDump);
+    talos::driver::recordPassFailure(passManager, &passFailure);
     passManager.addPass(talos::createConvertSlangToTalosPass());
     if (emitSim || emitSchedule || native)
       talos::buildTalosToSimulationPipeline(
@@ -1732,8 +1743,10 @@ static int executeCompilation(const InputArgList &args,
               !emitLLVM && optLevel > 0,
           /*observedKernels=*/observedKernels == "on",
           /*evalHandoffs=*/activeHandoffs == "eval");
-    if (failed(passManager.run(*module)) || failed(verify(*module)))
+    if (failed(passManager.run(*module)) || failed(verify(*module))) {
+      reportSilentFailure();
       return 1;
+    }
   }
 
   bool hasDPI = false;
@@ -1781,6 +1794,7 @@ static int executeCompilation(const InputArgList &args,
     nativeOptions.debugNativeExecutionCounts =
         args.hasArg(OPT_debug_native_execution_counts);
     nativeOptions.irDump = irDump;
+    nativeOptions.passFailure = &passFailure;
     nativeOptions.compileThreads = resolvedCompilerThreads;
     nativeOptions.target = targetName == "wasm32"
                                ? talos::driver::TargetKind::Wasm
@@ -1804,6 +1818,7 @@ static int executeCompilation(const InputArgList &args,
                   "lowering; compiling again with the generic scheduler\n";
       return genericSchedulerRetryStatus;
     }
+    reportSilentFailure();
     return 1;
   }
 
