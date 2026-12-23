@@ -1346,27 +1346,14 @@ FailureOr<Value> UnitLowering::lowerBinary(semantic::SVBinaryExpressionOp op) {
 
 FailureOr<Value> UnitLowering::conditionalPredicate(Value value,
                                                     Location location) {
-  if (isa<sim::StringType, FloatType, sim::CovergroupHandleType>(
-          value.getType())) {
+  // A string, a real or a handle has no unknown bits: its truth is known.
+  if (!sim::getPackedScalarType(value.getType())) {
     FailureOr<Value> truth = truthValue(value, location);
     if (failed(truth))
       return failure();
     return sim::SimLogicFromBitsOp::create(
                builder, location, sim::LogicType::get(function.getContext(), 1),
                *truth)
-        .getResult();
-  }
-  if (isa<sim::ChandleType>(value.getType())) {
-    Value null = sim::SimChandleNullOp::create(builder, location);
-    Value isNull =
-        sim::SimChandleEqualOp::create(builder, location, value, null);
-    Value nonnull = arith::XOrIOp::create(
-        builder, location, isNull,
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(true)));
-    return sim::SimLogicFromBitsOp::create(
-               builder, location, sim::LogicType::get(function.getContext(), 1),
-               nonnull)
         .getResult();
   }
   FailureOr<Value> scalar = toPackedScalar(value, location);
