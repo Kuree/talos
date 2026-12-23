@@ -106,7 +106,17 @@ enum class FK {
   Abort,
   // a: index of the call body.
   Call,
+  // The operands of an always, eventually or until at the ticks so far, in
+  // their order. operands: a Link and a formula by turns. a: the operator from
+  // the next tick on. Only where vacuity counts.
+  Chain,
 };
+
+/// How an operand in a Chain combines with what comes after it. What comes
+/// after an And counts for vacuity only when the operand holds, and what comes
+/// after an Or only when it does not (16.14.8 p to y). A Count is there for its
+/// vacuity.
+enum Link { LinkAnd, LinkOr, LinkCount };
 
 struct Formula {
   FK kind;
@@ -514,6 +524,38 @@ private:
       return isNonvacuous(f.b);
     case FK::Implies:
       return isTrue(decideAtEnd(f.a)) && isNonvacuous(f.a) && isNonvacuous(f.b);
+    case FK::Chain: {
+      for (size_t i = 0; i != f.operands.size(); i += 2) {
+        int link = f.operands[i], operand = f.operands[i + 1];
+        if (isNonvacuous(operand))
+          return true;
+        if (link != LinkCount &&
+            isTrue(decideAtEnd(operand)) != (link == LinkAnd))
+          return false;
+      }
+      return isNonvacuous(f.a);
+    }
+    default:
+      return false;
+    }
+  }
+
+  /// Whether `formula` is nonvacuous whatever letters follow.
+  bool staysNonvacuous(int formula) {
+    if (!spend())
+      return false;
+    const Formula &f = formulas[formula];
+    switch (f.kind) {
+    case FK::Pass:
+    case FK::Fail:
+    case FK::Sequence:
+      return true;
+    case FK::And:
+    case FK::Or:
+      return llvm::any_of(
+          f.operands, [&](int operand) { return staysNonvacuous(operand); });
+    case FK::Not:
+      return staysNonvacuous(f.a);
     default:
       return false;
     }
@@ -539,9 +581,26 @@ private:
       return fNot(dropMarks(f.a));
     case FK::Abort:
       return fAbort(f.a, dropMarks(f.b), f.c);
+    case FK::Chain:
+      return joinLinks(f.operands, f.a);
     default:
       return formula;
     }
+  }
+  /// The result of a Chain of `links` and `rest`, without its vacuity.
+  int joinLinks(ArrayRef<int> links, int rest) {
+    auto unmarked = [&](int formula) {
+      return classifyVacuity ? dropMarks(formula) : formula;
+    };
+    int result = unmarked(rest);
+    for (; !links.empty(); links = links.drop_back(2)) {
+      int operand = unmarked(links.back());
+      if (links[links.size() - 2] == LinkAnd)
+        result = fAnd({operand, result});
+      else if (links[links.size() - 2] == LinkOr)
+        result = fOr({operand, result});
+    }
+    return result;
   }
   /// Record in the operands of an And or an Or that it is nonvacuous.
   void mark(std::vector<int> &operands, int with) {
@@ -687,6 +746,80 @@ private:
     return intern(std::move(formula));
   }
 
+  /// The operator that `rest` is from the next tick on, after the operands in
+  /// `links` (a Link and a formula by turns) at the ticks so far.
+  int fChain(std::vector<int> links, int rest) {
+    if (!classifyVacuity)
+      return joinLinks(links, rest);
+    if (formulas[rest].kind == FK::Chain) {
+      llvm::append_range(links, formulas[rest].operands);
+      rest = formulas[rest].a;
+    }
+    std::vector<int> operands;
+    llvm::DenseSet<int> counted, passing, failing;
+    for (size_t i = 0; i != links.size(); i += 2) {
+      if (!spend())
+        return fail;
+      int link = links[i], operand = links[i + 1];
+      // From here on nothing can make the operator vacuous again.
+      if (staysNonvacuous(operand)) {
+        rest =
+            fAnd({joinLinks(ArrayRef<int>(links).drop_front(i), rest), pass});
+        if (isFalse(rest))
+          rest = fail;
+        break;
+      }
+      // What follows an operand is reached with one result of it only, so the
+      // same operand at a later tick adds nothing.
+      bool passes = isTrue(operand) || passing.contains(operand);
+      bool fails = isFalse(operand) || failing.contains(operand);
+      if (link == LinkCount) {
+        if (passes || fails || !counted.insert(operand).second)
+          continue;
+      } else if (passes || fails) {
+        if (passes == (link == LinkAnd))
+          continue;
+        rest = passes ? vacuous : vacuousFail;
+        break;
+      } else {
+        (link == LinkAnd ? passing : failing).insert(operand);
+      }
+      operands.push_back(link);
+      operands.push_back(operand);
+    }
+    // The last operand alone has the result of an And with true and of an Or
+    // with false.
+    while (!operands.empty() &&
+           ((operands[operands.size() - 2] == LinkAnd && rest == vacuous) ||
+            (operands[operands.size() - 2] == LinkOr && rest == vacuousFail))) {
+      rest = operands.back();
+      operands.resize(operands.size() - 2);
+      if (formulas[rest].kind == FK::Chain)
+        return fChain(std::move(operands), rest);
+    }
+    if (operands.empty())
+      return rest;
+    // A result that no operand before it can change is there at once.
+    bool decided = isTrue(rest) || isFalse(rest), result = isTrue(rest);
+    for (size_t i = 0; i != operands.size(); i += 2)
+      decided &= operands[i] == LinkCount || (operands[i] == LinkOr) == result;
+    Formula formula{FK::Chain, rest};
+    formula.operands = std::move(operands);
+    int chain = intern(std::move(formula));
+    if (!decided)
+      return chain;
+    bool nonvacuous = isNonvacuous(chain);
+    return result ? (nonvacuous ? pass : vacuous)
+                  : (nonvacuous ? fail : vacuousFail);
+  }
+  /// `transform` applied to every operand of the Chain `chain`.
+  int mapChain(const Formula &chain, llvm::function_ref<int(int)> transform) {
+    std::vector<int> links = chain.operands;
+    for (size_t i = 1; i < links.size(); i += 2)
+      links[i] = transform(links[i]);
+    return fChain(std::move(links), transform(chain.a));
+  }
+
   /// F.5.3.2: whether `formula` holds strongly, whatever letters follow.
   bool holds(int formula) {
     if (isTrue(formula))
@@ -725,6 +858,16 @@ private:
       bool strong = (f.c & 1) != 0, with = (f.c & 2) != 0;
       result = with ? holds(f.a) && (!strong || holds(f.b))
                     : holds(f.b) || (!strong && holds(f.a));
+      break;
+    }
+    case FK::Chain: {
+      result = holds(f.a);
+      for (size_t i = f.operands.size(); i != 0; i -= 2) {
+        if (f.operands[i - 2] == LinkAnd)
+          result = result && holds(f.operands[i - 1]);
+        else if (f.operands[i - 2] == LinkOr)
+          result = result || holds(f.operands[i - 1]);
+      }
       break;
     }
     default:
@@ -861,16 +1004,20 @@ private:
     case FK::Await:
       return step(f.a, letter);
     case FK::Always:
-      return fAnd({step(f.a, letter), formula});
+      return fChain({LinkAnd, step(f.a, letter)}, formula);
     case FK::SEventually:
-      return fOr({step(f.a, letter), formula});
+      return fChain({LinkOr, step(f.a, letter)}, formula);
     case FK::Until: {
       int left = step(f.a, letter);
       int right = step(f.b, letter);
-      if (f.c & 2)
+      if ((f.c & 2) && !classifyVacuity)
         return fOr({fAnd({left, right}), fAnd({left, formula})});
-      return fOr({right, fAnd({left, formula})});
+      if (f.c & 2)
+        return fChain({LinkAnd, left, LinkOr, right}, formula);
+      return fChain({LinkCount, left, LinkOr, right, LinkAnd, left}, formula);
     }
+    case FK::Chain:
+      return mapChain(f, [&](int operand) { return step(operand, letter); });
     case FK::If:
       return step(letter[f.a] ? f.b : f.c, letter);
     case FK::Abort: {
@@ -915,6 +1062,8 @@ private:
         return (f.c & 1) != 0 ? vacuous : vacuousFail;
       return fAbort(f.a, fire(f.b, letter), f.c);
     }
+    case FK::Chain:
+      return mapChain(f, [&](int operand) { return fire(operand, letter); });
     default:
       return formula;
     }
@@ -941,6 +1090,11 @@ private:
       if ((state.c & 2) != 0 && seen.insert(state.a).second)
         active.push_back(state.a);
       collectActiveAbortAtoms(state.b, seen, active);
+      break;
+    case FK::Chain:
+      for (size_t i = 1; i < state.operands.size(); i += 2)
+        collectActiveAbortAtoms(state.operands[i], seen, active);
+      collectActiveAbortAtoms(state.a, seen, active);
       break;
     default:
       break;
@@ -989,6 +1143,8 @@ private:
       return fVacuous(decideAtEnd(f.a));
     case FK::Abort:
       return decideAtEnd(f.b);
+    case FK::Chain:
+      return mapChain(f, [&](int operand) { return decideAtEnd(operand); });
     case FK::Trigger:
     case FK::Always:
     // No attempt waits in a property that has not seen its first letter.
@@ -1080,6 +1236,11 @@ private:
       return;
     case FK::Call:
       collectAtoms(callBodies[f.a], seen, visited, result);
+      return;
+    case FK::Chain:
+      for (size_t i = 1; i < f.operands.size(); i += 2)
+        collectAtoms(f.operands[i], seen, visited, result);
+      collectAtoms(f.a, seen, visited, result);
       return;
     }
   }
@@ -1389,7 +1550,7 @@ Compiler::buildTemporalUnary(semantic::SVUnaryAssertionExprOp unary) {
       return delayed(fAlways(*operand), minimum, strong);
     int formula = *operand;
     for (int64_t index = minimum; index != maximum; ++index)
-      formula = fAnd({*operand, fNext(formula, strong)});
+      formula = fChain({LinkAnd, *operand}, fNext(formula, strong));
     return delayed(formula, minimum, strong);
   }
   case SVAssertionUnaryOperator::Eventually:
@@ -1399,7 +1560,7 @@ Compiler::buildTemporalUnary(semantic::SVUnaryAssertionExprOp unary) {
       return delayed(fEventually(*operand), minimum, strong);
     int formula = *operand;
     for (int64_t index = minimum; index != maximum; ++index)
-      formula = fOr({*operand, fNext(formula, strong)});
+      formula = fChain({LinkOr, *operand}, fNext(formula, strong));
     return delayed(formula, minimum, strong);
   }
   }
