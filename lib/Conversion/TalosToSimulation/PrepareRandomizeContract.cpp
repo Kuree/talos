@@ -1003,6 +1003,7 @@ bool DesignPreparation::freezeRandomizeContract(
     semantic::SVClassPropertySymbolOp source;
     Type type;
     unsigned modeIndex;
+    SmallVector<semantic::SVClassTypeOp> lineage;
   };
   struct RandomContainerProperty {
     Operation *source;
@@ -1159,7 +1160,7 @@ bool DesignPreparation::freezeRandomizeContract(
         if (failed(normalized) || !sim::getPackedWidth(*normalized) ||
             !classFieldSymbols.contains(leaf))
           return std::nullopt;
-        result = ClassElementSource{leaf, *normalized, 0};
+        result = ClassElementSource{leaf, *normalized, 0, lineage};
       }
     return result;
   };
@@ -2863,9 +2864,25 @@ bool DesignPreparation::freezeRandomizeContract(
     return symbol->second;
   };
   llvm::DenseMap<Type, unsigned> classContainersByElementType;
+  // Kept for the constraints of the object: a container with a plan of its own
+  // leaves the other list.
+  struct ClassElementContainer {
+    Operation *source;
+    ClassElementSource element;
+    Attribute reference;
+  };
+  SmallVector<ClassElementContainer> classElementContainers;
   for (const auto &container : containerProperties)
-    if (container.classElement)
+    if (container.classElement) {
       ++classContainersByElementType[container.elementType];
+      classElementContainers.push_back(
+          {container.source, *container.classElement,
+           sim::RandomClassElementPlanAttr::get(
+               context, container.field, container.type, container.modeIndex,
+               classFieldSymbols.lookup(container.classElement->source),
+               container.classElement->type, container.classElement->modeIndex,
+               false)});
+    }
   auto extractRuntimeElementPlan =
       [&](SmallVector<RandomContainerProperty>::iterator container,
           ArrayRef<Operation *> references,
@@ -3778,6 +3795,30 @@ bool DesignPreparation::freezeRandomizeContract(
               : semanticClasses.end();
       if (receiverClass == semanticClasses.end())
         continue;
+      // The objects in a random dynamic container are solved one by one, after
+      // the constraints of this object.
+      Operation *container = receiver;
+      while (isa<semantic::SVElementSelectExpressionOp>(container))
+        container = getChildren(container).front();
+      SmallVector<semantic::SVClassTypeOp> receiverHierarchy;
+      if (failed(collectClassHierarchy(receiverClass->second, receiverHierarchy,
+                                       "randomization"))) {
+        invalid = true;
+        return true;
+      }
+      // One object can have both classes only if one of them extends the other.
+      SmallVector<Attribute> excluded;
+      for (const ClassElementContainer &candidate : classElementContainers)
+        if (candidate.element.source == source &&
+            candidate.source != symbolOfMember(container) &&
+            (llvm::is_contained(candidate.element.lineage,
+                                receiverClass->second) ||
+             llvm::is_contained(receiverHierarchy,
+                                candidate.element.lineage.back())))
+          excluded.push_back(candidate.reference);
+      if (!excluded.empty())
+        sim::set<sim::metadata::RandomExcludedContainers>(
+            member, builder.getArrayAttr(excluded));
       SmallVector<ArrayAttr> paths;
       SmallVector<NestedObjectPlan *> objects;
       auto addObject = [&](ArrayRef<semantic::SVClassTypeOp> classes,

@@ -1369,6 +1369,19 @@ Value RandomizeLowering::elementFieldReference(Value object, Type elementType,
                                          field);
 }
 
+FlatSymbolRefAttr
+RandomizeLowering::classModeField(sim::ClassHandleType handle) {
+  auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+      function, handle.getClassName());
+  while (declaration &&
+         !sim::has<sim::metadata::RandomModeField>(declaration) &&
+         declaration.getBaseAttr())
+    declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        function, declaration.getBaseAttr());
+  return declaration ? sim::get<sim::metadata::RandomModeField>(declaration)
+                     : FlatSymbolRefAttr{};
+}
+
 LogicalResult
 RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
                                  Value solvedSize) {
@@ -1391,16 +1404,7 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
                                     : target.getModeIndex();
   FlatSymbolRefAttr elementModeField;
   if (classElement) {
-    auto handle = cast<sim::ClassHandleType>(handleType);
-    auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-        function, handle.getClassName());
-    while (declaration &&
-           !sim::has<sim::metadata::RandomModeField>(declaration) &&
-           declaration.getBaseAttr())
-      declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, declaration.getBaseAttr());
-    if (declaration)
-      elementModeField = sim::get<sim::metadata::RandomModeField>(declaration);
+    elementModeField = classModeField(cast<sim::ClassHandleType>(handleType));
     if (!elementModeField)
       return emitError(location) << "class element has no rand_mode field";
   }

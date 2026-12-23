@@ -73,6 +73,8 @@ using RandomObjectIndex = TalosSimulationDialect::RandomObjectIndexAttrHelper;
 using RandomObjectIndexBit =
     TalosSimulationDialect::RandomObjectIndexBitAttrHelper;
 using RandomObjectRead = TalosSimulationDialect::RandomObjectReadAttrHelper;
+using RandomExcludedContainers =
+    TalosSimulationDialect::RandomExcludedContainersAttrHelper;
 using RandomSequenceMatch =
     TalosSimulationDialect::RandomSequenceMatchAttrHelper;
 using RandomArrayElementWidth =

@@ -291,6 +291,8 @@ private:
                            mlir::Value element);
   mlir::Value elementFieldReference(mlir::Value object, mlir::Type elementType,
                                     mlir::FlatSymbolRefAttr field);
+  /// The field with the rand_mode() bits of the variables of a class.
+  mlir::FlatSymbolRefAttr classModeField(sim::ClassHandleType handle);
   mlir::LogicalResult stageElements(semantic::SVCallExpressionOp plan,
                                     mlir::Value solvedSize);
 
@@ -621,6 +623,19 @@ private:
   safeQueueIndexValue(mlir::Operation *index, mlir::Value queue);
   mlir::FailureOr<mlir::Value>
   constraintCreationValid(mlir::Operation *constraint);
+  /// The identities of the objects in random containers of this object.
+  llvm::DenseMap<sim::RandomClassElementPlanAttr, mlir::Value> containerObjects;
+  mlir::LogicalResult
+  collectContainerObjects(sim::RandomClassElementPlanAttr container);
+  /// Whether `member` reads a variable that this call randomizes in an object
+  /// of a random container.
+  mlir::FailureOr<mlir::Value> namesContainerObject(mlir::Operation *member);
+  /// Whether `constraint` has such a read whose value can matter.
+  mlir::FailureOr<mlir::Value>
+  readsContainerObject(mlir::Operation *constraint);
+  /// End the simulation if `constraint` does so and is enabled.
+  mlir::LogicalResult rejectContainerObjects(mlir::Operation *constraint,
+                                             uint32_t block);
   mlir::LogicalResult emitProgramExpression(mlir::Operation *expression);
   mlir::LogicalResult emitProgramNode(mlir::Operation *expression);
   mlir::LogicalResult

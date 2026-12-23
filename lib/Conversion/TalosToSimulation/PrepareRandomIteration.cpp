@@ -2030,7 +2030,10 @@ void selectRandomObject(Operation *read, Operation *member,
   auto readObject = [&](Attribute object) {
     IRMapping mapping;
     Operation *arm = read->clone(mapping);
-    mapping.lookup(member)->setAttr(comparedObjectAttrName, object);
+    Operation *compared = mapping.lookup(member);
+    compared->setAttr(comparedObjectAttrName, object);
+    if (!isa<UnitAttr>(object))
+      sim::remove<sim::metadata::RandomExcludedContainers>(compared);
     return arm;
   };
   SmallVector<Attribute> objects;

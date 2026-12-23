@@ -111,6 +111,10 @@ def TalosSimulationDialect : Dialect {
     // On a tree of conditional expressions with such bits for conditions: it
     // reads one variable of the object at the position.
     "::mlir::UnitAttr":$random_object_read,
+    // The random containers of the randomized object, as class element plans,
+    // whose elements the handle of a member access must not name: they are solved one
+    // by one, after the constraint that reads the member.
+    "::mlir::ArrayAttr":$random_excluded_containers,
     "::mlir::IntegerAttr":$random_array_element_width,
     "::mlir::FlatSymbolRefAttr":$random_array_mode_field,
     "::mlir::IntegerAttr":$random_constraint_block,

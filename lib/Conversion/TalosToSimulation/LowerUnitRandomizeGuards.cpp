@@ -1477,6 +1477,253 @@ RandomizeLowering::readRandomObject(Operation *expression, Type resultType) {
       constantAssignment64(0), handle.errors, /*dynamicInputs=*/true});
 }
 
+/// The containers that the handle of `member` must not name an element of.
+static SmallVector<sim::RandomClassElementPlanAttr>
+excludedContainers(Operation *member) {
+  SmallVector<sim::RandomClassElementPlanAttr> result;
+  if (auto containers =
+          sim::get<sim::metadata::RandomExcludedContainers>(member))
+    llvm::append_range(
+        result, containers.getAsRange<sim::RandomClassElementPlanAttr>());
+  return result;
+}
+
+LogicalResult RandomizeLowering::collectContainerObjects(
+    sim::RandomClassElementPlanAttr container) {
+  if (containerObjects.contains(container))
+    return success();
+  Type i64 = builder.getI64Type();
+  Type present = builder.getI1Type();
+  Type type = container.getContainerType();
+  Value empty =
+      createDefaultValue(builder, location,
+                         sim::AssocArrayType::get(function.getContext(), i64,
+                                                  present, false, false));
+  if (!empty)
+    return failure();
+  FailureOr<Value> objects = unit.ensureAssocArray(empty, location);
+  if (failed(objects))
+    return failure();
+  Value field = sim::SimClassFieldRefOp::create(
+      builder, location,
+      sim::ManagedRefType::get(function.getContext(), type,
+                               objectType.getClassName()),
+      receiver, container.getContainerField());
+  Value elements =
+      sim::SimManagedLoadOp::create(builder, location, type, field);
+  Value initial = guardConstant(false);
+  if (failed(unit.foldSingularValues(
+          elements, initial, location,
+          [&](Value none, Value element) -> FailureOr<Value> {
+            Value identity =
+                sim::SimClassIdOp::create(builder, location, element);
+            Value present = guardConstant(true);
+            writeRuntimeElement(*objects, identity, present);
+            return none;
+          })))
+    return failure();
+  containerObjects[container] = *objects;
+  return success();
+}
+
+FailureOr<Value> RandomizeLowering::namesContainerObject(Operation *member) {
+  FailureOr<SafeConstraintValue> handle =
+      safeConstraintValue(getChildren(member).front());
+  if (failed(handle))
+    return failure();
+  Value named = guardConstant(false);
+  FlatSymbolRefAttr modeField =
+      classModeField(cast<sim::ClassHandleType>(handle->value.getType()));
+  if (!modeField)
+    return emitError(location) << "class element has no rand_mode field";
+  Type i64 = builder.getI64Type();
+  Value identity = sim::SimClassIdOp::create(builder, location, handle->value);
+  // Neither a null handle nor a null element names an object.
+  Value usable =
+      guardAnd(handle->valid,
+               guardNot(sim::SimManagedIsNullOp::create(
+                   builder, location, builder.getI1Type(), handle->value)));
+  bool everyProperty = sim::has<sim::metadata::RandomizeExplicitProperties>(op);
+  auto enabled = [&](Value modes, unsigned index) -> Value {
+    Value mode = arith::AndIOp::create(builder, location, modes,
+                                       constant64(uint64_t{1} << index));
+    Value zero = constant64(0);
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                 mode, zero);
+  };
+  for (sim::RandomClassElementPlanAttr container : excludedContainers(member)) {
+    Value candidate =
+        guardAnd(usable, sim::SimAssocExistsOp::create(
+                             builder, location, builder.getI1Type(),
+                             containerObjects.lookup(container), identity));
+    if (!everyProperty)
+      candidate =
+          guardAnd(candidate, enabled(mode, container.getContainerModeIndex()));
+    // The variable keeps its value if its own rand_mode() is off.
+    Block *element = unit.addBlock();
+    Block *next = unit.addBlock();
+    Value random = next->addArgument(builder.getI1Type(), location);
+    cf::CondBranchOp::create(builder, location, candidate, element,
+                             ValueRange{}, next, ValueRange{candidate});
+    unit.setCurrent(element);
+    Value modes = sim::SimManagedLoadOp::create(
+        builder, location, i64,
+        elementFieldReference(handle->value, i64, modeField));
+    cf::BranchOp::create(
+        builder, location, next,
+        ValueRange{enabled(modes, container.getElementModeIndex())});
+    unit.setCurrent(next);
+    named = guardOr(named, random);
+  }
+  return named;
+}
+
+FailureOr<Value>
+RandomizeLowering::readsContainerObject(Operation *constraint) {
+  Value found = guardConstant(false);
+  if (!constraint
+           ->walk([](Operation *member) {
+             return sim::has<sim::metadata::RandomExcludedContainers>(member)
+                        ? WalkResult::interrupt()
+                        : WalkResult::advance();
+           })
+           .wasInterrupted())
+    return found;
+  auto visit = [&](Operation *nested, Value inactive) -> LogicalResult {
+    FailureOr<Value> next = readsContainerObject(nested);
+    if (succeeded(next))
+      found = guardOr(found, guardAnd(guardNot(inactive), *next));
+    return success(succeeded(next));
+  };
+  // Whether the state decides that `guard` is `value`.
+  auto decided = [&](Operation *guard, bool value) -> FailureOr<Value> {
+    FailureOr<SafeConstraintValue> safe = safeConstraintValue(guard);
+    return succeeded(safe) ? stateGuard(*safe, value)
+                           : FailureOr<Value>(failure());
+  };
+  SmallVector<Operation *> nested = getChildren(constraint);
+  auto conditional = dyn_cast<semantic::SVConditionalExpressionOp>(constraint);
+  bool selects = conditional && conditional.getConditionCount() == 1 &&
+                 conditional.getConditionPatternFlags().size() == 1 &&
+                 conditional.getConditionPatternFlags().front() == 0 &&
+                 !sim::has<sim::metadata::RandomObjectIndexBit>(nested.front());
+  if (selects || isa<semantic::SVImplicationConstraintOp,
+                     semantic::SVConditionalConstraintOp>(constraint)) {
+    if (nested.size() < 2 || nested.size() > 3)
+      return failure();
+    FailureOr<Value> falseGuard = decided(nested.front(), false);
+    FailureOr<Value> trueGuard = decided(nested.front(), true);
+    if (failed(falseGuard) || failed(trueGuard) ||
+        failed(visit(nested[0], guardConstant(false))) ||
+        failed(visit(nested[1], *falseGuard)) ||
+        (nested.size() == 3 && failed(visit(nested[2], *trueGuard))))
+      return failure();
+    return found;
+  }
+  // An operand that decides the result makes the other one irrelevant, also
+  // where that one is random (IEEE 1800-2023 18.5.12).
+  auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(constraint);
+  std::optional<std::pair<bool, bool>> deciding;
+  if (binary)
+    switch (binary.getOperatorKind()) {
+    case semantic::SVBinaryOperator::LogicalAnd:
+      deciding = {false, false};
+      break;
+    case semantic::SVBinaryOperator::LogicalOr:
+      deciding = {true, true};
+      break;
+    case semantic::SVBinaryOperator::LogicalImplication:
+      deciding = {false, true};
+      break;
+    default:
+      break;
+    }
+  if (deciding) {
+    if (nested.size() != 2)
+      return failure();
+    FailureOr<Value> left = decided(nested[0], deciding->first);
+    FailureOr<Value> right = decided(nested[1], deciding->second);
+    if (failed(left) || failed(right) || failed(visit(nested[0], *right)) ||
+        failed(visit(nested[1], *left)))
+      return failure();
+    return found;
+  }
+  if (auto loop = dyn_cast<semantic::SVForeachConstraintOp>(constraint)) {
+    if (nested.size() != 2)
+      return failure();
+    FailureOr<SafeConstraintValue> array = safeConstraintValue(nested.front());
+    if (failed(array) || failed(visit(nested.front(), guardConstant(false))))
+      return failure();
+    auto results = unit.lowerElementLoop(
+        array->value, found, location,
+        [&](Value index, ValueRange carried) -> FailureOr<SmallVector<Value>> {
+          SafeValueScope scope(*this);
+          FailureOr<Value> body = failure();
+          if (failed(withIterator(loop, array->value, index, [&] {
+                body = readsContainerObject(nested.back());
+                return success(succeeded(body));
+              })))
+            return failure();
+          return SmallVector<Value>{guardOr(carried.front(), *body)};
+        });
+    return succeeded(results) ? FailureOr<Value>(results->front())
+                              : FailureOr<Value>(failure());
+  }
+  for (Operation *item : nested)
+    if (failed(visit(item, guardConstant(false))))
+      return failure();
+  if (sim::has<sim::metadata::RandomExcludedContainers>(constraint)) {
+    FailureOr<Value> named = namesContainerObject(constraint);
+    if (failed(named))
+      return failure();
+    found = guardOr(found, *named);
+  }
+  return found;
+}
+
+LogicalResult RandomizeLowering::rejectContainerObjects(Operation *constraint,
+                                                        uint32_t block) {
+  // randomize(null) solves nothing.
+  if (checkerOnly)
+    return success();
+  SmallVector<sim::RandomClassElementPlanAttr> containers;
+  constraint->walk([&](Operation *member) {
+    llvm::append_range(containers, excludedContainers(member));
+  });
+  if (containers.empty())
+    return success();
+  // Outside of any loop, so that later constraints can use them too.
+  for (sim::RandomClassElementPlanAttr container : containers)
+    if (failed(collectContainerObjects(container)))
+      return failure();
+  FailureOr<Value> found = readsContainerObject(constraint);
+  if (failed(found))
+    return failure();
+  Value rejected = *found;
+  if (block != TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) {
+    Value disabled =
+        arith::AndIOp::create(builder, location, relevantConstraintMode,
+                              constant64(uint64_t{1} << block));
+    rejected =
+        guardAnd(rejected, arith::CmpIOp::create(builder, location,
+                                                 arith::CmpIPredicate::eq,
+                                                 disabled, constant64(0)));
+  }
+  Block *fatal = unit.addBlock();
+  Block *proceed = unit.addBlock();
+  cf::CondBranchOp::create(builder, location, rejected, fatal, ValueRange{},
+                           proceed, ValueRange{});
+  unit.setCurrent(fatal);
+  if (failed(unit.emitRuntimeFatal(
+          getSemanticLocation(constraint),
+          "a constraint reads a random variable of an object in a random "
+          "dynamic array, queue or associative array through another handle, "
+          "and no value that is known before the call rules the read out")))
+    return failure();
+  unit.setCurrent(proceed);
+  return success();
+}
+
 FailureOr<Value>
 RandomizeLowering::constraintCreationValid(Operation *constraint) {
   SmallVector<Operation *> nested = getChildren(constraint);
