@@ -1,0 +1,4 @@
+// REQUIRES: native-elf
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-put-start-shared.c -I%resource_dir/include -o %t.so
+// RUN: talos -O0 --vpi=full --execution-tier=bytecode %S/vpi-put-start-shared.sv %t.so -o %t
+// RUN: %t | FileCheck %S/vpi-put-start-shared.sv

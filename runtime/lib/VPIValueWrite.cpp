@@ -695,6 +695,46 @@ bool canDepositApartUnlocked(const VPIState *state,
          !talos_rt_owner_revocation_holds_nba_unlocked(context, id);
 }
 
+// Whether a deposit from a cbStartOfSimulation callback can go to the shared
+// image. The callback runs at the "beginning of time zero simulation cycle"
+// (IEEE 1800-2023 38.36.3, lrm-2023.txt:74426), after the initial net
+// resolution and before the root process is spawned. Until then
+// - no process exists: none can be running, waiting, or hold an update or a
+//   captured value that the deposit would have to order itself against;
+// - so the deposit wakes nothing. Both publishers look for a started process
+//   behind a fanout entry (publishStaticFanoutRange), and no subscription but
+//   that of a value change callback is there;
+// - generated code has not run. It proves a clock's edges, a 2-state copy or a
+//   quiet region from the image later, in time slot zero or after it.
+// Every process of time zero, one that stores a declaration's initial value
+// included, comes after the deposit: it reads the deposited value or
+// overwrites it in the one image.
+// The deposit stores to one root that is not marked dirty and is no part of
+// another, so it leaves nothing for a later import. A value change callback on
+// the root needs its writers to publish, as for any shared deposit.
+bool canShareInitialDepositUnlocked(const VPIState *state,
+                                    const talos_rt_native_schedule_plan &plan,
+                                    talos_rt_design_cursor_v1 storage,
+                                    const talos_rt_design_info_v1 &info) {
+  const talos_rt_context *context = state->context;
+  uint64_t offset = 0;
+  uint32_t id = 0;
+  int64_t low = 0;
+  return state->phase == VPIPhase::StartSimulation &&
+         state->activeTimeReason == 0 &&
+         context->schedulerPreponedTime == UINT64_MAX &&
+         context->scheduledProcesses.empty() &&
+         staticOnlyPublicationEnvironment(context) &&
+         (!context->observedWriters || context->nativeScopedWrite) &&
+         plainDepositStorage(state->context, plan, storage, info, offset) &&
+         decodeNativeStatic(talos_rt_canonical_state_handle_unlocked(
+                                state->context, offset, info.bit_width),
+                            id, low) &&
+         // The first request for a handle builds the ranges.
+         context->nativeStaticStateRangesValid &&
+         isOnlyRootAt(context, id, offset, info.bit_width);
+}
+
 // Keep an existing shared image. The publisher independently decides whether
 // static fanout suffices. Never cache permission across callbacks.
 bool canShareDepositUnlocked(const VPIState *state,
@@ -702,20 +742,25 @@ bool canShareDepositUnlocked(const VPIState *state,
                              const talos_rt_design_info_v1 &info,
                              const uint64_t *value, const uint64_t *unknown,
                              DepositStage stage) {
-  const auto boundary = callbackBoundary(state);
-  if (stage == DepositStage::LeasedDelivery ||
-      (stage == DepositStage::Immediate && boundary == CallbackBoundary::None))
+  if (stage == DepositStage::LeasedDelivery)
     return false;
   talos_rt_context *context = state->context;
   const auto *plan = directStateReadPlanUnlocked(context);
   if (!plan || !context->nativeStateSharingAllowed ||
       !context->stateValue.shared() || !context->stateUnknown.shared() ||
       context->schedulerStatus != TALOS_RT_OK || state->callbackDepth != 1 ||
-      !context->vpiTimeCallbackActive || context->activeNativeProcess ||
+      context->activeNativeProcess ||
       context->nativeScheduleCoordinatorRunning ||
       vpiNBACaptureHasStagingUnlocked(context) || context->overridesActive() ||
       !nativeAOTUpdatesReconciled(context) ||
       (context->exactEvents && !context->exactEvents->snapshots.empty()))
+    return false;
+  if (stage == DepositStage::Immediate &&
+      canShareInitialDepositUnlocked(state, *plan, storage, info))
+    return true;
+  const auto boundary = callbackBoundary(state);
+  if (!context->vpiTimeCallbackActive ||
+      (stage == DepositStage::Immediate && boundary == CallbackBoundary::None))
     return false;
 
   uint64_t offset = 0;

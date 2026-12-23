@@ -2,7 +2,7 @@
 // RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-first-mutation-split.c -I%resource_dir/include -o %t.so
 // RUN: talos -O3 --vpi=full --mlir-timing %s %t.so -o %t.sim > %t.plan 2>&1
 // RUN: FileCheck %s --check-prefix=PLAN < %t.plan
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +startup > %t.out 2> %t.diag && FileCheck %s --check-prefix=START < %t.out && FileCheck %s --check-prefix=START-SPLIT < %t.diag
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +startup > %t.out 2> %t.diag && FileCheck %s --check-prefix=START < %t.out && FileCheck %s --check-prefix=START-SHARED < %t.diag
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +readwrite > %t.out 2> %t.diag && FileCheck %s --check-prefix=RW < %t.out && FileCheck %s --check-prefix=RW-SPLIT < %t.diag
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +force > %t.out 2> %t.diag && FileCheck %s --check-prefix=FORCE < %t.out && FileCheck %s --check-prefix=FORCE-SPLIT < %t.diag
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim +part > %t.out 2> %t.diag && FileCheck %s --check-prefix=PART < %t.out && FileCheck %s --check-prefix=PART-SPLIT < %t.diag
@@ -22,8 +22,9 @@
 // START-NEXT: assertion failed at 45
 // START-NEXT: finished count=5 pending=1
 // START-NOT: assertion
-// START-SPLIT: talos-vpi-sharing-revoked time=0 shared-before=1
-// START-SPLIT-NOT: talos-vpi-sharing-revoked
+// A put before the first process keeps the shared image (38.36.3,
+// lrm-2023.txt:74426).
+// START-SHARED-NOT: talos-vpi-sharing-revoked
 
 // The original slot's NBA has committed when this callback runs. The HDL
 // delayed NBA is already queued for time 16.
