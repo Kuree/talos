@@ -2461,11 +2461,19 @@ private:
     uint64_t currentLiveObjects = 0;
     uint64_t currentLiveBytes = 0;
     uint64_t reclaimed = 0;
-    auto eraseManagedOverrides = [&](const ObjectMetadata &metadata) {
+    // Drops what the context keeps for an object that dies. An identity and a
+    // watch token are never used again, so a wait that still names one stays
+    // unaware of a new object in the same slot.
+    auto forgetObjectUnlocked = [&](const ObjectMetadata &metadata) {
+      context->managedOverrides.erase(metadata.identity);
+      if (metadata.hasManagedWatch.load(std::memory_order_relaxed))
+        context->managedWatchTokens.erase(metadata.identity);
+    };
+    auto forgetObject = [&](const ObjectMetadata &metadata) {
       if (!context || metadata.identity == 0)
         return;
       std::lock_guard<TalosContextMutex> lock(context->mutex);
-      context->managedOverrides.erase(metadata.identity);
+      forgetObjectUnlocked(metadata);
     };
     for (auto &pool : availableSpans)
       pool.clear();
@@ -2505,9 +2513,10 @@ private:
         }
         if (context && span.freeHead != oldFreeHead) {
           std::lock_guard<TalosContextMutex> lock(context->mutex);
-          if (!context->managedOverrides.empty())
+          if (!context->managedOverrides.empty() ||
+              !context->managedWatchTokens.empty())
             for (uint32_t slot = span.freeHead; slot != oldFreeHead;) {
-              context->managedOverrides.erase(span.metadata[slot].identity);
+              forgetObjectUnlocked(span.metadata[slot]);
               std::memcpy(&slot, span.memory + uint64_t(slot) * span.slotSize,
                           sizeof(slot));
             }
@@ -2527,7 +2536,7 @@ private:
         continue;
       }
       metadata.allocated.store(false, std::memory_order_release);
-      eraseManagedOverrides(metadata);
+      forgetObject(metadata);
       unregisterLargeObject(
           static_cast<const talos_rt_object_v1 *>(metadata.object));
       ++reclaimed;

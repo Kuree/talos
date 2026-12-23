@@ -30,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -7254,6 +7255,47 @@ TEST(ManagedHeap, LookupsOfFreedObjectsMissAfterCollection) {
     EXPECT_NE(id, freedIDs[static_cast<size_t>(found - freed.begin())]);
   }
   EXPECT_GT(reused, 0u);
+  talos_rt_managed_execution_leave(lane, entered);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(ManagedHeap, CollectionForgetsTheWatchesOfFreedObjects) {
+  // IEEE 1800-2023 8.29, 9.4.2: an event expression that reads a property of a
+  // new object at each evaluation leaves nothing behind for the dead ones.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, UINT64_MAX), TALOS_RT_OK);
+  talos_rt_gc_lane_v1 *lane = nullptr;
+  bool entered = false;
+  ASSERT_EQ(talos_rt_managed_execution_enter(context, &lane, &entered),
+            TALOS_RT_OK);
+  talos_rt_object_v1 *kept = nullptr;
+  ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &kept),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &kept), TALOS_RT_OK);
+  const uint64_t watch =
+      talos_rt_v1_managed_watch(kept, TALOS_RT_MANAGED_WATCH_FIELD, 0);
+  ASSERT_NE(watch, 0u);
+  std::set<uint64_t> tokens{watch};
+  for (unsigned round = 0; round != 3; ++round) {
+    for (unsigned index = 0; index != 16; ++index) {
+      talos_rt_object_v1 *object = nullptr;
+      ASSERT_EQ(talos_rt_v1_object_allocate(lane, &nodeDescriptor, &object),
+                TALOS_RT_OK);
+      // An object in the slot of a dead one has its own watch.
+      EXPECT_TRUE(tokens
+                      .insert(talos_rt_v1_managed_watch(
+                          object, TALOS_RT_MANAGED_WATCH_FIELD, 0))
+                      .second);
+    }
+    EXPECT_EQ(context->managedWatchTokens.size(), 17u);
+    ASSERT_EQ(talos_rt_v1_gc_collect(lane), TALOS_RT_OK);
+    EXPECT_EQ(context->managedWatchTokens.size(), 1u);
+  }
+  EXPECT_EQ(talos_rt_v1_managed_watch(kept, TALOS_RT_MANAGED_WATCH_FIELD, 0),
+            watch);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
   talos_rt_managed_execution_leave(lane, entered);
   talos_rt_v1_context_destroy(context);
 }
