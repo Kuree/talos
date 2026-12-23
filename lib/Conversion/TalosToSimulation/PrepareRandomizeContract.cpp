@@ -3837,6 +3837,22 @@ bool DesignPreparation::freezeRandomizeContract(
     return index != randomIndices.end() &&
            properties[index->second].isContainerSize;
   };
+  // Whether `node` names a property of the object that this call randomizes
+  // which its argument list leaves out. Such a property is a state variable
+  // even when it is declared rand (IEEE 1800-2023 18.11, 18.11.1).
+  auto isUnlistedProperty = [&](Operation *node,
+                                semantic::SVClassPropertySymbolOp property) {
+    if ((!explicitPropertyList && !checkerOnly) ||
+        explicitProperties.contains(property) ||
+        !isa<semantic::SVNamedValueExpressionOp>(node))
+      return false;
+    // The constraints of a random object that this one contains name its own
+    // properties.
+    for (Operation *current = node; current; current = current->getParentOp())
+      if (llvm::is_contained(constraintRoots, current))
+        return !getNestedConstraintOwner(current);
+    return false;
+  };
   // Whether `call` asks for the size, a key or the length of an array or string
   // that randomize() does not change, with arguments that it does not either.
   auto isStateQueryCall = [&](semantic::SVCallExpressionOp call) {
@@ -3852,10 +3868,12 @@ bool DesignPreparation::freezeRandomizeContract(
                   auto property =
                       dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
                           source);
-                  bool random = (property && property.getRandMode() !=
-                                                 semantic::SVRandMode::None) ||
-                                (source && randomIndices.contains(source)) ||
-                                getStructureMemberIndex(node);
+                  bool random =
+                      (property &&
+                       property.getRandMode() != semantic::SVRandMode::None &&
+                       !isUnlistedProperty(node, property)) ||
+                      (source && randomIndices.contains(source)) ||
+                      getStructureMemberIndex(node);
                   return random ? WalkResult::interrupt()
                                 : WalkResult::advance();
                 })
