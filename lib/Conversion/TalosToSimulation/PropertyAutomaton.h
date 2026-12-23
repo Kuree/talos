@@ -53,6 +53,11 @@ struct PropertyAutomaton {
   llvm::SmallVector<State> states;
 };
 
+/// Whether `property` contains an intersection of sequences whose lengths can
+/// never agree. A property over it can hold or fail before the bounded monitor,
+/// which waits for every operand, would tell (IEEE 1800-2023 F.5.3.2).
+bool hasImpossibleSequence(mlir::Operation *property);
+
 /// Compile `property`. Sequences used directly as properties are strong when
 /// `strongSequences`, per IEEE 1800-2023 16.12.2. A vacuous pass is an outcome
 /// of its own only with `classifyVacuity`. `sameClock` tells whether a nested

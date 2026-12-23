@@ -128,6 +128,12 @@ public:
 
   FailureOr<PropertyAutomaton> compile(Operation *property);
 
+  /// Whether no word matches `sequence`, whatever its Booleans are.
+  bool isImpossible(Operation *sequence) {
+    FailureOr<int> regex = buildSequence(sequence);
+    return succeeded(regex) && !nullable(*regex) && !matchable(*regex);
+  }
+
 private:
   bool strongSequences, classifyVacuity;
   llvm::function_ref<bool(Operation *)> sameClock;
@@ -148,6 +154,7 @@ private:
     StringRef path;
     SmallVector<Operation *> arguments;
     int call;
+    bool recursive = false;
   };
   std::vector<ActiveInstance> activeInstances;
 
@@ -524,9 +531,7 @@ private:
   }
   bool isTrue(int part) const { return part == pass || part == vacuous; }
 
-  /// F.5.3.2: whether `formula` holds strongly, whatever letters follow. An
-  /// implication with such a consequent still waits for a match, which decides
-  /// if it holds vacuously (16.14.8), but its negation has failed.
+  /// F.5.3.2: whether `formula` holds strongly, whatever letters follow.
   bool holds(int formula) {
     if (isTrue(formula))
       return true;
@@ -556,11 +561,36 @@ private:
     case FK::If:
       result = holds(f.b) && holds(f.c);
       break;
+    case FK::Until: {
+      bool strong = (f.c & 1) != 0, with = (f.c & 2) != 0;
+      result = with ? holds(f.a) && (!strong || holds(f.b))
+                    : holds(f.b) || (!strong && holds(f.a));
+      break;
+    }
     default:
       break;
     }
     holding[formula] = result;
     return result;
+  }
+
+  /// F.5.3.1: an attempt that holds strongly has passed, so that no abort or
+  /// disable after this letter can take the result away. An implication whose
+  /// consequent always holds has then not seen its antecedent match, which
+  /// makes the pass vacuous (16.14.8).
+  int settle(int formula) {
+    if (!holds(formula))
+      return formula;
+    auto nonvacuous = [&](auto &&self, int part) -> bool {
+      const Formula &f = formulas[part];
+      if (f.kind == FK::Abort)
+        return self(self, f.b);
+      return part == pass ||
+             (f.kind == FK::And && llvm::any_of(f.operands, [&](int operand) {
+                return self(self, operand);
+              }));
+    };
+    return nonvacuous(nonvacuous, formula) ? pass : vacuous;
   }
 
   // The temporal operators over operands whose result no letter can change. The
@@ -622,6 +652,10 @@ private:
 
   /// The formula after `letter`.
   int step(int formula, const Valuation &letter) {
+    return settle(computeStep(formula, letter));
+  }
+
+  int computeStep(int formula, const Valuation &letter) {
     Formula f = formulas[formula];
     switch (f.kind) {
     case FK::PassVacuous:
@@ -1106,7 +1140,7 @@ FailureOr<int> Compiler::buildInstanceProperty(
       children.empty() ? ArrayRef<Operation *>{}
                        : ArrayRef<Operation *>(children).drop_front();
   // 16.12.17: a recursive instance is the state its enclosing instance is in.
-  for (const ActiveInstance &active : activeInstances) {
+  for (ActiveInstance &active : activeInstances) {
     if (active.path != path)
       continue;
     bool expanded = instance.getHasExpandedBody();
@@ -1116,6 +1150,7 @@ FailureOr<int> Compiler::buildInstanceProperty(
                                        active.arguments, sameExpression)))
       return reject(instance, "a recursive property instance that changes its "
                               "arguments has no finite automaton");
+    active.recursive = true;
     return intern({FK::Call, active.call});
   }
   if (!instance.getHasExpandedBody() || children.empty())
@@ -1128,9 +1163,14 @@ FailureOr<int> Compiler::buildInstanceProperty(
            arguments.take_front(static_cast<size_t>(instance.getArgumentCount()))),
        call});
   FailureOr<int> body = buildProperty(children.front());
+  bool recursive = activeInstances.back().recursive;
   activeInstances.pop_back();
   if (failed(body))
     return failure();
+  // Only a recursive instance needs a name. The others are their body
+  // (F.4.1), whose result may be known before its first letter.
+  if (!recursive)
+    return *body;
   callBodies[call] = *body;
   return intern({FK::Call, call});
 }
@@ -1448,6 +1488,21 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
 }
 
 } // namespace
+
+bool hasImpossibleSequence(Operation *property) {
+  return property
+      ->walk([](semantic::SVBinaryAssertionExprOp binary) {
+        SVAssertionBinaryOperator kind = binary.getOperatorKind();
+        bool impossible =
+            (kind == SVAssertionBinaryOperator::Intersect ||
+             kind == SVAssertionBinaryOperator::Within) &&
+            Compiler(/*strongSequences=*/false, /*classifyVacuity=*/false,
+                     [](Operation *) { return true; })
+                .isImpossible(binary);
+        return impossible ? WalkResult::interrupt() : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
 
 FailureOr<PropertyAutomaton>
 compilePropertyAutomaton(Operation *property, bool strongSequences,

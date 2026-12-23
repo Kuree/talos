@@ -3238,8 +3238,9 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
   // The bounded monitor stays the first choice for every property it accepts,
   // so its cost and behavior do not change. One it rejects, with nothing of it
   // kept, runs through the automaton. If that rejects it too, the monitor's
-  // diagnostics stand. Under assertion action control the automaton comes first
-  // where the vacuity at the end of the run depends on the operator.
+  // diagnostics stand. The automaton comes first for an operand that no word
+  // matches, and under assertion action control where the vacuity at the end of
+  // the run depends on the operator.
   SmallVector<Operation *> children = getChildren(op);
   size_t propertyIndex =
       static_cast<size_t>(op.getHasDefaultDisable()) +
@@ -3262,6 +3263,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
                        : WalkResult::interrupt();
           })
           .wasInterrupted();
+  if (!automatonFirst) {
+    CapturedDiagnostics captured(op.getContext());
+    automatonFirst = hasImpossibleSequence(children[propertyIndex]);
+  }
 
   Block *startBlock = builder.getInsertionBlock();
   Operation *lastInBlock = startBlock->empty() ? nullptr : &startBlock->back();
