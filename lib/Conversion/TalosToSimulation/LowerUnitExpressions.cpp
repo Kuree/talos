@@ -4936,7 +4936,13 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
       return succeeded(receiver) ? lowerVirtualInterfaceClock(op, *receiver)
                                  : FailureOr<Value>(failure());
     }
-    FailureOr<Value> virtualInput = lowerExpression(children.front());
+    // The part recorded above is one of the member. The handle is a read of
+    // its own, of the part of an array or structure that holds it and of what
+    // selects that (IEEE 1800-2023 9.2.2.2.1, 11.5.3).
+    FailureOr<Value> virtualInput = [&] {
+      llvm::SaveAndRestore ownWindow(selectionRecordsReadWindow, false);
+      return lowerExpression(children.front());
+    }();
     if (failed(virtualInput))
       return failure();
     FailureOr<Type> virtualResultType = getNormalizedSemanticType(op);
