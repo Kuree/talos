@@ -3651,7 +3651,10 @@ bool validateImage(const Image &image, bool validateCode) {
     if (scalarConnections[index - 1].lhs == scalarConnections[index].lhs &&
         scalarConnections[index - 1].rhs == scalarConnections[index].rhs &&
         scalarConnections[index - 1].passSwitchId ==
-            scalarConnections[index].passSwitchId)
+            scalarConnections[index].passSwitchId &&
+        (scalarConnections[index].passSwitchId == 0 ||
+         scalarConnections[index - 1].dominanceFlags ==
+             scalarConnections[index].dominanceFlags))
       return reject(__LINE__, "duplicate scalar connectivity edge");
 
   // The serialized table is the unique maximal interval encoding of its

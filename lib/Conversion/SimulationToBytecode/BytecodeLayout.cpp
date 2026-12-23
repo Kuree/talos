@@ -239,8 +239,8 @@ FailureOr<StateLayout> buildStateLayout(sim::SimDesignOp design) {
       std::optional<bool> rhsDominates;
       // Directed switch declarations use the semantic right terminal as the
       // source and the left terminal as the destination. Preserve that
-      // orientation after canonical endpoint ordering.
-      bool passRhsToLhs = true;
+      // orientation after canonical endpoint ordering. The others have none.
+      bool passRhsToLhs = passDirected;
       if constexpr (std::is_same_v<decltype(connection),
                                    sim::SimNetConnectDeclOp>)
         rhsDominates = connection.getRhsDominates();
@@ -302,8 +302,34 @@ FailureOr<StateLayout> buildStateLayout(sim::SimDesignOp design) {
             directed && directed.getValue(), delayed && delayed.getValue())))
       return failure();
   }
-  for (auto scalar = scalarConnections.begin();
-       scalar != scalarConnections.end();) {
+  // The image lists the edges in the order of their endpoints, kind and
+  // control. Two switches of a primitive array that join the same bits under
+  // the same control act as one, so one edge stands for them.
+  using ScalarEdge = std::pair<ScalarConnectionKey, ScalarConnection>;
+  std::vector<ScalarEdge> edges(scalarConnections.begin(),
+                                scalarConnections.end());
+  auto edgeOrder = [](const ScalarEdge &edge) {
+    const auto &[lhsBit, rhsBit, identity, passSwitchId] = edge.first;
+    const std::optional<bool> &rhsDominates = std::get<4>(edge.second);
+    auto [passResistive, passControlled, passDirected, passRhsToLhs,
+          passDelayed] =
+        std::tuple(std::get<6>(edge.second), std::get<7>(edge.second),
+                   std::get<8>(edge.second), std::get<9>(edge.second),
+                   std::get<10>(edge.second));
+    return std::tuple(lhsBit, rhsBit, passDelayed, passControlled,
+                      passResistive,
+                      passRhsToLhs || rhsDominates.value_or(false),
+                      passDirected || rhsDominates.has_value(), passSwitchId);
+  };
+  llvm::stable_sort(edges, [&](const ScalarEdge &lhs, const ScalarEdge &rhs) {
+    return edgeOrder(lhs) < edgeOrder(rhs);
+  });
+  edges.erase(llvm::unique(edges,
+                           [&](const ScalarEdge &lhs, const ScalarEdge &rhs) {
+                             return edgeOrder(lhs) == edgeOrder(rhs);
+                           }),
+              edges.end());
+  for (auto scalar = edges.begin(); scalar != edges.end();) {
     auto [lhsOffset, rhsOffset, ignoredIdentity, passSwitchId] = scalar->first;
     auto [lhsResolution, rhsResolution, lhsNet, rhsNet, rhsDominates,
           ignoredPassSwitchId, passResistive, passControlled, passDirected,
@@ -311,7 +337,7 @@ FailureOr<StateLayout> buildStateLayout(sim::SimDesignOp design) {
     uint64_t width = 1;
     int direction = 0;
     auto next = std::next(scalar);
-    while (next != scalarConnections.end()) {
+    while (next != edges.end()) {
       if (next->second != scalar->second ||
           std::get<0>(next->first) != lhsOffset + width)
         break;
