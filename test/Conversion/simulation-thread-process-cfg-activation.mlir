@@ -21,6 +21,8 @@ module attributes {
     simulation.code_unit.decl 2 in 0 initial hierarchy "activation.view"
     simulation.code_unit.decl 3 in 0 initial hierarchy "activation.later_resume"
     simulation.code_unit.decl 4 in 0 initial hierarchy "activation.same_activation"
+    simulation.code_unit.decl 5 in 0 initial hierarchy "activation.carried"
+    simulation.code_unit.decl 6 in 0 initial hierarchy "activation.carried_later"
 
     simulation.func @activation_local(
         %ctx: !simulation.context
@@ -109,6 +111,44 @@ module attributes {
           <{site = #schedule.continuation<id = 1>}> :
           !simulation.ref<!simulation.logic<1>>
     }
+
+    simulation.func @carried_value(
+        %ctx: !simulation.context
+            {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 5 : i64, entry_kind = 1 : i32}> {
+      %zero = arith.constant 0 : i32
+      cf.br ^wait(%zero : i32)
+    ^wait(%count: i32):
+      %delay = simulation.time.constant 1
+      simulation.suspend.delay %delay to ^resume(%count : i32)
+    ^resume(%lane: i32):
+      %condition = arith.trunci %lane : i32 to i1
+      cf.cond_br %condition, ^left, ^right
+    ^left:
+      cf.br ^join
+    ^right:
+      cf.br ^join
+    ^join:
+      %next = arith.addi %lane, %lane : i32
+      cf.br ^wait(%next : i32)
+    }
+
+    simulation.func @carried_value_later_resume(
+        %ctx: !simulation.context
+            {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 6 : i64, entry_kind = 1 : i32}> {
+      %zero = arith.constant 0 : i32
+      cf.br ^wait(%zero : i32)
+    ^wait(%count: i32):
+      %delay = simulation.time.constant 1
+      simulation.suspend.delay %delay to ^resume(%count : i32)
+    ^resume(%lane: i32):
+      %again = simulation.time.constant 2
+      simulation.suspend.delay %again to ^later
+    ^later:
+      %next = arith.addi %lane, %lane : i32
+      cf.br ^wait(%next : i32)
+    }
   }
 }
 
@@ -143,3 +183,19 @@ module attributes {
 // CHECK: ^[[SAME_FIRST:bb[0-9]+]](%[[SAME_LANE:.*]]: !simulation.ref<!simulation.logic<1>>):
 // CHECK: ^{{bb[0-9]+}}:{{ *}}// 2 preds
 // CHECK-NEXT: simulation.suspend.change %[[SAME_LANE]] to ^[[SAME_FIRST]](%[[SAME_LANE]] :
+
+// The wait block hands %count to ^resume, so the lane there serves ^join and
+// no lane goes through the diamond.
+// CHECK-LABEL: simulation.func @carried_value(
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[RESUME:bb[0-9]+]](%{{.*}} : i32)
+// CHECK: ^[[RESUME]](%[[COUNT:.*]]: i32):
+// CHECK: ^{{bb[0-9]+}}:{{ *}}// 2 preds
+// CHECK-NEXT: arith.addi %[[COUNT]], %[[COUNT]] : i32
+
+// ^later runs in another activation than ^resume and needs its own lane.
+// CHECK-LABEL: simulation.func @carried_value_later_resume(
+// CHECK: simulation.suspend.delay
+// CHECK: ^{{bb[0-9]+}}(%[[EARLIER:.*]]: i32):
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[LATER:bb[0-9]+]](%[[EARLIER]] : i32)
+// CHECK-NEXT: ^[[LATER]](%[[OWN:.*]]: i32):
+// CHECK-NEXT: arith.addi %[[OWN]], %[[OWN]] : i32

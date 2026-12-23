@@ -460,6 +460,30 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
     return lane == lanes->second.end() ? Value() : Value(lane->second);
   };
 
+  // A suspending block hands its own values to the block it resumes. The
+  // resumed lane then holds such a value in every block the continuation
+  // dominates on activation paths: running the suspending block again would
+  // end the activation. A monitor loop otherwise threads each value carried
+  // around its wait through every block of its body.
+  auto dominatingResumedLane = [&](Value root, Block *block) -> Value {
+    Block *definition = root.getParentBlock();
+    if (hiddenResumes || definition == entry || definition == block ||
+        !isa<IntegerType, IndexType, FloatType, sim::LogicType>(
+            root.getType()) ||
+        !sim::isSuspensionOp(definition->getTerminator()))
+      return {};
+    for (Block *resume : definition->getSuccessors()) {
+      if (resume == block || !activationDominatesBlock(resume, block))
+        continue;
+      auto lanes = threadedValues.find(resume);
+      if (lanes == threadedValues.end())
+        return {};
+      auto lane = lanes->second.find(root);
+      return lane == lanes->second.end() ? Value() : Value(lane->second);
+    }
+    return {};
+  };
+
   std::function<FailureOr<Value>(Value, Block *)> makeAvailable;
   struct CreatedThreadArgument {
     Block *block;
@@ -481,6 +505,8 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
     if (existing != threadedValues[block].end())
       return existing->second;
     if (Value lane = dominatingRestoredLane(root, block))
+      return lane;
+    if (Value lane = dominatingResumedLane(root, block))
       return lane;
 
     // Recursive reconstruction asks for the value at predecessor
@@ -814,7 +840,10 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
           replaceExternalUses(existing->second);
           continue;
         }
-        if (Value lane = dominatingRestoredLane(root, &block)) {
+        Value lane = dominatingRestoredLane(root, &block);
+        if (!lane)
+          lane = dominatingResumedLane(root, &block);
+        if (lane) {
           replaceExternalUses(lane);
           continue;
         }
