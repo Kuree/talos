@@ -2456,15 +2456,19 @@ UnitLowering::lowerCoverageToleranceBounds(Operation *centerNode,
         return bound;
       return sim::SimLogicToBitsOp::create(builder, location, integer, bound);
     };
+    Value highBits = bits(high);
+    Value lowBits = bits(low);
     descending = arith::CmpIOp::create(builder, location,
                                        isSignedNode(centerNode)
                                            ? arith::CmpIPredicate::slt
                                            : arith::CmpIPredicate::ult,
-                                       bits(high), bits(low));
+                                       highBits, lowBits);
   }
-  return std::pair<Value, Value>(
-      arith::SelectOp::create(builder, location, descending, high, low),
-      arith::SelectOp::create(builder, location, descending, low, high));
+  Value first =
+      arith::SelectOp::create(builder, location, descending, high, low);
+  Value last =
+      arith::SelectOp::create(builder, location, descending, low, high);
+  return std::pair<Value, Value>(first, last);
 }
 
 FailureOr<std::optional<Value>> lowerTwoStatePatternComparison(
