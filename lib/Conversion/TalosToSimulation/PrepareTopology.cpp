@@ -27,6 +27,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
 #include <array>
@@ -104,8 +105,8 @@ FailureOr<StaticStorageView> getStaticStorageView(Operation *expression) {
   if (auto member =
           dyn_cast<semantic::SVMemberAccessExpressionOp>(expression)) {
     // A declaration-order subelement cannot be represented after a packed
-    // bit view.
-    if (base->packedOffset != 0)
+    // bit view, which may start at bit 0.
+    if (base->packedOffset != 0 || base->aggregateType != base->viewType)
       return failure();
     auto ordinal = member->getAttrOfType<IntegerAttr>("field_ordinal");
     if (!ordinal || ordinal.getValue().isNegative())
@@ -175,6 +176,9 @@ FailureOr<StaticStorageView> getStaticStorageView(Operation *expression) {
     return *base;
   }
 
+  // The offsets of a packed select count bits: an element of a packed array has
+  // as many as its type, and an indexed part-select names its first index and
+  // the number of its elements (IEEE 1800-2023 7.4.6, 11.5.1).
   int64_t right;
   bool descending;
   if (auto integral =
@@ -188,6 +192,33 @@ FailureOr<StaticStorageView> getStaticStorageView(Operation *expression) {
   } else {
     return failure();
   }
+  int64_t second = first;
+  uint64_t count = 1;
+  if (!element) {
+    if (children.size() < 3)
+      return failure();
+    auto secondLiteral = dyn_cast<semantic::SVIntegerLiteralOp>(children[2]);
+    if (!secondLiteral)
+      return failure();
+    FailureOr<ParsedConstant> bound = parseSVInteger(
+        secondLiteral.getConstantValue(), 64, getSemanticLocation(children[2]));
+    if (failed(bound) || !bound->unknown.isZero())
+      return failure();
+    second = bound->value.getSExtValue();
+    semantic::SVRangeSelectionKind kind =
+        cast<semantic::SVRangeSelectExpressionOp>(expression)
+            .getSelectionKind();
+    if (kind != semantic::SVRangeSelectionKind::Simple) {
+      bool up = kind == semantic::SVRangeSelectionKind::IndexedUp;
+      if (second <= 0 || (up ? llvm::AddOverflow(first, second - 1, second)
+                             : llvm::SubOverflow(first, second - 1, second)))
+        return failure();
+    }
+    count = llvm::AbsoluteDifference(first, second);
+    if (count == UINT64_MAX)
+      return failure();
+    ++count;
+  }
   auto physical = [&](int64_t index) -> std::optional<uint64_t> {
     llvm::APInt selected(65, static_cast<uint64_t>(index), true);
     llvm::APInt boundary(65, static_cast<uint64_t>(right), true);
@@ -196,24 +227,17 @@ FailureOr<StaticStorageView> getStaticStorageView(Operation *expression) {
       return std::nullopt;
     return offset.getZExtValue();
   };
-  std::optional<uint64_t> low = physical(first);
-  if (!low)
+  std::optional<uint64_t> low = physical(first), other = physical(second);
+  std::optional<unsigned> width = sim::getPackedWidth(*resultType);
+  std::optional<unsigned> baseWidth = sim::getPackedWidth(base->viewType);
+  if (!low || !other || !width || !baseWidth || *width % count != 0)
     return failure();
-  if (!element) {
-    if (children.size() < 3)
-      return failure();
-    auto secondLiteral = dyn_cast<semantic::SVIntegerLiteralOp>(children[2]);
-    if (!secondLiteral)
-      return failure();
-    FailureOr<ParsedConstant> second = parseSVInteger(
-        secondLiteral.getConstantValue(), 64, getSemanticLocation(children[2]));
-    if (failed(second) || !second->unknown.isZero())
-      return failure();
-    std::optional<uint64_t> other = physical(second->value.getSExtValue());
-    if (!other)
-      return failure();
-    low = std::min(*low, *other);
-  }
+  // A select that is partly out of range has no storage for some of its bits.
+  low = std::min(*low, *other);
+  uint64_t stride = *width / count;
+  if (*width > *baseWidth || *low > (*baseWidth - *width) / stride)
+    return failure();
+  *low *= stride;
   if (*low > UINT64_MAX - base->offset ||
       *low > UINT64_MAX - base->packedOffset)
     return failure();
