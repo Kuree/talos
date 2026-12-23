@@ -4221,8 +4221,75 @@ UnitLowering::captureWriteTarget(Operation *destination, Location location) {
 
 FailureOr<Value> UnitLowering::lowerWriteTarget(Operation *destination) {
   // Like captureWriteTarget, for a destination stored through directly.
+  if (outputCopies && !hasReference(destination)) {
+    // The call stores into a copy, which is written back when it has ended. A
+    // call that stores nothing leaves the value as it is.
+    Location location = getSemanticLocation(destination);
+    llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
+    FailureOr<CapturedLValue> target = captureLValue(destination, location);
+    FailureOr<Value> value = succeeded(target)
+                                 ? loadCapturedLValue(*target, location)
+                                 : FailureOr<Value>(failure());
+    if (failed(value))
+      return failure();
+    Value copy = sim::SimRefAllocOp::create(
+        builder, location,
+        sim::RefType::get(function.getContext(), (*value).getType()), *value);
+    outputCopies->push_back({std::move(*target), copy});
+    return copy;
+  }
   llvm::SaveAndRestore<bool> capturing(capturingWriteTarget, true);
   return lowerExpression(destination, /*lvalue=*/true);
+}
+
+bool UnitLowering::hasReference(Operation *destination) {
+  if (isa<semantic::SVConcatenationExpressionOp,
+          semantic::SVSimpleAssignmentPatternExpressionOp>(destination))
+    return false;
+  bool selectsBits = false;
+  Operation *node = destination;
+  while (isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(node)) {
+    SmallVector<Operation *> children = getChildren(node);
+    if (children.empty())
+      break;
+    FailureOr<Type> source = queryNormalizedSemanticType(children.front());
+    if (failed(source))
+      return true;
+    if (isa<sim::StringType>(*source))
+      return false;
+    if (sim::getPackedWidth(*source))
+      selectsBits = true;
+    else if (selectsBits &&
+             isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,
+                 sim::ClassHandleType>(*source))
+      return false;
+    node = children.front();
+  }
+  // A method names a property without its object.
+  return !selectsBits || !sim::get<sim::metadata::ClassField>(node);
+}
+
+FailureOr<Value>
+UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
+  SmallVector<OutputCopy> copies;
+  FailureOr<Value> result = [&] {
+    llvm::SaveAndRestore<SmallVectorImpl<OutputCopy> *> collected(outputCopies,
+                                                                  &copies);
+    return lowerSystemCallBody(op);
+  }();
+  if (failed(result))
+    return failure();
+  Location location = getSemanticLocation(op);
+  for (OutputCopy &copy : copies) {
+    FailureOr<Value> value = loadReference(copy.reference, location);
+    if (failed(value) ||
+        failed(writeCapturedLValue(copy.target, *value, /*sourceSigned=*/false,
+                                   /*nonblocking=*/false, location)))
+      return failure();
+  }
+  return result;
 }
 
 LogicalResult UnitLowering::writeLValue(Operation *destination, Value value,

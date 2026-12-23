@@ -744,7 +744,7 @@ UnitLowering::lowerUserSystemTask(semantic::SVCallExpressionOp op) {
 }
 
 FailureOr<Value>
-UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
+UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
   StringRef name = op.getCalleeName();

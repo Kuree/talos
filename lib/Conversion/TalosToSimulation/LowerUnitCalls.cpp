@@ -190,6 +190,9 @@ LogicalResult UnitLowering::copyOutToActual(Operation *actual,
   if (scopeObject)
     thisObject = scopeObject;
   llvm::scope_exit restoreThisObject([&] { thisObject = savedThisObject; });
+  if (!unpackDPIArray && !hasReference(actual))
+    return writeLValue(actual, value, formalSigned, /*nonblocking=*/false,
+                       location);
   FailureOr<Value> destination = lowerWriteTarget(actual);
   if (failed(destination))
     return failure();

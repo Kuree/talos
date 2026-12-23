@@ -418,6 +418,10 @@ private:
   /// actual or a system task destination: it is written without being read.
   ::mlir::FailureOr<::mlir::Value>
   lowerWriteTarget(::mlir::Operation *destination);
+  /// Whether one reference can name `destination`. None can for a
+  /// concatenation, bits of a property or of an element of a dynamic array, or
+  /// a character of a string.
+  bool hasReference(::mlir::Operation *destination);
   ::mlir::FailureOr<::mlir::Value>
   loadCapturedLValue(const CapturedLValue &destination,
                      ::mlir::Location location);
@@ -764,6 +768,8 @@ private:
                  const RandomElementBindings *elementBindings);
   ::mlir::FailureOr<::mlir::Value>
   lowerSystemCall(semantic::SVCallExpressionOp op);
+  ::mlir::FailureOr<::mlir::Value>
+  lowerSystemCallBody(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
   lowerUserSystemTask(semantic::SVCallExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
@@ -1920,6 +1926,13 @@ private:
   /// Whether the target of a plain assignment, which only writes it, is
   /// being captured.
   bool capturingWriteTarget = false;
+  /// What a system call stores into in place of a destination that no
+  /// reference names, and where that belongs.
+  struct OutputCopy {
+    CapturedLValue target;
+    ::mlir::Value reference;
+  };
+  ::llvm::SmallVectorImpl<OutputCopy> *outputCopies = nullptr;
   /// The windows of each variable whose dynamic arrays the process replaces
   /// whole or changes with a built-in method. An element store also publishes
   /// its array whole, so implicit writes do not tell the two apart.
