@@ -140,7 +140,7 @@ private:
   llvm::DenseMap<Operation *, int> atomIds;
   SmallVector<int> asyncAtoms;
   std::vector<int> callBodies;
-  llvm::DenseMap<int, bool> matchableRegexes, intersections;
+  llvm::DenseMap<int, bool> matchableRegexes, intersections, holding;
   llvm::DenseMap<int, int> satisfiedDerivatives;
   unsigned matchSearch = kMaxMatchSearch;
   struct ActiveInstance {
@@ -515,14 +515,93 @@ private:
   int fNot(int part) {
     if (part == fail)
       return pass;
-    if (part == pass || part == vacuous)
+    if (holds(part))
       return fail;
     if (formulas[part].kind == FK::Not)
       return formulas[part].a;
     return intern({FK::Not, part});
   }
+  bool isTrue(int part) const { return part == pass || part == vacuous; }
+
+  /// F.5.3.2: whether `formula` holds strongly, whatever letters follow. An
+  /// implication with such a consequent still waits for a match, which decides
+  /// if it holds vacuously (16.14.8), but its negation has failed.
+  bool holds(int formula) {
+    if (isTrue(formula))
+      return true;
+    auto known = holding.find(formula);
+    if (known != holding.end())
+      return known->second;
+    const Formula &f = formulas[formula];
+    auto operandHolds = [&](int operand) { return holds(operand); };
+    bool result = false;
+    switch (f.kind) {
+    case FK::Trigger:
+    case FK::Abort:
+      result = holds(f.b);
+      break;
+    case FK::Next:
+    case FK::Await:
+    case FK::Always:
+    case FK::SEventually:
+      result = holds(f.a);
+      break;
+    case FK::And:
+      result = llvm::all_of(f.operands, operandHolds);
+      break;
+    case FK::Or:
+      result = llvm::any_of(f.operands, operandHolds);
+      break;
+    case FK::If:
+      result = holds(f.b) && holds(f.c);
+      break;
+    default:
+      break;
+    }
+    holding[formula] = result;
+    return result;
+  }
+
+  // The temporal operators over operands whose result no letter can change. The
+  // same letters that decide the operand at a later tick decide it here
+  // (F.5.3).
   int fNext(int part, bool strong) {
+    if (part == fail || isTrue(part))
+      return part;
     return intern({FK::Next, part, strong ? 1 : 0});
+  }
+  int fAlways(int part) {
+    if (part == fail || isTrue(part))
+      return part;
+    return intern({FK::Always, part});
+  }
+  int fEventually(int part) {
+    if (part == fail || isTrue(part))
+      return part;
+    return intern({FK::SEventually, part});
+  }
+  /// Bit 0 of `flags` is s_until, bit 1 is until_with (16.12.12).
+  int fUntil(int left, int right, int flags) {
+    bool strong = (flags & 1) != 0, with = (flags & 2) != 0;
+    if (left == fail)
+      return with ? fail : right;
+    if (right == fail)
+      return strong ? fail : fAlways(left);
+    if (isTrue(right))
+      return with ? fAnd({left, right}) : right;
+    if (isTrue(left) && !strong)
+      return left;
+    return intern({FK::Until, left, right, flags});
+  }
+  int fAbort(int atom, int part, int flags) {
+    if (part == fail || isTrue(part))
+      return part;
+    return intern({FK::Abort, atom, part, flags});
+  }
+  int fIf(int atom, int whenTrue, int whenFalse) {
+    if (whenTrue == whenFalse && isTrue(whenTrue))
+      return whenTrue;
+    return intern({FK::If, atom, whenTrue, whenFalse});
   }
   // F.5.3.2: an attempt has failed when letters that satisfy every Boolean
   // expression would not let it hold, and has passed when letters that satisfy
@@ -595,10 +674,7 @@ private:
       // 16.12.14: the abort condition decides the property as soon as it holds.
       if (letter[f.a])
         return (f.c & 1) != 0 ? vacuous : fail;
-      int inner = step(f.b, letter);
-      if (inner == pass || inner == vacuous || inner == fail)
-        return inner;
-      return intern({FK::Abort, f.a, inner, f.c});
+      return fAbort(f.a, step(f.b, letter), f.c);
     }
     case FK::Call:
       return step(callBodies[f.a], letter);
@@ -630,10 +706,7 @@ private:
     case FK::Abort: {
       if ((f.c & 2) != 0 && letter[f.a])
         return (f.c & 1) != 0 ? vacuous : fail;
-      int inner = fire(f.b, letter);
-      if (inner == pass || inner == vacuous || inner == fail)
-        return inner;
-      return intern({FK::Abort, f.a, inner, f.c});
+      return fAbort(f.a, fire(f.b, letter), f.c);
     }
     default:
       return formula;
@@ -1084,7 +1157,7 @@ Compiler::buildTemporalUnary(semantic::SVUnaryAssertionExprOp unary) {
   case SVAssertionUnaryOperator::SAlways: {
     bool strong = kind == SVAssertionUnaryOperator::SAlways;
     if (unbounded)
-      return delayed(intern({FK::Always, *operand}), minimum, strong);
+      return delayed(fAlways(*operand), minimum, strong);
     int formula = *operand;
     for (int64_t index = minimum; index != maximum; ++index)
       formula = fAnd({*operand, fNext(formula, strong)});
@@ -1094,7 +1167,7 @@ Compiler::buildTemporalUnary(semantic::SVUnaryAssertionExprOp unary) {
   case SVAssertionUnaryOperator::SEventually: {
     bool strong = kind == SVAssertionUnaryOperator::SEventually;
     if (unbounded)
-      return delayed(intern({FK::SEventually, *operand}), minimum, strong);
+      return delayed(fEventually(*operand), minimum, strong);
     int formula = *operand;
     for (int64_t index = minimum; index != maximum; ++index)
       formula = fOr({*operand, fNext(formula, strong)});
@@ -1151,7 +1224,7 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
                                  : FailureOr<int>(vacuous);
     if (failed(whenTrue) || failed(whenFalse))
       return failure();
-    return intern({FK::If, *condition, *whenTrue, *whenFalse});
+    return fIf(*condition, *whenTrue, *whenFalse);
   }
   if (auto abort = dyn_cast<semantic::SVAbortAssertionExprOp>(operation)) {
     SmallVector<Operation *> children = getChildren(abort);
@@ -1161,10 +1234,11 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
     int atom = atomOf(children.front());
     if (!abort.getIsSynchronous() && !llvm::is_contained(asyncAtoms, atom))
       asyncAtoms.push_back(atom);
-    return intern(
-        {FK::Abort, atom, *operand,
-         (abort.getAction() == semantic::SVAssertionAbortAction::Accept ? 1 : 0) |
-             (abort.getIsSynchronous() ? 0 : 2)});
+    return fAbort(atom, *operand,
+                  (abort.getAction() == semantic::SVAssertionAbortAction::Accept
+                       ? 1
+                       : 0) |
+                      (abort.getIsSynchronous() ? 0 : 2));
   }
   if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(operation)) {
     SmallVector<Operation *> operands = getChildren(binary);
@@ -1180,8 +1254,8 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
       FailureOr<int> consequent = buildProperty(operands.back());
       if (failed(antecedent) || failed(consequent))
         return failure();
-      // F.3.4.3.5: R |=> P is (R ##1 1) |-> P, and the followed-by operators are
-      // the duals of the implications.
+      // F.3.4.3.3: R |=> P is (R ##1 1) |-> P, and the followed-by operators
+      // are the duals of the implications.
       bool nonoverlapped =
           kind == SVAssertionBinaryOperator::NonOverlappedImplication ||
           kind == SVAssertionBinaryOperator::NonOverlappedFollowedBy;
@@ -1208,13 +1282,13 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
     case SVAssertionBinaryOperator::Iff:
       return fOr({fAnd({*left, *right}), fAnd({fNot(*left), fNot(*right)})});
     case SVAssertionBinaryOperator::Until:
-      return intern({FK::Until, *left, *right, 0});
+      return fUntil(*left, *right, 0);
     case SVAssertionBinaryOperator::SUntil:
-      return intern({FK::Until, *left, *right, 1});
+      return fUntil(*left, *right, 1);
     case SVAssertionBinaryOperator::UntilWith:
-      return intern({FK::Until, *left, *right, 2});
+      return fUntil(*left, *right, 2);
     case SVAssertionBinaryOperator::SUntilWith:
-      return intern({FK::Until, *left, *right, 3});
+      return fUntil(*left, *right, 3);
     default:
       return reject(binary, "this operator is not a property operator");
     }
