@@ -1385,6 +1385,10 @@ private:
   ::mlir::FailureOr<::mlir::Value> compareFloatMember(
       ::mlir::Value selector, ::mlir::Value candidate, bool signedCandidate,
       ::mlir::arith::CmpIPredicate integerPredicate, ::mlir::Location location);
+  /// The value of a `case` label or `inside` set member that is the literal
+  /// null, which has the type of the selector, or a null value for others.
+  ::mlir::Value createNullMember(::mlir::Operation *member,
+                                 ::mlir::Type selectorType);
   /// Convert an integral queue / dynamic-array index to the signed runtime
   /// representation without conflating an X/Z-containing four-state index
   /// with integer zero.  The container runtime already defines every negative

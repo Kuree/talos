@@ -2723,6 +2723,12 @@ UnitLowering::elementPlanes(Value element, Location location) {
                                                       *scalar, restored)};
 }
 
+Value UnitLowering::createNullMember(Operation *member, Type selectorType) {
+  if (!isa<semantic::SVNullLiteralOp>(member))
+    return {};
+  return createNullValue(builder, getSemanticLocation(member), selectorType);
+}
+
 FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
@@ -2753,7 +2759,10 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
   // forced through a packed scalar.
   bool floatSelector = isa<FloatType>((*loweredSelector).getType());
   Value selector = *loweredSelector;
-  if (!stringSelector && !floatSelector) {
+  // A handle or an event equals another one that names the same object.
+  bool handleSelector = !stringSelector && !floatSelector &&
+                        !sim::getPackedScalarType(selector.getType());
+  if (!stringSelector && !floatSelector && !handleSelector) {
     FailureOr<Value> scalarSelector = toPackedScalar(selector, location);
     if (failed(scalarSelector))
       return failure();
@@ -2806,6 +2815,14 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
       return arith::CmpIOp::create(builder, itemLocation, integerKind,
                                    comparison, zero)
           .getResult();
+    }
+    if (handleSelector) {
+      if (integerKind != arith::CmpIPredicate::eq) {
+        emitError(itemLocation) << "a handle has no order for an inside range";
+        return failure();
+      }
+      return conditionalEqual(selector, *normalized, selector.getType(),
+                              itemLocation);
     }
     FailureOr<Value> scalar = toPackedScalar(*normalized, itemLocation);
     if (failed(scalar))
@@ -2923,7 +2940,9 @@ FailureOr<Value> UnitLowering::lowerInside(semantic::SVInsideExpressionOp op) {
     // A real operand converts each integral one from its own type (11.8.2).
     bool signedElement =
         floatSelector ? hasSignedElements(item) : signedSelector;
-    FailureOr<Value> candidate = lowerExpression(item);
+    Value null = createNullMember(item, selector.getType());
+    FailureOr<Value> candidate =
+        null ? FailureOr<Value>(null) : lowerExpression(item);
     if (failed(candidate))
       return failure();
     FailureOr<Value> next = foldSingularValues(

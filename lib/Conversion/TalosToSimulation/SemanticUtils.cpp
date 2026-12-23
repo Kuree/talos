@@ -3884,6 +3884,12 @@ void markPreparedInitializer(Value value) {
   }
 }
 
+bool isHandleType(Type type) {
+  return isa<sim::ProcessType, sim::ClassHandleType, sim::CovergroupHandleType,
+             sim::EventType, sim::VirtualInterfaceType, sim::ChandleType,
+             sim::SemaphoreType, sim::MailboxType>(type);
+}
+
 Value createNullValue(OpBuilder &builder, Location location, Type type) {
   if (isa<sim::ProcessType>(type))
     return sim::SimProcessNullOp::create(builder, location);

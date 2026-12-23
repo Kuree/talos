@@ -1294,6 +1294,14 @@ UnitLowering::lowerCaseLabel(Value selector, Type selectorType,
                                        builder.getI32IntegerAttr(0)))
           .getResult();
     }
+    if (!selectorScalar) {
+      // A handle or an event equals another one that names the same object.
+      if (integerKind != arith::CmpIPredicate::eq) {
+        emitError(location) << "a handle has no order for an inside range";
+        return failure();
+      }
+      return conditionalEqual(selector, *normalized, selectorType, location);
+    }
     FailureOr<Value> scalarCandidate = toPackedScalar(*normalized, location);
     FailureOr<Value> scalarSelector = toPackedScalar(selector, location);
     if (failed(scalarCandidate) || failed(scalarSelector) ||
@@ -1317,7 +1325,9 @@ UnitLowering::lowerCaseLabel(Value selector, Type selectorType,
   };
 
   if (condition != semantic::SVCaseCondition::Inside) {
-    FailureOr<Value> candidate = lowerContextDeterminedExpression(label);
+    Value null = createNullMember(label, selectorType);
+    FailureOr<Value> candidate =
+        null ? FailureOr<Value>(null) : lowerContextDeterminedExpression(label);
     if (failed(candidate))
       return failure();
     sim::CompareKind logicKind = sim::CompareKind::CaseEq;
@@ -1412,7 +1422,9 @@ UnitLowering::lowerCaseLabel(Value selector, Type selectorType,
       if (*pattern)
         return **pattern;
     }
-    FailureOr<Value> candidate = lowerExpression(label);
+    Value null = createNullMember(label, selectorType);
+    FailureOr<Value> candidate =
+        null ? FailureOr<Value>(null) : lowerExpression(label);
     if (failed(candidate))
       return failure();
     // The elements of an array are members of the set (11.4.13, 12.5.4). It
@@ -1499,7 +1511,8 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
   // while `==` accepts any type, so a floating-point selector matches with
   // ordinary equality -- a real value has no x or z bits for `===` to add.
   if (!sim::getPackedScalarType((*selector).getType()) &&
-      !isa<sim::StringType, FloatType>((*selector).getType())) {
+      !isa<sim::StringType, FloatType>((*selector).getType()) &&
+      !isHandleType((*selector).getType())) {
     emitError(location) << "case selector is not an executable packed value";
     return failure();
   }

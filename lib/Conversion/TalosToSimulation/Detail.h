@@ -779,6 +779,8 @@ bool holdsEvent(::mlir::Type type);
 /// type holds.
 ::mlir::Value createDefaultValue(::mlir::OpBuilder &builder,
                                  ::mlir::Location location, ::mlir::Type type);
+/// Whether a value of `type` names an object or may be null.
+bool isHandleType(::mlir::Type type);
 /// The literal `null` as a value of `type`, or a null value when `type` has
 /// no null (IEEE 1800-2023 5.15, 6.17, 8.4).
 ::mlir::Value createNullValue(::mlir::OpBuilder &builder,

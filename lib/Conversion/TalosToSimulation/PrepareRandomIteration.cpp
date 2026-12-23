@@ -573,12 +573,12 @@ expandStaticRandomUniquenessConstraints(MutableArrayRef<Operation *> roots,
   return success();
 }
 
-/// Spell a set membership with real operands as comparisons, which the solver
-/// evaluates in the real type (IEEE 1800-2023 11.4.13). Constraints have no
-/// side effects, so each comparison can have its own left operand.
-static Operation *expandRealMembership(Operation *inside, Builder &builder) {
+/// Spell a set membership as comparisons, which the solver evaluates for real
+/// values and handles too (IEEE 1800-2023 11.4.13). Constraints have no side
+/// effects, so each comparison can have its own left operand.
+static Operation *expandMembership(Operation *inside, Builder &builder) {
   SmallVector<Operation *> children = getChildren(inside);
-  // A comparison of real values is never X.
+  // A comparison of real values or handles is never X.
   auto resultType = TypeAttr::get(
       semantic::IntegralType::get(builder.getContext(), 1, false, false, 0, 0,
                                   semantic::SVIntegralFlavor::Bit));
@@ -883,6 +883,12 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
           comparisonType &&
           (isRealSemanticType(comparisonType.getValue()) ||
            isa<semantic::ShortRealType>(comparisonType.getValue()));
+      // One without members is the search for a random object.
+      bool handleComparison =
+          comparisonType && children.size() > 1 &&
+          isa<semantic::ClassHandleType, semantic::VirtualInterfaceType,
+              semantic::EventType, semantic::ChandleType, semantic::NullType>(
+              comparisonType.getValue());
       SmallVector<Member> members;
       uint64_t count = 0;
       bool hasArray = false;
@@ -928,12 +934,14 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
           member.dimensions.push_back(dimension);
           type = dimension.element;
         }
-        if (realComparison &&
+        if ((realComparison || handleComparison) &&
             isa_and_nonnull<semantic::DynArrayType, semantic::QueueType,
                             semantic::AssocArrayType>(type)) {
           emitError(getSemanticLocation(child))
               << "a dynamic array, queue or associative array is not supported "
-                 "in a set with real operands in a constraint";
+                 "in a set with "
+              << (realComparison ? "real operands" : "handles")
+              << " in a constraint";
           return WalkResult::interrupt();
         }
         if (member.leaves > UINT32_MAX - count) {
@@ -945,7 +953,7 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
         count += member.leaves;
         members.push_back(std::move(member));
       }
-      if (!hasArray && !realComparison)
+      if (!hasArray && !realComparison && !handleComparison)
         return WalkResult::advance();
 
       Operation *expanded = inside->cloneWithoutRegions();
@@ -1034,8 +1042,8 @@ expandStaticRandomInsideExpressions(MutableArrayRef<Operation *> roots,
           }
         }
       }
-      if (realComparison) {
-        Operation *comparisons = expandRealMembership(expanded, builder);
+      if (realComparison || handleComparison) {
+        Operation *comparisons = expandMembership(expanded, builder);
         expanded->destroy();
         expanded = comparisons;
       }
