@@ -629,6 +629,68 @@ static Operation *expandRealMembership(Operation *inside, Builder &builder) {
   return Operation::create(conversion);
 }
 
+void resolveUnboundedDistBounds(ArrayRef<Operation *> roots, Builder &builder) {
+  SmallVector<Operation *> bounds;
+  for (Operation *root : roots)
+    root->walk([&](semantic::SVDistExpressionOp dist) {
+      for (Operation *item : getChildren(dist))
+        if (isa<semantic::SVValueRangeExpressionOp>(item))
+          llvm::copy_if(getChildren(item), std::back_inserter(bounds),
+                        isUnboundedEndpoint);
+    });
+  for (Operation *bound : bounds) {
+    Operation *range = bound->getParentOp();
+    // The bounds are compared with the value after its context widens it, but
+    // it has no more values than before.
+    Operation *value = getChildren(range->getParentOp()).front();
+    auto type = value->getAttrOfType<TypeAttr>("semantic_type");
+    std::optional<uint64_t> width =
+        type ? getSemanticPackedWidth(type.getValue()) : std::nullopt;
+    while (width && isa<semantic::SVConversionExpressionOp>(value)) {
+      SmallVector<Operation *> source = getChildren(value);
+      auto sourceType =
+          source.size() == 1
+              ? source.front()->getAttrOfType<TypeAttr>("semantic_type")
+              : TypeAttr{};
+      std::optional<uint64_t> sourceWidth =
+          sourceType ? getSemanticPackedWidth(sourceType.getValue())
+                     : std::nullopt;
+      if (!sourceWidth || *sourceWidth >= *width)
+        break;
+      value = source.front();
+      type = sourceType;
+      width = sourceWidth;
+    }
+    // Only an integral value has a distribution.
+    if (!width || *width == 0)
+      continue;
+    bool isSigned = isSignedSemanticType(type.getValue());
+    bool low = getChildren(range).front() == bound;
+    APInt limit = low ? APInt::getMinValue(*width) : APInt::getMaxValue(*width);
+    if (isSigned)
+      limit = low ? APInt::getSignedMinValue(*width)
+                  : APInt::getSignedMaxValue(*width);
+    SmallString<32> spelling;
+    limit.toStringUnsigned(spelling);
+    OperationState state(bound->getLoc(),
+                         semantic::SVIntegerLiteralOp::getOperationName());
+    state.addAttribute("node_id", range->getAttr("node_id"));
+    state.addAttribute("semantic_type",
+                       TypeAttr::get(semantic::IntegralType::get(
+                           builder.getContext(), *width, isSigned, false,
+                           *width - 1, 0, semantic::SVIntegralFlavor::Bit)));
+    state.addAttribute("is_signed", builder.getBoolAttr(isSigned));
+    state.addAttribute("constant_value", builder.getStringAttr(spelling));
+    if (sim::has<sim::metadata::RandomFunctionExpression>(range))
+      state.addAttribute(sim::metadata::RandomFunctionExpression::getNameStr(),
+                         builder.getUnitAttr());
+    state.addRegion()->push_back(new Block());
+    Operation *literal = Operation::create(state);
+    bound->getBlock()->getOperations().insert(bound->getIterator(), literal);
+    bound->erase();
+  }
+}
+
 LogicalResult expandRandomToleranceRanges(ArrayRef<Operation *> roots,
                                           Builder &builder) {
   using Binary = semantic::SVBinaryOperator;

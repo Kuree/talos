@@ -3432,6 +3432,7 @@ LogicalResult expandRandomConstraintFunctions(
     root = *expanded;
   }
 
+  resolveUnboundedDistBounds(constraintRoots, builder);
   if (failed(expandRandomToleranceRanges(constraintRoots, builder)))
     return failure();
   return expandStaticRandomInsideExpressions(constraintRoots, builder);

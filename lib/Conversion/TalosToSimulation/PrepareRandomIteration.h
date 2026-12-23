@@ -124,6 +124,11 @@ mlir::LogicalResult expandShadowedRandomArrayReductions(
 mlir::LogicalResult expandStaticRandomUniquenessConstraints(
     llvm::MutableArrayRef<mlir::Operation *> roots, mlir::Builder &builder);
 
+/// Replace each `$` that bounds a range of a distribution by the lowest or
+/// highest value of its expression (IEEE 1800-2023 6.20.7, 18.5.3).
+void resolveUnboundedDistBounds(llvm::ArrayRef<mlir::Operation *> roots,
+                                mlir::Builder &builder);
+
 /// Replace each tolerance range [A +/- B] or [A +%- B] of an inside set or a
 /// distribution by the ordinary range of its bounds in ascending order. The
 /// bounds have the type of A, to which the tolerance is truncated (11.4.13).
