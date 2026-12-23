@@ -800,8 +800,14 @@ talos_rt_status design::designVPIRelationRange(const Database &database,
         child = 0;
       else if (edge && selector == uint32_t(Rel::IndexRel) &&
                (kind == Kind::VarSelect ||
-                talos::reflection::isVPIBitSelection(uint32_t(kind))))
+                talos::reflection::isVPIBitSelection(uint32_t(kind)))) {
+        // 37.19: only an iteration reaches the indices of a[i][j].
+        const uint32_t indices = read32(node + 12) - 1;
+        if (!iterate && indices != 1)
+          return TALOS_RT_EOF;
         child = 1;
+        count = indices;
+      }
     } else if (!iterate &&
                (kind == Kind::PartSelect || kind == Kind::IndexedPartSelect)) {
       if (selector == uint32_t(Rel::ParentRel))
@@ -2016,16 +2022,20 @@ talos_rt_cached_vpi_expression(const talos_rt_context *context,
     uint64_t first = uint64_t{read32(recipe + 12)} + read32(node + 8);
     uint32_t parent = read32(database->data + database->expressionOperands +
                              first * kExpressionOperandSize);
-    uint32_t index = read32(database->data + database->expressionOperands +
-                            (first + 1) * kExpressionOperandSize);
     auto *shape = expressionOperandShape(*database, recipe, parent);
     if (!shape || read32(shape) >= database->semanticTypeCount)
       return TALOS_RT_INVALID_DESIGN;
     const uint8_t *type = database->data + database->semanticTypes +
                           uint64_t{read32(shape)} * kSemanticTypeSize;
     outInfo->constantSelect =
-        (read32(type) & 0xff) == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY &&
-        expressionOperandIsConstant(*database, root, recipe, index);
+        (read32(type) & 0xff) == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY;
+    for (uint32_t child = 1; child != read32(node + 12); ++child) {
+      uint32_t index = read32(database->data + database->expressionOperands +
+                              (first + child) * kExpressionOperandSize);
+      outInfo->constantSelect =
+          outInfo->constantSelect &&
+          expressionOperandIsConstant(*database, root, recipe, index);
+    }
   }
   const uint8_t *selection = node;
   while (talos::reflection::isVPIBitSelection(read16(selection)) ||

@@ -766,7 +766,7 @@ bool design::validateExpressions(
               return false;
           }
         } else if (kind == Kind::VarSelect) {
-          if (code || size != 2)
+          if (code || size < 2)
             return false;
         } else if (talos::reflection::isVPIExpressionMember(uint32_t(kind),
                                                             code)) {
@@ -2003,19 +2003,29 @@ bool design::validateExpressions(
                        typeKind != TALOS_RT_DESIGN_SEMANTIC_QUEUE)))
           return false;
         uint32_t ordinal = member ? code - 1 : 0;
-        if (ordinal >= read32(type + 8))
-          return false;
-        const uint8_t *edge =
-            database.data + database.semanticTypeEdges +
-            uint64_t{read32(type + 4) + ordinal} * kSemanticTypeEdgeSize;
-        if (read32(edge) != semantic)
-          return false;
-        if (!member) {
+        // Each index of a variable select takes one dimension of the array;
+        // only the elements of a fixed array can be selected from again.
+        uint32_t element = read32(parent);
+        const uint32_t levels = member ? 1 : read32(node + 12) - 1;
+        for (uint32_t level = 0; level != levels; ++level) {
+          type = database.data + database.semanticTypes +
+                 uint64_t{element} * kSemanticTypeSize;
+          if (ordinal >= read32(type + 8) ||
+              (levels > 1 && (read32(type) & 0xff) !=
+                                 TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY))
+            return false;
+          element = read32(database.data + database.semanticTypeEdges +
+                           uint64_t{read32(type + 4) + ordinal} *
+                               kSemanticTypeEdgeSize);
+          if (element >= database.semanticTypeCount)
+            return false;
           uint64_t indexWidth = 0;
           uint32_t indexFlags = 0;
-          if (!typeAt(1, indexWidth, indexFlags))
+          if (!member && !typeAt(level + 1, indexWidth, indexFlags))
             return false;
         }
+        if (element != semantic)
+          return false;
         continue;
       }
       bool fourState = false;

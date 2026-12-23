@@ -50,6 +50,13 @@ std::optional<EntryKind> vpiCallableSourceKind(SimCodeUnitDeclOp codeUnit);
 uint32_t vpiKindForCodeUnit(SimCodeUnitDeclOp codeUnit);
 uint32_t vpiKindForScope(SimScopeDeclOp scope);
 uint32_t vpiKindForStorage(VPITypeSemanticsAttr type);
+
+/// The element that a variable select with `indices` indices takes from an
+/// array variable of type `array`, or null when there is none. One index
+/// selects from any sequential array, and several from a fixed array of arrays
+/// (IEEE 1800-2023 37.17, 37.19).
+VPITypeSemanticsAttr getVPIVarSelectElement(VPITypeSemanticsAttr array,
+                                            size_t indices);
 /// An assertion local anchor describes a declaration with per-attempt values.
 bool isVPIAssertionLocal(SimVPIObjectAnchorOp anchor);
 /// Object anchors, class members, extends clauses and class parameter

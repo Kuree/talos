@@ -479,8 +479,8 @@ namespace {
 bool readExpressionSelection(__vpiHandle *handle,
                              talos_rt_design_cursor_v1 node,
                              const VPIExpressionInfo &expression,
-                             std::optional<int64_t> index, bool fourState,
-                             std::vector<uint64_t> &value,
+                             const std::vector<std::optional<int64_t>> &indices,
+                             bool fourState, std::vector<uint64_t> &value,
                              std::vector<uint64_t> &unknown) {
   __vpiHandle parent;
   parent.owner = handle->owner;
@@ -509,7 +509,8 @@ bool readExpressionSelection(__vpiHandle *handle,
                                         expression.code - 1, steps))
       return false;
   } else {
-    if (!index)
+    if (indices.empty() || std::find(indices.begin(), indices.end(),
+                                     std::nullopt) != indices.end())
       return missingElement();
     talos_rt_design_cursor_v1 semantic{};
     talos_rt_design_semantic_type_info_v1 type{};
@@ -517,13 +518,20 @@ bool readExpressionSelection(__vpiHandle *handle,
         !semanticTypeInfo(&parent, semantic, type))
       return false;
     if (type.kind == TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY) {
-      uint64_t ordinal = 0, extent = 0;
-      if (!sourceIndexOrdinal(type.range_left, type.range_right, *index,
-                              ordinal, extent))
-        return missingElement();
-      if (!appendIndexedSelection(&parent, access->accessKind, *index, steps))
-        return false;
+      for (const std::optional<int64_t> &index : indices) {
+        uint64_t ordinal = 0, extent = 0;
+        if ((!steps.empty() &&
+             !semanticTypeInfo(&parent, steps.back().semanticType, type)) ||
+            type.kind != TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY)
+          return false;
+        if (!sourceIndexOrdinal(type.range_left, type.range_right, *index,
+                                ordinal, extent))
+          return missingElement();
+        if (!appendIndexedSelection(&parent, access->accessKind, *index, steps))
+          return false;
+      }
     } else {
+      const std::optional<int64_t> &index = indices.front();
       if (*index < 0)
         return missingElement();
       ManagedExecutionScope managed(context);
@@ -799,13 +807,17 @@ bool vpi::readExpressionValue(__vpiHandle *handle,
           result.unknown[to / 64] |= UINT64_C(1) << (to % 64);
       };
       if (liveSelection) {
-        int64_t index = 0;
-        auto knownIndex =
-            current.info.kind == vpiVarSelect && integer(child(1), index)
-                ? std::optional<int64_t>(index)
-                : std::nullopt;
+        std::vector<std::optional<int64_t>> knownIndices;
+        if (current.info.kind == vpiVarSelect)
+          for (size_t operand = 1; operand < current.children.size();
+               ++operand) {
+            int64_t index = 0;
+            knownIndices.push_back(integer(child(operand), index)
+                                       ? std::optional<int64_t>(index)
+                                       : std::nullopt);
+          }
         if (!readExpressionSelection(handle, current.cursor, current.info,
-                                     knownIndex, result.shape.fourState,
+                                     knownIndices, result.shape.fourState,
                                      result.value, result.unknown)) {
           if (!handle->owner->errorLevel)
             setError(handle->owner, "VPI selection value is unavailable",

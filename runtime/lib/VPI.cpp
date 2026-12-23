@@ -504,6 +504,27 @@ vpiHandle vpi::makeRelatedHandle(__vpiHandle *source,
                      sourceType, source->classDefinitionOrigin, targetType));
   if (auto *handle = findHandle(result))
     inheritExpressionContext(*handle, *source);
+  // IEEE 1800-2023 37.17: the select s.k written in an expression is the member
+  // variable k of s, the object that vpiMember of s and a lookup by name give.
+  VPIExpressionInfo expression{};
+  if (result && !statement &&
+      talos_rt_cached_vpi_expression(source->owner->context, target,
+                                     &expression) == TALOS_RT_OK &&
+      talos::reflection::isVPIExpressionMember(expression.kind,
+                                               expression.code)) {
+    __vpiHandle aggregate;
+    aggregate.owner = source->owner;
+    if (talos_rt_cached_vpi_expression_operand(
+            source->owner->context, target, 0, &aggregate.cursor,
+            &aggregate.exactVpiType) == TALOS_RT_OK) {
+      inheritExpressionContext(aggregate, *source);
+      if (vpiHandle variable =
+              handleByAggregateMember(&aggregate, expression.code - 1)) {
+        source->owner->handles.erase(reinterpret_cast<uintptr_t>(result));
+        return variable;
+      }
+    }
+  }
   if (!result || !source->dynamicObject)
     return result;
   VPIClassMemberBinding member{};

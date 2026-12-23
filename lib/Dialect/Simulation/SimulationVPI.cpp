@@ -194,6 +194,20 @@ bool isVPIAssertionLocal(SimVPIObjectAnchorOp anchor) {
              anchor.getVpiKind());
 }
 
+VPITypeSemanticsAttr getVPIVarSelectElement(VPITypeSemanticsAttr array,
+                                            size_t indices) {
+  bool sequence = array && indices == 1 &&
+                  (array.getKind() == VPITypeKind::DynamicArray ||
+                   array.getKind() == VPITypeKind::Queue);
+  for (; array && indices; --indices) {
+    if ((!sequence && array.getKind() != VPITypeKind::UnpackedArray) ||
+        array.getChildren().size() != 1)
+      return {};
+    array = cast<VPITypeSemanticsAttr>(array.getChildren()[0]);
+  }
+  return array;
+}
+
 uint32_t vpiKindForStorage(VPITypeSemanticsAttr type) {
   using Kind = VPITypeKind;
   using VPIKind = reflection::VPIObjectKind;

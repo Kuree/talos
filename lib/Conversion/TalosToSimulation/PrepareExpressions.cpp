@@ -868,6 +868,8 @@ VPIExpressionMaterializer::resolveImpl(
   // User-defined system functions are not lowered here.
   bool systemCallArgument = selector == uint32_t(Rel::ArgumentRel) &&
                             ownerKind == uint32_t(Kind::SysTaskCall);
+  bool higherConnection = selector == uint32_t(Rel::HighConnRel) &&
+                          ownerKind == uint32_t(Kind::Port);
   auto integral = isPackedIntegralSemanticType;
   auto binary64 = isRealSemanticType;
   bool clockingSkew = reflection::isVPIClockingSkewSlot(ownerKind, selector);
@@ -2045,30 +2047,45 @@ VPIExpressionMaterializer::resolveImpl(
       children = getChildren(source);
       if (children.size() != 2)
         return unsupported();
-      auto parent = declarations.resolve(children[0]);
-      auto parentType = children[0]->getAttrOfType<TypeAttr>("semantic_type");
+      // IEEE 1800-2023 37.17 and 37.19: a[i][j] is one selection from the
+      // array variable, with its indices in source order.
+      SmallVector<Operation *> indices{children[1]};
+      Operation *array = children[0];
+      while (isa<semantic::SVElementSelectExpressionOp>(array)) {
+        auto outer = getChildren(array);
+        if (outer.size() != 2)
+          return unsupported();
+        indices.push_back(outer[1]);
+        array = outer[0];
+      }
+      if (indices.size() > 1) {
+        children.assign({array});
+        llvm::append_range(children, llvm::reverse(indices));
+      }
+      auto parent = declarations.resolve(array);
+      auto parentType = array->getAttrOfType<TypeAttr>("semantic_type");
       auto layout = parentType
                         ? getSemanticSelectionLayout(parentType.getValue())
                         : std::nullopt;
-      if (parent && parent->kind == uint32_t(Kind::RegArray) &&
-          parent->semantic && parent->semantic.getChildren().size() == 1 &&
-          (parent->semantic.getKind() == sim::VPITypeKind::UnpackedArray ||
-           parent->semantic.getKind() == sim::VPITypeKind::DynamicArray ||
-           parent->semantic.getKind() == sim::VPITypeKind::Queue)) {
+      auto element =
+          parent && parent->kind == uint32_t(Kind::RegArray)
+              ? sim::getVPIVarSelectElement(parent->semantic, indices.size())
+              : sim::VPITypeSemanticsAttr{};
+      if (element) {
         // Keep the array and exact source index on the selection occurrence
         // (LRM lines 67715–67740). Its typespec is the declaration's element,
         // including any typedef identity and representation projection.
         kind = uint32_t(Kind::VarSelect);
-        plan[index].semantic = cast<sim::VPITypeSemanticsAttr>(
-            parent->semantic.getChildren()[0]);
-      } else if (!parent || !layout || layout->elementWidth != 1 ||
+        plan[index].semantic = element;
+      } else if (indices.size() != 1 || !parent || !layout ||
+                 layout->elementWidth != 1 ||
                  !(kind =
                        reflection::vpiScalarBitSelectionKind(parent->kind))) {
         return unsupported();
       }
     } else if (auto member =
                    dyn_cast<semantic::SVMemberAccessExpressionOp>(source);
-               member && systemCallArgument) {
+               member && (systemCallArgument || higherConnection)) {
       children = getChildren(source);
       if (children.size() != 1)
         return unsupported();
@@ -2318,6 +2335,10 @@ VPIExpressionMaterializer::resolveImpl(
                   child - range.first};
       llvm_unreachable("assertion expression has no operand slot");
     }
+    if (node.kind == uint32_t(Kind::VarSelect) && node.children.size() > 2 &&
+        child)
+      return {uint32_t(Rel::IndexRel), sim::VPIRelationMode::Iterate,
+              child - 1};
     bool operation = node.kind == uint32_t(Kind::Operation);
     return {childSelector(node, child),
             operation ? sim::VPIRelationMode::Iterate

@@ -605,8 +605,9 @@ LogicalResult DesignDatabaseSerializer::freezeValuesAndBuildExpressions() {
               return uint64_t(child.getOrdinal());
             if (selector == uint32_t(VPIRelationKind::ParentRel))
               return uint64_t{0};
-            if (selector == uint32_t(VPIRelationKind::IndexRel) ||
-                selector == uint32_t(VPIRelationKind::LeftRangeRel) ||
+            if (selector == uint32_t(VPIRelationKind::IndexRel))
+              return uint64_t{1} + child.getOrdinal();
+            if (selector == uint32_t(VPIRelationKind::LeftRangeRel) ||
                 selector == uint32_t(VPIRelationKind::BaseExprRel))
               return uint64_t{1};
             return uint64_t{2};

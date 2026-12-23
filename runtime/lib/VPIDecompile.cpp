@@ -1257,7 +1257,9 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
                  item.kind == vpiIndexedPartSelect) {
         bool singleIndex = talos::reflection::isVPIBitSelection(item.kind) ||
                            item.kind == vpiVarSelect;
-        if (children.size() != (singleIndex ? 2u : 3u)) {
+        if (item.kind == vpiVarSelect
+                ? children.size() < 2
+                : children.size() != (singleIndex ? 2u : 3u)) {
           setError(handle->owner, "retained selection has the wrong operands",
                    vpiInternal);
           return false;
@@ -1272,7 +1274,32 @@ bool decompileRetainedExpression(__vpiHandle *handle, std::string &result) {
                                                : " -: "));
           ordered.push_back(std::move(children[2]));
         }
+        for (size_t index = 2; singleIndex && index != children.size();
+             ++index) {
+          ordered.push_back(token(" ] [ "));
+          ordered.push_back(std::move(children[index]));
+        }
         ordered.push_back(token(" ]"));
+      } else if (talos::reflection::isVPIExpressionMember(item.kind,
+                                                          expression.code)) {
+        talos_rt_design_cursor_v1 aggregate{}, semantic{};
+        talos_rt_design_semantic_type_edge_v1 edge{};
+        uint32_t kind = 0;
+        if (talos_rt_cached_vpi_expression_operand(
+                context, item.cursor, 0, &aggregate, &kind) != TALOS_RT_OK ||
+            talos_rt_cached_design_semantic_root(context, aggregate,
+                                                 &semantic) != TALOS_RT_OK ||
+            !semanticEdge(handle, semantic, expression.code - 1, edge) ||
+            edge.name_size == 0) {
+          setError(handle->owner, "retained member select has no member name",
+                   vpiInternal);
+          return false;
+        }
+        ordered.push_back(std::move(children[0]));
+        ordered.push_back(token("."));
+        ordered.push_back(token(std::string(
+            reinterpret_cast<const char *>(edge.name), edge.name_size)));
+        ordered.back().nameToken = true;
       } else {
         setError(handle->owner, "VPI expression has no decompiled spelling",
                  vpiNotice);
@@ -1711,16 +1738,41 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
   if (property == vpiName || property == vpiFullName) {
     if (handle->form == VPIObjectForm::Design &&
         (objectType == vpiBitSelect || objectType == vpiVarSelect)) {
-      vpiHandle indexHandle = vpi_handle(vpiIndex, opaque);
-      if (!indexHandle)
-        return nullptr;
-      int64_t index = 0;
-      bool known = readKnownExpressionInteger(findHandle(indexHandle), index);
-      vpi_release_handle(indexHandle);
-      if (!known) {
-        setError(handle->owner, "selected object has no known index",
-                 vpiNotice);
-        return nullptr;
+      // A bit select has one index; a variable select of a multidimensional
+      // array has one for each dimension (37.19, 37.58).
+      std::string selection;
+      auto append = [&](vpiHandle indexHandle) {
+        int64_t index = 0;
+        bool known = readKnownExpressionInteger(findHandle(indexHandle), index);
+        vpi_release_handle(indexHandle);
+        if (!known) {
+          setError(handle->owner, "selected object has no known index",
+                   vpiNotice);
+          return false;
+        }
+        TALOS_RT_TRY {
+          selection += "[" + std::to_string(index) + "]";
+          return true;
+        }
+        TALOS_RT_CATCH_ALL {
+          setError(handle->owner, "could not materialize selection name",
+                   vpiSystem);
+          return false;
+        }
+      };
+      if (objectType == vpiBitSelect) {
+        vpiHandle indexHandle = vpi_handle(vpiIndex, opaque);
+        if (!indexHandle || !append(indexHandle))
+          return nullptr;
+      } else {
+        vpiHandle iterator = vpi_iterate(vpiIndex, opaque);
+        if (!iterator)
+          return nullptr;
+        while (vpiHandle indexHandle = vpi_scan(iterator))
+          if (!append(indexHandle)) {
+            vpi_release_handle(iterator);
+            return nullptr;
+          }
       }
       vpiHandle parent = vpi_handle(vpiParent, opaque);
       if (!parent)
@@ -1733,7 +1785,7 @@ extern "C" TALOS_VPI_EXPORT PLI_BYTE8 *vpi_get_str(PLI_INT32 property,
       TALOS_RT_TRY {
         if (base) {
           name = base;
-          name += "[" + std::to_string(index) + "]";
+          name += selection;
           built = true;
         }
       }

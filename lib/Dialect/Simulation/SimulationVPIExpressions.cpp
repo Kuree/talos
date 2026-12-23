@@ -1939,6 +1939,10 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
                  expression.getVpiKind(), systemCall ? 1 : 2))
           if (slot.count && slot.selector == selector)
             operand = slot.iterate;
+      if (expression.getVpiKind() == uint32_t(Kind::VarSelect) &&
+          selector == uint32_t(Relation::IndexRel) &&
+          relation.getMode() == VPIRelationMode::Iterate)
+        operand = true;
       if (relation.getMode() !=
           (operand ? VPIRelationMode::Iterate : VPIRelationMode::Handle))
         return expression.emitOpError(
@@ -2400,14 +2404,11 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
     }
     case Kind::VarSelect: {
       auto parent = one(Relation::ParentRel);
-      auto index = one(Relation::IndexRel);
-      if (!parent || !parent->semantic || !index || children.size() != 2 ||
-          parent->kind != uint32_t(Kind::RegArray) ||
-          (parent->semantic.getKind() != VPITypeKind::UnpackedArray &&
-           parent->semantic.getKind() != VPITypeKind::DynamicArray &&
-           parent->semantic.getKind() != VPITypeKind::Queue) ||
-          parent->semantic.getChildren().size() != 1 ||
-          parent->semantic.getChildren()[0] != expression.getVpiTypeAttr())
+      auto indices = children.find(uint32_t(Relation::IndexRel));
+      if (!parent || !parent->semantic || indices == children.end() ||
+          children.size() != 2 || parent->kind != uint32_t(Kind::RegArray) ||
+          getVPIVarSelectElement(parent->semantic, indices->second.size()) !=
+              expression.getVpiTypeAttr())
         return expression.emitOpError(
             "variable select requires an array and its exact element type");
       break;

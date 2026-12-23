@@ -743,9 +743,13 @@ LogicalResult DesignVerifier::verifyGeneralRelations() {
     bool repeatedCompactDeclaration =
         isa_and_nonnull<SimVPIExpressionDeclOp>(
             symbolDeclaration(relation.getSource())) &&
-        *sourceKind == uint32_t(ExpressionKind::Operation) &&
-        relation.getSelector() ==
-            uint32_t(reflection::VPIRelationKind::OperandRel) &&
+        ((*sourceKind == uint32_t(ExpressionKind::Operation) &&
+          relation.getSelector() ==
+              uint32_t(reflection::VPIRelationKind::OperandRel)) ||
+         // Both indices of m[i][i] are the variable i (37.19).
+         (*sourceKind == uint32_t(ExpressionKind::VarSelect) &&
+          relation.getSelector() ==
+              uint32_t(reflection::VPIRelationKind::IndexRel))) &&
         mode == reflection::VPITraversalMode::Iterate &&
         *targetKind != uint32_t(ExpressionKind::Constant) &&
         *targetKind != uint32_t(ExpressionKind::Operation) &&
