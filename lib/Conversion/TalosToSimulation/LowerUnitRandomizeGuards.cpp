@@ -603,14 +603,17 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     result = arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                    exponent, constant(exponentMask));
     valid = errors;
-  } else if (binary && (binary.getOperatorKind() ==
-                            semantic::SVBinaryOperator::LogicalAnd ||
-                        binary.getOperatorKind() ==
-                            semantic::SVBinaryOperator::LogicalOr)) {
+  } else if (binary &&
+             (binary.getOperatorKind() ==
+                  semantic::SVBinaryOperator::LogicalAnd ||
+              binary.getOperatorKind() ==
+                  semantic::SVBinaryOperator::LogicalOr ||
+              sim::has<sim::metadata::RandomArithmeticLogical>(expression))) {
     if (safeValues.size() != 2)
       return failure();
     bool conjunction =
-        binary.getOperatorKind() == semantic::SVBinaryOperator::LogicalAnd;
+        binary.getOperatorKind() == semantic::SVBinaryOperator::LogicalAnd ||
+        binary.getOperatorKind() == semantic::SVBinaryOperator::BinaryAnd;
     FailureOr<Value> lhsAbsorbs = stateGuard(safeValues[0], !conjunction);
     FailureOr<Value> rhsAbsorbs = stateGuard(safeValues[1], !conjunction);
     FailureOr<Value> lhs = unit.truthValue(safeValues[0].value, location);

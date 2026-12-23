@@ -8,6 +8,7 @@
 #include "llvm/ADT/FoldingSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
+#include "llvm/Support/SaveAndRestore.h"
 #include <limits>
 #include <optional>
 
@@ -251,15 +252,20 @@ struct RandomArithmetic::Impl {
     auto bits = expression ? constant(expression) : std::nullopt;
     return bits && bits->isAllOnes();
   }
+  /// Set while the planes of a logical operator are built.
+  bool logicalPlanes = false;
   Operation *binary(Operation *source, Binary kind, Operation *left,
                     Operation *right, unsigned precision,
                     bool isSigned = false) {
+    SmallVector<NamedAttribute> attributes = {builder.getNamedAttr(
+        "operator_kind",
+        builder.getI32IntegerAttr(static_cast<int32_t>(kind)))};
+    if (logicalPlanes &&
+        (kind == Binary::BinaryAnd || kind == Binary::BinaryOr))
+      attributes.push_back(sim::named<sim::metadata::RandomArithmeticLogical>(
+          builder.getUnitAttr()));
     return make(source, semantic::SVBinaryExpressionOp::getOperationName(),
-                precision, isSigned,
-                {builder.getNamedAttr(
-                    "operator_kind",
-                    builder.getI32IntegerAttr(static_cast<int32_t>(kind)))},
-                {left, right});
+                precision, isSigned, attributes, {left, right});
   }
   Operation *unary(Operation *source, Unary kind, Operation *value,
                    unsigned precision, bool isSigned = false) {
@@ -1844,6 +1850,8 @@ struct RandomArithmetic::Impl {
       if (kind == Binary::LogicalAnd || kind == Binary::LogicalOr ||
           kind == Binary::LogicalImplication ||
           kind == Binary::LogicalEquivalence) {
+        // One operand can decide the result, whatever the other one is.
+        llvm::SaveAndRestore logical(logicalPlanes, true);
         left = truth(expression, left);
         right = truth(expression, right);
         if (kind == Binary::LogicalImplication) {

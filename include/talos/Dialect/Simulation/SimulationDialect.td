@@ -98,6 +98,9 @@ def TalosSimulationDialect : Dialect {
     "::mlir::IntegerAttr":$rand_mode_struct_depth,
     // `#simulation.random_element_modes` entries.
     "::mlir::ArrayAttr":$rand_mode_struct_element_fields,
+    // A one-bit and or or in the value and unknown planes of a logical operator.
+    // One operand can decide it although evaluating the other is an error.
+    "::mlir::UnitAttr":$random_arithmetic_logical,
     "::mlir::UnitAttr":$random_arithmetic_node,
     "::mlir::UnitAttr":$random_arithmetic_operand,
     "::mlir::IntegerAttr":$random_arithmetic_plane,

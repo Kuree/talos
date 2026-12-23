@@ -63,6 +63,8 @@ using RandModeStructDepth =
     TalosSimulationDialect::RandModeStructDepthAttrHelper;
 using RandModeStructElementFields =
     TalosSimulationDialect::RandModeStructElementFieldsAttrHelper;
+using RandomArithmeticLogical =
+    TalosSimulationDialect::RandomArithmeticLogicalAttrHelper;
 using RandomArithmeticNode =
     TalosSimulationDialect::RandomArithmeticNodeAttrHelper;
 using RandomArithmeticOperand =
