@@ -325,6 +325,11 @@ indexedResultType(__vpiHandle *source,
     if (const auto *mapping = talos::reflection::findVPIIndexedTypeResult(
             access.accessKind, publicTypespec))
       return mapping->resultType;
+    // The object model has no typespec for a covergroup (IEEE 1800-2023 37.25).
+    talos_rt_design_semantic_type_info_v1 info{};
+    if (semanticTypeInfo(source, semanticType, info) &&
+        info.kind == TALOS_RT_DESIGN_SEMANTIC_COVERGROUP)
+      return vpiClassVar;
   }
   return access.packedFallback;
 }

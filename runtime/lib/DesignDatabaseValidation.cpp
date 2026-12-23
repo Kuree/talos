@@ -1845,6 +1845,11 @@ bool DatabaseValidator::checkParameterRanges() {
         expected = static_cast<uint32_t>(
             eventArray ? talos::reflection::VPIObjectKind::NamedEventArray
                        : talos::reflection::VPIObjectKind::NamedEvent);
+      // A covergroup has no typespec to derive its variable from (37.25).
+      if (!eventArray && (read32(semantic) & UINT32_C(0xff)) ==
+                             TALOS_RT_DESIGN_SEMANTIC_COVERGROUP)
+        expected =
+            static_cast<uint32_t>(talos::reflection::VPIObjectKind::ClassVar);
       if (!expected ||
           expected != objectReferenceVPIKind(database, objectOffset))
         return false;

@@ -1703,7 +1703,11 @@ bool DesignDescriptorMaterializer::hasNoTypespec(
     semantic::SVTypeAliasTypeOp alias) {
   // IEEE 1800-2023 19.6.1.3: a cross's CrossValType and CrossQueueType have no
   // VPI object (ownerAnchorFor stops at the covergroup), so a local of those
-  // types records no typespec.
+  // types records no typespec. A covergroup has no typespec either (37.25).
+  auto type =
+      alias ? alias->getAttrOfType<TypeAttr>("semantic_type") : TypeAttr{};
+  if (type && isa<semantic::CovergroupHandleType>(type.getValue()))
+    return true;
   return alias && (alias->getParentOfType<semantic::SVCovergroupTypeOp>() ||
                    (isCompileTimeOnlyInstanceMember(alias) &&
                     !aliasSymbols.contains(alias)));

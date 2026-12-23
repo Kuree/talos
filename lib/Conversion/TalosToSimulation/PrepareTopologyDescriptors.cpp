@@ -228,7 +228,10 @@ DesignDescriptorMaterializer::retainVPITypeForPersistentOwner(
   // Runtime storage must still exist now, but it must not retain a
   // typedef or interface-typespec symbol whose local declaration was
   // deliberately deferred with that owner.
-  if (!ownerAnchorFor(owner) || !sim::vpiKindForTypespec(type))
+  // A covergroup has a variable but no typespec (IEEE 1800-2023 37.17, 37.25).
+  if (!ownerAnchorFor(owner) ||
+      (type.getKind() != sim::VPITypeKind::Covergroup &&
+       !sim::vpiKindForTypespec(type)))
     return sim::VPITypeSemanticsAttr{};
   // Anonymous enum reflection is only sound when the frontend supplied
   // the exact declaration identity used to join the value to its
@@ -524,6 +527,13 @@ void DesignDescriptorMaterializer::emitDescriptors() {
       if (portAliases.valueInputPorts.contains(path) &&
           !(semanticType && containsEventHandle(semanticType.getValue())))
         sim::mark<sim::metadata::InitiallyUndriven>(declaration);
+      // A covergroup's option and type_option are implicit structures (IEEE
+      // 1800-2023 19.10), not declarations of the source.
+      auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(op);
+      const bool implicit =
+          property && property.getIsCompilerGenerated().value_or(false);
+      if (implicit)
+        sim::mark<sim::metadata::InternalState>(declaration);
       auto *owner = op->getParentOp();
       if (preserveVPIMethodBindings && isa<semantic::SVVariableSymbolOp>(op) &&
           !anchorSymbols.count(op) &&
@@ -549,10 +559,7 @@ void DesignDescriptorMaterializer::emitDescriptors() {
               UnitAttr{}, StringAttr{}, UnitAttr{});
         }
       }
-      // A covergroup's option and type_option are implicit structures (IEEE
-      // 1800-2023 19.10), not declarations of the source.
-      auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(op);
-      if (!property || !property.getIsCompilerGenerated().value_or(false))
+      if (!implicit)
         cov::mark<cov::SourceAuthored>(declaration);
       if (retainCoverageSourceTypes)
         cov::set<cov::SourceType>(declaration,
