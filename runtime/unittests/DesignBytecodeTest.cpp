@@ -18585,6 +18585,7 @@ TEST_P(BoundaryDepositTest, IndependentConsumerRefusesSharing) {
       {"observed writer",
        [&] {
          context->observedWriters = std::make_unique<NativeObservedWriters>();
+         context->observedWriters->rootUsers[1] = 1;
        }},
       {"observer", [&] { context->observerDepth = 1; }},
       {"canonical plane",
@@ -18602,7 +18603,7 @@ TEST_P(BoundaryDepositTest, IndependentConsumerRefusesSharing) {
     plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
     DepositWait wait{context, 1};
     ASSERT_TRUE(wait.arm({low, TALOS_RT_WAIT_EDGE_POSEDGE, 1}));
-    timer([&, &install = install] {
+    timer([&, &name = name, &install = install] {
       install();
       auto event = put(vpiInertialDelay | vpiReturnEvent);
       ASSERT_NE(event, nullptr);
@@ -18620,6 +18621,32 @@ TEST_P(BoundaryDepositTest, IndependentConsumerRefusesSharing) {
       context->pendingDesignComputedWaiters.clear();
     });
   }
+}
+
+// A watch elsewhere keeps the planes shared, also when it goes away before the
+// put lands. A watch that joins the written root in between splits them.
+TEST_P(BoundaryDepositTest, WatchOfAnotherRootKeepsPlanesShared) {
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 65, 1),
+            TALOS_RT_OK);
+  context->observedWriters = std::make_unique<NativeObservedWriters>();
+  auto &watched = context->observedWriters->rootUsers;
+  watched[2] = 1;
+  DepositWait wait{context, 1};
+  ASSERT_TRUE(wait.arm({talos_rt_v1_native_state_static_handle(1),
+                        TALOS_RT_WAIT_EDGE_CHANGE, 65}));
+  timer([&] {
+    put(vpiNoDelay);
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_TRUE(wait.latch->triggered);
+    ASSERT_NE(put(vpiInertialDelay | vpiReturnEvent, true), nullptr);
+    EXPECT_FALSE(context->nativeStateSharingRevokedByVPI);
+  });
+  watched[1] = 1;
+  deliver();
+  expectSplitHighBit();
+  context->observedWriters.reset();
 }
 
 TEST_P(BoundaryDepositTest, PeriodicClockRequiresEqualImmediateDeposit) {

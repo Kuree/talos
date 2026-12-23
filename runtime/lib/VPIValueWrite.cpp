@@ -548,7 +548,8 @@ bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
       !decodeNativeStatic(handle, id, low) ||
       !staticOnlyPublicationEnvironment(context))
     return false;
-  if (context->signalSubscriptionBuckets.empty())
+  const auto *observed = context->observedWriters.get();
+  if (!observed && context->signalSubscriptionBuckets.empty())
     return true;
 
   // A deposit publishes this one handle, so refuse storage that another root
@@ -564,6 +565,14 @@ bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
   if (own->id != id ||
       (own != ranges.begin() && std::prev(own)->prefixEnd > offset))
     return false;
+
+  // A callback on this storage needs the old value. The writers of any other
+  // watched object, also one computed from this deposit, publish their own
+  // changes (IEEE 1800-2023 38.36.1, lrm-2023.txt:74042-74048).
+  if (observed && observed->rootUsers.count(id))
+    return false;
+  if (context->signalSubscriptionBuckets.empty())
+    return true;
 
   const auto *pages = talos_rt_static_signal_bucket_pages(
       context, TALOS_RT_STABLE_HANDLE_STATIC, id);
@@ -640,7 +649,7 @@ bool canShareDepositUnlocked(const VPIState *state,
                          boundary == CallbackBoundary::PreActive;
   if (!context->nativeScheduleCoordinatorYielded &&
       (!preActive || context->nativePeriodicClockActorSlots.empty()) &&
-      !context->observedWriters && canUseIndexedExternalAOTFanout(context) &&
+      canUseIndexedExternalAOTFanout(context) &&
       canShareDepositTransitionUnlocked(context, offset, info.bit_width))
     return true;
   // Equal planes produce no transition even for a watched object. Still
