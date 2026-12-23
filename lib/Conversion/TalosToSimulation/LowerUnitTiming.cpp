@@ -1063,10 +1063,11 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     // for zero time, not for the next edge. When every path comes after the
     // block event it waits for the next edge; otherwise the runtime tells, as
     // in a task, which may run in the Reactive region of a program (24.3.1).
-    bool staticBlockEvent = proceduralEventControl &&
-                            staticClockingBlockEvent && !globalClockEvent &&
-                            isProcedureHome(function) &&
-                            !isa<sim::EventType>((*handle).getType());
+    bool waitsForBlockEvent = proceduralEventControl && clockingBlockEvent &&
+                              !globalClockEvent && isProcedureHome(function) &&
+                              !isa<sim::EventType>((*handle).getType());
+    // Which instance a virtual interface selects is known only at run time.
+    bool staticBlockEvent = waitsForBlockEvent && staticClockingBlockEvent;
     bool blockEventPending =
         staticBlockEvent && isProcedure(function) &&
         function.getHomeRegion() == sim::EventRegion::Active &&
@@ -1077,12 +1078,16 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                /*clockingBlockOnly=*/true)
                          : std::nullopt;
     std::optional<TrackedClock> trackedBlockClock =
-        staticBlockEvent && !blockEventPending &&
-                !(blockEventPassed && !*blockEventPassed)
-            ? getTrackedClock(*handle,
+        !waitsForBlockEvent || blockEventPending ||
+                (blockEventPassed && !*blockEventPassed)
+            ? std::nullopt
+        : virtualInterface
+            ? getTrackedVirtualClock(*handle, children.front(),
+                                     dyn_cast<sim::VirtualInterfaceType>(
+                                         virtualInterface.getType()))
+            : getTrackedClock(*handle,
                               children.front()->getAttrOfType<StringAttr>(
-                                  clockingEventPathAttrName))
-            : std::nullopt;
+                                  clockingEventPathAttrName));
     // Branch to the pending block event of this time step, waited for by
     // `waitPending`, or else to what `waitNext` emits.
     auto emitBlockEventDispatch = [&](llvm::function_ref<void()> waitPending,

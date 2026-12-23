@@ -24,7 +24,8 @@ module top;
   always #5 clk = ~clk;
 
   initial begin
-    @(second.cb);
+    // The clock of `second` rises at time 0 as well.
+    #1 @(second.cb);
     first.cb.plain <= 1;
     second.cb.plain <= 2;
     first.checked.gated <= 3;
