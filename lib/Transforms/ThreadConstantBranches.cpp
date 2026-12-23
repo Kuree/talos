@@ -23,8 +23,10 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
+#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
 
+#include <memory>
 #include <optional>
 
 using namespace mlir;
@@ -64,6 +66,58 @@ std::optional<unsigned> chosenSuccessor(BranchOpInterface branch,
 
 using Edge = std::pair<Operation *, unsigned>;
 
+/// The blocks of a region reachable from its entry, kept exact while edges are
+/// removed or moved past a block, which never makes another block reachable.
+/// Each reachable block but the entry has a reachable predecessor of a smaller
+/// number, so every one of them has a path from the entry.
+class ReachableBlocks {
+public:
+  explicit ReachableBlocks(Region &region) : region(region) { compute(); }
+
+  bool contains(Block *block) const { return numbers.contains(block); }
+
+  /// An edge into `block` was removed.
+  void removedEdgeTo(Block *block) {
+    SmallVector<Block *> worklist{block};
+    while (!worklist.empty()) {
+      Block *current = worklist.pop_back_val();
+      auto number = numbers.find(current);
+      if (number == numbers.end() || current->isEntryBlock())
+        continue;
+      bool entered = false, supported = false;
+      for (Block *predecessor : current->getPredecessors()) {
+        auto other = numbers.find(predecessor);
+        if (other == numbers.end())
+          continue;
+        entered = true;
+        if ((supported = other->second < number->second))
+          break;
+      }
+      if (supported)
+        continue;
+      // Only a loop back to this block may be left: number the region again.
+      if (entered)
+        return compute();
+      numbers.erase(number);
+      llvm::append_range(worklist, current->getSuccessors());
+    }
+  }
+
+private:
+  void compute() {
+    numbers.clear();
+    for (Block *block :
+         llvm::ReversePostOrderTraversal<Block *>(&region.front()))
+      numbers.try_emplace(block, numbers.size());
+  }
+
+  Region &region;
+  DenseMap<Block *, unsigned> numbers;
+};
+
+/// The reachable blocks of each region that needed them, for both patterns.
+using RegionReachability = DenseMap<Region *, std::unique_ptr<ReachableBlocks>>;
+
 /// On-demand SSA reconstruction (Braun et al., "Simple and Efficient
 /// Construction of Static Single Assignment Form", CC 2013) for one value
 /// whose definition no longer dominates its uses: `value`, an argument of
@@ -76,7 +130,7 @@ using Edge = std::pair<Operation *, unsigned>;
 class ValueRepair {
 public:
   ValueRepair(Value value, Block *home, DenseMap<Edge, Value> bypass,
-              const DenseSet<Block *> &reachable, RewriterBase &rewriter)
+              const ReachableBlocks &reachable, RewriterBase &rewriter)
       : value(value), home(home), bypass(std::move(bypass)),
         reachable(reachable), rewriter(rewriter) {}
 
@@ -231,25 +285,13 @@ private:
   Value value;
   Block *home;
   DenseMap<Edge, Value> bypass;
-  const DenseSet<Block *> &reachable;
+  const ReachableBlocks &reachable;
   RewriterBase &rewriter;
   DenseMap<Block *, Value> entries;
   /// The blocks whose cached definition is each value.
   DenseMap<Value, SmallVector<Block *>> holders;
   DenseMap<Attribute, Value> constants;
 };
-
-/// The blocks of `region` reachable from its entry.
-DenseSet<Block *> reachableBlocks(Region &region) {
-  DenseSet<Block *> reachable;
-  SmallVector<Block *> worklist{&region.front()};
-  reachable.insert(&region.front());
-  while (!worklist.empty())
-    for (Block *successor : worklist.pop_back_val()->getSuccessors())
-      if (reachable.insert(successor).second)
-        worklist.push_back(successor);
-  return reachable;
-}
 
 /// Whether every edge of `region` forwards all its operands, so a repair can
 /// pass a value along any of them.
@@ -274,7 +316,8 @@ bool forwardsEveryEdge(Region &region) {
 /// again) is repaired on the paths that now bypass it.
 struct ThreadConstantDecision final
     : OpInterfaceRewritePattern<BranchOpInterface> {
-  using OpInterfaceRewritePattern::OpInterfaceRewritePattern;
+  ThreadConstantDecision(MLIRContext *context, RegionReachability &reachability)
+      : OpInterfaceRewritePattern(context), reachability(reachability) {}
 
   /// Rewrites only add forwarded operands, so the answer per region holds.
   bool repairable(Region &region) const {
@@ -284,6 +327,7 @@ struct ThreadConstantDecision final
     return entry->second;
   }
   mutable DenseMap<Region *, bool> repairableRegions;
+  RegionReachability &reachability;
 
   LogicalResult matchAndRewrite(BranchOpInterface branch,
                                 PatternRewriter &rewriter) const override {
@@ -356,12 +400,16 @@ struct ThreadConstantDecision final
     }
     if (!changed)
       return failure();
+    Region &region = *block->getParent();
+    std::unique_ptr<ReachableBlocks> &reachable = reachability[&region];
+    if (reachable)
+      reachable->removedEdgeTo(block);
     if (escaping.empty())
       return success();
-    Region &region = *block->getParent();
-    DenseSet<Block *> reachable = reachableBlocks(region);
+    if (!reachable)
+      reachable = std::make_unique<ReachableBlocks>(region);
     for (auto [index, argument] : llvm::enumerate(escaping)) {
-      ValueRepair repair(argument, block, std::move(bypass[index]), reachable,
+      ValueRepair repair(argument, block, std::move(bypass[index]), *reachable,
                          rewriter);
       // The block of home's region holding a use, also of a nested op.
       auto useBlock = [&](OpOperand &use) {
@@ -400,7 +448,9 @@ struct ThreadConstantDecision final
 /// `llvm.cond_br` on a constant takes one edge; cf.cond_br has this as a
 /// canonicalization pattern, the LLVM dialect has none.
 struct FoldConstantCondition final : OpRewritePattern<LLVM::CondBrOp> {
-  using OpRewritePattern::OpRewritePattern;
+  FoldConstantCondition(MLIRContext *context, RegionReachability &reachability)
+      : OpRewritePattern(context), reachability(reachability) {}
+  RegionReachability &reachability;
 
   LogicalResult matchAndRewrite(LLVM::CondBrOp branch,
                                 PatternRewriter &rewriter) const override {
@@ -408,10 +458,14 @@ struct FoldConstantCondition final : OpRewritePattern<LLVM::CondBrOp> {
     if (!matchPattern(branch.getCondition(), m_ConstantInt(&condition)))
       return failure();
     bool taken = !condition.isZero();
+    Block *dropped = taken ? branch.getFalseDest() : branch.getTrueDest();
     rewriter.replaceOpWithNewOp<LLVM::BrOp>(
         branch,
         taken ? branch.getTrueDestOperands() : branch.getFalseDestOperands(),
         taken ? branch.getTrueDest() : branch.getFalseDest());
+    auto reachable = reachability.find(dropped->getParent());
+    if (reachable != reachability.end() && reachable->second)
+      reachable->second->removedEdgeTo(dropped);
     return success();
   }
 };
@@ -420,8 +474,10 @@ struct TalosThreadConstantBranchesPass final
     : impl::TalosThreadConstantBranchesPassBase<
           TalosThreadConstantBranchesPass> {
   void runOnOperation() override {
+    RegionReachability reachability;
     RewritePatternSet patterns(&getContext());
-    patterns.add<ThreadConstantDecision, FoldConstantCondition>(&getContext());
+    patterns.add<ThreadConstantDecision, FoldConstantCondition>(&getContext(),
+                                                                reachability);
     // Only redirect edges and repair their values here: folding, constant
     // uniquing and dropping the bypassed blocks belong to the canonicalizer.
     GreedyRewriteConfig config;

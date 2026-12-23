@@ -294,3 +294,36 @@ llvm.func @cycle() {
 ^exit:
   llvm.return
 }
+
+// Threading the constant past ^second leaves it and the loop behind it
+// unreachable, while the flag of ^first is used in that loop and after it.
+// Dead code constrains nothing: ^join merges the flag from live edges only.
+// CHECK-LABEL: llvm.func @dead_loop(
+// CHECK-SAME: %[[C:.*]]: i1, %[[A:.*]]: i1)
+// CHECK: llvm.cond_br %[[C]], ^[[JOIN:bb[0-9]+]](%{{.*}} : i1), ^[[FIRST:bb[0-9]+]](%[[A]] : i1)
+// CHECK: ^[[FIRST]](%[[K:.*]]: i1):
+// CHECK-NEXT: llvm.cond_br %[[K]], ^[[JOIN]](%{{.*}} : i1), ^[[OTHER:bb[0-9]+]]
+// CHECK: ^[[OTHER]]:
+// CHECK-NEXT: llvm.br ^[[JOIN]](%{{.*}} : i1)
+// CHECK: ^[[JOIN]](%[[FLAG:.*]]: i1):
+// CHECK-NEXT: llvm.call @use(%{{.*}})
+// CHECK-NEXT: llvm.call @use(%[[FLAG]])
+llvm.func @dead_loop(%c: i1, %a: i1) {
+  %true = llvm.mlir.constant(true) : i1
+  llvm.cond_br %c, ^first(%true : i1), ^first(%a : i1)
+^first(%k: i1):
+  llvm.cond_br %k, ^second(%true : i1), ^other
+^other:
+  llvm.br ^second(%true : i1)
+^second(%m: i1):
+  llvm.cond_br %m, ^join, ^loop
+^loop:
+  llvm.call @use(%k) : (i1) -> ()
+  llvm.cond_br %c, ^latch, ^join
+^latch:
+  llvm.br ^loop
+^join:
+  llvm.call @use(%m) : (i1) -> ()
+  llvm.call @use(%k) : (i1) -> ()
+  llvm.return
+}
