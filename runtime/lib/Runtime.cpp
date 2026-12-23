@@ -814,6 +814,25 @@ static void eraseDeferredImmediateReportUnlocked(talos_rt_context *context,
   context->deferredImmediateReports.erase(report);
 }
 
+void talos_rt_flush_deferred_immediate_reports_of_scope_unlocked(
+    talos_rt_context *context, uint64_t target) {
+  resetDeferredImmediateReportsForTime(context);
+  for (auto iterator = context->deferredImmediateReports.begin();
+       iterator != context->deferredImmediateReports.end();) {
+    auto [ticket, report] = *iterator++;
+    if (report.outermostTarget != target)
+      continue;
+    auto process =
+        context->deferredImmediateProcessReports.find(report.logicalProcess);
+    if (process != context->deferredImmediateProcessReports.end()) {
+      process->second.erase(ticket);
+      if (process->second.empty())
+        context->deferredImmediateProcessReports.erase(process);
+    }
+    eraseDeferredImmediateReportUnlocked(context, ticket);
+  }
+}
+
 void talos_rt_flush_deferred_immediate_reports_unlocked(
     talos_rt_context *context, uint64_t logicalProcess) {
   if (!context || logicalProcess == 0)
@@ -1056,9 +1075,15 @@ extern "C" uint64_t talos_rt_v1_deferred_enqueue_for_assertion(
     uint64_t logicalProcess = context->activeLogicalProcessToken;
     if (logicalProcess == 0)
       ++context->generatedDeferredReports;
+    uint64_t outermostTarget = 0;
+    if (!context->activeControls.empty())
+      if (auto control =
+              context->controlActivations.find(context->activeControls.front());
+          control != context->controlActivations.end())
+        outermostTarget = control->second.target;
     context->deferredImmediateReports.emplace(
-        ticket,
-        talos_rt_context::DeferredImmediateReport{logicalProcess, assertionID});
+        ticket, talos_rt_context::DeferredImmediateReport{
+                    logicalProcess, assertionID, outermostTarget});
     context->deferredImmediateProcessReports[logicalProcess].insert(ticket);
     if (assertionID != 0)
       context->deferredImmediateAssertionReports[assertionID].insert(ticket);

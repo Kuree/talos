@@ -7374,6 +7374,11 @@ static talos_rt_status controlDisable(talos_rt_context *context,
       if (!importCaller)
         talos_rt_cancel_deferred_immediate_assertion_unlocked(
             context, targetID, allActivations ? 0 : current);
+      // The outermost scope may have ended with its reports still pending: its
+      // process waits for its next run or has ended (16.4.4).
+      if (outermostScope && !importCaller)
+        talos_rt_flush_deferred_immediate_reports_of_scope_unlocked(context,
+                                                                    targetID);
       if (targets.empty())
         return TALOS_RT_OK;
       std::unordered_map<uint64_t, ControlActivation> targetControls;

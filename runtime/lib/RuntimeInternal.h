@@ -3574,6 +3574,9 @@ struct talos_rt_context {
   struct DeferredImmediateReport {
     uint64_t logicalProcess = 0;
     uint64_t assertion = 0;
+    // The first control that the process was in, such as its outermost block,
+    // which can end before a disable of it flushes the report (16.4.4).
+    uint64_t outermostTarget = 0;
   };
   uint64_t nextDeferredImmediateTicket = 1;
   // Pending reports queued by a generated activation, which runs outside any
@@ -5425,6 +5428,10 @@ std::string hostErrorMessage(int error);
 
 // Cancel every not-yet-matured deferred-immediate report owned by one
 // logical process. The caller must hold the context mutex.
+/// Cancels the reports that processes queued in the outermost block `target`,
+/// also those of a block that has ended.
+void talos_rt_flush_deferred_immediate_reports_of_scope_unlocked(
+    talos_rt_context *context, uint64_t target);
 void talos_rt_flush_deferred_immediate_reports_unlocked(
     talos_rt_context *context, uint64_t logicalProcess);
 // IEEE 1800-2023 16.4.2: a process resuming from an event control or a wait
