@@ -62,6 +62,17 @@ static SmallVector<Operation *> getDriverDependencyRoots(Operation *unit) {
 } // namespace
 
 void DesignPreparation::prepareDriverDelays() {
+  // A net port and the net it connects to are one net under several names
+  // (IEEE 1800-2023 23.3.3.7).
+  auto netName = [&](StringRef path) {
+    llvm::StringSet<> visited;
+    for (;;) {
+      auto alias = portAliases.aliases.find(path);
+      if (alias == portAliases.aliases.end() || !visited.insert(path).second)
+        return path;
+      path = alias->second;
+    }
+  };
   // Map only statically whole, unique driver actors. This is used below to
   // prove the source closure of equal-delay paths through internal zero-delay
   // combinational nets; ambiguous or partial topology remains unsupported.
@@ -94,9 +105,10 @@ void DesignPreparation::prepareDriverDelays() {
                           drivers[0].strengthBank != drivers[1].strengthBank;
       if (!wholeCoverage || (drivers.size() != 1 && !strengthPair))
         continue;
-      auto inserted = wholeDriverActors.try_emplace(output, entry.first);
+      auto inserted =
+          wholeDriverActors.try_emplace(netName(output), entry.first);
       if (!inserted.second && inserted.first->second != entry.first)
-        ambiguousWholeDrivers.insert(output);
+        ambiguousWholeDrivers.insert(netName(output));
     }
   for (StringRef output : ambiguousWholeDrivers.keys())
     wholeDriverActors.erase(output);
@@ -215,11 +227,24 @@ void DesignPreparation::prepareDriverDelays() {
     bool hasEdgeSensitive = llvm::any_of(
         paths, [](const SimpleTimingPath &p) { return p.edgeSensitive; });
 
+    // A path delays the drivers of its output net in the module and in the
+    // instances in it, but no driver outside of the module
+    // (IEEE 1800-2023 30.4.1, 30.6).
+    std::string scope;
+    if (auto body = path.declaration
+                        ->getParentOfType<semantic::SVInstanceBodySymbolOp>())
+      scope = (getHierarchyName(body) + ".").str();
+    auto drives = [&](const DriverInfo &driver) {
+      return driver.path == output ||
+             (!scope.empty() && StringRef(driver.path).starts_with(scope) &&
+              netName(driver.path) == netName(output));
+    };
+
     SmallVector<TimingDriverSpan> spans;
     for (auto &drivers : continuousDrivers) {
       SmallVector<const DriverInfo *> matching;
       for (const DriverInfo &driver : drivers.second)
-        if (driver.path == output)
+        if (drives(driver))
           matching.push_back(&driver);
       while (!matching.empty()) {
         const DriverInfo &first = *matching.pop_back_val();
@@ -371,7 +396,7 @@ void DesignPreparation::prepareDriverDelays() {
       if (!candidate.edgeSensitive) {
         hasSimplePath = true;
         for (const TimingTerminal &input : candidate.inputs)
-          driverInputs.insert(input.path);
+          driverInputs.insert(netName(input.path));
       }
     bool identicalDelays =
         llvm::all_of(paths, [&](const SimpleTimingPath &candidate) {
@@ -391,7 +416,7 @@ void DesignPreparation::prepareDriverDelays() {
         root->walk([&](Operation *nested) {
           if (auto referenced =
                   nested->getAttrOfType<StringAttr>("referenced_path"))
-            referencedPaths.insert(referenced.getValue());
+            referencedPaths.insert(netName(referenced.getValue()));
         });
       bool containsAll = referencedPaths.size() >= driverInputs.size();
       if (containsAll)
@@ -431,7 +456,7 @@ void DesignPreparation::prepareDriverDelays() {
                 nested->getAttrOfType<StringAttr>("referenced_path");
             if (!referenced)
               return;
-            StringRef referencedPath = referenced.getValue();
+            StringRef referencedPath = netName(referenced.getValue());
             if (driverInputs.contains(referencedPath)) {
               transitiveInputs.insert(referencedPath);
               return;

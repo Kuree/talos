@@ -709,20 +709,23 @@ void DesignPreparation::computeCaptureSets() {
       existingCaptures.insert(capture.first);
     for (auto rule : rules.getAsRange<sim::TimingPathRuleAttr>()) {
       sim::TimingPathEdgeAttr edge = rule.getEdge();
-      if (edge)
-        for (auto input : rule.getInputs().getAsRange<StringAttr>()) {
-          auto found = descriptors.find(input.getValue());
-          if (found == descriptors.end()) {
-            emitError(getSemanticLocation(unit.source))
-                << "edge-sensitive timing path source no longer resolves";
-            invalid = true;
-            continue;
-          }
-          if (existingCaptures.insert(input.getValue()).second)
-            unitCaptures[unit.source].push_back(
-                {input.getValue().str(), found->second});
-          unitReadCaptures[unit.source].insert(input.getValue());
+      for (auto input : rule.getInputs().getAsRange<StringAttr>()) {
+        // The driver of a simple path reads the source, but it can name the
+        // net differently, as through a port of a module inside.
+        if (!edge && existingCaptures.contains(input.getValue()))
+          continue;
+        auto found = descriptors.find(input.getValue());
+        if (found == descriptors.end()) {
+          emitError(getSemanticLocation(unit.source))
+              << "timing path source no longer resolves";
+          invalid = true;
+          continue;
         }
+        if (existingCaptures.insert(input.getValue()).second)
+          unitCaptures[unit.source].push_back(
+              {input.getValue().str(), found->second});
+        unitReadCaptures[unit.source].insert(input.getValue());
+      }
       if (edge)
         for (StringAttr state : {edge.getPending(), edge.getEpoch()}) {
           auto found = descriptors.find(state.getValue());
