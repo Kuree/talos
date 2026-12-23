@@ -61,11 +61,21 @@ static SmallVector<Operation *> getDriverDependencyRoots(Operation *unit) {
   return dependencyRoots;
 }
 
-/// The paths of the signals that a driver reads.
-static SmallVector<StringRef> getDriverReadPaths(Operation *unit) {
+/// The paths of the signals that a driver reads. A parameter or an enumeration
+/// constant is none.
+static SmallVector<StringRef>
+getDriverReadPaths(Operation *unit,
+                   const llvm::StringMap<Operation *> &symbols) {
   SmallVector<StringRef> paths;
   auto collect = [&](Operation *root) {
     root->walk([&](Operation *nested) {
+      if (auto symbol =
+              nested->getAttrOfType<SymbolRefAttr>("referenced_symbol"))
+        if (isa_and_nonnull<semantic::SVParameterSymbolOp,
+                            semantic::SVEnumValueSymbolOp,
+                            semantic::SVSpecparamSymbolOp>(
+                symbols.lookup(symbol.getLeafReference())))
+          return;
       if (auto referenced =
               nested->getAttrOfType<StringAttr>("referenced_path"))
         paths.push_back(referenced.getValue());
@@ -642,7 +652,7 @@ void DesignPreparation::prepareDriverDelays() {
     auto classifyDirectInputs = [&](Operation *unit,
                                     const llvm::StringSet<> &driverInputs) {
       llvm::StringSet<> referencedPaths;
-      for (StringRef path : getDriverReadPaths(unit))
+      for (StringRef path : getDriverReadPaths(unit, semanticSymbols))
         addReadSignals(path, referencedPaths);
       bool containsAll = referencedPaths.size() >= driverInputs.size();
       if (containsAll)
@@ -675,7 +685,7 @@ void DesignPreparation::prepareDriverDelays() {
         if (!activeDrivers.insert(driverUnit).second)
           return false;
         bool valid = true;
-        for (StringRef path : getDriverReadPaths(driverUnit)) {
+        for (StringRef path : getDriverReadPaths(driverUnit, semanticSymbols)) {
           llvm::StringSet<> signals;
           addReadSignals(path, signals);
           for (StringRef signal : signals.keys()) {
@@ -728,7 +738,7 @@ void DesignPreparation::prepareDriverDelays() {
                value->value.isZero();
       };
       llvm::StringSet<> referencedPaths;
-      for (StringRef path : getDriverReadPaths(unit))
+      for (StringRef path : getDriverReadPaths(unit, semanticSymbols))
         referencedPaths.insert(path);
       for (StringRef referenced : referencedPaths.keys()) {
         auto descriptor = descriptors.find(referenced);
