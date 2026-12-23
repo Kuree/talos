@@ -639,13 +639,97 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
                  return !(priorityInputs(operand) & size).isZero();
                });
       };
+  // A part of a Boolean expression that must be true or false, as `positive`
+  // says, for the expression to be so. With a guard, that is only the case
+  // where the guard is `guardValue`.
+  struct SizeOperand {
+    Operation *expression;
+    bool positive;
+    Operation *guard = nullptr;
+    bool guardValue = false;
+  };
+  // The parts of `expression` that read a variable in `size`, or none if it is
+  // not an operator that one operand can decide. In !en || data.size() == 4 the
+  // first operand guards the second one, as in en -> data.size() == 4.
+  auto sizeOperands = [&](Operation *expression, bool positive,
+                          const APInt &size) {
+    SmallVector<SizeOperand, 2> parts;
+    auto reads = [&](Operation *operand) {
+      return !(priorityInputs(operand) & size).isZero();
+    };
+    SmallVector<Operation *> operands = getChildren(expression);
+    if (isa<semantic::SVConversionExpressionOp>(expression) &&
+        operands.size() == 1) {
+      parts.push_back({operands.front(), positive});
+    } else if (auto unary =
+                   dyn_cast<semantic::SVUnaryExpressionOp>(expression)) {
+      if (unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot &&
+          operands.size() == 1)
+        parts.push_back({operands.front(), !positive});
+    } else if (auto conditional =
+                   dyn_cast<semantic::SVConditionalExpressionOp>(expression)) {
+      if (operands.size() == 3 && conditional.getConditionCount() == 1 &&
+          conditional.getConditionPatternFlags().size() == 1 &&
+          conditional.getConditionPatternFlags().front() == 0 &&
+          !sim::has<sim::metadata::RandomObjectIndexBit>(operands.front()) &&
+          !reads(operands.front()))
+        for (bool value : {true, false})
+          if (Operation *branch = operands[value ? 1 : 2]; reads(branch))
+            parts.push_back({branch, positive, operands.front(), value});
+    } else if (auto binary =
+                   dyn_cast<semantic::SVBinaryExpressionOp>(expression);
+               binary && operands.size() == 2) {
+      semantic::SVBinaryOperator kind = binary.getOperatorKind();
+      bool implication = kind == semantic::SVBinaryOperator::LogicalImplication;
+      bool conjunction = kind == semantic::SVBinaryOperator::LogicalAnd;
+      if (!implication && !conjunction &&
+          kind != semantic::SVBinaryOperator::LogicalOr)
+        return parts;
+      bool alternatives = positive != conjunction;
+      for (unsigned index : {0, 1}) {
+        if (!reads(operands[index]))
+          continue;
+        SizeOperand part{operands[index],
+                         positive != (implication && index == 0)};
+        if (alternatives && !reads(operands[1 - index])) {
+          part.guard = operands[1 - index];
+          part.guardValue = conjunction || (implication && index == 1);
+        }
+        parts.push_back(part);
+      }
+    }
+    return parts;
+  };
+  // Whether `expression`, which must be true or false, restricts a variable in
+  // `size` whatever the operands without one are worth.
+  std::function<bool(Operation *, bool, const APInt &)> alwaysRestricts =
+      [&](Operation *expression, bool positive, const APInt &size) {
+        SmallVector<SizeOperand, 2> parts =
+            sizeOperands(expression, positive, size);
+        if (parts.empty())
+          return alwaysReads(expression, size);
+        auto restricts = [&](const SizeOperand &part) {
+          return alwaysRestricts(part.expression, part.positive, size);
+        };
+        // Only a conditional expression has two guarded parts.
+        if (parts.front().guard)
+          return parts.size() == 2 && llvm::all_of(parts, restricts);
+        return llvm::any_of(parts, restricts);
+      };
+  // Whether the hard constraint `source` does.
+  auto alwaysRestrictsHard = [&](Operation *source, const APInt &size) {
+    SmallVector<Operation *> operands = getChildren(source);
+    return operands.size() == 1
+               ? alwaysRestricts(operands.front(), /*positive=*/true, size)
+               : alwaysReads(source, size);
+  };
   // Whether a hard constraint in `item` that applies whatever its guards are
   // worth reads one of the variables in `size`.
   std::function<bool(Operation *, const APInt &)> alwaysConstrains =
       [&](Operation *item, const APInt &size) {
         if (auto expression =
                 dyn_cast<semantic::SVExpressionConstraintOp>(item))
-          return !expression.getIsSoft() && alwaysReads(item, size);
+          return !expression.getIsSoft() && alwaysRestrictsHard(item, size);
         SmallVector<Operation *> operands = getChildren(item);
         auto constrains = [&](Operation *operand) {
           return alwaysConstrains(operand, size);
@@ -654,9 +738,10 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
           return llvm::any_of(operands, constrains);
         if (isa<semantic::SVConditionalConstraintOp,
                 semantic::SVImplicationConstraintOp>(item))
-          return !(priorityInputs(operands.front()) & size).isZero() ||
-                 (operands.size() == 3 &&
-                  llvm::all_of(llvm::drop_begin(operands), constrains));
+          return !(priorityInputs(operands.front()) & size).isZero()
+                     ? llvm::any_of(llvm::drop_begin(operands), constrains)
+                     : operands.size() == 3 &&
+                           llvm::all_of(llvm::drop_begin(operands), constrains);
         return !(priorityInputs(item) & size).isZero();
       };
   // Whether one of the enabled constraint blocks constrains the size in
@@ -882,14 +967,63 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
     instruction(TALOS_RT_RANDOM_EQ_V1, property.width);
     APInt references = propertyMasks[index];
     APInt arguments = APInt::getZero(assignmentWidth);
+    // Push whether `expression`, which must be true or false, restricts a
+    // variable in `size`.
+    std::function<LogicalResult(Operation *, bool, const APInt &)>
+        emitRestricts = [&](Operation *expression, bool positive,
+                            const APInt &size) -> LogicalResult {
+      if (alwaysRestricts(expression, positive, size)) {
+        emitLiteral(true);
+        return success();
+      }
+      SmallVector<SizeOperand, 2> parts =
+          sizeOperands(expression, positive, size);
+      if (!parts.empty()) {
+        emitLiteral(false);
+        for (const SizeOperand &part : parts) {
+          if (failed(emitRestricts(part.expression, part.positive, size)))
+            return failure();
+          if (part.guard) {
+            if (failed(emitProgramExpression(part.guard)))
+              return failure();
+            if (!part.guardValue)
+              instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
+            instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+          }
+          instruction(TALOS_RT_RANDOM_LOGICAL_OR_V1, 1);
+        }
+        return success();
+      }
+      auto live = safeConstraintValue(expression);
+      if (failed(live))
+        return failure();
+      Value sizeBits = constantAssignment(size);
+      Value inputs =
+          arith::AndIOp::create(builder, location, live->inputs, sizeBits);
+      Value zero = constantAssignment64(0);
+      Value reads = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, inputs, zero);
+      uint32_t capture = programCaptures.size();
+      programCaptures.push_back(
+          arith::ExtUIOp::create(builder, location, i64, reads));
+      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false, capture);
+      return success();
+    };
     auto emitResizePredicate = [&, &index = index](const SizeConstraintUse &use,
                                                    bool soft) -> LogicalResult {
       if ((use.inputs & propertyMasks[index]).isZero())
         return success();
-      bool sizeInGuard = llvm::any_of(use.guards, [&](auto guard) {
+      auto readsSize = [&](std::pair<Operation *, bool> guard) {
         return !(priorityInputs(guard.first) & propertyMasks[index]).isZero();
-      });
+      };
+      bool sizeInGuard = llvm::any_of(use.guards, readsSize);
       auto operands = getChildren(use.source);
+      // Only a guard reads the size, as in data.size() != 4 -> !en, which
+      // restricts it where the guarded constraint does not hold.
+      bool onlyGuardReads =
+          !soft && llvm::none_of(operands, [&](Operation *operand) {
+            return !(priorityInputs(operand) & propertyMasks[index]).isZero();
+          });
       if (soft) {
         if (operands.size() != 1 ||
             isa<semantic::SVDistExpressionOp>(operands.front()))
@@ -911,20 +1045,27 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
           return failure();
         instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
         instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      } else if (onlyGuardReads) {
+        bool plain = operands.size() == 1 &&
+                     !isa<semantic::SVDistExpressionOp>(operands.front());
+        for (Operation *item = use.source; plain && item != use.root;) {
+          item = item->getParentOp();
+          plain = isa<semantic::SVConstraintListOp,
+                      semantic::SVConditionalConstraintOp,
+                      semantic::SVImplicationConstraintOp>(item);
+        }
+        if (plain) {
+          if (failed(emitProgramExpression(operands.front())))
+            return failure();
+          instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
+        } else {
+          emitLiteral(true);
+        }
       } else if (operands.size() == 1 &&
-                 !alwaysReads(use.source, propertyMasks[index])) {
-        auto live = safeConstraintValue(operands.front());
-        if (failed(live))
+                 !alwaysRestrictsHard(use.source, propertyMasks[index])) {
+        if (failed(emitRestricts(operands.front(), /*positive=*/true,
+                                 propertyMasks[index])))
           return failure();
-        Value reads = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::ne,
-            arith::AndIOp::create(builder, location, live->inputs,
-                                  constantAssignment(propertyMasks[index])),
-            constantAssignment64(0));
-        uint32_t capture = programCaptures.size();
-        programCaptures.push_back(
-            arith::ExtUIOp::create(builder, location, i64, reads));
-        instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false, capture);
       } else {
         emitLiteral(true);
       }
@@ -941,10 +1082,17 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
         // The full soft predicate already incorporated its guards above.
         if (soft && sizeInGuard)
           continue;
-        // Evaluating a hard guard may itself constrain the size, including
-        // when a size satisfies the guard's false branch.
-        if (!(priorityInputs(guard) & propertyMasks[index]).isZero())
-          break;
+        // A hard guard that reads the size restricts it too, as a size can make
+        // the guard false.
+        if (!(priorityInputs(guard) & propertyMasks[index]).isZero()) {
+          if (onlyGuardReads && llvm::count_if(use.guards, readsSize) == 1) {
+            if (failed(emitRestricts(guard, /*positive=*/!positive,
+                                     propertyMasks[index])))
+              return failure();
+            instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+          }
+          continue;
+        }
         if (failed(emitProgramExpression(guard)))
           return failure();
         if (!positive)
