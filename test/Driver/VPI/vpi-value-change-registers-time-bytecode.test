@@ -1,0 +1,4 @@
+// REQUIRES: native-elf
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-value-change-registers-time.c -I%resource_dir/include -o %t.so
+// RUN: talos -O0 --vpi=read --execution-tier=bytecode %S/vpi-value-change-registers-time.sv %t.so -o %t
+// RUN: %t | FileCheck %S/vpi-value-change-registers-time.sv

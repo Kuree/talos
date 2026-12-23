@@ -878,15 +878,23 @@ static vpiHandle registerCallback(VPIState *state, p_cb_data callbackData) {
       // Shared periodic execution refreshes its calendar after draining the
       // slot, including rearming from a synchronization callback. Exclusive
       // run_until takes its bound by value; an intervening foreign call must
-      // return to the calendar if it introduced an earlier deadline.
+      // return to the calendar if it introduced an earlier deadline. A
+      // synchronization point due now is no deadline: the loop asks for it
+      // after each step (refreshVPIHandoffHook).
       auto *context = state->context;
       if (timer && !observesRunningState(state, callbackData->reason) &&
-          !context->vpiTimeCallbackActive && context->nativeScheduleRunning &&
+          !state->activeTimeReason && context->nativeScheduleRunning &&
           context->nativeSchedulePlan &&
           !(context->nativeSchedulePlan->flags &
             TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC) &&
-          callback.dueTime < context->nativePeriodicRuntimeDeadline)
+          !(sync && callback.dueTime == context->schedulerTime) &&
+          callback.dueTime < context->nativePeriodicRuntimeDeadline) {
         context->postponedHooksDisarmed = true;
+        // A value change callback can run inside a step of the loop. That
+        // step ends the slot in this hook
+        // (talos_rt_v1_scheduler_postponed_slot_aot).
+        context->postponedSlotHooks |= kVPIWriterSlotHook;
+      }
       acquireObservationDemand(state, callbackData->reason);
       inserted.first->second.ownsObservationDemand =
           observesRunningState(state, callbackData->reason);

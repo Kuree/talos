@@ -3566,6 +3566,13 @@ talos_rt_v1_scheduler_postponed_slot_aot(talos_rt_context *context) {
       // consumes another deadline.
       if (context->schedulerFinishRequested.load(std::memory_order_relaxed))
         return TALOS_RT_AOT_CHECKPOINT;
+      // So can one that registers a callback for an earlier time than the
+      // exclusive loop's deadline (vpi_register_cb): the loop holds that
+      // deadline by value, and takes a new one as it is entered again.
+      if (context->postponedHooksDisarmed &&
+          !(context->nativeSchedulePlan->flags &
+            TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC))
+        return TALOS_RT_TIER_UNAVAILABLE;
     }
     (void)talos_rt_dump_slot_unlocked(context);
     // IEEE 1800-2023 21.2.3: a $monitor argument changed in this slot. The
