@@ -113,6 +113,80 @@ void DesignPreparation::prepareDriverDelays() {
   for (StringRef output : ambiguousWholeDrivers.keys())
     wholeDriverActors.erase(output);
 
+  // Ports that connect to part of a net, and inout ports, keep a net of their
+  // own that is joined to the other bit by bit.
+  SmallVector<sim::SimNetConnectDeclOp> netConnections;
+  SmallVector<sim::SimDriverDeclOp> driverDeclarations;
+  if (!simpleTimingPaths.empty()) {
+    llvm::append_range(
+        netConnections,
+        design.getBody().front().getOps<sim::SimNetConnectDeclOp>());
+    if (!netConnections.empty())
+      llvm::append_range(
+          driverDeclarations,
+          design.getBody().front().getOps<sim::SimDriverDeclOp>());
+  }
+  // Reports a driver under `scope` that reaches the output bits of `path` only
+  // through such a connection. The path would not delay it.
+  auto refuseConnectedDriver = [&](const SimpleTimingPath &path,
+                                   StringRef scope) {
+    auto output = descriptors.find(path.output.path);
+    if (netConnections.empty() || scope.empty() ||
+        output == descriptors.end() ||
+        output->second.kind != DescriptorInfo::Kind::Net)
+      return false;
+    using Bits = std::tuple<uint64_t, uint64_t, uint64_t>;
+    uint64_t outputNet = output->second.id;
+    SmallVector<Bits> reached{{outputNet, path.output.low, path.output.width}};
+    llvm::DenseSet<Bits> visited(reached.begin(), reached.end());
+    for (size_t index = 0; index != reached.size(); ++index) {
+      auto [net, low, width] = reached[index];
+      for (sim::SimNetConnectDeclOp connection : netConnections) {
+        uint64_t lhs = connection.getLhsNetId();
+        uint64_t rhs = connection.getRhsNetId();
+        uint64_t lhsLow = connection.getLhsOffset();
+        uint64_t rhsLow = connection.getRhsOffset();
+        uint64_t length = connection.getWidth();
+        auto follow = [&](uint64_t from, uint64_t fromLow, uint64_t to,
+                          uint64_t toLow) {
+          uint64_t first = std::max(low, fromLow);
+          uint64_t end = std::min(low + width, fromLow + length);
+          if (net != from || first >= end)
+            return;
+          uint64_t offset = connection.getRhsReversed() ? fromLow + length - end
+                                                        : first - fromLow;
+          Bits next{to, toLow + offset, end - first};
+          if (visited.insert(next).second)
+            reached.push_back(next);
+        };
+        follow(lhs, lhsLow, rhs, rhsLow);
+        follow(rhs, rhsLow, lhs, lhsLow);
+      }
+    }
+    bool found =
+        llvm::any_of(driverDeclarations, [&](sim::SimDriverDeclOp driver) {
+          if (driver.getNetId() == outputNet ||
+              !driver.getHierarchicalName().value_or("").starts_with(scope))
+            return false;
+          uint64_t drivenLow = driver.getDrivenLow().value_or(0);
+          uint64_t drivenEnd =
+              driver.getDrivenWidth()
+                  ? drivenLow + uint64_t(*driver.getDrivenWidth())
+                  : UINT64_MAX;
+          return llvm::any_of(reached, [&](const Bits &bits) {
+            auto [net, low, width] = bits;
+            return net == driver.getNetId() && low < drivenEnd &&
+                   drivenLow < low + width;
+          });
+        });
+    if (found)
+      emitError(getSemanticLocation(path.declaration))
+          << "specify path to an output that an instance in the module "
+             "drives through a connection to part of a net, or to an inout "
+             "port, is not supported";
+    return found;
+  };
+
   struct TimingDriverSpan {
     Operation *unit;
     std::optional<uint64_t> nodeID;
@@ -326,11 +400,12 @@ void DesignPreparation::prepareDriverDelays() {
     if (invalid)
       continue;
     if (spans.empty()) {
-      if (hasEdgeSensitive)
+      bool refused = refuseConnectedDriver(path, scope);
+      if (!refused && hasEdgeSensitive)
         emitError(getSemanticLocation(path.declaration))
             << "edge-sensitive specify path output has no executable "
                "continuous driver or direct procedural writer";
-      else
+      else if (!refused)
         emitError(getSemanticLocation(path.declaration))
             << "simple specify path output has no continuous driver";
       invalid = true;
@@ -386,6 +461,10 @@ void DesignPreparation::prepareDriverDelays() {
       }
       if (invalid)
         break;
+      if (refuseConnectedDriver(candidate, scope)) {
+        invalid = true;
+        break;
+      }
     }
     if (invalid)
       continue;
