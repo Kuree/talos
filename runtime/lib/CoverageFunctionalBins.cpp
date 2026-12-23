@@ -25,6 +25,63 @@ FunctionalTypeResolver::unpackPendingAtoms(const PendingSet &pending) {
   return result;
 }
 
+static talos_rt_status
+reportLengthZeroTransition(const talos::coverage::FunctionalBin &bin) {
+  std::fprintf(stderr,
+               "error: transition bin '%s' has a transition of length 0\n",
+               bin.name.c_str());
+  return TALOS_RT_INVALID_DESIGN;
+}
+
+/// The number of transitions that one bin array may expand to. A repeated item
+/// with several values multiplies them with each repetition, so a short
+/// declaration can ask for more bins than memory holds. This is four times the
+/// 65,536 bins of ([0:15] [*4]), and as in DecisionIndex the bound of a
+/// symbolic expansion.
+static constexpr uint64_t maxTransitionArrayBins = uint64_t{1} << 18;
+
+static talos_rt_status
+reportTransitionArrayLimit(const talos::coverage::FunctionalBin &bin) {
+  std::fprintf(stderr,
+               "error: transition bin array '%s' expands to more than %llu "
+               "bins\n",
+               bin.name.c_str(),
+               static_cast<unsigned long long>(maxTransitionArrayBins));
+  return TALOS_RT_OUT_OF_RESOURCES;
+}
+
+/// The repetition of a transition is a constant expression that can depend on
+/// the arguments of the covergroup, so its value is only known here.
+static talos_rt_status
+reportTransitionRepetition(const talos::coverage::FunctionalBin &bin) {
+  std::fprintf(
+      stderr,
+      "error: transition bin '%s' has a repetition range that is not a "
+      "range of positive numbers\n",
+      bin.name.c_str());
+  return TALOS_RT_INVALID_DESIGN;
+}
+
+/// The number of values that an array of bins with one bin for each value may
+/// list, and the largest size of an array. Each bin takes about 3 KB.
+static constexpr uint64_t maxValueArrayBins = uint64_t{1} << 20;
+
+static talos_rt_status
+reportValueArrayLimit(const talos::coverage::FunctionalBin &bin) {
+  std::fprintf(stderr, "error: bin array '%s' expands to more than %llu bins\n",
+               bin.name.c_str(),
+               static_cast<unsigned long long>(maxValueArrayBins));
+  return TALOS_RT_OUT_OF_RESOURCES;
+}
+
+static talos_rt_status
+reportValueArraySize(const talos::coverage::FunctionalBin &bin) {
+  std::fprintf(stderr,
+               "error: the size of bin array '%s' is not a positive number\n",
+               bin.name.c_str());
+  return TALOS_RT_INVALID_DESIGN;
+}
+
 bool FunctionalTypeResolver::decodeTransitionBound(uint64_t expressionID,
                                                    uint64_t &bound) const {
   using namespace talos::coverage;
@@ -43,8 +100,9 @@ bool FunctionalTypeResolver::decodeTransitionBound(uint64_t expressionID,
 
 bool FunctionalTypeResolver::resolveTransitionBounds(
     const talos::coverage::TransitionStep &step, uint64_t &lowerBound,
-    uint64_t &upperBound) const {
+    uint64_t &upperBound, bool &positive) const {
   using namespace talos::coverage;
+  positive = true;
   const bool once = step.repetition == TransitionRepetitionKind::Once;
   if (once) {
     lowerBound = upperBound = 1;
@@ -57,19 +115,21 @@ bool FunctionalTypeResolver::resolveTransitionBounds(
     lowerBound = step.lowerBound;
     upperBound = step.upperBound;
   } else if (step.flags == TransitionStepNeedsResolution) {
-    if (!step.lowerExpression ||
-        !decodeTransitionBound(step.lowerExpression, lowerBound))
+    if (!step.lowerExpression || !expressionSchema(step.lowerExpression) ||
+        !expressionValue(step.lowerExpression) ||
+        (step.upperExpression && (!expressionSchema(step.upperExpression) ||
+                                  !expressionValue(step.upperExpression))))
       return false;
-    if (step.upperExpression) {
-      if (!decodeTransitionBound(step.upperExpression, upperBound))
-        return false;
-    } else
-      upperBound = lowerBound;
+    positive = decodeTransitionBound(step.lowerExpression, lowerBound);
+    upperBound = lowerBound;
+    if (step.upperExpression)
+      positive &= decodeTransitionBound(step.upperExpression, upperBound);
   } else
     return false;
-  return lowerBound && upperBound >= lowerBound &&
-         (step.repetition != TransitionRepetitionKind::Consecutive ||
-          upperBound != TransitionUnbounded);
+  positive &= lowerBound && upperBound >= lowerBound;
+  return !positive ||
+         step.repetition != TransitionRepetitionKind::Consecutive ||
+         upperBound != TransitionUnbounded;
 }
 
 talos_rt_status FunctionalTypeResolver::resolveTransitionAtom(
@@ -1185,12 +1245,16 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
           if (!cardinalitySchema || !cardinalityValue ||
               !decodeFunctionalInteger(*cardinalityValue,
                                        cardinalitySchema->signedness,
-                                       cardinality, unknown) ||
-              unknown || cardinality.negative ||
-              !functionalMagnitudeFitsU32(cardinality.magnitude))
+                                       cardinality, unknown))
             return TALOS_RT_INVALID_DESIGN;
+          if (unknown || cardinality.negative || cardinality.magnitude.empty())
+            return reportValueArraySize(*bin);
+          if (!functionalMagnitudeFitsU32(cardinality.magnitude))
+            return reportValueArrayLimit(*bin);
           arrayCardinality = functionalMagnitudeAsU32(cardinality.magnitude);
         }
+        if (arrayCardinality > maxValueArrayBins)
+          return reportValueArrayLimit(*bin);
         if (!arrayCardinality)
           return TALOS_RT_INVALID_DESIGN;
         expansionAtoms.resize(arrayCardinality);
@@ -1275,12 +1339,13 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
               std::vector<ConcreteValue> &values) -> talos_rt_status {
         for (const PendingAtom &atom : atoms) {
           FunctionalMagnitude count;
-          if (atom.limbs.size() != limbCount || !atomCardinality(atom, count) ||
-              !functionalMagnitudeFitsU32(count))
+          if (atom.limbs.size() != limbCount || !atomCardinality(atom, count))
             return TALOS_RT_OUT_OF_RESOURCES;
+          if (!functionalMagnitudeFitsU32(count) ||
+              functionalMagnitudeAsU32(count) >
+                  maxValueArrayBins - values.size())
+            return reportValueArrayLimit(*bin);
           uint32_t concreteCount = functionalMagnitudeAsU32(count);
-          if (concreteCount > ParseLimits{}.maxRecords - values.size())
-            return TALOS_RT_OUT_OF_RESOURCES;
           if (atom.atom.kind == FunctionalValueAtomKind::IntegralRange) {
             FunctionalMagnitude current = endpoint(atom, false);
             for (uint32_t ordinal = 0; ordinal != concreteCount; ++ordinal) {
@@ -1393,12 +1458,16 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
           if (!cardinalitySchema || !cardinalityValue ||
               !decodeFunctionalInteger(*cardinalityValue,
                                        cardinalitySchema->signedness,
-                                       cardinality, unknown) ||
-              unknown || cardinality.negative ||
-              !functionalMagnitudeFitsU32(cardinality.magnitude))
+                                       cardinality, unknown))
             return TALOS_RT_INVALID_DESIGN;
+          if (unknown || cardinality.negative || cardinality.magnitude.empty())
+            return reportValueArraySize(*bin);
+          if (!functionalMagnitudeFitsU32(cardinality.magnitude))
+            return reportValueArrayLimit(*bin);
           arrayCardinality = functionalMagnitudeAsU32(cardinality.magnitude);
         }
+        if (arrayCardinality > maxValueArrayBins)
+          return reportValueArrayLimit(*bin);
         if (!arrayCardinality)
           return TALOS_RT_INVALID_DESIGN;
         expansionAtoms.resize(arrayCardinality);
@@ -1705,31 +1774,6 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
   return TALOS_RT_OK;
 }
 
-static talos_rt_status
-reportLengthZeroTransition(const talos::coverage::FunctionalBin &bin) {
-  std::fprintf(stderr,
-               "error: transition bin '%s' has a transition of length 0\n",
-               bin.name.c_str());
-  return TALOS_RT_INVALID_DESIGN;
-}
-
-/// The number of transitions that one bin array may expand to. A repeated item
-/// with several values multiplies them with each repetition, so a short
-/// declaration can ask for more bins than memory holds. This is four times the
-/// 65,536 bins of ([0:15] [*4]), and as in DecisionIndex the bound of a
-/// symbolic expansion.
-static constexpr uint64_t maxTransitionArrayBins = uint64_t{1} << 18;
-
-static talos_rt_status
-reportTransitionArrayLimit(const talos::coverage::FunctionalBin &bin) {
-  std::fprintf(stderr,
-               "error: transition bin array '%s' expands to more than %llu "
-               "bins\n",
-               bin.name.c_str(),
-               static_cast<unsigned long long>(maxTransitionArrayBins));
-  return TALOS_RT_OUT_OF_RESOURCES;
-}
-
 talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
     const talos::coverage::FunctionalBin *bin,
     IndexMap<uint64_t, uint64_t>::iterator item) {
@@ -1808,11 +1852,15 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
             templateStep.repetition == TransitionRepetitionKind::Consecutive;
         uint64_t lowerBound = 1;
         uint64_t upperBound = 1;
+        bool positive = true;
         if (templateStep.bin != bin->id ||
             templateStep.alternativeOrdinal != alternativeOrdinal ||
             templateStep.ordinal != stepOrdinal || (!once && !consecutive) ||
-            !resolveTransitionBounds(templateStep, lowerBound, upperBound))
+            !resolveTransitionBounds(templateStep, lowerBound, upperBound,
+                                     positive))
           return TALOS_RT_INVALID_DESIGN;
+        if (!positive)
+          return reportTransitionRepetition(*bin);
         const auto *set = lookup(valueSets, templateStep.valueSet);
         if (!set || set->kind != FunctionalValueSetKind::Integral ||
             set->setExpression || !set->atomCount ||
@@ -2245,12 +2293,16 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
           templateStep.repetition == TransitionRepetitionKind::Nonconsecutive;
       uint64_t lowerBound = 1;
       uint64_t upperBound = 1;
+      bool positive = true;
       if (templateStep.bin != bin->id ||
           templateStep.alternativeOrdinal != alternativeOrdinal ||
           templateStep.ordinal != stepOrdinal ||
           (!once && !consecutive && !gotoRepetition && !nonconsecutive) ||
-          !resolveTransitionBounds(templateStep, lowerBound, upperBound))
+          !resolveTransitionBounds(templateStep, lowerBound, upperBound,
+                                   positive))
         return TALOS_RT_INVALID_DESIGN;
+      if (!positive)
+        return reportTransitionRepetition(*bin);
       const auto *set = lookup(valueSets, templateStep.valueSet);
       if (!set || set->kind != FunctionalValueSetKind::Integral ||
           set->setExpression || !set->atomCount ||

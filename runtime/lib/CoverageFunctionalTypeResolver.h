@@ -219,9 +219,11 @@ private:
   // Value-set and transition helpers of the bins.
   static std::vector<PendingAtom> unpackPendingAtoms(const PendingSet &pending);
   bool decodeTransitionBound(uint64_t expressionID, uint64_t &bound) const;
+  /// Whether the step is well formed. `positive` tells whether its bounds are a
+  /// range of positive numbers.
   bool resolveTransitionBounds(const talos::coverage::TransitionStep &step,
-                               uint64_t &lowerBound,
-                               uint64_t &upperBound) const;
+                               uint64_t &lowerBound, uint64_t &upperBound,
+                               bool &positive) const;
   talos_rt_status
   resolveTransitionAtom(const talos::coverage::FunctionalValueAtom &atom,
                         const talos::coverage::FunctionalValueSet &set,
