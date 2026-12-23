@@ -3031,15 +3031,27 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
       isa<sim::EventType>(clock.getType()) ? sim::CaptureKind::Event
       : isa<sim::NetType>(clock.getType()) ? sim::CaptureKind::Net
                                            : sim::CaptureKind::Storage;
+  // The capture metadata of a signal, with the view of its descriptor that a
+  // modport expression or a port connection may give it.
+  auto signalAttrs = [&](Value value, sim::CaptureKind kind,
+                         uint64_t descriptor) {
+    if (auto argument = dyn_cast<BlockArgument>(value);
+        argument && argument.getOwner() == &function.getBody().front())
+      if (DictionaryAttr attrs =
+              function.getArgAttrDict(argument.getArgNumber());
+          attrs &&
+          attrs.contains(sim::metadata::DescriptorRootType::getNameStr()))
+        return attrs;
+    return captureMetadata(builder, kind, descriptor);
+  };
   DictionaryAttr sourceAttrs;
   if (source) {
     auto sourceKind = isa<sim::NetType>(source.getType())
                           ? sim::CaptureKind::Net
                           : sim::CaptureKind::Storage;
-    sourceAttrs = captureMetadata(builder, sourceKind, sourceDescriptor);
+    sourceAttrs = signalAttrs(source, sourceKind, sourceDescriptor);
   }
-  DictionaryAttr clockAttrs =
-      captureMetadata(builder, clockKind, clockDescriptor);
+  DictionaryAttr clockAttrs = signalAttrs(clock, clockKind, clockDescriptor);
   auto captureAttrs = [&](Value value) -> FailureOr<DictionaryAttr> {
     if (source && value == source)
       return sourceAttrs;
@@ -3123,23 +3135,34 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
     conditionPlan = std::move(*condition);
   }
 
-  auto captureKey = [&](DictionaryAttr attrs) {
+  auto captureKey = [&](DictionaryAttr attrs, Type type) {
     auto kind = cast<sim::CaptureKindAttr>(
         attrs.get(sim::metadata::CaptureKind::getNameStr()));
     auto descriptor =
         attrs.getAs<IntegerAttr>(sim::metadata::DescriptorId::getNameStr());
-    return (Twine(static_cast<uint32_t>(kind.getValue())) + ":" +
-            Twine(descriptor.getValue().getZExtValue()))
-        .str();
+    std::string key = (Twine(static_cast<uint32_t>(kind.getValue())) + ":" +
+                       Twine(descriptor.getValue().getZExtValue()))
+                          .str();
+    // Two views of one descriptor are two signals.
+    if (attrs.contains(sim::metadata::DescriptorRootType::getNameStr())) {
+      llvm::raw_string_ostream stream(key);
+      stream << ":" << type;
+      for (StringRef name : {sim::metadata::DescriptorLow::getNameStr(),
+                             sim::metadata::DescriptorIndices::getNameStr(),
+                             sim::metadata::DescriptorPackedLow::getNameStr()})
+        stream << ":" << attrs.get(name);
+    }
+    return key;
   };
   // A net and a variable of one descriptor are two signals.
   std::string sourceIdentity;
   if (source)
-    sourceIdentity = captureKey(sourceAttrs);
+    sourceIdentity = captureKey(sourceAttrs, source.getType());
   if (sourcePlan) {
     sourceIdentity = sourcePlan->evaluator.getValue().str();
-    for (DictionaryAttr attrs : sourcePlan->valueAttrs)
-      sourceIdentity += (Twine("|") + captureKey(attrs)).str();
+    for (auto [value, attrs] :
+         llvm::zip_equal(sourcePlan->values, sourcePlan->valueAttrs))
+      sourceIdentity += (Twine("|") + captureKey(attrs, value.getType())).str();
   }
 
   uint64_t delayedSiteID = 0;
@@ -3358,18 +3381,18 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
                                 ? (Twine("skew:") + Twine(skewTicks)).str()
                                 : "zero";
   std::string key = (Twine("clocking-input|") + sourceIdentity + "|" +
-                     captureKey(clockAttrs) + "|" +
+                     captureKey(clockAttrs, clock.getType()) + "|" +
                      Twine(static_cast<uint32_t>(edge)) + "|" + samplingKey)
                         .str();
   DictionaryAttr skewClockAttrs;
   if (skewEdge) {
-    skewClockAttrs =
-        captureMetadata(builder,
-                        isa<sim::NetType>(skewEdge->clock.getType())
-                            ? sim::CaptureKind::Net
-                            : sim::CaptureKind::Storage,
-                        skewEdge->descriptor);
-    key += (Twine("|skew edge:") + captureKey(skewClockAttrs) + ":" +
+    skewClockAttrs = signalAttrs(skewEdge->clock,
+                                 isa<sim::NetType>(skewEdge->clock.getType())
+                                     ? sim::CaptureKind::Net
+                                     : sim::CaptureKind::Storage,
+                                 skewEdge->descriptor);
+    key += (Twine("|skew edge:") +
+            captureKey(skewClockAttrs, skewEdge->clock.getType()) + ":" +
             Twine(static_cast<uint32_t>(skewEdge->edge)))
                .str();
     if (skewEdge->bit)
@@ -3377,8 +3400,8 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
   }
   auto appendPlanKey = [&](StringRef name, const ObserverPlan &plan) {
     key += (Twine("|") + name + ":" + plan.evaluator.getValue()).str();
-    for (DictionaryAttr attrs : plan.valueAttrs)
-      key += (Twine("|") + captureKey(attrs)).str();
+    for (auto [value, attrs] : llvm::zip_equal(plan.values, plan.valueAttrs))
+      key += (Twine("|") + captureKey(attrs, value.getType())).str();
   };
   if (sourcePlan)
     appendPlanKey("source", *sourcePlan);

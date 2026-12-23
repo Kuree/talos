@@ -750,6 +750,14 @@ bool holdsEvent(::mlir::Type type);
 /// as part of a prepared class property initializer.
 void markPreparedInitializer(::mlir::Value value);
 
+/// Materializes the storage reference that an argument of type `type` with the
+/// capture metadata `attrs` stands for: a whole storage descriptor, or the
+/// member, element, or bits of one that a view names.
+::mlir::FailureOr<::mlir::Value>
+bindStorageCapture(::mlir::OpBuilder &builder, ::mlir::Location location,
+                   ::mlir::Type type, ::mlir::DictionaryAttr attrs,
+                   ::mlir::Value context);
+
 /// Argument metadata describing how an entry argument is bound.
 ::mlir::DictionaryAttr
 captureMetadata(::mlir::OpBuilder &builder, sim::CaptureKind kind,

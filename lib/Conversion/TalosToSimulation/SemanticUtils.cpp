@@ -3963,6 +3963,54 @@ void forEachCalleeCapture(Operation *call,
       visitAll(callee.getCaptures());
 }
 
+FailureOr<Value> bindStorageCapture(OpBuilder &builder, Location location,
+                                    Type type, DictionaryAttr attrs,
+                                    Value context) {
+  auto descriptor =
+      attrs.getAs<IntegerAttr>(sim::metadata::DescriptorId::getNameStr());
+  auto rootType =
+      attrs.getAs<TypeAttr>(sim::metadata::DescriptorRootType::getNameStr());
+  MLIRContext *mlirContext = builder.getContext();
+  Value storage =
+      sim::SimContextStorageOp::create(
+          builder, location,
+          rootType ? Type(sim::RefType::get(mlirContext, rootType.getValue()))
+                   : type,
+          context, descriptor)
+          .getResult();
+  if (!rootType)
+    return storage;
+  if (!attrs.getAs<IntegerAttr>(sim::metadata::DescriptorLow::getNameStr()))
+    return emitError(location)
+               << "view capture is missing its descriptor offset",
+           failure();
+  if (auto indices = attrs.getAs<DenseI64ArrayAttr>(
+          sim::metadata::DescriptorIndices::getNameStr())) {
+    auto aggregateType = attrs.getAs<TypeAttr>(
+        sim::metadata::DescriptorAggregateType::getNameStr());
+    if (!aggregateType)
+      return emitError(location)
+                 << "aggregate view capture is missing its result type",
+             failure();
+    storage = sim::SimRefSubelementOp::create(
+                  builder, location,
+                  sim::RefType::get(mlirContext, aggregateType.getValue()),
+                  storage, indices)
+                  .getResult();
+  }
+  if (storage.getType() == type)
+    return storage;
+  auto packedLow = attrs.getAs<IntegerAttr>(
+      sim::metadata::DescriptorPackedLow::getNameStr());
+  if (!packedLow)
+    return emitError(location)
+               << "packed view capture is missing its bit offset",
+           failure();
+  return sim::SimRefExtractOp::create(builder, location, type, storage,
+                                      packedLow)
+      .getResult();
+}
+
 DictionaryAttr captureMetadata(OpBuilder &builder, sim::CaptureKind kind,
                                std::optional<uint64_t> descriptorId) {
   SmallVector<NamedAttribute> values;

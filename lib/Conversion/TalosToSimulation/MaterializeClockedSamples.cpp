@@ -199,7 +199,7 @@ public:
     sim::SimFuncOp root;
     struct ClockingOutputTracker {
       Type type;
-      uint64_t descriptor;
+      DictionaryAttr capture;
       uint64_t width;
       sim::EdgeKind edge;
       Location location;
@@ -221,21 +221,37 @@ public:
         }
         // A query through a virtual interface may name the clock of any
         // instance; track each one from time zero (IEEE 1800-2023 14.16).
+        // Another clock may be a part of a variable that a modport expression
+        // names (25.5.4).
+        auto argument = dyn_cast<BlockArgument>(current.getClock());
+        DictionaryAttr view =
+            argument && argument.getOwner() == &function.getBody().front()
+                ? function.getArgAttrDict(argument.getArgNumber())
+                : DictionaryAttr{};
+        if (view &&
+            !view.contains(sim::metadata::DescriptorRootType::getNameStr()))
+          view = {};
+        OpBuilder attrBuilder(design.getContext());
         for (int64_t descriptor : current.getDescriptors()) {
+          DictionaryAttr capture =
+              view ? view
+                   : simlowering::captureMetadata(
+                         attrBuilder,
+                         isa<sim::NetType>(type) ? sim::CaptureKind::Net
+                                                 : sim::CaptureKind::Storage,
+                         descriptor);
           Attribute key = ArrayAttr::get(
               design.getContext(),
-              {TypeAttr::get(type),
-               IntegerAttr::get(IntegerType::get(design.getContext(), 64),
-                                descriptor),
+              {TypeAttr::get(type), capture,
                IntegerAttr::get(IntegerType::get(design.getContext(), 64),
                                 current.getWidth()),
                IntegerAttr::get(IntegerType::get(design.getContext(), 32),
                                 static_cast<uint32_t>(current.getEdge()))});
           if (!clockingOutputTrackerKeys.insert(key).second)
             continue;
-          clockingOutputTrackers.push_back(
-              {type, static_cast<uint64_t>(descriptor), current.getWidth(),
-               current.getEdge(), current.getLoc()});
+          clockingOutputTrackers.push_back({type, capture, current.getWidth(),
+                                            current.getEdge(),
+                                            current.getLoc()});
         }
       };
       function.walk(
@@ -273,14 +289,19 @@ public:
     Value context = root.getBody().front().getArgument(0);
     for (const ClockingOutputTracker &tracker : clockingOutputTrackers) {
       Value clock;
-      if (isa<sim::RefType>(tracker.type))
-        clock = sim::SimContextStorageOp::create(rootBuilder, tracker.location,
-                                                 tracker.type, context,
-                                                 tracker.descriptor);
-      else
-        clock = sim::SimContextNetOp::create(rootBuilder, tracker.location,
-                                             tracker.type, context,
-                                             tracker.descriptor);
+      if (isa<sim::RefType>(tracker.type)) {
+        FailureOr<Value> storage = simlowering::bindStorageCapture(
+            rootBuilder, tracker.location, tracker.type, tracker.capture,
+            context);
+        if (failed(storage))
+          return signalPassFailure();
+        clock = *storage;
+      } else {
+        clock = sim::SimContextNetOp::create(
+            rootBuilder, tracker.location, tracker.type, context,
+            tracker.capture.getAs<IntegerAttr>(
+                sim::metadata::DescriptorId::getNameStr()));
+      }
       sim::SimClockingOutputTrackOp::create(rootBuilder, tracker.location,
                                             clock, tracker.edge, tracker.width);
     }
@@ -387,8 +408,9 @@ public:
         Type type = sampler.getArgumentTypes()[index];
         Value value;
         if (kind && descriptor && kind.getValue() == sim::CaptureKind::Storage)
-          value = sim::SimContextStorageOp::create(
-              rootBuilder, sampler.getLoc(), type, context, descriptor);
+          value = simlowering::bindStorageCapture(rootBuilder, sampler.getLoc(),
+                                                  type, attrs, context)
+                      .value_or(Value{});
         else if (kind && descriptor && kind.getValue() == sim::CaptureKind::Net)
           value = sim::SimContextNetOp::create(rootBuilder, sampler.getLoc(),
                                                type, context, descriptor);

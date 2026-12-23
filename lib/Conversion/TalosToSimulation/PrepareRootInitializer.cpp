@@ -834,53 +834,11 @@ FailureOr<SmallVector<Value>> DesignPreparation::materializeRootOperands(
     Location loc = unit.function.getLoc();
     switch (kind.getValue()) {
     case sim::CaptureKind::Storage: {
-      auto rootTypeAttr = attrs.getAs<TypeAttr>(
-          sim::metadata::DescriptorRootType::getNameStr());
-      Type contextType =
-          rootTypeAttr
-              ? Type(sim::RefType::get(context, rootTypeAttr.getValue()))
-              : type;
-      Value storage = sim::SimContextStorageOp::create(
-                          bindingBuilder, loc, contextType, bindingContext,
-                          bindingBuilder.getI64IntegerAttr(id))
-                          .getResult();
-      if (rootTypeAttr) {
-        auto low = attrs.getAs<IntegerAttr>(
-            sim::metadata::DescriptorLow::getNameStr());
-        if (!low) {
-          unit.function.emitError()
-              << "view capture is missing its descriptor offset";
-          return failure();
-        }
-        if (auto indices = attrs.getAs<DenseI64ArrayAttr>(
-                sim::metadata::DescriptorIndices::getNameStr())) {
-          auto aggregateType = attrs.getAs<TypeAttr>(
-              sim::metadata::DescriptorAggregateType::getNameStr());
-          if (!aggregateType) {
-            unit.function.emitError()
-                << "aggregate view capture is missing its result type";
-            return failure();
-          }
-          Type resultType =
-              sim::RefType::get(context, aggregateType.getValue());
-          storage = sim::SimRefSubelementOp::create(
-                        bindingBuilder, loc, resultType, storage, indices)
-                        .getResult();
-        }
-        if (storage.getType() != type) {
-          auto packedLow = attrs.getAs<IntegerAttr>(
-              sim::metadata::DescriptorPackedLow::getNameStr());
-          if (!packedLow) {
-            unit.function.emitError()
-                << "packed view capture is missing its bit offset";
-            return failure();
-          }
-          storage = sim::SimRefExtractOp::create(bindingBuilder, loc, type,
-                                                 storage, packedLow)
-                        .getResult();
-        }
-      }
-      operands.push_back(storage);
+      FailureOr<Value> storage =
+          bindStorageCapture(bindingBuilder, loc, type, attrs, bindingContext);
+      if (failed(storage))
+        return failure();
+      operands.push_back(*storage);
       break;
     }
     case sim::CaptureKind::Net:
