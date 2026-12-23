@@ -42,11 +42,15 @@
 // CHECK: simulation.suspend.edge posedge {{.*}}resume_region = 8 : i32
 // CHECK: simulation.assert.sampled_read
 // CHECK: simulation.assert.clocked_sample_update
-// A drive issued after @(vif.cb) belongs to the current clocking event and does
-// not wait for another one.
+// A drive issued after @(vif.cb) belongs to the current clocking event, and does
+// not wait for another one, where the clock of the instance it drives has it.
 // CHECK-LABEL: simulation.func private @unit_0.$clocking_output.{{[0-9]+}}(
 // CHECK-SAME: home_region = 10 : i32
-// CHECK-NOT: simulation.suspend
+// CHECK: %[[CURRENT:.*]] = simulation.clocking_output.current posedge %arg2 width 1 descriptors [{{[0-9]+}}, {{[0-9]+}}]
+// CHECK-NEXT: cf.cond_br %[[CURRENT]], ^[[DRIVE:bb[0-9]+]], ^[[WAIT:bb[0-9]+]]
+// CHECK: ^[[WAIT]]:
+// CHECK-NEXT: simulation.suspend.edge posedge %arg2 to ^[[DRIVE]]
+// CHECK: ^[[DRIVE]]:
 // CHECK: simulation.nba.enqueue
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-DAG: simulation.context.storage %arg0{{\[}}[[SIGNAL]]{{\]}}

@@ -4638,9 +4638,15 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
            << "legacy clocking outputs with iff cannot use a distinct edge "
               "skew";
   sim::EdgeKind edge = static_cast<sim::EdgeKind>(selectedEdge);
-  std::optional<Value> currentOccurrence = getCurrentClockingOccurrence(
-      current, virtualInterface ? Value{} : clock,
-      static_cast<sim::EdgeKind>(baseSignalEdge), hasIff);
+  // The clocking block whose event resumed the process may belong to another
+  // instance than the one a virtual interface selects, and each handle is read
+  // when it is used, so only the runtime can tell whether they are the same.
+  std::optional<Value> currentOccurrence =
+      virtualInterface
+          ? std::nullopt
+          : getCurrentClockingOccurrence(
+                current, clock, static_cast<sim::EdgeKind>(baseSignalEdge),
+                hasIff);
   bool alwaysSynchronized = currentOccurrence && !*currentOccurrence;
   Value synchronizationPredicate =
       currentOccurrence ? *currentOccurrence : Value{};

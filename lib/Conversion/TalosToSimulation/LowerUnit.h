@@ -1482,8 +1482,8 @@ private:
   // which an event qualified by an iff does, because the plain control proves
   // nothing about the condition.
   std::optional<::mlir::Value>
-  getCurrentClockingOccurrence(::mlir::Block *block, ::mlir::Value clock = {},
-                               std::optional<sim::EdgeKind> edge = std::nullopt,
+  getCurrentClockingOccurrence(::mlir::Block *block, ::mlir::Value clock,
+                               sim::EdgeKind edge,
                                bool clockingBlockOnly = false) const;
   // Whether every path into `block` comes, without a suspension between, from
   // a plain event control on exactly `clock` and `edge` -- the clocking event

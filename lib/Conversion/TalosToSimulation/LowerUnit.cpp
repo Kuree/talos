@@ -766,24 +766,25 @@ static bool edgeImplies(sim::EdgeKind occurred, sim::EdgeKind expected) {
 
 std::optional<Value>
 UnitLowering::getCurrentClockingOccurrence(Block *block, Value clock,
-                                           std::optional<sim::EdgeKind> edge,
+                                           sim::EdgeKind edge,
                                            bool clockingBlockOnly) const {
-  return findClockingOccurrence(block, [&](const ClockingOccurrence
-                                               &occurrence) {
-    if (clock && occurrence.clock != clock)
-      return false;
-    // A clocking block event on the same clock is this clocking block's event
-    // too when its edge is one of this block's edges (IEEE 1800-2023 14.10,
-    // 14.16): an edge block's event at a posedge is not a negedge block's.
-    // An event names no edge: its occurrence is the event's.
-    if (occurrence.fromClockingBlock)
-      return !edge || isa<sim::EventType>(occurrence.clock.getType()) ||
-             edgeImplies(occurrence.edge, *edge);
-    // A plain event control names a signal, not a clocking block, so it stands
-    // in for the block's event only when it is the very same edge of the very
-    // same signal.
-    return !clockingBlockOnly && clock && edge && occurrence.edge == *edge;
-  });
+  return findClockingOccurrence(
+      block, [&](const ClockingOccurrence &occurrence) {
+        if (occurrence.clock != clock)
+          return false;
+        // A clocking block event on the same clock is this clocking block's
+        // event too when its edge is one of this block's edges (IEEE
+        // 1800-2023 14.10, 14.16): an edge block's event at a posedge is not a
+        // negedge block's. An event names no edge: its occurrence is the
+        // event's.
+        if (occurrence.fromClockingBlock)
+          return isa<sim::EventType>(clock.getType()) ||
+                 edgeImplies(occurrence.edge, edge);
+        // A plain event control names a signal, not a clocking block, so it
+        // stands in for the block's event only when it is the very same edge of
+        // the very same signal.
+        return !clockingBlockOnly && occurrence.edge == edge;
+      });
 }
 
 bool UnitLowering::isWokenByClockingEventOnly(Block *block, Value clock,
