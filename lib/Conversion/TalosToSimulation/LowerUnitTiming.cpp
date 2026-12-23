@@ -453,6 +453,51 @@ FailureOr<Value> UnitLowering::lowerWatchedHandle(Operation *expression,
   return handle;
 }
 
+sim::SimFuncOp
+UnitLowering::outlineObserver(std::string identity, StringRef debugName,
+                              TypeRange captures, Type resultType,
+                              ObserverResult resultKind, Location location) {
+  uint64_t codeUnitID = getOutlinedUseID(stableCodeUnitID(identity), identity);
+  uint64_t scopeID = getCodeUnit().scopeID;
+
+  OpBuilder outlineBuilder = getOutlineBuilder();
+  sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Observer,
+      outlineBuilder.getStringAttr(identity),
+      outlineBuilder.getStringAttr(debugName), outlineBuilder.getUnitAttr());
+  MLIRContext *context = function.getContext();
+  SmallVector<DictionaryAttr> argumentAttrs{
+      captureMetadata(outlineBuilder, sim::CaptureKind::Context)};
+  argumentAttrs.append(
+      captures.size(),
+      captureMetadata(outlineBuilder, sim::CaptureKind::Formal));
+  SmallVector<Type> inputs{sim::ContextType::get(context)};
+  llvm::append_range(inputs, captures);
+  SmallVector<NamedAttribute> attributes{
+      outlineBuilder.getNamedAttr("code_unit_id",
+                                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
+      outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+      outlineBuilder.getNamedAttr("home_region", function.getHomeRegionAttr()),
+      outlineBuilder.getNamedAttr("domain", function.getDomainAttr()),
+      sim::named<sim::metadata::HierarchicalName>(
+          outlineBuilder.getStringAttr(identity)),
+      sim::named<sim::metadata::ObserverResult>(
+          outlineBuilder.getI32IntegerAttr(static_cast<uint32_t>(resultKind))),
+      ::talos::schedule::named<::talos::schedule::Field::ObserverWidth>(
+          outlineBuilder.getI32IntegerAttr(
+              isa<FloatType>(resultType)
+                  ? resultType.getIntOrFloatBitWidth()
+                  : sim::getPackedWidth(resultType).value_or(1))),
+      ::talos::schedule::named<::talos::schedule::Field::ObserverFourState>(
+          outlineBuilder.getBoolAttr(isa<sim::LogicType>(resultType)))};
+  sim::SimFuncOp evaluator = sim::SimFuncOp::create(
+      outlineBuilder, location, identity,
+      FunctionType::get(context, inputs, TypeRange{resultType}),
+      sim::EntryKind::Observer, attributes, argumentAttrs);
+  SymbolTable::setSymbolVisibility(evaluator, SymbolTable::Visibility::Private);
+  return evaluator;
+}
+
 /// Outline an evaluator of `handle`, an event or the clock of a clocking block,
 /// which no expression of the event control `source` spells.
 FailureOr<Value> UnitLowering::bindHandlePrimary(Value handle, Type resultType,
@@ -467,41 +512,9 @@ FailureOr<Value> UnitLowering::bindHandlePrimary(Value handle, Type resultType,
   uint64_t node = nodeAttr.getValue().getZExtValue();
   std::string identity =
       (function.getSymName() + ".$clocking_event_primary." + Twine(node)).str();
-  uint64_t codeUnitID = getOutlinedUseID(stableCodeUnitID(identity), identity);
-  uint64_t scopeID = getCodeUnit().scopeID;
-
-  OpBuilder outlineBuilder = getOutlineBuilder();
-  sim::SimCodeUnitDeclOp::create(
-      outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Observer,
-      outlineBuilder.getStringAttr(identity),
-      outlineBuilder.getStringAttr("clocking event primary"),
-      outlineBuilder.getUnitAttr());
-  MLIRContext *context = function.getContext();
-  SmallVector<DictionaryAttr> argumentAttrs{
-      captureMetadata(outlineBuilder, sim::CaptureKind::Context),
-      captureMetadata(outlineBuilder, sim::CaptureKind::Formal)};
-  SmallVector<NamedAttribute> attributes{
-      outlineBuilder.getNamedAttr("code_unit_id",
-                                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
-      outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-      outlineBuilder.getNamedAttr("home_region", function.getHomeRegionAttr()),
-      outlineBuilder.getNamedAttr("domain", function.getDomainAttr()),
-      sim::named<sim::metadata::HierarchicalName>(
-          outlineBuilder.getStringAttr(identity)),
-      sim::named<sim::metadata::ObserverResult>(
-          outlineBuilder.getI32IntegerAttr(static_cast<uint32_t>(resultKind))),
-      ::talos::schedule::named<::talos::schedule::Field::ObserverWidth>(
-          outlineBuilder.getI32IntegerAttr(
-              sim::getPackedWidth(resultType).value_or(1))),
-      ::talos::schedule::named<::talos::schedule::Field::ObserverFourState>(
-          outlineBuilder.getBoolAttr(isa<sim::LogicType>(resultType)))};
-  sim::SimFuncOp evaluator = sim::SimFuncOp::create(
-      outlineBuilder, location, identity,
-      FunctionType::get(
-          context, TypeRange{sim::ContextType::get(context), handle.getType()},
-          TypeRange{resultType}),
-      sim::EntryKind::Observer, attributes, argumentAttrs);
-  SymbolTable::setSymbolVisibility(evaluator, SymbolTable::Visibility::Private);
+  sim::SimFuncOp evaluator =
+      outlineObserver(std::move(identity), "clocking event primary",
+                      handle.getType(), resultType, resultKind, location);
   OpBuilder evaluatorBuilder =
       OpBuilder::atBlockEnd(&evaluator.getBody().front());
   Value argument = evaluator.getBody().front().getArgument(1);
@@ -523,7 +536,8 @@ FailureOr<Value> UnitLowering::bindHandlePrimary(Value handle, Type resultType,
   sim::mark<sim::metadata::Lowered>(evaluator);
 
   return sim::SimObserverBindOp::create(
-             builder, location, sim::ObserverType::get(context, resultType),
+             builder, location,
+             sim::ObserverType::get(function.getContext(), resultType),
              evaluator.getSymName(), ValueRange{handle, handle}, uint32_t{1})
       .getResult();
 }
@@ -2406,7 +2420,13 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
                    << "an implicit event control cannot watch a ref argument "
                       "of a method; name it in an event expression",
                failure();
-      FailureOr<Value> watch = rematerializeManagedWatch(dependency);
+      // The wait comes before the statement, which may itself write what
+      // selects an element.
+      auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
+      FailureOr<Value> watch =
+          !managed || selectsSameObject(managed.getInput(), /*header=*/nullptr)
+              ? rematerializeImplicitWatch(dependency)
+              : rematerializeManagedWatch(dependency);
       if (failed(watch))
         return emitError(location)
                    << "implicit event dependency cannot be materialized at "

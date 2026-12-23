@@ -1234,6 +1234,25 @@ private:
   /// dependency is returned unchanged.
   ::mlir::FailureOr<::mlir::Value>
   rematerializeManagedWatch(::mlir::Value dependency);
+  /// Like rematerializeManagedWatch, for a wait that does not evaluate what it
+  /// waits for: an element read on another path is selected again by the value
+  /// that its index has now.
+  ::mlir::FailureOr<::mlir::Value>
+  rematerializeImplicitWatch(::mlir::Value dependency);
+  bool selectsElementsAgain = false;
+  /// Whether a wait finds the object that the process reads `watched` through
+  /// by selecting it again: no loop selects it, and nothing that selects it is
+  /// written in between. That is after the read for a wait after the body,
+  /// which goes back to `header`, and anywhere for one before the body, without
+  /// a header. A called subroutine that replaces a handle inside an object is
+  /// not seen.
+  bool selectsSameObject(::mlir::Value watched, ::mlir::Block *header);
+  /// Whether a nonblocking assignment of the process updates an object.
+  bool enqueuesManagedUpdate();
+  /// Wait for a change of any of `dependencies` or of what the process has
+  /// reported to read (reportManagedWatchWhereMade).
+  void emitReportedReadsWait(::mlir::ValueRange dependencies,
+                             ::mlir::Block *continuation);
   /// Whether `value` is available in the block being lowered.
   bool dominatesCurrent(::mlir::Value value);
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);
@@ -1541,6 +1560,11 @@ private:
   std::optional<TrackedClock>
   getTrackedVirtualClock(::mlir::Value clock, ::mlir::Operation *access,
                          sim::VirtualInterfaceType interface);
+  /// Declare an observer of `captures` that the caller gives a body.
+  sim::SimFuncOp
+  outlineObserver(std::string identity, ::llvm::StringRef debugName,
+                  ::mlir::TypeRange captures, ::mlir::Type resultType,
+                  ObserverResult resultKind, ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value> bindHandlePrimary(::mlir::Value handle,
                                                      ::mlir::Type resultType,
                                                      ObserverResult resultKind,
@@ -1908,6 +1932,8 @@ private:
   /// The variables of which a called function writes a part not known here,
   /// and whether it writes them with a nonblocking assignment.
   ::llvm::DenseMap<::mlir::Value, bool> calleePartWrites;
+  /// The variables that some subroutine called here writes.
+  ::llvm::DenseSet<::mlir::Value> calleeWrittenVariables;
   /// The variables that a call through a virtual interface updates whole with
   /// a nonblocking assignment if the handle selects their instance.
   ::llvm::SetVector<::mlir::Value> selectedNonblockingWrites;

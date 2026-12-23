@@ -432,6 +432,11 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, /*lvalue=*/false);
   const bool reportingCall = reportsCalleeReads(op);
+  if (auto written = sim::get<sim::metadata::CalleeWrittenCaptures>(op))
+    for (Attribute path : written)
+      for (const llvm::StringMap<Value> *captures : {&values, &lvalues})
+        if (Value capture = captures->lookup(cast<StringAttr>(path).getValue()))
+          calleeWrittenVariables.insert(capture);
   auto retainCallSite = [&](auto lowered) {
     if (auto site = sim::get<sim::metadata::VpiCallSite>(op))
       sim::set<sim::metadata::VpiCallSite>(lowered, site);

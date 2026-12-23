@@ -1820,37 +1820,32 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
       return failure();
     // A syntactic read may have occurred only on one short-circuit path.
     // Rebuilding it at the common wait point must not turn a skipped null
-    // property dereference into a runtime error. A null managed result,
-    // event or process contributes token zero and remains dormant until the
-    // enclosing field or declaration dependency changes.
+    // property dereference into a runtime error. The default value takes its
+    // place: a null managed result, event or process contributes token zero
+    // and remains dormant until the enclosing field or declaration dependency
+    // changes.
     Type loaded = load.getResult().getType();
-    if (sim::isManagedHandleType(loaded) ||
-        isa<sim::EventType, sim::ProcessType>(loaded)) {
-      if (auto field = (*reference).getDefiningOp<sim::SimClassFieldRefOp>()) {
-        Value isNull = sim::SimManagedIsNullOp::create(
-            builder, load.getLoc(), builder.getI1Type(), field.getObject());
-        Block *missing = addBlock();
-        Block *present = addBlock();
-        Block *ready = addBlock();
-        ready->addArgument(load.getResult().getType(), load.getLoc());
-        cf::CondBranchOp::create(builder, load.getLoc(), isNull, missing,
-                                 ValueRange{}, present, ValueRange{});
-        setCurrent(missing);
-        Value null =
-            isa<sim::EventType>(loaded)
-                ? sim::SimEventNullOp::create(builder, load.getLoc(), loaded)
-                      .getResult()
-                : createDefaultValue(builder, load.getLoc(), loaded);
-        if (!null)
-          return failure();
-        cf::BranchOp::create(builder, load.getLoc(), ready, ValueRange{null});
-        setCurrent(present);
-        Value loaded = sim::SimManagedLoadOp::create(
-            builder, load.getLoc(), load.getResult().getType(), *reference);
-        cf::BranchOp::create(builder, load.getLoc(), ready, ValueRange{loaded});
-        setCurrent(ready);
-        return ready->getArgument(0);
-      }
+    if (auto field = (*reference).getDefiningOp<sim::SimClassFieldRefOp>()) {
+      Value null =
+          isa<sim::EventType>(loaded)
+              ? sim::SimEventNullOp::create(builder, load.getLoc(), loaded)
+                    .getResult()
+              : createDefaultValue(builder, load.getLoc(), loaded);
+      if (!null)
+        return failure();
+      Value isNull = sim::SimManagedIsNullOp::create(
+          builder, load.getLoc(), builder.getI1Type(), field.getObject());
+      Block *present = addBlock();
+      Block *ready = addBlock();
+      ready->addArgument(loaded, load.getLoc());
+      cf::CondBranchOp::create(builder, load.getLoc(), isNull, ready,
+                               ValueRange{null}, present, ValueRange{});
+      setCurrent(present);
+      Value value = sim::SimManagedLoadOp::create(builder, load.getLoc(),
+                                                  loaded, *reference);
+      cf::BranchOp::create(builder, load.getLoc(), ready, ValueRange{value});
+      setCurrent(ready);
+      return ready->getArgument(0);
     }
     return sim::SimManagedLoadOp::create(builder, load.getLoc(),
                                          load.getResult().getType(), *reference)
@@ -1890,7 +1885,19 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
   }
   if (dominatesCurrent(value))
     return value;
-  return failure();
+  Operation *source = value.getDefiningOp();
+  if (!selectsElementsAgain || !source || source->getNumRegions() ||
+      source->getNumResults() != 1 ||
+      !(isMemoryEffectFree(source) || isa<sim::SimContainerReadOp>(source)))
+    return failure();
+  IRMapping mapping;
+  for (Value operand : source->getOperands()) {
+    FailureOr<Value> input = rematerializeManagedInput(operand);
+    if (failed(input))
+      return failure();
+    mapping.map(operand, *input);
+  }
+  return builder.clone(*source, mapping)->getResult(0);
 }
 
 bool UnitLowering::dominatesCurrent(Value value) {
@@ -1910,6 +1917,129 @@ FailureOr<Value> UnitLowering::rematerializeManagedWatch(Value dependency) {
                                         watch.getResult().getType(), *input,
                                         watch.getKind())
       .getResult();
+}
+
+FailureOr<Value> UnitLowering::rematerializeImplicitWatch(Value dependency) {
+  llvm::SaveAndRestore<bool> selects(selectsElementsAgain, true);
+  return rematerializeManagedWatch(dependency);
+}
+
+bool UnitLowering::selectsSameObject(Value watched, Block *header) {
+  // Whether an operation that `writes` may run between `read` and the wait.
+  auto followed = [&](Operation *read, function_ref<bool(Operation *)> writes) {
+    if (!header)
+      return function
+          .walk([&](Operation *operation) {
+            return writes(operation) ? WalkResult::interrupt()
+                                     : WalkResult::advance();
+          })
+          .wasInterrupted();
+    for (Operation *next = read->getNextNode(); next;
+         next = next->getNextNode())
+      if (writes(next))
+        return true;
+    llvm::SmallPtrSet<Block *, 16> visited{header};
+    SmallVector<Block *> pending(read->getBlock()->getSuccessors());
+    while (!pending.empty()) {
+      Block *block = pending.pop_back_val();
+      if (!visited.insert(block).second)
+        continue;
+      if (llvm::any_of(
+              *block, [&](Operation &operation) { return writes(&operation); }))
+        return true;
+      llvm::append_range(pending, block->getSuccessors());
+    }
+    return false;
+  };
+  auto calls = [](Operation *operation) {
+    return isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimClassDirectCallOp,
+               sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp>(
+        operation);
+  };
+  SmallVector<Value> pending{watched};
+  llvm::DenseSet<Value> visited;
+  bool throughObject = false, same = true;
+  while (!pending.empty()) {
+    Value source = getStoredElement(pending.pop_back_val());
+    if (!visited.insert(source).second)
+      continue;
+    Operation *operation = source.getDefiningOp();
+    if (!operation) {
+      // A loop variable has its last value at the wait.
+      same &= cast<BlockArgument>(source).getOwner()->isEntryBlock();
+      continue;
+    }
+    if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
+      Value root = getReferenceWindow(load.getReference()).root;
+      bool calleesWrite = calleeWrittenVariables.contains(root);
+      same &= !followed(load, [&](Operation *next) {
+        return (calleesWrite && calls(next)) ||
+               (!isa<sim::SimRefLoadOp>(next) && !isMemoryEffectFree(next) &&
+                llvm::any_of(next->getOperands(), [&](Value to) {
+                  return isa<sim::RefType>(to.getType()) &&
+                         getReferenceWindow(to).root == root;
+                }));
+      });
+    } else if (isa<sim::SimManagedLoadOp>(operation)) {
+      // Another handle may name the object, so any store to an object counts.
+      same &= !followed(operation, [&](Operation *next) {
+        return !isa<sim::SimManagedLoadOp, sim::SimManagedWatchOp>(next) &&
+               !isMemoryEffectFree(next) &&
+               llvm::any_of(next->getOperandTypes(),
+                            llvm::IsaPred<sim::ManagedRefType>);
+      });
+    } else if (isa<sim::SimContainerReadOp, sim::SimAssocReadOp>(operation)) {
+      // A wait after the body does not follow the elements that are written.
+      same &= !header && !followed(operation, [](Operation *next) {
+        return hasEffect<MemoryEffects::Write>(next) &&
+               llvm::any_of(next->getOperandTypes(),
+                            llvm::IsaPred<sim::QueueType, sim::DynamicArrayType,
+                                          sim::AssocArrayType>);
+      });
+    }
+    throughObject |= isa<sim::SimClassFieldRefOp>(operation);
+    llvm::append_range(pending, operation->getOperands());
+  }
+  return !throughObject || same;
+}
+
+bool UnitLowering::enqueuesManagedUpdate() {
+  return function
+      .walk([](Operation *operation) {
+        return isa<sim::SimManagedNBAEnqueueOp,
+                   sim::SimManagedNBAEnqueueMaskedOp,
+                   sim::SimReferencePathNBAEnqueueOp>(operation)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
+void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
+                                         Block *continuation) {
+  Location location = function.getLoc();
+  SmallVector<Value> watched(dependencies);
+  watched.push_back(sim::SimManagedWatchNullOp::create(builder, location));
+  // The runtime evaluates the observer when something it depends on changes,
+  // and each such change resumes the process.
+  Type changed = builder.getI1Type();
+  sim::SimFuncOp evaluator =
+      outlineObserver((function.getSymName() + ".$reported_reads").str(),
+                      "implicit sensitivity", TypeRange{}, changed,
+                      ObserverResult::Value, location);
+  OpBuilder body = OpBuilder::atBlockEnd(&evaluator.getBody().front());
+  Value resumes = arith::ConstantIntOp::create(body, location, 1, 1);
+  sim::SimReturnOp::create(body, location, ValueRange{resumes});
+  sim::mark<sim::metadata::Lowered>(evaluator);
+  SmallVector<Value> waited{sim::SimObserverBindOp::create(
+      builder, location, sim::ObserverType::get(function.getContext(), changed),
+      evaluator.getSymName(), watched, 0)};
+  waited.push_back(arith::ConstantIntOp::create(builder, location, 0, 1));
+  SmallVector<int32_t> edges{static_cast<int32_t>(sim::EdgeKind::Change)};
+  SmallVector<int32_t> conditions{-1};
+  sim::SimSuspendObserveOp::create(builder, location, waited, 0, edges,
+                                   conditions, schedule::ContinuationSiteAttr{},
+                                   sim::EventRegionAttr{}, continuation);
 }
 
 void UnitLowering::recordObjectPropertyReads(Value object, Location location) {
@@ -9133,11 +9263,26 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   // Two reads of one dynamic array each watch it: wait on it once.
   Block *waitBlock = current;
   Operation *waitStart = current->empty() ? nullptr : &current->back();
+  // The wait for reported reads does not tell the process's own nonblocking
+  // updates of objects from others (9.2.2.2.1).
+  bool updatesObjects = enqueuesManagedUpdate();
+  bool waitsForReports = false;
   for (Value dependency : implicitProcessDependencies) {
     auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
     if (!managed || writtenWhole(managed) || writtenProperty(managed))
       continue;
-    FailureOr<Value> watch = rematerializeManagedWatch(dependency);
+    // The wait selects the object again. Where that may give another one than
+    // the process read, the process reports its reads instead.
+    bool selectsSame = !excludesWrittenSensitivity ||
+                       selectsSameObject(managed.getInput(), loopHeader);
+    if (!selectsSame && !updatesObjects) {
+      reportManagedWatchWhereMade(dependency, loopHeader, nullptr);
+      waitsForReports = true;
+      continue;
+    }
+    FailureOr<Value> watch = selectsSame
+                                 ? rematerializeImplicitWatch(dependency)
+                                 : rematerializeManagedWatch(dependency);
     if (failed(watch)) {
       function.emitError()
           << "implicit managed dependency cannot be rematerialized at its "
@@ -9179,6 +9324,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       watched.insert(value);
     }
     sensitivity = std::move(watched);
+  }
+  if (waitsForReports) {
+    emitReportedReadsWait(sensitivity.getArrayRef(), loopHeader);
+    return success();
   }
   if (sensitivity.empty()) {
     if (entryKind == sim::EntryKind::Continuous ||
