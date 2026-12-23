@@ -50,6 +50,12 @@ inline constexpr ::mlir::StringLiteral localScopeAttrName = "local_scope";
 inline constexpr ::mlir::StringLiteral randomizedObjectAttrName =
     "randomized_object";
 
+/// Mark of a member access in a constraint whose receiver has been compared
+/// with the random objects of the call: the path of the object that it is equal
+/// to, or a unit attribute when it is none of them.
+inline constexpr ::mlir::StringLiteral comparedObjectAttrName =
+    "compared_object";
+
 inline constexpr ::mlir::StringLiteral readMemEnumKeyValuesAttrName =
     "readmem_enum_key_values";
 inline constexpr ::mlir::StringLiteral readMemEnumElementValuesAttrName =

@@ -2528,6 +2528,11 @@ bool DesignPreparation::freezeRandomizeContract(
                     : semanticSymbols.end();
     if (leaf == semanticSymbols.end())
       return std::nullopt;
+    if (Attribute compared = expression->getAttr(comparedObjectAttrName)) {
+      if (auto path = dyn_cast<ArrayAttr>(compared))
+        return std::make_pair(leaf->second, path);
+      return std::nullopt;
+    }
     SmallVector<Attribute> reversedFields;
     Operation *address = operands.front();
     Operation *rootSource = nullptr;
@@ -2774,6 +2779,29 @@ bool DesignPreparation::freezeRandomizeContract(
       if (llvm::is_contained(plan.globalConstraintIndices, value))
         return &plan;
     return nullptr;
+  };
+  // Let `expression` be, or read from, the object of `plan`.
+  auto nameRandomObject = [&](Operation *expression,
+                              const NestedObjectPlan &plan) {
+    sim::set<sim::metadata::RandomNestedStateField>(expression,
+                                                    plan.slot.field);
+    if (auto element = plan.slot.element)
+      sim::set<sim::metadata::RandomNestedStateElement>(expression, element);
+    sim::set<sim::metadata::RandomNestedStateConcreteType>(
+        expression, TypeAttr::get(plan.concreteType));
+    sim::set<sim::metadata::RandomNestedStateStorageType>(
+        expression, TypeAttr::get(plan.storageType));
+    if (plan.nestedObjectPath.empty())
+      return;
+    SmallVector<Attribute> path;
+    for (const RandomObjectPathElement &element : plan.nestedObjectPath)
+      path.push_back(sim::RandomObjectStepAttr::get(
+          context, element.slot.field,
+          cast<sim::ClassHandleType>(element.storageType),
+          cast<sim::ClassHandleType>(element.concreteType), std::nullopt,
+          element.slot.element));
+    sim::set<sim::metadata::RandomNestedStatePath>(expression,
+                                                   builder.getArrayAttr(path));
   };
   auto objectPathsEqual = [](ArrayRef<RandomObjectPathElement> lhs,
                              ArrayRef<RandomObjectPathElement> rhs) {
@@ -3616,6 +3644,116 @@ bool DesignPreparation::freezeRandomizeContract(
       }
     }
   }
+  // A handle that is not random can name an object of this call as well. The
+  // variables of that object are random whatever handle names it (18.5.8).
+  llvm::DenseSet<std::pair<Operation *, ArrayAttr>> randomObjectVariables;
+  for (const RandomProperty &property : properties)
+    if (!property.containerElementsOf)
+      randomObjectVariables.insert(
+          {property.source, getObjectFieldPath(property.nestedObjectSlot,
+                                               property.nestedObjectPath)});
+  // Whether random handles alone lead to an object, which may repeat a class.
+  auto namesPlannedObject = [&](ArrayAttr path) {
+    return path == rootObjectPath ||
+           llvm::any_of(
+               randomOwnerPaths,
+               [&](const auto &entry) { return entry.second == path; }) ||
+           llvm::any_of(
+               recursiveAliasGuards, [&](const RecursiveAliasGuard &guard) {
+                 ArrayRef<Attribute> repeated =
+                     getObjectFieldPath(guard.slot, guard.path).getValue();
+                 return path.getValue().take_front(repeated.size()) == repeated;
+               });
+  };
+  auto symbolOfMember = [&](Operation *member) -> Operation * {
+    auto reference = member->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    return reference ? semanticSymbols.lookup(reference.getLeafReference())
+                     : nullptr;
+  };
+  for (Operation *root : constraintRoots) {
+    randomValueOwner = getNestedConstraintOwner(root);
+    SmallVector<std::pair<Operation *, Operation *>> reads;
+    root->walk([&](semantic::SVMemberAccessExpressionOp member) {
+      auto property = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
+          symbolOfMember(member));
+      if (!property ||
+          property.getLifetime() == semantic::SVVariableLifetime::Static)
+        return;
+      if (auto source = getMemberSourceAndOwner(member);
+          source &&
+          (readsNoObject(member) || namesPlannedObject(source->second)))
+        return;
+      // Take the selections inside the variable along, and size().
+      Operation *read = member;
+      while (isa<semantic::SVMemberAccessExpressionOp,
+                 semantic::SVElementSelectExpressionOp,
+                 semantic::SVRangeSelectExpressionOp>(read->getParentOp()) &&
+             getChildren(read->getParentOp()).front() == read)
+        read = read->getParentOp();
+      if (auto call =
+              dyn_cast<semantic::SVCallExpressionOp>(read->getParentOp());
+          call && call.getIsSystemCall() && call.getCalleeName() == "size")
+        read = call;
+      auto type = read->getAttrOfType<TypeAttr>("semantic_type");
+      if (!type ||
+          !(getSemanticPackedWidth(type.getValue()) ||
+            isa<semantic::RealType, semantic::ShortRealType,
+                semantic::RealtimeType>(type.getValue())) ||
+          isa<semantic::SVSolveBeforeConstraintOp,
+              semantic::SVDisableSoftConstraintOp>(read->getParentOp()))
+        return;
+      reads.push_back({read, member});
+    });
+    // An inner read comes after the one that contains it.
+    for (auto [read, member] : llvm::reverse(reads)) {
+      Operation *source = symbolOfMember(member);
+      Operation *receiver = getChildren(member).front();
+      auto receiverType = receiver->getAttrOfType<TypeAttr>("semantic_type");
+      auto handle =
+          receiverType
+              ? dyn_cast<semantic::ClassHandleType>(receiverType.getValue())
+              : semantic::ClassHandleType{};
+      auto receiverClass =
+          handle
+              ? semanticClasses.find(handle.getClassName().getLeafReference())
+              : semanticClasses.end();
+      if (receiverClass == semanticClasses.end())
+        continue;
+      SmallVector<ArrayAttr> paths;
+      SmallVector<NestedObjectPlan *> objects;
+      auto addObject = [&](ArrayRef<semantic::SVClassTypeOp> classes,
+                           ArrayAttr path, NestedObjectPlan *plan) {
+        if (!llvm::is_contained(classes, receiverClass->second) ||
+            !randomObjectVariables.contains({source, path}))
+          return;
+        paths.push_back(path);
+        objects.push_back(plan);
+      };
+      addObject(hierarchy, rootObjectPath, nullptr);
+      for (NestedObjectPlan &plan : nestedObjectPlans)
+        addObject(plan.hierarchy, randomOwnerPaths.lookup(&plan), &plan);
+      if (paths.empty())
+        continue;
+      auto createObject = [&](size_t index) -> Operation * {
+        OperationState state(
+            read->getLoc(),
+            semantic::SVNamedValueExpressionOp::getOperationName());
+        state.addAttribute("node_id", read->getAttr("node_id"));
+        state.addAttribute("is_signed", builder.getBoolAttr(false));
+        state.addAttribute("referenced_symbol", handle.getClassName());
+        state.addAttribute("referenced_path", builder.getStringAttr(""));
+        state.addAttribute("semantic_type", receiverType);
+        state.addRegion()->push_back(new Block());
+        Operation *object = Operation::create(state);
+        if (objects[index])
+          nameRandomObject(object, *objects[index]);
+        else
+          object->setAttr(randomizedObjectAttrName, builder.getUnitAttr());
+        return object;
+      };
+      selectRandomObject(read, member, paths, createObject, builder);
+    }
+  }
   // A constraint may read a variable through a handle that repeats a class, as
   // in next.v > v. Plan that variable for the object at the handle too, so that
   // the comparison of the identities of objects decides which one it is: the
@@ -3681,6 +3819,7 @@ bool DesignPreparation::freezeRandomizeContract(
       if (source == semanticSymbols.end() ||
           !nestedRandomSources.contains(source->second) ||
           getNestedMemberIndex(expression) || readsNoObject(expression) ||
+          expression->hasAttr(comparedObjectAttrName) ||
           (!isa<semantic::SVMemberAccessExpressionOp>(expression) &&
            getRandomPropertyIndex(source->second)))
         return;
@@ -4273,26 +4412,7 @@ bool DesignPreparation::freezeRandomizeContract(
                        semantic::SVVariableLifetime::Static &&
                    llvm::is_contained(frozenNestedOwner->hierarchy,
                                       getOwningClass(property))))) {
-        sim::set<sim::metadata::RandomNestedStateField>(
-            nested, frozenNestedOwner->slot.field);
-        if (auto element = frozenNestedOwner->slot.element)
-          sim::set<sim::metadata::RandomNestedStateElement>(nested, element);
-        sim::set<sim::metadata::RandomNestedStateConcreteType>(
-            nested, TypeAttr::get(frozenNestedOwner->concreteType));
-        sim::set<sim::metadata::RandomNestedStateStorageType>(
-            nested, TypeAttr::get(frozenNestedOwner->storageType));
-        if (!frozenNestedOwner->nestedObjectPath.empty()) {
-          SmallVector<Attribute> path;
-          for (const RandomObjectPathElement &element :
-               frozenNestedOwner->nestedObjectPath)
-            path.push_back(sim::RandomObjectStepAttr::get(
-                context, element.slot.field,
-                cast<sim::ClassHandleType>(element.storageType),
-                cast<sim::ClassHandleType>(element.concreteType), std::nullopt,
-                element.slot.element));
-          sim::set<sim::metadata::RandomNestedStatePath>(
-              nested, builder.getArrayAttr(path));
-        }
+        nameRandomObject(nested, *frozenNestedOwner);
       }
       if (isa<semantic::SVParameterSymbolOp, semantic::SVEnumValueSymbolOp,
               semantic::SVSpecparamSymbolOp>(symbol->second))

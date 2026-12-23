@@ -10,6 +10,7 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
 #include <cmath>
@@ -2007,6 +2008,84 @@ LogicalResult expandRandomObjectSelections(
     read->getBlock()->getOperations().insert(read->getIterator(), selected);
     read->erase();
   }
+}
+
+void selectRandomObject(Operation *read, Operation *member,
+                        ArrayRef<ArrayAttr> paths,
+                        function_ref<Operation *(size_t)> createObject,
+                        Builder &builder) {
+  MLIRContext *context = builder.getContext();
+  Location location = read->getLoc();
+  Attribute nodeID = read->getAttr("node_id");
+  auto typed = [&](TypeAttr type, SmallVector<NamedAttribute> attributes = {}) {
+    attributes.push_back(builder.getNamedAttr("semantic_type", type));
+    attributes.push_back(builder.getNamedAttr(
+        "is_signed",
+        builder.getBoolAttr(isSignedSemanticType(type.getValue()))));
+    return attributes;
+  };
+  TypeAttr readType = read->getAttrOfType<TypeAttr>("semantic_type");
+  TypeAttr bitType = TypeAttr::get(semantic::IntegralType::get(
+      context, 1, false, false, 0, 0, semantic::SVIntegralFlavor::Bit));
+  auto readObject = [&](Attribute object) {
+    IRMapping mapping;
+    Operation *arm = read->clone(mapping);
+    mapping.lookup(member)->setAttr(comparedObjectAttrName, object);
+    return arm;
+  };
+  SmallVector<Attribute> objects;
+  for (size_t index = 0; index != paths.size(); ++index) {
+    Operation *object = createObject(index);
+    // Reads at different places share the evaluation of an object.
+    NamedAttrList attributes(object->getAttrDictionary());
+    attributes.set("node_id", builder.getI64IntegerAttr(0));
+    objects.push_back(attributes.getDictionary(context));
+    object->destroy();
+  }
+  ArrayAttr searched = builder.getArrayAttr(objects);
+  // Whether the handle names one of the objects, or a bit of the position of
+  // that object.
+  auto findObject = [&](std::optional<unsigned> bit) {
+    SmallVector<NamedAttribute> attributes{
+        builder.getNamedAttr("item_count", builder.getI64IntegerAttr(0)),
+        sim::named<sim::metadata::RandomObjectIndex>(searched)};
+    if (bit)
+      attributes.push_back(sim::named<sim::metadata::RandomObjectIndexBit>(
+          builder.getI32IntegerAttr(*bit)));
+    return create(semantic::SVInsideExpressionOp::getOperationName(), location,
+                  nodeID, typed(bitType, std::move(attributes)),
+                  {getChildren(member).front()->clone()});
+  };
+  auto select = [&](Operation *condition, Operation *yes, Operation *no) {
+    return create(
+        semantic::SVConditionalExpressionOp::getOperationName(), location,
+        nodeID,
+        typed(readType,
+              {builder.getNamedAttr("condition_count",
+                                    builder.getI64IntegerAttr(1)),
+               builder.getNamedAttr("condition_pattern_flags",
+                                    builder.getDenseI64ArrayAttr({0}))}),
+        {condition, yes, no});
+  };
+  // Decide the bits of the position from the highest one, so that all reads
+  // through a handle share a few conditions.
+  std::function<Operation *(size_t, unsigned)> readAny =
+      [&](size_t begin, unsigned bits) -> Operation * {
+    if (bits == 0)
+      return readObject(paths[begin]);
+    size_t middle = begin + (size_t{1} << (bits - 1));
+    Operation *low = readAny(begin, bits - 1);
+    return middle < paths.size()
+               ? select(findObject(bits - 1), readAny(middle, bits - 1), low)
+               : low;
+  };
+  Operation *random = readAny(0, llvm::Log2_64_Ceil(paths.size()));
+  if (paths.size() != 1)
+    sim::mark<sim::metadata::RandomObjectRead>(random);
+  Operation *selected = select(findObject(std::nullopt), random,
+                               readObject(builder.getUnitAttr()));
+  read->getBlock()->getOperations().insert(read->getIterator(), selected);
+  read->erase();
 }
 
 void replaceInvalidRandomContainerReads(

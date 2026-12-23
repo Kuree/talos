@@ -178,6 +178,18 @@ mlir::LogicalResult expandRandomObjectSelections(
     llvm::function_ref<std::optional<llvm::APSInt>(mlir::Operation *)> evaluate,
     mlir::Builder &builder);
 
+/// Replace `read`, which reads a variable through the class handle expression
+/// of the member access `member`, by a selection among the random objects at
+/// `paths` with the index of the one that the handle names. Each arm reads the
+/// random variable of one object, and the last one, for a handle that names
+/// none of them, reads a state variable. `createObject` creates an expression
+/// for the object at an index.
+void selectRandomObject(
+    mlir::Operation *read, mlir::Operation *member,
+    llvm::ArrayRef<mlir::ArrayAttr> paths,
+    llvm::function_ref<mlir::Operation *(size_t)> createObject,
+    mlir::Builder &builder);
+
 } // namespace talos::simlowering
 
 #endif

@@ -17,6 +17,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -87,6 +88,33 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   FailureOr<Type> resultType = getNormalizedSemanticType(expression);
   if (failed(resultType))
     return failure();
+  if (sim::has<sim::metadata::RandomObjectIndex>(expression)) {
+    auto object = randomObjectPosition(expression);
+    if (failed(object))
+      return failure();
+    SafeConstraintValue safe = object->handle;
+    safe.value = object->found;
+    if (auto bit = sim::get<sim::metadata::RandomObjectIndexBit>(expression)) {
+      Value position = object->position;
+      if (int64_t shift = bit.getInt())
+        position = arith::ShRUIOp::create(
+            builder, location, position,
+            arith::ConstantOp::create(builder, location,
+                                      builder.getI32IntegerAttr(shift)));
+      safe.value = arith::TruncIOp::create(builder, location,
+                                           builder.getI1Type(), position);
+    }
+    if (stateKey && freezeSafeStateValues)
+      stateValues[stateKey] = safe;
+    return safe;
+  }
+  if (sim::has<sim::metadata::RandomObjectRead>(expression) && !graphNode) {
+    auto read = readRandomObject(expression, *resultType);
+    if (failed(read))
+      return failure();
+    if (*read)
+      return **read;
+  }
   // One that is read through a handle or an index can fail like any operand.
   if (!candidate && isa<sim::DynamicArrayType, sim::QueueType>(*resultType) &&
       isa<semantic::SVNamedValueExpressionOp>(expression)) {
@@ -146,6 +174,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       auto savedArithmetic = std::move(safeArithmeticValues);
       auto savedRawArithmetic = std::move(safeRawArithmeticValues);
       auto savedInputMasks = std::move(argumentInputMasks);
+      auto savedPositions = std::move(randomObjectPositions);
       size_t savedGuardPrefixes = emittedNativeGuardPrefixes.size();
       evaluatingNativeCalls.insert(expression);
       auto restore = llvm::scope_exit([&] {
@@ -154,6 +183,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         safeArithmeticValues = std::move(savedArithmetic);
         safeRawArithmeticValues = std::move(savedRawArithmetic);
         argumentInputMasks = std::move(savedInputMasks);
+        randomObjectPositions = std::move(savedPositions);
         // Existing prefixes dominate this branch. Prefixes first emitted
         // inside it must not escape to a sibling call or a later root.
         while (emittedNativeGuardPrefixes.size() > savedGuardPrefixes)
@@ -994,6 +1024,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         clauseErrors = sim::SimRefLoadOp::create(builder, location, cell);
       return value;
     };
+    auto canSelect = [](Type type) {
+      return isa<FloatType>(type) || sim::getPackedScalarType(type);
+    };
     auto lowerUncachedExpression = [&]() -> FailureOr<Value> {
       SmallVector<std::pair<Operation *, Value>> references;
       auto restore = llvm::scope_exit([&] {
@@ -1039,6 +1072,32 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       auto method = dyn_cast<semantic::SVCallExpressionOp>(expression);
       if (method && method.getHasIteratorExpression())
         return lowerReduction(method);
+      // The operands are evaluated already, so that a two-state condition only
+      // selects one of them.
+      if (auto conditional =
+              dyn_cast<semantic::SVConditionalExpressionOp>(expression);
+          conditional && conditional.getConditionCount() == 1 &&
+          conditional.getConditionPatternFlags() == ArrayRef<int64_t>{0} &&
+          safeValues.size() == 3 && canSelect(*resultType) &&
+          isa_and_nonnull<IntegerType>(
+              sim::getPackedScalarType(safeValues[0].value.getType()))) {
+        auto condition = unit.truthValue(safeValues[0].value, location);
+        SmallVector<Value, 2> arms;
+        for (size_t arm : {1, 2}) {
+          auto value =
+              unit.convert(safeValues[arm].value, *resultType,
+                           UnitLowering::isSignedNode(inputs[arm]), location,
+                           UnitLowering::isSignedNode(expression));
+          if (failed(value))
+            return failure();
+          arms.push_back(*value);
+        }
+        if (failed(condition))
+          return failure();
+        return arith::SelectOp::create(builder, location, *condition, arms[0],
+                                       arms[1])
+            .getResult();
+      }
       return unit.lowerExpression(expression);
     };
     auto lowerEvaluatedExpression = [&]() -> FailureOr<Value> {
@@ -1115,8 +1174,10 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       Block *invalid = unit.addBlock();
       Block *done = unit.addBlock();
       result = done->addArgument(*resultType, location);
-      cf::CondBranchOp::create(builder, location, evaluate, read, ValueRange{},
-                               invalid, ValueRange{});
+      Block *entry = current;
+      auto enter =
+          cf::CondBranchOp::create(builder, location, evaluate, read,
+                                   ValueRange{}, invalid, ValueRange{});
       unit.setCurrent(invalid);
       Value dummy = createDefaultValue(builder, location, *resultType);
       auto skip =
@@ -1125,19 +1186,39 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       FailureOr<Value> lowered = lowerEvaluatedExpression();
       if (failed(lowered))
         return failure();
-      auto leave =
-          cf::BranchOp::create(builder, location, done, ValueRange{*lowered});
-      if (clauseErrors) {
-        Value readable = done->addArgument(builder.getI1Type(), location);
-        // Without the read, the operands already carry the error.
-        OpBuilder before(skip);
-        Value none = arith::ConstantOp::create(before, location,
-                                               before.getBoolAttr(true));
-        skip.getDestOperandsMutable().append(none);
-        leave.getDestOperandsMutable().append(clauseErrors);
-        clauseErrors = readable;
+      // A few operations that cannot fail need no branch around them.
+      constexpr size_t maxSpeculated = 8;
+      if (!clauseErrors && current == read && canSelect(*resultType) &&
+          llvm::hasNItemsOrLess(*read, maxSpeculated) &&
+          llvm::all_of(*read, [](Operation &op) { return isPure(&op); })) {
+        skip.erase();
+        enter.erase();
+        for (Block *block : {invalid, read}) {
+          entry->getOperations().splice(entry->end(), block->getOperations());
+          block->erase();
+        }
+        done->erase();
+        unit.setCurrent(entry);
+        // Nobody looks at a value whose operands are not valid, but a predicate
+        // must not hold then.
+        result = *lowered;
+        if (result.getType().isInteger(1))
+          result = guardAnd(evaluate, result);
+      } else {
+        auto leave =
+            cf::BranchOp::create(builder, location, done, ValueRange{*lowered});
+        if (clauseErrors) {
+          Value readable = done->addArgument(builder.getI1Type(), location);
+          // Without the read, the operands already carry the error.
+          OpBuilder before(skip);
+          Value none = arith::ConstantOp::create(before, location,
+                                                 before.getBoolAttr(true));
+          skip.getDestOperandsMutable().append(none);
+          leave.getDestOperandsMutable().append(clauseErrors);
+          clauseErrors = readable;
+        }
+        unit.setCurrent(done);
       }
-      unit.setCurrent(done);
       if (clauseErrors)
         requireSafeRead(clauseErrors);
     }
@@ -1250,6 +1331,150 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   if (graphNode)
     graphValues[expression] = safe;
   return safe;
+}
+
+FailureOr<RandomizeLowering::RandomObjectPosition>
+RandomizeLowering::randomObjectPosition(Operation *expression) {
+  auto objects = sim::get<sim::metadata::RandomObjectIndex>(expression);
+  Operation *source = getChildren(expression).front();
+  bool state = !dependsOnCandidate(source);
+  std::pair<Operation *, Attribute> key{arithmetic->canonical(source), objects};
+  if (state)
+    if (auto known = randomObjectPositions.find(key);
+        known != randomObjectPositions.end())
+      return known->second;
+  FailureOr<SafeConstraintValue> handle = safeConstraintValue(source);
+  if (failed(handle))
+    return failure();
+  auto constant = [&](int64_t value) -> Value {
+    return arith::ConstantOp::create(builder, location,
+                                     builder.getI32IntegerAttr(value));
+  };
+  Value identity = sim::SimClassIdOp::create(builder, location, handle->value);
+  Value position = constant(0);
+  Value found = guardConstant(false);
+  for (auto [index, attributes] : llvm::enumerate(objects)) {
+    OwningOpRef<Operation *> &object = randomObjectExpressions[attributes];
+    if (!object) {
+      OperationState state(
+          location, semantic::SVNamedValueExpressionOp::getOperationName());
+      state.addAttributes(cast<DictionaryAttr>(attributes).getValue());
+      state.addRegion()->push_back(new Block());
+      object = Operation::create(state);
+    }
+    FailureOr<SafeConstraintValue> value = safeConstraintValue(object.get());
+    if (failed(value))
+      return failure();
+    Value same = guardAnd(
+        value->valid,
+        arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, identity,
+            sim::SimClassIdOp::create(builder, location, value->value)));
+    found = guardOr(found, same);
+    if (index != 0)
+      position = arith::SelectOp::create(builder, location, same,
+                                         constant(index), position);
+  }
+  // An absent object is null, but a null handle names no object.
+  found = guardAnd(found,
+                   guardNot(sim::SimManagedIsNullOp::create(
+                       builder, location, builder.getI1Type(), handle->value)));
+  RandomObjectPosition result{position, found, *handle};
+  if (state && freezeSafeStateValues)
+    randomObjectPositions[key] = result;
+  return result;
+}
+
+FailureOr<std::optional<RandomizeLowering::SafeConstraintValue>>
+RandomizeLowering::readRandomObject(Operation *expression, Type resultType) {
+  std::optional<SafeConstraintValue> none;
+  auto bits =
+      dyn_cast_or_null<IntegerType>(sim::getPackedScalarType(resultType));
+  if (!bits || !candidateAssignment ||
+      !sourceFunctionArguments(expression).isZero())
+    return none;
+  // The arms for increasing positions, from the last one.
+  SmallVector<Operation *> arms, pending{expression};
+  Operation *condition = nullptr;
+  while (!pending.empty()) {
+    Operation *node = pending.pop_back_val();
+    SmallVector<Operation *> children = getChildren(node);
+    if (!isa<semantic::SVConditionalExpressionOp>(node) ||
+        !sim::has<sim::metadata::RandomObjectIndexBit>(children.front())) {
+      arms.push_back(node);
+      continue;
+    }
+    condition = children.front();
+    pending.push_back(children[2]);
+    pending.push_back(children[1]);
+  }
+  if (!condition || dependsOnCandidate(condition))
+    return none;
+  unsigned width = bits.getWidth();
+  SmallVector<uint64_t> offsets;
+  for (Operation *arm : llvm::reverse(arms)) {
+    auto offset = arithmeticBinding(arm);
+    if (failed(offset))
+      return failure();
+    FailureOr<Type> type = getNormalizedSemanticType(arm);
+    if (failed(type))
+      return failure();
+    if (!*offset || *type != resultType)
+      return none;
+    offsets.push_back(**offset);
+  }
+  auto object = randomObjectPosition(condition);
+  if (failed(object))
+    return failure();
+  auto constant = [&](uint64_t value) -> Value {
+    return arith::ConstantOp::create(builder, location,
+                                     builder.getI32IntegerAttr(value));
+  };
+  Value position = constant(offsets[0]);
+  uint64_t stride = offsets[1] - offsets[0];
+  bool regular = offsets[1] > offsets[0];
+  for (size_t index = 1; index != offsets.size(); ++index)
+    regular &= offsets[index] == offsets[index - 1] + stride;
+  if (regular)
+    position = arith::AddIOp::create(builder, location, position,
+                                     arith::MulIOp::create(builder, location,
+                                                           object->position,
+                                                           constant(stride)));
+  else
+    for (size_t index = 1; index != offsets.size(); ++index) {
+      Value named =
+          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                object->position, constant(index));
+      position = arith::SelectOp::create(builder, location, named,
+                                         constant(offsets[index]), position);
+    }
+  FailureOr<Value> converted =
+      unit.convert(position, assignmentType, false, location);
+  if (failed(converted))
+    return failure();
+  Value offset = *converted;
+  FailureOr<Value> payload = unit.convert(
+      arith::ShRUIOp::create(builder, location, candidateAssignment, offset)
+          .getResult(),
+      bits, false, location);
+  FailureOr<Value> value =
+      succeeded(payload) ? unit.convert(*payload, resultType, false, location)
+                         : payload;
+  if (failed(value))
+    return failure();
+  Value inputs = arith::ShLIOp::create(
+      builder, location,
+      constantAssignment(APInt::getLowBitsSet(assignmentWidth, width)), offset);
+  Value active = arith::AndIOp::create(
+      builder, location, nativeRemaining ? nativeRemaining : activeGuardBits,
+      inputs);
+  Value random =
+      arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne, active,
+                            constantAssignment64(0));
+  const SafeConstraintValue &handle = object->handle;
+  return std::optional<SafeConstraintValue>(SafeConstraintValue{
+      *value, handle.valid, guardAnd(handle.valid, random), inputs,
+      constantAssignment64(0), handle.errors, /*dynamicInputs=*/true});
 }
 
 FailureOr<Value>
@@ -1817,9 +2042,11 @@ LogicalResult RandomizeLowering::prepareGuards() {
     if (failed(candidates))
       return failure();
     randomizeCandidateValues = *candidates;
+    candidateAssignment = nativeCandidate;
   } else {
     for (const Property &property : planned)
       randomizeCandidateValues.push_back(property.currentValue);
+    candidateAssignment = currentAssignment;
   }
   uint64_t nextSoftPriority = 0;
   uint64_t nextDeclarationOrder = 0;

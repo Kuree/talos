@@ -565,9 +565,10 @@ UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
   }
   if (sim::has<sim::metadata::RandomNestedStateField>(op))
     return lowerNestedObjectValue(op, lvalue);
-  // Inside an inline constraint, thisObject is the randomized object.
-  if (enclosingThisObject && thisObject && !lvalue &&
-      op->hasAttr(randomizedObjectAttrName)) {
+  // Inside an inline constraint, thisObject is the randomized object. So it is
+  // for the expression without a path that a comparison with that object uses.
+  if ((enclosingThisObject || op.getReferencedPath().empty()) && thisObject &&
+      !lvalue && op->hasAttr(randomizedObjectAttrName)) {
     FailureOr<Type> type = getNormalizedSemanticType(op);
     if (failed(type))
       return failure();

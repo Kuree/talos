@@ -448,11 +448,13 @@ RandomizeLowering::emitForeachRows(Operation *root, Operation *target,
   auto savedArithmetic = emittedArithmeticValues;
   auto savedState = safeStateValues;
   auto savedRawState = safeRawStateValues;
+  auto savedPositions = randomObjectPositions;
   auto savedInputMasks = argumentInputMasks;
   auto restore = llvm::scope_exit([&] {
     emittedArithmeticValues = std::move(savedArithmetic);
     safeStateValues = std::move(savedState);
     safeRawStateValues = std::move(savedRawState);
+    randomObjectPositions = std::move(savedPositions);
     argumentInputMasks = std::move(savedInputMasks);
     activeRowLoop.reset();
   });

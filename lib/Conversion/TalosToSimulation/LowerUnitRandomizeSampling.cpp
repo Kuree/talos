@@ -18,6 +18,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <functional>
 #include <optional>
@@ -577,6 +578,7 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
     thisObject = receiver;
   }
   randomizeCandidateValues = *candidates;
+  llvm::SaveAndRestore candidateBits(candidateAssignment, assignment);
 
   Value softSatisfied;
   if (hasSoftConstraint)

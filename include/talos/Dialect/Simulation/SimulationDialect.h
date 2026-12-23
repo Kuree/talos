@@ -69,6 +69,10 @@ using RandomArithmeticOperand =
     TalosSimulationDialect::RandomArithmeticOperandAttrHelper;
 using RandomArithmeticPlane =
     TalosSimulationDialect::RandomArithmeticPlaneAttrHelper;
+using RandomObjectIndex = TalosSimulationDialect::RandomObjectIndexAttrHelper;
+using RandomObjectIndexBit =
+    TalosSimulationDialect::RandomObjectIndexBitAttrHelper;
+using RandomObjectRead = TalosSimulationDialect::RandomObjectReadAttrHelper;
 using RandomSequenceMatch =
     TalosSimulationDialect::RandomSequenceMatchAttrHelper;
 using RandomArrayElementWidth =

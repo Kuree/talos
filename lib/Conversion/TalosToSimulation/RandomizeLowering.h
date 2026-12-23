@@ -604,6 +604,18 @@ private:
   mlir::Operation *arithmeticValidity(mlir::Operation *expression);
   mlir::FailureOr<SafeConstraintValue>
   safeConstraintValue(mlir::Operation *expression);
+  /// The object among the `random_object_index` of an expression that its
+  /// handle names. The position is zero if it is none of them.
+  struct RandomObjectPosition {
+    mlir::Value position, found;
+    SafeConstraintValue handle;
+  };
+  mlir::FailureOr<RandomObjectPosition>
+  randomObjectPosition(mlir::Operation *expression);
+  /// Evaluate a `random_object_read` by one read at the position of the object.
+  /// Returns no value if the variables of the objects do not allow it.
+  mlir::FailureOr<std::optional<SafeConstraintValue>>
+  readRandomObject(mlir::Operation *expression, mlir::Type resultType);
   /// Evaluate an index of `queue` that may name its last element with `$`.
   mlir::FailureOr<SafeConstraintValue>
   safeQueueIndexValue(mlir::Operation *index, mlir::Value queue);
@@ -654,6 +666,15 @@ private:
   llvm::DenseMap<mlir::Operation *, mlir::APInt> referenceInventories;
   llvm::DenseMap<mlir::Operation *, mlir::APInt> argumentInventories;
   llvm::DenseMap<mlir::Operation *, SafeConstraintValue> safeStateValues;
+  /// The expressions for the random objects that handles are compared with.
+  llvm::DenseMap<mlir::Attribute, mlir::OwningOpRef<mlir::Operation *>>
+      randomObjectExpressions;
+  using RandomObjectPositions =
+      llvm::DenseMap<std::pair<mlir::Operation *, mlir::Attribute>,
+                     RandomObjectPosition>;
+  RandomObjectPositions randomObjectPositions;
+  /// The bits of all variables that expressions are evaluated for.
+  mlir::Value candidateAssignment;
   llvm::DenseMap<mlir::Operation *, SafeConstraintValue> safeRawStateValues;
   llvm::DenseMap<mlir::Operation *, SafeConstraintValue> safeArithmeticValues;
   llvm::DenseMap<mlir::Operation *, SafeConstraintValue>
@@ -698,11 +719,13 @@ private:
       arithmetic.swap(lowering.safeArithmeticValues);
       rawArithmetic.swap(lowering.safeRawArithmeticValues);
       inputMasks.swap(lowering.argumentInputMasks);
+      objectPositions.swap(lowering.randomObjectPositions);
     }
     RandomizeLowering &lowering;
     llvm::DenseMap<mlir::Operation *, SafeConstraintValue> state, rawState,
         arithmetic, rawArithmetic;
     llvm::DenseMap<mlir::Operation *, mlir::Value> inputMasks;
+    RandomObjectPositions objectPositions;
   };
   uint64_t remainingStorageMaskOperations;
 

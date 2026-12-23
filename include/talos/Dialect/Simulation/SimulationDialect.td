@@ -102,6 +102,15 @@ def TalosSimulationDialect : Dialect {
     "::mlir::UnitAttr":$random_arithmetic_operand,
     "::mlir::IntegerAttr":$random_arithmetic_plane,
     "::mlir::IntegerAttr":$random_sequence_match,
+    // The attributes of the expressions for the objects among which an inside
+    // expression looks for the one that its handle names.
+    "::mlir::ArrayAttr":$random_object_index,
+    // The bit of the position of that object that the expression is, without it
+    // whether the handle names one of the objects.
+    "::mlir::IntegerAttr":$random_object_index_bit,
+    // On a tree of conditional expressions with such bits for conditions: it
+    // reads one variable of the object at the position.
+    "::mlir::UnitAttr":$random_object_read,
     "::mlir::IntegerAttr":$random_array_element_width,
     "::mlir::FlatSymbolRefAttr":$random_array_mode_field,
     "::mlir::IntegerAttr":$random_constraint_block,
