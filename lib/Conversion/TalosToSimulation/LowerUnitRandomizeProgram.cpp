@@ -831,6 +831,12 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
     distTarget.width = property.width;
     distTarget.isSigned = property.isSigned;
     FailureOr<unsigned> comparisonWidth = expressionWidth(nested.front());
+    if (auto type = queryNormalizedSemanticType(nested.front());
+        succeeded(type) && isa<FloatType>(*type)) {
+      emitError(getSemanticLocation(expression))
+          << "dist on a real value is not supported yet";
+      return failure();
+    }
     if (property.width > 64) {
       emitError(getSemanticLocation(expression))
           << "dist on a value wider than 64 bits is not executable yet";
