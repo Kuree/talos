@@ -5567,6 +5567,28 @@ static bool sameStreamingTarget(Operation *left, Operation *right) {
              semantic::SVHierarchicalValueExpressionOp>(right);
 }
 
+/// The width of a nested streaming concatenation of targets of fixed size.
+static std::optional<uint64_t>
+nestedStreamWidth(semantic::SVStreamingConcatenationExpressionOp stream) {
+  if (llvm::is_contained(stream.getStreamWithFlags(), int64_t{1}))
+    return std::nullopt;
+  uint64_t width = 0;
+  for (Operation *target : getChildren(stream)) {
+    std::optional<uint64_t> part;
+    if (auto nested =
+            dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(target)) {
+      part = nestedStreamWidth(nested);
+    } else if (FailureOr<Type> type = queryNormalizedSemanticType(target);
+               succeeded(type)) {
+      part = fixedBitStreamWidth(*type);
+    }
+    if (!part || *part > IntegerType::kMaxWidth - width)
+      return std::nullopt;
+    width += *part;
+  }
+  return width;
+}
+
 FailureOr<Value> UnitLowering::lowerStreamingAssignment(
     semantic::SVStreamingConcatenationExpressionOp destination, Value source,
     semantic::SVAssignmentExpressionOp assignment, Operation *control,
@@ -5638,8 +5660,37 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
                         arguments.slice(start + count, valueCount));
         });
   };
-  auto writeTarget = [&](Operation *target, Value value,
-                         Location targetLocation) -> LogicalResult {
+  std::function<LogicalResult(Operation *, Value, Location)> writeTarget =
+      [&](Operation *target, Value value,
+          Location targetLocation) -> LogicalResult {
+    // A nested stream unpacks its part of this one (IEEE 1800-2023 11.4.14.3).
+    if (auto nested =
+            dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(target)) {
+      uint64_t width = *sim::getPackedWidth(value.getType());
+      Value stream =
+          unpackPackedStream(builder, targetLocation, value, width,
+                             std::min<uint64_t>(nested.getSliceSize(), width));
+      uint64_t highBit = width;
+      for (Operation *part : getChildren(nested)) {
+        Location partLocation = getSemanticLocation(part);
+        FailureOr<Type> type = failure();
+        if (auto inner =
+                dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(part))
+          type = Type(sim::LogicType::get(
+              function.getContext(),
+              static_cast<unsigned>(*nestedStreamWidth(inner))));
+        else
+          type = getNormalizedSemanticType(part);
+        if (failed(type))
+          return failure();
+        FailureOr<Value> selected =
+            unflattenBitStreamValue(stream, highBit, *type, partLocation);
+        if (failed(selected) ||
+            failed(writeTarget(part, *selected, partLocation)))
+          return failure();
+      }
+      return success();
+    }
     if (!eventControlledNBA)
       return writeLValue(target, value, false, nonblocking, targetLocation,
                          nbaDelay);
@@ -5687,6 +5738,21 @@ FailureOr<Value> UnitLowering::lowerStreamingAssignment(
   SmallVector<TargetInfo> infos;
   uint64_t fixedWidth = 0;
   for (auto [target, withRange] : targets) {
+    if (auto nested =
+            dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(target)) {
+      std::optional<uint64_t> width = nestedStreamWidth(nested);
+      if (!width || *width == 0 || withRange)
+        return emitError(getSemanticLocation(target))
+                   << "a nested streaming assignment target must have a fixed "
+                      "size and no with range",
+               failure();
+      fixedWidth += *width;
+      infos.push_back({target, nullptr,
+                       sim::LogicType::get(function.getContext(),
+                                           static_cast<unsigned>(*width)),
+                       Type{}, width, 0});
+      continue;
+    }
     FailureOr<Type> type = getNormalizedSemanticType(target);
     if (failed(type))
       return failure();
