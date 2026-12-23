@@ -290,14 +290,13 @@ bool SlangASTImporter::isStaticTimeZeroEquivalent(
   const auto *procedure = symbol.as_if<slang::ast::ProceduralBlockSymbol>();
   if (!procedure ||
       procedure->procedureKind != slang::ast::ProceduralBlockKind::Initial ||
-      assertion.assertionKind == slang::ast::AssertionKind::Expect ||
-      hasNamedOutermostProcessScope(symbol))
+      assertion.assertionKind == slang::ast::AssertionKind::Expect)
     return false;
 
-  // A sole assertion reached by an unnamed initial process at time zero is
-  // equivalent to a static monitor that begins one attempt (IEEE 1800-2023
-  // 16.14.6), unless queue-time values must be saved. The lowering verifies
-  // that latter condition before taking this path.
+  // A sole assertion reached by an initial process at time zero is equivalent
+  // to a static monitor that begins one attempt (IEEE 1800-2023 16.14.6),
+  // unless queue-time values must be saved, which the lowering verifies, or a
+  // disable names a block around it (16.14.6.4), which Prepare verifies.
   const slang::ast::Statement *statement = &procedure->getBody();
   while (true) {
     if (const auto *block = statement->as_if<slang::ast::BlockStatement>()) {

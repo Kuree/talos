@@ -1518,6 +1518,19 @@ void SemanticInventory::run() {
       staticPaths.insert(declaration.getReferencedPath());
     }
   });
+  // IEEE 1800-2023 16.14.6.4: a disable of a block around a procedural
+  // concurrent assertion, such as its label, can clear the attempt that waits
+  // in the queue. A static monitor has no such attempt.
+  semanticRoot->walk([&](semantic::SVConcurrentAssertionStatementOp assertion) {
+    if (!assertion.getIsStaticTimeZeroEquivalent().value_or(false))
+      return;
+    for (Operation *parent = assertion->getParentOp(); parent;
+         parent = parent->getParentOp())
+      if (auto block = dyn_cast<semantic::SVBlockStatementOp>(parent))
+        if (auto path = block.getBlockPathAttr();
+            path && resumableControlPaths.contains(path.getValue()))
+          assertion.removeIsStaticTimeZeroEquivalentAttr();
+  });
   // IEEE 1800-2023 16.4.4: disabling the outermost scope of a procedure
   // flushes its deferred assertion report queue; disabling a task or an inner
   // scope does not. The runtime cannot tell them apart from the position of
