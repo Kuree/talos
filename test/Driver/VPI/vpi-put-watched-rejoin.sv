@@ -1,17 +1,17 @@
 // REQUIRES: native-elf
 // RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-put-watched-rejoin.c -I%resource_dir/include -o %t.so
 // RUN: talos -O1 --vpi=full --native-scheduler=eval %s %t.so -o %t
-// RUN: env TALOS_RT_VERIFY_SHARED_PUTS=1 TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +step > %t.out 2> %t.diag && FileCheck %s --check-prefix=STEP < %t.out && FileCheck %s --check-prefix=JOINED < %t.diag
+// RUN: env TALOS_RT_VERIFY_SHARED_PUTS=1 TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +step > %t.out 2> %t.diag && FileCheck %s --check-prefix=STEP < %t.out && FileCheck %s --check-prefix=SHARED --allow-empty < %t.diag
 // RUN: env TALOS_RT_VERIFY_SHARED_PUTS=1 TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +sync > %t.out 2> %t.diag && FileCheck %s --check-prefix=SYNC < %t.out && FileCheck %s --check-prefix=SAME-SLOT < %t.diag
 // RUN: env TALOS_RT_VERIFY_SHARED_PUTS=1 TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +nba > %t.out 2> %t.diag && FileCheck %s --check-prefix=SYNC < %t.out && FileCheck %s --check-prefix=APART < %t.diag
 // RUN: env TALOS_RT_VERIFY_SHARED_PUTS=1 TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +anew > %t.out 2> %t.diag && FileCheck %s --check-prefix=SYNC < %t.out && FileCheck %s --check-prefix=SHARED --allow-empty < %t.diag
 // RUN: talos -O1 --vpi=full --native-scheduler=eval --two-state %s %t.so -o %t
-// RUN: env TALOS_RT_VERIFY_SHARED_PUTS=1 TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +step > %t.out 2> %t.diag && FileCheck %s --check-prefix=STEP < %t.out && FileCheck %s --check-prefix=JOINED < %t.diag
+// RUN: env TALOS_RT_VERIFY_SHARED_PUTS=1 TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +step > %t.out 2> %t.diag && FileCheck %s --check-prefix=STEP < %t.out && FileCheck %s --check-prefix=SHARED --allow-empty < %t.diag
 
-// A cbNextSimTime callback registered at each edge of a watched clock gives the
-// runtime a state image of its own until the next slot, and a cbNBASynch
-// callback until it has run. Writes made meanwhile, or later in the slot, do
-// not keep it: it joins the image of generated code again.
+// A cbNBASynch callback registered at each edge of a watched clock gives the
+// runtime a state image of its own until it has run. Writes made later in the
+// slot do not keep it: it joins the image of generated code again. A
+// cbNextSimTime callback takes no such image.
 // STEP: 15 q=111
 // STEP-NEXT: 25 q=122
 // STEP-NEXT: 35 q=133
@@ -22,14 +22,6 @@
 // SYNC-NEXT: 25 q=22
 // SYNC-NEXT: 35 q=33
 // SYNC-NEXT: done 33
-
-// JOINED-NOT: talos-vpi-sharing-revoked
-// JOINED: talos-vpi-sharing-rejoined time=10
-// JOINED-NOT: talos-vpi-sharing-revoked
-// JOINED: talos-vpi-sharing-rejoined time=20
-// JOINED-NOT: talos-vpi-sharing-revoked
-// JOINED: talos-vpi-sharing-rejoined time=30
-// JOINED-NOT: talos-vpi-sharing-revoked
 
 // SAME-SLOT-NOT: talos-vpi-sharing-revoked
 // SAME-SLOT: talos-vpi-sharing-rejoined time=5

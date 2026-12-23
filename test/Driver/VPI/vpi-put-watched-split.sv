@@ -3,7 +3,7 @@
 // RUN: talos -O1 --vpi=full --native-scheduler=eval %s %t.so -o %t
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +force > %t.out 2> %t.diag && FileCheck %s --check-prefix=FORCE < %t.out && FileCheck %s --check-prefix=FORCE-SPLIT < %t.diag
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +transport > %t.out 2> %t.diag && FileCheck %s --check-prefix=TRANSPORT < %t.out && FileCheck %s --check-prefix=TRANSPORT-SPLIT < %t.diag
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +next > %t.out 2> %t.diag && FileCheck %s --check-prefix=SLOT < %t.out && FileCheck %s --check-prefix=SLOT-SPLIT < %t.diag
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +next > %t.out 2> %t.diag && FileCheck %s --check-prefix=SLOT < %t.out && FileCheck %s --check-prefix=SLOT-SHARED --allow-empty < %t.diag
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +overlap > %t.out 2> %t.diag && FileCheck %s --check-prefix=OVERLAP < %t.out && FileCheck %s --check-prefix=OVERLAP-SPLIT < %t.diag
 
 // Writes of a watched object that do separate the state image of the runtime
@@ -43,9 +43,8 @@
 // TRANSPORT-SPLIT: talos-vpi-sharing-rejoined time=20
 // TRANSPORT-SPLIT-NOT: talos-vpi-sharing
 
-// A pending cbNextSimTime callback observes the running slot on an image of
-// the runtime. The callback itself runs after that, so its write already finds
-// the images joined.
+// A cbNextSimTime callback observes nothing before it runs, so neither it nor
+// its write separates the images (38.36.2, lrm-2023.txt:74377).
 // SLOT: 0 p=0
 // SLOT-NEXT: 0 p.hi=0
 // SLOT-NEXT: 0 p.lo=0
@@ -56,10 +55,7 @@
 // SLOT-NEXT: 17 in=10
 // SLOT-NEXT: 20 in=40
 // SLOT-NEXT: done 40
-// SLOT-SPLIT-NOT: talos-vpi-sharing
-// SLOT-SPLIT: talos-vpi-sharing-rejoined time=10
-// SLOT-SPLIT-NEXT: talos-vpi-sharing-rejoined time=20
-// SLOT-SPLIT-NOT: talos-vpi-sharing
+// SLOT-SHARED-NOT: talos-vpi-sharing
 
 // A member and its parent are two watched objects over the same bits.
 // OVERLAP: 0 p=0

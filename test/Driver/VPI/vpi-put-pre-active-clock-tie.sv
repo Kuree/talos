@@ -18,7 +18,7 @@
 // The puts take no observation lease, so the generated coordinator runs
 // each edge (a lease per put would make the runtime run every toggle's slot
 // itself, eval_dispatches=0).
-// DIAG: eval_dispatches=10 periodic_preparations=
+// DIAG: eval_dispatches=12 periodic_preparations=
 
 module top;
   timeunit 1ns; timeprecision 1ns;

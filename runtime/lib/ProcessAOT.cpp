@@ -3216,12 +3216,27 @@ static talos_rt_status preparePeriodicClock(
         nextPeriodicRuntimeDeadlineUnlocked(context);
     if (context->schedulerStatus != TALOS_RT_OK)
       return context->schedulerStatus;
+    // A cbNextSimTime callback runs as the next time slot begins, whatever
+    // makes that slot (IEEE 1800-2023 38.36.2, lrm-2023.txt:74377). The
+    // exclusive loop enters no slot of its own edges with the runtime, so its
+    // next edge is a checkpoint like a runtime deadline. No other time is one:
+    // the callback never creates a slot. A shared loop enters each edge's
+    // slot (talos_rt_v1_scheduler_enter_sampled_periodic_aot).
+    if (!sharedCalendar && (context->preponedSlotHooks & kVPINextTimeSlotHook))
+      for (uint32_t index = 0; index != clockCount; ++index) {
+        uint64_t edge = nextEdges[index];
+        if (edge == context->schedulerTime)
+          edge += std::min(clocks[index].half_period, UINT64_MAX - edge);
+        outControl->next_runtime_deadline =
+            std::min(outControl->next_runtime_deadline, edge);
+      }
     outControl->postponed_slot_hooks = &context->postponedSlotHooks;
     // The loop reads the postponed byte afresh after this; a disarm by the
     // bootstrap's own slot dumps above needs no transient handoff.
     context->postponedHooksDisarmed = false;
     context->postponedObserversPending = false;
     context->nativePeriodicRuntimeDeadline = outControl->next_runtime_deadline;
+    context->nativePeriodicControl = outControl;
     if (context->signalDiagnosticsEnabled) {
       ++context->signalDiagnostics.periodicPreparations;
       context->signalDiagnostics.periodicClocksHighWater = std::max<uint64_t>(
@@ -3288,6 +3303,16 @@ runPreActiveVPIUnlocked(talos_rt_context *context) {
        context->nativeScopedWrite->aliasReprepare) ||
       !nativePeriodicAOTEnvironmentClean(context))
     return TALOS_RT_TIER_UNAVAILABLE;
+  // What the callback left due in this slot (a zero-delay put, a woken
+  // process, a synchronization point) runs in the slot's drain, which follows
+  // an edge without generated work only at a runtime deadline. The loop's
+  // deadline includes a cbAfterDelay callback, but not a cbNextSimTime one,
+  // which has no time of its own.
+  auto &deadline = context->nativePeriodicRuntimeDeadline;
+  if (deadline > context->schedulerTime && context->nativePeriodicControl) {
+    deadline = context->schedulerTime;
+    context->nativePeriodicControl->next_runtime_deadline = deadline;
+  }
   return TALOS_RT_OK;
 }
 
@@ -4694,6 +4719,7 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   context->nativeScheduleCleanBoundaryReached = false;
   talos_rt_set_design_task_filter_unlocked(context, false, 0);
   context->nativePeriodicRuntimeDeadline = UINT64_MAX;
+  context->nativePeriodicControl = nullptr;
   context->nativePeriodicClockActorSlots.clear();
   context->nativePeriodicAliasContinuations.clear();
   context->nativePeriodicAliasSlots.clear();

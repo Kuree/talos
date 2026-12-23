@@ -3247,6 +3247,9 @@ struct talos_rt_context {
   bool designReadyCohortExactScan = false;
   uint64_t nativeScheduleForcedDesignTask = 0;
   uint64_t nativePeriodicRuntimeDeadline = UINT64_MAX;
+  // The control record the prepared periodic loop reads. Valid while the loop
+  // runs (preparePeriodicClock).
+  talos_rt_native_periodic_control_v1 *nativePeriodicControl = nullptr;
   std::vector<uint32_t> nativePeriodicClockActorSlots;
   // Forwarders executed by this prepared clock projection. Only the matching
   // publication may subsume their ordinary runtime activation.

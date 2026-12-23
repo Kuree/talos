@@ -1197,9 +1197,17 @@ inline bool observesRunningState(const VPIState *state, PLI_INT32 reason) {
     // slot's NBA region itself, so only the lease makes the runtime run the
     // slot region by region and reach that point.
   case cbStmt:
-  case cbNextSimTime:
   case cbAtStartOfSimTime:
     return true;
+  case cbNextSimTime:
+    // It "shall occur before execution of events in the next event queue"
+    // (38.36.2, lrm-2023.txt:74377), so it observes nothing of the slot it is
+    // registered in and nothing holds up that slot. Entering the next slot
+    // makes it a callback due now (talos_rt_vpi_enter_time_slot_unlocked),
+    // which runs in Pre-Active (Table 4-1) like one of cbAfterDelay. Every
+    // slot of the runtime scheduler and of a shared clock loop has that
+    // entry; the exclusive loop, whose slots have none, stops at its next
+    // edge for it (preparePeriodicClock).
   default:
     return false;
   }
