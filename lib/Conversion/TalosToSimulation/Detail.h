@@ -225,6 +225,10 @@ inline constexpr ::mlir::StringLiteral clockingEventListAttrName =
     "clocking_event_list";
 inline constexpr ::mlir::StringLiteral clockingEventMonitorRequiredAttrName =
     "clocking_event_monitor";
+/// Monitors of the module paths that start at the source of an event primary
+/// (IEEE 1800-2023 30.4.3). Its observer runs them at every change.
+inline constexpr ::mlir::StringLiteral timingPathMonitorRulesAttrName =
+    "talos.timing_path_monitor_rules";
 inline constexpr ::mlir::StringLiteral clockingVariableAttrName =
     "clocking_variable";
 inline constexpr ::mlir::StringLiteral clockingAccessDirectionAttrName =

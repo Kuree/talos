@@ -788,8 +788,8 @@ void DesignPreparation::computeCaptureSets() {
   for (PreparedUnit &unit : units) {
     if (unit.entryKind != sim::EntryKind::Observer)
       continue;
-    auto rules = unit.source->getAttrOfType<ArrayAttr>(
-        "talos.timing_path_monitor_rules");
+    auto rules =
+        unit.source->getAttrOfType<ArrayAttr>(timingPathMonitorRulesAttrName);
     if (!rules)
       continue;
     llvm::StringSet<> existingCaptures;

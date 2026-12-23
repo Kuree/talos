@@ -786,11 +786,15 @@ void DesignPreparation::prepareDriverDelays() {
               candidate.inputs.front().isWhole() && directNamed && directPath &&
               directPath.getValue() == candidate.inputs.front().path &&
               edgeMatches) {
-            // IEEE 1800-2017 30.4 qualifies a module path from the declared
-            // source transition. Snapshot-on-wake is exact for an event list
-            // because the source is itself an independently observed member;
-            // wakes from other members produce an empty difference mask.
+            // IEEE 1800-2023 30.4.3 qualifies a module path from the declared
+            // source transition. A snapshot taken when the process wakes is
+            // exact if every change of the source wakes it: wakes from other
+            // members then produce an empty difference mask. A posedge or
+            // negedge member misses the opposite edge, which leaves the
+            // snapshot stale, so its observer monitors the source.
             result.kind = 2;
+            if (eventEdge == 1 || eventEdge == 2)
+              result.monitorPrimary = primary;
             return result;
           }
           bool derivedSource = false;
@@ -1188,11 +1192,11 @@ void DesignPreparation::prepareDriverDelays() {
           }
           SmallVector<Attribute> monitorRules;
           if (auto existing = monitorPrimary->getAttrOfType<ArrayAttr>(
-                  "talos.timing_path_monitor_rules"))
+                  timingPathMonitorRulesAttrName))
             llvm::append_range(monitorRules, existing.getValue());
           monitorRules.push_back(sim::TimingPathMonitorAttr::get(
               context, inputs, snapshotPaths, selection, edge, condition));
-          monitorPrimary->setAttr("talos.timing_path_monitor_rules",
+          monitorPrimary->setAttr(timingPathMonitorRulesAttrName,
                                   builder.getArrayAttr(monitorRules));
         }
       }

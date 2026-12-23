@@ -1162,7 +1162,7 @@ void DesignPreparation::materializeCodeUnits() {
           builder.getArrayAttr(tickRules)));
     }
     if (auto monitorRules = unit.source->getAttrOfType<ArrayAttr>(
-            "talos.timing_path_monitor_rules"))
+            timingPathMonitorRulesAttrName))
       functionAttrs.push_back(
           sim::named<sim::metadata::TimingPathMonitorRules>(monitorRules));
     if (instanceClassMethod)

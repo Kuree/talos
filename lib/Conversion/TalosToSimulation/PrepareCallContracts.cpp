@@ -121,7 +121,7 @@ void DesignPreparation::freezeFinalCaptures() {
     }
     frozen.clear();
     if (auto rules = unit.source->getAttrOfType<ArrayAttr>(
-            "talos.timing_path_monitor_rules")) {
+            timingPathMonitorRulesAttrName)) {
       for (auto rule : rules.getAsRange<sim::TimingPathMonitorAttr>()) {
         FailureOr<sim::TimingPathConditionAttr> condition =
             freezeTimingCondition(unit, rule.getCondition());
@@ -132,7 +132,7 @@ void DesignPreparation::freezeFinalCaptures() {
         frozen.push_back(rule.withCondition(*condition));
       }
       if (!invalid)
-        unit.source->setAttr("talos.timing_path_monitor_rules",
+        unit.source->setAttr(timingPathMonitorRulesAttrName,
                              builder.getArrayAttr(frozen));
     }
   }

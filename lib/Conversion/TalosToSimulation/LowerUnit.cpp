@@ -213,6 +213,85 @@ describeContainerElementImpl(Type type, Location location) {
 
 } // namespace
 
+/// Read bit `bit` of a packed value.
+static Value extractBit(OpBuilder &builder, Location location, Value value,
+                        uint64_t bit) {
+  if (isa<sim::LogicType>(value.getType()))
+    return sim::SimLogicExtractOp::create(
+        builder, location, sim::LogicType::get(builder.getContext(), 1), value,
+        bit);
+  if (bit != 0)
+    value = arith::ShRUIOp::create(
+        builder, location, value,
+        arith::ConstantOp::create(
+            builder, location, value.getType(),
+            builder.getIntegerAttr(value.getType(), bit)));
+  if (cast<IntegerType>(value.getType()).getWidth() != 1)
+    value =
+        arith::TruncIOp::create(builder, location, builder.getI1Type(), value);
+  return value;
+}
+
+/// The edges of one bit between two values of a module path source.
+struct BitTransition {
+  Value posedge;
+  Value negedge;
+};
+
+/// Classify the transition of bit `bit` from `previous` to `current`
+/// (IEEE 1800-2023 Table 9-2).
+static BitTransition classifyBitTransition(OpBuilder &builder,
+                                           Location location, Value previous,
+                                           Value current, uint64_t bit) {
+  Value previousBit = extractBit(builder, location, previous, bit);
+  Value currentBit = extractBit(builder, location, current, bit);
+  auto both = [&](Value lhs, Value rhs) -> Value {
+    return arith::AndIOp::create(builder, location, lhs, rhs);
+  };
+  auto either = [&](Value lhs, Value rhs) -> Value {
+    return arith::OrIOp::create(builder, location, lhs, rhs);
+  };
+  Value one = arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(true));
+  auto invert = [&](Value value) -> Value {
+    return arith::XOrIOp::create(builder, location, value, one);
+  };
+  if (!isa<sim::LogicType>(currentBit.getType())) {
+    Value posedge = both(invert(previousBit), currentBit);
+    return {posedge, both(previousBit, invert(currentBit))};
+  }
+  auto is = [&](Value value, bool symbol) -> Value {
+    Value constant = sim::SimLogicConstantOp::create(
+        builder, location, value.getType(),
+        builder.getIntegerAttr(builder.getI1Type(), symbol),
+        builder.getIntegerAttr(builder.getI1Type(), 0));
+    return sim::SimLogicCompareOp::create(
+        builder, location, builder.getI1Type(), sim::CompareKind::CaseEq, value,
+        constant);
+  };
+  Value oldZero = is(previousBit, false);
+  Value oldOne = is(previousBit, true);
+  Value newZero = is(currentBit, false);
+  Value newOne = is(currentBit, true);
+  Value oldUnknown = invert(either(oldZero, oldOne));
+  Value fromZero = both(oldZero, invert(newZero));
+  Value posedge = either(fromZero, both(oldUnknown, newOne));
+  Value fromOne = both(oldOne, invert(newOne));
+  return {posedge, either(fromOne, both(oldUnknown, newZero))};
+}
+
+/// Whether bit `bit` differs between `previous` and `current`.
+static Value classifyBitChange(OpBuilder &builder, Location location,
+                               Value previous, Value current, uint64_t bit) {
+  Value previousBit = extractBit(builder, location, previous, bit);
+  Value currentBit = extractBit(builder, location, current, bit);
+  if (isa<sim::LogicType>(currentBit.getType()))
+    return sim::SimLogicCompareOp::create(
+        builder, location, builder.getI1Type(), sim::CompareKind::CaseNe,
+        previousBit, currentBit);
+  return arith::XOrIOp::create(builder, location, previousBit, currentBit);
+}
+
 namespace simlowering {
 
 uint64_t getStableTypeID(Type type, uint32_t descriptorFlags) {
@@ -7568,66 +7647,22 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       };
       llvm::StringMap<Transition> transitions;
       auto readSource = [&](Value input) -> Value {
+        Value current;
         if (auto ref = dyn_cast<sim::RefType>(input.getType()))
-          return sim::SimRefLoadOp::create(builder, function.getLoc(),
-                                           ref.getElementType(), input);
-        if (auto net = dyn_cast<sim::NetType>(input.getType()))
-          return sim::SimNetReadOp::create(builder, function.getLoc(),
-                                           net.getElementType(), input);
-        return {};
+          current = sim::SimRefLoadOp::create(builder, function.getLoc(),
+                                              ref.getElementType(), input);
+        else if (auto net = dyn_cast<sim::NetType>(input.getType()))
+          current = sim::SimNetReadOp::create(builder, function.getLoc(),
+                                              net.getElementType(), input);
+        if (!current || isa<IntegerType, sim::LogicType>(current.getType()))
+          return current;
+        FailureOr<Value> scalar = toPackedScalar(current, function.getLoc());
+        return succeeded(scalar) ? *scalar : Value{};
       };
-      auto edgeFor = [&](const Transition &transition,
-                         uint64_t lsb) -> std::array<Value, 3> {
-        Type bitType = sim::LogicType::get(function.getContext(), 1);
-        Value previousBit = sim::SimLogicExtractOp::create(
-            builder, function.getLoc(), bitType, transition.previous, lsb);
-        Value currentBit = sim::SimLogicExtractOp::create(
-            builder, function.getLoc(), bitType, transition.current, lsb);
-        auto symbol = [&](Value value, bool one) {
-          Value constant = sim::SimLogicConstantOp::create(
-              builder, function.getLoc(), bitType,
-              builder.getIntegerAttr(builder.getI1Type(), one),
-              builder.getIntegerAttr(builder.getI1Type(), 0));
-          return Value(sim::SimLogicCompareOp::create(
-              builder, function.getLoc(), builder.getI1Type(),
-              sim::CompareKind::CaseEq, value, constant));
-        };
-        Value oldZero = symbol(previousBit, false);
-        Value oldOne = symbol(previousBit, true);
-        Value newZero = symbol(currentBit, false);
-        Value newOne = symbol(currentBit, true);
-        Value changed = sim::SimLogicCompareOp::create(
-            builder, function.getLoc(), builder.getI1Type(),
-            sim::CompareKind::CaseNe, previousBit, currentBit);
-        Value one = arith::ConstantOp::create(builder, function.getLoc(),
-                                              builder.getI1Type(),
-                                              builder.getBoolAttr(true));
-        Value oldKnown =
-            arith::OrIOp::create(builder, function.getLoc(), oldZero, oldOne);
-        Value oldUnknown =
-            arith::XOrIOp::create(builder, function.getLoc(), oldKnown, one);
-        Value posedge = arith::OrIOp::create(
-            builder, function.getLoc(),
-            arith::AndIOp::create(builder, function.getLoc(), oldZero,
-                                  arith::XOrIOp::create(builder,
-                                                        function.getLoc(),
-                                                        newZero, one)),
-            arith::AndIOp::create(builder, function.getLoc(), oldUnknown,
-                                  newOne));
-        Value negedge = arith::OrIOp::create(
-            builder, function.getLoc(),
-            arith::AndIOp::create(
-                builder, function.getLoc(), oldOne,
-                arith::XOrIOp::create(builder, function.getLoc(), newOne, one)),
-            arith::AndIOp::create(builder, function.getLoc(), oldUnknown,
-                                  newZero));
-        return {changed, posedge, negedge};
-      };
-
       SmallVector<Value> matchedEdges;
       SmallVector<Value> conditions;
       llvm::DenseMap<int32_t, Value> anyConditional;
-      llvm::StringMap<std::array<Value, 3>> classifiedEdges;
+      llvm::StringMap<BitTransition> classifiedEdges;
       Value knownTrue = arith::ConstantOp::create(builder, function.getLoc(),
                                                   builder.getI1Type(),
                                                   builder.getBoolAttr(true));
@@ -7644,11 +7679,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                 builder, function.getLoc(), snapshotRef.getElementType(),
                 source.snapshot);
             if (!current || current.getType() != previous.getType() ||
-                !isa<sim::LogicType>(current.getType()) ||
                 source.lsb >=
-                    cast<sim::LogicType>(current.getType()).getWidth())
+                    sim::getPackedWidth(current.getType()).value_or(0))
               return function.emitError(
-                  "derived procedural monitor requires a logic source");
+                  "derived procedural monitor requires a packed source");
             found = transitions
                         .try_emplace(source.snapshotPath,
                                      Transition{current, previous})
@@ -7660,12 +7694,18 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
           if (classified == classifiedEdges.end())
             classified =
                 classifiedEdges
-                    .try_emplace(edgeKey, edgeFor(found->second, source.lsb))
+                    .try_emplace(edgeKey,
+                                 classifyBitTransition(
+                                     builder, function.getLoc(),
+                                     found->second.previous,
+                                     found->second.current, source.lsb))
                     .first;
-          auto [changed, posedge, negedge] = classified->second;
-          Value selected = monitor.edge == 0   ? changed
-                           : monitor.edge == 1 ? posedge
-                                               : negedge;
+          const auto &[posedge, negedge] = classified->second;
+          Value selected = monitor.edge == 1 ? posedge : negedge;
+          if (monitor.edge == 0)
+            selected = classifyBitChange(builder, function.getLoc(),
+                                         found->second.previous,
+                                         found->second.current, source.lsb);
           if (monitor.edge == 3)
             selected = arith::OrIOp::create(builder, function.getLoc(), posedge,
                                             negedge);
@@ -8222,7 +8262,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       Value differenceMask;
     };
     llvm::StringMap<SourceTransition> changedSnapshots;
-    llvm::StringMap<std::pair<Value, Value>> edgeTransitions;
+    llvm::StringMap<BitTransition> edgeTransitions;
     bool maskedRules = timingPathRules.front().masked;
     if (llvm::any_of(timingPathRules, [&](const TimingPathRuleState &rule) {
           return rule.masked != maskedRules ||
@@ -8329,79 +8369,21 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                 (source.snapshotPath + ":" + Twine(source.lsb)).str();
             auto edge = edgeTransitions.find(edgeKey);
             if (edge == edgeTransitions.end()) {
-              Value posedge;
-              Value negedge;
-              if (isa<sim::LogicType>(transition.current.getType())) {
-                Type bitType = sim::LogicType::get(function.getContext(), 1);
-                Value previousBit = sim::SimLogicExtractOp::create(
-                    builder, function.getLoc(), bitType, transition.previous,
-                    source.lsb);
-                Value currentBit = sim::SimLogicExtractOp::create(
-                    builder, function.getLoc(), bitType, transition.current,
-                    source.lsb);
-                auto symbol = [&](Value value, bool one) {
-                  Value constant = sim::SimLogicConstantOp::create(
-                      builder, function.getLoc(), bitType,
-                      builder.getIntegerAttr(builder.getI1Type(), one),
-                      builder.getIntegerAttr(builder.getI1Type(), 0));
-                  return Value(sim::SimLogicCompareOp::create(
-                      builder, function.getLoc(), builder.getI1Type(),
-                      sim::CompareKind::CaseEq, value, constant));
-                };
-                Value oldZero = symbol(previousBit, false);
-                Value oldOne = symbol(previousBit, true);
-                Value newZero = symbol(currentBit, false);
-                Value newOne = symbol(currentBit, true);
-                Value one = arith::ConstantOp::create(
-                    builder, function.getLoc(), builder.getI1Type(),
-                    builder.getBoolAttr(true));
-                Value oldKnown = arith::OrIOp::create(
-                    builder, function.getLoc(), oldZero, oldOne);
-                Value oldUnknown = arith::XOrIOp::create(
-                    builder, function.getLoc(), oldKnown, one);
-                Value notNewZero = arith::XOrIOp::create(
-                    builder, function.getLoc(), newZero, one);
-                Value notNewOne = arith::XOrIOp::create(
-                    builder, function.getLoc(), newOne, one);
-                Value zeroToNonzero = arith::AndIOp::create(
-                    builder, function.getLoc(), oldZero, notNewZero);
-                Value unknownToOne = arith::AndIOp::create(
-                    builder, function.getLoc(), oldUnknown, newOne);
-                posedge = arith::OrIOp::create(builder, function.getLoc(),
-                                               zeroToNonzero, unknownToOne);
-                Value oneToNonone = arith::AndIOp::create(
-                    builder, function.getLoc(), oldOne, notNewOne);
-                Value unknownToZero = arith::AndIOp::create(
-                    builder, function.getLoc(), oldUnknown, newZero);
-                negedge = arith::OrIOp::create(builder, function.getLoc(),
-                                               oneToNonone, unknownToZero);
-              } else {
-                Value previousBit =
-                    selectBits(transition.previous, source.lsb, 1);
-                Value currentBit =
-                    selectBits(transition.current, source.lsb, 1);
-                Value one = arith::ConstantOp::create(
-                    builder, function.getLoc(), builder.getI1Type(),
-                    builder.getBoolAttr(true));
-                Value invertedPrevious = arith::XOrIOp::create(
-                    builder, function.getLoc(), previousBit, one);
-                Value invertedCurrent = arith::XOrIOp::create(
-                    builder, function.getLoc(), currentBit, one);
-                posedge = arith::AndIOp::create(builder, function.getLoc(),
-                                                invertedPrevious, currentBit);
-                negedge = arith::AndIOp::create(builder, function.getLoc(),
-                                                previousBit, invertedCurrent);
-              }
               edge =
-                  edgeTransitions.try_emplace(edgeKey, posedge, negedge).first;
+                  edgeTransitions
+                      .try_emplace(edgeKey, classifyBitTransition(
+                                                builder, function.getLoc(),
+                                                transition.previous,
+                                                transition.current, source.lsb))
+                      .first;
             }
-            selected = edge->second.first;
+            selected = edge->second.posedge;
             if (rule.edgeIdentifier == 2)
-              selected = edge->second.second;
+              selected = edge->second.negedge;
             else if (rule.edgeIdentifier == 3)
-              selected =
-                  arith::OrIOp::create(builder, function.getLoc(),
-                                       edge->second.first, edge->second.second);
+              selected = arith::OrIOp::create(builder, function.getLoc(),
+                                              edge->second.posedge,
+                                              edge->second.negedge);
           } else {
             selected =
                 selectBits(transition.differenceMask, source.low, source.width);

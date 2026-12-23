@@ -922,6 +922,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     bool computed =
         !clockingBlockEvent &&
         (sampledClockingVariable || observesFlips(children.front()) ||
+         children.front()->hasAttr(timingPathMonitorRulesAttrName) ||
          !isAddressableExpression(children.front()) ||
          !hasWatchableSignalHandle(children.front()) ||
          (event.getHasIff() && (!isAddressableExpression(children[1]) ||
@@ -1287,12 +1288,14 @@ FailureOr<bool> UnitLowering::classifyEventList(
       unsupported(event) << " (event expression inventory)";
       return failure();
     }
-    computed |= event.getHasIff() ||
-                eventChildren.front()->hasAttr(clockingVariableAttrName) ||
-                eventChildren.front()->hasAttr("virtual_interface_clocking") ||
-                !isAddressableExpression(eventChildren.front()) ||
-                !hasWatchableSignalHandle(eventChildren.front()) ||
-                readsInstanceProperty(eventChildren.front());
+    computed |=
+        event.getHasIff() ||
+        eventChildren.front()->hasAttr(clockingVariableAttrName) ||
+        eventChildren.front()->hasAttr("virtual_interface_clocking") ||
+        eventChildren.front()->hasAttr(timingPathMonitorRulesAttrName) ||
+        !isAddressableExpression(eventChildren.front()) ||
+        !hasWatchableSignalHandle(eventChildren.front()) ||
+        readsInstanceProperty(eventChildren.front());
     FailureOr<Type> watchedType =
         eventChildren.front()->hasAttr("virtual_interface_clocking_block_event")
             ? FailureOr<Type>(sim::LogicType::get(function.getContext(), 1))
