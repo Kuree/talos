@@ -804,6 +804,15 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       continue;
     }
 
+    // The operand of %v is lowered once for its value and once for its net.
+    SmallVector<Operation *> capturedOperands;
+    llvm::scope_exit releaseOperands([&] {
+      for (Operation *operand : capturedOperands)
+        expressionCaptures.erase(operand);
+    });
+    if ((consumingSpecifier == 'v' || consumingSpecifier == '?') &&
+        failed(captureSelectOperands(child, capturedOperands)))
+      return failure();
     FailureOr<Value> value = lowerExpression(child);
     if (failed(value))
       return failure();
@@ -1049,8 +1058,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       if (auto read = (*value).getDefiningOp<sim::SimNetReadOp>())
         net = read.getNet();
       else if (consumingSpecifier == 'v' || consumingSpecifier == '?') {
-        FailureOr<Value> selected = lowerStrengthNet(
-            child, *scalar, /*variableIndex=*/consumingSpecifier == 'v');
+        FailureOr<Value> selected = lowerStrengthNet(child, *scalar);
         if (failed(selected))
           return failure();
         net = *selected;

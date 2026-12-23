@@ -193,16 +193,25 @@ private:
   ::mlir::FailureOr<::mlir::Value> lowerStaticNetRead(::mlir::Operation *op);
   /// The part of `net` that `selects`, constant member and element selects from
   /// the outermost value inwards, name through one view for each. Null when
-  /// one of them has no view of its own.
+  /// one of them has no view of its own, or selects a member of a tagged union
+  /// without `taggedMembers`, whose read has to check the tag.
   ::mlir::FailureOr<::mlir::Value>
   lowerNetView(::mlir::Value net, ::mlir::ArrayRef<::mlir::Operation *> selects,
-               ::mlir::Location location);
+               ::mlir::Location location, bool taggedMembers = false);
+  /// The element of `net` that `op` selects with a variable index.
+  ::mlir::FailureOr<::mlir::Value>
+  lowerVariableNetView(::mlir::Value net, ::mlir::Operation *op,
+                       ::mlir::Location location);
   /// The scalar net that `op`, whose value is `value`, selects, for its
-  /// strength (IEEE 1800-2023 21.2.1.4). With `variableIndex` one index may
-  /// be a variable. Null when `op` selects no net that has a view.
+  /// strength (IEEE 1800-2023 21.2.1.4). Null when `op` selects no net.
   ::mlir::FailureOr<::mlir::Value> lowerStrengthNet(::mlir::Operation *op,
-                                                    ::mlir::Value value,
-                                                    bool variableIndex);
+                                                    ::mlir::Value value);
+  /// Evaluates the operands of the selects of `op` that have side effects, so
+  /// that `op` can be lowered twice. The caller drops the `captured` ones from
+  /// expressionCaptures.
+  ::mlir::LogicalResult
+  captureSelectOperands(::mlir::Operation *op,
+                        ::llvm::SmallVectorImpl<::mlir::Operation *> &captured);
   ::mlir::FailureOr<PackedSelectionAddress> lowerPackedSelectionAddress(
       ::mlir::Operation *op, ::mlir::Type sourceValueType,
       ::mlir::Type resultType, bool constantOnly = false,

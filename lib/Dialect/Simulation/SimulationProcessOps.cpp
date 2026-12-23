@@ -2739,6 +2739,19 @@ LogicalResult SimNetExtractOp::verify() {
       return emitOpError(
           "aggregate selection must identify one exact unpacked array element");
     unsigned count = getAggregateNumElements(array);
+    // A part of the array has the same elements and starts at one of them.
+    if (auto part = dyn_cast<UnpackedArrayType>(resultType);
+        part && count != 0 && getAggregateElementType(array, 0) != part &&
+        part.getElementType() == array.getElementType()) {
+      unsigned partCount = getAggregateNumElements(part);
+      if (partCount == 0 || partCount > count)
+        return emitOpError("part of an array exceeds the array");
+      if (partCount > 1 && getAggregateProvenanceSubelement(part, 1) !=
+                               getAggregateProvenanceSubelement(array, 1))
+        return emitOpError("part of an array has another element layout");
+      count -= partCount - 1;
+      resultType = array.getElementType();
+    }
     if (count == 0 || getAggregateElementType(array, 0) != resultType)
       return emitOpError(
           "aggregate selection must identify one exact unpacked array element");

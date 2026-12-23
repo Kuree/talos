@@ -1,6 +1,7 @@
 //===- LowerUnitExpressions.cpp - Lower values and selections ---------===//
 
 #include "LowerUnit.h"
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Runtime/Runtime.h"
@@ -4558,83 +4559,142 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
   return convert(*loaded, *resultType, false, location);
 }
 
-/// The most elements a variable index of a net may choose from for %v.
-static constexpr uint64_t maxStrengthElements = 1024;
+/// The member, element and range selects of a value expression, from the
+/// outermost to the innermost, and what they select from. A member of a virtual
+/// interface is a variable or net of its own and ends the chain.
+static Operation *getSelectChain(Operation *op,
+                                 SmallVectorImpl<Operation *> &chain) {
+  while (isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(op)) {
+    SmallVector<Operation *> children = getChildren(op);
+    if (children.empty())
+      break;
+    auto type = children.front()->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type || isa<semantic::VirtualInterfaceType>(type.getValue()))
+      break;
+    chain.push_back(op);
+    op = children.front();
+  }
+  return op;
+}
 
-FailureOr<Value> UnitLowering::lowerStrengthNet(Operation *op, Value value,
-                                                bool variableIndex) {
+LogicalResult
+UnitLowering::captureSelectOperands(Operation *op,
+                                    SmallVectorImpl<Operation *> &captured) {
+  SmallVector<Operation *> chain;
+  Operation *base = getSelectChain(op, chain);
+  auto capture = [&](Operation *operand) -> LogicalResult {
+    if (expressionCaptures.contains(operand) ||
+        !operand
+             ->walk([](Operation *nested) {
+               using Unary = semantic::SVUnaryOperator;
+               auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(nested);
+               bool effect =
+                   unary ? llvm::is_contained(
+                               {Unary::Preincrement, Unary::Predecrement,
+                                Unary::Postincrement, Unary::Postdecrement},
+                               unary.getOperatorKind())
+                         : isa<semantic::SVCallExpressionOp,
+                               semantic::SVAssignmentExpressionOp>(nested);
+               return effect ? WalkResult::interrupt() : WalkResult::advance();
+             })
+             .wasInterrupted())
+      return success();
+    FailureOr<Value> value = lowerExpression(operand);
+    if (failed(value))
+      return failure();
+    expressionCaptures[operand] = *value;
+    captured.push_back(operand);
+    return success();
+  };
+  if (isa<semantic::SVMemberAccessExpressionOp>(base) &&
+      failed(capture(getChildren(base).front())))
+    return failure();
+  for (Operation *select : llvm::reverse(chain))
+    for (Operation *operand : ArrayRef(getChildren(select)).drop_front())
+      if (failed(capture(operand)))
+        return failure();
+  return success();
+}
+
+FailureOr<Value> UnitLowering::lowerStrengthNet(Operation *op, Value value) {
   if (sim::getPackedWidth(value.getType()) != 1u || sampleAssertionValues ||
       clockedHistoryRead || sampleAssertionDefaults)
     return Value{};
-  // The selects from the outermost to the one next to the net.
   SmallVector<Operation *> chain;
-  Operation *base = op;
-  Operation *variable = nullptr;
-  while (isa<semantic::SVMemberAccessExpressionOp,
-             semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(base)) {
-    SmallVector<Operation *> children = getChildren(base);
-    if (isa<semantic::SVMemberAccessExpressionOp>(base)) {
-      auto type =
-          children.size() == 1
-              ? children.front()->getAttrOfType<TypeAttr>("semantic_type")
-              : TypeAttr{};
-      // The member of a virtual interface is itself the net.
-      if (!type || isa<semantic::VirtualInterfaceType>(type.getValue()))
-        break;
-    } else if (!llvm::all_of(ArrayRef(children).drop_front(),
-                             getConstantSpelling)) {
-      if (variable || !variableIndex ||
-          !isa<semantic::SVElementSelectExpressionOp>(base))
-        return Value{};
-      variable = base;
-    }
-    chain.push_back(base);
-    base = children.front();
-  }
-  // The operand has been evaluated once for its value already.
-  auto hasEffect = [](Operation *nested) {
-    using Unary = semantic::SVUnaryOperator;
-    if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(nested))
-      return llvm::is_contained({Unary::Preincrement, Unary::Predecrement,
-                                 Unary::Postincrement, Unary::Postdecrement},
-                                unary.getOperatorKind());
-    return isa<semantic::SVCallExpressionOp,
-               semantic::SVAssignmentExpressionOp>(nested);
-  };
-  bool repeatable = !op->walk([&](Operation *nested) {
-                         return hasEffect(nested) ? WalkResult::interrupt()
-                                                  : WalkResult::advance();
-                       }).wasInterrupted();
-  if (chain.empty() || !repeatable)
+  Operation *base = getSelectChain(op, chain);
+  if (chain.empty())
     return Value{};
+  // The read of the value has recorded what a process is sensitive to.
+  llvm::SaveAndRestore recorded(sensitivityExcluded, true);
   FailureOr<Value> whole = lowerExpression(base);
   if (failed(whole))
     return failure();
   auto read = (*whole).getDefiningOp<sim::SimNetReadOp>();
   if (!read)
     return Value{};
-  SmallVector<Operation *> selects = llvm::to_vector(llvm::reverse(chain));
   Location location = getSemanticLocation(op);
-  if (!variable)
-    return lowerNetView(read.getNet(), selects, location);
+  Value view = read.getNet();
+  for (Operation *select : llvm::reverse(chain)) {
+    FailureOr<Value> selected =
+        llvm::all_of(ArrayRef(getChildren(select)).drop_front(),
+                     getConstantSpelling)
+            ? lowerNetView(view, select, location, /*taggedMembers=*/true)
+            : lowerVariableNetView(view, select, location);
+    if (failed(selected))
+      return failure();
+    if (!*selected)
+      return emitError(location)
+                 << "the strength of this select of a net is not supported",
+             failure();
+    view = *selected;
+  }
+  return view;
+}
 
-  auto position = llvm::find(selects, variable);
-  ArrayRef<Operation *> before(selects.begin(), position);
-  ArrayRef<Operation *> after(std::next(position), selects.end());
-  FailureOr<Value> array = lowerNetView(read.getNet(), before, location);
-  FailureOr<Type> elementType = getNormalizedSemanticType(variable);
-  if (failed(array) || failed(elementType) || !*array)
-    return array;
-  Type arrayType = cast<sim::NetType>((*array).getType()).getElementType();
-  uint64_t count = 0;
-  if (isa<sim::PackedArrayType, sim::UnpackedArrayType>(arrayType))
-    count = sim::getAggregateNumElements(arrayType);
-  if (count == 0 || count > maxStrengthElements)
+FailureOr<Value> UnitLowering::lowerVariableNetView(Value net, Operation *op,
+                                                    Location location) {
+  // A part-select of a scalar net selects one element too.
+  Type source = cast<sim::NetType>(net.getType()).getElementType();
+  Operation *base = getChildren(op).front();
+  Operation *indexNode = getChildren(op)[1];
+  FailureOr<Type> resultType = getNormalizedSemanticType(op);
+  if (failed(resultType))
+    return failure();
+  auto array = dyn_cast<sim::UnpackedArrayType>(source);
+  uint64_t count = 0, stride = 0, first = 0;
+  int64_t left = 0, right = 0;
+  if (array) {
+    if (isa<semantic::SVRangeSelectExpressionOp>(op))
+      return Value{};
+    left = array.getLeft();
+    right = array.getRight();
+    count = sim::getAggregateNumElements(array);
+    auto start = sim::getAggregateProvenanceSubelement(array, 0);
+    if (!start)
+      return Value{};
+    first = start->first;
+    if (count > 1)
+      stride = sim::getAggregateProvenanceSubelement(array, 1)->first - first;
+  } else {
+    auto type = base->getAttrOfType<TypeAttr>("semantic_type");
+    auto layout =
+        type ? getSemanticSelectionLayout(type.getValue()) : std::nullopt;
+    auto width = sim::getPackedWidth(source);
+    auto selected = sim::getPackedWidth(*resultType);
+    if (!layout || !width || !selected || *selected == 0)
+      return Value{};
+    left = layout->left;
+    right = layout->right;
+    stride = *selected;
+    count = *width / stride;
+  }
+  if (count == 0)
     return Value{};
-  // The low bits select an element also where the index is unknown or out of
-  // range. The value is x then, which the formatter prints.
-  Operation *indexNode = getChildren(variable)[1];
+  // The position of the element in the net. An unknown index or one out of
+  // range ends at some element: the value is x then, which the formatter
+  // prints.
   FailureOr<Value> index = lowerExpression(indexNode);
   if (succeeded(index))
     index = toArrayIndex(*index, isSignedNode(indexNode), location);
@@ -4642,48 +4702,74 @@ FailureOr<Value> UnitLowering::lowerStrengthNet(Operation *op, Value value,
     index = convert(*index, builder.getI64Type(), true, location);
   if (failed(index))
     return failure();
-  SmallVector<Value> views;
-  for (uint64_t element = 0; element != count; ++element) {
-    auto span = sim::getAggregateProvenanceSubelement(arrayType, element);
-    if (!span)
-      return Value{};
-    Value view = sim::SimNetExtractOp::create(
-        builder, location,
-        sim::NetType::get(function.getContext(), *elementType), *array,
-        builder.getI64IntegerAttr(span->first));
-    FailureOr<Value> selected = lowerNetView(view, after, location);
-    if (failed(selected) || !*selected)
-      return selected;
-    views.push_back(*selected);
+  auto constant = [&](int64_t value) -> Value {
+    return arith::ConstantOp::create(builder, location, builder.getI64Type(),
+                                     builder.getI64IntegerAttr(value));
+  };
+  // Element zero is the leftmost of an unpacked array and the rightmost of a
+  // packed one.
+  int64_t zero = array ? left : right;
+  bool upwards = array ? left <= right : left >= right;
+  Value position = upwards
+                       ? Value(arith::SubIOp::create(builder, location, *index,
+                                                     constant(zero)))
+                       : Value(arith::SubIOp::create(builder, location,
+                                                     constant(zero), *index));
+  // Halve the net until one element is left. The halves may overlap.
+  Value view = net;
+  while (count > 1) {
+    uint64_t half = count - count / 2;
+    Type halfType =
+        array
+            ? Type(sim::UnpackedArrayType::get(function.getContext(),
+                                               array.getElementType(), 0,
+                                               static_cast<int64_t>(half) - 1))
+            : getNetViewElementType(
+                  source,
+                  sim::LogicType::get(function.getContext(), half * stride));
+    // The part of an array keeps the storage layout of its elements.
+    FailureOr<Type> encoded =
+        analysis::encodeNativeStorageLayout(halfType, function);
+    if (failed(encoded))
+      return failure();
+    Type viewType = sim::NetType::get(function.getContext(), *encoded);
+    auto part = [&](uint64_t element) -> Value {
+      return sim::SimNetExtractOp::create(
+          builder, location, viewType, view,
+          builder.getI64IntegerAttr(first + element * stride));
+    };
+    Value low = part(0);
+    Value high = part(count - half);
+    Value upper = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::uge, position, constant(half));
+    Value moved = arith::SubIOp::create(builder, location, position,
+                                        constant(count - half));
+    position =
+        arith::SelectOp::create(builder, location, upper, moved, position);
+    Block *merge = addBlock();
+    Value chosen = merge->addArgument(viewType, location);
+    Value next = merge->addArgument(position.getType(), location);
+    cf::CondBranchOp::create(builder, location, upper, merge,
+                             ValueRange{high, position}, merge,
+                             ValueRange{low, position});
+    setCurrent(merge);
+    view = chosen;
+    position = next;
+    count = half;
   }
-  Block *merge = addBlock();
-  Value selected = merge->addArgument(views.front().getType(), location);
-  auto [left, right] =
-      isa<sim::PackedArrayType>(arrayType)
-          ? std::pair(cast<sim::PackedArrayType>(arrayType).getLeft(),
-                      cast<sim::PackedArrayType>(arrayType).getRight())
-          : std::pair(cast<sim::UnpackedArrayType>(arrayType).getLeft(),
-                      cast<sim::UnpackedArrayType>(arrayType).getRight());
-  SmallVector<int64_t> cases;
-  for (int64_t element = 0; element != static_cast<int64_t>(count); ++element)
-    cases.push_back(left <= right ? left + element : left - element);
-  SmallVector<Block *> targets(count, merge);
-  SmallVector<ValueRange> operands;
-  for (Value &view : views)
-    operands.push_back(ValueRange(view));
-  cf::SwitchOp::create(
-      builder, location, *index, merge, ValueRange(views.front()),
-      DenseIntElementsAttr::get(
-          VectorType::get({static_cast<int64_t>(count)}, builder.getI64Type()),
-          cases),
-      targets, operands);
-  setCurrent(merge);
-  return selected;
+  Type elementType = getNetViewElementType(
+      cast<sim::NetType>(view.getType()).getElementType(), *resultType);
+  return sim::SimNetExtractOp::create(
+             builder, location,
+             sim::NetType::get(function.getContext(), elementType), view,
+             builder.getI64IntegerAttr(first))
+      .getResult();
 }
 
 FailureOr<Value> UnitLowering::lowerNetView(Value net,
                                             ArrayRef<Operation *> selects,
-                                            Location location) {
+                                            Location location,
+                                            bool taggedMembers) {
   SmallVector<std::pair<Type, uint64_t>> views;
   Type source = cast<sim::NetType>(net.getType()).getElementType();
   for (Operation *select : selects) {
@@ -4694,7 +4780,8 @@ FailureOr<Value> UnitLowering::lowerNetView(Value net,
     if (auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(select)) {
       auto ordinal = member->getAttrOfType<IntegerAttr>("field_ordinal");
       if (!ordinal || ordinal.getValue().isNegative() ||
-          ordinal.getValue().getActiveBits() > 32 || isTaggedUnionType(source))
+          ordinal.getValue().getActiveBits() > 32 ||
+          (isTaggedUnionType(source) && !taggedMembers))
         return Value{};
       unsigned field = ordinal.getValue().getZExtValue();
       if (field >= sim::getAggregateNumElements(source) ||
