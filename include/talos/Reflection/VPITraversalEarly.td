@@ -88,8 +88,9 @@ def VPIEarlyDataParameters : VPIObjectSet<"EarlyDataParameters",
   [Parameter, SpecParam]>;
 def VPIEarlyInterfaceExprs : VPIObjectSet<"EarlyInterfaceExprs",
   [Interface, Modport, VirtualInterfaceVar, RefObj, Constant]>;
+// An element of an array variable is a var select (37.17 detail 7).
 def VPIEarlyRefActuals : VPIObjectSet<"EarlyRefActuals",
-  [Interface, InterfaceArray, Modport, PartSelect],
+  [Interface, InterfaceArray, Modport, PartSelect, VarSelect],
   [NetFamily, VariableFamily], [Parameter, SpecParam]>;
 def VPIEarlyPackedVarElements : VPIObjectSet<"EarlyPackedVarElements",
   [EnumVar, StructVar, UnionVar, PackedArrayVar]>;

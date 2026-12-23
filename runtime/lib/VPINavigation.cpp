@@ -1072,6 +1072,44 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8 *name,
                         sourceType, sourceClassDefinitionOrigin, exactType));
 }
 
+// IEEE 1800-2023 37.15 detail 3: the element or member that a ref port refers
+// to. The design has a relation only to a whole object, so an element or a
+// member is found from the high connection of the port, which can itself be a
+// ref port.
+static vpiHandle
+refActualThroughPort(const talos::reflection::VPITraversalDescriptor *edge,
+                     __vpiHandle *handle) {
+  VPIRelationRange range{};
+  talos_rt_design_cursor_v1 port{};
+  uint32_t portType = 0;
+  bool statement = false;
+  if (!edge || handle->form != VPIObjectForm::Design ||
+      talos_rt_cached_vpi_relation_range(handle->owner->context, handle->cursor,
+                                         vpiPort, true,
+                                         &range) != TALOS_RT_OK ||
+      range.count != 1 ||
+      talos_rt_cached_vpi_relation_target(handle->owner->context, range.first,
+                                          &port, &portType,
+                                          &statement) != TALOS_RT_OK ||
+      statement)
+    return nullptr;
+  vpiHandle portHandle = makeHandle(handle->owner, port, portType);
+  if (!portHandle)
+    return nullptr;
+  vpiHandle high = vpi_handle(vpiHighConn, portHandle);
+  vpi_release_handle(portHandle);
+  if (!high)
+    return nullptr;
+  uint32_t highType = static_cast<uint32_t>(vpi_get(vpiType, high));
+  vpiHandle actual = nullptr;
+  if (highType == vpiRefObj)
+    actual = vpi_handle(vpiActual, high);
+  else if (talos::reflection::vpiObjectSetContains(edge->targets, highType))
+    return high;
+  vpi_release_handle(high);
+  return actual;
+}
+
 // IEEE 1800-2023 37.10 details 2 and 3: the innermost module, or instance, in
 // which an object is. A declaration in a subroutine, block or interface has it
 // from the scope that it belongs to.
@@ -1864,6 +1902,8 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
   }
   // A hierarchical spelling does not establish a VPI relation. Queries
   // without a generated edge or an explicit/semantic target return NULL.
+  if (sourceType == vpiRefObj && type == vpiActual)
+    return refActualThroughPort(edge, handle);
   return enclosingInstanceHandle(edge, type, sourceType, reference);
 }
 
