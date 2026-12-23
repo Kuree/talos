@@ -82,6 +82,12 @@ struct RandomContainerShadow {
   mlir::Operation *sizeCall;
 };
 
+/// Expand the constraints that read the container references in `shadows`.
+///
+/// Each array reduction method (IEEE 1800-2023 18.5.7.2) becomes its operator
+/// joining an expression per shadowed element, where an element at or beyond
+/// size() contributes the operator's identity.
+///
 /// IEEE 1800-2023 18.5.7.1 iterates a foreach constraint over the current
 /// elements of a dynamic array or queue and leaves invalid indices to the
 /// user. For each container reference in `shadows`, a foreach becomes a
@@ -90,8 +96,8 @@ struct RandomContainerShadow {
 /// elements below size(); and each constraint that selects an element also
 /// requires, or for a soft constraint prefers, that the index is below
 /// size().
-mlir::LogicalResult guardRandomContainerElements(
-    mlir::Operation *&root,
+mlir::LogicalResult expandRandomContainerShadows(
+    llvm::MutableArrayRef<mlir::Operation *> roots,
     const llvm::DenseMap<mlir::Operation *, RandomContainerShadow> &shadows,
     mlir::Builder &builder);
 
@@ -109,14 +115,6 @@ bool isRandomArrayReductionMethod(llvm::StringRef method);
 /// type of the method's result. Other containers remain intact.
 mlir::LogicalResult expandStaticRandomArrayReductions(
     llvm::MutableArrayRef<mlir::Operation *> roots, mlir::Builder &builder);
-
-/// The same over the container references in `shadows`, where an element at or
-/// beyond size() contributes the operator's identity. Each clone of a reference
-/// is not itself in `shadows`, so its select requires no validity of its own.
-mlir::LogicalResult expandShadowedRandomArrayReductions(
-    llvm::MutableArrayRef<mlir::Operation *> roots,
-    const llvm::DenseMap<mlir::Operation *, RandomContainerShadow> &shadows,
-    mlir::Builder &builder);
 
 /// Replace fixed unpacked array and slice operands of unique constraints with
 /// their leaf selections. Singular operands remain singular; duplicate leaves

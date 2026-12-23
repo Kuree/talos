@@ -198,11 +198,13 @@ static Operation *create(StringRef name, Location location, Attribute nodeID,
 }
 
 /// Expand the reductions over fixed arrays, or with `shadows`, only those over
-/// the shadowed leading elements of a dynamic array or queue.
+/// the shadowed leading elements of a dynamic array or queue. `retired` then
+/// receives the replaced calls. A clone of a reference is not itself in
+/// `shadows`, so its select requires no validity of its own.
 static LogicalResult expandRandomArrayReductions(
     MutableArrayRef<Operation *> roots,
     const llvm::DenseMap<Operation *, RandomContainerShadow> *shadows,
-    Builder &builder) {
+    SmallVectorImpl<OwningOpRef<Operation *>> *retired, Builder &builder) {
   MLIRContext *context = builder.getContext();
   for (Operation *&root : roots) {
     WalkResult result = root->walk<WalkOrder::PostOrder>(
@@ -408,7 +410,11 @@ static LogicalResult expandRandomArrayReductions(
             index += left <= right ? 1 : -1;
           }
           call->getBlock()->getOperations().insert(call->getIterator(), joined);
-          call->erase();
+          call->remove();
+          if (retired)
+            retired->emplace_back(call);
+          else
+            call->destroy();
           return WalkResult::advance();
         });
     if (result.wasInterrupted())
@@ -420,14 +426,7 @@ static LogicalResult expandRandomArrayReductions(
 LogicalResult
 expandStaticRandomArrayReductions(MutableArrayRef<Operation *> roots,
                                   Builder &builder) {
-  return expandRandomArrayReductions(roots, nullptr, builder);
-}
-
-LogicalResult expandShadowedRandomArrayReductions(
-    MutableArrayRef<Operation *> roots,
-    const llvm::DenseMap<Operation *, RandomContainerShadow> &shadows,
-    Builder &builder) {
-  return expandRandomArrayReductions(roots, &shadows, builder);
+  return expandRandomArrayReductions(roots, nullptr, nullptr, builder);
 }
 
 LogicalResult
@@ -1445,10 +1444,12 @@ std::optional<RandomIntegralBounds> evaluateRandomOperandBounds(
   }
 }
 
-LogicalResult guardRandomContainerElements(
+/// Guard the element reads of one constraint of expandRandomContainerShadows.
+/// `retired` receives the replaced operations.
+static LogicalResult guardRandomContainerElements(
     Operation *&root,
     const llvm::DenseMap<Operation *, RandomContainerShadow> &shadows,
-    Builder &builder) {
+    SmallVectorImpl<OwningOpRef<Operation *>> &retired, Builder &builder) {
   MLIRContext *context = builder.getContext();
   Type bitType = semantic::IntegralType::get(context, 1, false, false, 0, 0,
                                              semantic::SVIntegralFlavor::Bit);
@@ -1716,7 +1717,8 @@ LogicalResult guardRandomContainerElements(
     unique->getBlock()->getOperations().insert(unique->getIterator(), list);
     if (root == unique.getOperation())
       root = list;
-    unique->erase();
+    unique->remove();
+    retired.emplace_back(unique);
   }
 
   for (semantic::SVForeachConstraintOp loop : loops) {
@@ -1776,6 +1778,22 @@ LogicalResult guardRandomContainerElements(
     implicationBody.push_back(*condition);
     body->moveBefore(&implicationBody, implicationBody.end());
   }
+  return success();
+}
+
+LogicalResult expandRandomContainerShadows(
+    MutableArrayRef<Operation *> roots,
+    const llvm::DenseMap<Operation *, RandomContainerShadow> &shadows,
+    Builder &builder) {
+  // `shadows` names operations by address, both the references and the size()
+  // calls. Keep the replaced ones alive until its last use, so that no new
+  // operation takes the address of one.
+  SmallVector<OwningOpRef<Operation *>> retired;
+  if (failed(expandRandomArrayReductions(roots, &shadows, &retired, builder)))
+    return failure();
+  for (Operation *&root : roots)
+    if (failed(guardRandomContainerElements(root, shadows, retired, builder)))
+      return failure();
   return success();
 }
 

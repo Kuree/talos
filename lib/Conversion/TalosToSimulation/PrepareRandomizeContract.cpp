@@ -416,17 +416,11 @@ bool DesignPreparation::freezeScopeRandomizeContract(
   }
 
   if (!containerShadows.empty()) {
-    if (failed(expandShadowedRandomArrayReductions(
-            constraintRoots, containerShadows, builder))) {
+    if (failed(expandRandomContainerShadows(constraintRoots, containerShadows,
+                                            builder))) {
       invalid = true;
       return true;
     }
-    for (Operation *&root : constraintRoots)
-      if (failed(
-              guardRandomContainerElements(root, containerShadows, builder))) {
-        invalid = true;
-        return true;
-      }
     if (failed(
             expandStaticRandomForeachConstraints(constraintRoots, builder)) ||
         failed(expandStaticRandomArrayReductions(constraintRoots, builder)) ||
@@ -3230,17 +3224,11 @@ bool DesignPreparation::freezeRandomizeContract(
     ++index;
   }
   if (!containerShadows.empty()) {
-    if (failed(expandShadowedRandomArrayReductions(
-            constraintRoots, containerShadows, builder))) {
+    if (failed(expandRandomContainerShadows(constraintRoots, containerShadows,
+                                            builder))) {
       invalid = true;
       return true;
     }
-    for (Operation *&root : constraintRoots)
-      if (failed(
-              guardRandomContainerElements(root, containerShadows, builder))) {
-        invalid = true;
-        return true;
-      }
   }
   // A reference to a container with a shadow reads the shadow, except as
   // the operand of size().
