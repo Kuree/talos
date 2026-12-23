@@ -75,6 +75,7 @@
 #include "llvm/TargetParser/Triple.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -1465,7 +1466,13 @@ static int executeCompilation(const InputArgList &args,
   // handler is registered, so without this every warning and remark a pass
   // emits -- and every note attached to an error -- is dropped on the floor.
   // Print all of them, in the format the fallback uses for errors.
-  context.getDiagEngine().registerHandler([=](Diagnostic &diagnostic) {
+  //
+  // An error also fails the compile when the pass that reported it went on and
+  // succeeded. Passes may report from several threads.
+  std::atomic<bool> reportedError = false;
+  context.getDiagEngine().registerHandler([&](Diagnostic &diagnostic) {
+    if (diagnostic.getSeverity() == DiagnosticSeverity::Error)
+      reportedError = true;
     if (genericSchedulerRetry &&
         diagnostic.getSeverity() != DiagnosticSeverity::Error)
       return success();
@@ -1782,7 +1789,7 @@ static int executeCompilation(const InputArgList &args,
       talos::schedule::set<talos::schedule::Field::EvalClosureRetryAllowed>(
           *module, UnitAttr::get(&context));
     if (succeeded(talos::driver::emitTargetOutput(*module, nativeOptions)))
-      return reportUndumpedPass() ? 1 : 0;
+      return reportUndumpedPass() || reportedError ? 1 : 0;
     if (talos::schedule::has<talos::schedule::Field::EvalClosureRejected>(
             *module)) {
       if (nativeOptions.timing)
@@ -1862,7 +1869,7 @@ static int executeCompilation(const InputArgList &args,
     output.os() << assembly;
     output.os() << '\n';
   }
-  if (reportUndumpedPass())
+  if (reportUndumpedPass() || reportedError)
     return 1;
   output.keep();
   return 0;

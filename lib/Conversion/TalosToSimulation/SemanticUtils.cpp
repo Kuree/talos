@@ -861,6 +861,13 @@ getStaticSelectWindow(Operation *op) {
   SmallVector<Operation *> children = getChildren(op);
   if (children.size() != (member ? 1u : element ? 2u : 3u))
     return std::nullopt;
+  // The coverpoint or cross g.cp of g.cp.option.weight is no storage and has no
+  // simulation type to ask for.
+  for (Operation *node : {children.front(), op}) {
+    auto type = node->getAttrOfType<TypeAttr>("semantic_type");
+    if (type && isa<semantic::VoidType>(type.getValue()))
+      return std::nullopt;
+  }
   FailureOr<Type> sourceType = getNormalizedSemanticType(children.front());
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   if (failed(sourceType) || failed(resultType))

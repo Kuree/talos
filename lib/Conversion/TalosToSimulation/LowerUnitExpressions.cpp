@@ -3838,6 +3838,13 @@ UnitLowering::lookupVirtualInterfaceReadTargets(
   SmallVector<Operation *> children = getChildren(op);
   if (children.empty() || op->hasAttr("virtual_interface_clocking_block_event"))
     return none;
+  // Any other receiver may name what has no value and no simulation type, such
+  // as the coverpoint of g.cp.get_coverage().
+  auto receiverType =
+      children.front()->getAttrOfType<TypeAttr>("semantic_type");
+  if (!receiverType ||
+      !isa<semantic::VirtualInterfaceType>(receiverType.getValue()))
+    return none;
   bool clocking = op->hasAttr("virtual_interface_clocking");
   auto block =
       op->getAttrOfType<StringAttr>("virtual_interface_clocking_block");
