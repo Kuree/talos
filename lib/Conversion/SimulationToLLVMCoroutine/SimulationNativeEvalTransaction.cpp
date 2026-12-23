@@ -4,11 +4,16 @@
 #include "SimulationAOTPlanning.h"
 #include "SimulationEvalNBAQueue.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
+#include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
+#include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/CallInterfaces.h"
+#include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -42,10 +47,14 @@ struct PendingWord {
   SmallVector<unsigned> roots{};
 };
 
-StringRef baseGlobal(Value pointer) {
+Value baseAddress(Value pointer) {
   while (auto gep = pointer.getDefiningOp<LLVM::GEPOp>())
     pointer = gep.getBase();
-  auto global = pointer.getDefiningOp<LLVM::AddressOfOp>();
+  return pointer;
+}
+
+StringRef baseGlobal(Value pointer) {
+  auto global = baseAddress(pointer).getDefiningOp<LLVM::AddressOfOp>();
   return global ? global.getGlobalName() : StringRef{};
 }
 
@@ -466,19 +475,22 @@ static bool queueCaptureOnly(LLVM::CallOp call) {
   return call.getArgOperands().size() == 9 && zero(call.getArgOperands()[6]);
 }
 
+// Whether `address` points into a generated global, a state plane or the
+// stack. The context argument and any other unproved pointer do not.
+static bool isGeneratedAddress(Value address) {
+  address = baseAddress(address);
+  auto global = address.getDefiningOp<LLVM::AddressOfOp>();
+  return (global && global.getGlobalName() != "__talos_current_context") ||
+         isa_and_nonnull<LLVM::AllocaOp, schedule::NativeStateAddressOp,
+                         schedule::NativeStateWindowAddressOp>(
+             address.getDefiningOp());
+}
+
 // Ordinary generated plane and stack reads/writes cannot rebind the queue.
 // A store through a context argument or another unproved pointer can.
 static bool accessesOnlyGeneratedStorage(Operation *op) {
-  if (auto store = dyn_cast<LLVM::StoreOp>(op)) {
-    Value address = store.getAddr();
-    while (auto gep = address.getDefiningOp<LLVM::GEPOp>())
-      address = gep.getBase();
-    auto global = address.getDefiningOp<LLVM::AddressOfOp>();
-    return (global && global.getGlobalName() != "__talos_current_context") ||
-           isa_and_nonnull<LLVM::AllocaOp, schedule::NativeStateAddressOp,
-                           schedule::NativeStateWindowAddressOp>(
-               address.getDefiningOp());
-  }
+  if (auto store = dyn_cast<LLVM::StoreOp>(op))
+    return isGeneratedAddress(store.getAddr());
   // A named generated NBA accumulator record is generated storage; a record
   // pointer read from memory is not proved to be one.
   if (auto store = dyn_cast<schedule::NativeNBAAccumulatorStoreOp>(op))
@@ -495,6 +507,33 @@ static bool accessesOnlyGeneratedStorage(Operation *op) {
              schedule::NativeNBAIndexLoadOp, schedule::NativeNBAIndexStoreOp,
              schedule::NativeReadyReadOp, schedule::NativeReadyUpdateOp,
              schedule::NativeReadyCommitOp, schedule::NativeReadyMergeOp>(op);
+}
+
+// Generated storage, or a capture record of the ordered NBA queue.
+static bool accessesOnlyGeneratedMemory(Operation *op) {
+  if (accessesOnlyGeneratedStorage(op))
+    return true;
+  auto store = dyn_cast<LLVM::StoreOp>(op);
+  if (!store)
+    return false;
+  Value addr = store.getAddr();
+  while (auto gep = addr.getDefiningOp<LLVM::GEPOp>())
+    addr = gep.getBase();
+  auto data = addr.getDefiningOp<LLVM::LoadOp>();
+  // Field zero points into the separately reserved array of NBA captures.
+  if (!data || !isa<LLVM::LLVMPointerType>(data.getType()))
+    return false;
+  addr = data.getAddr();
+  while (auto gep = addr.getDefiningOp<LLVM::GEPOp>()) {
+    if (!llvm::all_of(gep.getIndices(), [](auto index) {
+          if (auto attr = dyn_cast<IntegerAttr>(index))
+            return attr.getValue().isZero();
+          return zero(cast<Value>(index));
+        }))
+      return false;
+    addr = gep.getBase();
+  }
+  return baseGlobal(addr) == evalNBAQueueName;
 }
 
 // A periodic clock can call hundreds of capture-only register bodies in
@@ -731,31 +770,6 @@ void reuseQuietNBACuts(ModuleOp module) {
       getNativeRuntimeSymbol(NativeRuntimeEntry::SchedulerPrepareEvalNba);
   SymbolTable symbols(module);
   DenseMap<Operation *, bool> inspected;
-  auto localMemory = [&](Operation *op) {
-    if (accessesOnlyGeneratedStorage(op))
-      return true;
-    auto store = dyn_cast<LLVM::StoreOp>(op);
-    if (!store)
-      return false;
-    Value addr = store.getAddr();
-    while (auto gep = addr.getDefiningOp<LLVM::GEPOp>())
-      addr = gep.getBase();
-    auto data = addr.getDefiningOp<LLVM::LoadOp>();
-    // Field zero points into the separately reserved array of NBA captures.
-    if (!data || !isa<LLVM::LLVMPointerType>(data.getType()))
-      return false;
-    addr = data.getAddr();
-    while (auto gep = addr.getDefiningOp<LLVM::GEPOp>()) {
-      if (!llvm::all_of(gep.getIndices(), [](auto index) {
-            if (auto attr = dyn_cast<IntegerAttr>(index))
-              return attr.getValue().isZero();
-            return zero(cast<Value>(index));
-          }))
-        return false;
-      addr = gep.getBase();
-    }
-    return baseGlobal(addr) == evalNBAQueueName;
-  };
   std::function<bool(LLVM::CallOp)> quiet = [&](LLVM::CallOp call) {
     auto name = call.getCallee();
     if (!name)
@@ -773,7 +787,8 @@ void reuseQuietNBACuts(ModuleOp module) {
     bool safe =
         !fn.walk([&](Operation *op) {
              auto nested = dyn_cast<LLVM::CallOp>(op);
-             return (nested ? quiet(nested) : op == fn || localMemory(op))
+             return (nested ? quiet(nested)
+                            : op == fn || accessesOnlyGeneratedMemory(op))
                         ? WalkResult::advance()
                         : WalkResult::interrupt();
            }).wasInterrupted();
@@ -828,7 +843,7 @@ void reuseQuietNBACuts(ModuleOp module) {
       bool clear = llvm::all_of(*block, [&](Operation &op) {
         if (auto nested = dyn_cast<LLVM::CallOp>(op))
           return quiet(nested) || conditional(nested);
-        return op.getNumRegions() == 0 && localMemory(&op);
+        return op.getNumRegions() == 0 && accessesOnlyGeneratedMemory(&op);
       });
       if (!clear)
         continue;
@@ -859,7 +874,7 @@ void reuseQuietNBACuts(ModuleOp module) {
         ++quietClocked;
         return;
       }
-    } else if (op == dispatch || localMemory(op)) {
+    } else if (op == dispatch || accessesOnlyGeneratedMemory(op)) {
       return;
     }
     cuts.push_back(op);
@@ -974,7 +989,7 @@ void reuseQuietNBACuts(ModuleOp module) {
         if (auto call = dyn_cast<LLVM::CallOp>(nested)) {
           if (forward(call, activeCut) || quiet(call))
             return;
-        } else if (nested == core || localMemory(nested)) {
+        } else if (nested == core || accessesOnlyGeneratedMemory(nested)) {
           return;
         }
         publications.push_back(nested);
@@ -1003,6 +1018,298 @@ void reuseQuietNBACuts(ModuleOp module) {
                                        checks.front().getArgOperands()[0]);
     barrier.replaceAllUsesWith(region.getResult());
     barrier.erase();
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Owner polls
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// What the coordinator polls between two owners: a failure of the ordered NBA
+/// queue, and a priority signal's latch (see lowerNativePrioritySignalPolls).
+enum Handoff : uint8_t { NoHandoff = 0, QueueFailure = 1, PrioritySignal = 2 };
+constexpr uint8_t anyHandoff = QueueFailure | PrioritySignal;
+
+/// Whether `address` is the error field of the ordered NBA queue, or with
+/// `error` false, another known field of it.
+bool isQueueField(Value address, bool error) {
+  auto field = address.getDefiningOp<LLVM::GEPOp>();
+  if (!field || !isa<LLVM::LLVMStructType>(field.getElemType()) ||
+      !field.getDynamicIndices().empty())
+    return false;
+  auto queue = field.getBase().getDefiningOp<LLVM::AddressOfOp>();
+  ArrayRef<int32_t> indices = field.getRawConstantIndices();
+  return queue && queue.getGlobalName() == evalNBAQueueName &&
+         indices.size() == 2 && indices[0] == 0 && (indices[1] == 3) == error;
+}
+
+/// The condition that a nonzero `value` reports, if it is a poll.
+uint8_t polledHandoff(Value value) {
+  if (auto load = value.getDefiningOp<LLVM::LoadOp>())
+    return isQueueField(load.getAddr(), /*error=*/true) ? QueueFailure
+                                                        : NoHandoff;
+  auto call = value.getDefiningOp<LLVM::CallOp>();
+  return call && callsNativeRuntime(
+                     call, NativeRuntimeEntry::SchedulerPrioritySignalPending)
+             ? PrioritySignal
+             : NoHandoff;
+}
+
+/// The conditions an operation can raise. A call raises what its whole call
+/// tree can: anything not proved to touch only generated memory, a runtime
+/// call above all, raises both.
+class HandoffSources {
+public:
+  explicit HandoffSources(ModuleOp module) : symbols(module) {
+    for (auto fn : module.getOps<LLVM::LLVMFuncOp>())
+      if (!fn.isExternal())
+        callers.try_emplace(fn.getSymName());
+    collectPollCallers(module, callers);
+  }
+
+  const PollCallers &callersOf(LLVM::LLVMFuncOp fn) const {
+    return callers.find(fn.getSymName())->second;
+  }
+
+  uint8_t raisedBy(Operation *op) {
+    if (auto call = dyn_cast<LLVM::CallOp>(op))
+      return raisedByCall(call);
+    if (isa<LLVM::LifetimeStartOp, LLVM::LifetimeEndOp>(op))
+      return NoHandoff;
+    Value target;
+    if (auto store = dyn_cast<LLVM::StoreOp>(op))
+      target = store.getAddr();
+    else if (isa<LLVM::MemsetOp, LLVM::MemcpyOp, LLVM::MemmoveOp>(op))
+      target = op->getOperand(0);
+    if (target && isGenerated(target)) {
+      // Generated code latches a failed growth of the queue itself.
+      return baseGlobal(target) == evalNBAQueueName &&
+                     !isQueueField(target, /*error=*/false)
+                 ? QueueFailure
+                 : NoHandoff;
+    }
+    if (op->getNumRegions() || !accessesOnlyGeneratedMemory(op))
+      return anyHandoff;
+    return NoHandoff;
+  }
+
+private:
+  /// A pointer argument is generated memory if every caller passes one, as
+  /// for the fallback word that the coordinator hands to its word executors.
+  bool isGenerated(Value address) {
+    address = baseAddress(address);
+    auto argument = dyn_cast<BlockArgument>(address);
+    if (!argument)
+      return isGeneratedAddress(address);
+    auto fn = dyn_cast<LLVM::LLVMFuncOp>(argument.getOwner()->getParentOp());
+    if (!fn || argument.getOwner() != &fn.getBody().front())
+      return false;
+    const PollCallers &known = callersOf(fn);
+    if (known.escapes || known.calls.empty())
+      return false;
+    auto [answer, inserted] = arguments.try_emplace(argument, false);
+    if (!inserted)
+      return answer->second;
+    bool generated = llvm::all_of(known.calls, [&](LLVM::CallOp call) {
+      return isGenerated(call.getArgOperands()[argument.getArgNumber()]);
+    });
+    return arguments[argument] = generated;
+  }
+
+  uint8_t raisedByCall(LLVM::CallOp call) {
+    std::optional<StringRef> name = call.getCallee();
+    if (!name)
+      return anyHandoff;
+    if (hasNativeRuntimeEffect(*name, native_runtime::HandoffQuiet))
+      return NoHandoff;
+    auto fn = symbols.lookup<LLVM::LLVMFuncOp>(*name);
+    if (!fn || fn.isExternal())
+      return anyHandoff;
+    // A recursive call keeps the pessimistic answer.
+    auto [known, inserted] = functions.try_emplace(fn, anyHandoff);
+    if (!inserted)
+      return known->second;
+    uint8_t raised = NoHandoff;
+    fn.getBody().walk([&](Operation *op) {
+      raised |= raisedBy(op);
+      return raised == anyHandoff ? WalkResult::interrupt()
+                                  : WalkResult::advance();
+    });
+    return functions[fn] = raised;
+  }
+
+  SymbolTable symbols;
+  llvm::StringMap<PollCallers> callers;
+  DenseMap<Operation *, uint8_t> functions;
+  DenseMap<Value, bool> arguments;
+};
+
+/// The conditions that may have been raised since a poll last found them clear.
+class HandoffLattice final : public dataflow::AbstractDenseLattice {
+public:
+  using AbstractDenseLattice::AbstractDenseLattice;
+  bool reachable = false;
+  uint8_t pending = NoHandoff;
+  ChangeResult merge(uint8_t incoming) {
+    if (reachable && (incoming & ~pending) == 0)
+      return ChangeResult::NoChange;
+    reachable = true;
+    pending |= incoming;
+    return ChangeResult::Change;
+  }
+  ChangeResult join(const AbstractDenseLattice &rhs) override {
+    const auto &other = static_cast<const HandoffLattice &>(rhs);
+    return other.reachable ? merge(other.pending) : ChangeResult::NoChange;
+  }
+  void print(raw_ostream &os) const override { os << unsigned(pending); }
+};
+
+class HandoffDataflow final
+    : public analysis::OrderedDenseForwardDataFlowAnalysis<HandoffLattice> {
+public:
+  HandoffDataflow(DataFlowSolver &solver, HandoffSources &sources,
+                  uint8_t entry)
+      : OrderedDenseForwardDataFlowAnalysis(solver), sources(sources),
+        entry(entry) {}
+
+  LogicalResult visitOperation(Operation *op, const HandoffLattice &before,
+                               HandoffLattice *after) override {
+    if (before.reachable)
+      propagateIfChanged(after,
+                         after->merge(before.pending | sources.raisedBy(op)));
+    return success();
+  }
+  void visitCallControlFlowTransfer(CallOpInterface call,
+                                    dataflow::CallControlFlowAction,
+                                    const HandoffLattice &before,
+                                    HandoffLattice *after) override {
+    if (before.reachable)
+      propagateIfChanged(after,
+                         after->merge(before.pending | sources.raisedBy(call)));
+  }
+  // The edge that a poll takes on zero has that condition clear.
+  void visitBlockTransfer(Block *block, ProgramPoint *, Block *predecessor,
+                          const HandoffLattice &before,
+                          HandoffLattice *after) override {
+    if (before.reachable)
+      propagateIfChanged(
+          after, after->merge(before.pending & ~clearedOn(predecessor, block)));
+  }
+
+private:
+  void setToEntryState(HandoffLattice *state) override {
+    propagateIfChanged(state, state->merge(entry));
+  }
+
+  uint8_t clearedOn(Block *from, Block *to) {
+    Operation *terminator = from->getTerminator();
+    if (!isa<cf::CondBranchOp, LLVM::CondBrOp>(terminator) ||
+        terminator->getSuccessor(0) == terminator->getSuccessor(1))
+      return NoHandoff;
+    Operation *compare = terminator->getOperand(0).getDefiningOp();
+    bool equal;
+    if (auto cmp = dyn_cast_or_null<arith::CmpIOp>(compare)) {
+      equal = cmp.getPredicate() == arith::CmpIPredicate::eq;
+      if (!equal && cmp.getPredicate() != arith::CmpIPredicate::ne)
+        return NoHandoff;
+    } else if (auto cmp = dyn_cast_or_null<LLVM::ICmpOp>(compare)) {
+      equal = cmp.getPredicate() == LLVM::ICmpPredicate::eq;
+      if (!equal && cmp.getPredicate() != LLVM::ICmpPredicate::ne)
+        return NoHandoff;
+    } else {
+      return NoHandoff;
+    }
+    Value value = compare->getOperand(0);
+    uint8_t condition = polledHandoff(value);
+    if (!condition || value.getDefiningOp()->getBlock() != from ||
+        !zero(compare->getOperand(1)) ||
+        terminator->getSuccessor(equal ? 0 : 1) != to)
+      return NoHandoff;
+    // The answer holds only while nothing after the poll raises it again.
+    for (Operation *op = value.getDefiningOp()->getNextNode(); op;
+         op = op->getNextNode())
+      if (sources.raisedBy(op) & condition)
+        return NoHandoff;
+    return condition;
+  }
+
+  HandoffSources &sources;
+  uint8_t entry;
+};
+} // namespace
+
+// The coordinator polls after every owner, so that a queue failure or a
+// priority wake is seen before the next one runs (1800-2023 4.5, 16.12). An
+// owner that calls nothing but generated code over generated memory can cause
+// neither. Drop a poll when nothing on any path since the last clear one can.
+void elideQuietOwnerPolls(ModuleOp module) {
+  llvm::SetVector<LLVM::LLVMFuncOp> dispatchers;
+  DenseMap<Operation *, SmallVector<std::pair<Operation *, uint8_t>>> polls;
+  for (auto fn : module.getOps<LLVM::LLVMFuncOp>())
+    if (!fn.isExternal() &&
+        schedule::hasEvalRoles(fn, schedule::EvalRole::Dispatch)) {
+      dispatchers.insert(fn);
+      fn.walk([&](Operation *op) {
+        if (op->getNumResults() == 1)
+          if (uint8_t condition = polledHandoff(op->getResult(0)))
+            polls[fn].emplace_back(op, condition);
+      });
+    }
+  if (polls.empty())
+    return;
+  HandoffSources sources(module);
+  SmallVector<Operation *> quiet;
+  // What may be pending before each call from one dispatcher to another.
+  DenseMap<Operation *, uint8_t> atCall;
+  llvm::SmallPtrSet<Operation *, 16> solved;
+  std::function<void(LLVM::LLVMFuncOp)> solve = [&](LLVM::LLVMFuncOp fn) {
+    if (!solved.insert(fn).second)
+      return;
+    // A function that only dispatchers call starts with what they leave
+    // pending. Any other caller, a recursive one included, leaves everything.
+    const PollCallers &known = sources.callersOf(fn);
+    uint8_t entry = NoHandoff;
+    if (known.escapes || known.calls.empty())
+      entry = anyHandoff;
+    else
+      for (LLVM::CallOp call : known.calls) {
+        auto caller = call->getParentOfType<LLVM::LLVMFuncOp>();
+        if (dispatchers.contains(caller))
+          solve(caller);
+        auto found = atCall.find(call);
+        entry |= found == atCall.end() ? anyHandoff : found->second;
+      }
+    DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
+    solver.load<dataflow::DeadCodeAnalysis>();
+    solver.load<dataflow::SparseConstantPropagation>();
+    solver.load<HandoffDataflow>(sources, entry);
+    if (failed(solver.initializeAndRun(fn)))
+      return;
+    auto before = [&](Operation *op) -> uint8_t {
+      auto *state =
+          solver.lookupState<HandoffLattice>(solver.getProgramPointBefore(op));
+      return state && state->reachable ? state->pending : anyHandoff;
+    };
+    fn.walk([&](LLVM::CallOp call) { atCall[call] = before(call); });
+    for (auto [poll, condition] : polls.lookup(fn))
+      if (!(before(poll) & condition))
+        quiet.push_back(poll);
+  };
+  for (LLVM::LLVMFuncOp fn : dispatchers)
+    solve(fn);
+  for (Operation *poll : quiet) {
+    OpBuilder b(poll);
+    poll->getResult(0).replaceAllUsesWith(
+        llvmConstant(b, poll->getLoc(), poll->getResult(0).getType(), 0));
+    poll->erase();
+  }
+  if (native::has<native::DebugTiming>(module)) {
+    size_t total = 0;
+    for (auto &entry : polls)
+      total += entry.second.size();
+    llvm::errs() << "talos owner polls: elided=" << quiet.size() << " of "
+                 << total << '\n';
   }
 }
 

@@ -45,16 +45,8 @@ constexpr StringLiteral evalOwnerUnitsName = "__talos_eval_owner_units_v1";
 
 } // namespace
 
-namespace {
-// The direct calls of a function, and whether anything else refers to it.
-struct PollCallers {
-  SmallVector<LLVM::CallOp> calls;
-  bool escapes = false;
-};
-} // namespace
-
-static void collectPollCallers(ModuleOp module,
-                               llvm::StringMap<PollCallers> &callers) {
+void collectPollCallers(ModuleOp module,
+                        llvm::StringMap<PollCallers> &callers) {
   module.walk([&](Operation *op) {
     if (auto call = dyn_cast<LLVM::CallOp>(op)) {
       if (call.getCallee())

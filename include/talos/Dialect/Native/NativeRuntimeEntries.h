@@ -77,6 +77,10 @@ enum Effect : uint32_t {
   /// Queues a deferred assertion report (16.4.1): a cold runtime exit of the
   /// activation, like $error, so the caller keeps its status channel.
   ReportsStatus = 1u << 8,
+  /// Cannot latch a priority signal, fail the scheduler or an NBA queue, end
+  /// the simulation, or disable or kill a process: the eval coordinator need
+  /// not poll for a handoff after it.
+  HandoffQuiet = 1u << 9,
 };
 } // namespace native_runtime
 

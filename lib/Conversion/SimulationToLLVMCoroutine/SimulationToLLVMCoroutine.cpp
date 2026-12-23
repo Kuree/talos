@@ -5196,6 +5196,7 @@ public:
     if (failed(detail::materializeNativeEvalTransactions(module)))
       return signalPassFailure();
     detail::reuseQuietNBACuts(module);
+    detail::elideQuietOwnerPolls(module);
     detail::lowerNativePrioritySignalPolls(module);
     detail::eliminateTwoStateUnknownPlane(module);
     timing.mark("native eval transaction materialization");

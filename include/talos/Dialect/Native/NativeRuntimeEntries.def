@@ -27,7 +27,8 @@
 // (IEEE 1800-2023 4.5). None mutates or re-enters the scheduler.
 TALOS_NATIVE_RUNTIME(SchedulerPrioritySignalPending,
                      talos_rt_v1_scheduler_priority_signal_pending,
-                     SIG(I32, Ptr), EvalInline | PendingTransparent | CutQuiet)
+                     SIG(I32, Ptr), EvalInline | PendingTransparent | CutQuiet |
+                         HandoffQuiet)
 TALOS_NATIVE_RUNTIME(SchedulerPrioritySignalFlag,
                      talos_rt_v1_scheduler_priority_signal_flag, SIG(Ptr, Ptr),
                      CutQuiet)
@@ -42,7 +43,8 @@ TALOS_NATIVE_RUNTIME(SchedulerTerminationWord,
                      EvalInline | PendingTransparent | ReadinessTransparent |
                          CutQuiet)
 TALOS_NATIVE_RUNTIME(SchedulerTime, talos_rt_v1_scheduler_time, SIG(I64, Ptr),
-                     EvalInline | PendingTransparent | ReadinessTransparent)
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         HandoffQuiet)
 TALOS_NATIVE_RUNTIME(SchedulerRuntimeWorkPending,
                      talos_rt_v1_scheduler_runtime_work_pending,
                      SIG(I32, Ptr, I32), EvalInline | PendingTransparent)
@@ -138,36 +140,36 @@ TALOS_NATIVE_RUNTIME(NativePromotionInvalidateRanges,
                      talos_rt_v1_native_promotion_invalidate_ranges,
                      SIG(V, Ptr, I64, Ptr, Ptr, I64, I64),
                      EvalInline | PendingTransparent | ReadinessTransparent |
-                         CutQuiet)
+                         CutQuiet | HandoffQuiet)
 TALOS_NATIVE_RUNTIME(NativePromotionRecheckRanges,
                      talos_rt_v1_native_promotion_recheck_ranges,
                      SIG(V, Ptr, I64, Ptr, Ptr, I64, I64),
                      EvalInline | PendingTransparent | ReadinessTransparent |
-                         CutQuiet)
+                         CutQuiet | HandoffQuiet)
 TALOS_NATIVE_RUNTIME(NativePromotionInvalidateBuckets,
                      talos_rt_v1_native_promotion_invalidate_buckets,
                      SIG(V, Ptr, Ptr, I64, Ptr, Ptr, I64, I64),
                      EvalInline | PendingTransparent | ReadinessTransparent |
-                         CutQuiet)
+                         CutQuiet | HandoffQuiet)
 TALOS_NATIVE_RUNTIME(NativePromotionRecheckBuckets,
                      talos_rt_v1_native_promotion_recheck_buckets,
                      SIG(V, Ptr, Ptr, I64, Ptr, Ptr, I64, I64),
                      EvalInline | PendingTransparent | ReadinessTransparent |
-                         CutQuiet)
+                         CutQuiet | HandoffQuiet)
 TALOS_NATIVE_RUNTIME(NativePromotionPublishWindow,
                      talos_rt_v1_native_promotion_publish_window,
                      SIG(V, Ptr, I64, Ptr, Ptr, Ptr, I64, I64, Ptr),
                      EvalInline | PendingTransparent | ReadinessTransparent |
-                         CutQuiet)
+                         CutQuiet | HandoffQuiet)
 TALOS_NATIVE_RUNTIME(NativePromotionSlicesAdjust,
                      talos_rt_v1_native_promotion_slices_adjust,
                      SIG(V, Ptr, Ptr, Ptr, I64, I64, I32),
                      EvalInline | PendingTransparent | ReadinessTransparent |
-                         CutQuiet)
+                         CutQuiet | HandoffQuiet)
 TALOS_NATIVE_RUNTIME(NativePromotionSlicesRecount,
                      talos_rt_v1_native_promotion_slices_recount, SIG(V, Ptr),
                      EvalInline | PendingTransparent | ReadinessTransparent |
-                         CutQuiet)
+                         CutQuiet | HandoffQuiet)
 // The unknown summary's rescan reads the CURRENT unknown planes, which
 // pending NBAs do not touch, and clears summary bits; marking only sets them.
 // Neither executes actors, publishes or re-enters scheduling.
@@ -175,12 +177,12 @@ TALOS_NATIVE_RUNTIME(NativeStateRefreshUnknownSummary,
                      talos_rt_v1_native_state_refresh_unknown_summary,
                      SIG(I32, Ptr, Ptr, I64, Ptr),
                      EvalInline | PendingTransparent | ReadinessTransparent |
-                         CutQuiet)
+                         CutQuiet | HandoffQuiet)
 TALOS_NATIVE_RUNTIME(NativeStateMarkUnknown,
                      talos_rt_v1_native_state_mark_unknown,
                      SIG(V, Ptr, I64, I64),
                      EvalInline | PendingTransparent | ReadinessTransparent |
-                         CutQuiet)
+                         CutQuiet | HandoffQuiet)
 
 // Read-only dependency/override queries. They cannot execute HDL or mutate
 // readiness; an eval activation keeps them only in a writable-VPI write

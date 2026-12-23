@@ -22,6 +22,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
 
 #include <cstdint>
@@ -957,6 +958,15 @@ std::unique_ptr<mlir::Pass> createPublishNativeUnknownSummaryPass();
 mlir::LogicalResult
 prepareNativeUnknownSummaryPublication(mlir::ModuleOp module,
                                        mlir::AnalysisManager manager);
+
+/// The direct calls of a function, and whether anything else refers to it.
+struct PollCallers {
+  llvm::SmallVector<mlir::LLVM::CallOp> calls;
+  bool escapes = false;
+};
+/// Fills in the callers of the functions that `callers` names.
+void collectPollCallers(mlir::ModuleOp module,
+                        llvm::StringMap<PollCallers> &callers);
 
 } // namespace talos::detail
 

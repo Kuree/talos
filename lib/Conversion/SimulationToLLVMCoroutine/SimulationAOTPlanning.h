@@ -568,6 +568,7 @@ mlir::FailureOr<std::shared_ptr<NativeGroupPromotionReport>>
 materializeNativeEvalGroupBodies(mlir::ModuleOp module,
                                  mlir::AnalysisManager manager);
 mlir::LogicalResult materializeNativeEvalTransactions(mlir::ModuleOp module);
+void elideQuietOwnerPolls(mlir::ModuleOp module);
 void lowerNativePrioritySignalPolls(mlir::ModuleOp module);
 void reuseQuietNBACuts(mlir::ModuleOp module);
 std::unique_ptr<mlir::Pass> createPromoteNativeGroupFunctionPass();
