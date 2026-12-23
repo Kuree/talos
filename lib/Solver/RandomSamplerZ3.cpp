@@ -823,32 +823,60 @@ public:
   /// bit 0, so each value is a truncation T(m); coordinates -1, 0 and 1 are
   /// the two zeros. Values of one sign compare one magnitude against the
   /// other's truncation, and different signs are ordered by sign unless both
-  /// are zero. Each `x < T(y)` is an automaton over bits from the most
-  /// significant one (before y's leading one, k window bits consumed, window
-  /// done), and a negative magnitude bit is ~r[i] ^ (r[i-1:0] == 0). Every
-  /// node at bit i therefore refers only to bit i and lower bits, which keeps
-  /// the exact sampler's high-to-low expansion linear; two barrel-shifting
-  /// decoders and an IEEE comparator, or a prefix mask over all higher bits,
-  /// do not. The signed minimum coordinate decodes to negative infinity.
+  /// are zero. The signed minimum coordinate decodes to negative infinity.
+  ///
+  /// The leading one of y selects the window of bits that T(y) keeps. Every
+  /// window lies in two neighboring blocks of its own length, so it joins a
+  /// comparison that starts at the lower end of one block with one that starts
+  /// at the upper end of the next, and the number of gates is linear in the
+  /// width.
   Z3_ast compareCoordinates(uint8_t opcode, Z3_ast lhs, Z3_ast rhs,
                             unsigned width, unsigned precision) {
     unsigned window = precision == 32 ? 24 : 53;
+    // The magnitude without the sign bit.
+    unsigned magnitudeWidth = width - 1;
     Z3_ast falseValue = Z3_mk_false(context), trueValue = Z3_mk_true(context);
+    auto invert = [&](Z3_ast value) {
+      return Z3_is_eq_ast(context, value, trueValue) ? falseValue
+             : Z3_is_eq_ast(context, value, falseValue)
+                 ? trueValue
+                 : Z3_mk_not(context, value);
+    };
+    auto both = [&](Z3_ast x, Z3_ast y) {
+      if (Z3_is_eq_ast(context, x, falseValue) ||
+          Z3_is_eq_ast(context, y, trueValue))
+        return x;
+      if (Z3_is_eq_ast(context, y, falseValue) ||
+          Z3_is_eq_ast(context, x, trueValue))
+        return y;
+      return conjunction(x, y);
+    };
+    auto either = [&](Z3_ast x, Z3_ast y) {
+      if (Z3_is_eq_ast(context, x, trueValue) ||
+          Z3_is_eq_ast(context, y, falseValue))
+        return x;
+      if (Z3_is_eq_ast(context, y, trueValue) ||
+          Z3_is_eq_ast(context, x, falseValue))
+        return y;
+      return disjunction(x, y);
+    };
+    // `flipped` holds the complement of each bit, which for a negative
+    // coordinate is the magnitude less one.
     struct Operand {
-      std::vector<Z3_ast> bits, lowerZero;
+      std::vector<Z3_ast> bits, flipped;
       Z3_ast negative, zero, infinite;
     };
     auto operand = [&](Z3_ast rank) {
       Operand result;
-      Z3_ast lowerZero = trueValue;
-      for (unsigned bit = 0; bit != width; ++bit) {
+      for (unsigned bit = 0; bit != magnitudeWidth; ++bit) {
         Z3_ast set = Z3_mk_eq(context, Z3_mk_extract(context, bit, bit, rank),
                               constant(1, 1));
         result.bits.push_back(set);
-        result.lowerZero.push_back(lowerZero);
-        lowerZero = conjunction(lowerZero, Z3_mk_not(context, set));
+        result.flipped.push_back(invert(set));
       }
-      result.negative = result.bits.back();
+      result.negative = Z3_mk_eq(
+          context, Z3_mk_extract(context, magnitudeWidth, magnitudeWidth, rank),
+          constant(1, 1));
       result.zero = disjunction(
           Z3_mk_eq(context, rank, Z3_mk_bvneg(context, constant(1, width))),
           Z3_mk_eq(context, Z3_mk_bvlshr(context, rank, constant(1, width)),
@@ -858,119 +886,122 @@ public:
           Z3_mk_bvshl(context, constant(1, width), constant(width - 1, width)));
       return result;
     };
-    // Fold constant conditions and equal arms: carry families and the low
-    // layers are mostly constant, and wide formats would otherwise exhaust
-    // the bounded rewriter.
-    auto select = [&](Z3_ast condition, Z3_ast yes, Z3_ast no) {
-      if (Z3_is_eq_ast(context, condition, trueValue) ||
-          Z3_is_eq_ast(context, yes, no))
-        return yes;
-      if (Z3_is_eq_ast(context, condition, falseValue))
-        return no;
-      return Z3_mk_ite(context, condition, yes, no);
+    // The comparison of a range of bits of x and y: x < y, x == y, x + 1 == y,
+    // and whether x is all ones and y zero.
+    struct Range {
+      Z3_ast less, equal, successor, carry;
     };
-    // Both automata read magnitude bits x and y from the most significant
-    // bit. States: 0 before the leading one, k in [1, window) after k kept
-    // bits, `window` once the kept window ends. `lower` holds the next lower
-    // bit's states. x < T(y):
-    auto lessStep = [&](unsigned bit, unsigned state, Z3_ast x, Z3_ast y,
-                        const std::vector<Z3_ast> &lower) {
-      unsigned next = std::min(state + 1, window);
-      if (state == 0)
-        return select(y,
-                      bit == 0 ? falseValue : select(x, lower[next], trueValue),
-                      select(x, falseValue, lower[state]));
-      if (state != window)
-        return select(bit == 0 ? falseValue : y,
-                      select(x, lower[next], trueValue),
-                      select(x, falseValue, lower[next]));
-      return select(x, falseValue, lower[state]);
+    auto join = [&](const Range &high, const Range &low) {
+      Range result;
+      Z3_ast lowLess = both(high.equal, low.less);
+      Z3_ast highSuccessor = both(high.successor, low.carry);
+      Z3_ast lowSuccessor = both(high.equal, low.successor);
+      result.less = either(high.less, lowLess);
+      result.equal = both(high.equal, low.equal);
+      result.successor = either(highSuccessor, lowSuccessor);
+      result.carry = both(high.carry, low.carry);
+      return result;
     };
-    // T(x) == T(y): equal leading ones and kept windows; bit 0 never counts.
-    auto equalStep = [&](unsigned bit, unsigned state, Z3_ast x, Z3_ast y,
-                         const std::vector<Z3_ast> &lower) {
-      if (bit == 0 || state == window)
-        return lower[state];
-      unsigned next = std::min(state + 1, window);
-      Z3_ast same = state == 0 ? select(x, lower[next], lower[0]) : lower[next];
-      if (Z3_is_eq_ast(context, x, y))
-        return same;
-      Z3_ast differ = Z3_is_eq_ast(context, x, falseValue) ? y
-                      : Z3_is_eq_ast(context, y, falseValue)
-                          ? x
-                          : Z3_mk_xor(context, x, y);
-      return select(differ, falseValue, same);
+    // The kept windows of y by its leading one, of which bit 0 is no part.
+    auto lowerEnd = [&](unsigned leading) {
+      return leading > window ? leading - window + 1 : 1;
     };
-    auto run = [&](auto step, Z3_ast base, const std::vector<Z3_ast> &x,
-                   const std::vector<Z3_ast> &y) {
-      std::vector<Z3_ast> lower(window + 1, base), current(window + 1);
-      for (unsigned bit = 0; bit != width; ++bit) {
-        for (unsigned state = 0; state <= window; ++state)
-          current[state] = step(bit, state, x[bit], y[bit], lower);
-        lower.swap(current);
+    auto windowsOf = [&](const std::vector<Z3_ast> &x,
+                         const std::vector<Z3_ast> &y) {
+      std::vector<Range> single(magnitudeWidth), fromLow(magnitudeWidth),
+          fromHigh(magnitudeWidth), windows(magnitudeWidth);
+      auto startsBlock = [&](unsigned bit) { return (bit - 1) % window == 0; };
+      windows[0] = {falseValue, trueValue, falseValue, trueValue};
+      for (unsigned bit = 1; bit != magnitudeWidth; ++bit) {
+        Z3_ast notX = invert(x[bit]), notY = invert(y[bit]);
+        Z3_ast above = both(x[bit], notY), below = both(notX, y[bit]);
+        single[bit] = {below, invert(either(above, below)), below, above};
+        fromLow[bit] = startsBlock(bit) ? single[bit]
+                                        : join(single[bit], fromLow[bit - 1]);
       }
-      return lower.front();
-    };
-    // The same automata over two negative coordinates' magnitudes, without
-    // materializing their two's complement: magnitude bit i is ~r[i] unless
-    // r[i-1:0] is zero, in which case it is r[i] and all lower bits are zero.
-    // Each layer tests those two carry conditions first and continues in a
-    // family where that operand's remaining bits are known zero.
-    auto runNegated = [&](auto step, Z3_ast base, const Operand &xr,
-                          const Operand &yr) {
-      std::vector<Z3_ast> zero(window + 1), any(window + 1), xZero(window + 1),
-          yZero(window + 1);
-      std::vector<Z3_ast> lowerAny(window + 1, base),
-          lowerXZero(window + 1, base), lowerYZero(window + 1, base),
-          lowerZero(window + 1, base);
-      for (unsigned bit = 0; bit != width; ++bit) {
-        Z3_ast xFlipped = Z3_mk_not(context, xr.bits[bit]);
-        Z3_ast yFlipped = Z3_mk_not(context, yr.bits[bit]);
-        for (unsigned state = 0; state <= window; ++state) {
-          // Both magnitudes are zero from this bit down: a constant.
-          zero[state] = step(bit, state, falseValue, falseValue, lowerZero);
-          xZero[state] =
-              select(yr.lowerZero[bit],
-                     step(bit, state, falseValue, yr.bits[bit], lowerZero),
-                     step(bit, state, falseValue, yFlipped, lowerXZero));
-          yZero[state] =
-              select(xr.lowerZero[bit],
-                     step(bit, state, xr.bits[bit], falseValue, lowerZero),
-                     step(bit, state, xFlipped, falseValue, lowerYZero));
-          any[state] = select(
-              xr.lowerZero[bit],
-              select(yr.lowerZero[bit],
-                     step(bit, state, xr.bits[bit], yr.bits[bit], lowerZero),
-                     step(bit, state, xr.bits[bit], yFlipped, lowerXZero)),
-              select(yr.lowerZero[bit],
-                     step(bit, state, xFlipped, yr.bits[bit], lowerYZero),
-                     step(bit, state, xFlipped, yFlipped, lowerAny)));
-        }
-        lowerAny.swap(any);
-        lowerXZero.swap(xZero);
-        lowerYZero.swap(yZero);
-        lowerZero.swap(zero);
+      for (unsigned bit = magnitudeWidth; --bit != 0;)
+        fromHigh[bit] = bit + 1 == magnitudeWidth || startsBlock(bit + 1)
+                            ? single[bit]
+                            : join(fromHigh[bit + 1], single[bit]);
+      for (unsigned bit = 1; bit != magnitudeWidth; ++bit) {
+        unsigned end = lowerEnd(bit);
+        windows[bit] =
+            startsBlock(end) ? fromLow[bit] : join(fromLow[bit], fromHigh[end]);
       }
-      return lowerAny.front();
+      return windows;
+    };
+    // The result `kept` gives for the leading one of y when x has no higher
+    // one, or `none` when neither has a one.
+    auto atLeadingOne = [&](const std::vector<Z3_ast> &x,
+                            const std::vector<Z3_ast> &y, Z3_ast none,
+                            auto kept) {
+      Z3_ast result = none;
+      for (unsigned bit = 0; bit != magnitudeWidth; ++bit) {
+        Z3_ast higher = both(invert(x[bit]), result);
+        result = Z3_mk_ite(context, y[bit], kept(bit), higher);
+      }
+      return result;
+    };
+    // x < T(y).
+    auto lessTruncated = [&](const std::vector<Z3_ast> &x,
+                             const std::vector<Z3_ast> &y) {
+      std::vector<Range> windows = windowsOf(x, y);
+      return atLeadingOne(x, y, falseValue,
+                          [&](unsigned bit) { return windows[bit].less; });
+    };
+    // T(x) == T(y).
+    auto equalTruncated = [&](const std::vector<Z3_ast> &x,
+                              const std::vector<Z3_ast> &y) {
+      std::vector<Range> windows = windowsOf(x, y);
+      Z3_ast result = trueValue;
+      for (unsigned bit = 1; bit != magnitudeWidth; ++bit) {
+        Z3_ast higher = both(invert(x[bit]), result);
+        result = Z3_mk_ite(context, y[bit], windows[bit].equal, higher);
+      }
+      return result;
+    };
+    // x + 1 < T(y + 1). When the bits of y below its window are all ones, the
+    // increment carries into the window and T(y + 1) is y + 1. Otherwise T(y +
+    // 1) is T(y), which x + 1 can equal.
+    auto lessIncremented = [&](const std::vector<Z3_ast> &x,
+                               const std::vector<Z3_ast> &y) {
+      std::vector<Range> windows = windowsOf(x, y);
+      // Whether the bits below each one are all ones.
+      std::vector<Z3_ast> xOnes{trueValue}, yOnes{trueValue};
+      for (unsigned bit = 0; bit != magnitudeWidth; ++bit) {
+        xOnes.push_back(both(x[bit], xOnes.back()));
+        yOnes.push_back(both(y[bit], yOnes.back()));
+      }
+      return atLeadingOne(x, y, falseValue, [&](unsigned bit) {
+        const Range &range = windows[bit];
+        unsigned end = lowerEnd(bit);
+        Z3_ast smaller = both(range.equal, invert(xOnes[end]));
+        Z3_ast reached = both(range.successor, xOnes[end]);
+        Z3_ast carried = either(range.less, smaller);
+        Z3_ast kept = both(range.less, invert(reached));
+        return Z3_mk_ite(context, yOnes[end], carried, kept);
+      });
     };
     Operand a = operand(lhs), b = operand(rhs);
     Z3_ast sameSign = Z3_mk_eq(context, a.negative, b.negative);
     Z3_ast bothZero = conjunction(a.zero, b.zero);
     // value(p) < value(q); -inf precedes every value except itself.
     auto less = [&](const Operand &p, const Operand &q) {
+      Z3_ast negative = lessIncremented(q.flipped, p.flipped);
+      Z3_ast positive = lessTruncated(p.bits, q.bits);
       Z3_ast finite = Z3_mk_ite(
-          context, sameSign,
-          Z3_mk_ite(context, p.negative, runNegated(lessStep, falseValue, q, p),
-                    run(lessStep, falseValue, p.bits, q.bits)),
+          context, sameSign, Z3_mk_ite(context, p.negative, negative, positive),
           conjunction(p.negative, Z3_mk_not(context, bothZero)));
       return Z3_mk_ite(context, q.infinite, falseValue,
                        disjunction(p.infinite, finite));
     };
     auto equal = [&]() {
+      Z3_ast above = lessIncremented(a.flipped, b.flipped);
+      Z3_ast below = lessIncremented(b.flipped, a.flipped);
+      Z3_ast negative = Z3_mk_not(context, disjunction(above, below));
+      Z3_ast positive = equalTruncated(a.bits, b.bits);
       Z3_ast finite = Z3_mk_ite(
-          context, sameSign,
-          Z3_mk_ite(context, a.negative, runNegated(equalStep, trueValue, a, b),
-                    run(equalStep, trueValue, a.bits, b.bits)),
+          context, sameSign, Z3_mk_ite(context, a.negative, negative, positive),
           bothZero);
       return Z3_mk_ite(context, b.infinite, a.infinite,
                        conjunction(Z3_mk_not(context, a.infinite), finite));
