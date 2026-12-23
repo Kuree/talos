@@ -3837,21 +3837,51 @@ bool DesignPreparation::freezeRandomizeContract(
     return index != randomIndices.end() &&
            properties[index->second].isContainerSize;
   };
-  // Whether `node` names a property of the object that this call randomizes
-  // which its argument list leaves out. Such a property is a state variable
-  // even when it is declared rand (IEEE 1800-2023 18.11, 18.11.1).
-  auto isUnlistedProperty = [&](Operation *node,
-                                semantic::SVClassPropertySymbolOp property) {
-    if ((!explicitPropertyList && !checkerOnly) ||
-        explicitProperties.contains(property) ||
-        !isa<semantic::SVNamedValueExpressionOp>(node))
+  // Whether `node` reads a property that this call does not change because its
+  // argument list leaves out that property of the randomized object, or the
+  // handle through which the object of the property is reached. Both are state
+  // variables even when they are declared rand (IEEE 1800-2023 18.11, 18.11.1).
+  auto isUnlistedProperty = [&](Operation *node) {
+    if (!explicitPropertyList && !checkerOnly)
       return false;
     // The constraints of a random object that this one contains name its own
     // properties.
+    bool ofRandomizedObject = false;
     for (Operation *current = node; current; current = current->getParentOp())
-      if (llvm::is_contained(constraintRoots, current))
-        return !getNestedConstraintOwner(current);
-    return false;
+      if (llvm::is_contained(constraintRoots, current)) {
+        ofRandomizedObject = !getNestedConstraintOwner(current);
+        break;
+      }
+    if (!ofRandomizedObject)
+      return false;
+    auto symbolOf = [&](Operation *expression) -> Operation * {
+      auto reference =
+          expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      return reference ? semanticSymbols.lookup(reference.getLeafReference())
+                       : nullptr;
+    };
+    // Follow the handles to the one that the randomized object has.
+    while (auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(node)) {
+      SmallVector<Operation *> parents = getChildren(member);
+      if (parents.size() != 1)
+        return false;
+      Operation *base = parents.front();
+      while (isa<semantic::SVElementSelectExpressionOp>(base))
+        base = getChildren(base).front();
+      auto variable =
+          dyn_cast_or_null<semantic::SVVariableSymbolOp>(symbolOf(base));
+      if (base->hasAttr(randomizedObjectAttrName) ||
+          (variable && variable.getIsCompilerGenerated().value_or(false) &&
+           variable.getName().value_or("") == "this" &&
+           !base->hasAttr(localScopeAttrName)))
+        break;
+      node = base;
+    }
+    auto property =
+        dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(symbolOf(node));
+    return property && !explicitProperties.contains(property) &&
+           isa<semantic::SVNamedValueExpressionOp,
+               semantic::SVMemberAccessExpressionOp>(node);
   };
   // Whether `call` asks for the size, a key or the length of an array or string
   // that randomize() does not change, with arguments that it does not either.
@@ -3871,7 +3901,7 @@ bool DesignPreparation::freezeRandomizeContract(
                   bool random =
                       (property &&
                        property.getRandMode() != semantic::SVRandMode::None &&
-                       !isUnlistedProperty(node, property)) ||
+                       !isUnlistedProperty(node)) ||
                       (source && randomIndices.contains(source)) ||
                       getStructureMemberIndex(node);
                   return random ? WalkResult::interrupt()

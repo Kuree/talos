@@ -20,10 +20,30 @@ class Node;
   rand Leaf next;
   constraint sizes { data.size() == 2; }
 endclass
+class Reached;
+  rand int data[];
+  rand int a;
+  constraint value { a == this.data.size(); }
+endclass
+class Holder;
+  rand Reached h;
+  rand Reached list[2];
+  rand int k, m;
+  constraint value { k == h.data.size(); m == list[1].data.size() + 10; }
+endclass
+class Link;
+  rand int data[];
+  rand Link next;
+  rand int k;
+  constraint sizes { data.size() == 2; if (next != null) k == next.data.size(); }
+endclass
 module top;
   initial begin
     automatic Packet p = new;
     automatic Node n = new;
+    automatic Reached d = new;
+    automatic Holder o = new;
+    automatic Link l = new;
     // CHECK: empty 0
     $display("empty %0d", p.randomize(a));
     p.data = '{7, 8, 9};
@@ -54,5 +74,21 @@ module top;
     n.data = new[1];
     // CHECK: object 0
     $display("object %0d", n.randomize(next));
+    // The object can be named, and an unlisted handle is a state variable too.
+    d.data = new[2];
+    // CHECK: this 1 2
+    $display("this %0d %0d", d.randomize(a), d.a);
+    o.h = new;
+    o.h.data = new[3];
+    o.list[1] = new;
+    o.list[1].data = new[5];
+    // CHECK: handle 1 3 15
+    $display("handle %0d %0d %0d", o.randomize(k, m), o.k, o.m);
+    // The same property of two objects: only this one's is listed.
+    l.next = new;
+    l.next.data = new[7];
+    // CHECK: next 1 7 2 7
+    $display("next %0d %0d %0d %0d", l.randomize(data, k), l.k, l.data.size(),
+             l.next.data.size());
   end
 endmodule
