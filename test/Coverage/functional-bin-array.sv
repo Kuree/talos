@@ -22,8 +22,9 @@ module top;
       bins fixed[fixed_count] = {[1:10], 1, 4, 7};
     }
     overlap_cp: coverpoint sampled {
-      // IEEE 1800-2023 19.5.1 retains duplicate source occurrences, including
-      // the overlap from 148 through 150.
+      // IEEE 1800-2023 19.5.1: an open array has one bin for each value,
+      // including those from 148 through 150 that both ranges list. The
+      // clause counts 65 bins for this example.
       bins overlap[] = {[127:150], [148:191]};
     }
     wildcard_cp: coverpoint sampled {
@@ -74,7 +75,7 @@ module top;
   end
 endmodule
 
-// CHECK: functional: 100.00% (176/176)
+// CHECK: functional: 100.00% (170/170)
 // CHECK-DAG: coverpoint fixed_cp: 4/4 (100.00%)
 // CHECK-DAG: bin fixed[0]: 3 [covered]
 // CHECK-DAG: bin fixed[1]: 3 [covered]
@@ -82,8 +83,9 @@ endmodule
 // CHECK-DAG: bin fixed[3]: 4 [covered]
 // CHECK-DAG: bin fixed[0]: 6 [covered]
 // CHECK-DAG: bin fixed[1]: 6 [covered]
-// CHECK-DAG: coverpoint overlap_cp: 68/68 (100.00%)
+// CHECK-DAG: coverpoint overlap_cp: 65/65 (100.00%)
 // CHECK-DAG: bin overlap[127]: 1 [covered]
+// CHECK-DAG: bin overlap[148]: 1 [covered]
 // CHECK-DAG: bin overlap[191]: 1 [covered]
 // CHECK-DAG: coverpoint wildcard_cp: 4/4 (100.00%)
 // CHECK-DAG: bin wildcard_values[12]: 1 [covered]

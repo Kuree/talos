@@ -1345,12 +1345,28 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
         return integer.negative ? "-" + label : label;
       };
 
+      // IEEE 1800-2023 19.5.1 makes a separate bin for each value, so one that
+      // several ranges list has one bin. Only a fixed number of bins retains
+      // duplicates.
+      auto removeDuplicates = [](auto &values, auto valueOf) {
+        std::set<std::pair<FunctionalMagnitude, FunctionalMagnitude>> seen;
+        values.erase(std::remove_if(
+                         values.begin(), values.end(),
+                         [&](const auto &entry) {
+                           const ConcreteValue &value = valueOf(entry);
+                           return !seen.insert({value.aval, value.bval}).second;
+                         }),
+                     values.end());
+      };
+
       if (plan->arrayMode == FunctionalBinArrayMode::Unsized) {
         std::vector<ConcreteValue> values;
         talos_rt_status materialized =
             materializeConcreteValues(sourceAtoms, values);
         if (materialized != TALOS_RT_OK)
           return materialized;
+        removeDuplicates(
+            values, [](const ConcreteValue &value) -> auto & { return value; });
         if (values.size() > UINT32_MAX)
           return TALOS_RT_OUT_OF_RESOURCES;
         arrayCardinality = static_cast<uint32_t>(values.size());
@@ -1571,6 +1587,12 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
                   makeConcreteAtom(candidates[ordinal]));
           arrayCardinality = 0;
         } else if (plan->arrayMode == FunctionalBinArrayMode::Unsized) {
+          // The clause preserves equivalent items for the distribution, which
+          // makes one bin of them here.
+          removeDuplicates(occurrences,
+                           [&](uint32_t ordinal) -> const ConcreteValue & {
+                             return candidates[ordinal];
+                           });
           if (occurrences.size() > UINT32_MAX)
             return TALOS_RT_OUT_OF_RESOURCES;
           arrayCardinality = static_cast<uint32_t>(occurrences.size());
