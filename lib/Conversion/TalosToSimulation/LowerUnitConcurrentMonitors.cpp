@@ -560,11 +560,14 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
 
   // The sampled truth of every atom is one letter of the property's word.
   SmallVector<Value> atoms;
-  for (Operation *atom : automaton->atoms) {
+  for (auto [atom, negated] :
+       llvm::zip_equal(automaton->atoms, automaton->negatedAtoms)) {
     FailureOr<Value> value = unit.lowerExpression(atom);
     FailureOr<Value> truth =
         succeeded(value) ? unit.truthValue(*value, getSemanticLocation(atom))
                          : FailureOr<Value>(failure());
+    if (succeeded(truth) && negated)
+      truth = lowerKnownFalse(*value, *truth, getSemanticLocation(atom));
     if (failed(truth))
       return failure();
     atoms.push_back(*truth);

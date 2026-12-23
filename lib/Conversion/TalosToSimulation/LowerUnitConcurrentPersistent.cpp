@@ -758,6 +758,29 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentUntil() {
   return success();
 }
 
+FailureOr<Value> ConcurrentAssertionLowering::lowerKnownFalse(Value value,
+                                                              Value truth,
+                                                              Location at) {
+  FailureOr<Value> scalar = unit.toPackedScalar(value, at);
+  if (failed(scalar))
+    return failure();
+  if (auto logic = dyn_cast<sim::LogicType>((*scalar).getType())) {
+    IntegerType bits = builder.getIntegerType(logic.getWidth());
+    Value zeroLogic = sim::SimLogicConstantOp::create(
+        builder, location, logic, builder.getIntegerAttr(bits, 0),
+        builder.getIntegerAttr(bits, 0));
+    return sim::SimLogicCompareOp::create(
+               builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
+               *scalar, zeroLogic)
+        .getResult();
+  }
+  return arith::XOrIOp::create(
+             builder, location, truth,
+             arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                       builder.getBoolAttr(true)))
+      .getResult();
+}
+
 LogicalResult ConcurrentAssertionLowering::lowerPersistentRepetition() {
   sim::mark<sim::metadata::PersistentRepetitionMonitor>(function);
   sim::set<sim::metadata::PersistentRepetitionKind>(
@@ -1063,22 +1086,8 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentRepetition() {
     FailureOr<Value> truth = evaluatePredicate(predicate);
     if (failed(truth))
       return failure();
-    Value value = predicateValueCache.lookup(predicate);
-    FailureOr<Value> scalar =
-        unit.toPackedScalar(value, getSemanticLocation(predicate));
-    if (failed(scalar))
-      return failure();
-    if (auto logic = dyn_cast<sim::LogicType>((*scalar).getType())) {
-      IntegerType bits = builder.getIntegerType(logic.getWidth());
-      Value zeroLogic = sim::SimLogicConstantOp::create(
-          builder, location, logic, builder.getIntegerAttr(bits, 0),
-          builder.getIntegerAttr(bits, 0));
-      return sim::SimLogicCompareOp::create(
-                 builder, location, builder.getI1Type(),
-                 sim::CompareKind::CaseEq, *scalar, zeroLogic)
-          .getResult();
-    }
-    return negate(*truth);
+    return lowerKnownFalse(predicateValueCache.lookup(predicate), *truth,
+                           getSemanticLocation(predicate));
   };
   auto selectCount = [&](Value condition, Value count) {
     return arith::SelectOp::create(builder, location, condition, count, zero)

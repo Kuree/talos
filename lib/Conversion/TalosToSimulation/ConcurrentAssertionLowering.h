@@ -251,6 +251,9 @@ private:
   // A persistent until property.
   mlir::LogicalResult lowerPersistentUntil();
   // A persistent repetition.
+  /// Whether `value`, whose truth is `truth`, is known to be zero.
+  mlir::FailureOr<mlir::Value>
+  lowerKnownFalse(mlir::Value value, mlir::Value truth, mlir::Location at);
   mlir::LogicalResult lowerPersistentRepetition();
   // A multiclocked attempt.
   mlir::LogicalResult lowerMultiClock();

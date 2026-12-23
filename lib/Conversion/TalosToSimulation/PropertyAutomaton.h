@@ -47,6 +47,8 @@ struct PropertyAutomaton {
   };
 
   llvm::SmallVector<mlir::Operation *> atoms;
+  /// Whether an atom is true when its expression is known to be false.
+  llvm::SmallVector<bool> negatedAtoms;
   llvm::SmallVector<int> asyncAtoms;
   llvm::SmallVector<Node> nodes;
   /// State 0 is the property about to be evaluated, where an attempt starts.

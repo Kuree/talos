@@ -144,7 +144,8 @@ private:
   std::vector<Formula> formulas;
   std::map<Formula, int> formulaIds;
   SmallVector<Operation *> atoms;
-  llvm::DenseMap<Operation *, int> atomIds;
+  SmallVector<bool> negatedAtoms;
+  llvm::DenseMap<std::pair<Operation *, unsigned>, int> atomIds;
   SmallVector<int> asyncAtoms;
   std::vector<int> callBodies;
   llvm::DenseMap<int, bool> matchableRegexes, intersections, holding;
@@ -179,15 +180,33 @@ private:
       formulas.push_back(formula);
     return found->second;
   }
-  int atomOf(Operation *expression) {
-    auto [found, inserted] = atomIds.try_emplace(expression, atoms.size());
-    if (inserted)
+  int atomOf(Operation *expression, bool negated = false) {
+    auto [found, inserted] = atomIds.try_emplace(
+        std::make_pair(expression, unsigned(negated)), atoms.size());
+    if (inserted) {
       atoms.push_back(expression);
+      negatedAtoms.push_back(negated);
+    }
     return found->second;
+  }
+
+  /// The atom of the negation of the one that `atom` stands for, or -1.
+  int oppositeOf(int atom) const {
+    auto found = atomIds.find(
+        std::make_pair(atoms[atom], unsigned(!negatedAtoms[atom])));
+    return found == atomIds.end() ? -1 : found->second;
   }
 
   // Regular expression constructors, with the algebra that keeps them finite.
   int rAtom(int atom) { return internRegex({RK::Atom, atom}); }
+  /// The Boolean `!expression`. An X or Z makes neither the expression nor its
+  /// negation true (11.4.7), so a four-state one is an atom of its own.
+  int rNot(Operation *expression) {
+    auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
+    if (type && isFourStateSemanticType(type.getValue()))
+      return rAtom(atomOf(expression, /*negated=*/true));
+    return internRegex({RK::NotAtom, atomOf(expression)});
+  }
   int rCat(int x, int y) {
     if (x == failRegex || y == failRegex)
       return failRegex;
@@ -983,7 +1002,7 @@ FailureOr<int> Compiler::applyRepetition(semantic::SVSimpleAssertionExprOp simpl
   SmallVector<Operation *> children = getChildren(simple);
   if (isa<semantic::SVAssertionInstanceExpressionOp>(children.front()))
     return reject(simple, "goto and nonconsecutive repetition require a Boolean");
-  int gap = internRegex({RK::NotAtom, regexes[body].a});
+  int gap = rNot(children.front());
   int occurrence = rCat(rStar(gap), body);
   int repeated = rRepeat(occurrence, minimum, maximum);
   if (simple.getRepetitionKind() == semantic::SVSequenceRepetitionKind::GoTo)
@@ -1457,6 +1476,10 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
               return internNode(-1, targetOf(transition(letter)), 0);
             int atom = inputs[depth];
             letter[atom] = false;
+            // No letter has a Boolean and its negation true.
+            if (int opposite = oppositeOf(atom);
+                opposite >= 0 && letter[opposite])
+              return self(self, depth + 1);
             int whenFalse = self(self, depth + 1);
             letter[atom] = true;
             int whenTrue = self(self, depth + 1);
@@ -1483,6 +1506,7 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
       return failure();
   }
   result.atoms = atoms;
+  result.negatedAtoms = negatedAtoms;
   minimizeStates(result);
   return result;
 }
