@@ -1134,6 +1134,28 @@ private:
       ::llvm::function_ref<::mlir::LogicalResult(UnitLowering &,
                                                  ::mlir::ValueRange)>
           action);
+  ::mlir::LogicalResult emitDetachedAction(
+      ::mlir::Operation *owner, ::mlir::Operation *control, ::mlir::Value delay,
+      ::llvm::ArrayRef<DeferredPayload> payload, ::mlir::Location location,
+      ::llvm::function_ref<::mlir::LogicalResult(UnitLowering &,
+                                                 ::mlir::ValueRange)>
+          action,
+      ::mlir::Value *process);
+  /// The same after `delay`, with the bindings that `source` uses. Returns the
+  /// deferred process.
+  ::mlir::FailureOr<::mlir::Value> emitDelayedAction(
+      ::mlir::Operation *owner, ::mlir::Value delay, ::mlir::Operation *source,
+      ::llvm::ArrayRef<DeferredPayload> payload, ::mlir::Location location,
+      ::llvm::function_ref<::mlir::LogicalResult(UnitLowering &,
+                                                 ::mlir::ValueRange)>
+          action);
+  /// Performs `update` of `value` after the delay of this continuous assignment
+  /// unless another value replaces it before (IEEE 1800-2023 10.3.3).
+  ::mlir::LogicalResult emitDelayedContinuousAssignment(
+      semantic::SVAssignmentExpressionOp assignment, ::mlir::Value value,
+      ::llvm::function_ref<::mlir::LogicalResult(UnitLowering &, ::mlir::Value)>
+          update);
+  ::mlir::FailureOr<::mlir::Value> lowerSinglePropagationDelay(bool netDelay);
   ::mlir::LogicalResult
   emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
                         ::mlir::Block *continuation,

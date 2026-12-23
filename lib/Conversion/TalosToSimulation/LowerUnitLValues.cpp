@@ -43,23 +43,6 @@ static bool containsSequentialContainer(Type type) {
   return false;
 }
 
-// Whether `type` has a fixed bit layout whose zero and all-ones values are
-// constructible: packed and real values, and unpacked structs and arrays of
-// them.
-static bool hasFixedBitLayout(Type type) {
-  if (sim::getPackedWidth(type) || isa<Float32Type, Float64Type>(type))
-    return true;
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
-    return hasFixedBitLayout(array.getElementType());
-  if (!isa<sim::UnpackedStructType>(type))
-    return false;
-  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
-       index != count; ++index)
-    if (!hasFixedBitLayout(sim::getAggregateElementType(type, index)))
-      return false;
-  return true;
-}
-
 // Whether a value of `type` is exactly the bits of its storage: it holds no
 // handle, event or tag of a tagged unpacked union, which those bits leave out.
 static bool holdsOnlyBits(Type type) {
@@ -6872,13 +6855,33 @@ LogicalResult UnitLowering::emitDeferredEventAction(
     Operation *owner, Operation *control, ArrayRef<DeferredPayload> payload,
     Location location,
     function_ref<LogicalResult(UnitLowering &, ValueRange)> action) {
+  return emitDetachedAction(owner, control, Value{}, payload, location, action,
+                            /*process=*/nullptr);
+}
+
+FailureOr<Value> UnitLowering::emitDelayedAction(
+    Operation *owner, Value delay, Operation *source,
+    ArrayRef<DeferredPayload> payload, Location location,
+    function_ref<LogicalResult(UnitLowering &, ValueRange)> action) {
+  Value process;
+  if (failed(emitDetachedAction(owner, source, delay, payload, location, action,
+                                &process)))
+    return failure();
+  return process;
+}
+
+LogicalResult UnitLowering::emitDetachedAction(
+    Operation *owner, Operation *control, Value delay,
+    ArrayRef<DeferredPayload> payload, Location location,
+    function_ref<LogicalResult(UnitLowering &, ValueRange)> action,
+    Value *process) {
   auto design = designOp;
   if (!design)
     return function.emitError(
         "deferred event action requires a simulation design");
 
   SmallVector<Operation *> controlChildren = getChildren(control);
-  bool repeated = isa<semantic::SVRepeatedEventControlOp>(control);
+  bool repeated = !delay && isa<semantic::SVRepeatedEventControlOp>(control);
   if (repeated && controlChildren.size() != 2) {
     unsupported(control) << " (repeated-event inventory)";
     return failure();
@@ -6964,8 +6967,13 @@ LogicalResult UnitLowering::emitDeferredEventAction(
   if (repeatCount)
     repeatArgument = appendCapture(repeatCount, sim::CaptureKind::Value,
                                    /*retainReference=*/false);
+  unsigned delayArgument = 0;
+  if (delay)
+    delayArgument = appendCapture(delay, sim::CaptureKind::Value,
+                                  /*retainReference=*/false);
 
-  // Preserve only the frozen bindings used by the event expression. Design
+  // Preserve only the frozen bindings used by the event expression, or by the
+  // action after a delay. Design
   // descriptors and constants need no spawn ABI slot; lexical values and
   // automatic references do.
   Operation *eventTree = repeated ? controlChildren[1] : control;
@@ -7117,7 +7125,8 @@ LogicalResult UnitLowering::emitDeferredEventAction(
   Block &entry = deferred.getBody().front();
   OpBuilder bodyBuilder = OpBuilder::atBlockEnd(&entry);
   IRMapping mapping;
-  Operation *clonedControl = bodyBuilder.clone(*control, mapping);
+  Operation *clonedControl =
+      delay ? nullptr : bodyBuilder.clone(*control, mapping);
   UnitLowering nested(deferred, loweringInputs, designOp, declaration);
   if (repeatArgument) {
     Operation *clonedCount = mapping.lookupOrNull(controlChildren[0]);
@@ -7131,9 +7140,16 @@ LogicalResult UnitLowering::emitDeferredEventAction(
   }
   Block *continuation = nested.addBlock();
   nested.proceduralEventControl = true;
-  LogicalResult suspended =
-      repeated ? nested.emitRepeatedEventSuspend(clonedControl, continuation)
-               : nested.emitEventSuspend(clonedControl, continuation);
+  LogicalResult suspended = success();
+  if (delay)
+    sim::SimSuspendDelayOp::create(
+        nested.builder, location, entry.getArgument(delayArgument),
+        schedule::TimingSiteAttr{}, ValueRange{},
+        schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, continuation);
+  else
+    suspended =
+        repeated ? nested.emitRepeatedEventSuspend(clonedControl, continuation)
+                 : nested.emitEventSuspend(clonedControl, continuation);
   if (failed(suspended)) {
     deferred.erase();
     declaration.erase();
@@ -7160,13 +7176,17 @@ LogicalResult UnitLowering::emitDeferredEventAction(
   if (nested.current->empty() ||
       !nested.current->back().hasTrait<OpTrait::IsTerminator>())
     sim::SimReturnOp::create(nested.builder, location, ValueRange{});
-  clonedControl->erase();
+  if (clonedControl)
+    clonedControl->erase();
   nested.outlines.publish(deferred);
   sim::mark<sim::metadata::Lowered>(deferred);
 
   auto spawn = [&]() {
-    sim::SimSpawnOp::create(builder, location, deferred.getSymNameAttr(),
-                            captures, ArrayAttr{}, ArrayAttr{});
+    Value spawned =
+        sim::SimSpawnOp::create(builder, location, deferred.getSymNameAttr(),
+                                captures, ArrayAttr{}, ArrayAttr{});
+    if (process)
+      *process = spawned;
   };
   if (!repeatCount) {
     spawn();
@@ -7268,7 +7288,19 @@ UnitLowering::scheduleContinuousUpdate(ContinuousProjection &projection,
     rawDrivers.push_back(isa<sim::DriverType>(target.getType()) &&
                          isUserNetDriver(target));
   }
-  Value delay;
+  auto delay = lowerSinglePropagationDelay(netDelay);
+  if (failed(delay))
+    return failure();
+  sim::SimContinuousUpdateOp::create(
+      builder, location, *delay, targets, outputs, projection.ignored,
+      function.getCodeUnitIdAttr(),
+      builder.getI32IntegerAttr(nextInertialDriveComponent++),
+      builder.getDenseBoolArrayAttr(rawDrivers),
+      builder.getBoolAttr(deferDriverResolution));
+  return success();
+}
+
+FailureOr<Value> UnitLowering::lowerSinglePropagationDelay(bool netDelay) {
   if (runtimePropagationControl) {
     // Delay operands are sampled once per RHS activation. Neither direct
     // reads nor dependencies of a delay function contribute to the wait.
@@ -7278,22 +7310,139 @@ UnitLowering::scheduleContinuousUpdate(ContinuousProjection &projection,
     auto dynamic = lowerRuntimePropagationDelays(/*limit=*/1, netDelay);
     if (failed(dynamic))
       return failure();
-    delay = dynamic->front();
-  } else {
-    auto delays = sim::get<sim::metadata::PropagationDelays>(function);
-    if (!delays || delays.size() != 1)
-      return function.emitError(
-          "continuous variable assignment requires one delay");
-    delay = sim::SimTimeConstantOp::create(
-        builder, location, sim::TimeType::get(builder.getContext()),
-        builder.getI64IntegerAttr(delays[0]));
+    return dynamic->front();
   }
-  sim::SimContinuousUpdateOp::create(
-      builder, location, delay, targets, outputs, projection.ignored,
-      function.getCodeUnitIdAttr(),
-      builder.getI32IntegerAttr(nextInertialDriveComponent++),
-      builder.getDenseBoolArrayAttr(rawDrivers),
-      builder.getBoolAttr(deferDriverResolution));
+  auto delays = sim::get<sim::metadata::PropagationDelays>(function);
+  if (!delays || delays.size() != 1)
+    return function.emitError(
+        "continuous variable assignment requires one delay");
+  return sim::SimTimeConstantOp::create(
+             builder, function.getLoc(),
+             sim::TimeType::get(builder.getContext()),
+             builder.getI64IntegerAttr(delays[0]))
+      .getResult();
+}
+
+LogicalResult UnitLowering::emitDelayedContinuousAssignment(
+    semantic::SVAssignmentExpressionOp assignment, Value value,
+    function_ref<LogicalResult(UnitLowering &, Value)> update) {
+  Location location = getSemanticLocation(assignment);
+  Type type = value.getType();
+  // The source of a dynamic array may change in place afterwards.
+  value = cloneSequentialValue(value, location);
+  // What this process keeps between two evaluations: the last value of the
+  // right-hand side, the process that waits to assign it, and the value that
+  // was assigned before.
+  Value latest, assigned, pending;
+  {
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPoint(function.getBody().front().getTerminator());
+    Value initial = createDefaultValue(builder, location, type);
+    if (!initial)
+      return emitError(location) << "a delayed continuous assignment of "
+                                 << type << " is not supported";
+    auto keep = [&](Value first) -> Value {
+      return sim::SimRefAllocOp::create(
+          builder, location,
+          sim::RefType::get(function.getContext(), first.getType()), first);
+    };
+    latest = keep(initial);
+    assigned = keep(initial);
+    pending = keep(sim::SimProcessNullOp::create(
+        builder, location, sim::ProcessType::get(function.getContext())));
+  }
+  auto load = [&](Value storage) -> Value {
+    return sim::SimRefLoadOp::create(builder, location,
+                                     getReferenceElementType(storage), storage);
+  };
+  auto branch = [&](Value condition, Block *yes, Block *no) {
+    cf::CondBranchOp::create(builder, location, condition, yes, ValueRange{},
+                             no, ValueRange{});
+  };
+  auto equals = [&](Value other) {
+    llvm::SaveAndRestore change(comparesForChange, true);
+    return conditionalEqual(value, other, type, location,
+                            /*caseEquality=*/true);
+  };
+  Block *again = addBlock(), *changed = addBlock(), *finished = addBlock();
+  Block *replace = addBlock(), *compare = addBlock(), *schedule = addBlock();
+  Block *done = addBlock();
+
+  Value process = load(pending);
+  Value none =
+      sim::SimProcessNullOp::create(builder, location, process.getType());
+  branch(sim::SimProcessEqualOp::create(builder, location, process, none),
+         compare, again);
+
+  // b) The same value leaves the scheduled assignment as it is.
+  setCurrent(again);
+  FailureOr<Value> same = equals(load(latest));
+  if (failed(same))
+    return failure();
+  branch(*same, done, changed);
+
+  setCurrent(changed);
+  Value status = sim::SimProcessStatusOp::create(builder, location,
+                                                 builder.getI32Type(), process);
+  Value zero = arith::ConstantIntOp::create(builder, location, 0, 32);
+  branch(arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                               status, zero),
+         finished, replace);
+
+  setCurrent(finished);
+  sim::SimRefStoreOp::create(builder, location, load(latest), assigned);
+  cf::BranchOp::create(builder, location, schedule);
+
+  // Another value takes the place of the scheduled one.
+  setCurrent(replace);
+  sim::SimProcessControlOp::create(
+      builder, location, sim::ProcessControlKind::Kill, process, ValueRange{},
+      schedule::ContinuationSiteAttr{}, compare);
+
+  // c) Nothing is scheduled where the target has the value already. A force
+  // hides the value that was assigned, and a VPI deposit replaces it.
+  setCurrent(compare);
+  FailureOr<Value> unchanged = equals(load(assigned));
+  if (failed(unchanged))
+    return failure();
+  Operation *target = getChildren(assignment).front();
+  if (isa<semantic::SVNamedValueExpressionOp,
+          semantic::SVHierarchicalValueExpressionOp,
+          semantic::SVElementSelectExpressionOp,
+          semantic::SVMemberAccessExpressionOp>(target)) {
+    llvm::SaveAndRestore<bool> exclude(sensitivityExcluded, true);
+    FailureOr<Value> visible = lowerExpression(target);
+    if (failed(visible))
+      return failure();
+    FailureOr<Value> shown = equals(*visible);
+    if (failed(shown))
+      return failure();
+    unchanged = arith::AndIOp::create(builder, location, *unchanged, *shown)
+                    .getResult();
+  }
+  Block *keepTarget = addBlock();
+  branch(*unchanged, keepTarget, schedule);
+  setCurrent(keepTarget);
+  sim::SimRefStoreOp::create(builder, location, value, latest);
+  cf::BranchOp::create(builder, location, done);
+
+  setCurrent(schedule);
+  FailureOr<Value> delay = lowerSinglePropagationDelay(/*netDelay=*/false);
+  if (failed(delay))
+    return failure();
+  FailureOr<Value> child = emitDelayedAction(
+      assignment, *delay, target,
+      {{value, sim::CaptureKind::Value, /*retainReference=*/false}}, location,
+      [&](UnitLowering &lowering, ValueRange arguments) {
+        lowering.continuousStore = true;
+        return update(lowering, arguments.front());
+      });
+  if (failed(child))
+    return failure();
+  sim::SimRefStoreOp::create(builder, location, value, latest);
+  sim::SimRefStoreOp::create(builder, location, *child, pending);
+  cf::BranchOp::create(builder, location, done);
+  setCurrent(done);
   return success();
 }
 
@@ -7347,14 +7496,15 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
   // Split targets with a single delay share a sample. A net with distinct
   // rise/fall/turn-off delays keeps the individual driver rules.
   bool variable = false, split = false;
-  Type unsupportedType;
+  bool net = false;
+  const bool holdsHandle = writesHandleStorage(destination);
   auto inspect = [&](auto &&self, Operation *node) -> void {
     if (auto path = node->getAttrOfType<StringAttr>("referenced_path"))
       if (Value base = values.lookup(path.getValue())) {
         if (auto ref = dyn_cast<sim::RefType>(base.getType())) {
           variable = true;
-          if (!hasFixedBitLayout(ref.getElementType()))
-            unsupportedType = ref.getElementType();
+        } else {
+          net = true;
         }
         return;
       }
@@ -7394,11 +7544,17 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
                          ? getChildren(runtimePropagationControl).size() == 1
                          : delays && delays.size() == 1;
   bool delayed = variable || (split && singleDelay);
-  if (unsupportedType) {
-    emitWarning(location) << "continuous assignment delay is ignored for "
-                          << unsupportedType;
-    delayed = false;
-  }
+  // The runtime schedules bits. Another process assigns anything else.
+  auto assignLater = [&](Value result, auto write) -> FailureOr<Value> {
+    if (net)
+      return emitError(location)
+                 << "a delayed continuous assignment to a net together with a "
+                    "variable that isn't made of bits is not supported",
+             failure();
+    if (failed(emitDelayedContinuousAssignment(op, result, write)))
+      return failure();
+    return result;
+  };
   auto schedule = [&](Value result, auto write) -> FailureOr<Value> {
     ContinuousProjection projection;
     {
@@ -7421,12 +7577,13 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
       return lowerStreamingAssignment(streaming, *rhs, op, control,
                                       nonblocking);
     };
-    if (delayed && !streaming.getIsFixedSize() &&
-        llvm::is_contained(streaming.getStreamWithFlags(), 1)) {
-      emitWarning(location) << "continuous assignment delay is ignored for a "
-                               "dynamic streaming range";
-      delayed = false;
-    }
+    if (delayed && (holdsHandle ||
+                    (!streaming.getIsFixedSize() &&
+                     llvm::is_contained(streaming.getStreamWithFlags(), 1))))
+      return assignLater(*rhs, [&](UnitLowering &lowering, Value value) {
+        return lowering.lowerStreamingAssignment(streaming, value, op, nullptr,
+                                                 /*nonblocking=*/false);
+      });
     return delayed ? schedule(*rhs, write) : write();
   }
   FailureOr<Type> destinationType = getNormalizedSemanticType(destination);
@@ -7464,6 +7621,10 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
       return failure();
     return *value;
   }
+  if (delayed && holdsHandle)
+    return assignLater(*value, [&](UnitLowering &lowering, Value later) {
+      return lowering.writeLValue(destination, later, false, false, location);
+    });
   if (delayed)
     return schedule(*value, [&] {
       return writeLValue(destination, *value, false, false, location);

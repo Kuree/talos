@@ -1648,8 +1648,25 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       if (!isa<semantic::SVRandSeqProductionSymbolOp>(child))
         assignForkCodeUnits(child, parentHierarchy);
   };
-  for (PreparedUnit &unit : result.units)
+  for (PreparedUnit &unit : result.units) {
     assignForkCodeUnits(unit.source, unit.hierarchy);
+    // A delayed continuous assignment of a value that the runtime can't keep
+    // as bits makes the update in a detached process, too (10.3.3).
+    if (!isa<semantic::SVContinuousAssignSymbolOp>(unit.source))
+      continue;
+    auto delays = unit.source->getAttrOfType<DenseI64ArrayAttr>("delay_fs");
+    if (!getRuntimePropagationDelay(unit.source) &&
+        (!delays || llvm::all_of(delays.asArrayRef(),
+                                 [](int64_t delay) { return delay == 0; })))
+      continue;
+    for (Operation *child : getChildren(unit.source))
+      if (auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(child))
+        if (Operation *target = getChildren(assignment).front();
+            isa<semantic::SVStreamingConcatenationExpressionOp>(target) ||
+            writesHandleStorage(target))
+          assignDeferredEventCodeUnit(assignment, assignment.getNodeId(),
+                                      unit.hierarchy);
+  }
   if (invalid)
     return failure();
 

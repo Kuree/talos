@@ -392,6 +392,15 @@ decodeCoverageBinChildren(semantic::SVCoverageBinSymbolOp bin);
 getNetInitializerExpressions(::mlir::Operation *op);
 ::mlir::Operation *getRuntimePropagationDelay(::mlir::Operation *op);
 ::mlir::Operation *getRuntimeNetDelay(::mlir::Operation *op);
+/// Whether `type` has a fixed bit layout whose zero and all-ones values are
+/// constructible: packed and real values, and unpacked structs and arrays of
+/// them.
+bool hasFixedBitLayout(::mlir::Type type);
+
+/// Whether an assignment to `target` writes a variable that holds a string, a
+/// container or a handle, also where the selected part of it has none. The
+/// runtime can't schedule a delayed update of such a variable as bits.
+bool writesHandleStorage(::mlir::Operation *target);
 
 /// Literal spelling of an integer node, including constants frozen by the
 /// prepare pass after their defining symbol is no longer in scope.

@@ -1,12 +1,17 @@
-// RUN: talos -O3 --vpi=off %s -o %t 2>&1 | FileCheck %s --check-prefix=WARN
+// RUN: talos -O3 --vpi=off %s -o %t
 // RUN: %t | FileCheck %s --match-full-lines
 
+// The range of the stream selects its elements when the value is assigned (IEEE
+// 1800-2023 10.3.3, 11.4.14.4).
 module top;
   int k = 1;
   logic [3:0] q[0:2];
   logic tag;
   assign #4 {>>{tag, q with [k+:2]}} = 9'h15a;
-  initial #1 $display("%b %h%h%h", tag, q[0], q[1], q[2]);
+  initial begin
+    #1 $display("%b %h%h%h", tag, q[0], q[1], q[2]);
+    #4 $display("%b %h%h%h", tag, q[0], q[1], q[2]);
+  end
 endmodule
-// WARN: warning: continuous assignment delay is ignored for a dynamic streaming range
-// CHECK: 1 x5a
+// CHECK: x xxx
+// CHECK-NEXT: 1 x5a

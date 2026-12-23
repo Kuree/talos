@@ -515,6 +515,34 @@ Operation *getRuntimeNetDelay(Operation *op) {
              : nullptr;
 }
 
+bool hasFixedBitLayout(Type type) {
+  if (sim::getPackedWidth(type) || isa<Float32Type, Float64Type>(type))
+    return true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return hasFixedBitLayout(array.getElementType());
+  if (!isa<sim::UnpackedStructType>(type))
+    return false;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (!hasFixedBitLayout(sim::getAggregateElementType(type, index)))
+      return false;
+  return true;
+}
+
+bool writesHandleStorage(Operation *target) {
+  SmallVector<Operation *> children = getChildren(target);
+  if (isa<semantic::SVConcatenationExpressionOp,
+          semantic::SVSimpleAssignmentPatternExpressionOp,
+          semantic::SVStreamingConcatenationExpressionOp>(target))
+    return llvm::any_of(children, writesHandleStorage);
+  if (!children.empty() &&
+      !isa<semantic::SVNamedValueExpressionOp,
+           semantic::SVHierarchicalValueExpressionOp>(target))
+    return writesHandleStorage(children.front());
+  FailureOr<Type> type = queryNormalizedSemanticType(target);
+  return failed(type) || !hasFixedBitLayout(*type);
+}
+
 bool storageDecidesTruth(Operation *expression) {
   // IEEE 1800-2017 12.4 reads a condition as a comparison against zero, and
   // only a packed integral value answers that from its stored bits. A handle
