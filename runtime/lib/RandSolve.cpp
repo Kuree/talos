@@ -624,7 +624,8 @@ randomSolveModesImpl(talos_rt_context *context, const uint8_t *program,
       return TALOS_RT_INVALID_ARGUMENT;
     bool real = (programFlags & TALOS_RT_RANDOM_PROGRAM_HAS_REAL) != 0;
     if (real && (!(programFlags & TALOS_RT_RANDOM_PROGRAM_HAS_SAMPLER_PLAN) ||
-                 !(programFlags & TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM)))
+                 !(programFlags & (TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM |
+                                   TALOS_RT_RANDOM_PROGRAM_EXACT_WEIGHTED))))
       return TALOS_RT_INVALID_ARGUMENT;
     size_t bundleSize = static_cast<size_t>(programSize);
     talos::random::SamplerPlanView plan;

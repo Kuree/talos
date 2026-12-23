@@ -445,7 +445,8 @@ bool parseWideProgram(const uint8_t *bytes, size_t size, WideProgram &result,
     return false;
   bool real = (flags & TALOS_RT_RANDOM_PROGRAM_HAS_REAL) != 0;
   if (real && (!(flags & TALOS_RT_RANDOM_PROGRAM_HAS_SAMPLER_PLAN) ||
-               !(flags & TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM)))
+               !(flags & (TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM |
+                          TALOS_RT_RANDOM_PROGRAM_EXACT_WEIGHTED))))
     return false;
   if ((encodedDist != weighted) || (weighted && encodedPriority))
     return false;
