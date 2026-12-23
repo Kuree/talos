@@ -763,6 +763,11 @@ bool DatabaseValidator::checkRelations() {
         selector == static_cast<uint32_t>(
                         talos::reflection::VPIRelationKind::ScopeRel)) {
       uint64_t physicalScope = 0;
+      // The declaration of a class method is not its executable code unit: that
+      // one belongs to the specialization.
+      const bool declaredSubroutine =
+          targetKind == uint32_t(talos::reflection::VPIObjectKind::Task) ||
+          targetKind == uint32_t(talos::reflection::VPIObjectKind::Function);
       if (targetTable == talos::reflection::TableKind::Statement) {
         if (!(read16(target + 38) & TALOS_RT_DESIGN_STATEMENT_SCOPE) ||
             read32(target + 8) >= database.objectCount)
@@ -778,7 +783,11 @@ bool DatabaseValidator::checkRelations() {
       } else if (targetKind ==
                      uint32_t(talos::reflection::VPIObjectKind::Package) ||
                  targetKind ==
-                     uint32_t(talos::reflection::VPIObjectKind::GenScope)) {
+                     uint32_t(talos::reflection::VPIObjectKind::GenScope) ||
+                 (declaredSubroutine &&
+                  (targetTable == talos::reflection::TableKind::StaticObject ||
+                   recordKind(target) ==
+                       TALOS_RT_DESIGN_RECORD_STATIC_OBJECT))) {
         if (targetTable == talos::reflection::TableKind::StaticObject)
           physicalScope =
               database.scopes + uint64_t{read32(target + 8)} * kScopeSize;
