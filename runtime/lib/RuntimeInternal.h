@@ -164,6 +164,8 @@ struct SignalWaitLatch {
   // their process runs. Internal waits, such as IEEE 1801-2018 9.7.3
   // retention handlers querying process.event_pending, keep latching.
   bool disarmWhileRunning = false;
+  // TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES of the wait.
+  bool suppressOwnUpdates = false;
   // Its subscriptions are parked through a delay of the process
   // (talos_rt_park_signal_wait_unlocked) until an identical wait re-arms them.
   bool parked = false;
@@ -1286,6 +1288,8 @@ struct StaticNBAAccumulator {
 
 struct ScheduledManagedNBA {
   uint64_t sequence = 0;
+  // The logical process that executed the assignment.
+  uint64_t process = 0;
   uint64_t dueTime = 0;
   uint32_t execRegion = TALOS_RT_REGION_NBA;
   talos_rt_object_v1 *destination = nullptr;
@@ -3444,6 +3448,9 @@ struct talos_rt_context {
   uint32_t activeHomeRegion = UINT32_MAX;
   uint32_t activeExecRegion = UINT32_MAX;
   uint64_t activeLogicalProcessToken = 0;
+  // While a managed nonblocking update commits, the logical process that made
+  // it (TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES).
+  uint64_t updatingLogicalProcessToken = 0;
   uint64_t activeProgramOwner = 0;
   bool controlEscapePending = false;
   // IEEE 1800-2023 35.9: the control activation whose disable the import call

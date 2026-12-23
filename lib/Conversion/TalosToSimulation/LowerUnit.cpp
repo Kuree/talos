@@ -9211,7 +9211,14 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     function.emitError("combinational process has no sensitivity capture");
     return failure();
   }
+  bool ignoresOwnUpdates =
+      excludesWrittenSensitivity && llvm::any_of(sensitivity, [](Value value) {
+        return isa<sim::ManagedWatchType>(value.getType());
+      });
   auto finishWait = [&](Operation *wait) {
+    if (ignoresOwnUpdates)
+      ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
+          wait, builder.getUnitAttr());
     if (watchesOwnWrites)
       ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
           wait, builder.getUnitAttr());

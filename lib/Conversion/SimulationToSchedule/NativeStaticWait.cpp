@@ -17,17 +17,22 @@ using namespace mlir;
 namespace talos::detail {
 
 uint32_t signalWaitFlags(Operation *operation) {
+  if (!isa<schedule::NativeSuspendChangeOp, schedule::NativeSuspendEdgeOp,
+           schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendAnyOp>(
+          operation))
+    return 0;
+  uint32_t flags = 0;
+  if (::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
+          operation))
+    flags |= TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES;
   // An event control has completed before its controlled body runs (9.4.2).
   // Repeating the enclosing always procedure does not keep that wait armed.
-  if ((::talos::schedule::has<schedule::metadata::topLevelWildcardWait>(
-           operation) ||
-       ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
-           operation)) &&
-      isa<schedule::NativeSuspendChangeOp, schedule::NativeSuspendEdgeOp,
-          schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendAnyOp>(
+  if (::talos::schedule::has<schedule::metadata::topLevelWildcardWait>(
+          operation) ||
+      ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
           operation))
-    return TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
-  return 0;
+    flags |= TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
+  return flags;
 }
 
 FailureOr<StaticRuntimeWait> getStaticRuntimeWait(Operation *operation) {

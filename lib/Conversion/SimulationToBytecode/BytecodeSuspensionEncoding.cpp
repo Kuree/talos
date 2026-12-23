@@ -15,8 +15,12 @@ static uint32_t directSignalWaitFlags(Operation *operation) {
           operation) ||
       ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
           operation);
-  return suppressActiveSelf ? TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF
-                            : TALOS_RT_WAIT_FLAGS_NONE;
+  uint32_t flags = suppressActiveSelf ? TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF
+                                      : TALOS_RT_WAIT_FLAGS_NONE;
+  if (::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
+          operation))
+    flags |= TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES;
+  return flags;
 }
 
 std::optional<LogicalResult>

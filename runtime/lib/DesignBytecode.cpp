@@ -9157,10 +9157,12 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
             reinterpret_cast<const talos_rt_wait_entry_v1 *>(wait + 1);
         uint32_t behaviorFlags =
             wait->flags & ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
+                            TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
                             TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
                             TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
-        bool suppressActiveSelf =
-            (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
+        bool suppressSelf =
+            (wait->flags & (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
+                            TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES)) != 0;
         bool slotFinal =
             (wait->flags & TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL) != 0;
         bool mailboxWait = action.suspend_kind == TALOS_RT_SUSPEND_MAILBOX;
@@ -9173,11 +9175,12 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                 : (wait->flags &
                    ~(TALOS_RT_WAIT_LEVEL_TRUE | TALOS_RT_WAIT_EDGE_IFF |
                      TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
+                     TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS |
                      TALOS_RT_WAIT_CONDITION)) == 0 &&
-                      (!suppressActiveSelf ||
+                      (!suppressSelf ||
                        (signalWait &&
                         (behaviorFlags == 0 ||
                          action.suspend_kind == TALOS_RT_SUSPEND_EDGE))) &&

@@ -2402,7 +2402,11 @@ enum {
   // An event wait whose event reports a completion that stays true: a trigger
   // made while the waiter is suspended resumes it once it is resumed (IEEE
   // 1800-2023 9.7), where an ordinary event wait misses it.
-  TALOS_RT_WAIT_CONDITION = UINT32_C(1) << 6
+  TALOS_RT_WAIT_CONDITION = UINT32_C(1) << 6,
+  // The implicit wait of always_comb or always_latch ignores the updates that
+  // nonblocking assignments of the waiting process make to the managed
+  // storage it watches (IEEE 1800-2023 9.2.2.2.1).
+  TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES = UINT32_C(1) << 7
 };
 typedef uint32_t talos_rt_wait_edge_kind;
 // A macro for the same reason as TALOS_RT_CLASS_BITSTREAM_NO_BYTECODE.

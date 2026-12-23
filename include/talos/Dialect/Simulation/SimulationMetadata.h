@@ -60,6 +60,7 @@ inline bool isKnownOperation(llvm::StringRef name) {
          name == schedule::metadata::staticSuperstep ||
          name == schedule::metadata::topLevelWildcardWait ||
          name == schedule::metadata::proceduralEventWait ||
+         name == schedule::metadata::ownUpdatesIgnoredWait ||
          name == schedule::metadata::repeatingAlwaysWait ||
          name == dpi::ElidedInputs::getNameStr() ||
          name == ResultRanges::getNameStr() ||

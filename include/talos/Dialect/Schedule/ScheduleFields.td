@@ -371,6 +371,10 @@ def StaticSuperstep : ScheduleField<"StaticSuperstep", "schedule.static_superste
     "::talos::schedule::StaticSuperstepAttr">;
 def ThreeTierSchedule : ScheduleField<"ThreeTierSchedule", "schedule.three_tier_schedule",
     "::talos::schedule::ThreeTierScheduleAttr">;
+// An implicit wait of always_comb or always_latch: the nonblocking updates that
+// the process makes to managed storage do not wake it.
+def OwnUpdatesIgnoredWait : ScheduleField<"OwnUpdatesIgnoredWait", "schedule.own_updates_ignored_wait",
+    "::mlir::UnitAttr">;
 def TopLevelWildcardWait : ScheduleField<"TopLevelWildcardWait", "schedule.top_level_wildcard_wait",
     "::mlir::UnitAttr">;
 def NativeRegionBody : ScheduleField<"NativeRegionBody", "schedule.native.region_body", "::mlir::UnitAttr">;

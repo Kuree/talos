@@ -1716,6 +1716,7 @@ bool talos_rt_register_signal_wait_unlocked(
     latch->armed = true;
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
+    latch->suppressOwnUpdates = false;
     latch->parked = false;
   }
   if (wait->kind != TALOS_RT_SUSPEND_CHANGE &&
@@ -1723,6 +1724,7 @@ bool talos_rt_register_signal_wait_unlocked(
     return true;
   uint32_t behaviorFlags =
       wait->flags & ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
+                      TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
                       TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
                       TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
   if (behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE) {
@@ -1840,6 +1842,8 @@ bool talos_rt_register_signal_wait_unlocked(
     return false;
   }
   latch->disarmWhileRunning = suppressActiveSelf;
+  latch->suppressOwnUpdates =
+      (wait->flags & TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES) != 0;
   const talos_rt_wait_entry_v1 *entries = waitEntries(wait);
   TALOS_RT_TRY {
     subscriptions.reserve(wait->count);
@@ -1991,12 +1995,17 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
     if (!subscription || !subscription->latch ||
         !subscription->latch->armed || subscription->latch->triggered)
       continue;
-    if (subscription->suppressActiveSelf && subscription->waiterToken != 0) {
+    if ((subscription->suppressActiveSelf ||
+         subscription->latch->suppressOwnUpdates) &&
+        subscription->waiterToken != 0) {
       uint64_t logicalToken =
           subscription->target == SignalSubscription::NativeManagedWait
               ? kNativeLogicalProcessTag | subscription->waiterToken
               : subscription->waiterToken;
-      if (context->activeLogicalProcessToken == logicalToken)
+      if ((subscription->suppressActiveSelf &&
+           context->activeLogicalProcessToken == logicalToken) ||
+          (subscription->latch->suppressOwnUpdates &&
+           context->updatingLogicalProcessToken == logicalToken))
         continue;
     }
     subscription->latch->triggered = true;
@@ -2116,6 +2125,7 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     latch->armed = true;
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
+    latch->suppressOwnUpdates = false;
     latch->parked = false;
     const auto *dependencies =
         reinterpret_cast<const talos_rt_computed_dependency_v1 *>(
