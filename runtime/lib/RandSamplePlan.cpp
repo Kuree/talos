@@ -2784,12 +2784,24 @@ SamplerResult sampleRandomPlan(
     size_t orderedLayerCount, CyclicSampleRequest *cyclic,
     const random::SamplerPlanView *validatedPlan,
     FunctionStageSampleRequest *functionStage, talos_rt_context *context) {
-  SolverWork work(maxSolverSteps, maxDiagramBytes);
+  // The next calls for a constraint start with the method that built its
+  // relations. The key may be stale, as this only decides how fast they are.
+  constexpr uint64_t shortWalkSteps = uint64_t{1} << 18;
+  constexpr size_t maxWalkPrograms = 1024;
+  thread_local std::unordered_map<const uint8_t *, uint64_t> programWalkSteps;
+  auto known = programWalkSteps.find(program);
+  SolverWork work(maxSolverSteps, maxDiagramBytes,
+                  known == programWalkSteps.end() ? SolverWork::defaultWalkSteps
+                                                  : known->second);
   SamplerResult result =
       samplePlan(program, programSize, start, mutableMask, assignmentWords,
                  constraintMask, captures, captureWidths, captureCount,
                  assignment, randomState, orderedMasks, orderedLayerCount,
                  cyclic, validatedPlan, functionStage, context, work);
+  if (work.builtByGates != work.builtByLongWalk &&
+      programWalkSteps.size() < maxWalkPrograms)
+    programWalkSteps[program] =
+        work.builtByGates ? shortWalkSteps : maxSolverSteps;
   // Whatever the sampler concluded from an unfinished diagram is void.
   return work.exhausted() ? SamplerResult::Exhausted : result;
 }

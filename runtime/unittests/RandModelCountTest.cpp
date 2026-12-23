@@ -559,6 +559,67 @@ static ID product(BooleanCircuit &circuit, std::vector<ID> &variables,
   return predicate;
 }
 
+/// A walk that gives up at once leaves the relation to the other methods, whose
+/// diagram is the same.
+TEST(RandModelCountWorkTest, BuildsTheSameDiagramByGates) {
+  for (uint64_t value : {0, 3600, 3601, 225 * 225}) {
+    BooleanCircuit circuit;
+    std::vector<ID> variables;
+    ID predicate = product(circuit, variables, 8, value);
+    ModelCounter walked(circuit, variables);
+    ASSERT_TRUE(walked.build(predicate));
+    SolverWork work(uint64_t{1} << 32, uint64_t{1} << 32, /*walkSteps=*/1);
+    ModelCounter built(circuit, variables, &work);
+    ASSERT_TRUE(built.build(predicate));
+    ASSERT_EQ(built.count().compare(walked.count()), 0);
+    std::vector<ID> names = variables;
+    EXPECT_EQ(built.exportDiagram(circuit, names, true),
+              walked.exportDiagram(circuit, names, true));
+  }
+}
+
+/// The walk recognizes equal remainders only by their circuits, so it visits
+/// most values of the fields when two expressions differ in form alone. The
+/// diagrams of their gates show that x + y + z == z + y + x always holds.
+TEST(RandModelCountWorkTest, BuildsARelationThatTheWalkCannotFinish) {
+  constexpr unsigned width = 8;
+  auto run = [&](uint64_t walkSteps, bool completes) {
+    BooleanCircuit circuit;
+    std::vector<ID> variables;
+    for (unsigned index = 0; index != 3 * width; ++index)
+      variables.push_back(circuit.input(PlanOpcode::RandomBit, index, index));
+    auto total = [&](std::initializer_list<unsigned> fields) {
+      std::vector<ID> sum(width + 2, 0);
+      for (unsigned field : fields) {
+        ID carry = 0;
+        for (unsigned bit = 0; bit != sum.size(); ++bit) {
+          ID term =
+              bit < width ? variables[(field + 1) * width - 1 - bit] : ID(0);
+          ID half = circuit.exclusiveOr(sum[bit], term);
+          ID next = circuit.disjunction(circuit.conjunction(sum[bit], term),
+                                        circuit.conjunction(half, carry));
+          sum[bit] = circuit.exclusiveOr(half, carry);
+          carry = next;
+        }
+      }
+      return sum;
+    };
+    std::vector<ID> forward = total({0, 1, 2}), backward = total({2, 1, 0});
+    ID predicate = 1;
+    for (unsigned bit = 0; bit != forward.size(); ++bit)
+      predicate = circuit.conjunction(
+          predicate, circuit.exclusiveOr(forward[bit], backward[bit]) ^ 1);
+    SolverWork work(uint64_t{1} << 22, uint64_t{1} << 32, walkSteps);
+    ModelCounter counter(circuit, variables, &work);
+    ASSERT_EQ(counter.build(predicate), completes);
+    if (completes) {
+      EXPECT_EQ(counter.count().compare(ModelCount::powerOfTwo(3 * width)), 0);
+    }
+  };
+  run(uint64_t{1} << 12, true);
+  run(UINT64_MAX, false);
+}
+
 TEST(RandModelCountWorkTest, StopsAtItsLimits) {
   unsigned expected = 0;
   for (unsigned x = 0; x != 256; ++x)
@@ -572,8 +633,9 @@ TEST(RandModelCountWorkTest, StopsAtItsLimits) {
     ModelCounter counter(circuit, variables, &work);
     EXPECT_EQ(counter.build(predicate), completes);
     EXPECT_EQ(work.exhausted(), !completes);
-    if (completes)
+    if (completes) {
       EXPECT_EQ(counter.count().compare(ModelCount(expected)), 0);
+    }
   };
   run(uint64_t{1} << 32, uint64_t{1} << 32, true);
   run(1000, uint64_t{1} << 32, false);

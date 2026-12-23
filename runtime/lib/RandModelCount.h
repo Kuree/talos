@@ -375,8 +375,19 @@ protected:
 /// Exhaustion is final: every result computed after it is meaningless.
 class SolverWork {
 public:
-  SolverWork(uint64_t steps, uint64_t maxBytes)
-      : remaining(steps), maxBytes(maxBytes) {}
+  /// The steps that the first walk of a relation takes before other methods
+  /// try. Most relations that a walk can finish need fewer.
+  static constexpr uint64_t defaultWalkSteps = uint64_t{1} << 24;
+
+  SolverWork(uint64_t steps, uint64_t maxBytes,
+             uint64_t walkSteps = defaultWalkSteps)
+      : walkSteps(walkSteps), remaining(steps), maxBytes(maxBytes) {}
+
+  uint64_t walkSteps;
+  /// Whether a relation whose first walk gave up was built by gates, and
+  /// whether one was built by going on with the walk after all.
+  bool builtByGates = false, builtByLongWalk = false;
+
   bool spend(uint64_t steps = 1) {
     remaining -= std::min(remaining, steps);
     return remaining != 0;
@@ -388,6 +399,10 @@ public:
     return remaining != 0;
   }
   bool exhausted() const { return remaining == 0; }
+  /// A limit of its own for an attempt that may fail.
+  SolverWork part(uint64_t steps) const {
+    return SolverWork(std::min(remaining, steps), maxBytes);
+  }
   uint64_t left() const { return remaining; }
 
 private:
@@ -426,7 +441,8 @@ public:
     if (keep.size() != variableCount || nodes.size() != 2)
       return false;
     constructionBudget = budget;
-    if (!convert(predicate, root, budget, 0, &keep, budget != 0))
+    if (budget ? !convert(predicate, root, budget, 0, &keep, true)
+               : !convertAny(predicate, root, &keep))
       return false;
     constructionBudget = 0;
     project(keep);
@@ -510,7 +526,7 @@ public:
     if (std::find(fixed.begin(), fixed.end(), true) != fixed.end())
       predicate = circuit->restrict(predicate, fixedValues, fixed);
     ID relation = 0;
-    if (!convert(predicate, relation))
+    if (!convertAny(predicate, relation))
       return false;
     root = conjunction(root, relation);
     restrict(fixedValues, fixed);
@@ -525,7 +541,7 @@ public:
     if (std::find(fixed.begin(), fixed.end(), true) != fixed.end())
       predicate = circuit->restrict(predicate, fixedValues, fixed);
     ID relation = 0;
-    if (!convert(predicate, relation))
+    if (!convertAny(predicate, relation))
       return false;
     ID conjoined = conjunction(root, relation);
     retained = conjoined != 0;
@@ -931,6 +947,151 @@ private:
       if (selected[variable] && (!keep || (*keep)[variable]))
         literals = values[variable] ? makeNode(variable, 0, literals)
                                     : makeNode(variable, literals, 0);
+    return true;
+  }
+
+  /// The steps of each construction by gates.
+  static constexpr uint64_t gateSteps = uint64_t{1} << 22;
+
+  /// Convert with the first method that succeeds. The walk of convert() is
+  /// quick for most relations but recognizes equal cofactors only by their
+  /// circuits, so it can visit every value of a field whose diagram is small.
+  /// The other methods build that diagram gate by gate. A reduced diagram in
+  /// the order of the inputs is unique, so ranks and with them the values of a
+  /// randomize() call do not depend on the method.
+  bool convertAny(random::BooleanCircuit::ID predicate, ID &result,
+                  const std::vector<bool> *keep = nullptr) {
+    if (!work)
+      return convert(predicate, result, 0, 0, keep);
+    auto attempt = [&](uint64_t steps, auto &&method) {
+      SolverWork *whole = work;
+      SolverWork part = whole->part(steps);
+      uint64_t given = part.left();
+      work = &part;
+      bool complete = method();
+      work = whole;
+      constructionExhausted = false;
+      if (!whole->spend(given - part.left()))
+        constructionExhausted = true;
+      return complete && !constructionExhausted;
+    };
+    if (attempt(work->walkSteps,
+                [&] { return convert(predicate, result, 0, 0, keep); }))
+      return true;
+    for (bool restricted : {true, false})
+      for (bool reversed : {false, true})
+        if (!constructionExhausted && attempt(gateSteps, [&] {
+              return convertByGates(predicate, result, reversed, restricted);
+            })) {
+          work->builtByGates = true;
+          return true;
+        }
+    // The walk continues with the cofactors that it has already converted.
+    if (constructionExhausted || !convert(predicate, result, 0, 0, keep))
+      return false;
+    work->builtByLongWalk = true;
+    return true;
+  }
+
+  /// Build the diagram of `predicate` from those of its gates. With
+  /// `reversed`, the last input decides first until the diagram is complete.
+  /// With `restricted`, the smallest conjuncts come first and each later gate
+  /// is built only for the values that they allow.
+  bool convertByGates(random::BooleanCircuit::ID predicate, ID &result,
+                      bool reversed, bool restricted) {
+    using CircuitID = random::BooleanCircuit::ID;
+    const auto &gates = circuit->getNodes();
+    ModelCounter builder(*circuit, std::vector<CircuitID>(variableCount), work);
+    auto place = [&](size_t variable) {
+      return reversed ? variableCount - 1 - variable : variable;
+    };
+    std::vector<CircuitID> conjuncts, pending{predicate};
+    std::vector<bool> visited(2 * gates.size(), false);
+    while (!pending.empty()) {
+      CircuitID id = pending.back();
+      pending.pop_back();
+      if (visited[id])
+        continue;
+      visited[id] = true;
+      if (restricted && !(id & 1) &&
+          gates[id / 2].opcode == random::PlanOpcode::And) {
+        if (!spend())
+          return false;
+        pending.push_back(gates[id / 2].a);
+        pending.push_back(gates[id / 2].b);
+      } else
+        conjuncts.push_back(id);
+    }
+    // The gates of each conjunct, operands first.
+    std::vector<std::vector<uint32_t>> cones;
+    std::vector<uint32_t> seen(gates.size(), 0);
+    for (size_t index = 0; index != conjuncts.size(); ++index) {
+      std::vector<uint32_t> &cone = cones.emplace_back();
+      std::vector<uint32_t> stack{conjuncts[index] / 2};
+      while (!stack.empty()) {
+        uint32_t gate = stack.back();
+        stack.pop_back();
+        if (gate == 0 || seen[gate] == index + 1)
+          continue;
+        if (!spend())
+          return false;
+        seen[gate] = uint32_t(index + 1);
+        cone.push_back(gate);
+        const auto &node = gates[gate];
+        if (node.opcode == random::PlanOpcode::And) {
+          stack.push_back(node.a / 2);
+          stack.push_back(node.b / 2);
+        } else if (node.opcode != random::PlanOpcode::RandomBit ||
+                   node.b >= variableCount)
+          return false;
+      }
+      // An operand is created before its gate.
+      std::sort(cone.begin(), cone.end());
+    }
+    std::vector<size_t> order(conjuncts.size());
+    for (size_t index = 0; index != order.size(); ++index)
+      order[index] = index;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      return cones[a].size() < cones[b].size();
+    });
+    ID allowed = 1;
+    std::vector<ID> built(gates.size(), 0);
+    for (size_t index : order) {
+      // Every diagram implies `allowed`, so its complement is taken in that.
+      auto operand = [&](CircuitID id) {
+        ID diagram = id / 2 == 0 ? 0 : built[id / 2];
+        return id & 1 ? builder.conditional(diagram, 0, allowed) : diagram;
+      };
+      for (uint32_t gate : cones[index]) {
+        const auto &node = gates[gate];
+        built[gate] =
+            node.opcode == random::PlanOpcode::And
+                ? builder.conjunction(operand(node.a), operand(node.b))
+                : builder.conjunction(builder.makeNode(place(node.b), 0, 1),
+                                      allowed);
+        if (builder.constructionExhausted)
+          return false;
+      }
+      allowed = operand(conjuncts[index]);
+      if (builder.constructionExhausted)
+        return false;
+    }
+    // Rename the finished diagram, which also restores the order.
+    auto reached = builder.reachable(allowed);
+    std::vector<ID> renamed(builder.nodes.size());
+    renamed[1] = 1;
+    for (ID id = 2; id != reached.size(); ++id) {
+      if (!reached[id])
+        continue;
+      const Node &node = builder.nodes[id];
+      ID low = renamed[node.low], high = renamed[node.high];
+      size_t variable = place(node.variable);
+      renamed[id] = reversed ? conditional(makeNode(variable, 0, 1), high, low)
+                             : makeNode(variable, low, high);
+      if (constructionExhausted)
+        return false;
+    }
+    result = renamed[allowed];
     return true;
   }
 
