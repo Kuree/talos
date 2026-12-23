@@ -3963,6 +3963,8 @@ add("37.85", S({vpiGenScope}), vpiAssertion, Mode::Iterate,
     S({vpiAssert, vpiAssume, vpiCover, vpiRestrict, vpiImmediateAssert,
        vpiImmediateAssume, vpiImmediateCover, vpiSequenceInst, vpiPropertyInst}),
     Order::None);
+add("37.76", S({vpiInterface}), vpiAliasStmt, Mode::Iterate, S({vpiAliasStmt}),
+    Order::None, true);
 add("37.76", S({vpiAliasStmt}), vpiInstance, Mode::Handle,
     S({vpiModule, vpiPackage, vpiInterface, vpiProgram}), Order::None);
 add("37.85", S({vpiModule, vpiGenScope, vpiGenVar}), vpiInstance, Mode::Handle,

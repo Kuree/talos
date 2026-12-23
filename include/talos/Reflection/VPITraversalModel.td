@@ -1586,6 +1586,8 @@ def ModuleIODecls : VPITraversalEdge<ModuleSource, IODecl, IterateMode,
   IODeclObjects, NoOrder, "37.5", 0, AutomaticDefinitionMember>;
 def ModuleAliasStmts : VPITraversalEdge<ModuleSource, AliasStmt, IterateMode,
   AliasStmtObjects, NoOrder, "37.5", 1>;
+def InterfaceAliasStmts : VPITraversalEdge<InterfaceObjects, AliasStmt,
+  IterateMode, AliasStmtObjects, NoOrder, "37.76", 1>;
 def ModuleClockingBlocks : VPITraversalEdge<ModuleSource, ClockingBlock,
   IterateMode, ClockingBlockObjects, NoOrder, "37.5">;
 def ModuleInternalScopes : VPITraversalEdge<ModuleSource, InternalScopeRel,

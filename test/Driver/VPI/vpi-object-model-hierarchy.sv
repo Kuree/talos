@@ -106,7 +106,7 @@ endmodule
 // CHECK-NEXT: vpiGenScopeArray objects=1 properties=6/6 relations=3/3 answers=9
 // CHECK-NEXT: vpiGenScope objects=3 properties=9/9 relations=9/39 answers=47
 // CHECK-NEXT: vpiPackage objects=2 properties=20/23 relations=2/28 answers=41
-// CHECK-NEXT: vpiInterface objects=1 properties=21/25 relations=9/46 answers=30
+// CHECK-NEXT: vpiInterface objects=1 properties=21/25 relations=9/47 answers=30
 // CHECK-NEXT: vpiProgram objects=1 properties=21/25 relations=5/40 answers=26
 // CHECK-NEXT: vpiModport objects=2 properties=6/6 relations=3/3 answers=18
 // CHECK-NEXT: vpiIntVar objects=2 properties=21/24 relations=5/19 answers=51
