@@ -73,8 +73,13 @@ std::optional<uint32_t> vpiKindForTypespec(VPITypeSemanticsAttr type);
 bool vpiIteratorHasSharedDeclarationSlots(uint32_t sourceKind,
                                           uint32_t selector,
                                           uint32_t targetKind);
-/// Compare SystemVerilog ref-port type identity while ignoring typedef
-/// spelling layers retained only for VPI traversal.
+/// The number of elements of a declared range, or none if it is no range.
+std::optional<uint64_t> getVPIRangeWidth(mlir::DenseI64ArrayAttr range);
+/// The number of bits of a packed type, or none if it is not packed.
+std::optional<uint64_t> getVPIPackedWidth(VPITypeSemanticsAttr type);
+/// Whether a ref port of one type may name a variable of the other: equal
+/// types, but for the typedef spelling layers retained only for VPI traversal,
+/// or packed types that are equivalent (IEEE 1800-2023 6.22.2, 23.3.3.2).
 bool areEquivalentVPIRefTypes(VPITypeSemanticsAttr left,
                               VPITypeSemanticsAttr right);
 /// Remove typedef spelling layers recursively while preserving semantic type

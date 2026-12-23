@@ -8,9 +8,12 @@
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/TimingPathDelays.h"
 
+#include "llvm/ADT/APInt.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/ErrorHandling.h"
+
+#include <limits>
 
 namespace talos::sim {
 namespace {
@@ -54,6 +57,28 @@ bool equivalentRefType(VPITypeSemanticsAttr left, VPITypeSemanticsAttr right) {
   return true;
 }
 
+/// The packed types whose equivalence depends on their bits alone. A packed
+/// enumeration is equivalent to itself only.
+bool isPackedVectorKind(VPITypeKind kind) {
+  switch (kind) {
+  case VPITypeKind::Bit:
+  case VPITypeKind::Logic:
+  case VPITypeKind::Reg:
+  case VPITypeKind::Byte:
+  case VPITypeKind::ShortInt:
+  case VPITypeKind::Int:
+  case VPITypeKind::LongInt:
+  case VPITypeKind::Integer:
+  case VPITypeKind::Time:
+  case VPITypeKind::PackedArray:
+  case VPITypeKind::PackedStruct:
+  case VPITypeKind::PackedUnion:
+    return true;
+  default:
+    return false;
+  }
+}
+
 } // namespace
 
 bool vpiIteratorHasSharedDeclarationSlots(uint32_t sourceKind,
@@ -91,8 +116,50 @@ std::optional<EntryKind> vpiCallableSourceKind(SimCodeUnitDeclOp codeUnit) {
   return std::nullopt;
 }
 
+std::optional<uint64_t> getVPIRangeWidth(mlir::DenseI64ArrayAttr range) {
+  if (!range || range.size() != 2)
+    return std::nullopt;
+  llvm::APInt left(65, static_cast<uint64_t>(range[0]), true);
+  llvm::APInt right(65, static_cast<uint64_t>(range[1]), true);
+  llvm::APInt distance = left.sge(right) ? left - right : right - left;
+  if (distance.getActiveBits() > 64 || distance.isAllOnes())
+    return std::nullopt;
+  return distance.getZExtValue() + 1;
+}
+
+std::optional<uint64_t> getVPIPackedWidth(VPITypeSemanticsAttr type) {
+  switch (type.getKind()) {
+  case VPITypeKind::Enum:
+    return getVPIPackedWidth(
+        mlir::cast<VPITypeSemanticsAttr>(type.getChildren()[0]));
+  case VPITypeKind::PackedArray: {
+    std::optional<uint64_t> extent = getVPIRangeWidth(type.getRange());
+    std::optional<uint64_t> element = getVPIPackedWidth(
+        mlir::cast<VPITypeSemanticsAttr>(type.getChildren()[0]));
+    if (!extent || !element || *extent == 0 || *element == 0 ||
+        *extent > std::numeric_limits<uint64_t>::max() / *element)
+      return std::nullopt;
+    return *extent * *element;
+  }
+  case VPITypeKind::PackedStruct:
+  case VPITypeKind::PackedUnion:
+    return type.getBitWidth().getValue().getZExtValue();
+  default:
+    return getVPIRangeWidth(type.getRange());
+  }
+}
+
 bool areEquivalentVPIRefTypes(VPITypeSemanticsAttr left,
                               VPITypeSemanticsAttr right) {
+  // IEEE 1800-2023 6.22.2: packed arrays, structures and unions and built-in
+  // integral types with the same number of bits, states and sign.
+  if (left && right && isPackedVectorKind(left.getKind()) &&
+      isPackedVectorKind(right.getKind()) &&
+      left.getIsSigned() == right.getIsSigned() &&
+      left.getIsFourState() == right.getIsFourState()) {
+    std::optional<uint64_t> width = getVPIPackedWidth(left);
+    return width && width == getVPIPackedWidth(right);
+  }
   return equivalentRefType(left, right);
 }
 

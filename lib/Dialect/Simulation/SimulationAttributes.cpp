@@ -8,6 +8,7 @@
 #include "SimulationVerifiers.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/StableHash.h"
 #include "talos/Runtime/TimingPathDelays.h"
@@ -1053,41 +1054,8 @@ verifyVPITypeSemantics(llvm::function_ref<InFlightDiagnostic()> emitError,
     return semantic.getIsFourState() &&
            !(semantic.getProjected() && semantic.getProjected().getValue());
   };
-  auto rangeWidth = [](DenseI64ArrayAttr range) -> std::optional<uint64_t> {
-    if (!range || range.size() != 2)
-      return std::nullopt;
-    APInt left(65, static_cast<uint64_t>(range[0]), true);
-    APInt right(65, static_cast<uint64_t>(range[1]), true);
-    APInt distance = left.sge(right) ? left - right : right - left;
-    if (distance.getActiveBits() > 64 || distance.isAllOnes())
-      return std::nullopt;
-    return distance.getZExtValue() + 1;
-  };
-  std::function<std::optional<uint64_t>(VPITypeSemanticsAttr)>
-      semanticPackedWidth =
-          [&](VPITypeSemanticsAttr semantic) -> std::optional<uint64_t> {
-    switch (semantic.getKind()) {
-    case VPITypeKind::Enum:
-      return semanticPackedWidth(
-          cast<VPITypeSemanticsAttr>(semantic.getChildren()[0]));
-    case VPITypeKind::PackedArray: {
-      std::optional<uint64_t> extent = rangeWidth(semantic.getRange());
-      std::optional<uint64_t> element = semanticPackedWidth(
-          cast<VPITypeSemanticsAttr>(semantic.getChildren()[0]));
-      if (!extent || !element || *extent == 0 || *element == 0 ||
-          *extent > std::numeric_limits<uint64_t>::max() / *element)
-        return std::nullopt;
-      return *extent * *element;
-    }
-    case VPITypeKind::PackedStruct:
-    case VPITypeKind::PackedUnion:
-      return semantic.getBitWidth().getValue().getZExtValue();
-    default:
-      return rangeWidth(semantic.getRange());
-    }
-  };
   auto scalarMatches = [&](Type type, VPITypeSemanticsAttr semantic) {
-    std::optional<uint64_t> width = rangeWidth(semantic.getRange());
+    std::optional<uint64_t> width = getVPIPackedWidth(semantic);
     std::optional<unsigned> executableWidth = getPackedWidth(type);
     if (!width || !executableWidth || *width != *executableWidth)
       return false;
@@ -1119,7 +1087,7 @@ verifyVPITypeSemantics(llvm::function_ref<InFlightDiagnostic()> emitError,
       // executable storage deliberately canonicalizes that shape to one
       // integer or logic scalar. Verify the canonical representation by total
       // packed width and state domain without discarding the VPI shape.
-      std::optional<uint64_t> sourceWidth = semanticPackedWidth(base);
+      std::optional<uint64_t> sourceWidth = getVPIPackedWidth(base);
       std::optional<unsigned> executableWidth = getPackedWidth(type);
       return sourceWidth && executableWidth &&
              isa<IntegerType, LogicType>(type) &&
@@ -1224,7 +1192,7 @@ verifyVPITypeSemantics(llvm::function_ref<InFlightDiagnostic()> emitError,
       // Associative integral keys deliberately normalize a packed declaration
       // shape to its scalar lookup domain.
       if (!keyMatches && getPackedWidth(value.getKeyType())) {
-        std::optional<uint64_t> sourceWidth = semanticPackedWidth(key);
+        std::optional<uint64_t> sourceWidth = getVPIPackedWidth(key);
         keyMatches = sourceWidth &&
                      *sourceWidth == *getPackedWidth(value.getKeyType()) &&
                      (fourState(key) == isa<LogicType>(value.getKeyType()));

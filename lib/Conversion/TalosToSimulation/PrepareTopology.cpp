@@ -721,10 +721,34 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       invalid = true;
       return;
     }
+    // IEEE 1800-2023 6.22.2, 23.3.3.2: the types are equivalent, such as a
+    // packed structure and a vector of its width. The port names the bits of
+    // the variable as its own type.
+    auto viewAsFormal = [&] {
+      auto symbol = connection->getAttrOfType<SymbolRefAttr>("internal_symbol");
+      Operation *variable =
+          symbol ? symbols.lookup(symbol.getLeafReference()) : nullptr;
+      FailureOr<Type> formal = variable ? queryNormalizedSemanticType(variable)
+                                        : FailureOr<Type>(failure());
+      if (failed(formal))
+        return false;
+      if (*formal == view->viewType)
+        return true;
+      std::optional<unsigned> width = sim::getPackedWidth(*formal);
+      if (!width || width != sim::getPackedWidth(view->viewType) ||
+          sim::containsFourStateLeaf(*formal) !=
+              sim::containsFourStateLeaf(view->viewType))
+        return false;
+      view->viewType = *formal;
+      return true;
+    };
     if (connection.getFormalType() !=
-        actual->getAttrOfType<TypeAttr>("semantic_type").getValue()) {
+            actual->getAttrOfType<TypeAttr>("semantic_type").getValue() &&
+        !viewAsFormal()) {
       emitError(getSemanticLocation(connection))
-          << "ref port association has a mismatched or converted type";
+          << "a ref port of an unpacked type that is equivalent to that of its "
+             "variable and not the same, such as an array with other bounds, "
+             "is not supported";
       invalid = true;
       return;
     }
