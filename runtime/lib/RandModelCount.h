@@ -404,6 +404,11 @@ public:
     return SolverWork(std::min(remaining, steps), maxBytes);
   }
   uint64_t left() const { return remaining; }
+  void giveUp() { remaining = 0; }
+  /// Go on after giving up one relation, with at most `steps` for the rest.
+  void resume(const SolverWork &before, uint64_t steps) {
+    remaining = std::min(before.remaining, steps);
+  }
 
 private:
   uint64_t remaining, maxBytes;

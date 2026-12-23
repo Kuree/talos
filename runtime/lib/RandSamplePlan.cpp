@@ -5,6 +5,7 @@
 #include "RandModelCount.h"
 #include "RandSolveOrder.h"
 #include "RandSolveWeighted.h"
+#include "RandTrialSampler.h"
 #include "RealRandom.h"
 #include "RuntimeInternal.h"
 #include "talos/Runtime/RandomDomain.h"
@@ -424,6 +425,8 @@ struct LocalRelation {
 
   /// Construct the local circuit from the shape.
   void build() {
+    circuit = BooleanCircuit();
+    inputs.clear();
     circuit.reserve(shape.size() / 3 + shape.front());
     for (uint32_t index = 0; index != shape.front(); ++index)
       inputs.push_back(circuit.input(PlanOpcode::RandomBit, 0, index));
@@ -499,6 +502,46 @@ private:
     std::vector<uint32_t> shape;
     ModelSampler sampler;
     size_t bytes;
+  };
+  size_t bytes = 0;
+  std::list<Entry> entries;
+};
+
+/// Relations whose diagrams, projected onto some inputs, exceeded the solver
+/// limit, so that later calls do not build them again before they try
+/// assignments. An entry holds only for calls that could not do more than the
+/// one that gave up.
+class ExhaustedRelations {
+public:
+  bool contains(const LocalRelation &local, uint64_t hash,
+                const std::vector<bool> &kept, const SolverWork &work) const {
+    return std::any_of(entries.begin(), entries.end(), [&](const Entry &entry) {
+      return entry.hash == hash && entry.kept == kept &&
+             work.left() <= entry.steps && work.walkSteps == entry.walkSteps &&
+             entry.shape == local.shape;
+    });
+  }
+
+  void remember(const LocalRelation &local, uint64_t hash,
+                const std::vector<bool> &kept, const SolverWork &before) {
+    size_t size = local.shape.size() * sizeof(uint32_t);
+    if (size > maxBytes)
+      return;
+    while (!entries.empty() && bytes > maxBytes - size) {
+      bytes -= entries.back().shape.size() * sizeof(uint32_t);
+      entries.pop_back();
+    }
+    entries.push_front(
+        {hash, before.left(), before.walkSteps, kept, local.shape});
+    bytes += size;
+  }
+
+private:
+  static constexpr size_t maxBytes = size_t{4} << 20;
+  struct Entry {
+    uint64_t hash, steps, walkSteps;
+    std::vector<bool> kept;
+    std::vector<uint32_t> shape;
   };
   size_t bytes = 0;
   std::list<Entry> entries;
@@ -590,6 +633,12 @@ struct UniformSelection {
       disable();
   }
 
+  void disable() {
+    available = false;
+    partBytes = 0;
+    std::vector<Part>().swap(parts);
+  }
+
   void sample(const uint64_t *start, const uint64_t *mutableMask,
               size_t assignmentWords, unsigned width,
               talos_rt_random_state_v1 &state, uint64_t *assignment) const {
@@ -610,13 +659,6 @@ struct UniformSelection {
       words.back() &= (uint64_t{1} << (width % 64)) - 1;
     std::copy(words.begin(), words.end(), assignment);
     state = nextState;
-  }
-
-private:
-  void disable() {
-    available = false;
-    partBytes = 0;
-    std::vector<Part>().swap(parts);
   }
 };
 
@@ -789,19 +831,40 @@ public:
       LocalRelation local(circuit, group.relation, scratch);
       if (!local.valid)
         return SamplerResult::Invalid;
-      local.build();
       std::vector<bool> localKept;
       Bits originals;
       for (size_t original : local.originals) {
         localKept.push_back(kept[original]);
         originals.push_back(bits[original]);
       }
+      // Without a kept input, only whether there is a solution matters.
+      if (std::find(localKept.begin(), localKept.end(), true) ==
+          localKept.end()) {
+        SamplerResult status = exists(local, [&](ModelCounter &counter) {
+          return counter.buildProjection(local.root, localKept);
+        });
+        if (status != SamplerResult::Satisfiable)
+          return status;
+        continue;
+      }
+      uint64_t hash = local.hash();
+      SolverWork before = work;
+      if (exhaustedRelations().contains(local, hash, localKept, work)) {
+        work.giveUp();
+        return SamplerResult::Exhausted;
+      }
+      local.build();
       ModelCounter counter(local.circuit, local.inputs, &work);
       if (!retainedFirstBudget ||
           !counter.buildProjection(local.root, localKept,
                                    retainedFirstBudget)) {
         counter = ModelCounter(local.circuit, local.inputs, &work);
-        if (!counter.buildProjection(local.root, localKept))
+        bool built = counter.buildProjection(local.root, localKept);
+        if (work.exhausted()) {
+          exhaustedRelations().remember(local, hash, localKept, before);
+          return SamplerResult::Exhausted;
+        }
+        if (!built)
           return SamplerResult::Invalid;
       }
       if (counter.count().zero())
@@ -887,14 +950,184 @@ public:
       LocalRelation local(circuit, relation, scratch);
       if (!local.valid)
         return SamplerResult::Invalid;
-      local.build();
-      ModelCounter counter(local.circuit, local.inputs, &work);
-      if (!counter.build(local.root))
-        return SamplerResult::Invalid;
-      if (counter.count().zero())
-        return SamplerResult::Unsatisfiable;
+      status = exists(local, [&](ModelCounter &counter) {
+        return counter.build(local.root);
+      });
+      if (status != SamplerResult::Satisfiable)
+        return status;
     }
     return SamplerResult::Satisfiable;
+  }
+
+  /// Whether `local` has a solution. `build` constructs its diagram. If that
+  /// exceeds the solver limit, a solution found by trials answers too.
+  template <typename Build>
+  SamplerResult exists(LocalRelation &local, Build &&build) {
+    uint64_t hash = local.hash();
+    SolverWork before = work;
+    const std::vector<bool> nothing(local.originals.size(), false);
+    if (!exhaustedRelations().contains(local, hash, nothing, work)) {
+      local.build();
+      ModelCounter counter(local.circuit, local.inputs, &work);
+      bool built = build(counter);
+      if (!work.exhausted())
+        return !built                   ? SamplerResult::Invalid
+               : counter.count().zero() ? SamplerResult::Unsatisfiable
+                                        : SamplerResult::Satisfiable;
+      exhaustedRelations().remember(local, hash, nothing, before);
+    }
+    // The answer must not depend on the generator of the process, nor
+    // advance it.
+    return tryAssignments(local, before, {1, 2, 3, 4}).empty()
+               ? SamplerResult::Exhausted
+               : SamplerResult::Satisfiable;
+  }
+
+  /// The gates that the trials for one relation evaluate, and the steps that a
+  /// call may take after it gave up a diagram.
+  static constexpr uint64_t trialGates = uint64_t{1} << 32;
+  static constexpr uint64_t laterSteps = uint64_t{1} << 28;
+
+  /// A uniform solution of `local`, whose diagram exceeds the solver limit,
+  /// or nothing with the work left exhausted.
+  std::vector<bool> tryAssignments(LocalRelation &local,
+                                   const SolverWork &before,
+                                   std::array<uint64_t, 4> seed) {
+    // Release the circuit that the diagram extended.
+    local.build();
+    RelationTrials trials(local.circuit, local.inputs, local.root);
+    uint64_t budget = trialGates;
+    auto solution = trials.sample(seed, budget);
+    if (!solution) {
+      work.giveUp();
+      return {};
+    }
+    work.resume(before, laterSteps);
+    return std::move(*solution);
+  }
+
+  static std::array<uint64_t, 4> trialSeed(talos_rt_random_state_v1 &state) {
+    std::array<uint64_t, 4> seed;
+    for (uint64_t &word : seed)
+      word = talos_rt_v1_random_state_next64(&state);
+    return seed;
+  }
+
+  /// A uniform choice from the projection of `local` onto `kept` where that
+  /// diagram exceeds the solver limit, or nothing with the work left exhausted.
+  /// The other inputs of the result are undefined.
+  std::vector<bool> tryProjection(LocalRelation &local,
+                                  const std::vector<bool> &kept,
+                                  const SolverWork &before,
+                                  talos_rt_random_state_v1 &state) {
+    local.build();
+    RelationTrials trials(local.circuit, local.inputs, local.root);
+    LocalRelation completed = local;
+    work.resume(before, laterSteps);
+    // Nothing if this exceeds the limit as well.
+    auto completions =
+        [&](const std::vector<bool> &value) -> std::optional<ModelCount> {
+      completed.build();
+      if (!work.spend(completed.shape.size()))
+        return std::nullopt;
+      BooleanCircuit &gates = completed.circuit;
+      ID predicate = gates.restrict(completed.root, value, kept);
+      if (!predicate)
+        return ModelCount();
+      for (size_t input = kept.size(); input-- != 0;)
+        if (kept[input])
+          predicate = gates.conjunction(
+              completed.inputs[input] ^ ID(!value[input]), predicate);
+      ModelCounter counter(gates, completed.inputs, &work);
+      if (!counter.build(predicate) || work.exhausted())
+        return std::nullopt;
+      return counter.count();
+    };
+    auto value = sampleProjection(trials, kept, trialGates, completions, state);
+    if (value)
+      return std::move(*value);
+    work.giveUp();
+    return {};
+  }
+
+  /// Fix the unfixed inputs that `keep` selects like choose(), where the
+  /// projection onto them as a whole exceeds the solver limit.
+  SamplerResult chooseByTrials(const std::vector<bool> &keep,
+                               const SolverWork &before,
+                               talos_rt_random_state_v1 &state) {
+    work.resume(before, laterSteps);
+    std::vector<ID> parts = conjuncts();
+    InputPartition byInput(circuit, bits.size());
+    std::vector<size_t> partInputs;
+    for (ID part : parts)
+      partInputs.push_back(byInput.join(part));
+    std::map<size_t, ID> relations;
+    for (size_t index = 0; index != parts.size(); ++index) {
+      if (partInputs[index] == InputPartition::none)
+        return SamplerResult::Invalid;
+      ID &relation = relations.try_emplace(byInput.find(partInputs[index]), 1)
+                         .first->second;
+      relation = circuit.conjunction(relation, parts[index]);
+    }
+    std::vector<bool> open(bits.size());
+    for (size_t input = 0; input != bits.size(); ++input)
+      open[input] = keep[input] && !fixed[input];
+    for (const auto &entry : relations) {
+      LocalRelation local(circuit, entry.second, scratch);
+      if (!local.valid)
+        return SamplerResult::Invalid;
+      std::vector<bool> kept;
+      for (size_t original : local.originals)
+        kept.push_back(open[original]);
+      if (std::find(kept.begin(), kept.end(), true) == kept.end()) {
+        SamplerResult status = exists(local, [&](ModelCounter &counter) {
+          return counter.buildProjection(local.root, kept);
+        });
+        if (status != SamplerResult::Satisfiable)
+          return status;
+        continue;
+      }
+      uint64_t hash = local.hash();
+      SolverWork start = work;
+      std::vector<bool> value;
+      if (!exhaustedRelations().contains(local, hash, kept, work)) {
+        local.build();
+        ModelCounter counter(local.circuit, local.inputs, &work);
+        bool built = counter.buildProjection(local.root, kept);
+        if (work.exhausted()) {
+          exhaustedRelations().remember(local, hash, kept, start);
+        } else {
+          if (!built)
+            return SamplerResult::Invalid;
+          ModelCount count = counter.count();
+          if (count.zero())
+            return SamplerResult::Unsatisfiable;
+          value = counter.assignment(ModelCount::randomBelow(count, state));
+        }
+      }
+      if (value.empty())
+        value = tryProjection(local, kept, start, state);
+      if (value.empty())
+        return SamplerResult::Exhausted;
+      for (size_t input = 0; input != kept.size(); ++input)
+        if (kept[input]) {
+          size_t original = local.originals[input];
+          fixed[original] = true;
+          fixedValues[original] = value[input];
+          open[original] = false;
+        }
+    }
+    for (size_t input = 0; input != bits.size(); ++input)
+      if (open[input]) {
+        fixed[input] = true;
+        fixedValues[input] = talos_rt_v1_random_state_next64(&state) & 1;
+      }
+    return SamplerResult::Satisfiable;
+  }
+
+  static ExhaustedRelations &exhaustedRelations() {
+    thread_local ExhaustedRelations relations;
+    return relations;
   }
 
   /// Fix the unfixed inputs that `keep` selects to a uniform choice from the
@@ -915,7 +1148,13 @@ public:
     if (!open && satisfiable)
       return SamplerResult::Satisfiable;
     std::vector<ID> relations;
+    SolverWork whole = work;
     SamplerResult status = projections(keep, relations);
+    if (work.exhausted()) {
+      if (prepared)
+        prepared->disable();
+      return chooseByTrials(keep, whole, state);
+    }
     if (status != SamplerResult::Satisfiable)
       return status;
     std::vector<LocalRelation> locals;
@@ -948,7 +1187,11 @@ public:
     for (LocalRelation &local : locals) {
       uint64_t hash = local.hash();
       const ModelSampler *sampler = cachedSamplers.find(local, hash);
-      if (!sampler) {
+      const std::vector<bool> everything(local.originals.size(), true);
+      SolverWork before = work;
+      bool tried = !sampler &&
+                   exhaustedRelations().contains(local, hash, everything, work);
+      if (!sampler && !tried) {
         std::vector<size_t> &candidates = shapes[hash];
         auto same = std::find_if(
             candidates.begin(), candidates.end(), [&](size_t index) {
@@ -959,12 +1202,36 @@ public:
           candidates.push_back(counters.size());
           counters.emplace_back(
               &local, ModelCounter(local.circuit, local.inputs, &work));
-          if (!counters.back().second.build(local.root))
-            return SamplerResult::Invalid;
-          cachedSamplers.remember(local, hash, counters.back().second);
-          same = candidates.end() - 1;
+          bool built = counters.back().second.build(local.root);
+          if (work.exhausted()) {
+            exhaustedRelations().remember(local, hash, everything, before);
+            candidates.pop_back();
+            counters.pop_back();
+            tried = true;
+          } else {
+            if (!built)
+              return SamplerResult::Invalid;
+            cachedSamplers.remember(local, hash, counters.back().second);
+            same = candidates.end() - 1;
+          }
         }
-        sampler = &counters[*same].second;
+        if (!tried)
+          sampler = &counters[*same].second;
+      }
+      if (tried) {
+        talos_rt_random_state_v1 next = state;
+        std::vector<bool> value =
+            tryAssignments(local, before, trialSeed(next));
+        if (value.empty())
+          return SamplerResult::Exhausted;
+        state = next;
+        if (prepared)
+          prepared->disable();
+        for (size_t input = 0; input != local.originals.size(); ++input) {
+          fixed[local.originals[input]] = true;
+          fixedValues[local.originals[input]] = value[input];
+        }
+        continue;
       }
       ModelCount count = sampler->count();
       if (count.zero())

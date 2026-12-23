@@ -41,6 +41,7 @@ add_executable(TalosRuntimeTests
   RandSolveTest.cpp
   RandSolveWideTest.cpp
   RandModelCountTest.cpp
+  RandTrialSamplerTest.cpp
   ReadySetTest.cpp
   PromotionRangeIndexTest.cpp
   RuntimeControlTest.cpp
