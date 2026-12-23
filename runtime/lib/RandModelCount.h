@@ -8,18 +8,32 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
 namespace talos::runtime {
+
+/// The bytes that the entries of the solver's tables count for, on every
+/// platform the same: the size that they have with 64-bit pointers.
+namespace counted {
+constexpr uint64_t node = 24, count = 48, word = 8, tableSlot = 40,
+                   circuitSlot = 24;
+/// An object with a few vectors in it, or an entry of a cache.
+constexpr uint64_t object = 256;
+} // namespace counted
 
 /// Little-endian words with two stored inline. Every decision-diagram node
 /// holds a count and ranking shifts them per input, while the counts of the
 /// components a sampler meets rarely exceed 128 bits.
 class CountWords {
 public:
+  static constexpr size_t inlineSize = 2;
   size_t size() const { return count; }
-  size_t allocatedBytes() const { return heap.capacity() * sizeof(uint64_t); }
+  uint64_t allocatedBytes() const {
+    return count > inlineSize ? count * counted::word : 0;
+  }
   bool empty() const { return count == 0; }
   uint64_t *begin() { return data(); }
   uint64_t *end() { return data() + count; }
@@ -58,7 +72,6 @@ public:
   }
 
 private:
-  static constexpr size_t inlineSize = 2;
   uint64_t *data() { return count > inlineSize ? heap.data() : inlineWords; }
   const uint64_t *data() const {
     return count > inlineSize ? heap.data() : inlineWords;
@@ -228,7 +241,7 @@ public:
                                           __builtin_clzll(words.back()));
   }
 
-  size_t allocatedBytes() const { return words.allocatedBytes(); }
+  uint64_t allocatedBytes() const { return words.allocatedBytes(); }
 
 private:
   void normalize() {
@@ -282,11 +295,9 @@ public:
     return value;
   }
 
-  size_t storageBytes() const {
-    size_t bytes = sizeof(*this) + nodes.capacity() * sizeof(Node) +
-                   counts.capacity() * sizeof(ModelCount) +
-                   levels.capacity() * sizeof(size_t) +
-                   fixedValues.capacity() / 8 + sampled.capacity() / 8;
+  uint64_t storageBytes() const {
+    uint64_t bytes = frameBytes() + nodes.size() * counted::node +
+                     counts.size() * counted::count;
     for (const ModelCount &count : counts)
       bytes += count.allocatedBytes();
     return bytes;
@@ -294,19 +305,18 @@ public:
 
   /// Retain only the completed sampling view. Construction caches, dead
   /// nodes, and the source circuit are unnecessary for drawing another rank.
-  std::optional<ModelSampler> sampler(size_t maxBytes = SIZE_MAX) const {
+  std::optional<ModelSampler> sampler(uint64_t maxBytes = UINT64_MAX) const {
     auto reached = reachable(viewRoot);
     size_t retained = 2 + std::count(reached.begin() + 2, reached.end(), true);
-    size_t bytes = sizeof(ModelSampler) + levels.size() * sizeof(size_t) +
-                   fixedValues.capacity() / 8 + sampled.capacity() / 8;
+    uint64_t bytes = frameBytes();
     if (bytes > maxBytes ||
-        retained > (maxBytes - bytes) / (sizeof(Node) + sizeof(ModelCount)))
+        retained > (maxBytes - bytes) / (counted::node + counted::count))
       return std::nullopt;
-    bytes += retained * (sizeof(Node) + sizeof(ModelCount));
+    bytes += retained * (counted::node + counted::count);
     for (ID id = 0; id != nodes.size(); ++id) {
       if (id > 1 && !reached[id])
         continue;
-      size_t allocated = counts[id].allocatedBytes();
+      uint64_t allocated = counts[id].allocatedBytes();
       if (allocated > maxBytes - bytes)
         return std::nullopt;
       bytes += allocated;
@@ -331,12 +341,16 @@ public:
       result.counts.push_back(counts[id]);
     }
     result.viewRoot = renamed[viewRoot];
-    if (result.storageBytes() > maxBytes)
-      return std::nullopt;
     return result;
   }
 
 protected:
+  /// The storage besides the nodes and their counts.
+  uint64_t frameBytes() const {
+    return counted::object + levels.size() * counted::word +
+           fixedValues.size() / 8 + sampled.size() / 8;
+  }
+
   explicit ModelSampler(size_t variables)
       : variableCount(variables), fixedValues(variables, false) {}
 
@@ -370,8 +384,87 @@ protected:
   std::vector<ModelCount> counts;
 };
 
+/// The bytes that the decision diagrams of one randomize() call take together,
+/// with the circuits that they are built from.
+class SolverMemory {
+public:
+  explicit SolverMemory(uint64_t limit) : limit(limit) {}
+  bool fits() const { return used <= limit; }
+  uint64_t getLimit() const { return limit; }
+  uint64_t getUsed() const { return used; }
+  void setLimit(uint64_t bytes) { limit = bytes; }
+
+  /// The part of one diagram. A copy of the diagram takes as much again, but
+  /// shares its circuit.
+  class Share {
+  public:
+    Share() = default;
+    Share(const Share &other)
+        : memory(other.memory), circuit(other.circuit), bytes(other.bytes) {
+      if (!memory)
+        return;
+      memory->used += bytes;
+      ++memory->find(circuit).users;
+    }
+    Share(Share &&other) { swap(other); }
+    Share &operator=(Share other) {
+      swap(other);
+      return *this;
+    }
+    ~Share() {
+      if (!memory)
+        return;
+      memory->used -= bytes;
+      Circuit &entry = memory->find(circuit);
+      if (--entry.users == 0) {
+        memory->used -= entry.bytes;
+        std::swap(entry, memory->circuits.back());
+        memory->circuits.pop_back();
+      }
+    }
+
+    void update(const std::shared_ptr<SolverMemory> &owner, const void *source,
+                uint64_t circuitBytes, uint64_t own) {
+      if (!memory) {
+        memory = owner;
+        circuit = source;
+        ++memory->find(circuit).users;
+      }
+      Circuit &entry = memory->find(circuit);
+      memory->used += circuitBytes - entry.bytes + own - bytes;
+      entry.bytes = circuitBytes;
+      bytes = own;
+    }
+
+  private:
+    void swap(Share &other) {
+      std::swap(memory, other.memory);
+      std::swap(circuit, other.circuit);
+      std::swap(bytes, other.bytes);
+    }
+    std::shared_ptr<SolverMemory> memory;
+    const void *circuit = nullptr;
+    uint64_t bytes = 0;
+  };
+
+private:
+  struct Circuit {
+    const void *source;
+    uint64_t bytes, users;
+  };
+  Circuit &find(const void *source) {
+    for (Circuit &entry : circuits)
+      if (entry.source == source)
+        return entry;
+    return circuits.emplace_back(Circuit{source, 0, 0});
+  }
+  /// A call has few circuits at a time.
+  std::vector<Circuit> circuits;
+  uint64_t used = 0, limit;
+};
+
 /// The work that one randomize() call may do on its decision diagrams: a number
-/// of steps for all of them, and the bytes that the storage of one may take.
+/// of steps for all of them, and the bytes that they may take together.
 /// Exhaustion is final: every result computed after it is meaningless.
 class SolverWork {
 public:
@@ -381,9 +474,15 @@ public:
 
   SolverWork(uint64_t steps, uint64_t maxBytes,
              uint64_t walkSteps = defaultWalkSteps)
-      : walkSteps(walkSteps), remaining(steps), maxBytes(maxBytes) {}
+      : walkSteps(walkSteps), remaining(steps),
+        memory(std::make_shared<SolverMemory>(maxBytes)) {}
 
   uint64_t walkSteps;
+  /// Set where all of this work is for one relation, to build its circuit anew.
+  /// Each method to build the diagram then starts afresh with all of the work,
+  /// so that whether one succeeds depends neither on their order, which
+  /// `walkSteps` decides, nor on anything else that the call has built.
+  std::function<void()> restart;
   /// Whether a relation whose first walk gave up was built by gates, and
   /// whether one was built by going on with the walk after all.
   bool builtByGates = false, builtByLongWalk = false;
@@ -392,18 +491,40 @@ public:
     remaining -= std::min(remaining, steps);
     return remaining != 0;
   }
-  /// Whether a diagram that takes `bytes` may grow further.
-  bool allows(uint64_t bytes) {
-    if (bytes > maxBytes)
+  /// Whether a diagram that will take `bytes` may grow so far.
+  bool allows(SolverMemory::Share &share, const void *circuit,
+              uint64_t circuitBytes, uint64_t bytes) {
+    share.update(memory, circuit, circuitBytes, bytes);
+    if (!memory->fits())
       remaining = 0;
     return remaining != 0;
   }
   bool exhausted() const { return remaining == 0; }
   /// A limit of its own for an attempt that may fail.
   SolverWork part(uint64_t steps) const {
-    return SolverWork(std::min(remaining, steps), maxBytes);
+    SolverWork result = *this;
+    result.remaining = std::min(remaining, steps);
+    return result;
   }
   uint64_t left() const { return remaining; }
+  uint64_t maxBytes() const { return memory->getLimit(); }
+  uint64_t usedBytes() const { return memory->getUsed(); }
+
+  /// Lets the diagrams take at least `bytes` while it exists.
+  class MemoryLimit {
+  public:
+    MemoryLimit(SolverWork &work, uint64_t bytes)
+        : memory(work.memory), before(memory->getLimit()) {
+      memory->setLimit(std::max(before, bytes));
+    }
+    MemoryLimit(const MemoryLimit &) = delete;
+    MemoryLimit &operator=(const MemoryLimit &) = delete;
+    ~MemoryLimit() { memory->setLimit(before); }
+
+  private:
+    std::shared_ptr<SolverMemory> memory;
+    uint64_t before;
+  };
   void giveUp() { remaining = 0; }
   /// Go on after giving up one relation, with at most `steps` for the rest.
   void resume(const SolverWork &before, uint64_t steps) {
@@ -411,7 +532,8 @@ public:
   }
 
 private:
-  uint64_t remaining, maxBytes;
+  uint64_t remaining;
+  std::shared_ptr<SolverMemory> memory;
 };
 
 /// Exact counts, projections and ranks for a compiler-produced Boolean plan.
@@ -432,6 +554,9 @@ public:
   }
 
   bool build(random::BooleanCircuit::ID predicate) {
+    if (work && work->restart)
+      return buildAlone(predicate, std::vector<bool>(variableCount, true),
+                        /*projecting=*/false);
     root = 1;
     return constrain(predicate);
   }
@@ -445,6 +570,8 @@ public:
                        const std::vector<bool> &keep, size_t budget = 0) {
     if (keep.size() != variableCount || nodes.size() != 2)
       return false;
+    if (!budget && work && work->restart)
+      return buildAlone(predicate, keep, /*projecting=*/true);
     constructionBudget = budget;
     if (budget ? !convert(predicate, root, budget, 0, &keep, true)
                : !convertAny(predicate, root, &keep))
@@ -555,6 +682,19 @@ public:
     return !constructionExhausted;
   }
 
+  /// The bytes that the work of this counter takes now.
+  uint64_t accountedBytes() {
+    reserve();
+    return work->usedBytes();
+  }
+
+  /// Whether the call may take `copies` of this counter at the same time.
+  bool mayCopy(size_t copies = 1) {
+    // A copy starts with empty scratch.
+    return !work ||
+           (reserve(copies * (ownBytes(0) - cone.storageBytes())) && reserve());
+  }
+
   /// Account for a copy of this counter that outlives its construction.
   bool spendCopy() { return !work || work->spend(nodes.size()); }
 
@@ -634,6 +774,15 @@ public:
 
 private:
   void recount() {
+    uint64_t room = random::grownSize(counts.size());
+    uint64_t added = nodes.size() - std::min<uint64_t>(nodes.size(), room);
+    if (nodes.size() > checkedSteps && !reserve(added * countBytes())) {
+      // Whoever goes on sees an empty relation until the call gives up.
+      constructionExhausted = true;
+      root = viewRoot = 0;
+      counts.assign({ModelCount(), ModelCount(1)});
+      return;
+    }
     auto reached = reachable(viewRoot);
     counts.resize(nodes.size());
     counts[0] = ModelCount();
@@ -742,12 +891,37 @@ private:
     if (!work->spend(steps))
       return false;
     uncheckedSteps += steps;
-    if (uncheckedSteps < 4096)
+    return uncheckedSteps < checkedSteps || reserve();
+  }
+
+  /// Account for the storage up to the next check, and for `extra` bytes.
+  bool reserve(uint64_t extra = 0) {
+    if (!work)
       return true;
     uncheckedSteps = 0;
-    return work->allows(
-        circuit->storageBytes() + nodes.capacity() * sizeof(Node) +
-        unique.storageBytes() + cache.storageBytes() + circuits.storageBytes());
+    return work->allows(share, circuit, circuit->storageBytes(checkedSteps),
+                        ownBytes(checkedSteps) + extra);
+  }
+
+  /// The most that the storage takes while each table grows by `entries`.
+  uint64_t ownBytes(size_t entries) const {
+    uint64_t capacity = random::grownSize(nodes.size());
+    random::GrowingBytes bytes;
+    bytes.add(random::grownSize(counts.size()) * countBytes(), false);
+    bytes.add(cone.storageBytes(), false);
+    bytes.add(capacity * counted::node, nodes.size() + entries > capacity);
+    bytes.add(unique.slotCount() * counted::tableSlot, unique.growsBy(entries));
+    bytes.add(cache.slotCount() * counted::tableSlot, cache.growsBy(entries));
+    bytes.add(circuits.slotCount() * counted::circuitSlot,
+              circuits.growsBy(entries));
+    return bytes.most();
+  }
+
+  /// The most that the count of one node takes.
+  uint64_t countBytes() const {
+    uint64_t words = (variableCount + 1) / 64 + 1;
+    return counted::count +
+           (words > CountWords::inlineSize ? words * counted::word : 0);
   }
 
   ID conjunction(ID a, ID b) { return conditional(a, b, 0); }
@@ -843,6 +1017,7 @@ private:
           cone.stack.push_back({input, false});
       }
     }
+    cone.largest = std::max(cone.largest, cone.order.size());
     std::vector<uint32_t> &pending = cone.pending;
     pending.clear();
     auto assign = [&](CircuitID id, bool desired) {
@@ -996,6 +1171,64 @@ private:
       return false;
     work->builtByLongWalk = true;
     return true;
+  }
+
+  /// Build the diagram of `predicate`, the only relation of its work, and
+  /// project it onto `keep`. The circuit has just been built.
+  bool buildAlone(random::BooleanCircuit::ID predicate,
+                  const std::vector<bool> &keep, bool projecting) {
+    SolverWork *whole = work;
+    auto attempt = [&](uint64_t steps, auto &&method) {
+      SolverWork part = whole->part(steps), rest = *whole;
+      work = &part;
+      ID relation = 0;
+      bool complete = method(relation) && !constructionExhausted;
+      work = &rest;
+      if (complete) {
+        root = relation;
+        project(keep);
+        complete = !constructionExhausted;
+      }
+      work = whole;
+      if (!complete)
+        restart();
+      return complete;
+    };
+    auto walk = [&](uint64_t steps) {
+      return attempt(steps, [&](ID &relation) {
+        return convert(predicate, relation, 0, 0, projecting ? &keep : nullptr);
+      });
+    };
+    if (walk(whole->walkSteps))
+      return true;
+    for (bool restricted : {true, false})
+      for (bool reversed : {false, true})
+        if (attempt(gateSteps, [&](ID &relation) {
+              return convertByGates(predicate, relation, reversed, restricted);
+            }))
+          return whole->builtByGates = true;
+    if (whole->walkSteps < whole->left() && walk(whole->left()))
+      return whole->builtByLongWalk = true;
+    whole->giveUp();
+    constructionExhausted = true;
+    return false;
+  }
+
+  /// Return to the state before anything was built.
+  void restart() {
+    nodes.resize(2);
+    counts.clear();
+    root = viewRoot = 0;
+    unique = {};
+    cache = {};
+    circuits = {};
+    circuits.insert(0, 0);
+    circuits.insert(1, 1);
+    cone.clear();
+    share = {};
+    uncheckedSteps = 0;
+    constructionExhausted = false;
+    work->restart();
   }
 
   /// Build the diagram of `predicate` from those of its gates. With
@@ -1223,7 +1456,9 @@ private:
 
   random::BooleanCircuit *circuit;
   SolverWork *work;
+  static constexpr size_t checkedSteps = 4096;
   size_t uncheckedSteps = 0;
+  SolverMemory::Share share;
   ID root = 0;
   size_t constructionBudget = 0;
   bool constructionExhausted = false;
@@ -1244,9 +1479,35 @@ private:
     std::vector<uint8_t> known;
     std::vector<random::BooleanCircuit::ID> rewritten;
     uint32_t epoch = 0;
+    /// The gates of the largest cone.
+    size_t largest = 0;
+    /// Four vectors have a word for each gate of the circuit and one a byte.
+    /// The others have entries only for the gates of a cone: a word in `order`
+    /// and `pending`, and a pair for each of its operands in `fanouts` and
+    /// `stack`.
+    uint64_t storageBytes() const {
+      constexpr uint64_t gateBytes = 4 * 4 + 1, coneBytes = 2 * 4 + 4 * 8;
+      return stamp.size() * gateBytes + largest * coneBytes;
+    }
     ConeScratch() = default;
     ConeScratch(const ConeScratch &) {}
     ConeScratch &operator=(const ConeScratch &) { return *this; }
+    void clear() {
+      ConeScratch empty;
+      std::swap(stamp, empty.stamp);
+      std::swap(expanded, empty.expanded);
+      std::swap(order, empty.order);
+      std::swap(first, empty.first);
+      std::swap(pending, empty.pending);
+      std::swap(stack, empty.stack);
+      std::swap(selected, empty.selected);
+      std::swap(values, empty.values);
+      std::swap(fanouts, empty.fanouts);
+      std::swap(known, empty.known);
+      std::swap(rewritten, empty.rewritten);
+      epoch = 0;
+      largest = 0;
+    }
   } cone;
 };
 

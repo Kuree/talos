@@ -111,6 +111,31 @@ struct PlanNode {
   uint32_t a, b;
 };
 
+/// The entries that a vector of `size` has room for if it doubles its storage
+/// whenever it is full. What decides how a constraint is solved must not depend
+/// on the standard library or the pointer size of the platform.
+inline uint64_t grownSize(uint64_t size) {
+  uint64_t capacity = 1;
+  while (capacity < size)
+    capacity *= 2;
+  return size ? capacity : 0;
+}
+
+/// The most bytes that several tables take together while some of them double.
+/// They grow one after the other, so only one exists twice at a time.
+class GrowingBytes {
+public:
+  void add(uint64_t bytes, bool grows) {
+    total += grows ? 2 * bytes : bytes;
+    if (grows)
+      old = std::max(old, bytes);
+  }
+  uint64_t most() const { return total + old; }
+
+private:
+  uint64_t total = 0, old = 0;
+};
+
 /// Mixes an integral key for FlatMap's power-of-two tables.
 struct IntegerHash {
   size_t operator()(uint64_t value) const {
@@ -144,7 +169,11 @@ public:
     }
   }
   bool contains(const Key &key) const { return find(key) != nullptr; }
-  size_t storageBytes() const { return slots.capacity() * sizeof(Slot); }
+  uint64_t slotCount() const { return slots.size(); }
+  /// Whether inserting `entries` more may double the slots.
+  bool growsBy(size_t entries) const {
+    return (count + entries + 1) * 4 > slots.size() * 3;
+  }
   void reserve(size_t entries) {
     while ((entries + 1) * 4 > slots.size() * 3)
       grow();
@@ -287,9 +316,19 @@ public:
            (!(id & 1) || nodes[id / 2].opcode == PlanOpcode::RandomBit);
   }
   const std::vector<PlanNode> &getNodes() const { return nodes; }
-  size_t storageBytes() const {
-    return nodes.capacity() * (sizeof(PlanNode) + sizeof(uint32_t)) +
-           unique.storageBytes() + cofactors.storageBytes();
+  /// The most that the storage takes while `gates` more are created.
+  uint64_t storageBytes(size_t gates = 0) const {
+    // The gates and their first variables are two vectors.
+    constexpr uint64_t gateBytes = 12, variableBytes = 4, uniqueBytes = 16,
+                       cofactorBytes = 24;
+    uint64_t capacity = grownSize(nodes.size());
+    bool grows = nodes.size() + gates > capacity;
+    GrowingBytes bytes;
+    bytes.add(capacity * gateBytes, grows);
+    bytes.add(capacity * variableBytes, grows);
+    bytes.add(unique.slotCount() * uniqueBytes, unique.growsBy(gates));
+    bytes.add(cofactors.slotCount() * cofactorBytes, cofactors.growsBy(gates));
+    return bytes.most();
   }
 
   /// The cofactors of `id` by `variable`, read off the gates conditional()

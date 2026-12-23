@@ -531,10 +531,28 @@ private:
     }
   }
 
+  /// The bits that `test` takes from a trial, -log2(holds) to 16 places. The
+  /// result selects the kind of trials, so it must not depend on the platform's
+  /// library.
+  static double lossOf(const Test &test) {
+    int exponent = 0;
+    uint64_t mantissa =
+        uint64_t(std::ldexp(std::frexp(test.holds, &exponent), 32));
+    int64_t bits = -int64_t(exponent) << 16;
+    // The logarithm of the mantissa, which is in [1/2, 1), bit by bit.
+    for (int64_t place = int64_t{1} << 15; place; place /= 2) {
+      mantissa = (mantissa * mantissa) >> 32;
+      if (mantissa < uint64_t{1} << 31) {
+        bits += place;
+        mantissa *= 2;
+      }
+    }
+    return double(bits) / (1 << 16);
+  }
   static double lossOf(const std::vector<const Test *> &some) {
     double result = 0;
     for (const Test *test : some)
-      result -= std::log2(test->holds);
+      result += lossOf(*test);
     return result;
   }
 
@@ -875,7 +893,7 @@ private:
     double loss() const {
       double result = 0;
       for (const TrialSampler::Test &test : trials->tests)
-        result -= std::log2(test.holds);
+        result += TrialSampler::lossOf(test);
       return result;
     }
 

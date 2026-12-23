@@ -642,6 +642,80 @@ TEST(RandModelCountWorkTest, StopsAtItsLimits) {
   run(uint64_t{1} << 32, 1000, false);
 }
 
+/// The diagrams of a call share its memory, so that one more does not fit
+/// beside many others, but does once they are gone.
+TEST(RandModelCountWorkTest, CountsTheMemoryOfAllDiagrams) {
+  constexpr uint64_t steps = uint64_t{1} << 32;
+  auto fits = [&](uint64_t bytes, size_t others, bool alive) {
+    BooleanCircuit circuit;
+    std::vector<ID> variables;
+    ID predicate = product(circuit, variables, 8, 3600);
+    SolverWork work(steps, bytes);
+    {
+      ModelCounter first(circuit, variables, &work);
+      EXPECT_TRUE(first.build(predicate));
+      std::vector<ModelCounter> copies(others, first);
+      if (alive)
+        return ModelCounter(circuit, variables, &work).build(predicate);
+    }
+    return ModelCounter(circuit, variables, &work).build(predicate);
+  };
+  // The least that a single diagram needs.
+  uint64_t least = 1;
+  while (true) {
+    BooleanCircuit circuit;
+    std::vector<ID> variables;
+    ID predicate = product(circuit, variables, 8, 3600);
+    SolverWork work(steps, least);
+    if (ModelCounter(circuit, variables, &work).build(predicate))
+      break;
+    least += least / 8 + 1;
+  }
+  EXPECT_TRUE(fits(least, /*others=*/200, /*alive=*/false));
+  EXPECT_FALSE(fits(least, /*others=*/200, /*alive=*/true));
+  EXPECT_TRUE(fits(300 * least, /*others=*/200, /*alive=*/true));
+}
+
+/// Which method tries first is a matter of speed that earlier calls decide. It
+/// must not decide whether a relation fits, or the same seed gives other values
+/// (IEEE 1800-2023 18.14).
+TEST(RandModelCountWorkTest, FitsWhicheverMethodStarts) {
+  bool failed = false, fitted = false;
+  for (uint64_t bytes = 1 << 14; bytes < uint64_t{1} << 26;
+       bytes += bytes / 4) {
+    std::optional<bool> fits;
+    for (uint64_t walkSteps :
+         {uint64_t{1}, uint64_t{1} << 10, uint64_t{1} << 14, UINT64_MAX}) {
+      BooleanCircuit circuit;
+      std::vector<ID> variables;
+      ID predicate = 0;
+      auto start = [&] {
+        circuit = BooleanCircuit();
+        variables.clear();
+        predicate = product(circuit, variables, 9, 3600);
+      };
+      start();
+      SolverWork work(uint64_t{1} << 32, bytes, walkSteps);
+      work.restart = start;
+      ModelCounter counter(circuit, variables, &work);
+      bool built = counter.build(predicate);
+      EXPECT_EQ(work.exhausted(), !built);
+      EXPECT_EQ(fits.value_or(built), built) << bytes << " " << walkSteps;
+      fits = built;
+      if (built) {
+        BooleanCircuit free;
+        std::vector<ID> names;
+        ID same = product(free, names, 9, 3600);
+        ModelCounter expected(free, names);
+        ASSERT_TRUE(expected.build(same));
+        EXPECT_EQ(counter.count().compare(expected.count()), 0);
+      }
+    }
+    (*fits ? fitted : failed) = true;
+  }
+  EXPECT_TRUE(failed && fitted);
+}
+
 TEST(RandomFlatMapTest, FindsEveryEntryAcrossGrowth) {
   talos::random::FlatMap<uint64_t, uint32_t> map;
   for (uint32_t key = 0; key != 5000; ++key)

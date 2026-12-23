@@ -191,11 +191,15 @@ struct CyclicHistory {
 constexpr size_t maxDistributionTerms = size_t{1} << 16;
 
 /// The steps that all decision diagrams of one randomize() call may take, some
-/// minutes of work, and the bytes that one of them may take. A call that needs
-/// more reports exhausted resources instead of using up the machine's memory.
+/// minutes of work, and the bytes that they may take together. For a relation
+/// that needs more the call tries assignments, and reports exhausted resources
+/// if that finds nothing, instead of using up the machine's memory.
 constexpr uint64_t maxSolverSteps = uint64_t{1} << 32;
-constexpr uint64_t maxDiagramBytes =
-    std::min<uint64_t>(uint64_t{4} << 30, SIZE_MAX / 4);
+constexpr uint64_t maxDiagramBytes = uint64_t{1} << 30;
+/// The bytes for a relation that a distribution takes part in, which no trials
+/// can solve.
+constexpr uint64_t maxDistributionBytes =
+    std::min<uint64_t>(uint64_t{3} << 30, SIZE_MAX / 4);
 
 /// Union-find over relation inputs. A circuit node's representative is one
 /// input of its support; computing it unites that whole support. With
@@ -461,28 +465,29 @@ struct LocalRelation {
 /// survives a call. Worker-local storage needs no lock and is bounded.
 class LocalSamplerCache {
 public:
-  const ModelSampler *find(const LocalRelation &local, uint64_t hash) {
+  /// The sampler of `local` if its diagram did not exceed `limit` bytes.
+  const ModelSampler *find(const LocalRelation &local, uint64_t hash,
+                           uint64_t limit) {
     for (auto entry = entries.begin(); entry != entries.end(); ++entry)
-      if (entry->hash == hash && entry->shape == local.shape) {
+      if (entry->hash == hash && entry->limit == limit &&
+          entry->shape == local.shape) {
         entries.splice(entries.begin(), entries, entry);
         return &entries.front().sampler;
       }
     return nullptr;
   }
 
-  void remember(const LocalRelation &local, uint64_t hash,
+  void remember(const LocalRelation &local, uint64_t hash, uint64_t limit,
                 const ModelCounter &counter) {
     size_t shapeBytes = local.shape.size() * sizeof(uint32_t);
-    constexpr size_t overhead = sizeof(Entry) + 2 * sizeof(void *);
+    constexpr size_t overhead = counted::object;
     if (shapeBytes > maxBytes - overhead)
       return;
     auto sampler = counter.sampler(maxBytes - overhead - shapeBytes);
     if (!sampler)
       return;
-    Entry entry{hash, local.shape, std::move(*sampler), 0};
-    entry.bytes = sizeof(Entry) + 2 * sizeof(void *) +
-                  entry.shape.capacity() * sizeof(uint32_t) +
-                  entry.sampler.storageBytes();
+    Entry entry{hash, limit, local.shape, std::move(*sampler), 0};
+    entry.bytes = overhead + shapeBytes + entry.sampler.storageBytes();
     if (entry.bytes > maxBytes)
       return;
     while (!entries.empty() &&
@@ -498,7 +503,7 @@ private:
   static constexpr size_t maxEntries = 64;
   static constexpr size_t maxBytes = size_t{4} << 20;
   struct Entry {
-    uint64_t hash;
+    uint64_t hash, limit;
     std::vector<uint32_t> shape;
     ModelSampler sampler;
     size_t bytes;
@@ -509,22 +514,28 @@ private:
 
 /// Relations whose diagrams, projected onto some inputs, exceeded the solver
 /// limit, so that later calls do not build them again before they try
-/// assignments. An entry holds only for calls that could not do more than the
-/// one that gave up.
+/// assignments. An entry holds only for the same circumstances: the results of
+/// a call must not depend on the calls before it (IEEE 1800-2023 18.14).
 class ExhaustedRelations {
 public:
+  /// What the outcome depends on besides the relation: the limit in bytes and,
+  /// for a diagram that is not built alone, the bytes and steps that the call
+  /// has taken and the gates of its circuit.
+  using Circumstances = std::array<uint64_t, 4>;
+
   bool empty() const { return entries.empty(); }
   bool contains(const LocalRelation &local, uint64_t hash,
-                const std::vector<bool> &kept, const SolverWork &work) const {
+                const std::vector<bool> &kept,
+                const Circumstances &circumstances) const {
     return std::any_of(entries.begin(), entries.end(), [&](const Entry &entry) {
       return entry.hash == hash && entry.kept == kept &&
-             work.left() <= entry.steps && work.walkSteps == entry.walkSteps &&
-             entry.shape == local.shape;
+             entry.circumstances == circumstances && entry.shape == local.shape;
     });
   }
 
   void remember(const LocalRelation &local, uint64_t hash,
-                const std::vector<bool> &kept, const SolverWork &before) {
+                const std::vector<bool> &kept,
+                const Circumstances &circumstances) {
     size_t size = local.shape.size() * sizeof(uint32_t);
     if (size > maxBytes)
       return;
@@ -532,20 +543,44 @@ public:
       bytes -= entries.back().shape.size() * sizeof(uint32_t);
       entries.pop_back();
     }
-    entries.push_front(
-        {hash, before.left(), before.walkSteps, kept, local.shape});
+    entries.push_front({hash, circumstances, kept, local.shape});
     bytes += size;
   }
 
 private:
   static constexpr size_t maxBytes = size_t{4} << 20;
   struct Entry {
-    uint64_t hash, steps, walkSteps;
+    uint64_t hash;
+    Circumstances circumstances;
     std::vector<bool> kept;
     std::vector<uint32_t> shape;
   };
   size_t bytes = 0;
   std::list<Entry> entries;
+};
+
+/// The diagram of one relation, which has its own steps and bytes: whether it
+/// exceeds the solver limit depends on nothing else in the call. A worker
+/// builds one at a time.
+class LocalDiagram {
+public:
+  LocalDiagram(LocalRelation &local, const SolverWork &call, uint64_t bytes,
+               uint64_t steps)
+      : work(steps, bytes, call.walkSteps),
+        counter((local.build(), local.circuit), local.inputs, &work) {
+    work.restart = [&local] { local.build(); };
+  }
+  LocalDiagram(const LocalDiagram &) = delete;
+  LocalDiagram &operator=(const LocalDiagram &) = delete;
+
+  /// Tell the next calls which method built the diagram.
+  void report(SolverWork &call) const {
+    call.builtByGates |= work.builtByGates;
+    call.builtByLongWalk |= work.builtByLongWalk;
+  }
+
+  SolverWork work;
+  ModelCounter counter;
 };
 
 constexpr size_t maxUniformCacheBytes = size_t{4} << 20;
@@ -599,9 +634,9 @@ struct UniformSelection {
   bool available = true;
 
   size_t storageBytes() const {
-    size_t bytes = sizeof(*this) + programSize +
-                   bindings.capacity() * sizeof(uint64_t) +
-                   parts.capacity() * sizeof(Part) + partBytes;
+    size_t bytes = counted::object + programSize +
+                   bindings.size() * counted::word +
+                   parts.size() * counted::object + partBytes;
     return bytes;
   }
 
@@ -627,8 +662,7 @@ struct UniformSelection {
     physical.reserve(originals.size());
     for (size_t input : originals)
       physical.push_back(physicalBits[input]);
-    partBytes +=
-        physical.capacity() * sizeof(unsigned) + snapshot->storageBytes();
+    partBytes += physical.size() * sizeof(unsigned) + snapshot->storageBytes();
     parts.push_back({std::move(physical), std::move(*snapshot)});
     if (storageBytes() > maxUniformCacheBytes)
       disable();
@@ -698,8 +732,7 @@ public:
     if (!selection.available)
       return;
     std::vector<uint8_t> bytes(program, program + selection.programSize);
-    size_t size = sizeof(Entry) + 2 * sizeof(void *) + bytes.capacity() +
-                  selection.storageBytes();
+    size_t size = counted::object + bytes.size() + selection.storageBytes();
     if (size > maxUniformCacheBytes)
       return;
     while (!entries.empty() && (entries.size() >= maxEntries ||
@@ -832,6 +865,7 @@ public:
       LocalRelation local(circuit, group.relation, scratch);
       if (!local.valid)
         return SamplerResult::Invalid;
+      uint64_t bytes = diagramBytes(local);
       std::vector<bool> localKept;
       Bits originals;
       for (size_t original : local.originals) {
@@ -849,25 +883,27 @@ public:
         continue;
       }
       uint64_t hash = local.hash();
-      SolverWork before = work;
-      if (exhaustedRelations().contains(local, hash, localKept, work)) {
-        work.giveUp();
-        return SamplerResult::Exhausted;
+      std::optional<LocalDiagram> diagram;
+      if (retainedFirstBudget) {
+        diagram.emplace(local, work, bytes, maxSolverSteps);
+        if (!diagram->counter.buildProjection(local.root, localKept,
+                                              retainedFirstBudget))
+          diagram.reset();
       }
-      local.build();
-      ModelCounter counter(local.circuit, local.inputs, &work);
-      if (!retainedFirstBudget ||
-          !counter.buildProjection(local.root, localKept,
-                                   retainedFirstBudget)) {
-        counter = ModelCounter(local.circuit, local.inputs, &work);
-        bool built = counter.buildProjection(local.root, localKept);
-        if (work.exhausted()) {
-          exhaustedRelations().remember(local, hash, localKept, before);
+      if (!diagram) {
+        if (exhaustedRelations().contains(local, hash, localKept, {bytes})) {
+          work.giveUp();
           return SamplerResult::Exhausted;
         }
-        if (!built)
-          return SamplerResult::Invalid;
+        diagram.emplace(local, work, bytes, maxSolverSteps);
+        if (!diagram->counter.buildProjection(local.root, localKept)) {
+          exhaustedRelations().remember(local, hash, localKept, {bytes});
+          work.giveUp();
+          return SamplerResult::Exhausted;
+        }
+        diagram->report(work);
       }
+      const ModelCounter &counter = diagram->counter;
       if (counter.count().zero())
         return SamplerResult::Unsatisfiable;
       ID projection = counter.exportDiagram(circuit, originals, true);
@@ -936,6 +972,18 @@ public:
       ordinals[physicalBits[bit]] = bit;
   }
 
+  /// The inputs that an enabled distribution weights, or none.
+  std::vector<bool> distributed;
+
+  /// The bytes that the diagrams may take while that of `local` is built.
+  uint64_t diagramBytes(const LocalRelation &local) const {
+    bool weights =
+        !distributed.empty() &&
+        std::any_of(local.originals.begin(), local.originals.end(),
+                    [&](size_t input) { return distributed[input]; });
+    return weights ? maxDistributionBytes : maxDiagramBytes;
+  }
+
   /// Whether the relation has a solution, which is whether its projection
   /// onto `separators` is nonempty. Inputs that an earlier solve-before layer
   /// decides make good separators: a dynamic array's size guards the
@@ -964,18 +1012,17 @@ public:
   /// exceeds the solver limit, a solution found by trials answers too.
   template <typename Build>
   SamplerResult exists(LocalRelation &local, Build &&build) {
-    uint64_t hash = local.hash();
+    uint64_t hash = local.hash(), bytes = diagramBytes(local);
     SolverWork before = work;
     const std::vector<bool> nothing(local.originals.size(), false);
-    if (!exhaustedRelations().contains(local, hash, nothing, work)) {
-      local.build();
-      ModelCounter counter(local.circuit, local.inputs, &work);
-      bool built = build(counter);
-      if (!work.exhausted())
-        return !built                   ? SamplerResult::Invalid
-               : counter.count().zero() ? SamplerResult::Unsatisfiable
-                                        : SamplerResult::Satisfiable;
-      exhaustedRelations().remember(local, hash, nothing, before);
+    if (!exhaustedRelations().contains(local, hash, nothing, {bytes})) {
+      LocalDiagram diagram(local, work, bytes, maxSolverSteps);
+      if (build(diagram.counter)) {
+        diagram.report(work);
+        return diagram.counter.count().zero() ? SamplerResult::Unsatisfiable
+                                              : SamplerResult::Satisfiable;
+      }
+      exhaustedRelations().remember(local, hash, nothing, {bytes});
     }
     // The answer must not depend on the generator of the process, nor
     // advance it.
@@ -990,13 +1037,18 @@ public:
     if (relation <= 1 || exhaustedRelations().empty())
       return false;
     LocalRelation local(circuit, relation, scratch);
-    return local.valid &&
-           exhaustedRelations().contains(local, local.hash(), {}, work);
+    return local.valid && exhaustedRelations().contains(local, local.hash(), {},
+                                                        circumstances());
   }
-  void rememberExceeding(ID relation, const SolverWork &before) {
+  void rememberExceeding(ID relation,
+                         const ExhaustedRelations::Circumstances &before) {
     LocalRelation local(circuit, relation, scratch);
     if (local.valid)
       exhaustedRelations().remember(local, local.hash(), {}, before);
+  }
+  ExhaustedRelations::Circumstances circumstances() const {
+    return {work.maxBytes(), work.usedBytes(), work.left(),
+            circuit.getNodes().size()};
   }
 
   /// Whether `relation`, a part of the constraints, has a solution, after the
@@ -1056,11 +1108,12 @@ public:
     RelationTrials trials(local.circuit, local.inputs, local.root);
     LocalRelation completed = local;
     work.resume(before, laterSteps);
+    SolverWork alone(laterSteps, diagramBytes(local));
     // Nothing if this exceeds the limit as well.
     auto completions =
         [&](const std::vector<bool> &value) -> std::optional<ModelCount> {
       completed.build();
-      if (!work.spend(completed.shape.size()))
+      if (!alone.spend(completed.shape.size()))
         return std::nullopt;
       BooleanCircuit &gates = completed.circuit;
       ID predicate = gates.restrict(completed.root, value, kept);
@@ -1070,8 +1123,8 @@ public:
         if (kept[input])
           predicate = gates.conjunction(
               completed.inputs[input] ^ ID(!value[input]), predicate);
-      ModelCounter counter(gates, completed.inputs, &work);
-      if (!counter.build(predicate) || work.exhausted())
+      ModelCounter counter(gates, completed.inputs, &alone);
+      if (!counter.build(predicate) || alone.exhausted())
         return std::nullopt;
       return counter.count();
     };
@@ -1122,19 +1175,18 @@ public:
       uint64_t hash = local.hash();
       SolverWork start = work;
       std::vector<bool> value;
-      if (!exhaustedRelations().contains(local, hash, kept, work)) {
-        local.build();
-        ModelCounter counter(local.circuit, local.inputs, &work);
-        bool built = counter.buildProjection(local.root, kept);
-        if (work.exhausted()) {
-          exhaustedRelations().remember(local, hash, kept, start);
-        } else {
-          if (!built)
-            return SamplerResult::Invalid;
-          ModelCount count = counter.count();
+      uint64_t bytes = diagramBytes(local);
+      if (!exhaustedRelations().contains(local, hash, kept, {bytes})) {
+        LocalDiagram diagram(local, work, bytes, maxSolverSteps);
+        if (diagram.counter.buildProjection(local.root, kept)) {
+          diagram.report(work);
+          ModelCount count = diagram.counter.count();
           if (count.zero())
             return SamplerResult::Unsatisfiable;
-          value = counter.assignment(ModelCount::randomBelow(count, state));
+          value =
+              diagram.counter.assignment(ModelCount::randomBelow(count, state));
+        } else {
+          exhaustedRelations().remember(local, hash, kept, {bytes});
         }
       }
       if (value.empty())
@@ -1213,42 +1265,54 @@ public:
     }
     // Constraints iterated over an array give many components of one local
     // shape; each distinct relation is built and counted once.
-    std::vector<std::pair<const LocalRelation *, ModelCounter>> counters;
+    struct Built {
+      const LocalRelation *local;
+      std::unique_ptr<LocalDiagram> diagram;
+    };
+    std::vector<Built> built;
     std::unordered_map<uint64_t, std::vector<size_t>> shapes;
+    // The diagrams that wait for another relation of their shape take a
+    // bounded part of the memory. A larger one is built again.
+    constexpr uint64_t maxBuiltBytes = maxDiagramBytes / 4;
+    uint64_t builtBytes = 0;
     thread_local LocalSamplerCache cachedSamplers;
     for (LocalRelation &local : locals) {
-      uint64_t hash = local.hash();
-      const ModelSampler *sampler = cachedSamplers.find(local, hash);
+      uint64_t hash = local.hash(), bytes = diagramBytes(local);
+      const ModelSampler *sampler = cachedSamplers.find(local, hash, bytes);
       const std::vector<bool> everything(local.originals.size(), true);
       SolverWork before = work;
-      bool tried = !sampler &&
-                   exhaustedRelations().contains(local, hash, everything, work);
+      bool tried = !sampler && exhaustedRelations().contains(
+                                   local, hash, everything, {bytes});
+      std::unique_ptr<LocalDiagram> large;
       if (!sampler && !tried) {
         std::vector<size_t> &candidates = shapes[hash];
         auto same = std::find_if(
             candidates.begin(), candidates.end(), [&](size_t index) {
-              return counters[index].first->shape == local.shape;
+              return built[index].local->shape == local.shape &&
+                     diagramBytes(*built[index].local) == bytes;
             });
-        if (same == candidates.end()) {
-          local.build();
-          candidates.push_back(counters.size());
-          counters.emplace_back(
-              &local, ModelCounter(local.circuit, local.inputs, &work));
-          bool built = counters.back().second.build(local.root);
-          if (work.exhausted()) {
-            exhaustedRelations().remember(local, hash, everything, before);
-            candidates.pop_back();
-            counters.pop_back();
+        if (same != candidates.end()) {
+          sampler = &built[*same].diagram->counter;
+        } else {
+          auto diagram = std::make_unique<LocalDiagram>(local, work, bytes,
+                                                        maxSolverSteps);
+          if (!diagram->counter.build(local.root)) {
+            exhaustedRelations().remember(local, hash, everything, {bytes});
             tried = true;
           } else {
-            if (!built)
-              return SamplerResult::Invalid;
-            cachedSamplers.remember(local, hash, counters.back().second);
-            same = candidates.end() - 1;
+            diagram->report(work);
+            cachedSamplers.remember(local, hash, bytes, diagram->counter);
+            sampler = &diagram->counter;
+            uint64_t size = diagram->counter.accountedBytes();
+            if (size > maxBuiltBytes - builtBytes) {
+              large = std::move(diagram);
+            } else {
+              builtBytes += size;
+              candidates.push_back(built.size());
+              built.push_back({&local, std::move(diagram)});
+            }
           }
         }
-        if (!tried)
-          sampler = &counters[*same].second;
       }
       if (tried) {
         talos_rt_random_state_v1 next = state;
@@ -1263,6 +1327,7 @@ public:
           fixed[local.originals[input]] = true;
           fixedValues[local.originals[input]] = value[input];
         }
+        local.circuit = BooleanCircuit();
         continue;
       }
       ModelCount count = sampler->count();
@@ -1275,6 +1340,10 @@ public:
       for (size_t input = 0; input != local.originals.size(); ++input) {
         fixed[local.originals[input]] = true;
         fixedValues[local.originals[input]] = value[input];
+      }
+      if (large) {
+        large.reset();
+        local.circuit = BooleanCircuit();
       }
     }
     return SamplerResult::Satisfiable;
@@ -1661,6 +1730,7 @@ public:
       const uint32_t *captureWidths, const std::vector<size_t> &captureOffsets,
       const uint64_t *masks, size_t layerCount,
       talos_rt_random_state_v1 &nextState, std::vector<bool> &value) {
+    SolverWork::MemoryLimit limit(work, maxDistributionBytes);
     ModelCounter counter(circuit, bits, &work);
     if (!counter.build(predicate))
       return SamplerResult::Invalid;
@@ -1803,6 +1873,8 @@ public:
         ID guard = groupIndex < guards.size() && guards[groupIndex] != missing
                        ? guards[groupIndex]
                        : 1;
+        if (!counter.mayCopy(/*copies=*/2))
+          return SamplerResult::Exhausted;
         ModelCounter active = counter;
         ModelCounter inactive = counter;
         if (!active.constrain(guard) || !inactive.constrain(guard ^ 1))
@@ -1851,6 +1923,8 @@ public:
             }
             region = circuit.disjunction(region, match);
           }
+          if (!counter.mayCopy())
+            return SamplerResult::Exhausted;
           ModelCounter range = counter;
           if (!range.constrain(region))
             return SamplerResult::Invalid;
@@ -1878,6 +1952,8 @@ public:
             for (unsigned bit = 0; bit != weightWidth; ++bit) {
               if (weight[bit] == 0)
                 continue;
+              if (!counter.mayCopy(/*copies=*/2))
+                return SamplerResult::Exhausted;
               ModelCounter weightedRange = counter;
               if (!weightedRange.constrain(
                       circuit.conjunction(region, weight[bit])))
@@ -1938,6 +2014,8 @@ public:
         std::vector<Term> terms;
         ModelCount total;
         for (;;) {
+          if (!counter.mayCopy())
+            return SamplerResult::Exhausted;
           ModelCounter branch = counter;
           ModelCount coefficient(1);
           for (size_t group = 0; group != choices.size(); ++group) {
@@ -1975,6 +2053,8 @@ public:
         }
         if (!selected)
           return SamplerResult::Invalid;
+        if (!counter.mayCopy())
+          return SamplerResult::Exhausted;
         ModelCounter branch = counter;
         for (size_t group = 0; group != choices.size(); ++group)
           if (!branch.intersect(
@@ -2989,6 +3069,16 @@ samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
               return left.place < right.place;
             });
   bool hasSoft = !preferences.empty();
+  if (weighted) {
+    f.distributed.assign(booleanBits.size(), false);
+    for (const WeightedGroup &group : weightedGroups)
+      if (group.constraintBlock == TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1 ||
+          !((constraintMask >> group.constraintBlock) & 1))
+        for (size_t bit = 0; bit != booleanBits.size(); ++bit)
+          if (physicalBits[bit] >= group.targetOffset &&
+              physicalBits[bit] - group.targetOffset < group.width)
+            f.distributed[bit] = true;
+  }
   // Preferences and distributions are decided against a satisfiable
   // relation; plain ordered sampling detects an empty one itself. The first
   // solve-before layer is decided first in any case; projecting onto it
@@ -3040,6 +3130,7 @@ samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
         size_t component = partition.find(softComponents[index]);
         ID &hard = componentHard.try_emplace(component, 1).first->second;
         SolverWork before = work;
+        auto circumstances = f.circumstances();
         if (!relations.count(component) && !tried.count(component) &&
             f.exceedsLimit(hard))
           tried.insert(component);
@@ -3048,7 +3139,7 @@ samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
               relations.try_emplace(component, circuit, booleanBits, &work);
           bool built = !created || relation->second.build(hard);
           if (created && work.exhausted())
-            f.rememberExceeding(hard, before);
+            f.rememberExceeding(hard, circumstances);
           built = built && relation->second.conjoinIfSatisfiable(
                                preference.predicate, retained);
           if (work.exhausted()) {
