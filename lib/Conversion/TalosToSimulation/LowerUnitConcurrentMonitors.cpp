@@ -1426,7 +1426,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       unit.setCurrent(after);
     }
     Value enabled = bitPresent(cohort, sourceClockIndex);
-    if (Value control = queryAttemptEnabled())
+    if (Value control = queryAttemptEnabled(enabled))
       enabled = arith::AndIOp::create(builder, location, enabled, control);
     Block *launch = unit.addBlock();
     Block *report = unit.addBlock();
@@ -1604,9 +1604,9 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
 
   Value oneAmount = arith::ConstantOp::create(builder, location, stateType,
                                               builder.getI64IntegerAttr(1));
-  Value sourceAmount =
-      selectAmount(bitPresent(cohort, sourceClockIndex), oneAmount);
-  if (Value enabled = queryAttemptEnabled())
+  Value sourceTicked = bitPresent(cohort, sourceClockIndex);
+  Value sourceAmount = selectAmount(sourceTicked, oneAmount);
+  if (Value enabled = queryAttemptEnabled(sourceTicked))
     sourceAmount = selectAmount(enabled, sourceAmount);
   if (multiClockSequence.stages.front().delay == 1) {
     add(nextAmounts.front(), sourceAmount);

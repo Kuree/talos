@@ -295,8 +295,9 @@ bool SlangASTImporter::isStaticTimeZeroEquivalent(
     return false;
 
   // A sole assertion reached by an unnamed initial process at time zero is
-  // equivalent to a static monitor unless queue-time values must be saved.
-  // The lowering verifies that latter condition before taking this path.
+  // equivalent to a static monitor that begins one attempt (IEEE 1800-2023
+  // 16.14.6), unless queue-time values must be saved. The lowering verifies
+  // that latter condition before taking this path.
   const slang::ast::Statement *statement = &procedure->getBody();
   while (true) {
     if (const auto *block = statement->as_if<slang::ast::BlockStatement>()) {

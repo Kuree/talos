@@ -950,7 +950,9 @@ LogicalResult SimSuspendClockSetOp::verify() {
   if (!function || (!assertionCoordinator && !timingCheckCoordinator) ||
       SymbolTable::getSymbolVisibility(function) !=
           SymbolTable::Visibility::Private ||
-      function.getEntryKind() != EntryKind::Always ||
+      (function.getEntryKind() != EntryKind::Always &&
+       !(assertionCoordinator &&
+         function.getEntryKind() == EntryKind::Initial)) ||
       function.getDomain() != ExecutionDomain::Design)
     return emitOpError(
         "requires a private design-domain assertion or timing-check "

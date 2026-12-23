@@ -34,18 +34,32 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
-Value ConcurrentAssertionLowering::queryAttemptEnabled() {
+Value ConcurrentAssertionLowering::queryAttemptEnabled(Value ticked) {
+  Value sole;
+  if (soleAttemptPending) {
+    sole = sim::SimRefLoadOp::create(builder, location, builder.getI1Type(),
+                                     soleAttemptPending);
+    Value pending = arith::ConstantIntOp::create(builder, location, 0, 1);
+    if (ticked)
+      pending =
+          arith::SelectOp::create(builder, location, ticked, pending, sole);
+    sim::SimRefStoreOp::create(builder, location, pending, soleAttemptPending);
+  }
   if (!attemptControlled)
-    return {};
+    return sole;
   Value context = function.getBody().front().getArgument(0);
   auto enabled = sim::SimAssertionEnabledOp::create(
       builder, location, builder.getI1Type(), context, assertionControlID);
   sim::mark<sim::metadata::ConcurrentAttemptEnable>(enabled);
+  if (sole)
+    return arith::AndIOp::create(builder, location, enabled, sole);
   return enabled;
 }
 
 Value ConcurrentAssertionLowering::queryAttemptEnabledForCoverage() {
-  if (!cov::has<cov::LinePointIndex>(op))
+  // The one attempt of an initial procedure begins at the first tick even if
+  // disable iff cancels it there.
+  if (!cov::has<cov::LinePointIndex>(op) && !soleAttemptPending)
     return {};
   return queryAttemptEnabled();
 }

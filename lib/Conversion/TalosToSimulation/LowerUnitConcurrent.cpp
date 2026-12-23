@@ -3471,7 +3471,13 @@ LogicalResult ConcurrentAssertionLowering::classifyStatement() {
                  << "time-zero procedural assertion with a future leading "
                     "clock requires unsupported queue-time saved values",
              failure();
+    // The procedure reaches the assertion once, at time zero, so it makes one
+    // attempt, at the first tick of its leading clock (16.14.6, 16.12.11).
     proceduralStatement = false;
+    soleAttemptPending = sim::SimRefAllocOp::create(
+        builder, location,
+        sim::RefType::get(function.getContext(), builder.getI1Type()),
+        arith::ConstantIntOp::create(builder, location, 1, 1));
   }
   if (proceduralAttempt) {
     auto referencePath =

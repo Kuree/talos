@@ -299,6 +299,9 @@ private:
 
   // The statement kind, its reports and the procedural epoch.
   bool proceduralAttempt;
+  /// Holds true until the one attempt of an assertion in an initial procedure
+  /// begins; null for an assertion that begins one at every tick.
+  mlir::Value soleAttemptPending;
   bool proceduralStatement;
   mlir::Value proceduralEpochCurrent;
 
@@ -329,7 +332,10 @@ private:
   bool clockEventList = false;
   mlir::SmallVector<semantic::SVCallExpressionOp> globalFutureCalls;
 
-  mlir::Value queryAttemptEnabled();
+  /// Whether an attempt may begin now that its leading clock ticked, or null if
+  /// one always may. `ticked` tells whether it did where other clocks wake the
+  /// monitor too. Ask once for each wake.
+  mlir::Value queryAttemptEnabled(mlir::Value ticked = {});
   mlir::Value queryAttemptEnabledForCoverage();
   void ensureAttemptEnabled(mlir::Value &enabled);
   mlir::Value gateNewAttempt(mlir::Value candidate, mlir::Value enabled);
