@@ -12,6 +12,7 @@
 
 #include "DesignDescriptorMaterializer.h"
 #include "Detail.h"
+#include "PrepareCaptures.h"
 #include "PrepareDeclarations.h"
 #include "PrepareTopology.h"
 #include "PrepareUnits.h"
@@ -28,6 +29,7 @@
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <functional>
 #include <map>
@@ -320,17 +322,54 @@ void DesignPreparation::fillRootInitializer() {
     SmallVector<std::string> eventOperands;
     bool unresolvedEventCall = false;
   };
+  // The variables and nets of every interface instance, by what an access
+  // through a virtual interface names: it may hold any instance of its
+  // interface (IEEE 1800-2023 25.9).
+  std::optional<llvm::StringMap<SmallVector<StringRef>>> interfaceStorage;
+  auto getInterfaceStorage =
+      [&](semantic::SVMemberAccessExpressionOp access) -> ArrayRef<StringRef> {
+    auto member = access->getAttrOfType<StringAttr>("member_name");
+    std::optional<std::string> key =
+        member ? getVirtualInterfaceKey(access, member.getValue())
+               : std::nullopt;
+    if (!key)
+      return {};
+    if (!interfaceStorage) {
+      interfaceStorage.emplace();
+      semanticRoot->walk([&](Operation *symbol) {
+        semantic::SVInstanceBodySymbolOp body;
+        if (isa<semantic::SVVariableSymbolOp, semantic::SVNetSymbolOp>(symbol))
+          body = getInterfaceMemberOwner(symbol);
+        if (!body)
+          return;
+        std::string name;
+        llvm::raw_string_ostream(name)
+            << body->getAttr("virtual_interface_identity") << "\n"
+            << getInstanceMemberPath(symbol);
+        (*interfaceStorage)[name].push_back(getHierarchyName(symbol));
+      });
+    }
+    auto found = interfaceStorage->find(*key);
+    return found == interfaceStorage->end() ? ArrayRef<StringRef>{}
+                                            : found->second;
+  };
   auto leadingWatchedPaths = [&](const PreparedUnit &unit) {
     WatchedPaths result;
     auto procedure = dyn_cast<semantic::SVProceduralBlockSymbolOp>(unit.source);
     auto collectExpression = [&](Operation *expression, bool signalTrigger) {
+      auto watch = [&](StringRef path) {
+        result.all.push_back(path.str());
+        (signalTrigger ? result.signalTriggers : result.eventOperands)
+            .push_back(path.str());
+      };
       expression->walk([&](Operation *nested) {
         if (auto referenced =
-                nested->getAttrOfType<StringAttr>("referenced_path")) {
-          result.all.push_back(referenced.getValue().str());
-          (signalTrigger ? result.signalTriggers : result.eventOperands)
-              .push_back(referenced.getValue().str());
-        }
+                nested->getAttrOfType<StringAttr>("referenced_path"))
+          watch(referenced.getValue());
+        if (auto access =
+                dyn_cast<semantic::SVMemberAccessExpressionOp>(nested))
+          for (StringRef path : getInterfaceStorage(access))
+            watch(path);
         auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
         if (!call)
           return;
