@@ -1416,6 +1416,7 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           (reflection::isVPIAssertionFormal(owner->second.kind) ||
            owner->second.kind == uint32_t(Kind::SequenceDecl) ||
            owner->second.kind == uint32_t(Kind::LetDecl) ||
+           owner->second.kind == uint32_t(Kind::IODecl) ||
            owner->second.kind == uint32_t(Kind::ClockingIODecl) ||
            owner->second.kind == uint32_t(Kind::PathTerm))));
     bool pathCondition =
@@ -1536,9 +1537,18 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
           parent ? parent.getSourceFlags().value_or(0) : 0,
           expression.getOrdinal());
     }
+    // An io decl of a modport has no definition binding that would give its
+    // expression, so it owns one, such as the bit of .k(bus[3]) (37.7, 37.13).
+    auto ownerAnchor =
+        dyn_cast_if_present<SimVPIObjectAnchorOp>(owner->second.operation);
+    bool staticMemberExpression =
+        ownerAnchor && !ownerAnchor.getBackingAttr() && edge &&
+        edge->automaticRelation ==
+            reflection::VPIAutomaticRelation::DefinitionMemberExpr;
     if (!privateSubject && !formalMatchItem &&
         (!edge || edge->statementContainment ||
-         edge->automaticRelation != reflection::VPIAutomaticRelation::None ||
+         (edge->automaticRelation != reflection::VPIAutomaticRelation::None &&
+          !staticMemberExpression) ||
          !(reflection::vpiObjectSetContains(edge->targets,
                                             expression.getVpiKind()) ||
            formalProjectionSlot)))

@@ -1273,9 +1273,17 @@ bool design::validateExpressions(
     previous = key;
     const auto *edge = talos::reflection::findVPITraversal(
         ownerKind, read16(root + 12), iterate ? Mode::Iterate : Mode::Handle);
+    // A modport io decl has no definition binding that would give its
+    // expression.
+    bool staticMemberExpression =
+        edge && !definitionDefault &&
+        edge->automaticRelation ==
+            talos::reflection::VPIAutomaticRelation::DefinitionMemberExpr &&
+        isStaticObjectOffset(database, owner);
     if (!edge || edge->statementContainment ||
-        edge->automaticRelation !=
-            talos::reflection::VPIAutomaticRelation::None)
+        (edge->automaticRelation !=
+             talos::reflection::VPIAutomaticRelation::None &&
+         !staticMemberExpression))
       return false;
     if (concreteType) {
       uint32_t publicKind = 0;
@@ -1374,6 +1382,9 @@ bool design::validateExpressions(
         !propertyExpression && !pathExpression && !pathDelay &&
         !timingCheckDelay && !primitiveDelay && !timingCheckEvent &&
         !variableInitializer && !defparamLhs && !defparamRhs &&
+        !(table == talos::reflection::TableKind::StaticObject &&
+          ownerKind == uint32_t(Kind::IODecl) &&
+          selector == uint16_t(Rel::ExprRel)) &&
         !((talos::reflection::isVPIAssertionFormal(ownerKind) ||
            ownerKind == uint32_t(Kind::SequenceDecl) ||
            ownerKind == uint32_t(Kind::LetDecl) ||
