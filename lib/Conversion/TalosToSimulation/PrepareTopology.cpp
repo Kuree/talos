@@ -451,7 +451,7 @@ static bool supportsInputNetStorage(Type type) {
 FailureOr<PreparedPortAliases>
 analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
                    const llvm::StringMap<Operation *> &symbols,
-                   bool optimizeInputs) {
+                   bool optimizeInputs, bool shareContainers) {
   PreparedPortAliases result;
   bool invalid = false;
 
@@ -987,6 +987,9 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
                !internal.empty() && result.aliases.count(internal);
       });
 
+  if (shareContainers && !invalid)
+    shareContainerPorts(semanticRoot, symbols, result);
+
   // IEEE 1800-2023 23.3.3.3, 23.3.3.6, 23.3.3.7: whole, identically typed
   // wire/tri/uwire port nets can use one simulated net. Variable ports and
   // conversions retain their continuous assignments under 23.3.3.2.
@@ -1068,6 +1071,10 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
         continue;
       auto external = nets.find(view->path);
       if (external == nets.end())
+        continue;
+      // An input port that is the variable it connects to is no net.
+      if (result.aliases.contains(internal) ||
+          result.aliases.contains(view->path))
         continue;
       auto eligible = [](semantic::SVNetSymbolOp net) {
         auto kind = net.getNetKind();

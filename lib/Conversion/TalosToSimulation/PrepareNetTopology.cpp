@@ -683,9 +683,11 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   };
 
   for (auto connection : ports.connections) {
-    if (connection.getDirection() == semantic::SVArgumentDirection::Ref)
-      continue;
     StringRef internalPath = connection.getInternalPath().value_or(StringRef{});
+    // The port is the variable it connects to.
+    if (connection.getDirection() == semantic::SVArgumentDirection::Ref ||
+        ports.refViews.contains(internalPath))
+      continue;
     auto internalDescriptor = descriptors.find(internalPath);
     SmallVector<NetRun> implicitInternalLeaves;
     bool hasImplicitInternalLeaves =

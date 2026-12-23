@@ -130,10 +130,13 @@ void DesignPreparation::buildDesignShell() {
   }
   scopes = std::move(*materializedScopes);
 
-  FailureOr<PreparedPortAliases> analyzedPortAliases =
-      analyzePortAliases(semanticRoot, semanticSymbols,
-                         optimizeInputNets && !cov::get<cov::Metrics>(module) &&
-                             !saif::has<saif::Output>(module));
+  FailureOr<PreparedPortAliases> analyzedPortAliases = analyzePortAliases(
+      semanticRoot, semanticSymbols,
+      optimizeInputNets && !cov::get<cov::Metrics>(module) &&
+          !saif::has<saif::Output>(module),
+      // The port has a variable of its own for VPI, which
+      // vpi_put_value can write (IEEE 1800-2023 37.14, 37.17).
+      !preserveVPIMethodBindings);
   if (failed(analyzedPortAliases)) {
     abort();
     return;

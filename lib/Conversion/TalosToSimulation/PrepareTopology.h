@@ -85,7 +85,13 @@ mlir::LogicalResult expandModportExpressions(mlir::ModuleOp module);
 mlir::FailureOr<PreparedPortAliases>
 analyzePortAliases(ir::SVRootSymbolOp semanticRoot,
                    const llvm::StringMap<mlir::Operation *> &symbols,
-                   bool optimizeInputs);
+                   bool optimizeInputs, bool shareContainers);
+
+/// Alias the input and output ports of a type with a container in it to the
+/// variables they connect to, where no process can tell this from a copy.
+void shareContainerPorts(ir::SVRootSymbolOp semanticRoot,
+                         const llvm::StringMap<mlir::Operation *> &symbols,
+                         PreparedPortAliases &result);
 
 /// Whether a semantic symbol uses activation-local automatic storage.
 bool isAutomaticLocalSymbol(mlir::Operation *operation);

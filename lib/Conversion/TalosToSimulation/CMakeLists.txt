@@ -44,6 +44,7 @@ add_mlir_library(TalosToSimulation
   LowerUnitTiming.cpp
   LowerUnitTimingChecks.cpp
   MaterializeClockedSamples.cpp
+  PrepareContainerPorts.cpp
   PrepareCoverage.cpp
   PrepareCoverageAssertion.cpp
   PrepareCoverageCoverpoint.cpp
