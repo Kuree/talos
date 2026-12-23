@@ -89,6 +89,7 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentDelay() {
   bool weakCompletion = usesWeakSequenceCompletion();
   SmallVector<Value> endCounts;
   SmallVector<Value> endBitsets;
+  std::optional<bool> pendingHandoff = decidePendingHandoff(!weakCompletion);
   // A sequence used by assert/assume is weak unless explicitly qualified;
   // other directives are strong. A successful cover-property completion
   // executes its pass action. Cover-sequence match accounting stays separate.
@@ -98,13 +99,17 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentDelay() {
       endBitsets.push_back(prefixStateStorage);
     if (warmupStorage)
       endBitsets.push_back(warmupStorage);
-    if (delayedActivationStorage)
+    if (delayedActivationStorage && !pendingHandoff)
       endBitsets.push_back(delayedActivationStorage);
   }
   StringRef completionTag = weakCompletion ? "delay_weak" : "delay_strong";
   if (failed(outlineCountedEndOfSimulation(endCounts, endBitsets,
                                            weakCompletion, completionTag,
                                            sequenceCompletionSource)))
+    return failure();
+  if (pendingHandoff && failed(outlineCountedEndOfSimulation(
+                            {}, {delayedActivationStorage}, *pendingHandoff,
+                            "delay_handoff", sequenceCompletionSource)))
     return failure();
 
   Block *wait = unit.addBlock();
@@ -396,11 +401,17 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentUnary() {
   // executes. Future counters retain the eligible/immature distinction.
   if (immatureStorage)
     endBitsets.push_back(immatureStorage);
-  if (handoffStorage)
+  std::optional<bool> pendingHandoff =
+      decidePendingHandoff(persistentUnary.eventually);
+  if (handoffStorage && !pendingHandoff)
     endBitsets.push_back(handoffStorage);
   if (failed(outlineCountedEndOfSimulation(
           endCounts, endBitsets,
           /*passed=*/!persistentUnary.eventually, spelling, property)))
+    return failure();
+  if (pendingHandoff &&
+      failed(outlineCountedEndOfSimulation(
+          {}, {handoffStorage}, *pendingHandoff, "unary_handoff", property)))
     return failure();
 
   Block *wait = unit.addBlock();
@@ -600,11 +611,18 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentUntil() {
   SmallVector<Value> endCounts;
   if (persistentUntil.strong || !coverSequence)
     endCounts.push_back(liveStorage);
+  std::optional<bool> pendingHandoff =
+      decidePendingHandoff(persistentUntil.strong);
   if (failed(outlineCountedEndOfSimulation(
           endCounts,
-          handoffStorage ? ArrayRef<Value>{handoffStorage} : ArrayRef<Value>{},
+          handoffStorage && !pendingHandoff ? ArrayRef<Value>{handoffStorage}
+                                            : ArrayRef<Value>{},
           /*passed=*/!persistentUntil.strong,
           persistentUntil.strong ? "until_strong" : "until_weak", property)))
+    return failure();
+  if (pendingHandoff &&
+      failed(outlineCountedEndOfSimulation(
+          {}, {handoffStorage}, *pendingHandoff, "until_handoff", property)))
     return failure();
   Block *wait = unit.addBlock();
   Block *sample = unit.addBlock();
@@ -918,12 +936,15 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentRepetition() {
   bool weakCompletion = usesWeakSequenceCompletion();
   SmallVector<Value> endCounts;
   SmallVector<Value> endBitsets;
+  std::optional<bool> pendingHandoff;
+  if (handoffStorage)
+    pendingHandoff = decidePendingHandoff(!weakCompletion);
   if (!weakCompletion || !coverSequence) {
     for (const TokenState &state : tokenStates)
       endCounts.push_back(state.storage);
     if (prefixStateStorage)
       endBitsets.push_back(prefixStateStorage);
-    if (handoffStorage)
+    if (handoffStorage && !pendingHandoff)
       endBitsets.push_back(handoffStorage);
     llvm::append_range(endCounts, persistentAntecedentHandoffStorages);
     if (persistentAntecedentFinalHandoffStorage)
@@ -934,6 +955,10 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentRepetition() {
   if (failed(outlineCountedEndOfSimulation(endCounts, endBitsets,
                                            weakCompletion, completionTag,
                                            sequenceCompletionSource)))
+    return failure();
+  if (pendingHandoff && failed(outlineCountedEndOfSimulation(
+                            {}, {handoffStorage}, *pendingHandoff,
+                            "repetition_handoff", sequenceCompletionSource)))
     return failure();
 
   Block *wait = unit.addBlock();

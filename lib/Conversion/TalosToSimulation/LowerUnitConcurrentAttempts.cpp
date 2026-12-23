@@ -1493,6 +1493,17 @@ LogicalResult ConcurrentAssertionLowering::abortPersistentSample(
   return success();
 }
 
+/// How an attempt completes whose antecedent matched on the last tick, when
+/// that differs from a consequent that has started. R |=> P is (R ##1 1) |-> P,
+/// so there is no match and no obligation, whatever the strength of P, and
+/// R #=# P, its dual, has failed (IEEE 1800-2023 16.12.9, F.3.4.3.3).
+std::optional<bool>
+ConcurrentAssertionLowering::decidePendingHandoff(bool consequentStrong) const {
+  if (!implication || !nonoverlapped || consequentStrong == followedBy)
+    return std::nullopt;
+  return !followedBy;
+}
+
 LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
     ArrayRef<Value> liveStateStorages, size_t horizon, size_t firstLiveAge,
     std::optional<bool> operandStrongOverride,
@@ -1870,9 +1881,16 @@ LogicalResult ConcurrentAssertionLowering::prepareStrengthAndAbort() {
   // the shared setup to record switched strength metadata, but make its
   // bounded-state age range empty so it cannot capture their placeholder
   // stateStorage value.
-  size_t firstEndOfSimulationAge = persistentStateOwner ? sequence.ages.size()
-                                   : implication && nonoverlapped ? 0
-                                                                  : 1;
+  std::optional<bool> pendingHandoff;
+  if (!persistentStateOwner && !branchingSequence && !branchingAntecedent &&
+      !branchingConsequent)
+    pendingHandoff =
+        decidePendingHandoff(intrinsicOperandStrengthOverride.value_or(
+            !usesWeakSequenceCompletion()));
+  size_t firstEndOfSimulationAge =
+      persistentStateOwner                              ? sequence.ages.size()
+      : implication && nonoverlapped && !pendingHandoff ? 0
+                                                        : 1;
   if (!branchingSequence && !branchingAntecedent && !branchingConsequent &&
       failed(outlineEndOfSimulationReports(
           {stateStorage}, sequence.ages.size(), firstEndOfSimulationAge,
@@ -1880,6 +1898,12 @@ LogicalResult ConcurrentAssertionLowering::prepareStrengthAndAbort() {
           /*completionPassedOverride=*/
           std::nullopt,
           /*identitySuffix=*/{}, attemptActionStateStorages)))
+    return failure();
+  if (pendingHandoff &&
+      failed(outlineEndOfSimulationReports(
+          {stateStorage}, /*horizon=*/1, /*firstLiveAge=*/0,
+          /*operandStrongOverride=*/std::nullopt, pendingHandoff,
+          /*identitySuffix=*/"handoff", attemptActionStateStorages)))
     return failure();
   if (localMonitor && implication && antecedentSequence.ages.size() > 1 &&
       failed(outlineEndOfSimulationReports(

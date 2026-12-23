@@ -32,16 +32,18 @@
 // CHECK: simulation.spawn @unit_1.fork.33.0.0
 // CHECK-NOT: simulation.spawn @unit_1.fork
 // Nonoverlapped followed-by retains the matched-antecedent handoff in bit zero.
-// Both that handoff and the older pending consequent are finalized as outer
-// strong failures at EOS. Live prefix/consequent failures invert to passes,
+// At EOS the older pending consequent is an outer strong failure. The handoff
+// has no next tick, so the followed-by failed and its negation holds. Live prefix/consequent failures invert to passes,
 // consequent success to failure, and a false followed-by antecedent to pass.
 // CHECK-LABEL: simulation.func private @unit_2.$concurrent_eos_report.47.strong(
 // CHECK: simulation.bytes.constant "u2-fail"
 // CHECK-LABEL: simulation.func private @unit_2.$concurrent_eos.47.strong(
 // CHECK-COUNT-1: simulation.ref.load
 // CHECK-NOT: simulation.ref.load
-// CHECK-COUNT-2: simulation.spawn @unit_2.$concurrent_eos_report.47.strong
+// CHECK-COUNT-1: simulation.spawn @unit_2.$concurrent_eos_report.47.strong
 // CHECK-NOT: simulation.spawn @unit_2.$concurrent_eos_report.47.strong
+// CHECK-LABEL: simulation.func private @unit_2.$concurrent_eos.47.pass.handoff(
+// CHECK-COUNT-1: simulation.spawn @unit_2.$concurrent_eos_report.47.pass.handoff
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-SAME: simulation.end_of_simulation_strength = "strong"
 // CHECK-SAME: simulation.followed_by_monitor
@@ -55,8 +57,9 @@
 // CHECK: simulation.spawn @unit_2.fork.47.1.1
 // CHECK: simulation.spawn @unit_2.fork.47.0.0
 // CHECK-NOT: simulation.spawn @unit_2.fork
-// The same nonoverlap handoff is a pending strong operand consequence for
-// cover. Its EOS failure and both live consequent failures are nonvacuous hits;
+// The same nonoverlap handoff makes the implication hold at EOS, so its negation
+// is no hit. A pending strong consequent at EOS and both live consequent
+// failures are nonvacuous hits;
 // a false implication antecedent inverts to an outer failure and schedules no
 // cover-property pass action.
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_eos_report.67.weak(
@@ -64,7 +67,7 @@
 // CHECK-LABEL: simulation.func private @unit_3.$concurrent_eos.67.weak(
 // CHECK-COUNT-1: simulation.ref.load
 // CHECK-NOT: simulation.ref.load
-// CHECK-COUNT-2: simulation.spawn @unit_3.$concurrent_eos_report.67.weak
+// CHECK-COUNT-1: simulation.spawn @unit_3.$concurrent_eos_report.67.weak
 // CHECK-NOT: simulation.spawn @unit_3.$concurrent_eos_report.67.weak
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK-SAME: simulation.end_of_simulation_strength = "weak"

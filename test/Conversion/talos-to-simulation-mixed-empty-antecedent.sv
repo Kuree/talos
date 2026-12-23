@@ -41,9 +41,12 @@
 // CHECK-NOT: simulation.spawn @unit_0.fork.20
 // The same two endpoint channels obey followed-by's existential rule. A live
 // success resolves immediately; failure waits until all possible antecedent
-// matches and consequent obligations are exhausted.
-// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_branch_report.
-// CHECK: simulation.bytes.constant "follow-pass"
+// matches and consequent obligations are exhausted. A match on the last clock has
+// no next clock for the consequent, so the attempt fails at EOS (F.3.4.3.6).
+// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_branch_report.{{[0-9]+}}.fail
+// CHECK: simulation.bytes.constant "follow-fail"
+// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_branch.
+// CHECK: simulation.branching_antecedent_eos_result = "fail"
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: simulation.branching_antecedent_result_horizon = 2 : i64
 // CHECK-SAME: simulation.followed_by_monitor
@@ -79,10 +82,14 @@
 // CHECK: simulation.assert.sampled_read {{%.*}} from %arg5
 // CHECK: simulation.assert.sampled_read {{%.*}} from %arg4
 // CHECK-COUNT-3: simulation.branching_antecedent_matched_history
-// Cover-property has a default-strong consequent. It has no EOS hit actor,
-// but either live endpoint can produce the one cover action for its source
-// attempt.
-// CHECK-NOT: @unit_3.$concurrent_eos
+// Cover-property has a default-strong consequent. Either live endpoint can
+// produce the one cover action for its source attempt, and an attempt that has
+// matched on the last clock is a hit at EOS, since no clock follows for the
+// consequent (F.3.4.3.3).
+// CHECK-LABEL: simulation.func private @unit_3.$concurrent_eos_branch_report.83.pass
+// CHECK: simulation.bytes.constant "cover-hit"
+// CHECK-LABEL: simulation.func private @unit_3.$concurrent_eos_branch.83
+// CHECK: simulation.branching_antecedent_eos_result = "pass"
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK-SAME: simulation.branching_antecedent_result_horizon = 2 : i64
 // CHECK-SAME: simulation.mixed_empty_antecedent_nonoverlap

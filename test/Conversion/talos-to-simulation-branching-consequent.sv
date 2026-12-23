@@ -197,6 +197,11 @@
 // ORs the channel failures, waits for every implication obligation, and emits
 // one property pass rather than one pass per matching antecedent alternative.
 // A second static pass site handles the current no-match vacuous success.
+// An attempt whose antecedent matched on the last clock holds, since there is no
+// next clock for the consequent (F.3.4.3.3), so a report at the end of the run
+// reads the state.
+// CHECK-LABEL: simulation.func private @unit_5.$concurrent_eos_branch.96(
+// CHECK: simulation.branching_antecedent_eos_result = "pass"
 // CHECK-LABEL: simulation.func private @unit_5(
 // CHECK-SAME: simulation.branching_antecedent_alternatives = 2 : i64
 // CHECK-SAME: simulation.branching_antecedent_match_channels = 2 : i64
@@ -207,11 +212,12 @@
 // CHECK-SAME: simulation.combined_boolean_branching_monitor
 // CHECK-SAME: simulation.combined_boolean_branching_pairs = 4 : i64
 // CHECK: simulation.suspend.edge posedge
-// CHECK: ^bb{{[0-9]+}}([[MATCHED_HISTORY:%.*]]: i64, [[BOTH_CHANNEL0:%.*]]: i64, [[BOTH_CHANNEL1:%.*]]: i64):
+// CHECK: ^bb{{[0-9]+}}({{%.*}}: !simulation.ref<i64>, [[CHANNEL0_STATE:%.*]]: !simulation.ref<i64>, [[CHANNEL1_STATE:%.*]]: !simulation.ref<i64>):
 // CHECK: [[BOTH_A:%.*]] = simulation.assert.sampled_read %arg0 from %arg2
 // CHECK: [[BOTH_A_MATCH:%.*]] = simulation.logic.is_true [[BOTH_A]]
 // CHECK: [[BOTH_B:%.*]] = simulation.assert.sampled_read %arg0 from %arg3
 // CHECK: [[BOTH_B_MATCH:%.*]] = simulation.logic.is_true [[BOTH_B]]
+// CHECK: [[BOTH_CHANNEL0:%.*]] = simulation.ref.load [[CHANNEL0_STATE]]
 // CHECK: [[BOTH_CHANNEL0_BIT:%.*]] = arith.andi [[BOTH_CHANNEL0]], {{%.*}} : i64
 // CHECK: [[BOTH_CHANNEL0_ACTIVE:%.*]] = arith.cmpi ne, [[BOTH_CHANNEL0_BIT]], {{%.*}} : i64
 // CHECK: [[BOTH_C:%.*]] = simulation.assert.sampled_read %arg0 from %arg4
@@ -220,6 +226,7 @@
 // CHECK: [[CHANNEL0_SUCCEEDED:%.*]] = arith.andi [[BOTH_CHANNEL0_ACTIVE]], [[CONSEQUENT_OR]]
 // CHECK: [[CHANNEL0_NOT_SUCCEEDED:%.*]] = arith.xori [[CHANNEL0_SUCCEEDED]],
 // CHECK: [[CHANNEL0_FAILED:%.*]] = arith.andi [[BOTH_CHANNEL0_ACTIVE]], [[CHANNEL0_NOT_SUCCEEDED]]
+// CHECK: [[BOTH_CHANNEL1:%.*]] = simulation.ref.load [[CHANNEL1_STATE]]
 // CHECK: [[BOTH_CHANNEL1_BIT:%.*]] = arith.andi [[BOTH_CHANNEL1]], {{%.*}} : i64
 // CHECK: [[BOTH_CHANNEL1_ACTIVE:%.*]] = arith.cmpi ne, [[BOTH_CHANNEL1_BIT]], {{%.*}} : i64
 // CHECK: [[CHANNEL1_SUCCEEDED:%.*]] = arith.andi [[BOTH_CHANNEL1_ACTIVE]], [[CONSEQUENT_OR]]
@@ -238,7 +245,7 @@
 // CHECK: simulation.spawn @unit_5.fork.96.0.0
 // CHECK-NOT: simulation.spawn @unit_5.fork.96.0.0
 // CHECK-COUNT-2: simulation.branching_antecedent_result_cancel
-// CHECK: cf.br {{.*}} : i64, i64, i64) {{.*}}simulation.branching_antecedent_backedge
+// CHECK: cf.br {{.*}}simulation.branching_antecedent_backedge
 // CHECK-NOT: simulation.spawn @unit_5.fork.96.0.0
 // The overlapped combined form has no consequent state: both exact
 // antecedent matches consume the one shared C-or-RST truth on this sample.

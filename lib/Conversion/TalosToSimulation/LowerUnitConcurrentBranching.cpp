@@ -208,6 +208,8 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
     bool operandStrong = sequence.intrinsicEndStrong.value_or(!assertion);
     bool antecedentCanRemainPending = llvm::any_of(
         alternativeStates, [](Value storage) { return bool(storage); });
+    // A consequent that would start on the next tick is no obligation either.
+    antecedentCanRemainPending |= nonoverlapped;
     bool operandPassPossible =
         followedBy ? !operandStrong
                    : !operandStrong || antecedentCanRemainPending;
@@ -514,6 +516,12 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
           if (bit < firstBit ||
               bit >= getConsequentAlternative(consequentIndex).ages.size())
             continue;
+          if (bit == 0) {
+            antecedentPending =
+                arith::OrIOp::create(finalBuilder, finalLocation,
+                                     antecedentPending, bitIsSet(state, bit));
+            continue;
+          }
           consequentPending =
               arith::OrIOp::create(finalBuilder, finalLocation,
                                    consequentPending, bitIsSet(state, bit));
@@ -1311,10 +1319,21 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingSequence() {
           builder.getStringAttr(*consequentUniformIntrinsicEndStrong ? "strong"
                                                                      : "weak"));
   }
+  std::optional<bool> pendingHandoff;
+  if (branchingConsequent)
+    pendingHandoff =
+        decidePendingHandoff(consequentUniformIntrinsicEndStrong.value_or(
+            !usesWeakSequenceCompletion()));
+  if (pendingHandoff &&
+      failed(outlineEndOfSimulationReports(
+          branchingStateStorages, /*horizon=*/1, /*firstLiveAge=*/0,
+          /*operandStrongOverride=*/std::nullopt, pendingHandoff,
+          /*identitySuffix=*/"handoff")))
+    return failure();
   if ((branchingSequence || branchingConsequent) &&
       failed(outlineEndOfSimulationReports(
           branchingStateStorages, horizon,
-          branchingConsequent && nonoverlapped ? 0 : 1,
+          branchingConsequent && nonoverlapped && !pendingHandoff ? 0 : 1,
           branchingConsequent ? consequentUniformIntrinsicEndStrong
                               : plainEndStrong)))
     return failure();

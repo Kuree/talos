@@ -232,13 +232,14 @@ module {
 // CHECK-NOT: simulation.spawn @unit_0.fork.20
 
 // Followed-by retains its existential result before the one final property
-// inversion. Its weak pending handoff is an operand success and outer failure.
-// CHECK-NOT: @unit_1.$concurrent_eos_branch_report.39.pass
-// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_branch_report.39.fail
-// CHECK: simulation.bytes.constant "follow-fail"
-// CHECK-NOT: @unit_1.$concurrent_eos_branch_report.39.pass
+// inversion. A handoff that is left at the end has no next clock, so the
+// followed-by has failed (F.3.4.3.6) and the outer negation passes.
+// CHECK-NOT: @unit_1.$concurrent_eos_branch_report.39.fail
+// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_branch_report.39.pass
+// CHECK: simulation.bytes.constant "follow-pass"
+// CHECK-NOT: @unit_1.$concurrent_eos_branch_report.39.fail
 // CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_branch.39
-// CHECK: simulation.branching_antecedent_eos_result = "fail"
+// CHECK: simulation.branching_antecedent_eos_result = "pass"
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: simulation.branching_antecedent_consequent_eos_strength = "weak"
 // CHECK-SAME: simulation.followed_by_monitor

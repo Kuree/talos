@@ -230,11 +230,16 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 
 // A nonoverlapped implication retains one handoff bit in addition to the
 // s_eventually eligible and two-clock warm-up state. Strong pending attempts
-// fail at EOS; a false antecedent still passes vacuously.
-// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_count.
-// CHECK-COUNT-3: simulation.ref.load
+// fail at EOS; a false antecedent still passes vacuously. A handoff that is left
+// at the end has no next clock, so its implication holds (F.3.4.3.3).
+// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_count.{{[0-9]+}}.s_eventually
+// CHECK-COUNT-2: simulation.ref.load
 // CHECK-NOT: simulation.ref.load
 // CHECK: simulation.spawn @unit_1.fork.{{[0-9]+}}.1.1
+// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_count.{{[0-9]+}}.unary_handoff
+// CHECK-COUNT-1: simulation.ref.load
+// CHECK-NOT: simulation.ref.load
+// CHECK: simulation.spawn @unit_1.fork.{{[0-9]+}}.0.0
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: simulation.persistent_unary_kind = "s_eventually"
 // CHECK-SAME: simulation.persistent_unary_minimum = 2 : i64
@@ -242,7 +247,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK-COUNT-2: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK-NOT: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK: [[HANDOFF:%.*]] = simulation.ref.alloc %{{.*}} {simulation.persistent_implication_handoff} : i64 -> !simulation.ref<i64>
-// CHECK: simulation.spawn @unit_1.$concurrent_eos_count.{{.*}}(%{{.*}}, %{{.*}}, %{{.*}}, [[HANDOFF]])
+// CHECK: simulation.spawn @unit_1.$concurrent_eos_count.{{[0-9]+}}.unary_handoff(%arg0, [[HANDOFF]])
 // CHECK-COUNT-2: simulation.assert.sampled_read
 // CHECK-NOT: simulation.assert.sampled_read
 // CHECK: simulation.spawn @unit_1.fork.{{[0-9]+}}.0.0

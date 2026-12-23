@@ -8,9 +8,9 @@
 // cover property ((a ##[1:2] b) |-> a). If simulation ends while an
 // antecedent endpoint is still possible, that path can no longer
 // match; the implication succeeds vacuously once per source attempt.
-// assert property ((a ##[1:2] b) #=# a). At EOS, an already matched
-// source with its weak nonoverlapped consequent pending succeeds;
-// a source with only an unfinished antecedent fails existentially.
+// assert property ((a ##[1:2] b) #=# a). At EOS, a matched source has no
+// next tick for its consequent, and a source with only an unfinished
+// antecedent has no match. Both fail existentially.
 // Intrinsically strong s_nexttime overrides assert's default weak
 // sequence completion for a pending implication consequent.
 // Intrinsically weak nexttime overrides cover property's default
@@ -96,12 +96,8 @@
 // CHECK: simulation.branching_antecedent_result_cancel
 // CHECK: cf.br {{.*}}simulation.branching_antecedent_backedge
 // The nonoverlapped followed-by form keeps a distinct consequent bit-0
-// handoff. At EOS that weak pending consequence passes, while an unfinished
-// antecedent has produced no match and fails. The age-two decision retains a
-// mutually exclusive failure path for matched history without a pending weak
-// consequence.
-// CHECK-LABEL: simulation.func private @unit_5.$concurrent_eos_branch_report.73.pass(
-// CHECK-SAME: simulation.branching_antecedent_eos_report
+// handoff. At EOS neither that handoff nor an unfinished antecedent has
+// started a consequent, so every pending source fails (F.3.4.3.3).
 // CHECK-LABEL: simulation.func private @unit_5.$concurrent_eos_branch_report.73.fail(
 // CHECK-SAME: simulation.branching_antecedent_eos_report
 // CHECK-LABEL: simulation.func private @unit_5.$concurrent_eos_branch.73(
@@ -110,7 +106,6 @@
 // CHECK-COUNT-3: simulation.ref.load
 // CHECK-NOT: simulation.ref.load
 // CHECK: [[HANDOFF:%.*]] = arith.andi {{%.*}}, [[ONE]] : i64
-// CHECK: simulation.spawn @unit_5.$concurrent_eos_branch_report.73.pass{{.*}}simulation.branching_antecedent_eos_source_age = 2 : i64
 // CHECK: simulation.spawn @unit_5.$concurrent_eos_branch_report.73.fail{{.*}}simulation.branching_antecedent_eos_source_age = 2 : i64
 // CHECK: simulation.spawn @unit_5.$concurrent_eos_branch_report.73.fail{{.*}}simulation.branching_antecedent_eos_source_age = 1 : i64
 // CHECK-NOT: simulation.spawn @unit_5.$concurrent_eos_branch_report.73.
@@ -262,12 +257,9 @@
 // CHECK-NOT: simulation.ref.alloc
 // CHECK: simulation.spawn @unit_13.$concurrent_eos_branch.204
 // Nonoverlapped followed-by owns two consequent handoff channels in addition
-// to its two ranged-antecedent words and matched history. The weak EOS
-// coordinator selects pass only where a consequent is pending; antecedent-only
-// ages select the one default failure, with no per-channel duplication.
-// CHECK-LABEL: simulation.func private @unit_14.$concurrent_eos_branch_report.219.pass(
-// CHECK-SAME: simulation.branching_antecedent_eos_report
-// CHECK: simulation.display
+// to its two ranged-antecedent words and matched history. No consequent has
+// started in either at EOS, so each source age selects the one default failure,
+// with no per-channel duplication.
 // CHECK-LABEL: simulation.func private @unit_14.$concurrent_eos_branch_report.219.fail(
 // CHECK-SAME: simulation.branching_antecedent_eos_report
 // CHECK: simulation.bytes.constant "ERROR:
@@ -275,9 +267,7 @@
 // CHECK-SAME: simulation.branching_antecedent_eos_coalescer
 // CHECK-COUNT-5: simulation.ref.load
 // CHECK-NOT: simulation.ref.load
-// CHECK: simulation.spawn @unit_14.$concurrent_eos_branch_report.219.pass{{.*}}simulation.branching_antecedent_eos_result = "pass"{{.*}}simulation.branching_antecedent_eos_source_age = 3 : i64
 // CHECK: simulation.spawn @unit_14.$concurrent_eos_branch_report.219.fail{{.*}}simulation.branching_antecedent_eos_result = "fail"{{.*}}simulation.branching_antecedent_eos_source_age = 3 : i64
-// CHECK: simulation.spawn @unit_14.$concurrent_eos_branch_report.219.pass{{.*}}simulation.branching_antecedent_eos_result = "pass"{{.*}}simulation.branching_antecedent_eos_source_age = 2 : i64
 // CHECK: simulation.spawn @unit_14.$concurrent_eos_branch_report.219.fail{{.*}}simulation.branching_antecedent_eos_result = "fail"{{.*}}simulation.branching_antecedent_eos_source_age = 2 : i64
 // CHECK: simulation.spawn @unit_14.$concurrent_eos_branch_report.219.fail{{.*}}simulation.branching_antecedent_eos_result = "fail"{{.*}}simulation.branching_antecedent_eos_source_age = 1 : i64
 // CHECK-NOT: simulation.spawn @unit_14.$concurrent_eos_branch_report.219.

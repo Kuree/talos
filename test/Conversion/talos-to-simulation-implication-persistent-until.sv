@@ -28,11 +28,16 @@
 // CHECK: simulation.spawn @unit_0.fork.{{[0-9]+}}.1.1
 // CHECK-NOT: simulation.spawn @unit_0.fork
 // Nonoverlapped strong until owns one explicit handoff bit. The EOS
-// coordinator counts live and handoff attempts and dispatches strong failure.
-// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_count.
-// CHECK-COUNT-2: simulation.ref.load
+// coordinator counts live attempts and dispatches strong failure. A handoff that
+// is left at the end has no next clock, so its implication holds (F.3.4.3.3).
+// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_count.{{[0-9]+}}.until_strong
+// CHECK-COUNT-1: simulation.ref.load
 // CHECK-NOT: simulation.ref.load
 // CHECK: simulation.spawn @unit_1.fork.{{[0-9]+}}.1.1
+// CHECK-LABEL: simulation.func private @unit_1.$concurrent_eos_count.{{[0-9]+}}.until_handoff
+// CHECK-COUNT-1: simulation.ref.load
+// CHECK-NOT: simulation.ref.load
+// CHECK: simulation.spawn @unit_1.fork.{{[0-9]+}}.0.0
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: simulation.persistent_until_kind = "s_until"
 // CHECK-SAME: simulation.persistent_until_nonoverlapped
@@ -40,7 +45,7 @@
 // CHECK: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK-NOT: simulation.ref.alloc %{{.*}} : i64 -> !simulation.ref<i64>
 // CHECK: [[HANDOFF:%.*]] = simulation.ref.alloc %{{.*}} {simulation.persistent_implication_handoff}
-// CHECK: simulation.spawn @unit_1.$concurrent_eos_count.{{.*}}({{.*}}[[HANDOFF]]
+// CHECK: simulation.spawn @unit_1.$concurrent_eos_count.{{[0-9]+}}.until_handoff(%arg0, [[HANDOFF]])
 // CHECK: simulation.assert.sampled_read
 // CHECK: simulation.spawn @unit_1.fork.{{[0-9]+}}.0.0
 // CHECK: simulation.ref.store

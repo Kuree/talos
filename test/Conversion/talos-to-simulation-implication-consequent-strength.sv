@@ -95,9 +95,15 @@
 // CHECK-NOT: simulation.assert.sampled_read
 // Temporal not preserves the explicit weak operand classification and derives
 // a strong outer cover property. Pending weak successes invert to silent EOS
-// failures, so this state-only monitor requires no EOS actor. False
-// followed-by activation and live operand failures remain observable hits.
-// CHECK-NOT: @unit_4.$concurrent_eos
+// failures. A followed-by whose antecedent matched on the last clock has failed,
+// since no clock follows for the consequent (F.3.4.3.6), so only the handoff
+// state is a hit at the end of the run. False followed-by activation and live
+// operand failures remain observable hits.
+// CHECK-NOT: @unit_4.$concurrent_eos_count.{{[0-9]+}}.repetition_weak
+// CHECK-LABEL: simulation.func private @unit_4.$concurrent_eos_count.{{[0-9]+}}.repetition_handoff
+// CHECK-COUNT-1: simulation.ref.load
+// CHECK-NOT: simulation.ref.load
+// CHECK: simulation.spawn @unit_4.fork.{{[0-9]+}}.0.0
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-SAME: simulation.consequent_end_of_simulation_strength = "weak"
 // CHECK-SAME: simulation.end_of_simulation_strength = "strong"
@@ -106,7 +112,9 @@
 // CHECK-SAME: simulation.persistent_repetition_kind = "goto"
 // CHECK-SAME: simulation.persistent_repetition_nonoverlapped
 // CHECK-SAME: simulation.temporal_property_negation
+// CHECK: [[HANDOFF:%.*]] = simulation.ref.alloc %{{.*}} {simulation.persistent_implication_handoff}
 // CHECK-NOT: simulation.ref.alloc
+// CHECK: simulation.spawn @unit_4.$concurrent_eos_count.{{[0-9]+}}.repetition_handoff(%arg0, [[HANDOFF]])
 // CHECK: simulation.assert.sampled_read
 // CHECK: simulation.spawn @unit_4.fork.{{[0-9]+}}.0.0
 // CHECK-NOT: simulation.spawn @unit_4.fork

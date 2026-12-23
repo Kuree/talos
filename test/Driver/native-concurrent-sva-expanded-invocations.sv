@@ -21,11 +21,11 @@ module native_concurrent_sva_expanded_invocations;
   endsequence
 
   property typed(event sampling, logic first, sequence consequent);
-    @sampling first |=> consequent;
+    @sampling first ##1 consequent;
   endproperty
 
   property defaulted(logic first = request);
-    first |=> acknowledge;
+    first ##1 acknowledge;
   endproperty
 
   // Slang has already substituted each formal in child zero. The trailing

@@ -498,6 +498,7 @@ private:
   abortPersistentSample(mlir::Block *wait,
                         const std::optional<PersistentAbortPlan> &plan,
                         mlir::Value currentAttemptCount);
+  std::optional<bool> decidePendingHandoff(bool consequentStrong) const;
   mlir::LogicalResult outlineEndOfSimulationReports(
       mlir::ArrayRef<mlir::Value> liveStateStorages, size_t horizon,
       size_t firstLiveAge, std::optional<bool> operandStrongOverride,
