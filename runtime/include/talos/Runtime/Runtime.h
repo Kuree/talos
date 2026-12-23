@@ -2463,6 +2463,9 @@ typedef struct talos_rt_wait_entry_v1 {
 
 #define TALOS_RT_COMPUTED_WAIT_FLAGS_NONE 0u
 #define TALOS_RT_COMPUTED_WAIT_INTERLEAVED (UINT32_C(1) << 0)
+// The nonblocking updates that the waiting process made to managed storage do
+// not wake it, as TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES does for a signal wait.
+#define TALOS_RT_COMPUTED_WAIT_SUPPRESS_OWN_UPDATES (UINT32_C(1) << 1)
 #define TALOS_RT_OBSERVER_CONDITION_NONE UINT32_MAX
 #define TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY (UINT32_C(1) << 0)
 #define TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE (UINT32_C(1) << 1)

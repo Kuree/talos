@@ -1257,8 +1257,6 @@ private:
   /// a header. A called subroutine that replaces a handle inside an object is
   /// not seen.
   bool selectsSameObject(::mlir::Value watched, ::mlir::Block *header);
-  /// Whether a nonblocking assignment of the process updates an object.
-  bool enqueuesManagedUpdate();
   /// Wait for a change of any of `dependencies` or of what the process has
   /// reported to read (reportManagedWatchWhereMade).
   void emitReportedReadsWait(::mlir::ValueRange dependencies,

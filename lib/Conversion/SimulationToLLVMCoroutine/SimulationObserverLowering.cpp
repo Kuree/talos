@@ -1,5 +1,6 @@
 //===- SimulationObserverLowering.cpp - Native observer lowering ----------===//
 
+#include "../SimulationToSchedule/NativeStaticWait.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -221,7 +222,7 @@ LogicalResult serializeComputedObserverRecord(
   };
   storeI32(0, TALOS_RT_VERSION);
   storeI32(4, TALOS_RT_SUSPEND_OBSERVER);
-  storeI32(8, TALOS_RT_COMPUTED_WAIT_INTERLEAVED);
+  storeI32(8, computedWaitFlags(operation));
   storeI32(12, primaryCount);
   storeI32(16, observerCount);
   storeI32(20, captureCount);

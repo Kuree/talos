@@ -498,7 +498,8 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
         logical == context->monitorLogicalProcessToken)
       continue;
     talos_rt_computed_wait_record_v1 *wait = computedWait(*process);
-    if (!wait)
+    if (!wait || (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
+                  ignoresOwnUpdate(*context, *wait, logical)))
       continue;
     auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
         wait, wait->observers_offset, wait->observer_count);

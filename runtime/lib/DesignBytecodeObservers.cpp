@@ -578,7 +578,9 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
                             isEvaluatingComputedWait(context, taskID);
     if (!task || !wait ||
         (!evaluating && task->signalTriggered &&
-         !stillObserves(context, *task)))
+         !stillObserves(context, *task)) ||
+        (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
+         ignoresOwnUpdate(*context, *wait, taskID)))
       continue;
     auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
         wait, wait->observers_offset, wait->observer_count);

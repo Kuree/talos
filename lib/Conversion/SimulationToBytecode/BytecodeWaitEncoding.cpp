@@ -1,6 +1,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 //===- BytecodeWaitEncoding.cpp - Bytecode suspension encoding -----------===//
 
+#include "../SimulationToSchedule/NativeStaticWait.h"
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
 #include "talos/Conversion/SimulationRuntime.h"
@@ -102,7 +103,7 @@ LogicalResult Encoder::encodeObserverWait(FunctionPlan &plan,
   SmallVector<uint8_t> bytes(suspension->waitSize, 0);
   write32(bytes, 0, TALOS_RT_VERSION);
   write32(bytes, 4, TALOS_RT_SUSPEND_OBSERVER);
-  write32(bytes, 8, TALOS_RT_COMPUTED_WAIT_INTERLEAVED);
+  write32(bytes, 8, ::talos::detail::computedWaitFlags(operation));
   write32(bytes, 12, primaryCount);
   write32(bytes, 16, observerCount);
   write32(bytes, 20, captureCount);

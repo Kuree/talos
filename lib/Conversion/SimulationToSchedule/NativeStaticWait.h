@@ -10,6 +10,10 @@
 #ifndef TALOS_LIB_CONVERSION_SIMULATIONTOSCHEDULE_NATIVESTATICWAIT_H
 #define TALOS_LIB_CONVERSION_SIMULATIONTOSCHEDULE_NATIVESTATICWAIT_H
 
+#include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Schedule/ScheduleMetadata.h"
+#include "talos/Runtime/Runtime.h"
+
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/SmallVector.h"
@@ -22,6 +26,14 @@ namespace talos::detail {
 /// written (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF). serializeRuntimeWait adds
 /// the kind-specific bits of other waits.
 uint32_t signalWaitFlags(mlir::Operation *operation);
+
+/// The flags of the record of a wait on computed clauses.
+inline uint32_t computedWaitFlags(mlir::Operation *operation) {
+  uint32_t flags = TALOS_RT_COMPUTED_WAIT_INTERLEAVED;
+  if (schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(operation))
+    flags |= TALOS_RT_COMPUTED_WAIT_SUPPRESS_OWN_UPDATES;
+  return flags;
+}
 
 /// The runtime wait record (talos_rt_wait_record_v1 and its entries) and
 /// resume action that the suspension lowering would publish for a change,

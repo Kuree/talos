@@ -731,7 +731,8 @@ bool talos_rt_validate_computed_wait_record(
   if (!execution || !wait || available < sizeof(*wait) ||
       wait->version != TALOS_RT_VERSION ||
       wait->kind != TALOS_RT_SUSPEND_OBSERVER ||
-      wait->flags != TALOS_RT_COMPUTED_WAIT_INTERLEAVED ||
+      (wait->flags & ~TALOS_RT_COMPUTED_WAIT_SUPPRESS_OWN_UPDATES) !=
+          TALOS_RT_COMPUTED_WAIT_INTERLEAVED ||
       wait->clause_count == 0 || wait->observer_count < wait->clause_count ||
       wait->reserved != 0 || wait->total_size > available)
     return false;

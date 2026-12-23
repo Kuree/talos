@@ -2069,18 +2069,6 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header) {
   return !throughObject || same;
 }
 
-bool UnitLowering::enqueuesManagedUpdate() {
-  return function
-      .walk([](Operation *operation) {
-        return isa<sim::SimManagedNBAEnqueueOp,
-                   sim::SimManagedNBAEnqueueMaskedOp,
-                   sim::SimReferencePathNBAEnqueueOp>(operation)
-                   ? WalkResult::interrupt()
-                   : WalkResult::advance();
-      })
-      .wasInterrupted();
-}
-
 void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
                                          Block *continuation) {
   Location location = function.getLoc();
@@ -2103,9 +2091,15 @@ void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
   waited.push_back(arith::ConstantIntOp::create(builder, location, 0, 1));
   SmallVector<int32_t> edges{static_cast<int32_t>(sim::EdgeKind::Change)};
   SmallVector<int32_t> conditions{-1};
-  sim::SimSuspendObserveOp::create(builder, location, waited, 0, edges,
-                                   conditions, schedule::ContinuationSiteAttr{},
-                                   sim::EventRegionAttr{}, continuation);
+  auto wait = sim::SimSuspendObserveOp::create(
+      builder, location, waited, 0, edges, conditions,
+      schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, continuation);
+  // 9.2.2.2.1(b): what the process updates itself does not wake always_comb
+  // and always_latch, also where it reaches an object that they read.
+  if (function.getEntryKind() == sim::EntryKind::AlwaysComb ||
+      function.getEntryKind() == sim::EntryKind::AlwaysLatch)
+    ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
+        wait, builder.getUnitAttr());
 }
 
 void UnitLowering::recordObjectPropertyReads(Value object, Location location) {
@@ -9355,9 +9349,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   // Two reads of one dynamic array each watch it: wait on it once.
   Block *waitBlock = current;
   Operation *waitStart = current->empty() ? nullptr : &current->back();
-  // The wait for reported reads does not tell the process's own nonblocking
-  // updates of objects from others (9.2.2.2.1).
-  bool updatesObjects = enqueuesManagedUpdate();
   bool waitsForReports = false;
   for (Value dependency : implicitProcessDependencies) {
     auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
@@ -9370,19 +9361,11 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     FailureOr<Value> watch = failure();
     if (selectsSame)
       watch = rematerializeImplicitWatch(dependency);
-    else if (updatesObjects)
-      watch = rematerializeManagedWatch(dependency);
     // Neither does the wait select again what a virtual interface selected.
-    if (failed(watch) && !updatesObjects) {
+    if (failed(watch)) {
       reportManagedWatchWhereMade(dependency, loopHeader, nullptr);
       waitsForReports = true;
       continue;
-    }
-    if (failed(watch)) {
-      function.emitError()
-          << "implicit managed dependency cannot be rematerialized at its "
-             "stable wait point";
-      return failure();
     }
     if (llvm::none_of(sensitivity, [&](Value watched) {
           return isa<sim::ManagedWatchType>(watched.getType()) &&
