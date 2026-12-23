@@ -32,6 +32,8 @@ constexpr unsigned kMaxAtomsPerState = 16;
 constexpr unsigned kMaxStates = 256;
 constexpr unsigned kMaxNodes = 1u << 18;
 constexpr int64_t kMaxExpansion = 1024;
+/// The derivatives that all searches for a match in one property may compute.
+constexpr unsigned kMaxMatchSearch = 1u << 14;
 
 /// Letters are valuations of atoms, as one bit per atom index.
 using Valuation = std::vector<bool>;
@@ -138,6 +140,9 @@ private:
   llvm::DenseMap<Operation *, int> atomIds;
   SmallVector<int> asyncAtoms;
   std::vector<int> callBodies;
+  llvm::DenseMap<int, bool> matchableRegexes, intersections;
+  llvm::DenseMap<int, int> satisfiedDerivatives;
+  unsigned matchSearch = kMaxMatchSearch;
   struct ActiveInstance {
     StringRef path;
     SmallVector<Operation *> arguments;
@@ -228,6 +233,8 @@ private:
       return failRegex;
     if (x == y)
       return x;
+    if (x == emptyRegex || y == emptyRegex)
+      return nullable(x) && nullable(y) ? emptyRegex : failRegex;
     if (x > y)
       std::swap(x, y);
     return internRegex({RK::Inter, x, y});
@@ -283,6 +290,117 @@ private:
     return false;
   }
 
+  /// The derivative by the letter that satisfies every Boolean expression (T in
+  /// F.5). Meaningless once the search limit is reached.
+  int deriveSatisfied(int regex) {
+    auto known = satisfiedDerivatives.find(regex);
+    if (known != satisfiedDerivatives.end())
+      return known->second;
+    if (matchSearch == 0)
+      return failRegex;
+    --matchSearch;
+    int derived = computeSatisfied(regexes[regex]);
+    if (matchSearch != 0)
+      satisfiedDerivatives[regex] = derived;
+    return derived;
+  }
+
+  int computeSatisfied(Regex r) {
+    switch (r.kind) {
+    case RK::Fail:
+    case RK::Empty:
+      return failRegex;
+    case RK::Any:
+    case RK::Atom:
+    case RK::NotAtom:
+      return emptyRegex;
+    case RK::Or:
+      return rOr(deriveSatisfied(r.a), deriveSatisfied(r.b));
+    case RK::Cat: {
+      int left = rCat(deriveSatisfied(r.a), r.b);
+      return nullable(r.a) ? rOr(left, deriveSatisfied(r.b)) : left;
+    }
+    case RK::Fuse: {
+      int derived = deriveSatisfied(r.a);
+      int left = rFuse(derived, r.b);
+      return nullable(derived) ? rOr(left, deriveSatisfied(r.b)) : left;
+    }
+    case RK::Star:
+      return rCat(deriveSatisfied(r.a), rStar(r.a));
+    case RK::Inter:
+      return rInter(deriveSatisfied(r.a), deriveSatisfied(r.b));
+    case RK::First:
+      // F.5.2 negates the earlier matches, which exchanges T with the letter
+      // that satisfies nothing, so none of them exists.
+      return deriveSatisfied(r.a);
+    case RK::Through:
+      return deriveSatisfied(r.b);
+    }
+    return failRegex;
+  }
+
+  bool hasIntersection(int regex) {
+    auto known = intersections.find(regex);
+    if (known != intersections.end())
+      return known->second;
+    Regex r = regexes[regex];
+    bool result = false;
+    switch (r.kind) {
+    case RK::Inter:
+      result = true;
+      break;
+    case RK::Cat:
+    case RK::Fuse:
+    case RK::Or:
+      result = hasIntersection(r.a) || hasIntersection(r.b);
+      break;
+    case RK::Star:
+    case RK::First:
+      result = hasIntersection(r.a);
+      break;
+    case RK::Through:
+      result = hasIntersection(r.b);
+      break;
+    default:
+      break;
+    }
+    intersections[regex] = result;
+    return result;
+  }
+
+  /// Whether one or more further letters can complete a match of `regex`. Only
+  /// an intersection can want two different lengths; every other constructor
+  /// has already reduced a regex without a match to Fail.
+  bool matchable(int regex) {
+    if (regex == failRegex || regex == emptyRegex)
+      return false;
+    if (!hasIntersection(regex))
+      return true;
+    SmallVector<int> chain;
+    llvm::DenseSet<int> seen;
+    bool result = false;
+    for (int current = regex;
+         current != failRegex && seen.insert(current).second;) {
+      auto known = matchableRegexes.find(current);
+      if (known != matchableRegexes.end()) {
+        result = known->second;
+        break;
+      }
+      chain.push_back(current);
+      current = deriveSatisfied(current);
+      // Keep the attempt running when the search takes too long.
+      if (matchSearch == 0)
+        return true;
+      if (nullable(current)) {
+        result = true;
+        break;
+      }
+    }
+    for (int visited : chain)
+      matchableRegexes[visited] = result;
+    return result;
+  }
+
   int derive(int regex, const Valuation &letter) {
     Regex r = regexes[regex];
     switch (r.kind) {
@@ -322,8 +440,8 @@ private:
     return failRegex;
   }
 
-  // Property constructors. A Pass among And's operands records that a nonvacuous
-  // result has been seen (16.14.8).
+  // Property constructors. A Pass among And's operands records that a
+  // nonvacuous result has been seen (16.14.8).
   int fAnd(ArrayRef<int> parts) {
     std::vector<int> operands;
     bool nonvacuous = false;
@@ -406,12 +524,18 @@ private:
   int fNext(int part, bool strong) {
     return intern({FK::Next, part, strong ? 1 : 0});
   }
+  // F.5.3.2: an attempt has failed when letters that satisfy every Boolean
+  // expression would not let it hold, and has passed when letters that satisfy
+  // none would. The first is a sequence that nothing can complete, the second
+  // an implication whose antecedent nothing can complete.
   int fSequence(int regex, bool strong) {
+    if (!matchable(regex))
+      return fail;
     return intern({FK::Sequence, regex, strong ? 1 : 0});
   }
   int fTrigger(int regex, int consequent) {
-    // Without a letter left to match, no more obligations can start.
-    if (regex == failRegex || regex == emptyRegex)
+    // Without another match, no more obligations can start.
+    if (!matchable(regex))
       return vacuous;
     return intern({FK::Trigger, regex, consequent});
   }
@@ -1127,10 +1251,10 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
       pending.push_back(formula);
     return found->second;
   };
-  targetOf(*initial);
-  // A property that decides nothing is an always passing or failing state.
-  if (stateIds.empty())
-    return reject(property, "property has a constant result");
+  // A property with a constant result decides each attempt on its first letter.
+  if (int target = targetOf(*initial); target < 0)
+    result.states.push_back(
+        {internNode(-1, target, 0), -1, target != PropertyAutomaton::kFail});
 
   result.asyncAtoms = asyncAtoms;
 
