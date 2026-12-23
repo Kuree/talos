@@ -1027,6 +1027,8 @@ bool design::validateExpressions(
               ((!sourceOnly && !lexicalCall) ||
                (read16(childNode) == uint16_t(Kind::Constant) &&
                 child < firstBound && !oneStep &&
+                read32(childNode + 28) !=
+                    talos::reflection::expressionMatchProjection &&
                 !(kind == Kind::SequenceInst && child != 0))))
             return false;
           childKind = read16(childNode);

@@ -2310,8 +2310,9 @@ LogicalResult verifyVPIExpressionInventory(SimDesignOp design) {
       for (uint32_t index = 0; index < std::min(count, first); ++index) {
         auto literal = dyn_cast_if_present<SimVPIExpressionDeclOp>(
             operands->second[index].operation);
+        // A constant with match items, as in (1, x = n), is source only too.
         if (literal && literal.getVpiKind() == uint32_t(Kind::Constant) &&
-            literal.getSourceOnly())
+            literal.getSourceOnly() && !literal.getMatchedSubjectAttr())
           return expression.emitOpError(
               "unbounded constant requires a temporal upper bound slot");
       }
