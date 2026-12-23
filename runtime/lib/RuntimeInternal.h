@@ -2968,6 +2968,9 @@ struct NativeObservedWriters {
   ~NativeObservedWriters() { revokeOwnerGuard(); }
   bool clockHandoff = false;
   uint64_t nativeOwnerChecks = 0;
+  // Whether the generated planes hold the last published value of every
+  // watched object. Set with the first watch (VPICallbacks.cpp).
+  bool (*planesHoldPublished)(talos_rt_context *) = nullptr;
 };
 
 struct NativeScopedWriteState {
@@ -6011,6 +6014,10 @@ inline bool nbaHeldBehindGeneratedStaging(const talos_rt_context *context,
   return update.followsGeneratedStaging &&
          (context->vpiNBACapture & kVPINBACaptureHolding);
 }
+// Whether updates that the capture is armed for can still be on their way. It
+// stays armed to the end of the slot, but a coordinator commits what it staged
+// before it returns, unless it yields.
+bool vpiNBACaptureHasStagingUnlocked(const talos_rt_context *context);
 // Ends the hold: the coordinator's staging committed, or it holds none.
 void releaseNBAsHeldBehindGeneratedStagingUnlocked(talos_rt_context *context);
 // Ends the capture of a time slot (talos_rt_context::vpiNBACapture), with any

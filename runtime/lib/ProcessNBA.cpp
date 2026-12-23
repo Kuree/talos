@@ -831,6 +831,13 @@ void releaseNBAsHeldBehindGeneratedStagingUnlocked(talos_rt_context *context) {
     update.followsGeneratedStaging = false;
 }
 
+bool vpiNBACaptureHasStagingUnlocked(const talos_rt_context *context) {
+  return (context->vpiNBACapture & kVPINBACaptureHolding) ||
+         (context->vpiNBACapture &&
+          (context->nativeScheduleCoordinatorRunning ||
+           context->nativeScheduleCoordinatorYielded));
+}
+
 void clearVPINBACaptureUnlocked(talos_rt_context *context) {
   releaseNBAsHeldBehindGeneratedStagingUnlocked(context);
   // A call armed from COMMIT passes its remaining cuts as before.

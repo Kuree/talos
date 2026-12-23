@@ -828,6 +828,47 @@ handBackNativeStatePlanesUnlocked(talos_rt_context *context,
                                          plan->state_bit_count);
 }
 
+// Make the generated planes the runtime's image again while value change
+// callbacks are active. As without them, every runtime store of a clean root
+// has reached those planes (refreshNativeStaticSpecializationFastUnlocked);
+// what a watch adds is that its writers publish. So nothing may be on its way
+// that was captured, staged or held apart from the planes:
+// - the plan is scoped: a watched writer publishes each change instead of
+//   marking its root dirty, and no write of unknown footprint is pending;
+// - no write, dirty root, force, assign, held net or observation lease is
+//   left (nativeAOTUpdatesReconciled);
+// - no NBA update is staged: no coordinator runs or has yielded, no owner
+//   group finishes one on its source route, no commit is being captured;
+// - no other consumer keeps values of its own;
+// - the planes hold the last published value of every watched object, so that
+//   its next change is compared with what the callbacks have seen (IEEE
+//   1800-2023 38.36.1, lrm-2023.txt:74046).
+static void rejoinWatchedPlanesUnlocked(talos_rt_context *context) {
+  const auto &observed = *context->observedWriters;
+  const auto *scope = context->nativeScopedWrite.get();
+  if (!scope || scope->unscopedWritePending ||
+      context->nativeScheduleDeoptimized || context->activeNativeProcess ||
+      context->nativeScheduleCoordinatorRunning ||
+      context->nativeScheduleCoordinatorYielded ||
+      vpiNBACaptureHasStagingUnlocked(context) ||
+      context->staticNBASlowRootsPresent ||
+      talos_rt_owner_revocation_has_staging_unlocked(context) ||
+      !nativeAOTUpdatesReconciled(context) ||
+      !context->netDepositHolds.empty() ||
+      !staticOnlyPublicationEnvironment(context) ||
+      !nativeStaticSpecializationEnvironmentClean(context) ||
+      !(context->nativeScheduleRunning || canUseRuntimeCalendarEval(context)) ||
+      !observed.planesHoldPublished || !observed.planesHoldPublished(context))
+    return;
+  context->stateValue.bind(context->nativeStateValue,
+                           context->stateValue.size());
+  context->stateUnknown.bind(context->nativeStateUnknown,
+                             context->stateUnknown.size());
+  if (context->signalDiagnosticsEnabled)
+    std::fprintf(stderr, "talos-vpi-sharing-rejoined time=%" PRIu64 "\n",
+                 context->schedulerTime);
+}
+
 void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context) {
   if (context && context->nativeStateSpecializationFast &&
       !context->nativeSchedulePlan) {
@@ -864,6 +905,12 @@ void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context) {
       (*plan->specialization_fast != 0 &&
        (!context->nativeStateSharingAllowed || context->stateValue.shared())))
     return;
+  if (context->observedWriters) {
+    *plan->specialization_fast = 0;
+    if (context->nativeStateSharingAllowed && !context->stateValue.shared())
+      rejoinWatchedPlanesUnlocked(context);
+    return;
+  }
   bool slowNBA = context->staticNBASlowRootsPresent;
   // IEEE 1800-2023 4.5-4.6, 38.34: a reconciled runtime checkpoint can
   // use the same addressing proof when both tiers share the publication
@@ -872,8 +919,7 @@ void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context) {
                         context->stateValue.shared() &&
                         canUseRuntimeCalendarEval(context);
   *plan->specialization_fast =
-      !context->observedWriters &&
-              (context->nativeScheduleRunning || sharedCalendar) &&
+      (context->nativeScheduleRunning || sharedCalendar) &&
               !context->nativeScheduleDeoptimized &&
               !context->vpiObservationDemand &&
               !context->nativeScheduleExternalWritePending &&

@@ -539,6 +539,24 @@ vpiHandle triggerNamedEvent(__vpiHandle *handle, PLI_INT32 flags) {
 
 enum class DepositStage { Immediate, Enqueue, Delivery, LeasedDelivery };
 
+// Whether [offset, offset + width) is storage of static root `id` that no other
+// root names. A deposit publishes that one handle. The neighbors in the sorted
+// layout decide it without visiting unrelated roots.
+bool isOnlyRootAt(const talos_rt_context *context, uint32_t id, uint64_t offset,
+                  uint64_t width) {
+  const auto &ranges = context->nativeStaticStateRanges;
+  auto next = std::upper_bound(
+      ranges.begin(), ranges.end(), offset,
+      [](uint64_t bit, const auto &range) { return bit < range.bitOffset; });
+  if (next != ranges.end() && next->bitOffset < offset + width)
+    return false;
+  if (next == ranges.begin())
+    return false;
+  auto own = std::prev(next);
+  return own->id == id &&
+         (own == ranges.begin() || std::prev(own)->prefixEnd <= offset);
+}
+
 // Whether publishing a change of [offset, offset + width) reaches every
 // consumer while generated code and the runtime share one image.
 bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
@@ -554,19 +572,7 @@ bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
   const auto *observed = context->observedWriters.get();
   if (!observed && context->signalSubscriptionBuckets.empty())
     return true;
-
-  // A deposit publishes this one handle, so refuse storage that another root
-  // also names. Its neighbors in the sorted layout decide that without
-  // visiting unrelated roots.
-  const auto &ranges = context->nativeStaticStateRanges;
-  auto next = std::upper_bound(
-      ranges.begin(), ranges.end(), offset,
-      [](uint64_t bit, const auto &range) { return bit < range.bitOffset; });
-  if (next != ranges.end() && next->bitOffset < offset + width)
-    return false;
-  auto own = std::prev(next);
-  if (own->id != id ||
-      (own != ranges.begin() && std::prev(own)->prefixEnd > offset))
+  if (!isOnlyRootAt(context, id, offset, width))
     return false;
 
   // The deposit compares and publishes the old and the new value itself, so a
@@ -611,6 +617,84 @@ bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
   return true;
 }
 
+// Whether a deposit to the whole of `storage` is an ordinary store at state
+// bit `offset`.
+bool plainDepositStorage(talos_rt_context *context,
+                         const talos_rt_native_schedule_plan &plan,
+                         talos_rt_design_cursor_v1 storage,
+                         const talos_rt_design_info_v1 &info,
+                         uint64_t &offset) {
+  if ((info.kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
+       info.kind != TALOS_RT_DESIGN_RECORD_NET) ||
+      !(info.capabilities & TALOS_RT_DESIGN_CAP_WRITE) ||
+      talos_rt_design_state_offset(context, storage, 0, &offset) !=
+          TALOS_RT_OK ||
+      offset > plan.state_bit_count ||
+      info.bit_width > plan.state_bit_count - offset)
+    return false;
+  if (info.kind != TALOS_RT_DESIGN_RECORD_NET)
+    return true;
+  // Even an equal deposit on a connected net can establish a hold
+  // (IEEE 1800-2023 38.34, lrm-2023.txt:73592-73595).
+  bool connected = false;
+  return talos_rt_design_net_is_connected(context, offset,
+                                          offset + info.bit_width,
+                                          &connected) == TALOS_RT_OK &&
+         !connected;
+}
+
+// A lease that has ended may have left the images apart. A callback at a region
+// boundary is a place to join them, before a deposit asks to share them.
+void joinImagesAfterLeaseUnlocked(const VPIState *state) {
+  talos_rt_context *context = state->context;
+  if (context->nativeStateSharingAllowed && !context->stateValue.shared() &&
+      !context->vpiObservationDemand &&
+      callbackBoundary(state) != CallbackBoundary::None)
+    refreshNativeStaticSpecializationFastUnlocked(context);
+}
+
+// Whether a deposit made while the images are apart after a lease, or scheduled
+// for such a time, still lets them join afterwards. The lease already made the
+// runtime publish from its own image. The deposit takes the current value from
+// the generated planes, stores the new one to both images and marks nothing
+// dirty (accessStateRange, talos_rt_aot_external_deposit_unlocked), if it is
+// an ordinary store to a root of its own and no other write is in flight. Its
+// wakeups may still be under way: joining waits for a clean boundary
+// (refreshNativeStaticSpecializationFastUnlocked).
+bool canDepositApartUnlocked(const VPIState *state,
+                             talos_rt_design_cursor_v1 storage,
+                             const talos_rt_design_info_v1 &info,
+                             DepositStage stage) {
+  talos_rt_context *context = state->context;
+  const auto *plan = directStateReadPlanUnlocked(context);
+  const bool delivery =
+      stage == DepositStage::Delivery || stage == DepositStage::LeasedDelivery;
+  // A delivery runs at Pre-NBA, outside any callback. The other stages need a
+  // callback at a region boundary.
+  if (!plan || !context->nativeStateSharingAllowed ||
+      (stage != DepositStage::Enqueue && context->stateValue.shared()) ||
+      (!delivery && callbackBoundary(state) == CallbackBoundary::None) ||
+      context->schedulerStatus != TALOS_RT_OK || state->callbackDepth != 1 ||
+      !context->vpiTimeCallbackActive || context->activeNativeProcess ||
+      context->nativeScheduleCoordinatorRunning ||
+      context->nativeScheduleCoordinatorYielded ||
+      vpiNBACaptureHasStagingUnlocked(context) || context->overridesActive() ||
+      context->nativeScheduleExternalWritePending ||
+      context->nativeScheduleDirtyRootsPresent || context->exactEvents ||
+      !context->nativeStaticStateRangesValid ||
+      (context->observedWriters && !context->nativeScopedWrite))
+    return false;
+  uint64_t offset = 0;
+  uint32_t id = 0;
+  int64_t low = 0;
+  return plainDepositStorage(context, *plan, storage, info, offset) &&
+         decodeNativeStatic(talos_rt_canonical_state_handle_unlocked(
+                                context, offset, info.bit_width),
+                            id, low) &&
+         isOnlyRootAt(context, id, offset, info.bit_width) &&
+         !talos_rt_owner_revocation_holds_nba_unlocked(context, id);
+}
+
 // Keep an existing shared image. The publisher independently decides whether
 // static fanout suffices. Never cache permission across callbacks.
 bool canShareDepositUnlocked(const VPIState *state,
@@ -628,30 +712,15 @@ bool canShareDepositUnlocked(const VPIState *state,
       !context->stateValue.shared() || !context->stateUnknown.shared() ||
       context->schedulerStatus != TALOS_RT_OK || state->callbackDepth != 1 ||
       !context->vpiTimeCallbackActive || context->activeNativeProcess ||
-      context->nativeScheduleCoordinatorRunning || context->vpiNBACapture ||
-      context->overridesActive() || !nativeAOTUpdatesReconciled(context) ||
+      context->nativeScheduleCoordinatorRunning ||
+      vpiNBACaptureHasStagingUnlocked(context) || context->overridesActive() ||
+      !nativeAOTUpdatesReconciled(context) ||
       (context->exactEvents && !context->exactEvents->snapshots.empty()))
     return false;
 
   uint64_t offset = 0;
-  if ((info.kind != TALOS_RT_DESIGN_RECORD_STORAGE &&
-       info.kind != TALOS_RT_DESIGN_RECORD_NET) ||
-      !(info.capabilities & TALOS_RT_DESIGN_CAP_WRITE) ||
-      talos_rt_design_state_offset(context, storage, 0, &offset) !=
-          TALOS_RT_OK ||
-      offset > plan->state_bit_count ||
-      info.bit_width > plan->state_bit_count - offset)
+  if (!plainDepositStorage(context, *plan, storage, info, offset))
     return false;
-  // Even an equal deposit on a connected net can establish a hold
-  // (IEEE 1800-2023 38.34, lrm-2023.txt:73592-73595).
-  if (info.kind == TALOS_RT_DESIGN_RECORD_NET) {
-    bool connected = false;
-    if (talos_rt_design_net_is_connected(context, offset,
-                                         offset + info.bit_width,
-                                         &connected) != TALOS_RT_OK ||
-        connected)
-      return false;
-  }
   // Both periodic loops record detached sources before reserving an
   // edge. An empty inventory rules out a reservation for this immediate
   // Pre-Active write only. Enqueue publishes nothing and delivery checks
@@ -816,10 +885,14 @@ void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
   bool sharedDeposit;
   {
     ContextMutexLock lock(context);
+    joinImagesAfterLeaseUnlocked(handle->owner);
     sharedDeposit = flags == vpiNoDelay &&
                     canShareDepositUnlocked(handle->owner, storage, info, value,
                                             unknown, stage);
-    if (!sharedDeposit && !prepareVPIMutationUnlocked(handle->owner))
+    if (!sharedDeposit &&
+        !(flags == vpiNoDelay &&
+          canDepositApartUnlocked(handle->owner, storage, info, stage)) &&
+        !prepareVPIMutationUnlocked(handle->owner))
       return;
   }
   talos_rt_status status;
@@ -1045,12 +1118,17 @@ vpiHandle schedulePut(VPIState *state, PLI_INT32 mode, VPIScheduledPut put,
       // A same-slot boundary event owns its decoded payload and holds no
       // plane pointer. Recheck at landing since earlier events can acquire
       // a lease or an override.
+      // One that takes a lease, or finds the images apart after one, still
+      // lets them join later.
+      joinImagesAfterLeaseUnlocked(state);
       const bool sharedDeposit =
-          !leased && !target.selection && !target.namedEvent &&
-          !put.stringValue &&
-          canShareDepositUnlocked(state, put.storage, put.info,
-                                  put.value.data(), put.unknown.data(),
-                                  DepositStage::Enqueue);
+          !target.selection && !target.namedEvent && !put.stringValue &&
+          (leased || !state->context->stateValue.shared()
+               ? canDepositApartUnlocked(state, put.storage, put.info,
+                                         DepositStage::Enqueue)
+               : canShareDepositUnlocked(state, put.storage, put.info,
+                                         put.value.data(), put.unknown.data(),
+                                         DepositStage::Enqueue));
       const auto &queued =
           state->scheduledPuts.emplace(id, std::move(put)).first->second;
       state->leasedScheduledPuts += leased;

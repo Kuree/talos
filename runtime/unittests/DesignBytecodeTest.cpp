@@ -18770,9 +18770,10 @@ TEST_P(BoundaryDepositTest, PeriodicReservationAllowsOnlySameSlotEnqueue) {
     EXPECT_TRUE(context->stateValue.shared());
     auto future = put(vpiInertialDelay | vpiReturnEvent, false, 1);
     ASSERT_NE(future, nullptr);
+    // Its lease separates the images until it lands or is cancelled.
     EXPECT_TRUE(context->vpiObservationDemand);
     EXPECT_FALSE(context->stateValue.shared());
-    EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+    EXPECT_FALSE(context->nativeStateSharingRevokedByVPI);
     EXPECT_EQ(read(), 0);
     vpi_put_value(future, nullptr, nullptr, vpiCancelEvent);
     EXPECT_EQ(vpi_chk_error(nullptr), 0);
@@ -18780,6 +18781,168 @@ TEST_P(BoundaryDepositTest, PeriodicReservationAllowsOnlySameSlotEnqueue) {
     EXPECT_FALSE(context->vpiObservationDemand);
     EXPECT_FALSE(context->stateValue.shared());
   });
+}
+
+// After a lease the images join again under a value-change watch, only once
+// nothing is captured, staged, held or unpublished (IEEE 1800-2023 38.36.1).
+TEST_P(BoundaryDepositTest, WatchedImagesJoinAtCleanBoundaryOnly) {
+  uint32_t fast = 0;
+  plan.specialization_fast = &fast;
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+  timer([&] { watch(); });
+  auto dummy = reinterpret_cast<talos_rt_process_instance_v1 *>(&fixture);
+  auto owners = std::make_unique<NativeOwnerRevocationState>();
+  owners->groupsWithStaging = {0};
+  std::unique_ptr<NativeScopedWriteState> scope;
+  const std::pair<const char *, std::function<void(bool)>> obstacles[] = {
+      {"write of unknown footprint",
+       [&](bool on) { context->nativeScopedWrite->unscopedWritePending = on; }},
+      {"unpublished store", [&](bool on) { value[0] = on; }},
+      {"running process",
+       [&](bool on) { context->activeNativeProcess = on ? dummy : nullptr; }},
+      {"running coordinator",
+       [&](bool on) { context->nativeScheduleCoordinatorRunning = on; }},
+      {"yielded coordinator",
+       [&](bool on) { context->nativeScheduleCoordinatorYielded = on; }},
+      {"update held behind staging",
+       [&](bool on) {
+         // An armed capture alone is no obstacle once no coordinator runs.
+         context->vpiNBACapture = kVPINBACapturePending;
+         if (on)
+           context->vpiNBACapture |= kVPINBACaptureHolding;
+       }},
+      {"slow NBA", [&](bool on) { context->staticNBASlowRootsPresent = on; }},
+      {"staged NBA",
+       [&](bool) { owners.swap(context->nativeOwnerRevocation); }},
+      {"pending write",
+       [&](bool on) { context->nativeScheduleExternalWritePending = on; }},
+      {"dirty root",
+       [&](bool on) { context->nativeScheduleDirtyRootsPresent = on; }},
+      {"lease", [&](bool on) { context->vpiObservationDemand = on; }},
+      {"force", [&](bool on) { context->forceBitCount = on; }},
+      {"assign", [&](bool on) { context->assignBitCount = on; }},
+      {"held net",
+       [&](bool on) {
+         on ? void(context->netDepositHolds[0] = 0)
+            : context->netDepositHolds.clear();
+       }},
+      {"observer", [&](bool on) { context->observerDepth = on; }},
+      {"computed wait",
+       [&](bool on) { context->pendingDesignComputedWaiters.resize(on); }},
+      {"no scoped plan",
+       [&](bool) { scope.swap(context->nativeScopedWrite); }}};
+  auto refresh = [&] {
+    ContextMutexLock lock(context);
+    refreshNativeStaticSpecializationFastUnlocked(context);
+  };
+  for (const auto &[name, install] : obstacles) {
+    SCOPED_TRACE(name);
+    {
+      ContextMutexLock lock(context);
+      talos_rt_aot_observation_demand_changed_unlocked(context, true);
+      talos_rt_aot_observation_demand_changed_unlocked(context, false);
+    }
+    ASSERT_FALSE(context->stateValue.shared());
+    install(true);
+    refresh();
+    EXPECT_FALSE(context->stateValue.shared());
+    install(false);
+    refresh();
+    EXPECT_TRUE(context->stateValue.shared());
+    EXPECT_EQ(fast, 0u);
+  }
+}
+
+// A put made under a lease, or while the images are still apart after one,
+// stores to both and lets them join.
+TEST_P(BoundaryDepositTest, PutWhileApartLetsWatchedImagesJoin) {
+  uint32_t fast = 0;
+  plan.specialization_fast = &fast;
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+  auto lease = [&](bool active) {
+    ContextMutexLock lock(context);
+    talos_rt_aot_observation_demand_changed_unlocked(context, active);
+  };
+  auto drain = [&] {
+    ContextTransaction transaction(context);
+    ContextMutexLock lock(context);
+    ASSERT_TRUE(talos_rt_vpi_deliver_changes_unlocked(context));
+    refreshNativeStaticSpecializationFastUnlocked(context);
+  };
+  timer([&] { watch(); });
+  lease(true);
+  timer([&] { put(vpiNoDelay); });
+  EXPECT_FALSE(context->nativeStateSharingRevokedByVPI);
+  EXPECT_FALSE(context->stateValue.shared());
+  EXPECT_EQ(value[0], 7u);
+  drain();
+  EXPECT_FALSE(context->stateValue.shared());
+  EXPECT_EQ(changes, std::vector<int>({7}));
+  lease(false);
+  context->staticNBASlowRootsPresent = true;
+  timer([&] { put(vpiNoDelay, true); });
+  EXPECT_FALSE(context->nativeStateSharingRevokedByVPI);
+  EXPECT_FALSE(context->stateValue.shared());
+  EXPECT_EQ(value[1], GetParam() ? 0u : 1u);
+  context->staticNBASlowRootsPresent = false;
+  drain();
+  EXPECT_TRUE(context->stateValue.shared());
+  EXPECT_EQ(changes.size(), 2u);
+  // A put while an override holds bits separates them for good.
+  lease(true);
+  context->forceBitCount = 1;
+  timer([&] { put(vpiNoDelay); });
+  context->forceBitCount = 0;
+  EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+  lease(false);
+  drain();
+  EXPECT_FALSE(context->stateValue.shared());
+}
+
+// A watch registered while generated code ran arms a capture of the updates
+// staged before it, to the end of the slot. A put separates the images only
+// while such an update can still land.
+TEST_P(BoundaryDepositTest, ArmedCaptureSeparatesOnlyWithStagedUpdates) {
+  context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+  timer([&] { watch(); });
+  context->vpiNBACapture = kVPINBACapturePending;
+  timer([&] { put(vpiNoDelay); });
+  EXPECT_TRUE(context->stateValue.shared());
+  context->vpiNBACapture |= kVPINBACaptureHolding;
+  timer([&] {
+    put(vpiNoDelay, true);
+    expectSplitHighBit();
+  });
+  context->vpiNBACapture = 0;
+}
+
+// TALOS_RT_VERIFY_SHARED_PUTS finds a store to the runtime's image that the
+// generated planes, which it is about to use again, never got.
+TEST_P(BoundaryDepositTest, CheckFindsStoreThatJoiningWouldLose) {
+  ASSERT_EQ(setTestEnvironment("TALOS_RT_VERIFY_SHARED_PUTS", "1"), 0);
+  TearDown();
+  SetUp();
+  uint32_t fast = 0;
+  plan.specialization_fast = &fast;
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+  timer([&] { watch(); });
+  ContextMutexLock lock(context);
+  // Without generated writers a second import copies nothing.
+  context->nativeRangeSync = std::make_unique<NativeRangeSync>(65);
+  talos_rt_aot_observation_demand_changed_unlocked(context, true);
+  ASSERT_TRUE(importNativeStatePlanesUnlocked(
+      context, plan.state_value, plan.state_unknown, plan.state_bit_count));
+  context->stateValue[0] ^= 4;
+  talos_rt_aot_observation_demand_changed_unlocked(context, false);
+  EXPECT_DEATH(refreshNativeStaticSpecializationFastUnlocked(context),
+               "state images differ as they join at time 0, state bit 0");
+  context->stateValue[0] ^= 4;
+  refreshNativeStaticSpecializationFastUnlocked(context);
+  EXPECT_TRUE(context->stateValue.shared());
+  ASSERT_EQ(unsetTestEnvironment("TALOS_RT_VERIFY_SHARED_PUTS"), 0);
 }
 
 TEST(DesignBytecode, SplitDesignWriteStartsFromGeneratedPlanes) {

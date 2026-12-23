@@ -11,11 +11,13 @@
 
 #include "VPIShared.h"
 
+#include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "VPIGateDelays.h"
 #include "VPIHandleToken.h"
 #include "talos/Runtime/StableHandle.h"
 
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <exception>
@@ -1368,6 +1370,66 @@ bool nbaHandoffRoot(const talos_rt_context *context, uint32_t staticRoot) {
   return false;
 }
 
+// TALOS_RT_VERIFY_SHARED_PUTS, for tests: a word of the runtime's image that
+// still differs once every word generated code may have stored was copied is a
+// runtime store that never reached the generated planes. The rejoin would lose
+// it.
+void checkPlanesBeforeRejoin(talos_rt_context *context) {
+  const uint64_t bits = context->nativeStateBitCount;
+  if (!importNativeStatePlanesUnlocked(context, context->nativeStateValue,
+                                       context->nativeStateUnknown, bits))
+    return;
+  for (uint64_t bit = 0; bit < bits; bit += 64) {
+    const uint64_t count = std::min<uint64_t>(64, bits - bit);
+    if (loadPackedBits(context->stateValue, bit, count) ==
+            loadPackedBytes(context->nativeStateValue, bit, count) &&
+        (context->twoState() ||
+         loadPackedBits(context->stateUnknown, bit, count) ==
+             loadPackedBytes(context->nativeStateUnknown, bit, count)))
+      continue;
+    std::fprintf(stderr,
+                 "talos: internal error: the state images differ as they join "
+                 "at time %" PRIu64 ", state bit %" PRIu64 "\n",
+                 context->schedulerTime, bit);
+    std::abort();
+  }
+}
+
+// NativeObservedWriters::planesHoldPublished. A span that differs has a store
+// that its writer has not published.
+bool planesHoldPublished(talos_rt_context *context) {
+  auto *state = static_cast<VPIState *>(context->vpiState);
+  if (!state || !context->nativeStateValue ||
+      (!context->nativeStateUnknown && !context->twoState()))
+    return false;
+  for (const auto &[alias, root] : state->valueChangeRoots) {
+    if (!root || !root->registrations)
+      continue;
+    const uint64_t offset = root->offset + root->spanStart;
+    const uint64_t width = root->spanEnd - root->spanStart;
+    const uint64_t *value = &root->value, *unknown = &root->unknown;
+    if (width > 64) {
+      value = root->wide.data();
+      unknown = value + (width + 63) / 64;
+    }
+    if (offset > context->nativeStateBitCount ||
+        width > context->nativeStateBitCount - offset)
+      return false;
+    for (uint64_t bit = 0; bit < width; bit += 64) {
+      const uint64_t count = std::min<uint64_t>(64, width - bit);
+      if (loadPackedBytes(context->nativeStateValue, offset + bit, count) !=
+              value[bit / 64] ||
+          (!context->twoState() &&
+           loadPackedBytes(context->nativeStateUnknown, offset + bit, count) !=
+               unknown[bit / 64]))
+        return false;
+    }
+  }
+  if (state->noteSharedPuts)
+    checkPlanesBeforeRejoin(context);
+  return true;
+}
+
 vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
   if (!requireState()) {
     if (state->phase == VPIPhase::StartupRestricted)
@@ -1595,6 +1657,8 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
       }
       root.ownerChecksAtAttach =
           state->context->observedWriters->nativeOwnerChecks;
+      state->context->observedWriters->planesHoldPublished =
+          planesHoldPublished;
       root.watchedRoots = std::move(roots);
       root.watchedActors = std::move(actors);
       root.resolvedNet = target.isNet;

@@ -22,6 +22,9 @@ void talos_rt_owner_revocation_refresh_unlocked(talos_rt_context *context,
 void talos_rt_owner_revocation_roots_cleared_unlocked(
     talos_rt_context *context, const std::vector<uint32_t> &roots,
     const char *reason);
+/// Whether an owner group still has NBA updates staged on its source route.
+bool talos_rt_owner_revocation_has_staging_unlocked(
+    const talos_rt_context *context);
 // A private NBA group transferred before its generated prefix committed.
 bool talos_rt_owner_revocation_holds_nba_unlocked(
     const talos_rt_context *context, uint32_t root);

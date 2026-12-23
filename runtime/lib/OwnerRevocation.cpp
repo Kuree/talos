@@ -240,6 +240,12 @@ void buildNBAOwnerGroups(const talos_rt_context *context,
 
 } // namespace
 
+bool talos_rt_owner_revocation_has_staging_unlocked(
+    const talos_rt_context *context) {
+  const auto *state = context->nativeOwnerRevocation.get();
+  return state && !state->groupsWithStaging.empty();
+}
+
 bool talos_rt_owner_revocation_holds_nba_unlocked(
     const talos_rt_context *context, uint32_t root) {
   const auto *state = context->nativeOwnerRevocation.get();

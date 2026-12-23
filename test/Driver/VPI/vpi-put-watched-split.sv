@@ -7,8 +7,8 @@
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t +overlap > %t.out 2> %t.diag && FileCheck %s --check-prefix=OVERLAP < %t.out && FileCheck %s --check-prefix=OVERLAP-SPLIT < %t.diag
 
 // Writes of a watched object that do separate the state image of the runtime
-// from the one generated code uses, once, and still report every change. The
-// bytecode twin checks the same sequences.
+// from the one generated code uses, for good or until a later slot, and still
+// report every change. The bytecode twin checks the same sequences.
 
 // A force takes an image of its own; the plain write before it does not.
 // FORCE: 0 p=0
@@ -23,12 +23,12 @@
 // FORCE-NEXT: 27 in=30
 // FORCE-NEXT: 35 q=30
 // FORCE-NEXT: done 30
-// FORCE-SPLIT-NOT: talos-vpi-sharing-revoked
+// FORCE-SPLIT-NOT: talos-vpi-sharing
 // FORCE-SPLIT: talos-vpi-sharing-revoked time=17 shared-before=1
-// FORCE-SPLIT-NOT: talos-vpi-sharing-revoked
+// FORCE-SPLIT-NOT: talos-vpi-sharing
 
-// So does a write scheduled for later. The second one removes the first, which
-// is due after it (38.34, lrm-2023.txt:73560-73561).
+// A write scheduled for later takes one until it has landed. The second one
+// removes the first, which is due after it (38.34, lrm-2023.txt:73560-73561).
 // TRANSPORT: 0 p=0
 // TRANSPORT-NEXT: 0 p.hi=0
 // TRANSPORT-NEXT: 0 p.lo=0
@@ -39,12 +39,13 @@
 // TRANSPORT-NEXT: 20 in=30
 // TRANSPORT-NEXT: 25 q=30
 // TRANSPORT-NEXT: done 30
-// TRANSPORT-SPLIT-NOT: talos-vpi-sharing-revoked
-// TRANSPORT-SPLIT: talos-vpi-sharing-revoked time=17 shared-before=1
-// TRANSPORT-SPLIT-NOT: talos-vpi-sharing-revoked
+// TRANSPORT-SPLIT-NOT: talos-vpi-sharing
+// TRANSPORT-SPLIT: talos-vpi-sharing-rejoined time=20
+// TRANSPORT-SPLIT-NOT: talos-vpi-sharing
 
 // A pending cbNextSimTime callback observes the running slot on an image of
-// the runtime, so its write finds none shared.
+// the runtime. The callback itself runs after that, so its write already finds
+// the images joined.
 // SLOT: 0 p=0
 // SLOT-NEXT: 0 p.hi=0
 // SLOT-NEXT: 0 p.lo=0
@@ -55,9 +56,10 @@
 // SLOT-NEXT: 17 in=10
 // SLOT-NEXT: 20 in=40
 // SLOT-NEXT: done 40
-// SLOT-SPLIT-NOT: talos-vpi-sharing-revoked
-// SLOT-SPLIT: talos-vpi-sharing-revoked time=10 shared-before=0
-// SLOT-SPLIT-NOT: talos-vpi-sharing-revoked
+// SLOT-SPLIT-NOT: talos-vpi-sharing
+// SLOT-SPLIT: talos-vpi-sharing-rejoined time=10
+// SLOT-SPLIT-NEXT: talos-vpi-sharing-rejoined time=20
+// SLOT-SPLIT-NOT: talos-vpi-sharing
 
 // A member and its parent are two watched objects over the same bits.
 // OVERLAP: 0 p=0
@@ -73,9 +75,9 @@
 // OVERLAP-NEXT: 17 p.lo=1
 // OVERLAP-NEXT: 25 q=81
 // OVERLAP-NEXT: done 81
-// OVERLAP-SPLIT-NOT: talos-vpi-sharing-revoked
+// OVERLAP-SPLIT-NOT: talos-vpi-sharing
 // OVERLAP-SPLIT: talos-vpi-sharing-revoked time=7 shared-before=1
-// OVERLAP-SPLIT-NOT: talos-vpi-sharing-revoked
+// OVERLAP-SPLIT-NOT: talos-vpi-sharing
 
 module top;
   timeunit 1ns; timeprecision 1ns;
