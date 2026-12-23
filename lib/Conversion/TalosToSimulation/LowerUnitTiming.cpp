@@ -352,9 +352,10 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
     if (failed(sourceType))
       return true;
     // An element of a dynamically sized array, queue, or associative array
-    // has no stable storage handle; its observer watches the container.
-    if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-            *sourceType))
+    // has no stable storage handle; its observer watches the container. Nor
+    // has a character of a string (6.16).
+    if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,
+            sim::StringType>(*sourceType))
       return false;
     // A virtual-interface member selects another instance's storage when the
     // interface handle changes (IEEE 1800-2023 25.9). Unless only one
