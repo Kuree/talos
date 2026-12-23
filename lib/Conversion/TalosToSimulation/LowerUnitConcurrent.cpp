@@ -4573,10 +4573,16 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
       }
       FixedSequenceAlternatives fused;
       bool fusible = true;
-      for (const FixedSequence &prefix : *lhs)
+      // Every match of the outer antecedent evaluates the inner property on
+      // its own (IEEE 1800-2023 16.12.7), so a first_match in the inner
+      // antecedent selects among the matches that start from that one only.
+      for (auto [prefixIndex, prefix] : llvm::enumerate(*lhs))
         for (const FixedSequence &suffix : *inner) {
+          FixedSequence qualifiedSuffix = suffix;
+          qualifyFirstMatchGroups(qualifiedSuffix, operand, prefixIndex);
           FixedSequence combined = prefix;
-          fusible &= succeeded(appendFixedSequence(combined, suffix, delay));
+          fusible &=
+              succeeded(appendFixedSequence(combined, qualifiedSuffix, delay));
           fused.push_back(std::move(combined));
         }
       if (!fusible) {
