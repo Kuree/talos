@@ -558,6 +558,16 @@ struct SemanticDimension {
 /// a value-dependent query as if it were a fixed range.
 ::mlir::SmallVector<SemanticDimension> getSemanticDimensions(::mlir::Type type);
 
+/// Dimensions of `type`, the operand of the array query `call`. The frontend
+/// adds those of packed typedefs, which the type itself no longer shows.
+::mlir::FailureOr<::mlir::SmallVector<SemanticDimension>>
+getArrayQueryDimensions(semantic::SVCallExpressionOp call, ::mlir::Type type);
+
+/// Value of the array query function `name` for a fixed dimension.
+std::optional<::llvm::APInt>
+evaluateFixedArrayQuery(::llvm::StringRef name,
+                        const SemanticDimension &dimension);
+
 struct SemanticSelectionLayout {
   int64_t left;
   int64_t right;

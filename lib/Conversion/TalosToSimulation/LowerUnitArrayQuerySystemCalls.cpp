@@ -31,6 +31,91 @@ enum class ArrayQueryKind {
 
 } // namespace
 
+FailureOr<SmallVector<SemanticDimension>>
+getArrayQueryDimensions(semantic::SVCallExpressionOp op, Type type) {
+  SmallVector<SemanticDimension> dimensions = getSemanticDimensions(type);
+  if (ArrayAttr frozen =
+          op->getAttrOfType<ArrayAttr>(arrayQueryDimensionsAttrName)) {
+    dimensions.clear();
+    dimensions.reserve(frozen.size());
+    for (Attribute attribute : frozen) {
+      auto descriptor = dyn_cast<DictionaryAttr>(attribute);
+      auto kindName =
+          descriptor ? descriptor.getAs<StringAttr>("kind") : StringAttr{};
+      auto unpacked =
+          descriptor ? descriptor.getAs<BoolAttr>("unpacked") : BoolAttr{};
+      std::optional<SemanticDimensionKind> kind =
+          kindName ? llvm::StringSwitch<std::optional<SemanticDimensionKind>>(
+                         kindName.getValue())
+                         .Case("fixed", SemanticDimensionKind::Fixed)
+                         .Case("string", SemanticDimensionKind::String)
+                         .Case("dynamic", SemanticDimensionKind::DynamicArray)
+                         .Case("queue", SemanticDimensionKind::Queue)
+                         .Case("associative",
+                               SemanticDimensionKind::AssociativeArray)
+                         .Case("open", SemanticDimensionKind::OpenArray)
+                         .Default(std::nullopt)
+                   : std::nullopt;
+      if (!descriptor || !kind || !unpacked) {
+        op.emitOpError("has malformed typedef-expanded array-query "
+                       "dimension metadata");
+        return failure();
+      }
+
+      SemanticDimension dimension;
+      dimension.kind = *kind;
+      dimension.unpacked = unpacked.getValue();
+      if (*kind == SemanticDimensionKind::Fixed) {
+        auto left = descriptor.getAs<IntegerAttr>("left");
+        auto right = descriptor.getAs<IntegerAttr>("right");
+        if (!left || !right || !left.getValue().isSignedIntN(64) ||
+            !right.getValue().isSignedIntN(64)) {
+          op.emitOpError("has malformed fixed typedef-expanded array-query "
+                         "dimension metadata");
+          return failure();
+        }
+        dimension.left = left.getInt();
+        dimension.right = right.getInt();
+      }
+      if (*kind == SemanticDimensionKind::AssociativeArray) {
+        auto indexType = descriptor.getAs<TypeAttr>("index_type");
+        if (!indexType) {
+          op.emitOpError("has associative typedef-expanded array-query "
+                         "dimension metadata without an index type");
+          return failure();
+        }
+        dimension.indexType = indexType.getValue();
+      }
+      dimensions.push_back(dimension);
+    }
+  }
+  return dimensions;
+}
+
+std::optional<APInt>
+evaluateFixedArrayQuery(StringRef name, const SemanticDimension &dimension) {
+  if (!dimension.isFixed())
+    return std::nullopt;
+  int64_t left = dimension.left, right = dimension.right;
+  if (name == "$size") {
+    uint64_t distance = left >= right ? static_cast<uint64_t>(left) - right
+                                      : static_cast<uint64_t>(right) - left;
+    if (distance == std::numeric_limits<uint64_t>::max())
+      return std::nullopt;
+    return APInt(64, distance + 1).trunc(32);
+  }
+  auto value = llvm::StringSwitch<std::optional<int64_t>>(name)
+                   .Case("$left", left)
+                   .Case("$right", right)
+                   .Case("$low", std::min(left, right))
+                   .Case("$high", std::max(left, right))
+                   .Case("$increment", left >= right ? 1 : -1)
+                   .Default(std::nullopt);
+  if (!value)
+    return std::nullopt;
+  return APInt(64, static_cast<uint64_t>(*value), /*isSigned=*/true).trunc(32);
+}
+
 FailureOr<Value>
 UnitLowering::lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op) {
   Location location = getSemanticLocation(op);
@@ -75,63 +160,11 @@ UnitLowering::lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op) {
       return failure();
     }
 
-    SmallVector<SemanticDimension> dimensions =
-        getSemanticDimensions(semanticType.getValue());
-    if (ArrayAttr frozen =
-            op->getAttrOfType<ArrayAttr>(arrayQueryDimensionsAttrName)) {
-      dimensions.clear();
-      dimensions.reserve(frozen.size());
-      for (Attribute attribute : frozen) {
-        auto descriptor = dyn_cast<DictionaryAttr>(attribute);
-        auto kindName =
-            descriptor ? descriptor.getAs<StringAttr>("kind") : StringAttr{};
-        auto unpacked =
-            descriptor ? descriptor.getAs<BoolAttr>("unpacked") : BoolAttr{};
-        std::optional<SemanticDimensionKind> kind =
-            kindName ? llvm::StringSwitch<std::optional<SemanticDimensionKind>>(
-                           kindName.getValue())
-                           .Case("fixed", SemanticDimensionKind::Fixed)
-                           .Case("string", SemanticDimensionKind::String)
-                           .Case("dynamic", SemanticDimensionKind::DynamicArray)
-                           .Case("queue", SemanticDimensionKind::Queue)
-                           .Case("associative",
-                                 SemanticDimensionKind::AssociativeArray)
-                           .Case("open", SemanticDimensionKind::OpenArray)
-                           .Default(std::nullopt)
-                     : std::nullopt;
-        if (!descriptor || !kind || !unpacked) {
-          op.emitOpError("has malformed typedef-expanded array-query "
-                         "dimension metadata");
-          return failure();
-        }
-
-        SemanticDimension dimension;
-        dimension.kind = *kind;
-        dimension.unpacked = unpacked.getValue();
-        if (*kind == SemanticDimensionKind::Fixed) {
-          auto left = descriptor.getAs<IntegerAttr>("left");
-          auto right = descriptor.getAs<IntegerAttr>("right");
-          if (!left || !right || !left.getValue().isSignedIntN(64) ||
-              !right.getValue().isSignedIntN(64)) {
-            op.emitOpError("has malformed fixed typedef-expanded array-query "
-                           "dimension metadata");
-            return failure();
-          }
-          dimension.left = left.getInt();
-          dimension.right = right.getInt();
-        }
-        if (*kind == SemanticDimensionKind::AssociativeArray) {
-          auto indexType = descriptor.getAs<TypeAttr>("index_type");
-          if (!indexType) {
-            op.emitOpError("has associative typedef-expanded array-query "
-                           "dimension metadata without an index type");
-            return failure();
-          }
-          dimension.indexType = indexType.getValue();
-        }
-        dimensions.push_back(dimension);
-      }
-    }
+    FailureOr<SmallVector<SemanticDimension>> queried =
+        getArrayQueryDimensions(op, semanticType.getValue());
+    if (failed(queried))
+      return failure();
+    SmallVector<SemanticDimension> dimensions = std::move(*queried);
     if (isDimensionCount) {
       uint64_t count = dimensions.size();
       if (query == ArrayQueryKind::UnpackedDimensions) {
@@ -155,40 +188,6 @@ UnitLowering::lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op) {
           << name << " argument has no queryable dimension";
       return failure();
     }
-
-    auto rangeExtent = [](int64_t left,
-                          int64_t right) -> std::optional<uint64_t> {
-      uint64_t lhs = static_cast<uint64_t>(left);
-      uint64_t rhs = static_cast<uint64_t>(right);
-      uint64_t distance = left >= right ? lhs - rhs : rhs - lhs;
-      if (distance == std::numeric_limits<uint64_t>::max())
-        return std::nullopt;
-      return distance + 1;
-    };
-    auto fixedQueryValue =
-        [&](const SemanticDimension &dimension) -> std::optional<APInt> {
-      if (!dimension.isFixed())
-        return std::nullopt;
-      int64_t value;
-      if (query == ArrayQueryKind::Left)
-        value = dimension.left;
-      else if (query == ArrayQueryKind::Right)
-        value = dimension.right;
-      else if (query == ArrayQueryKind::Low)
-        value = std::min(dimension.left, dimension.right);
-      else if (query == ArrayQueryKind::High)
-        value = std::max(dimension.left, dimension.right);
-      else if (query == ArrayQueryKind::Increment)
-        value = dimension.left >= dimension.right ? 1 : -1;
-      else {
-        std::optional<uint64_t> extent =
-            rangeExtent(dimension.left, dimension.right);
-        if (!extent)
-          return std::nullopt;
-        return APInt(32, *extent);
-      }
-      return APInt(32, static_cast<uint64_t>(value), true);
-    };
 
     SmallVector<Value> values;
     ArrayRef<SemanticDimension> queriedDimensions = dimensions;
@@ -322,7 +321,7 @@ UnitLowering::lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op) {
         values.push_back(queried);
         continue;
       }
-      std::optional<APInt> value = fixedQueryValue(dimension);
+      std::optional<APInt> value = evaluateFixedArrayQuery(name, dimension);
       if (!value) {
         emitError(getSemanticLocation(children.front()))
             << name

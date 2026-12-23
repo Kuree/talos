@@ -1522,6 +1522,15 @@ private:
     if (!bitWidth || *bitWidth == 0 ||
         *bitWidth > std::numeric_limits<unsigned>::max())
       return failure();
+    if (isConstraintQuery(source)) {
+      // The bound of a loop may be the size of an array with a fixed range.
+      Block resolved;
+      resolved.push_back(source->clone());
+      if (failed(resolveConstraintQueries(&resolved.front(), builder)) ||
+          !isa<semantic::SVIntegerLiteralOp>(resolved.front()))
+        return failure();
+      return scalarConstant(&resolved.front(), contextDetermined);
+    }
     if (auto spelling = getConstantSpelling(source)) {
       auto parsed =
           parseSVInteger(*spelling, *bitWidth, getSemanticLocation(source));
@@ -3134,6 +3143,17 @@ LogicalResult expandRandomConstraintFunctions(
         }
     }
 
+    if (functionBody && isConstraintQuery(source)) {
+      // Resolve it for the declared types of the function before its formal
+      // arguments become the actual ones.
+      Block resolved;
+      resolved.push_back(source->clone());
+      if (failed(resolveConstraintQueries(&resolved.front(), builder)))
+        return failure();
+      if (!isConstraintQuery(&resolved.front()))
+        return cloneConstraintExpression(&resolved.front(), substitutions,
+                                         functionBody, callStack);
+    }
     if (auto callExpression = dyn_cast<semantic::SVCallExpressionOp>(source);
         callExpression && !isAdmittedCall(callExpression)) {
       FailureOr<RandomConstraintCallTarget> target =

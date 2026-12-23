@@ -190,6 +190,17 @@ void selectRandomObject(
     llvm::function_ref<mlir::Operation *(size_t)> createObject,
     mlir::Builder &builder);
 
+/// Whether `expression` calls one of $bits, $size, $left, $right, $low, $high,
+/// $increment, $dimensions and $unpacked_dimensions.
+bool isConstraintQuery(mlir::Operation *expression);
+
+/// Resolve the queries of types and arrays in the constraint `root`, such as
+/// $bits(T) and $size(a). One with a fixed answer becomes that value, and one
+/// about the size of a dynamic array, queue or associative array becomes an
+/// expression of its size() method. Others are left for a later error.
+mlir::LogicalResult resolveConstraintQueries(mlir::Operation *root,
+                                             mlir::Builder &builder);
+
 } // namespace talos::simlowering
 
 #endif

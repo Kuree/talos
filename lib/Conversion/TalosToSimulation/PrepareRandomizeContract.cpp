@@ -155,6 +155,11 @@ bool DesignPreparation::freezeScopeRandomizeContract(
       invalid = true;
       return true;
     }
+  for (Operation *root : constraintRoots)
+    if (failed(resolveConstraintQueries(root, builder))) {
+      invalid = true;
+      return true;
+    }
   if (failed(expandStaticRandomForeachConstraints(constraintRoots, builder)) ||
       failed(expandStaticRandomArrayReductions(constraintRoots, builder)) ||
       failed(
@@ -2769,6 +2774,11 @@ bool DesignPreparation::freezeRandomizeContract(
     }
     root = cloned;
   }
+  for (Operation *root : constraintRoots)
+    if (failed(resolveConstraintQueries(root, builder))) {
+      invalid = true;
+      return true;
+    }
 
   auto getNestedConstraintOwner = [&](Operation *root) -> NestedObjectPlan * {
     auto index = sim::get<sim::metadata::RandomConstraintBlock>(root);

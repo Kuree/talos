@@ -1814,6 +1814,129 @@ static bool isPathExpression(Operation *op) {
              semantic::SVRangeSelectExpressionOp>(op);
 }
 
+bool isConstraintQuery(Operation *expression) {
+  auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+  return call && call.getIsSystemCall() &&
+         llvm::StringSwitch<bool>(call.getCalleeName())
+             .Cases({"$bits", "$size", "$left", "$right", "$low", "$high",
+                     "$increment", "$dimensions", "$unpacked_dimensions"},
+                    true)
+             .Default(false);
+}
+
+LogicalResult resolveConstraintQueries(Operation *root, Builder &builder) {
+  SmallVector<semantic::SVCallExpressionOp> queries;
+  root->walk<WalkOrder::PreOrder>([&](Operation *expression) {
+    if (!isConstraintQuery(expression))
+      return WalkResult::advance();
+    // The operand is not evaluated (IEEE 1800-2023 20.6.2, 20.7).
+    queries.push_back(cast<semantic::SVCallExpressionOp>(expression));
+    return WalkResult::skip();
+  });
+  for (semantic::SVCallExpressionOp call : queries) {
+    StringRef name = call.getCalleeName();
+    SmallVector<Operation *> operands = getChildren(call);
+    auto type =
+        operands.empty()
+            ? TypeAttr{}
+            : operands.front()->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type)
+      continue;
+    auto literal = [&](StringRef value) {
+      return create(
+          semantic::SVIntegerLiteralOp::getOperationName(), call.getLoc(),
+          call->getAttr("node_id"),
+          {builder.getNamedAttr("semantic_type",
+                                call->getAttr("semantic_type")),
+           builder.getNamedAttr("is_signed", call->getAttr("is_signed")),
+           builder.getNamedAttr("constant_value",
+                                builder.getStringAttr(value))},
+          {});
+    };
+    auto replace = [&](Operation *replacement) {
+      call->getBlock()->getOperations().insert(call->getIterator(),
+                                               replacement);
+      call->erase();
+    };
+    if (auto value = call->getAttrOfType<StringAttr>(foldedConstantAttrName)) {
+      replace(literal(value.getValue()));
+      continue;
+    }
+    if (name == "$bits") {
+      if (auto width = getSemanticBitstreamWidth(type.getValue());
+          width && operands.size() == 1)
+        replace(literal(std::to_string(*width)));
+      continue;
+    }
+    auto dimensions = getArrayQueryDimensions(call, type.getValue());
+    if (failed(dimensions))
+      return failure();
+    if (name == "$dimensions" || name == "$unpacked_dimensions") {
+      size_t count =
+          name == "$dimensions"
+              ? dimensions->size()
+              : llvm::find_if(*dimensions,
+                              [](const SemanticDimension &dimension) {
+                                return !dimension.unpacked;
+                              }) -
+                    dimensions->begin();
+      replace(literal(std::to_string(count)));
+      continue;
+    }
+    size_t index = 0;
+    if (operands.size() == 2) {
+      auto selected = evaluateRandomConstantOperand(
+          operands[1], [](Operation *) { return std::nullopt; });
+      if (!selected || *selected < 1 || *selected > dimensions->size())
+        continue;
+      index = selected->getZExtValue() - 1;
+    }
+    if (index >= dimensions->size())
+      continue;
+    const SemanticDimension &dimension = (*dimensions)[index];
+    if (auto value = evaluateFixedArrayQuery(name, dimension)) {
+      replace(literal(std::to_string(value->getSExtValue())));
+      continue;
+    }
+    bool sequential = dimension.kind == SemanticDimensionKind::DynamicArray ||
+                      dimension.kind == SemanticDimensionKind::Queue;
+    if (index != 0 ||
+        !(sequential ||
+          (name == "$size" &&
+           dimension.kind == SemanticDimensionKind::AssociativeArray)))
+      continue;
+    if (name == "$left" || name == "$low") {
+      replace(literal("0"));
+      continue;
+    }
+    if (name == "$increment") {
+      replace(literal("-1"));
+      continue;
+    }
+    if (operands.size() == 2) {
+      operands[1]->erase();
+      call.setArgumentCount(1);
+      call.setDefaultedArguments(ArrayRef<int64_t>{0});
+    }
+    bool last = name != "$size";
+    call.setCalleeName("size");
+    call.setIsBuiltinMethod(true);
+    if (last)
+      replace(create(
+          semantic::SVBinaryExpressionOp::getOperationName(), call.getLoc(),
+          call->getAttr("node_id"),
+          {builder.getNamedAttr("semantic_type",
+                                call->getAttr("semantic_type")),
+           builder.getNamedAttr("is_signed", call->getAttr("is_signed")),
+           builder.getNamedAttr("operator_kind",
+                                semantic::SVBinaryOperatorAttr::get(
+                                    builder.getContext(),
+                                    semantic::SVBinaryOperator::Subtract))},
+          {call->clone(), literal("1")}));
+  }
+  return success();
+}
+
 void replaceInvalidVariableUses(Operation *root,
                                 function_ref<bool(Operation *)> isInvalid,
                                 Builder &builder) {
