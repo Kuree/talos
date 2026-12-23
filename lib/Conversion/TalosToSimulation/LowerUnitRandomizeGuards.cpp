@@ -325,7 +325,8 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   }
   SmallVector<Operation *> inputs;
   for (Operation *operand : operands) {
-    if (isa<semantic::SVNullLiteralOp>(operand)) {
+    if (isa<semantic::SVNullLiteralOp>(operand) &&
+        !isa<semantic::SVConditionalExpressionOp>(expression)) {
       // Handle comparisons materialize null in the type of the other
       // operand. It has no independent runtime type or evaluation error.
       continue;
@@ -378,6 +379,17 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
               semantic::SVRangeSelectExpressionOp>(expression) &&
           isa<sim::QueueType>(safeValues.front().value.getType()) &&
           (isUnboundedEndpoint(input) || containsUnboundedLiteral(input));
+      if (isa<semantic::SVNullLiteralOp>(input)) {
+        // An arm of a conditional has the type of its result.
+        Value null = createDefaultValue(builder, location, *resultType);
+        if (!null)
+          return failure();
+        Value empty = constantAssignment64(0);
+        Value known = guardConstant(true);
+        safeValues.push_back(
+            {null, known, guardConstant(false), empty, empty, known});
+        continue;
+      }
       FailureOr<SafeConstraintValue> value =
           relativeToLast ? safeQueueIndexValue(input, safeValues.front().value)
                          : safeConstraintValue(input);
