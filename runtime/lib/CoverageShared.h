@@ -146,6 +146,18 @@ template <> struct IndexKey<::FunctionalExactValueKey> {
 };
 } // namespace talos::coverage::detail
 
+/// How step `ordinal` of a resolved transition repeats. The steps of one that
+/// unrolls the repetitions of its definition repeat a fixed number of times.
+inline talos::coverage::TransitionRepetitionKind resolvedTransitionRepetition(
+    const std::vector<talos::coverage::TransitionStep> &steps,
+    const talos::coverage::TransitionAlternative &definition,
+    const talos::coverage::ResolvedTransitionAlternative &alternative,
+    uint32_t ordinal) {
+  if (alternative.stepCount != definition.stepCount)
+    return talos::coverage::TransitionRepetitionKind::Consecutive;
+  return steps[definition.firstStep + ordinal].repetition;
+}
+
 struct FunctionalCoverageQueryMetadata {
   struct SampleTransition {
     const talos::coverage::ResolvedTransitionAlternative *resolved = nullptr;
@@ -612,7 +624,7 @@ bool coverageShapeIntersectsPrefix(const IntegralCoverageShape &shape,
 
 talos_rt_status
 enumerateIntegralShapeUnion(const std::vector<IntegralCoverageShape> &shapes,
-                            uint32_t bitWidth,
+                            uint32_t bitWidth, uint64_t maxValues,
                             std::vector<FunctionalMagnitude> &values);
 
 struct StateCoverageInterval {

@@ -3713,7 +3713,9 @@ Status DatabaseValidator::checkResolvedTransitions() {
         !templatePlan || !templateAlternative ||
         alternative.ordinal != nextAlternativeOrdinal[key]++ ||
         alternative.firstStep != resolvedStepCursor ||
-        alternative.stepCount != templateAlternative->stepCount ||
+        (templatePlan->arrayMode == FunctionalBinArrayMode::Scalar
+             ? alternative.stepCount != templateAlternative->stepCount
+             : alternative.stepCount < templateAlternative->stepCount) ||
         !checkedRange(alternative.firstStep, alternative.stepCount,
                       db.resolvedTransitionSteps.size()) ||
         alternative.flags != 0 ||
@@ -3729,14 +3731,33 @@ Status DatabaseValidator::checkResolvedTransitions() {
              .second)
       return fail(Status::InvalidReference, "resolved_transition_alternative");
     bool hasZeroLengthExpansion = alternative.stepCount == 1;
+    uint32_t templateOrdinal = 0;
     for (uint32_t stepOrdinal = 0; stepOrdinal != alternative.stepCount;
          ++stepOrdinal) {
       const auto &step =
           db.resolvedTransitionSteps[alternative.firstStep + stepOrdinal];
-      const auto &templateStep =
-          db.transitionSteps[templateAlternative->firstStep + stepOrdinal];
       auto resolvedSet = resolvedValueSets.find(
           {step.type, step.configuration, step.valueSet});
+      // Consecutive rows of one template step unroll its repetition.
+      if (stepOrdinal != 0) {
+        const auto &previous =
+            db.transitionSteps[templateAlternative->firstStep +
+                               templateOrdinal];
+        bool unrolled =
+            alternative.stepCount != templateAlternative->stepCount &&
+            resolvedSet != resolvedValueSets.end() &&
+            resolvedSet->second->templateValueSet == previous.valueSet;
+        if (unrolled &&
+            (previous.repetition != TransitionRepetitionKind::Consecutive ||
+             step.lowerBound != 1 ||
+             db.resolvedTransitionSteps[alternative.firstStep + stepOrdinal - 1]
+                     .lowerBound != 1))
+          return fail(Status::InvalidReference, "resolved_transition_step");
+        if (!unrolled && ++templateOrdinal == templateAlternative->stepCount)
+          return fail(Status::InvalidReference, "resolved_transition_step");
+      }
+      const auto &templateStep =
+          db.transitionSteps[templateAlternative->firstStep + templateOrdinal];
       bool variableLength =
           templateStep.repetition == TransitionRepetitionKind::Goto ||
           templateStep.repetition == TransitionRepetitionKind::Nonconsecutive ||
@@ -3790,6 +3811,8 @@ Status DatabaseValidator::checkResolvedTransitions() {
       ++resolvedValueSetConsumers[{step.type, step.configuration,
                                    step.valueSet}];
     }
+    if (templateOrdinal + 1 != templateAlternative->stepCount)
+      return fail(Status::InvalidReference, "resolved_transition_step");
     if (hasZeroLengthExpansion)
       return fail(Status::InvalidReference,
                   "resolved_transition_alternative.length");

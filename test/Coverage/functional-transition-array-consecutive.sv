@@ -12,8 +12,8 @@
 // RUN: FileCheck %s < %t.native.txt
 
 // IEEE 1800-2023 19.5.2 permits the multiple-bins construct for bounded
-// transitions. Each concrete value and finite consecutive repetition count
-// becomes a distinct resolved bin.
+// transitions. A repetition repeats the whole item, so each choice of a value
+// for each repetition is a distinct resolved bin.
 module top;
   bit [3:0] sampled;
 
@@ -42,11 +42,13 @@ module top;
   end
 endmodule
 
-// CHECK: functional: 100.00% (6/6)
-// CHECK: coverpoint cp: 6/6 (100.00%)
-// CHECK-NEXT: bin paths[1[*2]=>4]: 2 [covered]
-// CHECK-NEXT: bin paths[2[*2]=>4]: 2 [covered]
-// CHECK-NEXT: bin paths[1[*3]=>4]: 1 [covered]
-// CHECK-NEXT: bin paths[2[*3]=>4]: 1 [covered]
+// CHECK: functional: 42.86% (6/14)
+// CHECK: coverpoint cp: 6/14 (42.86%)
+// CHECK-NEXT: bin paths[1=>1=>4]: 2 [covered]
+// CHECK-NEXT: bin paths[2=>1=>4]: 0 [uncovered]
+// CHECK-NEXT: bin paths[1=>2=>4]: 0 [uncovered]
+// CHECK-NEXT: bin paths[2=>2=>4]: 2 [covered]
+// CHECK-NEXT: bin paths[1=>1=>1=>4]: 1 [covered]
+// CHECK: bin paths[2=>2=>2=>4]: 1 [covered]
 // CHECK-NEXT: bin solo[3[*2]]: 3 [covered]
 // CHECK-NEXT: bin solo[3[*3]]: 1 [covered]

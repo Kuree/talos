@@ -965,7 +965,7 @@ talos_rt_status coverage::deriveTransitionExclusions(
     const auto &definition =
         schema.transitionAlternatives[program->second->firstAlternative +
                                       alternative.templateAlternativeOrdinal];
-    if (definition.stepCount != alternative.stepCount ||
+    if (definition.stepCount > alternative.stepCount ||
         uint64_t{definition.firstStep} + definition.stepCount >
             schema.transitionSteps.size())
       return TALOS_RT_INVALID_DESIGN;
@@ -978,8 +978,8 @@ talos_rt_status coverage::deriveTransitionExclusions(
     for (uint32_t ordinal = 0; ordinal != alternative.stepCount; ++ordinal) {
       const auto &step =
           schema.resolvedTransitionSteps[alternative.firstStep + ordinal];
-      const auto repetition =
-          schema.transitionSteps[definition.firstStep + ordinal].repetition;
+      const auto repetition = resolvedTransitionRepetition(
+          schema.transitionSteps, definition, alternative, ordinal);
       auto set = valueSets.find(step.valueSet);
       bool bounded = repetition == TransitionRepetitionKind::Once ||
                      repetition == TransitionRepetitionKind::Consecutive;

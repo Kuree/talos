@@ -634,8 +634,10 @@ struct ResolvedTransitionStep {
   uint64_t valueSet = 0;
   uint64_t lowerBound = 1;
   uint64_t upperBound = 1;
-  /// Dense within the resolved alternative and equal to the template step
-  /// ordinal; repetition is represented by bounds rather than unrolled rows.
+  /// Dense within the resolved alternative. A bin of its own for each
+  /// transition has one row per repetition of a template step that can take
+  /// several values, for each can be another one. Otherwise this equals the
+  /// template step ordinal, and the bounds represent the repetition.
   uint32_t ordinal = 0;
   uint32_t flags = 0;
 };

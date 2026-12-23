@@ -1080,7 +1080,7 @@ prepareFunctionalSampleMetadata(const talos::coverage::Database &schema,
     const auto &definition =
         schema.transitionAlternatives[program->second->firstAlternative +
                                       alternative.templateAlternativeOrdinal];
-    if (definition.stepCount != alternative.stepCount ||
+    if (definition.stepCount > alternative.stepCount ||
         uint64_t{definition.firstStep} + definition.stepCount >
             schema.transitionSteps.size())
       return TALOS_RT_INVALID_DESIGN;

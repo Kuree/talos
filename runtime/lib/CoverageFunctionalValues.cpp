@@ -568,7 +568,7 @@ std::string coverage::functionalMagnitudeDecimal(FunctionalMagnitude value) {
 /// materialized, including for overlapping wildcard cubes.
 talos_rt_status coverage::enumerateIntegralShapeUnion(
     const std::vector<IntegralCoverageShape> &shapes, uint32_t bitWidth,
-    std::vector<FunctionalMagnitude> &values) {
+    uint64_t maxValues, std::vector<FunctionalMagnitude> &values) {
   struct Block {
     FunctionalMagnitude prefix;
     int64_t remainingBit = -1;
@@ -625,7 +625,7 @@ talos_rt_status coverage::enumerateIntegralShapeUnion(
                     static_cast<uint32_t>(frame.remainingBit) + 1);
       cardinality = addFunctionalMagnitudes(cardinality, blockCardinality);
       if (!functionalMagnitudeFitsU32(cardinality) ||
-          functionalMagnitudeAsU32(cardinality) > limit ||
+          functionalMagnitudeAsU32(cardinality) > maxValues ||
           blocks.size() == limit)
         return TALOS_RT_OUT_OF_RESOURCES;
       blocks.push_back({std::move(frame.prefix), frame.remainingBit});

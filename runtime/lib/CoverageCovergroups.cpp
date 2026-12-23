@@ -1919,9 +1919,9 @@ applyCovergroupSample(talos_rt_context *context, talos_rt_covergroup_v1 handle,
           if (ordinal == alternative.stepCount) {
             if (activeState.gapForbiddenOrdinal >= alternative.stepCount ||
                 repetitionsConsumed ||
-                schema.transitionSteps[templateAlternative.firstStep +
-                                       activeState.gapForbiddenOrdinal]
-                        .repetition !=
+                resolvedTransitionRepetition(schema.transitionSteps,
+                                             templateAlternative, alternative,
+                                             activeState.gapForbiddenOrdinal) !=
                     talos::coverage::TransitionRepetitionKind::Nonconsecutive)
               return false;
             if (!matchesStep(activeState.gapForbiddenOrdinal)) {
@@ -1934,9 +1934,9 @@ applyCovergroupSample(talos_rt_context *context, talos_rt_covergroup_v1 handle,
             return false;
           const auto &step =
               schema.resolvedTransitionSteps[alternative.firstStep + ordinal];
-          const auto repetition =
-              schema.transitionSteps[templateAlternative.firstStep + ordinal]
-                  .repetition;
+          const auto repetition = resolvedTransitionRepetition(
+              schema.transitionSteps, templateAlternative, alternative,
+              ordinal);
           if (repetition != talos::coverage::TransitionRepetitionKind::Once &&
               repetition !=
                   talos::coverage::TransitionRepetitionKind::Consecutive &&

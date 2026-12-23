@@ -1713,6 +1713,23 @@ reportLengthZeroTransition(const talos::coverage::FunctionalBin &bin) {
   return TALOS_RT_INVALID_DESIGN;
 }
 
+/// The number of transitions that one bin array may expand to. A repeated item
+/// with several values multiplies them with each repetition, so a short
+/// declaration can ask for more bins than memory holds. This is four times the
+/// 65,536 bins of ([0:15] [*4]), and as in DecisionIndex the bound of a
+/// symbolic expansion.
+static constexpr uint64_t maxTransitionArrayBins = uint64_t{1} << 18;
+
+static talos_rt_status
+reportTransitionArrayLimit(const talos::coverage::FunctionalBin &bin) {
+  std::fprintf(stderr,
+               "error: transition bin array '%s' expands to more than %llu "
+               "bins\n",
+               bin.name.c_str(),
+               static_cast<unsigned long long>(maxTransitionArrayBins));
+  return TALOS_RT_OUT_OF_RESOURCES;
+}
+
 talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
     const talos::coverage::FunctionalBin *bin,
     IndexMap<uint64_t, uint64_t>::iterator item) {
@@ -1748,6 +1765,7 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
       TransitionRepetitionKind repetition = TransitionRepetitionKind::Once;
     };
     struct ConcreteSelection {
+      uint32_t step = 0;
       uint32_t value = 0;
       uint64_t repetitions = 1;
     };
@@ -1755,11 +1773,14 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
       std::vector<ConcreteSelection> selections;
       std::string label;
     };
+    // The transition itself, however it is written: 1=>1 is 1[*2].
+    using TransitionKey = std::vector<std::pair<std::string, uint64_t>>;
 
     const uint32_t firstBin = static_cast<uint32_t>(resolvedBinRows.size());
     const uint32_t firstPlan = static_cast<uint32_t>(resolvedPlanRows.size());
     uint32_t binExpansionOrdinal = 0;
-    std::set<std::string> emittedSequenceLabels;
+    std::set<TransitionKey> emittedTransitions;
+    uint64_t requestedBins = 0;
     for (uint32_t alternativeOrdinal = 0;
          alternativeOrdinal != program->alternativeCount;
          ++alternativeOrdinal) {
@@ -1870,8 +1891,10 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
         concreteStep.upperBound = upperBound;
         concreteStep.repetition = templateStep.repetition;
         std::vector<FunctionalMagnitude> values;
-        talos_rt_status enumerationStatus =
-            enumerateIntegralShapeUnion(shapes, set->bitWidth, values);
+        talos_rt_status enumerationStatus = enumerateIntegralShapeUnion(
+            shapes, set->bitWidth, maxTransitionArrayBins, values);
+        if (enumerationStatus == TALOS_RT_OUT_OF_RESOURCES)
+          return reportTransitionArrayLimit(*bin);
         if (enumerationStatus != TALOS_RT_OK)
           return enumerationStatus;
         concreteStep.values.reserve(values.size());
@@ -1892,14 +1915,6 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
           concreteStep.values.push_back(
               {std::move(concrete), integer.negative ? "-" + label : label});
         }
-        const uint64_t repetitionDifference = upperBound - lowerBound;
-        if (repetitionDifference >= ParseLimits{}.maxRecords)
-          return TALOS_RT_OUT_OF_RESOURCES;
-        const uint64_t repetitionChoices = repetitionDifference + 1;
-        if (!concreteStep.values.empty() &&
-            concreteStep.values.size() >
-                ParseLimits{}.maxRecords / repetitionChoices)
-          return TALOS_RT_OUT_OF_RESOURCES;
         if (concreteStep.values.empty())
           alternativeSurvives = false;
         concreteSteps.push_back(std::move(concreteStep));
@@ -1908,63 +1923,111 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
       std::vector<ConcreteSequence> sequences(1);
       if (!alternativeSurvives)
         sequences.clear();
+
+      // Count the transitions before any of them takes memory.
+      constexpr uint64_t limit = maxTransitionArrayBins;
+      uint64_t expansions = alternativeSurvives ? 1 : 0;
       for (const ConcreteStep &step : concreteSteps) {
+        if (!expansions)
+          break;
+        const uint64_t valueCount = step.values.size();
+        uint64_t choices = 0;
+        if (valueCount == 1) {
+          choices = std::min(step.upperBound - step.lowerBound, limit) + 1;
+        } else {
+          uint64_t power = 1;
+          for (uint64_t repetitions = 0;
+               repetitions <= step.upperBound && choices <= limit;
+               ++repetitions) {
+            if (repetitions >= step.lowerBound)
+              choices += power;
+            power = std::min(power * valueCount, limit + 1);
+          }
+        }
+        if (choices > limit / expansions)
+          return reportTransitionArrayLimit(*bin);
+        expansions *= choices;
+      }
+      requestedBins += expansions;
+      if (requestedBins > limit)
+        return reportTransitionArrayLimit(*bin);
+
+      for (uint32_t stepIndex = 0; stepIndex != concreteSteps.size();
+           ++stepIndex) {
+        const ConcreteStep &step = concreteSteps[stepIndex];
         if (step.values.empty()) {
           sequences.clear();
           break;
         }
-        const uint64_t repetitionChoices =
-            step.upperBound - step.lowerBound + 1;
-        const uint64_t stepChoices = step.values.size() * repetitionChoices;
-        if (sequences.size() > ParseLimits{}.maxRecords / stepChoices)
-          return TALOS_RT_OUT_OF_RESOURCES;
-        std::vector<ConcreteSequence> expanded;
-        expanded.reserve(sequences.size() * stepChoices);
-        // IEEE 1800-2023 19.5.2 presents the leftmost transition item as
-        // the fastest-varying component (7=>11, 8=>11, ..., 10=>12).
-        for (uint64_t repetitionOrdinal = 0;
-             repetitionOrdinal != repetitionChoices; ++repetitionOrdinal) {
-          const uint64_t repetitions = step.lowerBound + repetitionOrdinal;
-          for (uint32_t value = 0; value != step.values.size(); ++value) {
-            std::string component = step.values[value].label;
-            if (step.repetition == TransitionRepetitionKind::Consecutive) {
-              const std::string repetitionSuffix =
-                  "[*" + std::to_string(repetitions) + "]";
-              if (component.size() >
-                  ParseLimits{}.maxStringBytes - repetitionSuffix.size())
-                return TALOS_RT_OUT_OF_RESOURCES;
-              component += repetitionSuffix;
+        // IEEE 1800-2023 19.5.2 repeats the item, not one value of it:
+        // 1,2[*2] is 1,2 => 1,2. Each repetition of an item with several
+        // values selects its own one.
+        std::vector<ConcreteSequence> components;
+        for (uint64_t repetitions = step.lowerBound;
+             repetitions <= step.upperBound; ++repetitions) {
+          if (step.values.size() == 1) {
+            std::string label = step.values.front().label;
+            if (step.repetition == TransitionRepetitionKind::Consecutive)
+              label += "[*" + std::to_string(repetitions) + "]";
+            components.push_back(
+                {{{stepIndex, 0, repetitions}}, std::move(label)});
+            continue;
+          }
+          uint64_t choices = 1;
+          for (uint64_t repeat = 0; repeat != repetitions; ++repeat)
+            choices *= step.values.size();
+          for (uint64_t choice = 0; choice != choices; ++choice) {
+            ConcreteSequence component;
+            uint64_t remaining = choice;
+            for (uint64_t repeat = 0; repeat != repetitions; ++repeat) {
+              const uint32_t value = remaining % step.values.size();
+              remaining /= step.values.size();
+              component.selections.push_back({stepIndex, value, 1});
+              if (repeat)
+                component.label += "=>";
+              component.label += step.values[value].label;
             }
-            for (const ConcreteSequence &prefix : sequences) {
-              ConcreteSequence sequence = prefix;
-              sequence.selections.push_back({value, repetitions});
-              const uint64_t separator = sequence.label.empty() ? 0 : 2;
-              if (component.size() > ParseLimits{}.maxStringBytes ||
-                  sequence.label.size() >
-                      ParseLimits{}.maxStringBytes - component.size() ||
-                  separator > ParseLimits{}.maxStringBytes -
-                                  sequence.label.size() - component.size())
-                return TALOS_RT_OUT_OF_RESOURCES;
-              if (separator)
-                sequence.label += "=>";
-              sequence.label += component;
-              expanded.push_back(std::move(sequence));
-            }
+            components.push_back(std::move(component));
           }
         }
+        std::vector<ConcreteSequence> expanded;
+        expanded.reserve(sequences.size() * components.size());
+        // IEEE 1800-2023 19.5.2 presents the leftmost transition item as
+        // the fastest-varying component (7=>11, 8=>11, ..., 10=>12).
+        for (const ConcreteSequence &component : components)
+          for (const ConcreteSequence &prefix : sequences) {
+            ConcreteSequence sequence = prefix;
+            sequence.selections.insert(sequence.selections.end(),
+                                       component.selections.begin(),
+                                       component.selections.end());
+            const uint64_t separator = sequence.label.empty() ? 0 : 2;
+            if (component.label.size() > ParseLimits{}.maxStringBytes ||
+                sequence.label.size() + separator >
+                    ParseLimits{}.maxStringBytes - component.label.size())
+              return TALOS_RT_OUT_OF_RESOURCES;
+            if (separator)
+              sequence.label += "=>";
+            sequence.label += component.label;
+            expanded.push_back(std::move(sequence));
+          }
         sequences = std::move(expanded);
       }
       sequences.erase(
           std::remove_if(
               sequences.begin(), sequences.end(),
               [&](const ConcreteSequence &sequence) {
-                return !emittedSequenceLabels.insert(sequence.label).second;
+                TransitionKey key;
+                for (const ConcreteSelection &selection : sequence.selections) {
+                  const std::string &value = concreteSteps[selection.step]
+                                                 .values[selection.value]
+                                                 .label;
+                  if (key.empty() || key.back().first != value)
+                    key.emplace_back(value, 0);
+                  key.back().second += selection.repetitions;
+                }
+                return !emittedTransitions.insert(std::move(key)).second;
               }),
           sequences.end());
-      if (sequences.size() > ParseLimits{}.maxRecords - binExpansionOrdinal)
-        return TALOS_RT_OUT_OF_RESOURCES;
-      if (binExpansionOrdinal > UINT32_MAX - sequences.size())
-        return TALOS_RT_OUT_OF_RESOURCES;
 
       const uint32_t firstAlternative =
           static_cast<uint32_t>(resolvedTransitionAlternativeRows.size());
@@ -2015,13 +2078,21 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
         transitionAlternativeIDs.insert(alternativeID);
         const uint32_t firstStep =
             static_cast<uint32_t>(resolvedTransitionStepRows.size());
-        for (uint32_t stepOrdinal = 0; stepOrdinal != concreteSteps.size();
-             ++stepOrdinal) {
-          const ConcreteStep &step = concreteSteps[stepOrdinal];
+        for (uint32_t stepOrdinal = 0;
+             stepOrdinal != sequence.selections.size(); ++stepOrdinal) {
           const ConcreteSelection &selection = sequence.selections[stepOrdinal];
-          uint64_t setID = resolvedFunctionalID(
-              "functional.resolved.transition-value-set", typeID,
-              step.templateSet->id, binOrdinal, valueSetIDs);
+          const ConcreteStep &step = concreteSteps[selection.step];
+          // The repetitions of one item share its template set, so only their
+          // position in the transition tells them apart.
+          bool unrolled = sequence.selections.size() != concreteSteps.size();
+          uint64_t setID =
+              unrolled
+                  ? resolvedFunctionalID(
+                        "functional.resolved.transition-repetition-value-set",
+                        typeID, alternativeID, stepOrdinal, valueSetIDs)
+                  : resolvedFunctionalID(
+                        "functional.resolved.transition-value-set", typeID,
+                        step.templateSet->id, binOrdinal, valueSetIDs);
           if (!setID)
             return TALOS_RT_INVALID_DESIGN;
           valueSetIDs.insert(setID);
@@ -2062,7 +2133,7 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
              alternativeOrdinal,
              expansionOrdinal,
              firstStep,
-             static_cast<uint32_t>(concreteSteps.size()),
+             static_cast<uint32_t>(sequence.selections.size()),
              0,
              0});
       }
