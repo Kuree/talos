@@ -2430,11 +2430,13 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
               ? rematerializeImplicitWatch(dependency)
               : rematerializeManagedWatch(dependency);
       // The wait watches the dynamic arrays of each instance that a virtual
-      // interface may select.
+      // interface may select. Those of a variable of the statement are its
+      // own copies, which change only while it runs.
       if (failed(watch) && managed &&
           managed.getKind() == sim::ManagedWatchKind::ContainerSize) {
         Value holder = getHoldingReference(managed.getInput());
-        if (isVirtualInterfaceSelection(holder))
+        if (isVirtualInterfaceSelection(holder) ||
+            activationLocals.contains(holder))
           continue;
       }
       if (failed(watch))
