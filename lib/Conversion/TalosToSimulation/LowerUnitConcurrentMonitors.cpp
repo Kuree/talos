@@ -971,8 +971,8 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
   SmallVector<Value, 8> conditionHandles;
   SmallVector<int32_t, 8> edges;
   SmallVector<int32_t, 8> conditionIndices;
-  SmallVector<Operation *, 8> postConditions;
-  for (Operation *clockOperation : clocks) {
+  SmallVector<Operation *, 8> blockEventConditions(clocks.size());
+  for (auto [clockNumber, clockOperation] : llvm::enumerate(clocks)) {
     auto event = dyn_cast<semantic::SVSignalEventControlOp>(clockOperation);
     SmallVector<Operation *> eventChildren = getChildren(event);
     size_t expectedChildren = event.getHasIff() ? 2 : 1;
@@ -1000,7 +1000,16 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
 
     FailureOr<Value> handle = failure();
     Operation *handleExpression = primaryExpression;
-    Operation *postCondition = nullptr;
+    // IEEE 1800-2023 9.4.2.3: the scheduler evaluates an iff condition when
+    // its clock's edge occurs, before clocking blocks update their variables
+    // at that edge (14.13), as for a clock of a singly clocked property.
+    Value condition;
+    auto bindCondition = [&](FailureOr<Value> bound) -> LogicalResult {
+      if (failed(bound))
+        return failure();
+      condition = *bound;
+      return success();
+    };
     if (virtualClockingBlockEvent) {
       auto access =
           dyn_cast<semantic::SVMemberAccessExpressionOp>(primaryExpression);
@@ -1016,8 +1025,12 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       if (failed(receiver))
         return failure();
       handle = unit.lowerVirtualInterfaceClock(access, *receiver);
-      if (declaredClockingIff)
-        postCondition = accessChildren[2];
+      if (failed(handle))
+        return failure();
+      if (declaredClockingIff &&
+          failed(bindCondition(unit.bindVirtualClockingObserver(
+              accessChildren[2], access, *receiver, *handle))))
+        return failure();
     } else if (declaredClockingIff) {
       SmallVector<Operation *> clockingChildren =
           getChildren(primaryExpression);
@@ -1027,7 +1040,8 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
                       "and condition expressions",
                failure();
       handleExpression = clockingChildren.front();
-      postCondition = clockingChildren.back();
+      if (failed(bindCondition(unit.bindObserver(clockingChildren.back()))))
+        return failure();
       handle = unit.lowerExpression(handleExpression, true);
     } else {
       handle = unit.lowerExpression(primaryExpression, true);
@@ -1058,30 +1072,34 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       edge = static_cast<sim::EdgeKind>(clockingEdge.getValue());
     edges.push_back(static_cast<int32_t>(edge));
 
-    if (!event.getHasIff() || postCondition) {
+    if (event.getHasIff() && !condition) {
+      Operation *iff = eventChildren.back();
+      // The scheduler reads one bit of a direct condition.
+      FailureOr<Type> iffType = getNormalizedSemanticType(iff);
+      if (succeeded(iffType) && sim::getPackedWidth(*iffType) == 1 &&
+          isAddressableExpression(iff) && unit.hasWatchableSignalHandle(iff)) {
+        FailureOr<Value> direct = unit.lowerExpression(iff, true);
+        if (failed(direct))
+          return failure();
+        if (isa<sim::RefType, sim::NetType, sim::DriverType>(
+                (*direct).getType()))
+          condition = *direct;
+      }
+      // A clocking block event occurs once the block has updated its variables
+      // (14.13), so its condition is evaluated in the Observed region.
+      if (!condition &&
+          (virtualClockingBlockEvent ||
+           primaryExpression->hasAttr(clockingBlockEventAttrName)))
+        blockEventConditions[clockNumber] = iff;
+      else if (!condition && failed(bindCondition(unit.bindObserver(iff))))
+        return failure();
+    }
+    if (!condition) {
       conditionIndices.push_back(-1);
-      postConditions.push_back(postCondition);
       continue;
     }
-    if (!isAddressableExpression(eventChildren.back()) ||
-        !unit.hasWatchableSignalHandle(eventChildren.back())) {
-      conditionIndices.push_back(-1);
-      postConditions.push_back(eventChildren.back());
-      continue;
-    }
-    FailureOr<Value> condition =
-        unit.lowerExpression(eventChildren.back(), true);
-    if (failed(condition))
-      return failure();
-    if (isa<sim::RefType, sim::NetType, sim::DriverType>(
-            (*condition).getType())) {
-      conditionIndices.push_back(conditionHandles.size());
-      conditionHandles.push_back(*condition);
-      postConditions.push_back(nullptr);
-    } else {
-      conditionIndices.push_back(-1);
-      postConditions.push_back(eventChildren.back());
-    }
+    conditionIndices.push_back(conditionHandles.size());
+    conditionHandles.push_back(condition);
   }
 
   auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
@@ -1205,39 +1223,22 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
     sim::SimRefStoreOp::create(builder, location, zero, localSuccess);
     sim::SimRefStoreOp::create(builder, location, zero, localFailure);
   }
-  // Direct iff handles stay on the scheduler hot path. Arbitrary explicit
-  // and declared clocking-block iff expressions are sampled once for the
-  // finalized occurrence cohort and mask only their corresponding clock.
-  // This keeps compiler work O(clocks) and avoids a runtime expression
-  // interpreter or per-stage observers.
-  Value cohortMask = arith::ConstantOp::create(builder, location, stateType,
-                                               builder.getI64IntegerAttr(-1));
-  for (auto [index, condition] : llvm::enumerate(postConditions)) {
+  for (auto [index, condition] : llvm::enumerate(blockEventConditions)) {
     if (!condition)
       continue;
-    bool savedSampleAssertionValues = sampleAssertionValues;
-    Operation *savedSampledClock = activeSampledClock;
-    sampleAssertionValues = true;
-    activeSampledClock = clocks[index];
     FailureOr<Value> value = unit.lowerExpression(condition);
-    if (failed(value)) {
-      sampleAssertionValues = savedSampleAssertionValues;
-      activeSampledClock = savedSampledClock;
+    if (failed(value))
       return failure();
-    }
     FailureOr<Value> truth =
         unit.truthValue(*value, getSemanticLocation(condition));
-    sampleAssertionValues = savedSampleAssertionValues;
-    activeSampledClock = savedSampledClock;
     if (failed(truth))
       return failure();
-    Value bit = arith::ConstantOp::create(
+    Value others = arith::ConstantOp::create(
         builder, location, stateType,
-        builder.getI64IntegerAttr(uint64_t{1} << index));
-    Value cleared = arith::XOrIOp::create(builder, location, bit, cohortMask);
-    Value qualified =
-        arith::SelectOp::create(builder, location, *truth, cohortMask, cleared);
-    cohort = arith::AndIOp::create(builder, location, cohort, qualified);
+        builder.getI64IntegerAttr(~(uint64_t{1} << index)));
+    cohort = arith::SelectOp::create(
+        builder, location, *truth, cohort,
+        arith::AndIOp::create(builder, location, cohort, others));
   }
   auto bitPresent = [&](unsigned index) -> Value {
     Value bit = arith::ConstantOp::create(
