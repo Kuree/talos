@@ -630,7 +630,8 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
   // The automaton counts the live attempts per state and the attempts that
   // pass or fail if the run ends. Disable and kill clear these counts.
   if (automaton) {
-    for (size_t state = 0; state != automaton->states.size(); ++state) {
+    for (size_t count = 0;
+         count != automaton->states.size() * getAutomatonLanes(); ++count) {
       automatonCounts.push_back(automatonRef());
       automatonNextCounts.push_back(automatonRef());
     }
@@ -1513,7 +1514,11 @@ LogicalResult ConcurrentAssertionLowering::abortPersistentSample(
 /// R #=# P, its dual, has failed (IEEE 1800-2023 16.12.9, F.3.4.3.3).
 std::optional<bool>
 ConcurrentAssertionLowering::decidePendingHandoff(bool consequentStrong) const {
-  if (!implication || !nonoverlapped || consequentStrong == followedBy)
+  if (!implication || !nonoverlapped)
+    return std::nullopt;
+  // The result is the same, but a consequent that has started would make it
+  // nonvacuous (16.14.8), which decides if the action executes (20.11).
+  if (consequentStrong == followedBy && !actionControlled)
     return std::nullopt;
   return !followedBy;
 }

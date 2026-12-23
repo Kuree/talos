@@ -143,6 +143,16 @@ LogicalResult ConcurrentAssertionLowering::lowerWindowSequence() {
   return success();
 }
 
+size_t ConcurrentAssertionLowering::getAutomatonCount(size_t state,
+                                                      int outcome) const {
+  if (!actionControlled)
+    return state;
+  size_t lane = outcome == PropertyAutomaton::kPass          ? 0
+                : outcome == PropertyAutomaton::kVacuousPass ? 1
+                                                             : 2;
+  return lane * automaton->states.size() + state;
+}
+
 LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
   endStrengthSource = property;
   if (failed(outlineEndOfSimulationReports({}, 0, 0, std::nullopt, true,
@@ -406,14 +416,22 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
           actorBuilder, at, sim::RefType::get(function.getContext(), stateType),
           integerIn(0));
     };
-    Value passes = resultSlot(), vacuousPasses = resultSlot(),
-          fails = resultSlot();
-    for (Value slot : {passes, vacuousPasses, fails})
+    Value passes = resultSlot(), fails = resultSlot();
+    for (Value slot : {passes, fails})
       storeIn(integerIn(0), slot);
+    size_t numStates = automaton->states.size();
     for (auto [index, state] : llvm::enumerate(automaton->states)) {
-      Value count = loadIn(entry.getArgument(countIndices[index]));
+      SmallVector<Value, 3> counts;
+      for (size_t count = index; count < countIndices.size();
+           count += numStates)
+        counts.push_back(loadIn(entry.getArgument(countIndices[count])));
+      auto moveTo = [&](size_t target) {
+        for (auto [lane, count] : llvm::enumerate(counts))
+          addIn(count,
+                entry.getArgument(nextCountIndices[lane * numStates + target]));
+      };
       if (state.abortRoot < 0) {
-        addIn(count, entry.getArgument(nextCountIndices[index]));
+        moveTo(index);
         continue;
       }
       Block *next = newBlock();
@@ -434,20 +452,22 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
         } else {
           actorBuilder.setInsertionPointToEnd(block);
           int target = node.whenFalse;
-          Value result =
-              target >= 0 ? entry.getArgument(nextCountIndices[target])
-              : target == PropertyAutomaton::kPass        ? passes
-              : target == PropertyAutomaton::kVacuousPass ? vacuousPasses
-                                                          : fails;
-          addIn(count, result);
+          if (target >= 0)
+            moveTo(target);
+          else
+            addIn(counts[getAutomatonCount(0, target) / numStates],
+                  target == PropertyAutomaton::kFail ? fails : passes);
           cf::BranchOp::create(actorBuilder, at, next);
         }
         return block;
       };
       Block *branch = blockOf(blockOf, state.abortRoot);
       actorBuilder.setInsertionPointToEnd(current);
+      Value anyCount = counts.front();
+      for (Value count : ArrayRef<Value>(counts).drop_front())
+        anyCount = arith::OrIOp::create(actorBuilder, at, anyCount, count);
       Value live = arith::CmpIOp::create(
-          actorBuilder, at, arith::CmpIPredicate::ne, count, integerIn(0));
+          actorBuilder, at, arith::CmpIPredicate::ne, anyCount, integerIn(0));
       cf::CondBranchOp::create(actorBuilder, at, live, branch, ValueRange{},
                                next, ValueRange{});
       current = next;
@@ -455,12 +475,7 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
     }
     for (auto [old, next] : llvm::zip_equal(countIndices, nextCountIndices))
       storeIn(loadIn(entry.getArgument(next)), entry.getArgument(old));
-    Value actionState;
-    if (actionControlled)
-      actionState = sim::SimAssertionActionStateOp::create(
-          actorBuilder, at, actorBuilder.getI32Type(), entry.getArgument(0),
-          assertionControlID);
-    auto reportAll = [&](Value slot, bool passed, bool vacuous) {
+    auto reportAll = [&](Value slot, bool passed) {
       std::optional<ReportCallback> &report = passed ? passReport : failReport;
       if (!report)
         return;
@@ -469,20 +484,6 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
       Block *next = newBlock();
       Value remaining = loop->addArgument(stateType, at);
       Value count = loadIn(slot);
-      if (actionState) {
-        int32_t mask = passed ? (vacuous ? 2 : 1) : 4;
-        auto constant = [&](int32_t value) -> Value {
-          return arith::ConstantOp::create(
-              actorBuilder, at, actorBuilder.getI32Type(),
-              actorBuilder.getI32IntegerAttr(value));
-        };
-        Value selected = arith::AndIOp::create(actorBuilder, at, actionState,
-                                               constant(mask));
-        Value permitted = arith::CmpIOp::create(
-            actorBuilder, at, arith::CmpIPredicate::ne, selected, constant(0));
-        count = arith::SelectOp::create(actorBuilder, at, permitted, count,
-                                        integerIn(0));
-      }
       cf::BranchOp::create(actorBuilder, at, loop, ValueRange{count});
       actorBuilder.setInsertionPointToEnd(loop);
       Value more = arith::CmpIOp::create(
@@ -506,17 +507,19 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
       current = next;
       actorBuilder.setInsertionPointToEnd(current);
     };
-    reportAll(passes, true, false);
-    reportAll(vacuousPasses, true, true);
-    reportAll(fails, false, false);
+    reportAll(passes, true);
+    reportAll(fails, false);
     // The end-of-run counts follow the attempts that moved.
     actorBuilder.setInsertionPointToEnd(current);
     Value atEndPass = integerIn(0), atEndFail = integerIn(0);
     for (auto [state, description] : llvm::enumerate(automaton->states)) {
-      Value &total = description.passesAtEnd ? atEndPass : atEndFail;
-      total =
-          arith::AddIOp::create(actorBuilder, at, total,
-                                loadIn(entry.getArgument(countIndices[state])));
+      int outcome = description.atEnd;
+      Value &total =
+          outcome == PropertyAutomaton::kFail ? atEndFail : atEndPass;
+      total = arith::AddIOp::create(
+          actorBuilder, at, total,
+          loadIn(entry.getArgument(
+              countIndices[getAutomatonCount(state, outcome)])));
     }
     sim::SimRefStoreOp::create(actorBuilder, at, atEndPass,
                                entry.getArgument(passAtEndIndex));
@@ -584,19 +587,36 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
       arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                 builder.getBoolAttr(true)),
       attemptEnabled);
-  addTo(automatonCounts.front(),
-        arith::SelectOp::create(builder, location, starts, integer(1), zero));
+  // An action-control change leaves an executing attempt unaffected (20.11), so
+  // each attempt takes the action state of the tick it starts on.
+  size_t numStates = automaton->states.size();
+  for (int outcome : {PropertyAutomaton::kPass, PropertyAutomaton::kVacuousPass,
+                      PropertyAutomaton::kFail}) {
+    Value counted = gateActionResult(
+        starts, actionState, outcome != PropertyAutomaton::kFail,
+        outcome == PropertyAutomaton::kVacuousPass);
+    addTo(
+        automatonCounts[getAutomatonCount(0, outcome)],
+        arith::SelectOp::create(builder, location, counted, integer(1), zero));
+    if (!actionControlled)
+      break;
+  }
   for (Value next : automatonNextCounts)
     store(zero, next);
   Value passes = automatonRef();
-  Value vacuousPasses = automatonRef();
   Value fails = automatonRef();
 
   // Step each state with attempts: one decision per atom it depends on.
   for (auto [index, state] : llvm::enumerate(automaton->states)) {
-    Value count = load(automatonCounts[index]);
-    Value live = arith::CmpIOp::create(builder, location,
-                                       arith::CmpIPredicate::ne, count, zero);
+    SmallVector<Value, 3> counts;
+    for (size_t count = index; count < automatonCounts.size();
+         count += numStates)
+      counts.push_back(load(automatonCounts[count]));
+    Value anyCount = counts.front();
+    for (Value count : ArrayRef<Value>(counts).drop_front())
+      anyCount = arith::OrIOp::create(builder, location, anyCount, count);
+    Value live = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ne, anyCount, zero);
     Block *done = unit.addBlock();
     DenseMap<int, Block *> nodeBlocks;
     std::function<Block *(int)> blockOf = [&](int node) -> Block * {
@@ -615,12 +635,13 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
         return block;
       }
       unit.setCurrent(block);
-      Value target =
-          decision.whenFalse >= 0 ? automatonNextCounts[decision.whenFalse]
-          : decision.whenFalse == PropertyAutomaton::kPass ? passes
-          : decision.whenFalse == PropertyAutomaton::kFail ? fails
-                                                           : vacuousPasses;
-      addTo(target, count);
+      int target = decision.whenFalse;
+      if (target >= 0)
+        for (auto [lane, count] : llvm::enumerate(counts))
+          addTo(automatonNextCounts[lane * numStates + target], count);
+      else
+        addTo(target == PropertyAutomaton::kFail ? fails : passes,
+              counts[getAutomatonCount(0, target) / numStates]);
       cf::BranchOp::create(builder, location, done);
       return block;
     };
@@ -638,9 +659,11 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
   // What the attempts still live would report if the run ended here.
   Value atEndPass = zero, atEndFail = zero;
   for (auto [index, state] : llvm::enumerate(automaton->states)) {
-    Value &total = state.passesAtEnd ? atEndPass : atEndFail;
-    total = arith::AddIOp::create(builder, location, total,
-                                  load(automatonCounts[index]));
+    Value &total =
+        state.atEnd == PropertyAutomaton::kFail ? atEndFail : atEndPass;
+    total = arith::AddIOp::create(
+        builder, location, total,
+        load(automatonCounts[getAutomatonCount(index, state.atEnd)]));
   }
   Value wakeAbort;
   if (abortActivation) {
@@ -671,16 +694,11 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
 
   // Each attempt that finished on this letter reports once (16.14.1), and a
   // vacuous success is a success for a cover too (16.14.3).
-  auto reportAll = [&](Value counter, bool passed, bool vacuous) {
-    Value permitted = gateActionResult(
-        arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                  builder.getBoolAttr(true)),
-        actionState, passed, vacuous);
+  auto reportAll = [&](Value counter, bool passed) {
     Block *loop = unit.addBlock();
     Block *report = unit.addBlock();
     Block *after = unit.addBlock();
-    cf::CondBranchOp::create(builder, location, permitted, loop, ValueRange{},
-                             after, ValueRange{});
+    unit.emitBranch(loop);
     unit.setCurrent(loop);
     Value remaining = load(counter);
     cf::CondBranchOp::create(builder, location,
@@ -695,9 +713,8 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
     cf::BranchOp::create(builder, location, loop);
     unit.setCurrent(after);
   };
-  reportAll(passes, true, false);
-  reportAll(vacuousPasses, true, true);
-  reportAll(fails, false, false);
+  reportAll(passes, true);
+  reportAll(fails, false);
   cf::BranchOp::create(builder, location, wait);
   return success();
 }

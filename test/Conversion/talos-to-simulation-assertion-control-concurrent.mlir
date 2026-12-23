@@ -2,12 +2,12 @@
 // RUN: talos-opt %t/kill.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=KILL
 // RUN: talos-opt %t/kill.mlir '--lower-talos-to-sim=opt-level=3' -o /dev/null
 // RUN: talos-opt %t/kill.mlir '--lower-talos-to-sim=opt-level=3' '--encode-talos-sim-to-bytecode=vpi=off' -o /dev/null
-// RUN: not talos-opt %t/action.mlir '--lower-talos-to-sim=opt-level=0' 2>&1 | FileCheck %s --check-prefix=ACTION
+// RUN: talos-opt %t/action.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=ACTION
 
 // Kill invalidates live monitor state and queued reports through a per-target
 // generation. Action controls carry a start-time snapshot through fixed linear
-// monitors; a multicycle branching monitor must reject until each alternative
-// can retain the snapshot independently.
+// monitors. The property automaton runs a multicycle branching property, and
+// counts the attempts of each action class that starts enabled apart.
 
 //--- kill.mlir
 
@@ -135,4 +135,8 @@ module {
 // KILL: simulation.concurrent_report_kill_epoch
 // KILL: simulation.concurrent_kill_epoch_storage
 // KILL: simulation.concurrent_kill_epoch_check
-// ACTION: concurrent assertion action control currently requires a fixed bounded single-clock directive without expect, abort, multicycle locals, persistent state, branching nonoverlapped handoff, multicycle branching, or a vacuous branching-antecedent consequent
+// ACTION: %[[STATE:.*]] = simulation.assert.action_state
+// ACTION: arith.andi %[[STATE]], %c1_i32{{.*}} : i32
+// ACTION: arith.andi %[[STATE]], %c2_i32{{.*}} : i32
+// ACTION: arith.andi %[[STATE]], %c4_i32{{.*}} : i32
+// ACTION-NOT: simulation.assert.action_state

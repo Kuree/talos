@@ -42,8 +42,8 @@ struct PropertyAutomaton {
     /// Asynchronous transition over the sample for one simulation time step.
     /// A negative root means there is no active asynchronous condition.
     int abortRoot;
-    /// The result of an attempt still in this state when the run ends.
-    bool passesAtEnd;
+    /// The outcome of an attempt still in this state when the run ends.
+    int atEnd;
   };
 
   llvm::SmallVector<mlir::Operation *> atoms;
@@ -58,11 +58,13 @@ struct PropertyAutomaton {
 bool needsPropertyAutomaton(mlir::Operation *property);
 
 /// Compile `property`. Sequences used directly as properties are strong when
-/// `strongSequences`, per IEEE 1800-2023 16.12.2. `sameClock` tells whether a
-/// nested clocking event is the clock of the assertion.
-mlir::FailureOr<PropertyAutomaton> compilePropertyAutomaton(
-    mlir::Operation *property, bool strongSequences,
-    llvm::function_ref<bool(mlir::Operation *)> sameClock);
+/// `strongSequences`, per IEEE 1800-2023 16.12.2. A vacuous pass is an outcome
+/// of its own only with `classifyVacuity`. `sameClock` tells whether a nested
+/// clocking event is the clock of the assertion.
+mlir::FailureOr<PropertyAutomaton>
+compilePropertyAutomaton(mlir::Operation *property, bool strongSequences,
+                         bool classifyVacuity,
+                         llvm::function_ref<bool(mlir::Operation *)> sameClock);
 
 } // namespace talos::simlowering
 

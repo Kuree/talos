@@ -114,9 +114,10 @@ struct Formula {
 
 class Compiler {
 public:
-  Compiler(bool strongSequences,
+  Compiler(bool strongSequences, bool classifyVacuity,
            llvm::function_ref<bool(Operation *)> sameClock)
-      : strongSequences(strongSequences), sameClock(sameClock) {
+      : strongSequences(strongSequences), classifyVacuity(classifyVacuity),
+        sameClock(sameClock) {
     failRegex = internRegex({RK::Fail});
     emptyRegex = internRegex({RK::Empty});
     anyRegex = internRegex({RK::Any});
@@ -128,7 +129,7 @@ public:
   FailureOr<PropertyAutomaton> compile(Operation *property);
 
 private:
-  bool strongSequences;
+  bool strongSequences, classifyVacuity;
   llvm::function_ref<bool(Operation *)> sameClock;
   bool invalid = false;
 
@@ -736,44 +737,50 @@ private:
   }
 
   /// F.5.3: an attempt still pending when the word ends holds unless a strong
-  /// operator still needs a letter.
-  bool passesAtEnd(int formula, llvm::DenseSet<int> &calls) {
+  /// operator still needs a letter. It is vacuous when no operand has had the
+  /// chance to be nonvacuous (16.14.8): no end point of an antecedent, no
+  /// further clock event for nexttime. A result that an operand has already
+  /// reached stands in the enclosing And. Returns pass, vacuous or fail.
+  int decideAtEnd(int formula) {
     const Formula &f = formulas[formula];
     switch (f.kind) {
     case FK::PassVacuous:
     case FK::Pass:
-      return true;
     case FK::Fail:
-      return false;
+      return formula;
     case FK::Sequence:
+      return f.b == 0 ? pass : fail;
     case FK::Next:
     case FK::Await:
-      return f.b == 0;
+      return f.b == 0 ? vacuous : fail;
+    case FK::SEventually:
+      return fail;
+    case FK::Until:
+      return (f.c & 1) == 0 ? vacuous : fail;
+    case FK::And: {
+      SmallVector<int> parts;
+      for (int operand : f.operands)
+        parts.push_back(decideAtEnd(operand));
+      return fAnd(parts);
+    }
+    case FK::Or: {
+      SmallVector<int> parts;
+      for (int operand : f.operands)
+        parts.push_back(decideAtEnd(operand));
+      return fOr(parts);
+    }
+    case FK::Not:
+      return fNot(decideAtEnd(f.a));
+    case FK::Abort:
+      return decideAtEnd(f.b);
     case FK::Trigger:
     case FK::Always:
-      return true;
-    case FK::SEventually:
-      return false;
-    case FK::And:
-      return llvm::all_of(f.operands, [&](int operand) {
-        return passesAtEnd(operand, calls);
-      });
-    case FK::Or:
-      return llvm::any_of(f.operands, [&](int operand) {
-        return passesAtEnd(operand, calls);
-      });
-    case FK::Not:
-      return !passesAtEnd(f.a, calls);
-    case FK::Until:
-      return (f.c & 1) == 0;
+    // No attempt waits in a property that has not seen its first letter.
     case FK::If:
-      return passesAtEnd(f.b, calls) && passesAtEnd(f.c, calls);
-    case FK::Abort:
-      return passesAtEnd(f.b, calls);
     case FK::Call:
-      return !calls.insert(f.a).second || passesAtEnd(callBodies[f.a], calls);
+      return vacuous;
     }
-    return true;
+    return vacuous;
   }
 
   void collectRegexAtoms(int regex, llvm::DenseSet<int> &seen,
@@ -1329,7 +1336,7 @@ static void minimizeStates(PropertyAutomaton &automaton) {
         nodes.push_back(node);
       return merged[index] = found->second;
     };
-    std::map<std::tuple<int, int, int, bool>, int> classIds;
+    std::map<std::tuple<int, int, int, int>, int> classIds;
     SmallVector<int> refined;
     SmallVector<PropertyAutomaton::State> states;
     for (auto [index, state] : llvm::enumerate(automaton.states)) {
@@ -1337,10 +1344,10 @@ static void minimizeStates(PropertyAutomaton &automaton) {
       next.root = rebuild(rebuild, state.root);
       if (state.abortRoot >= 0)
         next.abortRoot = rebuild(rebuild, state.abortRoot);
-      auto [found, inserted] = classIds.try_emplace(
-          std::make_tuple(classes[index], next.root, next.abortRoot,
-                          next.passesAtEnd),
-          states.size());
+      auto [found, inserted] =
+          classIds.try_emplace(std::make_tuple(classes[index], next.root,
+                                               next.abortRoot, next.atEnd),
+                               states.size());
       if (inserted)
         states.push_back(next);
       refined.push_back(found->second);
@@ -1375,7 +1382,8 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
     if (formula == pass)
       return PropertyAutomaton::kPass;
     if (formula == vacuous)
-      return PropertyAutomaton::kVacuousPass;
+      return classifyVacuity ? PropertyAutomaton::kVacuousPass
+                             : PropertyAutomaton::kPass;
     if (formula == fail)
       return PropertyAutomaton::kFail;
     auto [found, inserted] = stateIds.try_emplace(formula, stateIds.size());
@@ -1385,8 +1393,7 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
   };
   // A property with a constant result decides each attempt on its first letter.
   if (int target = targetOf(*initial); target < 0)
-    result.states.push_back(
-        {internNode(-1, target, 0), -1, target != PropertyAutomaton::kFail});
+    result.states.push_back({internNode(-1, target, 0), -1, target});
 
   result.asyncAtoms = asyncAtoms;
 
@@ -1431,8 +1438,7 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
       abortRoot = buildDecisions(activeAborts, [&](const Valuation &letter) {
         return fire(formula, letter);
       });
-    llvm::DenseSet<int> calls;
-    result.states.push_back({root, abortRoot, passesAtEnd(formula, calls)});
+    result.states.push_back({root, abortRoot, targetOf(decideAtEnd(formula))});
     if (invalid)
       return failure();
   }
@@ -1636,10 +1642,12 @@ bool needsPropertyAutomaton(Operation *property) {
   return needsAutomatonAtRoot(property, active);
 }
 
-FailureOr<PropertyAutomaton> compilePropertyAutomaton(
-    Operation *property, bool strongSequences,
-    llvm::function_ref<bool(Operation *)> sameClock) {
-  return Compiler(strongSequences, sameClock).compile(property);
+FailureOr<PropertyAutomaton>
+compilePropertyAutomaton(Operation *property, bool strongSequences,
+                         bool classifyVacuity,
+                         llvm::function_ref<bool(Operation *)> sameClock) {
+  return Compiler(strongSequences, classifyVacuity, sameClock)
+      .compile(property);
 }
 
 } // namespace talos::simlowering

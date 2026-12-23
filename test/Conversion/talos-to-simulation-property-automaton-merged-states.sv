@@ -5,7 +5,7 @@
 // the property was written, share one: `b or b` is `b`, and the bounds of the
 // `within` do not change what is left to match.
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK-COUNT-86: simulation.ref.alloc
+// CHECK-COUNT-84: simulation.ref.alloc
 // CHECK-NOT: simulation.ref.alloc
 // CHECK: simulation.assert.sampled_read
 module top(input bit clk, a, b, c, rst);

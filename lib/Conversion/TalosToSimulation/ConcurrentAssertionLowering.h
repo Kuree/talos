@@ -424,6 +424,10 @@ private:
   mlir::SmallVector<mlir::Value, 4> fixedStateStorages;
   mlir::Value windowLive;
   mlir::SmallVector<mlir::SmallVector<mlir::Value>> windowHistories;
+  // The live attempts of each automaton state. Under assertion action control
+  // (IEEE 1800-2023 20.11) three lanes follow each other, which count the
+  // attempts that started while a nonvacuous pass, a vacuous pass and a failure
+  // executed their action.
   mlir::SmallVector<mlir::Value> automatonCounts, automatonNextCounts;
   mlir::Value automatonPassesAtEnd, automatonFailsAtEnd;
   mlir::Value initialDisable;
@@ -442,6 +446,10 @@ private:
 
   mlir::Value countNewAttempt(mlir::Value enabled);
   mlir::Value automatonRef();
+  unsigned getAutomatonLanes() const { return actionControlled ? 3 : 1; }
+  /// The index in automatonCounts of the attempts in `state` that `outcome`
+  /// reports.
+  size_t getAutomatonCount(size_t state, int outcome) const;
   void guardReactiveCallback(sim::SimFuncOp evaluator,
                              mlir::SmallVectorImpl<mlir::Value> &captures,
                              mlir::Location callbackLocation,

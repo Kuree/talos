@@ -3236,20 +3236,35 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
       monitorResumeRegion, readsEndPoint ? sim::EventRegion::PostObserved
                                          : sim::EventRegion::Observed);
   // The bounded monitor stays the first choice for every property it accepts,
-  // so its cost and behavior do not change. A candidate it rejects, with nothing
-  // of it kept, runs through the automaton. If that rejects it too, the monitor's
-  // diagnostics stand.
+  // so its cost and behavior do not change. A candidate it rejects, with
+  // nothing of it kept, runs through the automaton. If that rejects it too, the
+  // monitor's diagnostics stand. Under assertion action control every property
+  // is a candidate, as the automaton keeps the action state of each attempt,
+  // and it comes first where the vacuity at the end of the run depends on the
+  // operator.
   SmallVector<Operation *> children = getChildren(op);
   size_t propertyIndex =
       static_cast<size_t>(op.getHasDefaultDisable()) +
       static_cast<size_t>(op.getHasContextualClock().value_or(false)) +
       static_cast<size_t>(static_cast<bool>(op.getDefaultClockingSymbolAttr()));
+  bool actionControlled =
+      sim::has<sim::metadata::AssertionActionControlled>(op);
   if (propertyIndex >= children.size() ||
       op.getIsProcedural().value_or(false) ||
       op.getAssertionKind() == semantic::SVAssertionKind::Expect ||
       op.getAssertionKind() == semantic::SVAssertionKind::CoverSequence ||
-      !needsPropertyAutomaton(children[propertyIndex]))
+      (!needsPropertyAutomaton(children[propertyIndex]) && !actionControlled))
     return lowerConcurrentAssertionImpl(op, /*useAutomaton=*/false);
+  bool automatonFirst =
+      actionControlled &&
+      children[propertyIndex]
+          ->walk([](semantic::SVUnaryAssertionExprOp unary) {
+            return unary.getOperatorKind() ==
+                           semantic::SVAssertionUnaryOperator::Not
+                       ? WalkResult::advance()
+                       : WalkResult::interrupt();
+          })
+          .wasInterrupted();
 
   Block *startBlock = builder.getInsertionBlock();
   Operation *lastInBlock = startBlock->empty() ? nullptr : &startBlock->back();
@@ -3264,9 +3279,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
   SmallVector<std::pair<Location, std::string>> boundedErrors;
   {
     CapturedDiagnostics captured(op.getContext());
-    if (succeeded(lowerConcurrentAssertionImpl(op, /*useAutomaton=*/false)))
+    if (succeeded(lowerConcurrentAssertionImpl(op, automatonFirst)))
       return success();
-    boundedErrors = std::move(captured.errors);
+    if (!automatonFirst)
+      boundedErrors = std::move(captured.errors);
   }
 
   // Everything the failed attempt built: blocks, the tail of the block it
@@ -3304,8 +3320,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
 
   {
     CapturedDiagnostics captured(op.getContext());
-    if (succeeded(lowerConcurrentAssertionImpl(op, /*useAutomaton=*/true)))
+    if (succeeded(lowerConcurrentAssertionImpl(op, !automatonFirst)))
       return success();
+    if (automatonFirst)
+      boundedErrors = std::move(captured.errors);
   }
   for (const auto &[at, message] : boundedErrors)
     emitError(at) << message;
@@ -3371,6 +3389,7 @@ LogicalResult ConcurrentAssertionLowering::classifyStatement() {
           children[propertyIndex],
           op.getAssertionKind() != semantic::SVAssertionKind::Assert &&
               op.getAssertionKind() != semantic::SVAssertionKind::Assume,
+          sim::has<sim::metadata::AssertionActionControlled>(op),
           [&](Operation *nestedClock) {
             return nestedClock == assertionClock ||
                    areEquivalentDirectClocks(nestedClock, assertionClock);
