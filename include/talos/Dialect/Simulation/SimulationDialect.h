@@ -782,6 +782,7 @@ using VpiPrimitiveDelayCorners =
 using VpiPrimitiveDelayWritePolicy =
     TalosSimulationDialect::VpiPrimitiveDelayWritePolicyAttrHelper;
 using BasicTimingCheck = TalosSimulationDialect::BasicTimingCheckAttrHelper;
+using StoredParameter = TalosSimulationDialect::StoredParameterAttrHelper;
 using VpiTimingCheckLimits =
     TalosSimulationDialect::VpiTimingCheckLimitsAttrHelper;
 using VpiTimingCheckLimitCorners =

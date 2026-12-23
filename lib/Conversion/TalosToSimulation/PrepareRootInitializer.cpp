@@ -41,17 +41,23 @@ void DesignPreparation::fillRootInitializer() {
   // Design variable and static class-property initializers are zero-time
   // private functions. Run all of them before creating any process so initial
   // blocks observe fully initialized static state.
-  for (PreparedUnit &unit : units) {
+  auto initialize = [&](PreparedUnit &unit) -> LogicalResult {
+    // VPI would show the storage as a variable, not as a parameter (37.28).
+    if (preserveVPIMethodBindings &&
+        sim::has<sim::metadata::StoredParameter>(unit.source))
+      return emitError(getSemanticLocation(unit.source))
+             << "a parameter of a dynamic array, queue or associative array "
+                "type is not supported with VPI access; use --vpi=off";
     auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(unit.source);
     bool initializer = isa<semantic::SVVariableSymbolOp>(unit.source) ||
                        (property && property.getLifetime() ==
                                         semantic::SVVariableLifetime::Static);
     if (!initializer)
-      continue;
+      return success();
     FailureOr<SmallVector<Value>> operands =
         materializeRootOperands(unit, rootBuilder, simContext);
     if (failed(operands))
-      return abort();
+      return failure();
     Value initializationActivation =
         sim::SimRandomInitializationEnterOp::create(
             rootBuilder, unit.function.getLoc(), simContext,
@@ -63,7 +69,22 @@ void DesignPreparation::fillRootInitializer() {
     sim::SimRandomInitializationLeaveOp::create(
         rootBuilder, unit.function.getLoc(), simContext,
         initializationActivation);
-  }
+    return success();
+  };
+  // A parameter is a constant, so its value is there for every initializer,
+  // also for those of the parameters that read it.
+  SmallVector<std::pair<int64_t, PreparedUnit *>> parameters;
+  SmallVector<PreparedUnit *> others;
+  for (PreparedUnit &unit : units)
+    if (auto order = sim::get<sim::metadata::StoredParameter>(unit.source))
+      parameters.emplace_back(order.getInt(), &unit);
+    else
+      others.push_back(&unit);
+  llvm::sort(parameters, llvm::less_first());
+  for (PreparedUnit *unit : llvm::concat<PreparedUnit *>(
+           llvm::make_second_range(parameters), others))
+    if (failed(initialize(*unit)))
+      return abort();
 
   // Until its first delayed update, a net driver with a delay, or one of a net
   // with a delay, has an unknown output. IEEE 1800-2023 6.7.1 gives a net the

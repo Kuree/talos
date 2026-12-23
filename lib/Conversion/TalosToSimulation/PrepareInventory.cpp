@@ -296,6 +296,199 @@ private:
 
 } // namespace
 
+/// Whether a value of `type` is or has a dynamic array, a queue or an
+/// associative array.
+static bool holdsContainer(Type type) {
+  if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(type))
+    return true;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return holdsContainer(array.getElementType());
+  if (!isa<sim::UnpackedStructType, sim::UnpackedUnionType>(type))
+    return false;
+  for (unsigned index = 0, count = sim::getAggregateNumElements(type);
+       index != count; ++index)
+    if (holdsContainer(sim::getAggregateElementType(type, index)))
+      return true;
+  return false;
+}
+
+/// Orders `parameters` so that each comes after those that its value reads,
+/// also through the functions that it calls.
+static LogicalResult
+orderStoredParameters(ModuleOp module,
+                      SmallVector<semantic::SVParameterSymbolOp> &parameters) {
+  // Symbol names are unique in the module.
+  llvm::DenseMap<StringAttr, Operation *> symbols;
+  for (semantic::SVParameterSymbolOp parameter : parameters)
+    symbols[parameter.getSymNameAttr()] = parameter;
+  module.walk([&](semantic::SVSubroutineSymbolOp subroutine) {
+    if (!subroutine->getParentOfType<semantic::SVDefinitionSymbolOp>())
+      symbols[subroutine.getSymNameAttr()] = subroutine;
+  });
+
+  llvm::DenseMap<Operation *, SmallVector<Operation *>> reads;
+  for (semantic::SVParameterSymbolOp parameter : parameters) {
+    llvm::SetVector<Operation *> targets;
+    auto collect = [&](Operation *root) {
+      return root->walk([&](Operation *operation) {
+        auto reference =
+            operation->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+        if (!reference)
+          return WalkResult::advance();
+        if (Operation *target = symbols.lookup(reference.getLeafReference()))
+          targets.insert(target);
+        else if (auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
+                 call && !call.getIsSystemCall()) {
+          emitError(getSemanticLocation(call))
+              << "the function is not available for the value of parameter '"
+              << parameter.getName().value_or("") << "' of a dynamic type";
+          return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+      });
+    };
+    // The elaborated value, not the form in the source.
+    if (collect(getChildren(parameter).front()).wasInterrupted())
+      return failure();
+    for (size_t index = 0; index != targets.size(); ++index)
+      if (isa<semantic::SVSubroutineSymbolOp>(targets[index]) &&
+          collect(targets[index]).wasInterrupted())
+        return failure();
+    for (Operation *target : targets)
+      if (isa<semantic::SVParameterSymbolOp>(target))
+        reads[parameter].push_back(target);
+  }
+
+  SmallVector<semantic::SVParameterSymbolOp> ordered;
+  enum class State { Unvisited, Open, Placed };
+  llvm::DenseMap<Operation *, State> states;
+  for (semantic::SVParameterSymbolOp root : parameters) {
+    if (states.lookup(root) == State::Placed)
+      continue;
+    // Each open parameter with the number of its reads already followed.
+    SmallVector<std::pair<Operation *, size_t>> open{{root, 0}};
+    states[root] = State::Open;
+    while (!open.empty()) {
+      auto &[parameter, next] = open.back();
+      ArrayRef<Operation *> targets = reads[parameter];
+      if (next == targets.size()) {
+        states[parameter] = State::Placed;
+        ordered.push_back(cast<semantic::SVParameterSymbolOp>(parameter));
+        open.pop_back();
+        continue;
+      }
+      Operation *target = targets[next++];
+      State &state = states[target];
+      if (state == State::Open)
+        return emitError(getSemanticLocation(target))
+               << "the value of parameter '"
+               << cast<semantic::SVParameterSymbolOp>(target)
+                      .getName()
+                      .value_or("")
+               << "' depends on itself";
+      if (state == State::Placed)
+        continue;
+      state = State::Open;
+      open.push_back({target, 0});
+    }
+  }
+  parameters = std::move(ordered);
+  return success();
+}
+
+/// A parameter has the type that it specifies (IEEE 1800-2023 6.20.2), which
+/// can be a dynamic array, a queue or an associative array. Such a value lives
+/// in storage, so the parameter becomes a static constant with its elaborated
+/// expression as the initializer. The expression is constant: it reads no
+/// other storage and its functions have no side effects (13.4.3). A parameter
+/// that only elaboration reads stays as it is.
+static LogicalResult storeContainerParameters(ModuleOp module) {
+  SmallVector<semantic::SVParameterSymbolOp> parameters;
+  WalkResult result = module.walk([&](semantic::SVParameterSymbolOp parameter) {
+    if (parameter->getParentOfType<semantic::SVDefinitionSymbolOp>())
+      return WalkResult::advance();
+    auto type = parameter->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type ||
+        !isa<semantic::DynArrayType, semantic::QueueType,
+             semantic::AssocArrayType, semantic::SourceAggregateType,
+             semantic::RangedUnpackedArrayType, semantic::UnpackedArrayType>(
+            type.getValue()))
+      return WalkResult::advance();
+    FailureOr<Type> normalized = getNormalizedSemanticType(parameter);
+    if (failed(normalized))
+      return WalkResult::interrupt();
+    if (holdsContainer(*normalized))
+      parameters.push_back(parameter);
+    return WalkResult::advance();
+  });
+  if (result.wasInterrupted())
+    return failure();
+  if (parameters.empty())
+    return success();
+
+  // The parameters that run-time code reads, and those that their expressions
+  // read in turn.
+  llvm::DenseMap<StringAttr, semantic::SVParameterSymbolOp> candidates;
+  for (semantic::SVParameterSymbolOp parameter : parameters)
+    candidates[parameter.getSymNameAttr()] = parameter;
+  llvm::DenseMap<Operation *, SmallVector<Operation *>> readByParameter;
+  llvm::SetVector<Operation *> stored;
+  module.walk([&](Operation *operation) {
+    auto reference =
+        operation->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    if (!reference)
+      return;
+    Operation *target = candidates.lookup(reference.getLeafReference());
+    if (!target)
+      return;
+    if (auto reader =
+            operation->getParentOfType<semantic::SVParameterSymbolOp>())
+      readByParameter[reader].push_back(target);
+    else
+      stored.insert(target);
+  });
+  for (size_t index = 0; index != stored.size(); ++index)
+    for (Operation *target : readByParameter.lookup(stored[index]))
+      stored.insert(target);
+  llvm::erase_if(parameters, [&](semantic::SVParameterSymbolOp parameter) {
+    return !stored.contains(parameter);
+  });
+
+  for (semantic::SVParameterSymbolOp parameter : parameters) {
+    SmallVector<Operation *> children = getChildren(parameter);
+    // The elaborated value comes before the form in the source.
+    if (children.empty() || !children.front()->hasAttr("semantic_type"))
+      return emitError(getSemanticLocation(parameter))
+             << "parameter of a dynamic type has no elaborated expression";
+  }
+  if (failed(orderStoredParameters(module, parameters)))
+    return failure();
+
+  for (auto [order, parameter] : llvm::enumerate(parameters)) {
+    SmallVector<Operation *> children = getChildren(parameter);
+    OperationState state(parameter.getLoc(),
+                         semantic::SVVariableSymbolOp::getOperationName());
+    NamedAttrList attributes(parameter->getAttrs());
+    for (StringRef name :
+         {"constant_value", "is_local_param", "has_explicit_range"})
+      attributes.erase(name);
+    state.addAttributes(attributes.getAttrs());
+    Block *body = new Block;
+    state.addRegion()->push_back(body);
+    children.front()->moveBefore(body, body->end());
+    auto variable =
+        cast<semantic::SVVariableSymbolOp>(Operation::create(state));
+    variable.setLifetime(semantic::SVVariableLifetime::Static);
+    variable.setIsConst(true);
+    sim::set<sim::metadata::StoredParameter>(
+        variable, Builder(module.getContext()).getI64IntegerAttr(order));
+    parameter->getBlock()->getOperations().insert(parameter->getIterator(),
+                                                  variable);
+    parameter.erase();
+  }
+  return success();
+}
+
 void SemanticInventory::run() {
   // The assertion declaration bodies and the primitive delays stay out of
   // this pass, which puts them back at its end.
@@ -326,7 +519,8 @@ void SemanticInventory::run() {
     signalPassFailure();
     return;
   }
-  if (failed(expandModportExpressions(module))) {
+  if (failed(expandModportExpressions(module)) ||
+      failed(storeContainerParameters(module))) {
     signalPassFailure();
     return;
   }

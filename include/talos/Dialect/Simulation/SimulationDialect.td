@@ -717,6 +717,10 @@ def TalosSimulationDialect : Dialect {
     "::mlir::IntegerAttr":$vpi_primitive_delay_write_policy,
     // A source timing check whose operands and limits can be lowered.
     "::mlir::UnitAttr":$basic_timing_check,
+    // On a semantic variable: it stores a parameter, whose value every other
+    // static initializer may read. Its place among the stored parameters,
+    // which comes after that of each one that its own value reads.
+    "::mlir::IntegerAttr":$stored_parameter,
     // A timing check's effective limits in design-precision ticks.
     "::mlir::DenseI64ArrayAttr":$vpi_timing_check_limits,
     // A timing check's active corner index followed by its min, typ, and max limits.
