@@ -3236,12 +3236,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
       monitorResumeRegion, readsEndPoint ? sim::EventRegion::PostObserved
                                          : sim::EventRegion::Observed);
   // The bounded monitor stays the first choice for every property it accepts,
-  // so its cost and behavior do not change. A candidate it rejects, with
-  // nothing of it kept, runs through the automaton. If that rejects it too, the
-  // monitor's diagnostics stand. Under assertion action control every property
-  // is a candidate, as the automaton keeps the action state of each attempt,
-  // and it comes first where the vacuity at the end of the run depends on the
-  // operator.
+  // so its cost and behavior do not change. One it rejects, with nothing of it
+  // kept, runs through the automaton. If that rejects it too, the monitor's
+  // diagnostics stand. Under assertion action control the automaton comes first
+  // where the vacuity at the end of the run depends on the operator.
   SmallVector<Operation *> children = getChildren(op);
   size_t propertyIndex =
       static_cast<size_t>(op.getHasDefaultDisable()) +
@@ -3252,8 +3250,7 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
   if (propertyIndex >= children.size() ||
       op.getIsProcedural().value_or(false) ||
       op.getAssertionKind() == semantic::SVAssertionKind::Expect ||
-      op.getAssertionKind() == semantic::SVAssertionKind::CoverSequence ||
-      (!needsPropertyAutomaton(children[propertyIndex]) && !actionControlled))
+      op.getAssertionKind() == semantic::SVAssertionKind::CoverSequence)
     return lowerConcurrentAssertionImpl(op, /*useAutomaton=*/false);
   bool automatonFirst =
       actionControlled &&

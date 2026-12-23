@@ -1,8 +1,11 @@
 // RUN: %split-file %s %t
-// RUN: not talos-opt %t/nested.mlir '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=STRENGTH
-// RUN: not talos-opt %t/and-composed.mlir '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=STRENGTH
+// RUN: talos-opt %t/nested.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+// RUN: talos-opt %t/and-composed.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=COVER
 
-// STRENGTH: error: branching implication/followed-by consequents with mixed or phase-sensitive intrinsic temporal strength require per-progress end-of-simulation completion metadata
+// The bounded monitor refuses these properties, so the automaton runs them.
+
+// CHECK: simulation.code_unit.decl {{.*}}.$concurrent_eos.{{[0-9]+}}.fail.automaton_fail
+// COVER: simulation.code_unit.decl {{.*}}.$observer.{{[0-9]+}}.primary
 
 //--- nested.mlir
 

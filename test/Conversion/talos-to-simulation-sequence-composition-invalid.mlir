@@ -4,7 +4,7 @@
 // RUN: not talos-opt %t/match-item.mlir '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=MATCH
 // RUN: not talos-opt %t/first-match-item.mlir '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=FIRST-MATCH
 // RUN: not talos-opt %t/repeated-first-match.mlir '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=REPEATED-FIRST-MATCH
-// RUN: not talos-opt %t/nested-persistent-first-match.mlir '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s --check-prefix=NESTED-PERSISTENT-FIRST-MATCH
+// RUN: talos-opt %t/nested-persistent-first-match.mlir '--lower-talos-to-sim=opt-level=0' | FileCheck %s --check-prefix=NESTED-PERSISTENT-FIRST-MATCH
 
 // COVER: simulation.func private @[[COVER_ACTION:[^(]+]](
 // COVER-SAME: schedule.concurrent_report
@@ -15,7 +15,7 @@
 // MATCH: branching bounded sequences do not yet support match items
 // FIRST-MATCH: bounded first_match does not yet support match items
 // REPEATED-FIRST-MATCH: repetition of a sequence containing first_match is not executable yet; each repetition occurrence requires an independent priority scope
-// NESTED-PERSISTENT-FIRST-MATCH: unbounded sequence repetition [->] currently requires a minimum no greater than 63 on one Boolean term, optionally preceded by a deterministic bounded prefix and followed by ##1 plus one Boolean term
+// NESTED-PERSISTENT-FIRST-MATCH: simulation.code_unit.decl {{.*}}.$concurrent_eos.{{[0-9]+}}.fail.automaton_fail
 
 //--- cover-sequence.mlir
 

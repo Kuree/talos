@@ -53,10 +53,6 @@ struct PropertyAutomaton {
   llvm::SmallVector<State> states;
 };
 
-/// Whether `property` has a shape only this automaton executes. Every other
-/// property keeps the bounded monitor, so its cost and behavior do not change.
-bool needsPropertyAutomaton(mlir::Operation *property);
-
 /// Compile `property`. Sequences used directly as properties are strong when
 /// `strongSequences`, per IEEE 1800-2023 16.12.2. A vacuous pass is an outcome
 /// of its own only with `classifyVacuity`. `sameClock` tells whether a nested

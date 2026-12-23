@@ -1,4 +1,6 @@
-// RUN: not talos-opt %s '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
+
+// The bounded monitor refuses this property, so the automaton runs it.
 
 module {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {
@@ -33,4 +35,4 @@ module {
   }
 }
 
-// CHECK: error: SVA property operator 'always' currently requires its unbounded/no-range form over one deterministic one-cycle Boolean operand without locals or match items; an unbounded range minimum must be no greater than 63
+// CHECK: simulation.code_unit.decl {{.*}}.$concurrent_eos.{{[0-9]+}}.fail.automaton_fail

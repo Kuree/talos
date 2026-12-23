@@ -1,8 +1,8 @@
-// RUN: not talos-opt %s '--lower-talos-to-sim=opt-level=0' -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// A combined bounded consequent may branch temporally, but a nested
-// first_match needs per-obligation priority state and remains diagnosed.
-// CHECK: error: combined branching implication/followed-by currently requires bounded consequent alternatives without retained nested first_match boundaries, vacuous alternatives, or match items and at most 256 antecedent/consequent alternative pairs
+// The bounded monitor refuses this property, so the automaton runs it.
+
+// CHECK: simulation.code_unit.decl {{.*}}.$concurrent_eos.{{[0-9]+}}.fail.automaton_fail
 
 module {
   talos.sv.symbol.definition @s0.combined_temporal_invalid <{definition_kind = 0 : i32, hierarchical_name = "combined_temporal_invalid", name = "combined_temporal_invalid", node_id = 0 : i64}> {
