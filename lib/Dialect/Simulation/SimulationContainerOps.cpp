@@ -474,6 +474,24 @@ bool planStorageViews(Type type, uint64_t low, uint64_t width, unsigned limit,
 Value createStorageView(OpBuilder &builder, Location location, Value reference,
                         const StorageView &view) {
   MLIRContext *context = builder.getContext();
+  if (auto net = dyn_cast<NetType>(reference.getType())) {
+    auto extract = [&](Type type, uint64_t low) {
+      reference = SimNetExtractOp::create(
+          builder, location, NetType::get(context, type), reference, low);
+    };
+    Type type = net.getElementType();
+    for (int64_t index : view.path) {
+      uint64_t low = getAggregateProvenanceSubelement(type, index)->first;
+      type = getAggregateElementType(type, index);
+      extract(type, low);
+    }
+    if (view.width != *getProvenanceSpan(type))
+      extract(isa<LogicType>(getPackedScalarType(type))
+                  ? Type(LogicType::get(context, view.width))
+                  : Type(builder.getIntegerType(view.width)),
+              view.low);
+    return reference;
+  }
   if (!view.path.empty())
     reference = SimRefSubelementOp::create(
         builder, location, RefType::get(context, view.type), reference,

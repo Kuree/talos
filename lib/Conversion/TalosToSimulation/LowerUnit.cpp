@@ -1947,39 +1947,34 @@ static bool holdsContainer(Type type) {
   return false;
 }
 
-/// The `width` bits of the packed net `net` from bit `low`.
-static Value createNetPartView(OpBuilder &builder, Location location, Value net,
-                               uint64_t low, uint64_t width) {
-  MLIRContext *context = builder.getContext();
-  bool fourState = sim::containsFourStateLeaf(
-      cast<sim::NetType>(net.getType()).getElementType());
-  Type type = fourState ? Type(sim::LogicType::get(context, width))
-                        : Type(IntegerType::get(context, width));
-  return sim::SimNetExtractOp::create(builder, location,
-                                      sim::NetType::get(context, type), net,
-                                      builder.getI64IntegerAttr(low));
-}
-
 LogicalResult UnitLowering::recordCalleeRead(Value capture, bool containers,
                                              DenseI64ArrayAttr windows,
                                              Location location) {
   if (!observesImplicitSensitivity())
     windows = {};
   auto net = dyn_cast<sim::NetType>(capture.getType());
-  std::optional<unsigned> netWidth =
-      net ? sim::getPackedWidth(net.getElementType()) : std::nullopt;
   auto argument = dyn_cast<BlockArgument>(capture);
   if (!windows || !argument ||
-      argument.getOwner() != &function.getBody().front() ||
-      (net && !netWidth)) {
+      argument.getOwner() != &function.getBody().front()) {
     recordSensitivity(capture);
   } else if (net) {
     ArrayRef<int64_t> parts = windows;
-    for (size_t part = 0; part < parts.size(); part += 2) {
-      Value view = createNetPartView(builder, location, capture, parts[part],
-                                     parts[part + 1]);
-      recordNetViewSensitivity(view, capture);
-    }
+    SmallVector<sim::StorageView> views;
+    bool planned = true;
+    for (size_t part = 0; part < parts.size(); part += 2)
+      planned = planned &&
+                sim::planStorageViews(net.getElementType(), parts[part],
+                                      parts[part + 1],
+                                      sim::getPackedWidth(net.getElementType())
+                                          ? UINT_MAX
+                                          : maxSensitivityViews,
+                                      views);
+    if (!planned)
+      recordSensitivity(capture);
+    else
+      for (const sim::StorageView &view : views)
+        recordNetViewSensitivity(
+            sim::createStorageView(builder, location, capture, view), capture);
   } else {
     llvm::SaveAndRestore recordsWindow(selectionRecordsReadWindow, true);
     recordSensitivity(capture);
@@ -8981,27 +8976,18 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     auto calleePart = calleePartWrites.find(watched);
     bool calleeWritesPart = calleePart != calleePartWrites.end();
     bool written = writes != implicitProcessWrites.end() || calleeWritesPart;
-    auto reference = dyn_cast<sim::RefType>(watched.getType());
+    // A net here is a member of an interface instance, which no process
+    // writes; a captured net has a view for each part it reads already
+    // (recordNetViewSensitivity).
+    Type stored;
+    if (auto reference = dyn_cast<sim::RefType>(watched.getType()))
+      stored = reference.getElementType();
+    else if (auto net = dyn_cast<sim::NetType>(watched.getType());
+             net && !written)
+      stored = net.getElementType();
     std::optional<uint64_t> span =
-        reference ? sim::getProvenanceSpan(reference) : std::nullopt;
+        stored ? sim::getProvenanceSpan(stored) : std::nullopt;
     auto reads = sensitivityReadWindows.find(watched);
-    // A net that is a member of an interface instance; a captured net has a
-    // view for each part it reads already (recordNetViewSensitivity).
-    if (auto net = dyn_cast<sim::NetType>(watched.getType());
-        net && !written && reads != sensitivityReadWindows.end()) {
-      std::optional<unsigned> width = sim::getPackedWidth(net.getElementType());
-      if (!width)
-        continue;
-      auto parts = merged(reads->second, *width);
-      if (parts.size() == 1 &&
-          parts.front() == std::pair<uint64_t, uint64_t>{0, *width})
-        continue;
-      sensitivity.remove(watched);
-      for (auto [begin, end] : parts)
-        sensitivity.insert(createNetPartView(builder, function.getLoc(),
-                                             watched, begin, end - begin));
-      continue;
-    }
     if (!span || reads == sensitivityReadWindows.end()) {
       if (written)
         sensitivity.remove(watched);
@@ -9021,16 +9007,14 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     // A packed variable needs at most one view for each part it reads.
     bool nonblocking = observedNonblockingWrites.contains(watched) ||
                        (calleeWritesPart && calleePart->second);
-    unsigned limit =
-        sim::getPackedWidth(reference.getElementType()) ? UINT_MAX
-        : nonblocking ? maxNonblockingSensitivityViews
-                      : maxSensitivityViews;
+    unsigned limit = sim::getPackedWidth(stored) ? UINT_MAX
+                     : nonblocking ? maxNonblockingSensitivityViews
+                                   : maxSensitivityViews;
     SmallVector<sim::StorageView> views;
     bool planned = true;
     auto plan = [&](uint64_t begin, uint64_t end) {
-      planned = planned && sim::planStorageViews(reference.getElementType(),
-                                                 begin, end - begin, limit,
-                                                 views);
+      planned = planned &&
+                sim::planStorageViews(stored, begin, end - begin, limit, views);
     };
     for (auto [begin, end] : readSpans) {
       for (auto [writeBegin, writeEnd] : covered) {
@@ -9047,7 +9031,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     // whole, with what the process writes there.
     auto viewsOwnWrite = [&](const sim::StorageView &view) {
       uint64_t begin = view.low;
-      Type type = reference.getElementType();
+      Type type = stored;
       for (int64_t index : view.path) {
         begin += sim::getAggregateProvenanceSubelement(type, index)->first;
         type = sim::getAggregateElementType(type, index);
