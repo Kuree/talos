@@ -234,14 +234,17 @@ buildNativePeriodicAliasPlan(ModuleOp module,
   DenseMap<uint64_t, const NativeStateLayout::Net *> nets;
   for (const auto &net : stateLayout.netLayouts)
     nets.try_emplace(net.id, &net);
-  auto exclusiveComponentBit = [&](uint64_t net, uint64_t bit) {
-    if (!readable || stateLayout.hasPassSwitch)
+  auto hasOneComponentDriver = [&](uint64_t net, uint64_t bit) {
+    if (stateLayout.hasPassSwitch)
       return false;
     auto ranges = stateLayout.connectedExclusiveDriverRanges.find(net);
     return ranges != stateLayout.connectedExclusiveDriverRanges.end() &&
            llvm::any_of(ranges->second, [&](const auto &range) {
              return range.first <= bit && bit < range.second;
            });
+  };
+  auto exclusiveComponentBit = [&](uint64_t net, uint64_t bit) {
+    return readable && hasOneComponentDriver(net, bit);
   };
   std::unique_ptr<analysis::ClockInferenceAnalysis> copyProof;
   WalkResult walked = sim::forEachDesignOp(module, [&](sim::SimFuncOp
@@ -458,8 +461,12 @@ buildNativePeriodicAliasPlan(ModuleOp module,
 
     // A single drive updates all declarations in its collapsed component.
     // Keep their distinct storage, fanout rows, and lookup identities. Bind
-    // the contribution once on the driving declaration.
-    if (readable && connectedTarget) {
+    // the contribution once on the driving declaration. A component that cannot
+    // be projected as a whole keeps its forwarding actor: a waiter on a member
+    // left out would miss every edge (23.3.3.7).
+    if (connectedTarget) {
+      if (!hasOneComponentDriver(driver->netId, 0))
+        return WalkResult::advance();
       auto canonical =
           stateLayout.connectivityCanonical.lookup({driver->netId, 0});
       auto members = stateLayout.connectivityComponents.find(canonical);
