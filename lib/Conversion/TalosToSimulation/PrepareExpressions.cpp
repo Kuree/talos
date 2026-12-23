@@ -2573,6 +2573,12 @@ VPIExpressionMaterializer::resolveImpl(
                  node.letTemplate, node.matchedSubject != SIZE_MAX))
         return unsupported();
       const auto &operand = plan[child];
+      // The index of the last element of a queue, $, is syntax without a value
+      // of its own (IEEE 1800-2023 7.10.1), which a select with one can't
+      // take, as an operator can't.
+      if (index != 0 && !node.sourceOnly && operand.sourceOnly &&
+          node.kind == uint32_t(Kind::VarSelect))
+        return unsupported();
       if (reflection::isVPIZeroReplication(operand.kind, operand.code,
                                            operand.sourceFlags) &&
           ((!zero && node.sourceOnly) ||
