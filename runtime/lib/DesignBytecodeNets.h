@@ -47,6 +47,9 @@ talos_rt_status talos_rt_vpi_driver_strength(talos_rt_context *context,
 /// One logical driver bit of a net root and its published strengths.
 struct talos_rt_net_driver_bit {
   uint64_t valueOffset;
+  /// The state bit to read the drive from. Native code leaves the slot of a
+  /// driver that alone decides its net stale.
+  uint64_t readOffset;
   uint8_t strength0;
   uint8_t strength1;
 };
@@ -58,6 +61,27 @@ struct talos_rt_net_driver_bit {
 talos_rt_status talos_rt_design_net_drivers(
     talos_rt_context *context, uint64_t stateBit,
     std::vector<talos_rt_net_driver_bit> &drivers) noexcept;
+
+/// The net on the other side of a pass or MOS switch that can drive a net bit:
+/// the state bits of its nets and of its drivers.
+struct talos_rt_net_switch {
+  std::vector<uint64_t> netBits;
+  std::vector<uint64_t> driverBits;
+};
+
+/// List the switches that can drive the net containing state bit `stateBit`,
+/// whatever their controls are now.
+talos_rt_status talos_rt_design_net_switches(
+    talos_rt_context *context, uint64_t stateBit,
+    std::vector<talos_rt_net_switch> &switches) noexcept;
+
+/// The strengths that the net containing state bit `stateBit` gets through its
+/// switches now, given the state planes. A null `unknown` is all zeros.
+talos_rt_status talos_rt_design_switch_strengths(talos_rt_context *context,
+                                                 uint64_t stateBit,
+                                                 const uint8_t *value,
+                                                 const uint8_t *unknown,
+                                                 uint16_t &strengths) noexcept;
 
 namespace talos::designbytecode {
 

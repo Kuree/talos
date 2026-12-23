@@ -1070,6 +1070,47 @@ private:
   bool wiredOr = false;
 };
 
+// Calls `add` with the strengths of each drive of `sourceRoot` itself.
+// `stateBit(unknownPlane, offset)` reads the state; see below for `query`.
+template <typename ReadState, typename Add>
+static bool forEachRootDrive(const NetAliasCache &cache,
+                             talos_rt_context *context, uint64_t sourceRoot,
+                             const ReadState &stateBit, bool query, Add &&add) {
+  auto sourceMembers = cache.members.find(sourceRoot);
+  if (sourceMembers == cache.members.end())
+    return false;
+  auto forcedMember =
+      std::find_if(sourceMembers->second.begin(), sourceMembers->second.end(),
+                   [&](uint64_t member) {
+                     return member / 64 < context->forceMask.size() &&
+                            (context->forceMask[member / 64] &
+                             (uint64_t{1} << (member % 64))) != 0;
+                   });
+  if (forcedMember != sourceMembers->second.end()) {
+    add(driverStrengths(stateBit(false, *forcedMember),
+                        stateBit(true, *forcedMember), 7, 7));
+    return true;
+  }
+  add(implicitNetStrength(cache.resolutionByRoot.at(sourceRoot)));
+  auto componentDrivers = cache.driverBits.find(sourceRoot);
+  if (componentDrivers != cache.driverBits.end())
+    for (const NetDriverBit &driver : componentDrivers->second) {
+      uint64_t offset =
+          query && driver.mirrorsNet ? driver.netOffset : driver.valueOffset;
+      add(driverStrengths(stateBit(false, offset), stateBit(true, offset),
+                          driver.strength0, driver.strength1));
+    }
+  auto delayed = cache.delayedMosByDestination.find(sourceRoot);
+  if (delayed != cache.delayedMosByDestination.end())
+    for (uint64_t edge : delayed->second) {
+      auto contribution = context->delayedMosContributions.find(edge);
+      if (contribution == context->delayedMosContributions.end())
+        return false;
+      add(contribution->second);
+    }
+  return true;
+}
+
 // `query` reads a mirror driver's contribution from its net bit: native drives
 // leave that slot stale. Queries are the strength format (IEEE 1800-2023
 // 21.2.1.4), VPI strength values and delayed MOS sources; resolution after a
@@ -1096,41 +1137,8 @@ static bool computeResolvedStrengths(const NetAliasCache &cache,
       drivenOne |= symbol.value;
     }
   };
-  // Calls `add` with the strengths of each drive of `sourceRoot` itself.
   auto forEachDrive = [&](uint64_t sourceRoot, auto &&add) {
-    auto sourceMembers = cache.members.find(sourceRoot);
-    if (sourceMembers == cache.members.end())
-      return false;
-    auto forcedMember =
-        std::find_if(sourceMembers->second.begin(), sourceMembers->second.end(),
-                     [&](uint64_t member) {
-                       return member / 64 < context->forceMask.size() &&
-                              (context->forceMask[member / 64] &
-                               (uint64_t{1} << (member % 64))) != 0;
-                     });
-    if (forcedMember != sourceMembers->second.end()) {
-      add(driverStrengths(stateBit(false, *forcedMember),
-                          stateBit(true, *forcedMember), 7, 7));
-      return true;
-    }
-    add(implicitNetStrength(cache.resolutionByRoot.at(sourceRoot)));
-    auto componentDrivers = cache.driverBits.find(sourceRoot);
-    if (componentDrivers != cache.driverBits.end())
-      for (const NetDriverBit &driver : componentDrivers->second) {
-        uint64_t offset =
-            query && driver.mirrorsNet ? driver.netOffset : driver.valueOffset;
-        add(driverStrengths(stateBit(false, offset), stateBit(true, offset),
-                            driver.strength0, driver.strength1));
-      }
-    auto delayed = cache.delayedMosByDestination.find(sourceRoot);
-    if (delayed != cache.delayedMosByDestination.end())
-      for (uint64_t edge : delayed->second) {
-        auto contribution = context->delayedMosContributions.find(edge);
-        if (contribution == context->delayedMosContributions.end())
-          return false;
-        add(contribution->second);
-      }
-    return true;
+    return forEachRootDrive(cache, context, sourceRoot, stateBit, query, add);
   };
   bool hasSupplyDrive = false;
   auto accumulateRoot = [&](uint64_t sourceRoot, uint8_t resistiveEdges,
@@ -2099,7 +2107,115 @@ talos_rt_status talos_rt_design_net_drivers(
     if (found != cache->driverBits.end())
       for (const NetDriverBit &driver : found->second)
         drivers.push_back(
-            {driver.valueOffset, driver.strength0, driver.strength1});
+            {driver.valueOffset,
+             driver.mirrorsNet ? driver.netOffset : driver.valueOffset,
+             driver.strength0, driver.strength1});
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_BYTECODE; }
+}
+
+talos_rt_status talos_rt_design_net_switches(
+    talos_rt_context *context, uint64_t stateBit,
+    std::vector<talos_rt_net_switch> &switches) noexcept {
+  switches.clear();
+  if (!context || !context->execution)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    talos_rt_design_bytecode_entry_v1 entry{context->execution, 0, 0};
+    Image image;
+    if (!loadValidatedImage(entry, context, image, /*inventoryOnly=*/true))
+      return TALOS_RT_INVALID_BYTECODE;
+    ContextTransaction transaction(context);
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    NetAliasCache *cache = getNetAliasCache(image, context);
+    if (!cache)
+      return TALOS_RT_INVALID_BYTECODE;
+    auto root = cache->rootByBit.find(stateBit);
+    if (root == cache->rootByBit.end())
+      return TALOS_RT_INVALID_HANDLE;
+    auto add = [&](uint64_t source) {
+      talos_rt_net_switch device;
+      auto members = cache->members.find(source);
+      if (members != cache->members.end())
+        device.netBits.assign(members->second.begin(), members->second.end());
+      auto drivers = cache->driverBits.find(source);
+      if (drivers != cache->driverBits.end())
+        for (const NetDriverBit &driver : drivers->second)
+          device.driverBits.push_back(driver.valueOffset);
+      switches.push_back(std::move(device));
+    };
+    if (auto found = cache->passNeighbors.find(root->second);
+        found != cache->passNeighbors.end())
+      for (const NetPassNeighbor &neighbor : found->second)
+        if (!neighbor.directed || neighbor.receives)
+          add(neighbor.root);
+    if (auto found = cache->delayedMosByDestination.find(root->second);
+        found != cache->delayedMosByDestination.end())
+      for (uint64_t edge : found->second)
+        add(cache->delayedMosEdges.at(edge).sourceRoot);
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_BYTECODE; }
+}
+
+talos_rt_status talos_rt_design_switch_strengths(talos_rt_context *context,
+                                                 uint64_t stateBit,
+                                                 const uint8_t *value,
+                                                 const uint8_t *unknown,
+                                                 uint16_t &strengths) noexcept {
+  strengths = strengthBit(0);
+  if (!context || !context->execution || !value)
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    talos_rt_design_bytecode_entry_v1 entry{context->execution, 0, 0};
+    Image image;
+    if (!loadValidatedImage(entry, context, image, /*inventoryOnly=*/true))
+      return TALOS_RT_INVALID_BYTECODE;
+    ContextTransaction transaction(context);
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    NetAliasCache *cache = getNetAliasCache(image, context);
+    if (!cache)
+      return TALOS_RT_INVALID_BYTECODE;
+    auto root = cache->rootByBit.find(stateBit);
+    if (root == cache->rootByBit.end())
+      return TALOS_RT_INVALID_HANDLE;
+    auto readState = [&](bool unknownPlane, uint64_t offset) {
+      const uint8_t *plane = unknownPlane ? unknown : value;
+      return plane && (plane[offset / 8] >> (offset % 8) & 1) != 0;
+    };
+    auto combine = [&](uint16_t drive) {
+      strengths = combineStrengthRanges(strengths, drive);
+    };
+    if (auto delayed = cache->delayedMosByDestination.find(root->second);
+        delayed != cache->delayedMosByDestination.end())
+      for (uint64_t edge : delayed->second)
+        if (auto drive = context->delayedMosContributions.find(edge);
+            drive != context->delayedMosContributions.end())
+          combine(drive->second);
+    auto found = cache->passComponentByRoot.find(root->second);
+    if (found == cache->passComponentByRoot.end())
+      return TALOS_RT_OK;
+    const NetPassComponent &component = cache->passComponents.at(found->second);
+    const std::vector<uint64_t> &roots = component.roots;
+    auto target = std::lower_bound(roots.begin(), roots.end(), root->second);
+    if (target == roots.end() || *target != root->second ||
+        component.reachableSources.size() != roots.size())
+      return TALOS_RT_INVALID_BYTECODE;
+    for (const NetPassComponent::ReachableSource &source :
+         component.reachableSources[target - roots.begin()]) {
+      if (roots.at(source.index) == root->second)
+        continue;
+      if (!forEachRootDrive(*cache, context, roots[source.index], readState,
+                            /*query=*/true, [&](uint16_t drive) {
+                              combine(propagateFromRemote(
+                                  drive, source.definiteReduction,
+                                  source.possibleReduction));
+                            }))
+        return TALOS_RT_INVALID_BYTECODE;
+    }
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }

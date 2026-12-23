@@ -14,6 +14,7 @@
 #include "VCDCompact.h"
 #include "VCDFormat.h"
 #include "talos/Reflection/DesignReflection.h"
+#include "talos/Runtime/StrengthResolution.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -299,15 +300,23 @@ struct TraceVariable {
   uint64_t eventID = 0;
   // Zero for ordinary VCD. EVCD stores the port-direction capability bits.
   uint32_t portCaps = 0;
-  // EVCD only: per bit, the drivers on both sides of the dumped instance
-  // boundary (IEEE 1800-2023 21.7.4.3.2). Empty unless both sides drive.
+  // EVCD only: per bit, the drivers on each side of the dumped instance
+  // boundary (IEEE 1800-2023 21.7.4.3.2). Empty for a port of one direction
+  // that has none on its other side.
   struct BoundaryDriver {
-    uint64_t valueOffset;
+    uint64_t readOffset;
     uint8_t strength0;
     uint8_t strength1;
     bool inside;
   };
   std::vector<std::vector<BoundaryDriver>> boundaryDrivers;
+  // EVCD only, empty without switches: the side of the switches that can
+  // drive each bit of the port.
+  enum class SwitchSide : uint8_t { None, Inside, Outside, Unknown };
+  std::vector<SwitchSide> switchSides;
+  // The last record of a variable with boundary drivers, whose state can
+  // change while its value does not.
+  std::string boundaryRecord;
 };
 
 // One byte-aligned window of the canonical planes that covers a contiguous
@@ -2893,13 +2902,98 @@ char evcdValueChar(const TraceVariable &variable, bool value, bool unknown) {
   return value ? '1' : '0';
 }
 
-bool resolveEVCDConflict(
-    const std::vector<TraceVariable::BoundaryDriver> &drivers,
-    const uint8_t *valuePlane, const uint8_t *unknownPlane, char &state,
-    int &strength0, int &strength1);
+bool isInoutPort(const TraceVariable &variable) {
+  constexpr uint32_t both =
+      TALOS_RT_DESIGN_CAP_PORT_INPUT | TALOS_RT_DESIGN_CAP_PORT_OUTPUT;
+  return (variable.portCaps & both) == both;
+}
 
-void emitEVCDValue(EVCDSession &state, const TraceVariable &variable,
-                   const uint8_t *valuePlane, const uint8_t *unknownPlane) {
+// IEEE 1800-2023 21.7.4.3: the state of one port bit by the drivers on each
+// side of it, `switched` being the strengths that it gets through switches.
+// Returns false for one that they do not describe, such as a net that a switch
+// of an unknown side drives, leaving the direction-based character in force.
+bool resolveEVCDState(const TraceVariable &variable,
+                      const std::vector<TraceVariable::BoundaryDriver> &drivers,
+                      uint16_t switched, TraceVariable::SwitchSide switchSide,
+                      const uint8_t *valuePlane, const uint8_t *unknownPlane,
+                      bool netValue, bool netUnknown, char &state,
+                      int &strength0, int &strength1) {
+  struct Side {
+    uint16_t strengths = talos::runtime::strengthBit(0);
+    // 0, 1 or 2 for unknown.
+    int value = 0;
+    int level0 = 0, level1 = 0;
+    bool active() const { return level0 != 0 || level1 != 0; }
+    // Strengths 7 to 5 are the strong range, 4 to 1 the weak one.
+    bool strong() const { return std::max(level0, level1) >= 5; }
+  } input, output;
+  for (const TraceVariable::BoundaryDriver &driver : drivers) {
+    // The input drives from outside the instance, the output from inside.
+    Side &side = driver.inside ? output : input;
+    side.strengths = talos::runtime::combineStrengthRanges(
+        side.strengths,
+        talos::runtime::driverBitStrengths(
+            bitAt(valuePlane, driver.readOffset),
+            unknownPlane && bitAt(unknownPlane, driver.readOffset),
+            driver.strength0, driver.strength1));
+  }
+  // A switch is a primitive, so it drives from the side that it is on.
+  if (switched != talos::runtime::strengthBit(0)) {
+    if (switchSide == TraceVariable::SwitchSide::Unknown)
+      return false;
+    Side &side =
+        switchSide == TraceVariable::SwitchSide::Inside ? output : input;
+    side.strengths =
+        talos::runtime::combineStrengthRanges(side.strengths, switched);
+  }
+  for (Side *side : {&input, &output}) {
+    auto resolved = talos::runtime::resolvedBit(side->strengths);
+    side->value = resolved.unknown ? 2 : resolved.value;
+    for (int level = 1; level <= 7; ++level) {
+      if (side->strengths & talos::runtime::strengthBit(-level))
+        side->level0 = level;
+      if (side->strengths & talos::runtime::strengthBit(level))
+        side->level1 = level;
+    }
+  }
+  if (!input.active() && !output.active())
+    return false;
+  if (!input.active() || !output.active()) {
+    // One side alone decides the value (21.7.4.3.1).
+    const Side &side = input.active() ? input : output;
+    if (!isInoutPort(variable) ||
+        side.value != (netUnknown ? (netValue ? 3 : 2) : int(netValue)))
+      return false;
+    state = (input.active() ? "DUN" : "LHX")[side.value];
+    strength0 = side.level0;
+    strength1 = side.level1;
+    return true;
+  }
+  // A value on which both sides agree, or with which one overpowers the other,
+  // is the net's unless a switch or a net delay holds another one there.
+  auto resolved = talos::runtime::resolvedBit(
+      talos::runtime::combineStrengthRanges(input.strengths, output.strengths));
+  if (!resolved.unknown && (netUnknown || resolved.value != netValue))
+    return false;
+  if (input.strong() != output.strong()) {
+    // Different strength ranges pick the state whatever the two values are.
+    const Side &side = input.strong() ? input : output;
+    state = (input.strong() ? "duN" : "lhX")[side.value];
+    strength0 = side.level0;
+    strength1 = side.level1;
+    return true;
+  }
+  static constexpr char states[3][4] = {"0Aa", "B1b", "Cc?"};
+  state = states[input.value][output.value];
+  strength0 = std::max(input.level0, output.level0);
+  strength1 = std::max(input.level1, output.level1);
+  return true;
+}
+
+// Writes the record of `variable` to the scratch buffer.
+void formatEVCDValue(talos_rt_context *context, EVCDSession &state,
+                     const TraceVariable &variable, const uint8_t *valuePlane,
+                     const uint8_t *unknownPlane) {
   std::string states, zeroStrengths, oneStrengths;
   for (uint64_t bit = variable.width; bit != 0; --bit) {
     bool value = bitAt(valuePlane, variable.sourceBit + bit - 1);
@@ -2908,14 +3002,25 @@ void emitEVCDValue(EVCDSession &state, const TraceVariable &variable,
     char character = evcdValueChar(variable, value, unknown);
     char strength0 = unknown && value ? '0' : value ? '0' : '6';
     char strength1 = unknown ? (value ? '0' : '6') : (value ? '6' : '0');
-    // IEEE 1800-2023 21.7.4.3.2: competing drivers on both sides of the
-    // dumped instance take the conflict states and the winning strength.
-    if (!variable.boundaryDrivers.empty() &&
-        !variable.boundaryDrivers[bit - 1].empty()) {
+    // IEEE 1800-2023 10.6.2: a force overrides all drivers of the net until its
+    // release, so neither side of the port decides the value.
+    const uint64_t netBit = variable.sourceBit + bit - 1;
+    const bool forced = netBit / 64 < context->forceMask.size() &&
+                        (context->forceMask[netBit / 64] >> (netBit % 64) & 1);
+    const auto switchSide = variable.switchSides.empty()
+                                ? TraceVariable::SwitchSide::None
+                                : variable.switchSides[bit - 1];
+    const bool switchable = switchSide != TraceVariable::SwitchSide::None;
+    if (!forced && !variable.boundaryDrivers.empty() &&
+        (switchable || !variable.boundaryDrivers[bit - 1].empty())) {
       int resolved0 = 0, resolved1 = 0;
-      if (resolveEVCDConflict(variable.boundaryDrivers[bit - 1], valuePlane,
-                              unknownPlane, character, resolved0,
-                              resolved1)) {
+      uint16_t switched = talos::runtime::strengthBit(0);
+      if ((!switchable || talos_rt_design_switch_strengths(
+                              context, netBit, valuePlane, unknownPlane,
+                              switched) == TALOS_RT_OK) &&
+          resolveEVCDState(variable, variable.boundaryDrivers[bit - 1],
+                           switched, switchSide, valuePlane, unknownPlane,
+                           value, unknown, character, resolved0, resolved1)) {
         strength0 = static_cast<char>('0' + resolved0);
         strength1 = static_cast<char>('0' + resolved1);
       }
@@ -2934,14 +3039,24 @@ void emitEVCDValue(EVCDSession &state, const TraceVariable &variable,
   state.scratch.push_back(' ');
   state.scratch.append(state.codeText[variable.code]);
   state.scratch.push_back('\n');
+}
+
+void emitEVCDValue(talos_rt_context *context, EVCDSession &state,
+                   TraceVariable &variable, const uint8_t *valuePlane,
+                   const uint8_t *unknownPlane) {
+  formatEVCDValue(context, state, variable, valuePlane, unknownPlane);
+  if (!variable.boundaryDrivers.empty())
+    variable.boundaryRecord = state.scratch;
   append(state, state.scratch);
 }
 
 // Driver records by state bit, with the scope that declares each.
 using DriverScopeMap = std::map<uint64_t, std::pair<uint64_t, uint64_t>>;
+// Net records likewise. Connected nets can share their state.
+using NetScopeMap = std::multimap<uint64_t, std::pair<uint64_t, uint64_t>>;
 
 void collectDriverScopes(const DesignDatabaseCache &database, uint64_t scope,
-                         DriverScopeMap &result) {
+                         DriverScopeMap &result, NetScopeMap &nets) {
   const uint8_t *scopeRecord = database.data + scope;
   for (uint64_t child = firstChildOffset(scopeRecord); child != 0;) {
     const uint8_t *record;
@@ -2949,9 +3064,12 @@ void collectDriverScopes(const DesignDatabaseCache &database, uint64_t scope,
     if (!getRecord(database, child, record, childKind))
       return;
     if (childKind == TALOS_RT_DESIGN_RECORD_SCOPE)
-      collectDriverScopes(database, child, result);
+      collectDriverScopes(database, child, result, nets);
     else if (childKind == TALOS_RT_DESIGN_RECORD_DRIVER)
       result[objectStateBit(record)] = {objectBitWidth(record), scope};
+    else if (childKind == TALOS_RT_DESIGN_RECORD_NET)
+      nets.emplace(objectStateBit(record),
+                   std::pair(objectBitWidth(record), scope));
     child = nextSiblingOffset(record, childKind);
   }
 }
@@ -2961,7 +3079,8 @@ void collectDriverScopes(const DesignDatabaseCache &database, uint64_t scope,
 void classifyBoundaryDrivers(talos_rt_context *context,
                              const DesignDatabaseCache &database,
                              const DriverScopeMap &driverScopes,
-                             uint64_t dumpedScope, TraceVariable &variable) {
+                             const NetScopeMap &netScopes, uint64_t dumpedScope,
+                             TraceVariable &variable) {
   auto inside = [&](uint64_t driverScope) {
     for (uint64_t scope = driverScope; scope != 0;) {
       if (scope == dumpedScope)
@@ -2975,6 +3094,45 @@ void classifyBoundaryDrivers(talos_rt_context *context,
     }
     return false;
   };
+  // The scope of the driver at `bit`, or zero.
+  auto driverScope = [&](uint64_t bit) -> uint64_t {
+    auto found = driverScopes.upper_bound(bit);
+    if (found == driverScopes.begin())
+      return 0;
+    --found;
+    return bit - found->first < found->second.first ? found->second.second : 0;
+  };
+  // The records do not say where a switch is. One that connects the port to a
+  // net of one side only is on that side.
+  std::vector<talos_rt_net_switch> switches;
+  auto switchSide = [&] {
+    using SwitchSide = TraceVariable::SwitchSide;
+    auto result = SwitchSide::None;
+    for (const talos_rt_net_switch &device : switches) {
+      bool isInside = false, isOutside = false;
+      auto note = [&](uint64_t scope) {
+        (inside(scope) ? isInside : isOutside) = true;
+      };
+      for (uint64_t bit : device.netBits)
+        for (auto net = netScopes.upper_bound(bit); net != netScopes.begin();) {
+          --net;
+          if (bit - net->first >= net->second.first)
+            break;
+          note(net->second.second);
+        }
+      if (!isInside && !isOutside)
+        for (uint64_t bit : device.driverBits)
+          if (uint64_t scope = driverScope(bit))
+            note(scope);
+      auto side = isInside == isOutside ? SwitchSide::Unknown
+                  : isInside            ? SwitchSide::Inside
+                                        : SwitchSide::Outside;
+      if (result != SwitchSide::None && result != side)
+        return SwitchSide::Unknown;
+      result = side;
+    }
+    return result;
+  };
   variable.boundaryDrivers.resize(variable.width);
   bool any = false;
   std::vector<talos_rt_net_driver_bit> drivers;
@@ -2982,78 +3140,37 @@ void classifyBoundaryDrivers(talos_rt_context *context,
     if (talos_rt_design_net_drivers(context, variable.sourceBit + bit,
                                     drivers) != TALOS_RT_OK)
       continue;
-    bool hasInside = false, hasOutside = false;
+    bool hasInside = false, hasOutside = false, hasUnlocated = false;
     std::vector<TraceVariable::BoundaryDriver> classified;
     for (const talos_rt_net_driver_bit &driver : drivers) {
-      auto found = driverScopes.upper_bound(driver.valueOffset);
-      if (found == driverScopes.begin())
+      uint64_t scope = driverScope(driver.valueOffset);
+      if (scope == 0) {
+        hasUnlocated = true;
         continue;
-      --found;
-      if (driver.valueOffset - found->first >= found->second.first)
-        continue;
-      bool isInside = inside(found->second.second);
+      }
+      bool isInside = inside(scope);
       (isInside ? hasInside : hasOutside) = true;
-      classified.push_back({driver.valueOffset, driver.strength0,
-                            driver.strength1, isInside});
+      classified.push_back(
+          {driver.readOffset, driver.strength0, driver.strength1, isInside});
     }
-    if (hasInside && hasOutside) {
+    if (talos_rt_design_net_switches(context, variable.sourceBit + bit,
+                                     switches) != TALOS_RT_OK)
+      continue;
+    auto side = switchSide();
+    hasInside |= side == TraceVariable::SwitchSide::Inside;
+    hasOutside |= side == TraceVariable::SwitchSide::Outside;
+    if ((hasInside && hasOutside) ||
+        (isInoutPort(variable) && (hasInside || hasOutside) && !hasUnlocated)) {
       variable.boundaryDrivers[bit] = std::move(classified);
       any = true;
+      if (side != TraceVariable::SwitchSide::None) {
+        variable.switchSides.resize(variable.width);
+        variable.switchSides[bit] = side;
+      }
     }
   }
   if (!any)
     variable.boundaryDrivers.clear();
-}
-
-// IEEE 1800-2023 21.7.4.3.2: resolve competing input and output drivers of
-// one port bit. Returns false when the bit is not a conflict the clause
-// describes, leaving the direction-based character in force.
-bool resolveEVCDConflict(const std::vector<TraceVariable::BoundaryDriver> &drivers,
-                         const uint8_t *valuePlane, const uint8_t *unknownPlane,
-                         char &state, int &strength0, int &strength1) {
-  struct Side {
-    int level = 0;
-    int value = 0;
-    bool active = false;
-  } input, output;
-  for (const TraceVariable::BoundaryDriver &driver : drivers) {
-    if (unknownPlane && bitAt(unknownPlane, driver.valueOffset))
-      return false;
-    int value = bitAt(valuePlane, driver.valueOffset) ? 1 : 0;
-    int level = value ? driver.strength1 : driver.strength0;
-    // The input drives from outside the instance, the output from inside.
-    Side &side = driver.inside ? output : input;
-    if (level == 0)
-      continue;
-    if (!side.active || level > side.level) {
-      side = {level, value, true};
-    } else if (level == side.level && value != side.value) {
-      return false;
-    }
-  }
-  if (!input.active || !output.active)
-    return false;
-  auto strong = [](int level) { return level >= 5; };
-  int level;
-  if (strong(input.level) && !strong(output.level)) {
-    // Different strength ranges pick the state whatever the two values are.
-    state = input.value ? 'u' : 'd';
-    level = input.level;
-  } else if (!strong(input.level) && strong(output.level)) {
-    state = output.value ? 'h' : 'l';
-    level = output.level;
-  } else if (input.value == output.value) {
-    // Same value with the same strength range: a conflict resolved to 0/1 at
-    // the stronger of the two strengths.
-    state = input.value ? '1' : '0';
-    level = std::max(input.level, output.level);
-  } else {
-    return false;
-  }
-  int value = (state == '1' || state == 'u' || state == 'h') ? 1 : 0;
-  strength0 = value ? 0 : level;
-  strength1 = value ? level : 0;
-  return true;
 }
 
 void emitEVCDOff(EVCDSession &state, const TraceVariable &variable) {
@@ -3102,7 +3219,8 @@ talos_rt_status buildEVCDPlan(talos_rt_context *context, EVCDSession &state) {
   writeHeader(context, state);
   uint32_t nextCode = 0;
   DriverScopeMap driverScopes;
-  collectDriverScopes(database, database.root, driverScopes);
+  NetScopeMap netScopes;
+  collectDriverScopes(database, database.root, driverScopes, netScopes);
   std::function<talos_rt_status(uint64_t, std::string_view)> emitScope =
       [&](uint64_t scope, std::string_view parentName) -> talos_rt_status {
     const uint8_t *scopeRecord = database.data + scope;
@@ -3162,7 +3280,8 @@ talos_rt_status buildEVCDPlan(talos_rt_context *context, EVCDSession &state) {
       variable.code = nextCode++;
       variable.fourState = typeFourState(database, objectTypeOffset(record));
       variable.portCaps = read32(record + 4);
-      classifyBoundaryDrivers(context, database, driverScopes, scope, variable);
+      classifyBoundaryDrivers(context, database, driverScopes, netScopes, scope,
+                              variable);
       state.variables.push_back(std::move(variable));
       state.codeText.push_back("<" + std::to_string(state.variables.back().code));
       append(state, "$var port ");
@@ -3268,8 +3387,8 @@ talos_rt_status emitEVCDSlot(talos_rt_context *context, EVCDSession &state,
   if (state.pendingInitial) {
     emitTime(state, context->schedulerTime);
     append(state, "$dumpports\n");
-    for (const TraceVariable &variable : state.variables)
-      emitEVCDValue(state, variable, valuePlane, unknownPlane);
+    for (TraceVariable &variable : state.variables)
+      emitEVCDValue(context, state, variable, valuePlane, unknownPlane);
     append(state, "$end\n");
     state.pendingInitial = false;
     for (const TraceRange &range : state.ranges) {
@@ -3284,8 +3403,8 @@ talos_rt_status emitEVCDSlot(talos_rt_context *context, EVCDSession &state,
   } else if (!checkpoint.empty()) {
     emitTime(state, context->schedulerTime);
     appendRecord(state, {checkpoint, "\n"});
-    for (const TraceVariable &variable : state.variables)
-      emitEVCDValue(state, variable, valuePlane, unknownPlane);
+    for (TraceVariable &variable : state.variables)
+      emitEVCDValue(context, state, variable, valuePlane, unknownPlane);
     append(state, "$end\n");
     for (const TraceRange &range : state.ranges) {
       size_t length = static_cast<size_t>(range.byteEnd - range.byteBegin);
@@ -3310,7 +3429,9 @@ talos_rt_status emitEVCDSlot(talos_rt_context *context, EVCDSession &state,
     if (moved)
       for (uint32_t index = range.firstVariable; index != range.lastVariable;
            ++index) {
-        const TraceVariable &variable = state.variables[index];
+        TraceVariable &variable = state.variables[index];
+        if (!variable.boundaryDrivers.empty())
+          continue;
         if (forceAll ||
             !bitRangeEqual(state.shadowValue.data(), valuePlane,
                            variable.sourceBit, variable.width) ||
@@ -3318,7 +3439,7 @@ talos_rt_status emitEVCDSlot(talos_rt_context *context, EVCDSession &state,
              !bitRangeEqual(state.shadowUnknown.data(), unknownPlane,
                             variable.sourceBit, variable.width))) {
           emitTime(state, context->schedulerTime);
-          emitEVCDValue(state, variable, valuePlane, unknownPlane);
+          emitEVCDValue(context, state, variable, valuePlane, unknownPlane);
         }
       }
     if (moved) {
@@ -3328,6 +3449,16 @@ talos_rt_status emitEVCDSlot(talos_rt_context *context, EVCDSession &state,
         std::memcpy(state.shadowUnknown.data() + range.byteBegin,
                     unknownPlane + range.byteBegin, length);
     }
+  }
+  for (TraceVariable &variable : state.variables) {
+    if (variable.boundaryDrivers.empty())
+      continue;
+    formatEVCDValue(context, state, variable, valuePlane, unknownPlane);
+    if (!forceAll && state.scratch == variable.boundaryRecord)
+      continue;
+    variable.boundaryRecord = state.scratch;
+    emitTime(state, context->schedulerTime);
+    append(state, variable.boundaryRecord);
   }
   finishEVCDLimit(state, context->schedulerTime);
   return TALOS_RT_OK;
@@ -3991,8 +4122,8 @@ talos_rt_v1_dump_ports_control(talos_rt_context *context,
         status = dumpPlanes(context, valuePlane, unknownPlane);
         if (status != TALOS_RT_OK)
           return status;
-        for (const TraceVariable &variable : session.variables)
-          emitEVCDValue(session, variable, valuePlane, unknownPlane);
+        for (TraceVariable &variable : session.variables)
+          emitEVCDValue(context, session, variable, valuePlane, unknownPlane);
         for (const TraceRange &range : session.ranges) {
           size_t length = static_cast<size_t>(range.byteEnd - range.byteBegin);
           std::memcpy(session.shadowValue.data() + range.byteBegin,
