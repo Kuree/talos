@@ -349,25 +349,27 @@ getDirectClockSignal(const slang::ast::Expression &expression) {
              : nullptr;
 }
 
-std::optional<std::pair<const slang::ast::ValueExpressionBase *, uint64_t>>
-SlangASTImporter::getConstantPackedBits(const slang::ast::Symbol &location,
-                                        const slang::ast::Expression &source) {
+/// The outermost packed value that the constant packed selects of `source`
+/// select from, and the lowest bit of it that they select.
+static std::optional<std::pair<const slang::ast::Expression *, uint64_t>>
+getSelectedPackedValue(const slang::ast::Symbol &location,
+                       const slang::ast::Expression &source) {
   if (!source.type->isIntegral())
     return std::nullopt;
   slang::ast::EvalContext context(location);
   const slang::ast::Expression *expression = &source;
   uint64_t low = 0;
   while (true) {
-    if (const auto *named =
-            expression->as_if<slang::ast::ValueExpressionBase>()) {
-      return std::pair{named, low};
-    }
+    if (expression->as_if<slang::ast::ValueExpressionBase>())
+      return std::pair{expression, low};
     const slang::ast::Expression *base = nullptr;
     if (const auto *member =
             expression->as_if<slang::ast::MemberAccessExpression>()) {
       if (member->member.kind != slang::ast::SymbolKind::Field)
         return std::nullopt;
       base = &member->value();
+      if (!base->type->isIntegral())
+        return std::pair{expression, low};
       low += member->member.as<slang::ast::FieldSymbol>().bitOffset;
     } else {
       if (const auto *element =
@@ -378,35 +380,98 @@ SlangASTImporter::getConstantPackedBits(const slang::ast::Symbol &location,
         base = &range->value();
       else
         return std::nullopt;
+      if (!base->type->isIntegral())
+        return std::pair{expression, low};
       std::optional<slang::ConstantRange> bits =
-          base->type->isIntegral()
-              ? expression->evalSelector(context, /*enforceBounds=*/true)
-              : std::nullopt;
+          expression->evalSelector(context, /*enforceBounds=*/true);
       if (!bits || bits->lower() < 0 ||
           bits->fullWidth() != expression->type->getBitWidth())
         return std::nullopt;
       low += static_cast<uint64_t>(bits->lower());
     }
-    if (!base->type->isIntegral())
-      return std::nullopt;
     expression = base;
   }
 }
 
-/// The signal whose edge a skew edge names, and the bit of it when the clocking
-/// event selects one.
-static std::pair<const slang::ast::Symbol *, std::optional<uint64_t>>
+std::optional<std::pair<const slang::ast::ValueExpressionBase *, uint64_t>>
+SlangASTImporter::getConstantPackedBits(const slang::ast::Symbol &location,
+                                        const slang::ast::Expression &source) {
+  auto selected = getSelectedPackedValue(location, source);
+  const auto *named =
+      selected ? selected->first->as_if<slang::ast::ValueExpressionBase>()
+               : nullptr;
+  if (!named)
+    return std::nullopt;
+  return std::pair{named, selected->second};
+}
+
+/// The elements and members that select `source` from an unpacked variable or
+/// net, outermost first, and that variable or net.
+static const slang::ast::Expression *
+getConstantElements(const slang::ast::Symbol &location,
+                    const slang::ast::Expression &source,
+                    SmallVectorImpl<int64_t> &elements) {
+  slang::ast::EvalContext context(location);
+  const slang::ast::Expression *expression = &source;
+  while (!expression->as_if<slang::ast::ValueExpressionBase>()) {
+    if (const auto *member =
+            expression->as_if<slang::ast::MemberAccessExpression>()) {
+      if (member->member.kind != slang::ast::SymbolKind::Field ||
+          !member->value().type->isUnpackedStruct())
+        return nullptr;
+      elements.push_back(
+          member->member.as<slang::ast::FieldSymbol>().fieldIndex);
+      expression = &member->value();
+      continue;
+    }
+    const auto *element =
+        expression->as_if<slang::ast::ElementSelectExpression>();
+    if (!element || !element->value().type->isUnpackedArray() ||
+        !element->value().type->hasFixedRange())
+      return nullptr;
+    slang::ConstantValue index = element->selector().eval(context);
+    std::optional<int32_t> position =
+        index.isInteger() ? index.integer().as<int32_t>() : std::nullopt;
+    slang::ConstantRange range = element->value().type->getFixedRange();
+    if (!position || !range.containsPoint(*position))
+      return nullptr;
+    elements.push_back(std::abs(int64_t(*position) - int64_t(range.left)));
+    expression = &element->value();
+  }
+  std::reverse(elements.begin(), elements.end());
+  return expression;
+}
+
+namespace {
+/// The signal whose edge a skew edge names, with the elements of it and the bit
+/// of the element that the clocking event selects.
+struct SkewEdgeClock {
+  const slang::ast::Symbol *signal = nullptr;
+  SmallVector<int64_t> elements;
+  std::optional<uint64_t> bit;
+};
+} // namespace
+
+static SkewEdgeClock
 getSkewEdgeClock(const slang::ast::ClockingBlockSymbol &clocking,
                  const slang::ast::Expression &expression) {
   if (const auto *signal = getDirectClockSignal(expression))
-    return {signal, std::nullopt};
-  auto bits = SlangASTImporter::getConstantPackedBits(clocking, expression);
+    return {signal, {}, std::nullopt};
+  auto bits = getSelectedPackedValue(clocking, expression);
+  if (!bits)
+    return {};
+  SkewEdgeClock clock;
+  const slang::ast::Expression *named =
+      getConstantElements(clocking, *bits->first, clock.elements);
   // A 2-state member of a 4-state structure reads as the conversion of its bits
   // (IEEE 1800-2023 7.2.1), whose edges are not those of the bits.
-  if (!bits || !getDirectClockSignal(*bits->first) ||
+  if (!named || !getDirectClockSignal(*named) ||
       expression.type->isFourState() != bits->first->type->isFourState())
-    return {nullptr, std::nullopt};
-  return {&bits->first->symbol, bits->second};
+    return {};
+  clock.signal = getDirectClockSignal(*named);
+  if (bits->first != &expression)
+    clock.bit = bits->second;
+  return clock;
 }
 
 bool SlangASTImporter::requiresClockingEventMonitor(
@@ -437,14 +502,18 @@ void SlangASTImporter::addStaticClockingEventDescriptor(
                        builder.getStringAttr("clocking_event_path"));
     if (const auto *event =
             clocking.getEvent().as_if<slang::ast::SignalEventControl>()) {
-      auto [clockSymbol, bit] = getSkewEdgeClock(clocking, event->expr);
-      if (clockSymbol) {
-        if (bit)
-          attrs.set("clocking_event_raw_bit", builder.getI64IntegerAttr(*bit));
+      SkewEdgeClock clock = getSkewEdgeClock(clocking, event->expr);
+      if (clock.signal) {
+        if (!clock.elements.empty())
+          attrs.set("clocking_event_raw_elements",
+                    builder.getDenseI64ArrayAttr(clock.elements));
+        if (clock.bit)
+          attrs.set("clocking_event_raw_bit",
+                    builder.getI64IntegerAttr(*clock.bit));
         attrs.set("clocking_event_raw_edge",
                   slangir::EdgeKindAttr::get(builder.getContext(),
                                              convertEnum(event->edge)));
-        setSymbolReference(attrs, *clockSymbol,
+        setSymbolReference(attrs, *clock.signal,
                            builder.getStringAttr("clocking_event_raw_symbol"),
                            builder.getStringAttr("clocking_event_raw_path"));
       }
@@ -481,16 +550,19 @@ void SlangASTImporter::addVirtualClockingEventDescriptor(
               builder.getStringAttr(getInterfaceMemberPath(clocking)));
     if (const auto *event =
             clocking.getEvent().as_if<slang::ast::SignalEventControl>()) {
-      auto [clockSymbol, bit] = getSkewEdgeClock(clocking, event->expr);
-      if (clockSymbol) {
-        if (bit)
+      SkewEdgeClock clock = getSkewEdgeClock(clocking, event->expr);
+      if (clock.signal) {
+        if (!clock.elements.empty())
+          attrs.set("virtual_interface_clock_raw_elements",
+                    builder.getDenseI64ArrayAttr(clock.elements));
+        if (clock.bit)
           attrs.set("virtual_interface_clock_raw_bit",
-                    builder.getI64IntegerAttr(*bit));
+                    builder.getI64IntegerAttr(*clock.bit));
         attrs.set("virtual_interface_clock_raw_event_edge",
                   slangir::EdgeKindAttr::get(builder.getContext(),
                                              convertEnum(event->edge)));
         attrs.set("virtual_interface_clock_raw_member",
-                  builder.getStringAttr(getInterfaceMemberPath(*clockSymbol)));
+                  builder.getStringAttr(getInterfaceMemberPath(*clock.signal)));
       }
     }
     return;

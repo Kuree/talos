@@ -779,18 +779,26 @@ private:
       ::mlir::FlatSymbolRefAttr evaluator, ::mlir::IntegerAttr captureCount,
       ::mlir::ArrayRef<::mlir::Value> values,
       ::mlir::ArrayRef<::mlir::DictionaryAttr> valueAttrs, std::string &key);
-  /// The bit of a clock signal that a clocking event selects, if it does.
-  static ::mlir::Value selectClockBit(::mlir::OpBuilder &builder,
-                                      ::mlir::Location location,
-                                      ::mlir::Value clock,
-                                      std::optional<uint64_t> bit);
+  /// The part of a clock signal that a clocking event selects: an element of an
+  /// unpacked signal, and one bit of it.
+  struct ClockSelection {
+    ::llvm::SmallVector<int64_t> elements;
+    std::optional<uint64_t> bit;
+  };
+  static ClockSelection getClockSelection(::mlir::Operation *op,
+                                          ::llvm::StringRef elementsName,
+                                          ::llvm::StringRef bitName);
+  static ::mlir::Value selectClock(::mlir::OpBuilder &builder,
+                                   ::mlir::Location location,
+                                   ::mlir::Value clock,
+                                   const ClockSelection &selection);
   /// The edge that a clocking input skew names, of the signal of the clocking
-  /// event or of one bit of it, where that event is at another edge.
+  /// event or of a part of it, where that event is at another edge.
   struct ClockingSkewEdge {
     ::mlir::Value clock;
     uint64_t descriptor;
     sim::EdgeKind edge;
-    std::optional<uint64_t> bit;
+    ClockSelection selection;
   };
   ::mlir::FailureOr<::mlir::Value> lowerClockingInputSample(
       ::mlir::Value source, uint64_t sourceDescriptor, ::mlir::Value clock,

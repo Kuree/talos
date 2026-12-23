@@ -329,12 +329,12 @@ FailureOr<Value> UnitLowering::lowerStaticClockingVariable(Operation *op,
       skewEdge.getValue(),
       rawEventEdge ? rawEventEdge.getValue() : eventEdge.getValue());
   StringAttr skewClockPath = clockPath;
-  std::optional<uint64_t> skewClockBit;
+  ClockSelection skewSelection;
   if (auto rawPath =
           op->getAttrOfType<StringAttr>(clockingEventRawPathAttrName)) {
     skewClockPath = rawPath;
-    if (auto bit = op->getAttrOfType<IntegerAttr>(clockingEventRawBitAttrName))
-      skewClockBit = bit.getValue().getZExtValue();
+    skewSelection = getClockSelection(op, clockingEventRawElementsAttrName,
+                                      clockingEventRawBitAttrName);
   }
   // A process that also drives a net through a clocking output names its driver
   // as the target of an assignment. The sample is that of the net.
@@ -368,7 +368,8 @@ FailureOr<Value> UnitLowering::lowerStaticClockingVariable(Operation *op,
                  << "clocking input has no frozen storage descriptor",
              failure();
     skewClock = {*signal, descriptor->second,
-                 static_cast<sim::EdgeKind>(skewEdge.getValue()), skewClockBit};
+                 static_cast<sim::EdgeKind>(skewEdge.getValue()),
+                 skewSelection};
   }
   // Preparation gives a clocking input whose changes are observed a private
   // storage that mirrors its published sample (IEEE 1800-2023 14.13, 14.15);
@@ -2977,24 +2978,31 @@ FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
   return siteID;
 }
 
-Value UnitLowering::selectClockBit(OpBuilder &builder, Location location,
-                                   Value clock, std::optional<uint64_t> bit) {
-  if (!bit)
+UnitLowering::ClockSelection
+UnitLowering::getClockSelection(Operation *op, StringRef elementsName,
+                                StringRef bitName) {
+  ClockSelection selection;
+  if (auto elements = op->getAttrOfType<DenseI64ArrayAttr>(elementsName))
+    selection.elements.assign(elements.asArrayRef().begin(),
+                              elements.asArrayRef().end());
+  if (auto bit = op->getAttrOfType<IntegerAttr>(bitName))
+    selection.bit = bit.getValue().getZExtValue();
+  return selection;
+}
+
+Value UnitLowering::selectClock(OpBuilder &builder, Location location,
+                                Value clock, const ClockSelection &selection) {
+  if (selection.elements.empty() && !selection.bit)
     return clock;
   auto net = dyn_cast<sim::NetType>(clock.getType());
-  Type signal = net ? net.getElementType()
-                    : cast<sim::RefType>(clock.getType()).getElementType();
-  Type type = sim::containsFourStateLeaf(signal)
-                  ? Type(sim::LogicType::get(builder.getContext(), 1))
-                  : Type(builder.getI1Type());
-  IntegerAttr offset = builder.getI64IntegerAttr(*bit);
-  if (net)
-    return sim::SimNetExtractOp::create(
-        builder, location, sim::NetType::get(builder.getContext(), type), clock,
-        offset);
-  return sim::SimRefExtractOp::create(
-      builder, location, sim::RefType::get(builder.getContext(), type), clock,
-      offset);
+  Type type = net ? net.getElementType()
+                  : cast<sim::RefType>(clock.getType()).getElementType();
+  for (int64_t element : selection.elements)
+    type = sim::getAggregateElementType(type, element);
+  uint64_t width = selection.bit ? 1 : sim::getProvenanceSpan(type).value_or(1);
+  return sim::createStorageView(
+      builder, location, clock,
+      {selection.elements, type, selection.bit.value_or(0), width});
 }
 
 FailureOr<Value> UnitLowering::lowerClockingInputSample(
@@ -3395,8 +3403,10 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
             captureKey(skewClockAttrs, skewEdge->clock.getType()) + ":" +
             Twine(static_cast<uint32_t>(skewEdge->edge)))
                .str();
-    if (skewEdge->bit)
-      key += (Twine("|bit:") + Twine(*skewEdge->bit)).str();
+    for (int64_t element : skewEdge->selection.elements)
+      key += (Twine("|element:") + Twine(element)).str();
+    if (skewEdge->selection.bit)
+      key += (Twine("|bit:") + Twine(*skewEdge->selection.bit)).str();
   }
   auto appendPlanKey = [&](StringRef name, const ObserverPlan &plan) {
     key += (Twine("|") + name + ":" + plan.evaluator.getValue()).str();
@@ -3660,9 +3670,9 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
       OpBuilder edgeBuilder = OpBuilder::atBlockEnd(&edgeEntry);
       cf::BranchOp::create(edgeBuilder, location, edgeWait);
       edgeBuilder.setInsertionPointToEnd(edgeWait);
-      Value signal =
-          selectClockBit(edgeBuilder, location,
-                         edgeEntry.getArgument(skewClockIndex), skewEdge->bit);
+      Value signal = selectClock(edgeBuilder, location,
+                                 edgeEntry.getArgument(skewClockIndex),
+                                 skewEdge->selection);
       auto suspend = sim::SimSuspendEdgeOp::create(
           edgeBuilder, location, skewEdge->edge, signal, ValueRange{},
           schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, edgeSample);
@@ -4269,16 +4279,16 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
     if (failed(eventClock))
       return failure();
     FailureOr<ClockMember> skewClock = eventClock;
-    std::optional<uint64_t> skewClockBit;
+    ClockSelection skewSelection;
     if (auto rawMember =
             op->getAttrOfType<StringAttr>("virtual_interface_clock_raw_member");
         rawMember && distinctEdgeSkew) {
       skewClock = findClock(rawMember);
       if (failed(skewClock))
         return failure();
-      if (auto bit =
-              op->getAttrOfType<IntegerAttr>("virtual_interface_clock_raw_bit"))
-        skewClockBit = bit.getValue().getZExtValue();
+      skewSelection =
+          getClockSelection(op, "virtual_interface_clock_raw_elements",
+                            "virtual_interface_clock_raw_bit");
     }
     if (compositeClockedRead)
       targets = eventClock->targets;
@@ -4313,7 +4323,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
         if (failed(signal))
           return failure();
         skew = {signal->first, signal->second,
-                static_cast<sim::EdgeKind>(skewEdge.getValue()), skewClockBit};
+                static_cast<sim::EdgeKind>(skewEdge.getValue()), skewSelection};
       }
       Value sourceObserver;
       if (compositeClockedRead) {
