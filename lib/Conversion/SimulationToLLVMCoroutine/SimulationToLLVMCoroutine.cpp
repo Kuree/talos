@@ -2277,7 +2277,13 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
   // driver contribution stored only into the native planes would then read
   // back stale (for example a level-sensitive UDP's hold row, IEEE 1800-2023
   // 29.5), so such stores take the ABI too.
-  bool directDriverStores = enableDirectStaticState || useAOT ||
+  // An extended VCD file (21.7.4.3) reads the contributions in the canonical
+  // image too, also when the generated code reads its own planes.
+  bool dumpsPorts =
+      module.walk([](sim::SimDumpPortsOp) { return WalkResult::interrupt(); })
+          .wasInterrupted();
+  bool directDriverStores = useAOT ||
+                            (enableDirectStaticState && !dumpsPorts) ||
                             (!runtime::has<runtime::BytecodeImage>(module) &&
                              !runtime::has<runtime::SampledRanges>(module));
   if (failed(lowerPackedSimulationOperations(

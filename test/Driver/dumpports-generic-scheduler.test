@@ -1,0 +1,9 @@
+// The generic scheduler stores the driver values where $dumpports reads them
+// (IEEE 1800-2023 21.7.4.3.1, 21.7.4.3.2).
+// RUN: rm -rf %t && mkdir -p %t
+// RUN: %split-file %S/dumpports-inout-direction.sv %t/direction
+// RUN: cd %t/direction && talos -O3 --native-scheduler=generic design.sv -o sim && ./sim
+// RUN: FileCheck %S/dumpports-inout-direction.sv < %t/direction/ports.evcd
+// RUN: %split-file %S/dumpports-competing-drivers.sv %t/competing
+// RUN: cd %t/competing && talos -O3 --native-scheduler=generic design.sv -o sim && ./sim
+// RUN: FileCheck %S/dumpports-competing-drivers.sv < %t/competing/ports.evcd
