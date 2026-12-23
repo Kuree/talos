@@ -830,10 +830,12 @@ bool talos_rt_notify_event_order_waiters_unlocked(talos_rt_context *context,
                                                   uint64_t stableID) {
   if (!context)
     return false;
+  // A process that suspend() suspended while it waits is desensitized to the
+  // events until resume() (IEEE 1800-2023 9.7).
   for (ScheduledProcess &process : context->scheduledProcesses) {
     if (!process.instance ||
         process.suspendKind != TALOS_RT_SUSPEND_EVENT_ORDER ||
-        process.waitOrderReady)
+        process.waitOrderReady || process.explicitlySuspended)
       continue;
     if (!updateEventOrderWait(currentWait(process), stableID,
                               process.waitOrderIndex, process.waitOrderReady,
@@ -844,7 +846,7 @@ bool talos_rt_notify_event_order_waiters_unlocked(talos_rt_context *context,
   }
   for (ScheduledDesignTask &task : context->scheduledDesignTasks) {
     if (task.terminated || task.suspendKind != TALOS_RT_SUSPEND_EVENT_ORDER ||
-        task.waitOrderReady)
+        task.waitOrderReady || task.explicitlySuspended)
       continue;
     if (!updateEventOrderWait(designTaskWait(task), stableID,
                               task.waitOrderIndex, task.waitOrderReady,
