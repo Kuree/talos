@@ -94,6 +94,10 @@ struct PreparedCaptures {
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<PreparedLocal>>
       observerValues;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> observerReadLocals;
+  // For an always_comb or always_latch, the properties of objects that the
+  // subroutines it runs may write, also through other calls.
+  llvm::DenseMap<mlir::Operation *, llvm::SetVector<mlir::Operation *>>
+      calleeWrittenProperties;
   llvm::DenseSet<mlir::Operation *> indirectRefTasks;
   llvm::DenseSet<mlir::Operation *> contextStorageSources;
   // Transitive code-unit summary used where reentrant scheduler publication

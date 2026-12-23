@@ -2019,6 +2019,19 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header) {
                sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp>(
         operation);
   };
+  auto calleesWriteField = [&](Value reference) {
+    auto fields = sim::get<sim::metadata::CalleeWrittenFields>(function);
+    if (!fields)
+      return false;
+    while (Operation *definition = reference.getDefiningOp()) {
+      if (auto field = dyn_cast<sim::SimClassFieldRefOp>(definition))
+        return llvm::is_contained(fields, Attribute(field.getFieldAttr()));
+      if (definition->getNumOperands() == 0)
+        break;
+      reference = definition->getOperand(0);
+    }
+    return true;
+  };
   SmallVector<Value> pending{watched};
   llvm::DenseSet<Value> visited;
   bool throughObject = false, same = true;
@@ -2045,9 +2058,13 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header) {
                          getReferenceWindow(to).root == root;
                 }));
       });
-    } else if (isa<sim::SimManagedLoadOp>(operation)) {
-      // Another handle may name the object, so any store to an object counts.
+    } else if (auto load = dyn_cast<sim::SimManagedLoadOp>(operation)) {
+      // Another handle may name the object, so any store to an object counts,
+      // and any call that may write the property of some object.
+      bool calleesWrite = calleesWriteField(load.getReference());
       same &= !followed(operation, [&](Operation *next) {
+        if (calleesWrite && calls(next))
+          return true;
         return !isa<sim::SimManagedLoadOp, sim::SimManagedWatchOp>(next) &&
                !isMemoryEffectFree(next) &&
                llvm::any_of(next->getOperandTypes(),

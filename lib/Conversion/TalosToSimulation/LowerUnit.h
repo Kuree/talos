@@ -1254,8 +1254,8 @@ private:
   /// by selecting it again: no loop selects it, and nothing that selects it is
   /// written in between. That is after the read for a wait after the body,
   /// which goes back to `header`, and anywhere for one before the body, without
-  /// a header. A called subroutine that replaces a handle inside an object is
-  /// not seen.
+  /// a header, which does not see the handles inside objects that a called
+  /// subroutine replaces.
   bool selectsSameObject(::mlir::Value watched, ::mlir::Block *header);
   /// Wait for a change of any of `dependencies` or of what the process has
   /// reported to read (reportManagedWatchWhereMade).

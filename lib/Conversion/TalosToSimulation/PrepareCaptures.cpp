@@ -266,6 +266,50 @@ static bool isWrittenReferenceUse(Operation *reference) {
   return false;
 }
 
+/// Whether the property of an object that `property` names, or a part of it, is
+/// the target of a write. `writesActual` tells whether a call may write the
+/// storage that an argument names.
+static bool mayWriteProperty(
+    Operation *property,
+    llvm::function_ref<bool(semantic::SVCallExpressionOp)> writesActual) {
+  Operation *target = property;
+  for (Operation *parent = target->getParentOp(); parent;
+       target = parent, parent = parent->getParentOp()) {
+    if (getMutatedReceiver(parent) == target)
+      return true;
+    SmallVector<Operation *> children = getChildren(parent);
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(parent))
+      return writesActual(call);
+    if (auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(parent))
+      return target == children[assignment.getHasTimingControl() ? 1 : 0];
+    if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(parent)) {
+      using Unary = semantic::SVUnaryOperator;
+      Unary kind = unary.getOperatorKind();
+      return kind == Unary::Preincrement || kind == Unary::Predecrement ||
+             kind == Unary::Postincrement || kind == Unary::Postdecrement;
+    }
+    if (isa<semantic::SVMemberAccessExpressionOp>(parent)) {
+      // A handle is read to select the object or instance of the member.
+      auto type = target->getAttrOfType<TypeAttr>("semantic_type");
+      if (!type ||
+          isa<semantic::ClassHandleType, semantic::VirtualInterfaceType>(
+              type.getValue()))
+        return false;
+    } else if (isa<semantic::SVElementSelectExpressionOp,
+                   semantic::SVRangeSelectExpressionOp>(parent)) {
+      if (children.front() != target)
+        return false;
+    } else if (!isa<semantic::SVConcatenationExpressionOp,
+                    semantic::SVSimpleAssignmentPatternExpressionOp,
+                    semantic::SVStructuredAssignmentPatternExpressionOp,
+                    semantic::SVReplicatedAssignmentPatternExpressionOp>(
+                   parent)) {
+      return false;
+    }
+  }
+  return false;
+}
+
 /// How much of its variable a written use names. A plain or concatenated
 /// destination, or the receiver of a method that changes it, writes it whole.
 /// An indexing select of it, or a field select of a struct or union, writes a
@@ -1411,6 +1455,18 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
   llvm::DenseMap<Operation *,
                  SmallVector<SmallVector<SmallVector<Operation *>>>>
       randomizeHooks;
+  // The properties of objects that each unit may write itself. Only the
+  // implicit sensitivity of always_comb and always_latch uses them.
+  llvm::DenseMap<Operation *, SmallVector<Operation *>> writtenProperties;
+  // Whether a call may write the storage that its argument names.
+  auto writesActual = [&](semantic::SVCallExpressionOp call) {
+    if (hasWritableReference(
+            analysisUnits.resolveDirectCallee(call, semanticSymbols)))
+      return true;
+    auto candidates = analysisUnits.resolveVirtualInterfaceCallees(call);
+    return !candidates.empty() &&
+           hasWritableReference(candidates.front()->source);
+  };
   // A call of super.f() runs that method whatever class the object has (8.15).
   llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
   // The calls that a unit makes only to solve the constraints of a class or to
@@ -1514,6 +1570,21 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     for (Operation *target :
          ArrayRef<Operation *>(callEdges[unit.source]).drop_front(ownCalls))
       objectCalls.insert({unit.source, target});
+    if (hasImplicitProcess)
+      walkExecutedCode(unit, [&](Operation *expression) {
+        if (!isa<semantic::SVNamedValueExpressionOp,
+                 semantic::SVMemberAccessExpressionOp>(expression))
+          return;
+        auto reference =
+            expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+        auto property = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
+            reference ? semanticSymbols.lookup(reference.getLeafReference())
+                      : nullptr);
+        if (property &&
+            property.getLifetime() != semantic::SVVariableLifetime::Static &&
+            mayWriteProperty(expression, writesActual))
+          writtenProperties[unit.source].push_back(property);
+      });
   }
   // A member reached through a virtual interface handle is the member of
   // whichever instance the handle selects (IEEE 1800-2023 25.9). A caller of
@@ -2280,6 +2351,25 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         for (Operation *method : getCallees(caller, target))
           implicitlySensitive.insert(method);
       }
+  }
+  for (const PreparedUnit &unit : analysisUnits.units) {
+    if (unit.entryKind != sim::EntryKind::AlwaysComb &&
+        unit.entryKind != sim::EntryKind::AlwaysLatch)
+      continue;
+    llvm::SetVector<Operation *> callees;
+    auto addCallees = [&](Operation *caller) {
+      if (auto targets = callEdges.find(caller); targets != callEdges.end())
+        for (Operation *target : targets->second)
+          callees.insert_range(getCallees(caller, target));
+    };
+    addCallees(unit.source);
+    for (unsigned index = 0; index < callees.size(); ++index)
+      addCallees(callees[index]);
+    for (Operation *callee : callees)
+      if (auto written = writtenProperties.find(callee);
+          written != writtenProperties.end())
+        result.calleeWrittenProperties[unit.source].insert_range(
+            written->second);
   }
   // The paths that each of these units writes whole, whatever implementation
   // of a method runs in it.

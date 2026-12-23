@@ -1413,6 +1413,17 @@ void DesignPreparation::materializeCodeUnits() {
       functionAttrs.push_back(
           sim::named<sim::metadata::VpiFrameInstrumentation>(
               builder.getUnitAttr()));
+    if (auto written =
+            preparedCaptures.calleeWrittenProperties.find(unit.source);
+        written != preparedCaptures.calleeWrittenProperties.end()) {
+      SmallVector<Attribute> fields;
+      for (Operation *property : written->second)
+        if (FlatSymbolRefAttr field = classFieldSymbols.lookup(property))
+          fields.push_back(field);
+      if (!fields.empty())
+        functionAttrs.push_back(sim::named<sim::metadata::CalleeWrittenFields>(
+            builder.getArrayAttr(fields)));
+    }
     unit.function = sim::SimFuncOp::create(
         builder, getSemanticLocation(unit.source), unit.symbol, type,
         unit.entryKind, functionAttrs, argAttrs);
