@@ -2250,6 +2250,15 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
         context->nativeScheduleNodes[node].actor_slot != slot ||
         context->nativeScheduleNodes[node].continuation !=
             entry->continuation) {
+      // Generated code installs the nodes when it first runs. Until then a
+      // runtime handoff runs the processes from the ordinary ready index
+      // (markNativeAOTActorReadyUnlocked).
+      if (context->nativeScheduleNodes.empty()) {
+        context->nativePollCandidates.insert(scheduled.token);
+        if (++context->schedulerSelectionGeneration == 0)
+          context->schedulerSelectionGeneration = 1;
+        continue;
+      }
       context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
       return true;
     }
@@ -4594,6 +4603,15 @@ static void schedulerStaticTransition(talos_rt_context *context,
     uint32_t node = entry->compute_node;
     if (node >= context->nativeScheduleNodes.size() ||
         node >= context->nativeScheduleReadyNodes.capacity()) {
+      // Generated code installs the nodes when it first runs. Until then a
+      // runtime handoff runs the processes from the ordinary ready index
+      // (markNativeAOTActorReadyUnlocked).
+      if (context->nativeScheduleNodes.empty()) {
+        context->nativePollCandidates.insert(scheduled.token);
+        if (++context->schedulerSelectionGeneration == 0)
+          context->schedulerSelectionGeneration = 1;
+        continue;
+      }
       context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
       return;
     }
