@@ -10,6 +10,7 @@
 
 #include "PrepareRandomFunctions.h"
 #include "PrepareTopology.h"
+#include "UnitLoweringInputs.h"
 #include "talos/Frontend/UPF.h"
 
 #include "Detail.h"
@@ -1366,6 +1367,7 @@ void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
         sim::VPIRelationMode::Iterate, ordinal, target);
   };
 
+  const bool powerIntent = hasPowerIntent(module);
   uint64_t nextPortId = 0;
   llvm::StringSet<> emittedPorts;
   auto hasInterconnectLeaves = [&](StringRef root) {
@@ -1401,11 +1403,11 @@ void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
       invalid = true;
       continue;
     }
-    // The current EVCD record is one fixed packed vector. Keep unpacked and
-    // otherwise aggregate-only ports out of that inventory until they can be
-    // expanded into declaration-ordered element records; their executable
-    // port connection remains fully supported.
-    if (!sim::getPackedWidth(source->second.type))
+    // An EVCD record is one packed vector, and power intent and coverage take
+    // packed ports only. VPI has an object for each port (IEEE 1800-2023
+    // 37.14).
+    const bool packed = sim::getPackedWidth(source->second.type).has_value();
+    if (!packed && (!preserveVPIMethodBindings || powerIntent))
       continue;
     sim::PortDirection direction = sim::PortDirection::InOut;
     switch (connection.getDirection()) {
@@ -1498,8 +1500,9 @@ void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
     declaredPorts.emplace_back(declaration, connection);
     if (source->second.kind == DescriptorInfo::Kind::Net)
       declaredNetPorts.emplace_back(declaration, connection);
-    cov::mark<cov::SourceAuthored>(declaration);
-    if (retainCoverageSourceTypes)
+    if (packed)
+      cov::mark<cov::SourceAuthored>(declaration);
+    if (packed && retainCoverageSourceTypes)
       cov::set<cov::SourceType>(declaration,
                                 TypeAttr::get(connection.getFormalType()));
     retainVPISourceTypeIdentity(connection, declaration, *formalVPIType);

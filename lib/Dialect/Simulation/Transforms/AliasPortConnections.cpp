@@ -380,7 +380,7 @@ void TalosSimAliasPortConnectionsPass::runOnOperation() {
   // a reflected alias never points at an unrepresentable view.
   DenseSet<uint64_t> reflected;
   for (auto port : designBlock.getOps<sim::SimPortDeclOp>())
-    if (!port.getSourceIsNet())
+    if (!port.getSourceIsNet() && sim::getPackedWidth(port.getType()))
       reflected.insert(port.getSourceId());
   bool reflectionChanged = true;
   while (reflectionChanged) {

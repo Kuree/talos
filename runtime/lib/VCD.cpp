@@ -931,6 +931,16 @@ bool typeContainsHandle(const DesignDatabaseCache &database,
   }
 }
 
+// Whether a value of this type is no vector, the only form of an extended VCD
+// port. Such a port is in the database for VPI.
+bool typeIsUnpacked(const DesignDatabaseCache &database, uint64_t typeOffset) {
+  return typeContainsHandle(database, typeOffset) ||
+         typeIsReal(database, typeOffset) ||
+         typeIsEvent(database, typeOffset) ||
+         (typeKind(database, typeOffset) != TALOS_RT_DESIGN_TYPE_SCALAR &&
+          (typeFlags(database, typeOffset) & TALOS_RT_DESIGN_TYPE_PACKED) == 0);
+}
+
 // Whether declareType declares at least one variable for a value of this
 // type. A member of an unpacked struct that holds a string or another handle
 // is left out of the struct's block, and an array element or a vector that
@@ -3254,7 +3264,8 @@ talos_rt_status buildEVCDPlan(talos_rt_context *context, EVCDSession &state) {
       if (selectedScopes.count(scope) != 0 &&
           (childKind == TALOS_RT_DESIGN_RECORD_PORT ||
            (caps & (TALOS_RT_DESIGN_CAP_PORT_INPUT |
-                    TALOS_RT_DESIGN_CAP_PORT_OUTPUT)) != 0))
+                    TALOS_RT_DESIGN_CAP_PORT_OUTPUT)) != 0) &&
+          !typeIsUnpacked(database, objectTypeOffset(record)))
         ports.push_back({(caps & TALOS_RT_DESIGN_CAP_PORT_ORDINAL_MASK) >>
                              TALOS_RT_DESIGN_CAP_PORT_ORDINAL_SHIFT,
                          childKind == TALOS_RT_DESIGN_RECORD_PORT, child});

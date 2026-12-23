@@ -109,6 +109,45 @@ static bool hasPackedView(Type type, uint64_t low, uint64_t width,
   return false;
 }
 
+/// Whether `view`, a type without a packed width, is `type` itself, a
+/// subobject of it, or a run of elements of an unpacked array in it, whose
+/// storage begins at `low`.
+static bool hasUnpackedView(Type type, uint64_t low, Type view) {
+  if (type == view && low == 0)
+    return true;
+  if (!isAggregateType(type) || getPackedWidth(type))
+    return false;
+  unsigned begin = 0, end = getAggregateNumElements(type);
+  if (auto array = dyn_cast<UnpackedArrayType>(type)) {
+    std::optional<uint64_t> span = getElementStorageSpan(type);
+    if (!span || low >= *span || !end)
+      return false;
+    uint64_t stride = *span;
+    if (end > 1) {
+      auto second = getAggregateProvenanceSubelement(type, 1);
+      if (!second || !second->first)
+        return false;
+      stride = second->first;
+    }
+    begin = low / stride;
+    if (begin >= end)
+      return false;
+    if (auto run = dyn_cast<UnpackedArrayType>(view);
+        run && run.getElementType() == array.getElementType() &&
+        low % stride == 0 && getAggregateNumElements(run) <= end - begin)
+      return true;
+    end = begin + 1;
+  }
+  for (unsigned index = begin; index != end; ++index) {
+    auto child = getAggregateProvenanceSubelement(type, index);
+    if (child && low >= child->first && low - child->first < child->second &&
+        hasUnpackedView(getAggregateElementType(type, index),
+                        low - child->first, view))
+      return true;
+  }
+  return false;
+}
+
 LogicalResult DesignVerifier::collectDeclarations() {
   llvm::StringMap<SimCodeUnitDeclOp> sourceProcesses;
   llvm::DenseSet<uint64_t> vpiLocalIds;
@@ -495,9 +534,11 @@ LogicalResult DesignVerifier::verifyScopeReferences() {
       auto source = sourceTypes.find(port.getSourceId());
       std::optional<unsigned> portWidth = getPackedWidth(port.getType());
       if (!scopeIds.count(port.getScopeId()) || source == sourceTypes.end() ||
-          !portWidth ||
-          !hasPackedView(source->second, port.getSourceLow(), *portWidth,
-                         containsFourStateLeaf(port.getType())))
+          !(portWidth
+                ? hasPackedView(source->second, port.getSourceLow(), *portWidth,
+                                containsFourStateLeaf(port.getType()))
+                : hasUnpackedView(source->second, port.getSourceLow(),
+                                  port.getType())))
         return port.emitOpError(
             "references an incompatible scope or source descriptor");
     } else if (auto connection = dyn_cast<SimNetConnectDeclOp>(op)) {

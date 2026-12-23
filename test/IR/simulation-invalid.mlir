@@ -53,6 +53,20 @@ module {
 
 // -----
 
+module {
+  // A port without a packed type is a whole subobject or a run of elements.
+  simulation.design @unpacked_port_type {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !simulation.unpacked_array<0 : 2 x !simulation.unpacked_array<0 : 3 x i32>> design hierarchy "top.a"
+    simulation.port.decl 0 in 0 source 0 net = false at 128 : !simulation.unpacked_array<0 : 3 x i32> input ordinal 0 hierarchy "top.row"
+    simulation.port.decl 1 in 0 source 0 net = false at 160 : !simulation.unpacked_array<0 : 1 x i32> input ordinal 1 hierarchy "top.run"
+    // expected-error @+1 {{references an incompatible scope or source descriptor}}
+    simulation.port.decl 2 in 0 source 0 net = false at 224 : !simulation.unpacked_array<0 : 1 x i32> input ordinal 2 hierarchy "top.across"
+  }
+}
+
+// -----
+
 !mixed_port_source = !simulation.packed_struct<[
   #simulation.field<name = "bits", type = i1, ordinal = 0, packedOffset = 0>,
   #simulation.field<name = "logic", type = !simulation.logic<1>, ordinal = 1, packedOffset = 1>
