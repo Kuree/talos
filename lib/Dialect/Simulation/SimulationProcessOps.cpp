@@ -1555,13 +1555,6 @@ LogicalResult SimStaticOnceOp::verify() {
   return verifyPositive(*this, getIdAttr(), "static initialization ID");
 }
 
-LogicalResult SimControlBindAssertionEpochOp::verify() {
-  if (!cast<RefType>(getEpoch().getType()).getElementType().isInteger(64))
-    return emitOpError(
-        "requires a reference to a 64-bit assertion queue epoch");
-  return success();
-}
-
 LogicalResult SimDeferredOnceOp::verify() {
   return verifyPositive(*this, getIdAttr(), "deferred assertion site ID");
 }

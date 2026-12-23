@@ -4707,6 +4707,7 @@ uint32_t talos_rt_v1_monitor_current(talos_rt_context *context);
 // reports. Disabling a task or an inner scope does not (IEEE 1800-2023 16.4.4).
 #define TALOS_RT_CONTROL_DISABLE_ALL UINT32_C(1)
 #define TALOS_RT_CONTROL_DISABLE_OUTERMOST_SCOPE UINT32_C(2)
+// No longer called by the compiler; programs built earlier link against it.
 talos_rt_status
 talos_rt_v1_control_bind_assertion_epoch(talos_rt_context *context,
                                          uint64_t activation, uint64_t handle);
