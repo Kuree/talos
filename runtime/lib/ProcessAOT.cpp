@@ -2576,22 +2576,38 @@ static talos_rt_status preparePeriodicClock(
           uint64_t subscriptionLow = static_cast<uint64_t>(offset);
           uint64_t subscriptionWidth =
               std::max<uint64_t>(subscription.bitWidth, 1);
-          uint64_t first = 0, last = context->nativeScheduleFanoutEntryCount;
-          if (staticID < context->nativeScheduleFanoutRanges.size())
-            std::tie(first, last) =
-                context->nativeScheduleFanoutRanges[staticID];
-          // LRM 9.4.2: ownership still requires the exact continuation and
-          // overlapping selection; use the installed root range to narrow it.
-          for (uint64_t index = first; index != last; ++index) {
-            const auto &entry = context->nativeScheduleFanoutEntries[index];
-            if (fanoutRoute(entry) == TALOS_RT_FANOUT_RUNTIME ||
-                entry.actor_slot != actorSlot ||
-                entry.continuation != continuation ||
-                entry.static_state != staticID || entry.bit_width == 0)
-              continue;
-            uint64_t entryEnd = entry.low_bit + entry.bit_width;
-            uint64_t subscriptionEnd = subscriptionLow + subscriptionWidth;
-            if (entry.low_bit < subscriptionEnd && subscriptionLow < entryEnd)
+          uint64_t subscriptionEnd = subscriptionLow + subscriptionWidth;
+          // LRM 9.4.2: ownership requires the exact continuation and an
+          // overlapping selection. A clock has an entry for each of its
+          // readers, and each reader's wait asks here, so search.
+          const auto *entries = context->nativeScheduleFanoutEntries;
+          auto key = [&](uint64_t index) {
+            const auto &entry = entries[index];
+            return std::tuple{entry.static_state, entry.actor_slot,
+                              entry.continuation};
+          };
+          auto &sorted = context->nativePeriodicFanoutByActor;
+          if (sorted.empty()) {
+            uint64_t count = context->nativeScheduleFanoutEntryCount;
+            for (uint64_t index = 0; index != count; ++index)
+              if (fanoutRoute(entries[index]) != TALOS_RT_FANOUT_RUNTIME &&
+                  entries[index].bit_width != 0)
+                sorted.push_back(index);
+            std::sort(sorted.begin(), sorted.end(),
+                      [&](uint64_t lhs, uint64_t rhs) {
+                        return key(lhs) < key(rhs);
+                      });
+          }
+          const std::tuple wanted{staticID, actorSlot, continuation};
+          for (auto it =
+                   std::lower_bound(sorted.begin(), sorted.end(), wanted,
+                                    [&](uint64_t index, const auto &value) {
+                                      return key(index) < value;
+                                    });
+               it != sorted.end() && key(*it) == wanted; ++it) {
+            const auto &entry = entries[*it];
+            if (entry.low_bit < subscriptionEnd &&
+                subscriptionLow < entry.low_bit + entry.bit_width)
               return true;
           }
           return false;
@@ -4686,6 +4702,7 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   context->scalarNBAFanoutMasks.clear();
   context->packedNBAChanges.reset();
   context->nativeScheduleRuntimeFanoutIndices.clear();
+  context->nativePeriodicFanoutByActor.clear();
   context->nativePeriodicRuntimeFanoutRanges.clear();
   context->nativeScheduleReadyNodes.resize(0);
   context->nativeScheduleDeadlines.clear();

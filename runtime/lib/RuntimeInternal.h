@@ -3189,6 +3189,9 @@ struct talos_rt_context {
   // Indices of the immutable fanout entries routed to the runtime. Periodic
   // handoff validation inspects only these instead of the whole table.
   std::vector<uint64_t> nativeScheduleRuntimeFanoutIndices;
+  // The other entries, sorted by root, actor and continuation. An exclusive
+  // clock loop looks up the owner of each live clock wait as it is entered.
+  std::vector<uint64_t> nativePeriodicFanoutByActor;
   std::vector<std::pair<uint64_t, uint64_t>> nativePeriodicRuntimeFanoutRanges;
   uint32_t nativeScheduleMinimumActivatedNode = UINT32_MAX;
   bool nativeScheduleClockIngressPending = false;

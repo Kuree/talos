@@ -3497,6 +3497,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
       context->scalarNBAFanoutMasks.clear();
       context->packedNBAChanges.reset();
       context->nativeScheduleRuntimeFanoutIndices.clear();
+      context->nativePeriodicFanoutByActor.clear();
       context->nativeScheduleReadyNodes.resize(0);
       context->nativeScheduleDeadlines.assign(plan->actor_capacity, UINT64_MAX);
       context->nativeScheduleDeadlineHeap.clear();
