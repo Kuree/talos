@@ -7,6 +7,7 @@
 #include "talos/Runtime/RandomSamplerPlan.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -392,7 +393,6 @@ public:
   bool fits() const { return used <= limit; }
   uint64_t getLimit() const { return limit; }
   uint64_t getUsed() const { return used; }
-  void setLimit(uint64_t bytes) { limit = bytes; }
 
   /// The part of one diagram. A copy of the diagram takes as much again, but
   /// shares its circuit.
@@ -471,18 +471,30 @@ public:
   /// The steps that the first walk of a relation takes before other methods
   /// try. Most relations that a walk can finish need fewer.
   static constexpr uint64_t defaultWalkSteps = uint64_t{1} << 24;
+  /// The fewest steps of that walk, where an earlier call for the same
+  /// constraint needed another method.
+  static constexpr uint64_t shortWalkSteps = uint64_t{1} << 18;
+  /// The steps of the only walk of a brief attempt.
+  static constexpr uint64_t briefWalkSteps = uint64_t{1} << 22;
 
   SolverWork(uint64_t steps, uint64_t maxBytes,
              uint64_t walkSteps = defaultWalkSteps)
       : walkSteps(walkSteps), remaining(steps),
         memory(std::make_shared<SolverMemory>(maxBytes)) {}
 
+  /// The steps of the first walk of a relation.
   uint64_t walkSteps;
+  /// The same for the relations of a call that have work of their own. What
+  /// earlier calls needed decides it. The others keep the default, as what a
+  /// walk leaves in memory counts for the later ones.
+  uint64_t aloneWalkSteps = defaultWalkSteps;
   /// Set where all of this work is for one relation, to build its circuit anew.
   /// Each method to build the diagram then starts afresh with all of the work,
   /// so that whether one succeeds depends neither on their order, which
   /// `walkSteps` decides, nor on anything else that the call has built.
   std::function<void()> restart;
+  /// With `restart`: try only what is fast, as the caller knows another way.
+  bool brief = false;
   /// Whether a relation whose first walk gave up was built by gates, and
   /// whether one was built by going on with the walk after all.
   bool builtByGates = false, builtByLongWalk = false;
@@ -495,11 +507,15 @@ public:
   bool allows(SolverMemory::Share &share, const void *circuit,
               uint64_t circuitBytes, uint64_t bytes) {
     share.update(memory, circuit, circuitBytes, bytes);
-    if (!memory->fits())
+    if (!memory->fits()) {
       remaining = 0;
+      outOfMemory = true;
+    }
     return remaining != 0;
   }
   bool exhausted() const { return remaining == 0; }
+  /// Whether the bytes were exhausted, which more steps do not change.
+  bool isOutOfMemory() const { return outOfMemory; }
   /// A limit of its own for an attempt that may fail.
   SolverWork part(uint64_t steps) const {
     SolverWork result = *this;
@@ -510,21 +526,6 @@ public:
   uint64_t maxBytes() const { return memory->getLimit(); }
   uint64_t usedBytes() const { return memory->getUsed(); }
 
-  /// Lets the diagrams take at least `bytes` while it exists.
-  class MemoryLimit {
-  public:
-    MemoryLimit(SolverWork &work, uint64_t bytes)
-        : memory(work.memory), before(memory->getLimit()) {
-      memory->setLimit(std::max(before, bytes));
-    }
-    MemoryLimit(const MemoryLimit &) = delete;
-    MemoryLimit &operator=(const MemoryLimit &) = delete;
-    ~MemoryLimit() { memory->setLimit(before); }
-
-  private:
-    std::shared_ptr<SolverMemory> memory;
-    uint64_t before;
-  };
   void giveUp() { remaining = 0; }
   /// Go on after giving up one relation, with at most `steps` for the rest.
   void resume(const SolverWork &before, uint64_t steps) {
@@ -533,6 +534,7 @@ public:
 
 private:
   uint64_t remaining;
+  bool outOfMemory = false;
   std::shared_ptr<SolverMemory> memory;
 };
 
@@ -559,6 +561,23 @@ public:
                         /*projecting=*/false);
     root = 1;
     return constrain(predicate);
+  }
+
+  /// Build the diagram of a relation to which others are then added, with work
+  /// of its own. A walk that needs no more steps than the shortest first walk
+  /// is the same after all earlier calls. After anything longer, only the
+  /// diagram stays, so that the memory left for the rest does not depend on the
+  /// method, which those calls decide.
+  bool buildFirst(random::BooleanCircuit::ID predicate) {
+    bool complete = build(predicate);
+    if (complete && (work->builtByGates || work->builtByLongWalk || tabulated ||
+                     aloneSteps >= SolverWork::shortWalkSteps)) {
+      settle();
+      complete = !constructionExhausted;
+    }
+    work->restart = nullptr;
+    work->walkSteps = SolverWork::defaultWalkSteps;
+    return complete;
   }
 
   /// Build an existential projection directly. Eliminated inputs contribute
@@ -1178,11 +1197,15 @@ private:
   bool buildAlone(random::BooleanCircuit::ID predicate,
                   const std::vector<bool> &keep, bool projecting) {
     SolverWork *whole = work;
+    bool ranOutOfMemory = false;
     auto attempt = [&](uint64_t steps, auto &&method) {
       SolverWork part = whole->part(steps), rest = *whole;
+      uint64_t given = part.left();
       work = &part;
       ID relation = 0;
       bool complete = method(relation) && !constructionExhausted;
+      ranOutOfMemory = part.isOutOfMemory();
+      aloneSteps = given - part.left();
       work = &rest;
       if (complete) {
         root = relation;
@@ -1199,19 +1222,178 @@ private:
         return convert(predicate, relation, 0, 0, projecting ? &keep : nullptr);
       });
     };
-    if (walk(whole->walkSteps))
+    std::optional<Table> table = getTable(predicate);
+    uint64_t walkSteps =
+        whole->brief ? SolverWork::briefWalkSteps : whole->walkSteps;
+    // A walk that takes about as long as the table is worth a try before it.
+    if (table)
+      walkSteps = std::min(walkSteps, std::max(SolverWork::shortWalkSteps,
+                                               table->words() >> 10));
+    if (walk(walkSteps))
       return true;
+    // A longer walk would run out of memory at the same place.
+    bool walkCanGoOn = !ranOutOfMemory;
+    if (table && attempt(whole->left(), [&](ID &relation) {
+          return tabulate(*table, predicate, relation);
+        }))
+      return tabulated = true;
+    if (whole->brief) {
+      whole->giveUp();
+      constructionExhausted = true;
+      return false;
+    }
     for (bool restricted : {true, false})
       for (bool reversed : {false, true})
         if (attempt(gateSteps, [&](ID &relation) {
               return convertByGates(predicate, relation, reversed, restricted);
             }))
           return whole->builtByGates = true;
-    if (whole->walkSteps < whole->left() && walk(whole->left()))
+    if (walkCanGoOn && whole->walkSteps < whole->left() && walk(whole->left()))
       return whole->builtByLongWalk = true;
     whole->giveUp();
     constructionExhausted = true;
     return false;
+  }
+
+  /// A relation that reads so few inputs through so few gates that evaluating
+  /// it for every assignment is cheap. Its diagram is small, but the circuits
+  /// of its cofactors can be many.
+  struct Table {
+    /// The gates, operands first, and the inputs in their order.
+    std::vector<uint32_t> gates;
+    std::vector<size_t> inputs;
+    /// The words of 64 assignments to evaluate, over all gates.
+    uint64_t words() const {
+      return ((uint64_t(gates.size()) << inputs.size()) + 63) / 64;
+    }
+  };
+
+  std::optional<Table> getTable(random::BooleanCircuit::ID predicate) const {
+    constexpr size_t maxInputs = 32;
+    constexpr uint64_t maxWords = uint64_t{1} << 32;
+    const auto &gates = circuit->getNodes();
+    Table table;
+    std::vector<bool> reached(predicate / 2 + 1);
+    reached[predicate / 2] = true;
+    for (size_t index = reached.size(); --index != 0;) {
+      if (!reached[index])
+        continue;
+      table.gates.push_back(index);
+      const auto &gate = gates[index];
+      if (gate.opcode == random::PlanOpcode::And) {
+        reached[gate.a / 2] = true;
+        reached[gate.b / 2] = true;
+      } else if (gate.opcode == random::PlanOpcode::RandomBit &&
+                 gate.b < variableCount) {
+        table.inputs.push_back(gate.b);
+        if (table.inputs.size() > maxInputs)
+          return std::nullopt;
+      } else {
+        return std::nullopt;
+      }
+    }
+    if (table.inputs.empty() || table.words() > maxWords)
+      return std::nullopt;
+    std::reverse(table.gates.begin(), table.gates.end());
+    std::sort(table.inputs.begin(), table.inputs.end());
+    return table;
+  }
+
+  /// Build the diagram from the value of `predicate` for every assignment to
+  /// the inputs of `table`. The first input is the most significant bit of the
+  /// place of an assignment.
+  bool tabulate(const Table &table, random::BooleanCircuit::ID predicate,
+                ID &result) {
+    // The values of each gate for one block of assignments.
+    constexpr size_t blockBits = 12, blockWords = (size_t{1} << blockBits) / 64;
+    using Block = std::array<uint64_t, blockWords>;
+    const auto &gates = circuit->getNodes();
+    std::vector<uint32_t> places(predicate / 2 + 1);
+    for (size_t place = 0; place != table.gates.size(); ++place)
+      places[table.gates[place]] = place + 1;
+    size_t inputCount = table.inputs.size();
+    size_t lowInputs = std::min(inputCount, blockBits);
+    size_t blockSize = size_t{1} << lowInputs;
+    size_t blocks = size_t{1} << (inputCount - lowInputs);
+    if (!reserve((table.gates.size() + 1) * sizeof(Block) +
+                 blocks * counted::word))
+      return false;
+    std::vector<Block> values(table.gates.size() + 1);
+    std::vector<ID> level(blockSize), blockRoots(blocks);
+    // Join the diagrams of `ids`, one for each assignment to the inputs before
+    // `end`, until one is left for each assignment to those before `begin`.
+    auto join = [&](std::vector<ID> &ids, size_t begin, size_t end) {
+      for (size_t input = end; input-- != begin;)
+        for (size_t index = 0; index != size_t{1} << (input - begin); ++index) {
+          if (!spend())
+            return false;
+          ids[index] =
+              makeNode(table.inputs[input], ids[2 * index], ids[2 * index + 1]);
+        }
+      return true;
+    };
+    for (size_t block = 0; block != blocks; ++block) {
+      for (size_t place = 0; place != table.gates.size(); ++place) {
+        const auto &gate = gates[table.gates[place]];
+        Block &value = values[place + 1];
+        if (gate.opcode == random::PlanOpcode::RandomBit) {
+          size_t bit = table.inputs.end() - 1 -
+                       std::lower_bound(table.inputs.begin(),
+                                        table.inputs.end(), gate.b);
+          for (size_t word = 0; word != blockWords; ++word)
+            value[word] =
+                bit < 6
+                    ? wordOfInput(bit)
+                    : -uint64_t(((block * blockWords + word) >> (bit - 6)) & 1);
+          continue;
+        }
+        const Block &left = values[places[gate.a / 2]];
+        const Block &right = values[places[gate.b / 2]];
+        uint64_t leftSign = -uint64_t(gate.a & 1);
+        uint64_t rightSign = -uint64_t(gate.b & 1);
+        for (size_t word = 0; word != blockWords; ++word)
+          value[word] = (left[word] ^ leftSign) & (right[word] ^ rightSign);
+      }
+      const Block &value = values[places[predicate / 2]];
+      for (size_t index = 0; index != blockSize; ++index)
+        level[index] = ((value[index / 64] >> (index % 64)) ^ predicate) & 1;
+      if (!join(level, inputCount - lowInputs, inputCount))
+        return false;
+      blockRoots[block] = level.front();
+    }
+    values = {};
+    if (!join(blockRoots, 0, inputCount - lowInputs))
+      return false;
+    result = blockRoots.front();
+    return true;
+  }
+
+  /// The values of the input for bit `bit` of an assignment's place, below 6,
+  /// for the 64 assignments of a word.
+  static constexpr uint64_t wordOfInput(size_t bit) {
+    constexpr uint64_t words[] = {0xaaaaaaaaaaaaaaaa, 0xcccccccccccccccc,
+                                  0xf0f0f0f0f0f0f0f0, 0xff00ff00ff00ff00,
+                                  0xffff0000ffff0000, 0xffffffff00000000};
+    return words[bit];
+  }
+
+  /// Keep of the storage only the diagram, whose size does not depend on the
+  /// method that built it, and none of the gates.
+  void settle() {
+    auto reached = reachable(root);
+    std::vector<Node> old = std::move(nodes);
+    ID oldRoot = root;
+    nodes = {old[0], old[1]};
+    restart();
+    std::vector<ID> renamed(old.size());
+    renamed[1] = 1;
+    for (ID id = 2; id != reached.size(); ++id)
+      if (reached[id])
+        renamed[id] = makeNode(old[id].variable, renamed[old[id].low],
+                               renamed[old[id].high]);
+    root = renamed[oldRoot];
+    old = {};
+    project(std::vector<bool>(variableCount, true));
   }
 
   /// Return to the state before anything was built.
@@ -1458,6 +1640,10 @@ private:
   SolverWork *work;
   static constexpr size_t checkedSteps = 4096;
   size_t uncheckedSteps = 0;
+  /// The steps of the last method that buildAlone() tried.
+  uint64_t aloneSteps = 0;
+  /// Whether buildAlone() evaluated the relation for every assignment.
+  bool tabulated = false;
   SolverMemory::Share share;
   ID root = 0;
   size_t constructionBudget = 0;

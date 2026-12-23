@@ -221,6 +221,39 @@ private:
   size_t gates;
 };
 
+/// The diagram of a relation over the circuit of the call, for one that others
+/// are added to. It has its own steps and bytes, so that whether they suffice
+/// depends neither on the other relations of the call nor on earlier calls.
+class PartDiagram {
+public:
+  PartDiagram(BooleanCircuit &circuit, const Bits &bits, SolverWork &call,
+              uint64_t bytes)
+      : call(call), work(maxSolverSteps, bytes, call.aloneWalkSteps),
+        counter(circuit, bits, &work) {
+    work.restart = [&circuit, gates = circuit.getNodes().size()] {
+      circuit.truncate(gates);
+    };
+  }
+  PartDiagram(const PartDiagram &) = delete;
+  PartDiagram &operator=(const PartDiagram &) = delete;
+
+  /// Build the diagram of `relation` and tell the next calls how. Every gate
+  /// that is newer than this object is invalid after it.
+  bool build(ID relation) {
+    bool built = counter.buildFirst(relation);
+    call.builtByGates |= work.builtByGates;
+    call.builtByLongWalk |= work.builtByLongWalk;
+    return built;
+  }
+
+private:
+  SolverWork &call;
+
+public:
+  SolverWork work;
+  ModelCounter counter;
+};
+
 /// Union-find over relation inputs. A circuit node's representative is one
 /// input of its support; computing it unites that whole support. With
 /// `within`, only the selected inputs count as support; the others connect
@@ -539,9 +572,8 @@ private:
 class ExhaustedRelations {
 public:
   /// What the outcome depends on besides the relation: the limit in bytes and,
-  /// for a diagram that is not built alone, the bytes and steps that the call
-  /// has taken and the gates of its circuit.
-  using Circumstances = std::array<uint64_t, 4>;
+  /// for a diagram over the circuit of the call, the gates and bytes of that.
+  using Circumstances = std::array<uint64_t, 3>;
 
   bool empty() const { return entries.empty(); }
   bool contains(const LocalRelation &local, uint64_t hash,
@@ -586,7 +618,7 @@ class LocalDiagram {
 public:
   LocalDiagram(LocalRelation &local, const SolverWork &call, uint64_t bytes,
                uint64_t steps)
-      : work(steps, bytes, call.walkSteps),
+      : work(steps, bytes, call.aloneWalkSteps),
         counter((local.build(), local.circuit), local.inputs, &work) {
     work.restart = [&local] { local.build(); };
   }
@@ -1053,12 +1085,13 @@ public:
 
   /// Whether the whole diagram of `relation`, to which preferences are added,
   /// exceeded the solver limit in an earlier call.
-  bool exceedsLimit(ID relation) {
+  bool exceedsLimit(ID relation,
+                    const ExhaustedRelations::Circumstances &circumstances) {
     if (relation <= 1 || exhaustedRelations().empty())
       return false;
     LocalRelation local(circuit, relation, scratch);
     return local.valid && exhaustedRelations().contains(local, local.hash(), {},
-                                                        circumstances());
+                                                        circumstances);
   }
   void rememberExceeding(ID relation,
                          const ExhaustedRelations::Circumstances &before) {
@@ -1067,8 +1100,7 @@ public:
       exhaustedRelations().remember(local, local.hash(), {}, before);
   }
   ExhaustedRelations::Circumstances circumstances() const {
-    return {work.maxBytes(), work.usedBytes(), work.left(),
-            circuit.getNodes().size()};
+    return {work.maxBytes(), circuit.getNodes().size(), circuit.storageBytes()};
   }
 
   /// Whether `relation`, a part of the constraints, has a solution, after the
@@ -1086,6 +1118,35 @@ public:
       return counter.build(local.root);
     });
   }
+
+  /// Whether `relation`, a part of the constraints, has a solution, if trials
+  /// or a brief attempt at its diagram tell.
+  std::optional<bool> existsBriefly(ID relation) {
+    if (relation <= 1)
+      return relation != 0;
+    LocalRelation local(circuit, relation, scratch);
+    if (!local.valid)
+      return std::nullopt;
+    local.build();
+    uint64_t budget = briefTrialGates;
+    if (RelationTrials(local.circuit, local.inputs, local.root)
+            .sample({1, 2, 3, 4}, budget))
+      return true;
+    uint64_t hash = local.hash();
+    if (exhaustedRelations().contains(local, hash, {}, briefly))
+      return std::nullopt;
+    LocalDiagram diagram(local, work, maxDiagramBytes, maxSolverSteps);
+    diagram.work.brief = true;
+    if (diagram.counter.build(local.root))
+      return !diagram.counter.count().zero();
+    exhaustedRelations().remember(local, hash, {}, briefly);
+    return std::nullopt;
+  }
+
+  /// The circumstances of a brief attempt. Whether it succeeds decides only
+  /// how fast the answer is, so they leave out the rest of the call.
+  static constexpr ExhaustedRelations::Circumstances briefly{};
+  static constexpr uint64_t briefTrialGates = uint64_t{1} << 26;
 
   /// The gates that the trials for one relation evaluate, and the steps that a
   /// call may take after it gave up a diagram.
@@ -1481,10 +1542,14 @@ public:
     ID cyclicRelation = 1;
     for (ID relation : relations)
       cyclicRelation = circuit.conjunction(cyclicRelation, relation);
-    ModelCounter completions(circuit, bits, &work);
-    if (!completions.build(cyclicRelation))
-      return SamplerResult::Invalid;
-    completions.project(keep);
+    PartDiagram part(circuit, bits, work, maxDiagramBytes);
+    ModelCounter &completions = part.counter;
+    if (part.build(cyclicRelation))
+      completions.project(keep);
+    if (part.work.exhausted()) {
+      work.giveUp();
+      return SamplerResult::Exhausted;
+    }
     if (completions.count().zero())
       return SamplerResult::Unsatisfiable;
 
@@ -1777,11 +1842,31 @@ public:
       const uint32_t *captureWidths, const std::vector<size_t> &captureOffsets,
       const uint64_t *masks, size_t layerCount,
       talos_rt_random_state_v1 &nextState, std::vector<bool> &value) {
-    SolverWork::MemoryLimit limit(work, maxDistributionBytes);
     CircuitMark mark(circuit);
-    ModelCounter counter(circuit, bits, &work);
-    if (!counter.build(predicate))
-      return SamplerResult::Invalid;
+    PartDiagram part(circuit, bits, work, maxDistributionBytes);
+    SamplerResult result = SamplerResult::Invalid;
+    if (part.build(predicate))
+      result = weightedLayers(
+          part.counter, included, width, variable, bits, physicalBits, groups,
+          guards, expressionWeights, expressionBounds, captures, captureWidths,
+          captureOffsets, masks, layerCount, nextState, value);
+    if (!part.work.exhausted())
+      return result;
+    work.giveUp();
+    return SamplerResult::Exhausted;
+  }
+
+  /// weightedComponent() from the diagram of the relation on.
+  SamplerResult weightedLayers(
+      ModelCounter &counter, const std::vector<bool> &included, unsigned width,
+      const Bits &variable, const std::vector<ID> &bits,
+      const std::vector<unsigned> &physicalBits,
+      const std::vector<WeightedGroup> &groups, const std::vector<ID> &guards,
+      const std::vector<Bits> &expressionWeights,
+      const std::vector<Bits> &expressionBounds, const uint64_t *captures,
+      const uint32_t *captureWidths, const std::vector<size_t> &captureOffsets,
+      const uint64_t *masks, size_t layerCount,
+      talos_rt_random_state_v1 &nextState, std::vector<bool> &value) {
     size_t words = (uint64_t(width) + 63) / 64;
     std::vector<bool> accepted(bits.size(), false);
     std::vector<bool> acceptedValues;
@@ -3165,63 +3250,113 @@ samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
                 .first->second;
         hard = circuit.conjunction(hard, parts[index]);
       }
-    CircuitMark mark(circuit);
-    std::unordered_map<size_t, ModelCounter> relations;
-    // The components whose diagram exceeds the solver limit. Each of their
-    // preferences is decided by itself: one that fixes inputs often leaves a
-    // relation that is easy to solve, and trials find solutions of others.
-    std::set<size_t> tried;
-    std::unordered_map<size_t, std::vector<ID>> acceptedSoft;
-    for (size_t index = preferences.size(); index-- != 0;) {
-      const Preference &preference = preferences[index];
-      bool retained = preference.predicate != 0;
-      if (softComponents[index] != InputPartition::none) {
-        size_t component = partition.find(softComponents[index]);
-        ID &hard = componentHard.try_emplace(component, 1).first->second;
-        SolverWork before = work;
-        auto circumstances = f.circumstances();
-        if (!relations.count(component) && !tried.count(component) &&
-            f.exceedsLimit(hard))
-          tried.insert(component);
-        if (!tried.count(component)) {
-          auto [relation, created] =
-              relations.try_emplace(component, circuit, booleanBits, &work);
-          bool built = !created || relation->second.build(hard);
-          if (created && work.exhausted())
-            f.rememberExceeding(hard, circumstances);
-          built = built && relation->second.conjoinIfSatisfiable(
-                               preference.predicate, retained);
-          if (work.exhausted()) {
-            relations.erase(component);
-            // Only the conjunctions for the tried components are new gates.
-            if (relations.empty() && tried.empty())
-              mark.drop();
-            tried.insert(component);
-          } else if (!built) {
+    // The preferences of each component, the first to decide first.
+    std::map<size_t, std::vector<size_t>> components;
+    std::vector<bool> retained(preferences.size());
+    for (size_t index = preferences.size(); index-- != 0;)
+      if (softComponents[index] == InputPartition::none)
+        retained[index] = preferences[index].predicate != 0;
+      else
+        components[partition.find(softComponents[index])].push_back(index);
+    for (const auto &[component, members] : components) {
+      ID hard = componentHard.try_emplace(component, 1).first->second;
+      CircuitMark mark(circuit);
+      SolverWork before = work;
+      // The diagram of the hard constraints decides all preferences. Where it
+      // takes long, each is decided by itself: one that fixes inputs often
+      // leaves a relation that is easy to solve, and trials find solutions of
+      // others. The last two ways may take all of the solver limit, so they
+      // are only for what the first two leave open.
+      enum class Way { BriefDiagram, BrieflyEach, Diagram, Each };
+      Way way = f.exceedsLimit(hard, f.briefly) ? Way::BrieflyEach
+                                                : Way::BriefDiagram;
+      bool isTooLarge = false;
+      std::optional<PartDiagram> relation;
+      size_t gates = 0;
+      std::vector<ID> accepted;
+      auto acceptIntoHard = [&] {
+        for (ID other : accepted)
+          hard = circuit.conjunction(hard, other);
+        accepted.clear();
+      };
+      for (size_t index : members) {
+        ID predicate = preferences[index].predicate;
+        bool keeps = false, decided = false;
+        if (way == Way::BriefDiagram) {
+          bool built = true;
+          if (!relation) {
+            gates = circuit.getNodes().size();
+            relation.emplace(circuit, booleanBits, work, maxDiagramBytes);
+            relation->work.brief = true;
+            built = relation->build(hard);
+            if (!built && relation->work.exhausted())
+              f.rememberExceeding(hard, f.briefly);
+          }
+          // Another way to build the same diagram would not help to extend it.
+          isTooLarge = built;
+          decided =
+              built && relation->counter.conjoinIfSatisfiable(predicate, keeps);
+          if (relation->work.exhausted()) {
+            decided = false;
+            relation.reset();
+            circuit.truncate(gates);
+            way = Way::BrieflyEach;
+          } else if (!decided) {
             return SamplerResult::Invalid;
           }
         }
-        std::vector<ID> &accepted = acceptedSoft[component];
-        if (tried.count(component)) {
-          for (ID predicate : accepted)
-            hard = circuit.conjunction(hard, predicate);
-          accepted.clear();
-          SamplerResult status = f.existsAfter(
-              circuit.conjunction(hard, preference.predicate), before);
+        if (way == Way::BrieflyEach) {
+          acceptIntoHard();
+          std::optional<bool> exists =
+              f.existsBriefly(circuit.conjunction(hard, predicate));
+          decided = exists.has_value();
+          keeps = exists.value_or(false);
+          if (!decided)
+            way = isTooLarge || f.exceedsLimit(hard, f.circumstances())
+                      ? Way::Each
+                      : Way::Diagram;
+        }
+        if (way == Way::Diagram) {
+          bool built = true;
+          if (!relation) {
+            auto circumstances = f.circumstances();
+            gates = circuit.getNodes().size();
+            relation.emplace(circuit, booleanBits, work, maxDiagramBytes);
+            built = relation->build(hard);
+            if (relation->work.exhausted())
+              f.rememberExceeding(hard, circumstances);
+          }
+          decided =
+              built && relation->counter.conjoinIfSatisfiable(predicate, keeps);
+          if (relation->work.exhausted()) {
+            decided = false;
+            relation.reset();
+            circuit.truncate(gates);
+            way = Way::Each;
+          } else if (!decided) {
+            return SamplerResult::Invalid;
+          }
+        }
+        if (way == Way::Each && !decided) {
+          acceptIntoHard();
+          SamplerResult status =
+              f.existsAfter(circuit.conjunction(hard, predicate), before);
           if (status != SamplerResult::Satisfiable &&
               status != SamplerResult::Unsatisfiable)
             return status;
-          retained = status == SamplerResult::Satisfiable;
+          keeps = status == SamplerResult::Satisfiable;
         }
-        if (retained)
-          accepted.push_back(preference.predicate);
-      }
-      if (retained) {
-        f.require(preference.predicate);
-        if (!preference.ofRow)
-          retainedSoft[preference.place.front()] = true;
+        if (keeps)
+          accepted.push_back(predicate);
+        retained[index] = keeps;
       }
     }
+    for (size_t index = preferences.size(); index-- != 0;)
+      if (retained[index]) {
+        f.require(preferences[index].predicate);
+        if (!preferences[index].ofRow)
+          retainedSoft[preferences[index].place.front()] = true;
+      }
   }
   if (weighted)
     return f.weighted(
@@ -3259,13 +3394,12 @@ SamplerResult sampleRandomPlan(
     FunctionStageSampleRequest *functionStage, talos_rt_context *context) {
   // The next calls for a constraint start with the method that built its
   // relations. The key may be stale, as this only decides how fast they are.
-  constexpr uint64_t shortWalkSteps = uint64_t{1} << 18;
   constexpr size_t maxWalkPrograms = 1024;
   thread_local std::unordered_map<const uint8_t *, uint64_t> programWalkSteps;
   auto known = programWalkSteps.find(program);
-  SolverWork work(maxSolverSteps, maxDiagramBytes,
-                  known == programWalkSteps.end() ? SolverWork::defaultWalkSteps
-                                                  : known->second);
+  SolverWork work(maxSolverSteps, maxDiagramBytes);
+  if (known != programWalkSteps.end())
+    work.aloneWalkSteps = known->second;
   SamplerResult result =
       samplePlan(program, programSize, start, mutableMask, assignmentWords,
                  constraintMask, captures, captureWidths, captureCount,
@@ -3274,7 +3408,7 @@ SamplerResult sampleRandomPlan(
   if (work.builtByGates != work.builtByLongWalk &&
       programWalkSteps.size() < maxWalkPrograms)
     programWalkSteps[program] =
-        work.builtByGates ? shortWalkSteps : maxSolverSteps;
+        work.builtByGates ? SolverWork::shortWalkSteps : maxSolverSteps;
   // Whatever the sampler concluded from an unfinished diagram is void.
   return work.exhausted() ? SamplerResult::Exhausted : result;
 }
