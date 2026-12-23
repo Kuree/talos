@@ -1297,6 +1297,64 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
                            "property automaton");
 }
 
+/// Merge the states that no word tells apart, since the monitor keeps a counter
+/// for each state. The decisions of a state are reduced and in the order of the
+/// atoms, so two states have the same ones when their roots are the same node.
+static void minimizeStates(PropertyAutomaton &automaton) {
+  size_t count = automaton.states.size();
+  SmallVector<int> classes(count);
+  size_t numClasses = 0;
+  while (true) {
+    // The first round tells no states apart, and each round refines the last.
+    SmallVector<PropertyAutomaton::Node> nodes;
+    std::map<std::tuple<int, int, int>, int> nodeIds;
+    llvm::DenseMap<int, int> merged;
+    auto rebuild = [&](auto &&self, int index) -> int {
+      if (auto known = merged.find(index); known != merged.end())
+        return known->second;
+      PropertyAutomaton::Node node = automaton.nodes[index];
+      if (node.atom < 0) {
+        if (node.whenFalse >= 0)
+          node.whenFalse = classes[node.whenFalse];
+      } else {
+        node.whenFalse = self(self, node.whenFalse);
+        node.whenTrue = self(self, node.whenTrue);
+        if (node.whenFalse == node.whenTrue)
+          return merged[index] = node.whenFalse;
+      }
+      auto [found, inserted] = nodeIds.try_emplace(
+          std::make_tuple(node.atom, node.whenFalse, node.whenTrue),
+          nodes.size());
+      if (inserted)
+        nodes.push_back(node);
+      return merged[index] = found->second;
+    };
+    std::map<std::tuple<int, int, int, bool>, int> classIds;
+    SmallVector<int> refined;
+    SmallVector<PropertyAutomaton::State> states;
+    for (auto [index, state] : llvm::enumerate(automaton.states)) {
+      PropertyAutomaton::State next = state;
+      next.root = rebuild(rebuild, state.root);
+      if (state.abortRoot >= 0)
+        next.abortRoot = rebuild(rebuild, state.abortRoot);
+      auto [found, inserted] = classIds.try_emplace(
+          std::make_tuple(classes[index], next.root, next.abortRoot,
+                          next.passesAtEnd),
+          states.size());
+      if (inserted)
+        states.push_back(next);
+      refined.push_back(found->second);
+    }
+    classes = std::move(refined);
+    if (states.size() == numClasses) {
+      automaton.nodes = std::move(nodes);
+      automaton.states = std::move(states);
+      return;
+    }
+    numClasses = states.size();
+  }
+}
+
 FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
   FailureOr<int> initial = buildProperty(property);
   if (failed(initial))
@@ -1379,6 +1437,7 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
       return failure();
   }
   result.atoms = atoms;
+  minimizeStates(result);
   return result;
 }
 
