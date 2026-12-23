@@ -1543,9 +1543,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         kNativeLogicalProcessTag | scheduled.token;
     context->activeProgramOwner = scheduled.programOwner;
     context->activeLogicalProcessParent = scheduled.parent;
-    context->activeWaitOrderFailed =
-        resuming && scheduled.suspendKind == TALOS_RT_SUSPEND_EVENT_ORDER &&
-        scheduled.waitOrderReady && scheduled.waitOrderFailed;
+    context->activeWaitOrderFailed = resuming && takeWaitFailure(scheduled);
     if (resuming &&
         talos_rt_resume_flushes_deferred_reports(scheduled.suspendKind))
       talos_rt_flush_deferred_immediate_reports_unlocked(

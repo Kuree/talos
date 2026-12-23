@@ -6945,10 +6945,12 @@ def SimClockingBlockEventPendingOp
 def SimWaitOrderFailedOp
     : SimOp<"wait_order.failed",
             [MemoryEffects<[MemRead<SimSchedulerResource>]>]> {
-  let summary = "read the outcome of the ordered event wait just resumed";
+  let summary = "read the outcome of the wait just resumed";
   let description = [{
     Returns true when the immediately preceding `suspend.event_order`
-    completed because an untriggered later event occurred out of order. The
+    completed because an untriggered later event occurred out of order, or when
+    the process was suspended (IEEE 1800-2023 9.7) during the immediately
+    preceding `suspend.delay` that resumes at or after the Observed region. The
     scheduler retains this per-logical-process result while executing the
     resumed continuation.
   }];

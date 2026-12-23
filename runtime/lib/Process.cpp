@@ -5235,6 +5235,13 @@ template <typename Scheduled>
 static void suspendWait(talos_rt_context *context, Scheduled &scheduled,
                         uint64_t logical,
                         talos_rt_computed_wait_record_v1 *computed) {
+  // The clocking block event has occurred with its iff condition true, and the
+  // process resumes after the Observed region (9.4.2.3). It waits again.
+  if (scheduled.started && scheduled.suspendKind == TALOS_RT_SUSPEND_DELAY &&
+      scheduled.observedResumption != ObservedResumption::Ordinary) {
+    scheduled.waitOrderFailed = true;
+    return;
+  }
   if (!scheduled.started ||
       (!computed && scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
        scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
@@ -9469,10 +9476,7 @@ static talos_rt_status executeSelectedDescriptor(
         context->scheduledProcesses[selectedIndex].parent;
     context->activeWaitOrderFailed =
         selectedResuming &&
-        context->scheduledProcesses[selectedIndex].suspendKind ==
-            TALOS_RT_SUSPEND_EVENT_ORDER &&
-        context->scheduledProcesses[selectedIndex].waitOrderReady &&
-        context->scheduledProcesses[selectedIndex].waitOrderFailed;
+        takeWaitFailure(context->scheduledProcesses[selectedIndex]);
     if (selectedResuming &&
         talos_rt_resume_flushes_deferred_reports(
             context->scheduledProcesses[selectedIndex].suspendKind))

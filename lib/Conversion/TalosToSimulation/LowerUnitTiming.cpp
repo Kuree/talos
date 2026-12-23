@@ -915,12 +915,13 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     // 23484-23499). A successful wait runs its body in the following region
     // iteration, just like @(cb). `dispatch` branches to what its first
     // argument emits where the block event of this time step is still to come,
-    // and else to what its second one does.
-    auto emitCheckedBlockEvent = [&](Value handle, sim::EdgeKind edge,
-                                     llvm::function_ref<LogicalResult(
-                                         llvm::function_ref<LogicalResult()>,
-                                         llvm::function_ref<void()>)>
-                                         dispatch) -> LogicalResult {
+    // and else to what its second one does. `dispatchAgain` does so for a
+    // process that resumes at any time.
+    using BlockEventDispatch = llvm::function_ref<LogicalResult(
+        llvm::function_ref<LogicalResult()>, llvm::function_ref<void()>)>;
+    auto emitCheckedBlockEvent =
+        [&](Value handle, sim::EdgeKind edge, BlockEventDispatch dispatch,
+            BlockEventDispatch dispatchAgain) -> LogicalResult {
       auto addCarrier = [&] {
         Block *block = addBlock();
         for (Value operand : continuationOperands)
@@ -961,7 +962,33 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                check->getArguments(), wait,
                                check->getArguments());
       setCurrent(enabled);
-      emitZeroWait(continuation, enabled->getArguments(), clockingResume());
+      if (!loweringInputs.suspendsProcesses) {
+        emitZeroWait(continuation, enabled->getArguments(), clockingResume());
+      } else {
+        // A process that is suspended before it resumes waits again (9.7), and
+        // when it is resumed the next block event may be that of the time step.
+        Block *resumed = addCarrier();
+        Block *again = addCarrier();
+        emitZeroWait(resumed, enabled->getArguments(), clockingResume());
+        setCurrent(resumed);
+        Value missed =
+            sim::SimWaitOrderFailedOp::create(builder, location).getResult();
+        cf::CondBranchOp::create(builder, location, missed, again,
+                                 resumed->getArguments(), continuation,
+                                 resumed->getArguments());
+        setCurrent(again);
+        if (failed(dispatchAgain(
+                [&] {
+                  return emitPendingBlockEventWait(handle, edge, event,
+                                                   checkRegion, check,
+                                                   again->getArguments());
+                },
+                [&] {
+                  cf::BranchOp::create(builder, location, wait,
+                                       again->getArguments());
+                })))
+          return failure();
+      }
       recordClockingOccurrence(handle, edge);
       // The wait on the edge is the one an always repeats.
       setCurrent(wait);
@@ -1007,13 +1034,15 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       }
       // The monitor of the block triggers its event before the samples of the
       // block are published.
-      if (proceduralEventControl && !globalClockEvent)
+      if (proceduralEventControl && !globalClockEvent) {
+        auto waitForNext = [](llvm::function_ref<LogicalResult()>,
+                              llvm::function_ref<void()> next) {
+          next();
+          return success();
+        };
         return emitCheckedBlockEvent(*handle, sim::EdgeKind::Change,
-                                     [](llvm::function_ref<LogicalResult()>,
-                                        llvm::function_ref<void()> next) {
-                                       next();
-                                       return success();
-                                     });
+                                     waitForNext, waitForNext);
+      }
       FailureOr<Value> primary = bindEventPrimary(*handle, event);
       FailureOr<Value> condition =
           virtualClockingBlockEvent
@@ -1124,30 +1153,31 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                current, *handle, edge,
                                /*clockingBlockOnly=*/true)
                          : std::nullopt;
-    std::optional<TrackedClock> trackedBlockClock =
-        !waitsForBlockEvent || blockEventPending ||
-                (blockEventPassed && !*blockEventPassed)
-            ? std::nullopt
-        : virtualInterface
-            ? getTrackedVirtualClock(*handle, children.front(),
-                                     dyn_cast<sim::VirtualInterfaceType>(
-                                         virtualInterface.getType()))
-            : getTrackedClock(*handle,
-                              children.front()->getAttrOfType<StringAttr>(
-                                  clockingEventPathAttrName));
+    auto trackBlockClock = [&] {
+      return virtualInterface
+                 ? getTrackedVirtualClock(*handle, children.front(),
+                                          dyn_cast<sim::VirtualInterfaceType>(
+                                              virtualInterface.getType()))
+                 : getTrackedClock(*handle,
+                                   children.front()->getAttrOfType<StringAttr>(
+                                       clockingEventPathAttrName));
+    };
+    std::optional<TrackedClock> trackedBlockClock;
+    if (waitsForBlockEvent && !blockEventPending &&
+        (!blockEventPassed || *blockEventPassed))
+      trackedBlockClock = trackBlockClock();
     // Branch to the pending block event of this time step, waited for by
     // `waitPending`, or else to what `waitNext` emits.
-    auto emitBlockEventDispatch =
-        [&](llvm::function_ref<LogicalResult()> waitPending,
+    auto emitTrackedDispatch =
+        [&](const std::optional<TrackedClock> &tracked,
+            llvm::function_ref<LogicalResult()> waitPending,
             llvm::function_ref<void()> waitNext) -> LogicalResult {
-      if (blockEventPending)
-        return waitPending();
-      if (trackedBlockClock) {
+      if (tracked) {
         Block *pendingBlock = addBlock();
         Block *nextBlock = addBlock();
         Value pending = sim::SimClockingBlockEventPendingOp::create(
-            builder, location, *handle, edge, trackedBlockClock->width,
-            trackedBlockClock->descriptors);
+            builder, location, *handle, edge, tracked->width,
+            tracked->descriptors);
         cf::CondBranchOp::create(builder, location, pending, pendingBlock,
                                  ValueRange{}, nextBlock, ValueRange{});
         setCurrent(pendingBlock);
@@ -1157,6 +1187,13 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       }
       waitNext();
       return success();
+    };
+    auto emitBlockEventDispatch =
+        [&](llvm::function_ref<LogicalResult()> waitPending,
+            llvm::function_ref<void()> waitNext) -> LogicalResult {
+      if (blockEventPending)
+        return waitPending();
+      return emitTrackedDispatch(trackedBlockClock, waitPending, waitNext);
     };
     if (virtualClockingBlockEvent && virtualClockingIff) {
       SmallVector<Operation *> clockingChildren =
@@ -1281,8 +1318,19 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       return success();
     }
 
-    if (proceduralEventControl && clockingBlockEvent && !globalClockEvent)
-      return emitCheckedBlockEvent(*handle, edge, emitBlockEventDispatch);
+    if (proceduralEventControl && clockingBlockEvent && !globalClockEvent) {
+      std::optional<TrackedClock> resumedBlockClock = trackedBlockClock;
+      if (!resumedBlockClock && waitsForBlockEvent &&
+          loweringInputs.suspendsProcesses)
+        resumedBlockClock = trackBlockClock();
+      return emitCheckedBlockEvent(
+          *handle, edge, emitBlockEventDispatch,
+          [&](llvm::function_ref<LogicalResult()> waitPending,
+              llvm::function_ref<void()> waitNext) {
+            return emitTrackedDispatch(resumedBlockClock, waitPending,
+                                       waitNext);
+          });
+    }
     FailureOr<Value> condition = lowerWatchedHandle(children[1], true);
     if (failed(condition))
       return failure();

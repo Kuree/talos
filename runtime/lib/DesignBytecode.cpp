@@ -8975,9 +8975,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       context->activeProgramOwner = task.programOwner;
       context->controlEscapePending = false;
       context->activeLogicalProcessParent = task.parent;
-      context->activeWaitOrderFailed =
-          resuming && task.suspendKind == TALOS_RT_SUSPEND_EVENT_ORDER &&
-          task.waitOrderReady && task.waitOrderFailed;
+      context->activeWaitOrderFailed = resuming && takeWaitFailure(task);
       if (resuming &&
           talos_rt_resume_flushes_deferred_reports(task.suspendKind))
         talos_rt_flush_deferred_immediate_reports_unlocked(context, task.id);

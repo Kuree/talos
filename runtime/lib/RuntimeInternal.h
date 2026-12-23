@@ -5242,6 +5242,18 @@ talos_rt_observed_region_passed_unlocked(talos_rt_context *context) {
   if (!context->suspendedObservedWaiters.empty()) [[unlikely]]
     talos_rt_drop_suspended_observed_wakes_unlocked(context);
 }
+/// Whether the wait that ends as `scheduled` resumes has failed: the events of
+/// a wait_order occurred out of order, or the process was suspended across the
+/// end of a clocking block event wait. Clears it.
+template <typename Scheduled> bool takeWaitFailure(Scheduled &scheduled) {
+  bool failed = scheduled.waitOrderFailed &&
+                (scheduled.suspendKind == TALOS_RT_SUSPEND_DELAY ||
+                 (scheduled.suspendKind == TALOS_RT_SUSPEND_EVENT_ORDER &&
+                  scheduled.waitOrderReady));
+  if (scheduled.suspendKind == TALOS_RT_SUSPEND_DELAY)
+    scheduled.waitOrderFailed = false;
+  return failed;
+}
 /// suspend() suspends a process that may wait for a clocking block event. One
 /// that has been woken but has not run yet waits again (IEEE 1800-2023 9.7).
 void talos_rt_note_suspended_process_unlocked(talos_rt_context *context,
