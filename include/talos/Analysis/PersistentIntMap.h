@@ -119,11 +119,13 @@ template <typename ValueT> class PersistentIntMap {
   }
   /// Keeps the keys of `s` that `t` holds as well, each with
   /// `combine(mine, theirs)` or dropped when that is empty. Returns `s`
-  /// itself when nothing changes.
+  /// itself when nothing changes, as in a subtree that both maps share.
   template <typename Combine>
   static Ptr intersectNodes(const Ptr &s, const Ptr &t, Combine &combine) {
     if (!s || !t)
       return nullptr;
+    if (s == t)
+      return s;
     if (s->isLeaf()) {
       const Node *other = findNode(t.get(), s->prefix);
       if (!other)
@@ -195,8 +197,8 @@ public:
   }
   void erase(uint64_t key) { root = eraseNode(root, key); }
   /// Restricts this map to the keys `other` holds too, replacing each value
-  /// with `combine(mine, theirs)` or dropping it when that is empty. Returns
-  /// whether the map changed.
+  /// with `combine(mine, theirs)` or dropping it when that is empty. Two equal
+  /// values must combine to themselves. Returns whether the map changed.
   template <typename Combine>
   bool intersectWith(const PersistentIntMap &other, Combine combine) {
     Ptr merged = intersectNodes(root, other.root, combine);
