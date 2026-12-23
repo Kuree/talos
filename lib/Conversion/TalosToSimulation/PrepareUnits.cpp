@@ -946,7 +946,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           member ? getChildren(member) : SmallVector<Operation *>{};
       if (children.empty())
         return WalkResult::advance();
-      FailureOr<Type> receiver = getNormalizedSemanticType(children.front());
+      FailureOr<Type> receiver = queryNormalizedSemanticType(children.front());
       return succeeded(receiver) &&
                      isa<sim::ClassHandleType, sim::VirtualInterfaceType>(
                          *receiver)
@@ -1198,7 +1198,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
                  system.getCalleeName() == "$stime" ||
                  system.getCalleeName() == "$realtime"))
               continue;
-            FailureOr<Type> normalized = getNormalizedSemanticType(argument);
+            FailureOr<Type> normalized = queryNormalizedSemanticType(argument);
             if (failed(normalized)) {
               complete = false;
               continue;
@@ -1298,7 +1298,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       FailureOr<Type> primaryType =
           children.front()->hasAttr("virtual_interface_clocking_block_event")
               ? FailureOr<Type>(sim::LogicType::get(module.getContext(), 1))
-              : getNormalizedSemanticType(children.front());
+              : queryNormalizedSemanticType(children.front());
       // Direct string variables already publish a signal occurrence only
       // when their contents change.  Subscribe to that descriptor instead of
       // outlining a value observer: string handles are not value identity,
@@ -1433,7 +1433,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       }
       if (isAddressableTimingExpression(operand))
         continue;
-      FailureOr<Type> normalized = getNormalizedSemanticType(operand);
+      FailureOr<Type> normalized = queryNormalizedSemanticType(operand);
       Type scalar = succeeded(normalized)
                         ? sim::getPackedScalarType(*normalized)
                         : Type{};

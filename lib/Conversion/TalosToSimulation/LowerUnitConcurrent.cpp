@@ -4187,7 +4187,7 @@ ConcurrentAssertionLowering::outlineSampledMatchCall(
       bool nonlocal = !path.empty() && !isLocal(path);
       usesNonlocalValue |= nonlocal;
       if (nonlocal) {
-        FailureOr<Type> type = getNormalizedSemanticType(nested);
+        FailureOr<Type> type = queryNormalizedSemanticType(nested);
         hasUnsampledStorage |= failed(type) || !sim::getPackedWidth(*type);
       }
     });

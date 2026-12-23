@@ -508,7 +508,7 @@ bool UnitLowering::canLowerClockedHistory(Operation *expression,
   // read whole before any selection. Constants and automatic variables read
   // their current values.
   auto isPacked = [&](Operation *operand) {
-    FailureOr<Type> type = getNormalizedSemanticType(operand);
+    FailureOr<Type> type = queryNormalizedSemanticType(operand);
     return succeeded(type) && sim::getPackedWidth(*type).has_value();
   };
   auto isSampledVariable = [&](Operation *operand) {
@@ -3394,7 +3394,7 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
         emitError(location) << "$get_coverage takes no arguments";
         return failure();
       }
-      FailureOr<Type> resultType = getNormalizedSemanticType(op);
+      FailureOr<Type> resultType = queryNormalizedSemanticType(op);
       auto floatType = succeeded(resultType) ? dyn_cast<FloatType>(*resultType)
                                              : FloatType{};
       if (!floatType) {

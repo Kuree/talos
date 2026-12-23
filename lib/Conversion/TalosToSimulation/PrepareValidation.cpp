@@ -53,7 +53,7 @@ bool isInsideCovergroup(Operation *op) {
 }
 
 std::optional<unsigned> getPackedCoverageEventWidth(Operation *expression) {
-  FailureOr<Type> type = getNormalizedSemanticType(expression);
+  FailureOr<Type> type = queryNormalizedSemanticType(expression);
   if (failed(type))
     return std::nullopt;
   std::optional<unsigned> width = sim::getPackedWidth(*type);
@@ -140,7 +140,7 @@ Operation *peelCoverageEffectiveTypeCast(Operation *expression,
   auto implicit = expression->getAttrOfType<BoolAttr>("is_implicit");
   if (!conversion || !implicit || !implicit.getValue())
     return expression;
-  FailureOr<Type> normalized = getNormalizedSemanticType(expression);
+  FailureOr<Type> normalized = queryNormalizedSemanticType(expression);
   std::optional<unsigned> width =
       succeeded(normalized) ? sim::getPackedWidth(*normalized) : std::nullopt;
   SmallVector<Operation *> children = getChildren(conversion);
@@ -180,7 +180,7 @@ FailureOr<llvm::APInt> parseCoverageWithEndpoint(Operation *endpoint,
   }
 
   Operation *source = peelCoverageEffectiveTypeCast(endpoint, pointWidth);
-  FailureOr<Type> sourceType = getNormalizedSemanticType(source);
+  FailureOr<Type> sourceType = queryNormalizedSemanticType(source);
   std::optional<unsigned> sourceWidth =
       succeeded(sourceType) ? sim::getPackedWidth(*sourceType) : std::nullopt;
   std::optional<StringRef> sourceSpelling =
@@ -248,7 +248,7 @@ struct CrossWithCandidatePlan {
 LogicalResult validateCrossSetExpressionType(
     Operation *expression, semantic::SVCoverCrossSymbolOp cross,
     const llvm::StringMap<Operation *> &semanticSymbols) {
-  FailureOr<Type> normalized = getNormalizedSemanticType(expression);
+  FailureOr<Type> normalized = queryNormalizedSemanticType(expression);
   auto queue = succeeded(normalized) ? dyn_cast<sim::QueueType>(*normalized)
                                      : sim::QueueType{};
   auto tuple = queue ? dyn_cast<sim::UnpackedStructType>(queue.getElementType())
@@ -338,7 +338,7 @@ validateCoverageSetExpressionType(Operation *expression,
 
   auto point = bin->getParentOfType<semantic::SVCoverpointSymbolOp>();
   FailureOr<Type> pointType =
-      point ? getNormalizedSemanticType(point) : FailureOr<Type>(failure());
+      point ? queryNormalizedSemanticType(point) : FailureOr<Type>(failure());
   Type pointScalar =
       succeeded(pointType) ? sim::getPackedScalarType(*pointType) : Type{};
   if ((!pointScalar || !isa<IntegerType, sim::LogicType>(pointScalar)) &&
@@ -375,8 +375,8 @@ FailureOr<CrossWithCandidatePlan> buildCrossWithCandidatePlan(
     auto target = found == semanticSymbols.end()
                       ? semantic::SVCoverpointSymbolOp{}
                       : dyn_cast<semantic::SVCoverpointSymbolOp>(found->second);
-    FailureOr<Type> normalized =
-        target ? getNormalizedSemanticType(target) : FailureOr<Type>(failure());
+    FailureOr<Type> normalized = target ? queryNormalizedSemanticType(target)
+                                        : FailureOr<Type>(failure());
     Type scalar =
         succeeded(normalized) ? sim::getPackedScalarType(*normalized) : Type{};
     std::optional<unsigned> width = sim::getPackedWidth(scalar);
@@ -448,7 +448,7 @@ FailureOr<CoverageWithCandidatePlan> buildCoverageWithCandidatePlan(
     const llvm::StringMap<Operation *> &semanticSymbols) {
   auto point = bin->getParentOfType<semantic::SVCoverpointSymbolOp>();
   FailureOr<Type> pointType =
-      point ? getNormalizedSemanticType(point) : FailureOr<Type>(failure());
+      point ? queryNormalizedSemanticType(point) : FailureOr<Type>(failure());
   Type scalar =
       succeeded(pointType) ? sim::getPackedScalarType(*pointType) : Type{};
   std::optional<unsigned> pointWidth = sim::getPackedWidth(scalar);
@@ -916,7 +916,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
             formal.getIsCoverageSampleFormal().value_or(false);
         if (isSampleFormal)
           sampleFormals.insert(formal);
-        FailureOr<Type> type = getNormalizedSemanticType(formal);
+        FailureOr<Type> type = queryNormalizedSemanticType(formal);
         Type scalar =
             succeeded(type) ? sim::getPackedScalarType(*type) : Type{};
         const bool string = succeeded(type) && isa<sim::StringType>(*type);
@@ -1092,7 +1092,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
           }
         }
       }
-      FailureOr<Type> type = getNormalizedSemanticType(coverpoint);
+      FailureOr<Type> type = queryNormalizedSemanticType(coverpoint);
       Type scalar = succeeded(type) ? sim::getPackedScalarType(*type) : Type{};
       const bool real = succeeded(type) && isa<Float32Type, Float64Type>(*type);
       if ((!scalar || !isa<IntegerType, sim::LogicType>(scalar)) &&
@@ -1174,7 +1174,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
                 !self(self, operands.front()))
               return false;
             FailureOr<Type> predicateType =
-                getNormalizedSemanticType(operands[1]);
+                queryNormalizedSemanticType(operands[1]);
             Type predicateScalar =
                 succeeded(predicateType)
                     ? sim::getPackedScalarType(*predicateType)
@@ -1190,7 +1190,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
               Operation *matches = operands.back();
               if (!isa<semantic::SVUnboundedLiteralOp>(matches)) {
                 FailureOr<Type> matchesType =
-                    getNormalizedSemanticType(matches);
+                    queryNormalizedSemanticType(matches);
                 Type matchesScalar =
                     succeeded(matchesType)
                         ? sim::getPackedScalarType(*matchesType)
@@ -1254,7 +1254,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
             Operation *matches = operands.back();
             if (isa<semantic::SVUnboundedLiteralOp>(matches))
               return true;
-            FailureOr<Type> matchesType = getNormalizedSemanticType(matches);
+            FailureOr<Type> matchesType = queryNormalizedSemanticType(matches);
             Type matchesScalar = succeeded(matchesType)
                                      ? sim::getPackedScalarType(*matchesType)
                                      : Type{};
@@ -1328,7 +1328,7 @@ validateSemanticDesign(ModuleOp module, bool pruneUnusedCoverage) {
         auto point = bin->getParentOfType<semantic::SVCoverpointSymbolOp>();
         Type pointType;
         if (point) {
-          FailureOr<Type> normalized = getNormalizedSemanticType(point);
+          FailureOr<Type> normalized = queryNormalizedSemanticType(point);
           if (succeeded(normalized))
             pointType = *normalized;
         }

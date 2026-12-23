@@ -244,7 +244,7 @@ bool DesignPreparation::freezeScopeRandomizeContract(
         return true;
       }
     }
-    FailureOr<Type> type = getNormalizedSemanticType(variable);
+    FailureOr<Type> type = queryNormalizedSemanticType(variable);
     if (succeeded(type) && isa<sim::DynamicArrayType, sim::QueueType>(*type)) {
       // Scope variables follow the class rules for sizing and writing their
       // elements (18.4 and 18.12, lrm-2023.txt:34401–34405,36575–36582).
@@ -1161,7 +1161,7 @@ bool DesignPreparation::freezeRandomizeContract(
             leaf.getLifetime() == semantic::SVVariableLifetime::Static ||
             leaf.getRandMode() != semantic::SVRandMode::Rand)
           return std::nullopt;
-        auto normalized = getNormalizedSemanticType(leaf);
+        auto normalized = queryNormalizedSemanticType(leaf);
         if (failed(normalized) || !sim::getPackedWidth(*normalized) ||
             !classFieldSymbols.contains(leaf))
           return std::nullopt;
@@ -2078,7 +2078,7 @@ bool DesignPreparation::freezeRandomizeContract(
                 continue;
               }
               FailureOr<Type> nestedType =
-                  getNormalizedSemanticType(nestedProperty);
+                  queryNormalizedSemanticType(nestedProperty);
               std::optional<Type> semanticNestedType =
                   nestedProperty.getSemanticType();
               Type elementType = succeeded(nestedType)
@@ -3160,7 +3160,7 @@ bool DesignPreparation::freezeRandomizeContract(
         elementReferences.empty()
             ? normalizeSemanticType(shadowType.getValue(), location,
                                     size.source)
-            : getNormalizedSemanticType(elementReferences.front());
+            : queryNormalizedSemanticType(elementReferences.front());
     auto array = succeeded(type) ? dyn_cast<sim::UnpackedArrayType>(*type)
                                  : sim::UnpackedArrayType{};
     std::optional<unsigned> width =
@@ -3386,7 +3386,7 @@ bool DesignPreparation::freezeRandomizeContract(
       if (!field)
         return std::nullopt;
       if (!indices.empty()) {
-        FailureOr<Type> type = getNormalizedSemanticType(property);
+        FailureOr<Type> type = queryNormalizedSemanticType(property);
         auto element = succeeded(type) ? getRandomArrayElement(*type, indices)
                                        : sim::RandomArrayElementAttr{};
         if (!element)

@@ -516,7 +516,7 @@ bool storageDecidesTruth(Operation *expression) {
   // compares against null, whose representation need not be all-zero, and a
   // real compares as a float, which -0.0 and NaN both get wrong when read as
   // bits.
-  FailureOr<Type> type = getNormalizedSemanticType(expression);
+  FailureOr<Type> type = queryNormalizedSemanticType(expression);
   return succeeded(type) && bool(sim::getPackedScalarType(*type));
 }
 
@@ -590,7 +590,7 @@ std::optional<unsigned> packedSemanticWidth(Operation *expression) {
   if (auto semanticType = expression->getAttrOfType<TypeAttr>("semantic_type");
       semanticType && isa<semantic::VoidType>(semanticType.getValue()))
     return std::nullopt;
-  FailureOr<Type> type = getNormalizedSemanticType(expression);
+  FailureOr<Type> type = queryNormalizedSemanticType(expression);
   if (failed(type))
     return std::nullopt;
   Type scalar = sim::getPackedScalarType(*type);
@@ -891,8 +891,8 @@ getStaticSelectWindow(Operation *op) {
     if (type && isa<semantic::VoidType>(type.getValue()))
       return std::nullopt;
   }
-  FailureOr<Type> sourceType = getNormalizedSemanticType(children.front());
-  FailureOr<Type> resultType = getNormalizedSemanticType(op);
+  FailureOr<Type> sourceType = queryNormalizedSemanticType(children.front());
+  FailureOr<Type> resultType = queryNormalizedSemanticType(op);
   if (failed(sourceType) || failed(resultType))
     return std::nullopt;
   auto width = sim::getElementStorageSpan(*resultType);
@@ -950,7 +950,7 @@ std::optional<unsigned> getUnsizedUnknownFillWidth(Operation *operation) {
       operation->getAttrOfType<BoolAttr>("is_declared_unsized");
   if (!declaredUnsized || !declaredUnsized.getValue())
     return std::nullopt;
-  FailureOr<Type> type = getNormalizedSemanticType(operation);
+  FailureOr<Type> type = queryNormalizedSemanticType(operation);
   if (failed(type))
     return std::nullopt;
   Type scalar = sim::getPackedScalarType(*type);
@@ -2577,6 +2577,17 @@ FailureOr<Type> getNormalizedSemanticType(Operation *op) {
     }
   }
   return normalizeSemanticType(semanticType, getSemanticLocation(op), op);
+}
+
+FailureOr<Type> queryNormalizedSemanticType(Operation *op) {
+  auto type = op->getAttrOfType<TypeAttr>("semantic_type");
+  if (type &&
+      isa<semantic::VoidType, semantic::UnboundedType, semantic::NullType,
+          semantic::TypeReferenceType, semantic::SequenceType,
+          semantic::PropertyType, semantic::SourceRangeType,
+          semantic::SubroutineType>(type.getValue()))
+    return failure();
+  return getNormalizedSemanticType(op);
 }
 
 FailureOr<Type> normalizeSemanticType(Type type, Location location,

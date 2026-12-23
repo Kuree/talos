@@ -4370,7 +4370,7 @@ void UnitLowering::emitRuntimeMessage(Location location, StringRef severity,
 static bool fillsWidened(Operation *source, Type targetType) {
   std::optional<unsigned> sourceWidth = getUnsizedUnknownFillWidth(source);
   if (!sourceWidth && isa<semantic::SVUnbasedUnsizedIntegerLiteralOp>(source))
-    if (FailureOr<Type> type = getNormalizedSemanticType(source);
+    if (FailureOr<Type> type = queryNormalizedSemanticType(source);
         succeeded(type))
       if (Type scalar = sim::getPackedScalarType(*type))
         sourceWidth = sim::getPackedWidth(scalar);
@@ -4404,7 +4404,7 @@ FailureOr<Value> UnitLowering::lowerContextDeterminedExpression(Operation *op) {
   if (auto implicit = op->getAttrOfType<BoolAttr>("is_implicit");
       implicit && !implicit.getValue())
     return lowerExpression(op);
-  FailureOr<Type> target = getNormalizedSemanticType(op);
+  FailureOr<Type> target = queryNormalizedSemanticType(op);
   if (failed(target) || !sim::getPackedScalarType(*target))
     return lowerExpression(op);
   if (auto streaming = dyn_cast<semantic::SVStreamingConcatenationExpressionOp>(

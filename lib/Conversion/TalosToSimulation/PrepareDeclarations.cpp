@@ -1105,7 +1105,7 @@ FailureOr<PreparedClassDeclarations> materializeClassDeclarations(
             ++next;
           continue;
         }
-        FailureOr<Type> source = getNormalizedSemanticType(child);
+        FailureOr<Type> source = queryNormalizedSemanticType(child);
         bool containsClass =
             succeeded(source) && containsClassBitstreamSource(*source);
         needsClassBitstreamMetadata |= containsClass;
@@ -1132,7 +1132,7 @@ FailureOr<PreparedClassDeclarations> materializeClassDeclarations(
     auto semanticTarget = conversion->getAttrOfType<TypeAttr>("semantic_type");
     if (semanticTarget && isa<semantic::VoidType>(semanticTarget.getValue()))
       return WalkResult::advance();
-    FailureOr<Type> target = getNormalizedSemanticType(conversion);
+    FailureOr<Type> target = queryNormalizedSemanticType(conversion);
     if (failed(target) ||
         (!sim::getPackedScalarType(*target) &&
          !isa<sim::StringType, sim::DynamicArrayType, sim::QueueType,
@@ -1142,7 +1142,7 @@ FailureOr<PreparedClassDeclarations> materializeClassDeclarations(
         children.front()->getAttrOfType<TypeAttr>("semantic_type");
     if (semanticSource && isa<semantic::VoidType>(semanticSource.getValue()))
       return WalkResult::advance();
-    FailureOr<Type> source = getNormalizedSemanticType(children.front());
+    FailureOr<Type> source = queryNormalizedSemanticType(children.front());
     bool containsClass =
         succeeded(source) && containsClassBitstreamSource(*source);
     needsClassBitstreamMetadata |= containsClass;

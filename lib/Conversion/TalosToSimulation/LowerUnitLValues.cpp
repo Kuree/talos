@@ -190,7 +190,7 @@ bool isContainerElementSubvalue(Operation *expression) {
   SmallVector<Operation *> children = getChildren(expression);
   if (isa<semantic::SVElementSelectExpressionOp>(expression) &&
       children.size() == 2) {
-    FailureOr<Type> baseType = getNormalizedSemanticType(children.front());
+    FailureOr<Type> baseType = queryNormalizedSemanticType(children.front());
     if (succeeded(baseType) &&
         isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
             *baseType))
@@ -422,7 +422,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
     SmallVector<Operation *> selection = getChildren(destination);
     FailureOr<Type> baseType =
         selection.empty() ? FailureOr<Type>(failure())
-                          : getNormalizedSemanticType(selection.front());
+                          : queryNormalizedSemanticType(selection.front());
     auto sourceArray = succeeded(baseType)
                            ? dyn_cast<sim::UnpackedArrayType>(*baseType)
                            : sim::UnpackedArrayType{};
@@ -816,7 +816,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
           semantic::SVRangeSelectExpressionOp>(destination)) {
     SmallVector<Operation *> selection = getChildren(destination);
     if (!selection.empty()) {
-      FailureOr<Type> baseType = getNormalizedSemanticType(selection.front());
+      FailureOr<Type> baseType = queryNormalizedSemanticType(selection.front());
       if (succeeded(baseType) && sim::getPackedWidth(*baseType) &&
           sim::getPackedWidth(*destinationType)) {
         FailureOr<CapturedLValue> base =
@@ -1799,7 +1799,8 @@ static bool isFourStateUnionPart(Operation *node) {
     if (children.empty())
       return false;
     if (isa<semantic::SVMemberAccessExpressionOp>(node))
-      if (FailureOr<Type> parent = getNormalizedSemanticType(children.front());
+      if (FailureOr<Type> parent =
+              queryNormalizedSemanticType(children.front());
           succeeded(parent))
         if (auto choice = dyn_cast<sim::UnpackedUnionType>(*parent);
             choice && !choice.getIsTagged() &&
@@ -7220,8 +7221,8 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
         self(self, child);
     } else if (!children.empty()) {
       if (isa<semantic::SVRangeSelectExpressionOp>(node)) {
-        auto input = getNormalizedSemanticType(children.front());
-        auto result = getNormalizedSemanticType(node);
+        auto input = queryNormalizedSemanticType(children.front());
+        auto result = queryNormalizedSemanticType(node);
         if (succeeded(input) && succeeded(result)) {
           split |= isa<sim::UnpackedArrayType>(*input);
           if (!split && sim::getPackedWidth(*input) &&

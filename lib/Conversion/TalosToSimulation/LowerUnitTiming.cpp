@@ -330,7 +330,7 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
     SmallVector<Operation *> children = getChildren(node);
     if (children.empty())
       return true;
-    FailureOr<Type> sourceType = getNormalizedSemanticType(children.front());
+    FailureOr<Type> sourceType = queryNormalizedSemanticType(children.front());
     if (failed(sourceType))
       return true;
     // An element of a dynamically sized array, queue, or associative array
@@ -360,7 +360,7 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
     if (isa<semantic::SVMemberAccessExpressionOp>(node) &&
         sim::getPackedWidth(*sourceType) &&
         sim::containsFourStateLeaf(*sourceType))
-      if (FailureOr<Type> memberType = getNormalizedSemanticType(node);
+      if (FailureOr<Type> memberType = queryNormalizedSemanticType(node);
           succeeded(memberType) && !sim::containsFourStateLeaf(*memberType))
         return false;
     // So does a 2-state or real value anywhere below an untagged union with
@@ -368,7 +368,7 @@ bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
     // a number, so 0.0 and -0.0 are one value, but any union stores its bits.
     auto choice = dyn_cast<sim::UnpackedUnionType>(*sourceType);
     if (choice && !choice.getIsTagged())
-      if (FailureOr<Type> watched = getNormalizedSemanticType(expression);
+      if (FailureOr<Type> watched = queryNormalizedSemanticType(expression);
           succeeded(watched) &&
           (isa<FloatType>(*watched) ||
            (sim::containsFourStateLeaf(choice) && hasTwoStateBits(*watched))))
@@ -645,7 +645,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       FailureOr<Type> primaryType =
           isa<semantic::SVAssertionInstanceExpressionOp>(children.front())
               ? FailureOr<Type>(sim::EventType::get(function.getContext()))
-              : getNormalizedSemanticType(children.front());
+              : queryNormalizedSemanticType(children.front());
       const bool eventPrimary = succeeded(primaryType) &&
                                 isa<sim::EventType>(*primaryType) &&
                                 dynamicDependencies.size() == 1;
@@ -1324,7 +1324,7 @@ bool UnitLowering::readsInstanceProperty(Operation *expression) {
       return false;
     if (isa<semantic::SVMemberAccessExpressionOp>(node) &&
         !sim::has<sim::metadata::StaticClassProperty>(node))
-      if (FailureOr<Type> source = getNormalizedSemanticType(steps.front());
+      if (FailureOr<Type> source = queryNormalizedSemanticType(steps.front());
           succeeded(source) && isa<sim::ClassHandleType>(*source))
         return true;
     node = steps.front();
@@ -1360,12 +1360,12 @@ bool UnitLowering::isCountedSignalEvent(
     SmallVector<Operation *> steps = getChildren(node);
     if (steps.empty())
       break;
-    FailureOr<Type> source = getNormalizedSemanticType(steps.front());
+    FailureOr<Type> source = queryNormalizedSemanticType(steps.front());
     if (failed(source) || isa<sim::ClassHandleType>(*source))
       return false;
     node = steps.front();
   }
-  FailureOr<Type> type = getNormalizedSemanticType(watched);
+  FailureOr<Type> type = queryNormalizedSemanticType(watched);
   return succeeded(type) && sim::getPackedScalarType(*type);
 }
 
@@ -1649,7 +1649,8 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
     return success();
   };
 
-  FailureOr<Type> expressionType = getNormalizedSemanticType(children.front());
+  FailureOr<Type> expressionType =
+      queryNormalizedSemanticType(children.front());
   std::optional<unsigned> countWidth =
       succeeded(expressionType) ? sim::getPackedWidth(*expressionType)
                                 : std::nullopt;

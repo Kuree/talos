@@ -119,7 +119,7 @@ VPIExpressionResolver::resolveNamedEventElement(Operation *expression) {
     auto sourceType = subscript->getAttrOfType<TypeAttr>("semantic_type");
     if (!spelling || !sourceType)
       return std::nullopt;
-    auto normalized = getNormalizedSemanticType(subscript);
+    auto normalized = queryNormalizedSemanticType(subscript);
     auto width =
         succeeded(normalized) ? sim::getPackedWidth(*normalized) : std::nullopt;
     if (!width)
@@ -2359,7 +2359,7 @@ VPIExpressionMaterializer::resolveImpl(
     auto type = node.source->getAttrOfType<TypeAttr>("semantic_type");
     if (!type || !integral(type.getValue()))
       return std::nullopt;
-    auto normalized = getNormalizedSemanticType(node.source);
+    auto normalized = queryNormalizedSemanticType(node.source);
     auto semantic = makeVPITypeSemantics(
         type.getValue(), getSemanticLocation(node.source), {}, node.source);
     if (failed(normalized) || failed(semantic))

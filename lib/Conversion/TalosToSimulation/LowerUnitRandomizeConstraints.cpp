@@ -326,7 +326,7 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
         return WalkResult::skip();
       if (auto offset =
               sim::get<sim::metadata::RandomVariableBitOffset>(nested)) {
-        auto type = getNormalizedSemanticType(nested);
+        auto type = queryNormalizedSemanticType(nested);
         auto width =
             succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
         if (width) {

@@ -1183,7 +1183,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     if (!withClause)
       return emitError(location) << methodName << " requires a with clause",
              failure();
-    FailureOr<Type> resultType = getNormalizedSemanticType(op);
+    FailureOr<Type> resultType = queryNormalizedSemanticType(op);
     auto queue = succeeded(resultType) ? dyn_cast<sim::QueueType>(*resultType)
                                        : sim::QueueType{};
     FailureOr<StringRef> path = iteratorPath();
@@ -1544,7 +1544,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   }
 
   if (method == ArrayMethod::Min || method == ArrayMethod::Max) {
-    FailureOr<Type> resultType = getNormalizedSemanticType(op);
+    FailureOr<Type> resultType = queryNormalizedSemanticType(op);
     auto queue = succeeded(resultType) ? dyn_cast<sim::QueueType>(*resultType)
                                        : sim::QueueType{};
     FailureOr<StringRef> path = iteratorPath();
@@ -1675,7 +1675,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   }
 
   if (method == ArrayMethod::Unique || method == ArrayMethod::UniqueIndex) {
-    FailureOr<Type> resultType = getNormalizedSemanticType(op);
+    FailureOr<Type> resultType = queryNormalizedSemanticType(op);
     auto resultQueue = succeeded(resultType)
                            ? dyn_cast<sim::QueueType>(*resultType)
                            : sim::QueueType{};
@@ -2193,7 +2193,7 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
     if (method == ArrayMethod::Map) {
       if (!withClause)
         return emitError(location) << "map requires a with clause", failure();
-      FailureOr<Type> resultType = getNormalizedSemanticType(op);
+      FailureOr<Type> resultType = queryNormalizedSemanticType(op);
       auto resultArray = succeeded(resultType)
                              ? dyn_cast<sim::AssocArrayType>(*resultType)
                              : sim::AssocArrayType{};

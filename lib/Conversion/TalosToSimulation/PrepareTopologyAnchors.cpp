@@ -511,7 +511,7 @@ void DesignDescriptorMaterializer::collectAnchorSources() {
       if (auto value = operation->getAttrOfType<StringAttr>("constant_value");
           value && value.getValue() == "$")
         return std::nullopt;
-      FailureOr<Type> normalized = getNormalizedSemanticType(operation);
+      FailureOr<Type> normalized = queryNormalizedSemanticType(operation);
       if (failed(normalized) || !sim::getPackedScalarType(*normalized))
         return std::nullopt;
       return VPIKind::Parameter;

@@ -173,7 +173,7 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
           children.front()->getAttrOfType<TypeAttr>("semantic_type");
       if (!baseType || isa<ir::VoidType>(baseType.getValue()))
         return WalkResult::advance();
-      auto normalized = getNormalizedSemanticType(children.front());
+      auto normalized = queryNormalizedSemanticType(children.front());
       if (failed(normalized) || !sim::isAggregateType(*normalized))
         return WalkResult::advance();
       Type type = *normalized;

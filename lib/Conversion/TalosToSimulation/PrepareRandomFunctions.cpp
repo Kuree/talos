@@ -63,7 +63,7 @@ getRandomSelectionLayout(Operation *source) {
   auto type = source->getAttrOfType<TypeAttr>("semantic_type");
   if (!type)
     return std::nullopt;
-  auto normalized = getNormalizedSemanticType(source);
+  auto normalized = queryNormalizedSemanticType(source);
   if (succeeded(normalized))
     if (auto array = dyn_cast<sim::UnpackedArrayType>(*normalized)) {
       auto width = getRandomPropertyWidth(array.getElementType());
@@ -103,8 +103,8 @@ getRandomSelectionWindow(Operation *selection) {
        range.getSelectionKind() == semantic::SVRangeSelectionKind::Simple))
     return std::nullopt;
   auto layout = getRandomSelectionLayout(parts.front());
-  auto sourceType = getNormalizedSemanticType(parts.front());
-  auto resultType = getNormalizedSemanticType(selection);
+  auto sourceType = queryNormalizedSemanticType(parts.front());
+  auto resultType = queryNormalizedSemanticType(selection);
   auto sourceWidth = succeeded(sourceType) ? getRandomPropertyWidth(*sourceType)
                                            : std::nullopt;
   auto width = succeeded(resultType) ? getRandomPropertyWidth(*resultType)
@@ -296,7 +296,7 @@ getRandomConstraintPath(Operation *expression,
     return evaluationError();
   if (!(**base).precise)
     return base;
-  FailureOr<Type> resultType = getNormalizedSemanticType(expression);
+  FailureOr<Type> resultType = queryNormalizedSemanticType(expression);
   std::optional<unsigned> resultWidth =
       succeeded(resultType) ? getRandomPropertyWidth(*resultType)
                             : std::nullopt;
@@ -958,7 +958,7 @@ LogicalResult freezeRandomConstraintPriorityInputs(
           if (*path) {
             const RandomConstraintPath &valuePath = **path;
             auto selectedType = hasFunctionCalls && !valuePath.precise
-                                    ? getNormalizedSemanticType(nested)
+                                    ? queryNormalizedSemanticType(nested)
                                     : FailureOr<Type>(failure());
             if (hasFunctionCalls && !valuePath.precise &&
                 succeeded(selectedType) &&

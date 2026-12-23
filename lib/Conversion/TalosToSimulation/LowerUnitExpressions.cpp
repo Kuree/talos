@@ -691,7 +691,7 @@ bool UnitLowering::selectsContainerElement(Operation *base) {
     if (children.empty())
       return false;
     if (isa<semantic::SVElementSelectExpressionOp>(base)) {
-      FailureOr<Type> type = getNormalizedSemanticType(children.front());
+      FailureOr<Type> type = queryNormalizedSemanticType(children.front());
       if (succeeded(type) &&
           isa<sim::QueueType, sim::DynamicArrayType, sim::AssocArrayType>(
               *type))
@@ -1311,7 +1311,7 @@ bool UnitLowering::streamNodeContainsFourState(Operation *node) const {
     }
     return false;
   }
-  FailureOr<Type> type = getNormalizedSemanticType(node);
+  FailureOr<Type> type = queryNormalizedSemanticType(node);
   return succeeded(type) && streamContainsFourState(*type);
 }
 
@@ -2116,7 +2116,7 @@ UnitLowering::lowerStreaming(semantic::SVStreamingConcatenationExpressionOp op,
   // A null class handle streams nothing (11.4.14.1), so a stream with a
   // class operand has no fixed width.
   bool classOperand = llvm::any_of(children, [&](auto part) {
-    FailureOr<Type> type = getNormalizedSemanticType(part.first);
+    FailureOr<Type> type = queryNormalizedSemanticType(part.first);
     return succeeded(type) && isa<sim::ClassHandleType>(*type);
   });
   if (!op.getIsFixedSize() || hasDynamicTarget || withCount != 0 ||
@@ -3882,12 +3882,12 @@ UnitLowering::lookupVirtualInterfaceReadTargets(
   bool clocking = op->hasAttr("virtual_interface_clocking");
   auto block =
       op->getAttrOfType<StringAttr>("virtual_interface_clocking_block");
-  FailureOr<Type> receiver = getNormalizedSemanticType(children.front());
+  FailureOr<Type> receiver = queryNormalizedSemanticType(children.front());
   auto interfaceType = succeeded(receiver)
                            ? dyn_cast<sim::VirtualInterfaceType>(*receiver)
                            : sim::VirtualInterfaceType{};
   StringAttr member = op->getAttrOfType<StringAttr>("member_name");
-  FailureOr<Type> elementType = getNormalizedSemanticType(op);
+  FailureOr<Type> elementType = queryNormalizedSemanticType(op);
   if (!interfaceType || !member || failed(elementType) ||
       isa<sim::VirtualInterfaceType>(*elementType) || (clocking && !block))
     return none;
@@ -4455,7 +4455,7 @@ UnitLowering::getStaticReadWindow(Operation *op) {
     if (failed(lookup) || !lookup->first ||
         !isa<sim::RefType, sim::NetType>(lookup->second))
       return std::nullopt;
-    auto resultType = getNormalizedSemanticType(op);
+    auto resultType = queryNormalizedSemanticType(op);
     if (failed(resultType))
       return std::nullopt;
     auto width = sim::getElementStorageSpan(*resultType);
@@ -4682,7 +4682,7 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     return succeeded(loaded) ? convert(*loaded, *resultType, false, location)
                              : FailureOr<Value>(failure());
   }
-  FailureOr<Type> receiverType = getNormalizedSemanticType(children.front());
+  FailureOr<Type> receiverType = queryNormalizedSemanticType(children.front());
   if (succeeded(receiverType) &&
       isa<sim::VirtualInterfaceType>(*receiverType)) {
     if (op->hasAttr("virtual_interface_clocking_block_event")) {
@@ -4718,7 +4718,7 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
   if (isBorrowedAggregate(children.front()) &&
       !getConstantSpelling(children.front()) &&
       (lvalue || !selectsContainerElement(children.front()))) {
-    FailureOr<Type> baseType = getNormalizedSemanticType(children.front());
+    FailureOr<Type> baseType = queryNormalizedSemanticType(children.front());
     structMember =
         succeeded(baseType) && isa<sim::UnpackedStructType>(*baseType);
   }
@@ -4969,7 +4969,7 @@ FailureOr<int64_t> UnitLowering::declaredIndexOrdinal(Type aggregate,
     return failure();
   }
   std::optional<StringRef> spelling = getElaboratedConstantSpelling(key);
-  FailureOr<Type> keyType = getNormalizedSemanticType(key);
+  FailureOr<Type> keyType = queryNormalizedSemanticType(key);
   std::optional<unsigned> width =
       succeeded(keyType) ? sim::getPackedWidth(*keyType) : std::nullopt;
   FailureOr<ParsedConstant> parsed =
@@ -5109,7 +5109,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
         Operation *key = children[setter * 2];
         Operation *value = children[setter * 2 + 1];
         std::optional<StringRef> spelling = getElaboratedConstantSpelling(key);
-        FailureOr<Type> keyType = getNormalizedSemanticType(key);
+        FailureOr<Type> keyType = queryNormalizedSemanticType(key);
         std::optional<unsigned> width =
             succeeded(keyType) ? sim::getPackedWidth(*keyType) : std::nullopt;
         FailureOr<ParsedConstant> parsed =
@@ -5181,7 +5181,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
             << "replicated assignment pattern requires a constant count";
         return failure();
       }
-      FailureOr<Type> countType = getNormalizedSemanticType(children.front());
+      FailureOr<Type> countType = queryNormalizedSemanticType(children.front());
       std::optional<unsigned> countWidth =
           succeeded(countType) ? sim::getPackedWidth(*countType) : std::nullopt;
       FailureOr<ParsedConstant> count =
@@ -5637,7 +5637,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
           << "replicated assignment pattern requires a constant count";
       return failure();
     }
-    FailureOr<Type> countType = getNormalizedSemanticType(children.front());
+    FailureOr<Type> countType = queryNormalizedSemanticType(children.front());
     std::optional<unsigned> countWidth =
         succeeded(countType) ? sim::getPackedWidth(*countType) : std::nullopt;
     FailureOr<ParsedConstant> count =
@@ -5711,7 +5711,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
 
 FailureOr<Value> UnitLowering::lowerNewArray(Operation *op) {
   Location location = getSemanticLocation(op);
-  FailureOr<Type> resultType = getNormalizedSemanticType(op);
+  FailureOr<Type> resultType = queryNormalizedSemanticType(op);
   auto array = succeeded(resultType)
                    ? dyn_cast<sim::DynamicArrayType>(*resultType)
                    : sim::DynamicArrayType{};
@@ -6322,7 +6322,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   if (element && isBorrowedAggregate(children.front()) &&
       !getConstantSpelling(children.front()) &&
       (lvalue || !selectsContainerElement(children.front()))) {
-    FailureOr<Type> baseType = getNormalizedSemanticType(children.front());
+    FailureOr<Type> baseType = queryNormalizedSemanticType(children.front());
     fixedArrayElement =
         succeeded(baseType) && isa<sim::UnpackedArrayType>(*baseType);
   }

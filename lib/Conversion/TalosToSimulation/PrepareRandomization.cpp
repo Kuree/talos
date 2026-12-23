@@ -596,7 +596,7 @@ bool DesignPreparation::freezeRandModeContract(
           auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(member);
           if (!property || property.getRandMode() == semantic::SVRandMode::None)
             continue;
-          FailureOr<Type> propertyType = getNormalizedSemanticType(property);
+          FailureOr<Type> propertyType = queryNormalizedSemanticType(property);
           auto layout = succeeded(propertyType)
                             ? getFixedRandomArrayLayout(*propertyType)
                             : std::nullopt;
@@ -811,7 +811,7 @@ bool DesignPreparation::freezeRandModeContract(
                            storage.getValue().getZExtValue())));
     }
     FailureOr<Type> selectedType =
-        getNormalizedSemanticType(callChildren.front());
+        queryNormalizedSemanticType(callChildren.front());
     if ((!structurePath.empty() && !selectionMask) ||
         (callChildren.size() == 1 && succeeded(selectedType) &&
          isa<sim::UnpackedStructType, sim::UnpackedArrayType>(*selectedType))) {
@@ -849,7 +849,7 @@ bool DesignPreparation::freezeRandModeContract(
                          : std::nullopt;
   if (arrayLayout) {
     FailureOr<Type> selectedType =
-        getNormalizedSemanticType(callChildren.front());
+        queryNormalizedSemanticType(callChildren.front());
     if (callChildren.size() == 1 && succeeded(selectedType) &&
         isa<sim::UnpackedArrayType>(*selectedType)) {
       emitError(getSemanticLocation(call))

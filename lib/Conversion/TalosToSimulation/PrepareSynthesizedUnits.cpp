@@ -965,7 +965,7 @@ void DesignPreparation::synthesizeCodeUnits() {
         continue;
       SmallVector<Operation *> initializer = getChildren(property);
       if (initializer.empty()) {
-        FailureOr<Type> type = getNormalizedSemanticType(property);
+        FailureOr<Type> type = queryNormalizedSemanticType(property);
         FlatSymbolRefAttr field = classFieldSymbols.lookup(property);
         if (succeeded(type) && field) {
           Value value = createDefaultValue(

@@ -77,7 +77,7 @@ void CoveragePreparation::prepareCoverpoint(
     }
   }
   FailureOr<Type> normalizedPointType =
-      simlowering::getNormalizedSemanticType(pointChildren.front());
+      simlowering::queryNormalizedSemanticType(pointChildren.front());
   const bool pointIsReal = succeeded(normalizedPointType) &&
                            isa<Float32Type, Float64Type>(*normalizedPointType);
   uint64_t pointWidth = 0;

@@ -151,7 +151,7 @@ planCrossPredicate(Operation *predicate, ArrayAttr targetPaths) {
                                  isa<ir::VoidType>(semanticType.getValue());
     FailureOr<Type> normalized =
         zeroReplication ? FailureOr<Type>(failure())
-                        : simlowering::getNormalizedSemanticType(op);
+                        : simlowering::queryNormalizedSemanticType(op);
     Type scalar =
         succeeded(normalized) ? sim::getPackedScalarType(*normalized) : Type{};
     std::optional<unsigned> width = zeroReplication ? std::optional<unsigned>(0)
@@ -188,7 +188,7 @@ planCrossPredicate(Operation *predicate, ArrayAttr targetPaths) {
         const bool element = isa<ir::SVElementSelectExpressionOp>(op);
         if (plan.operands.size() != (element ? 2u : 3u))
           return std::nullopt;
-        auto base = simlowering::getNormalizedSemanticType(plan.operands[0]);
+        auto base = simlowering::queryNormalizedSemanticType(plan.operands[0]);
         if (failed(base) || !sim::getPackedWidth(*base))
           return std::nullopt;
         plan.elementWidth = 1;
@@ -253,9 +253,9 @@ planCrossPredicate(Operation *predicate, ArrayAttr targetPaths) {
         auto spelling =
             simlowering::getElaboratedConstantSpelling(plan.operands[0]);
         auto countType =
-            simlowering::getNormalizedSemanticType(plan.operands[0]);
+            simlowering::queryNormalizedSemanticType(plan.operands[0]);
         auto inputType =
-            simlowering::getNormalizedSemanticType(plan.operands[1]);
+            simlowering::queryNormalizedSemanticType(plan.operands[1]);
         auto countWidth = succeeded(countType) ? sim::getPackedWidth(*countType)
                                                : std::nullopt;
         auto inputWidth = succeeded(inputType) ? sim::getPackedWidth(*inputType)
@@ -521,7 +521,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
             ? ir::SVCoverpointSymbolOp{}
             : dyn_cast<ir::SVCoverpointSymbolOp>(targetOperation->second);
     FailureOr<Type> targetType =
-        point ? simlowering::getNormalizedSemanticType(point)
+        point ? simlowering::queryNormalizedSemanticType(point)
               : FailureOr<Type>(failure());
     StringRef targetName =
         point ? simlowering::getDebugName(point) : StringRef{};
@@ -757,7 +757,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
         } else if (std::optional<StringRef> spelling =
                        simlowering::getConstantSpelling(matches)) {
           FailureOr<Type> normalized =
-              simlowering::getNormalizedSemanticType(matches);
+              simlowering::queryNormalizedSemanticType(matches);
           std::optional<unsigned> width = succeeded(normalized)
                                               ? sim::getPackedWidth(*normalized)
                                               : std::nullopt;
@@ -868,7 +868,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
         } else if (std::optional<StringRef> spelling =
                        simlowering::getConstantSpelling(matches)) {
           FailureOr<Type> normalized =
-              simlowering::getNormalizedSemanticType(matches);
+              simlowering::queryNormalizedSemanticType(matches);
           std::optional<unsigned> width = succeeded(normalized)
                                               ? sim::getPackedWidth(*normalized)
                                               : std::nullopt;
@@ -1004,7 +1004,7 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
             simlowering::getChildren(targetCoverpoint);
         FailureOr<Type> normalized =
             targetChildren.empty() ? FailureOr<Type>(failure())
-                                   : simlowering::getNormalizedSemanticType(
+                                   : simlowering::queryNormalizedSemanticType(
                                          targetChildren.front());
         std::optional<unsigned> width = succeeded(normalized)
                                             ? sim::getPackedWidth(*normalized)

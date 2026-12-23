@@ -558,6 +558,11 @@ bool isRealSemanticType(::mlir::Type type);
 /// Normalized type of a semantic node's `semantic_type` attribute.
 ::mlir::FailureOr<::mlir::Type>
 getNormalizedSemanticType(::mlir::Operation *op);
+/// The same for a caller that goes on when the node has no value type. Fails
+/// without an error for a node that denotes no value, such as a clocking block,
+/// a nested streaming concatenation or `$`, and reports any other failure.
+::mlir::FailureOr<::mlir::Type>
+queryNormalizedSemanticType(::mlir::Operation *op);
 ::mlir::FailureOr<::mlir::Type> normalizeSemanticType(::mlir::Type type,
                                                       ::mlir::Location location,
                                                       ::mlir::Operation *scope);

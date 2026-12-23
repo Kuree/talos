@@ -112,7 +112,7 @@ Operation *peelFunctionalValueCast(Operation *expression,
   if (!conversion || !implicit || !implicit.getValue())
     return expression;
   FailureOr<Type> normalized =
-      simlowering::getNormalizedSemanticType(expression);
+      simlowering::queryNormalizedSemanticType(expression);
   std::optional<unsigned> width =
       succeeded(normalized) ? sim::getPackedWidth(*normalized) : std::nullopt;
   SmallVector<Operation *> children = simlowering::getChildren(conversion);
@@ -127,7 +127,7 @@ Operation *peelFunctionalValueCast(Operation *expression,
   if (width && *width == effectiveWidth)
     return children.front();
   if (pointIsReal && succeeded(normalized) && *normalized == effectiveType) {
-    auto source = simlowering::getNormalizedSemanticType(children.front());
+    auto source = simlowering::queryNormalizedSemanticType(children.front());
     // The tolerance takes the type of the first operand (11.4.13), so the cast
     // of an integral one to a real type comes first: it has no loss to report,
     // and [5+/-0.5] keeps its tolerance as it does in an inside expression.
@@ -296,7 +296,7 @@ LogicalResult CoveragePreparation::addFunctionalExpression(
     descriptor.signedness = coverage::CoverageSignedness::NotApplicable;
     if (*forcedResult == coverage::FunctionalExpressionResultKind::Set) {
       FailureOr<Type> normalized =
-          simlowering::getNormalizedSemanticType(expression);
+          simlowering::queryNormalizedSemanticType(expression);
       Type element;
       if (succeeded(normalized)) {
         if (auto packed = dyn_cast<sim::PackedArrayType>(*normalized))
@@ -780,7 +780,8 @@ void CoveragePreparation::inventoryFormals() {
       signalPassFailure();
       return;
     }
-    FailureOr<Type> normalized = simlowering::getNormalizedSemanticType(formal);
+    FailureOr<Type> normalized =
+        simlowering::queryNormalizedSemanticType(formal);
     if (failed(normalized)) {
       formal.emitError("cannot normalize functional formal type");
       signalPassFailure();

@@ -910,7 +910,7 @@ void DesignDescriptorMaterializer::emitClassPropertyBindings() {
       auto children = getChildren(call);
       if (children.size() != 2)
         return;
-      auto receiver = getNormalizedSemanticType(children.front());
+      auto receiver = queryNormalizedSemanticType(children.front());
       auto mailbox = succeeded(receiver) ? dyn_cast<sim::MailboxType>(*receiver)
                                          : sim::MailboxType{};
       if (mailbox && isa<sim::BoxType>(mailbox.getElementType()))
@@ -1017,7 +1017,7 @@ void DesignDescriptorMaterializer::emitRandModesAndAliasDescriptors() {
         sim::Lifetime::Design, builder.getStringAttr(hierarchy),
         builder.getStringAttr("__talos_rand_mode"),
         schedule::ComputeObservabilityKindAttr{}, sim::VPITypeSemanticsAttr{});
-    FailureOr<Type> propertyType = getNormalizedSemanticType(property);
+    FailureOr<Type> propertyType = queryNormalizedSemanticType(property);
     if (succeeded(propertyType) &&
         property.getRandMode() != semantic::SVRandMode::None)
       if (auto layout = getFixedRandomArrayLayout(*propertyType)) {

@@ -1174,7 +1174,7 @@ LogicalResult RandomizeLowering::planOrdering() {
   APInt randomAssignmentMask =
       APInt::getLowBitsSet(assignmentWidth, totalWidth);
   auto randomPropertyMask = [&](Operation *expression) -> FailureOr<APInt> {
-    FailureOr<Type> type = getNormalizedSemanticType(expression);
+    FailureOr<Type> type = queryNormalizedSemanticType(expression);
     auto width = succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
     if (!width || *width == 0) {
       emitError(getSemanticLocation(expression))
@@ -1263,7 +1263,7 @@ LogicalResult RandomizeLowering::planOrdering() {
                       semantic::SVBinaryOperator::LogicalOr))
           conditions.try_emplace(id.getValue().getZExtValue(), expression, 1);
         else if (auto window = getRandomSelectionWindow(expression)) {
-          auto indexType = getNormalizedSemanticType(parts[1]);
+          auto indexType = queryNormalizedSemanticType(parts[1]);
           if (succeeded(indexType) && sim::getPackedWidth(*indexType)) {
             conditions.try_emplace(id.getValue().getZExtValue(), parts[1], 2);
             selectionBounds.try_emplace(id.getValue().getZExtValue(),

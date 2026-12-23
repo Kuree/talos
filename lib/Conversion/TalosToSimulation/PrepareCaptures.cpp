@@ -1617,8 +1617,8 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         std::optional<Type> formalSemantic = formal.getSemanticType();
         if (actualSemantic && formalSemantic &&
             actualSemantic.getValue() != *formalSemantic) {
-          FailureOr<Type> actualType = getNormalizedSemanticType(actual);
-          FailureOr<Type> formalType = getNormalizedSemanticType(formal);
+          FailureOr<Type> actualType = queryNormalizedSemanticType(actual);
+          FailureOr<Type> formalType = queryNormalizedSemanticType(formal);
           if (succeeded(actualType) && succeeded(formalType) &&
               *actualType != *formalType &&
               sim::haveCompatibleArgumentRefLayout(*actualType, *formalType)) {
@@ -1629,7 +1629,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
         // Storage of an untagged union with four-state members can hold X and Z
         // bits that the two-state parts of an actual read as zeros (6.11.2),
         // which a direct reference to a part does not reach.
-        FailureOr<Type> referenced = getNormalizedSemanticType(actual);
+        FailureOr<Type> referenced = queryNormalizedSemanticType(actual);
         bool twoState = succeeded(referenced) && hasTwoStateBits(*referenced);
         // An element of a dynamic container, also a fixed-array element or
         // member inside one, is not direct storage, nor is a class property,
@@ -1643,7 +1643,7 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
           if (selection.empty())
             break;
           node = selection.front();
-          FailureOr<Type> base = getNormalizedSemanticType(node);
+          FailureOr<Type> base = queryNormalizedSemanticType(node);
           if (succeeded(base) &&
               isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,
                   sim::ClassHandleType, sim::VirtualInterfaceType>(*base)) {

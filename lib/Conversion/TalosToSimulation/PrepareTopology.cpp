@@ -783,7 +783,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
                            expression))
             path = hierarchical.getReferencedPath();
           if (!path.empty()) {
-            FailureOr<Type> type = getNormalizedSemanticType(expression);
+            FailureOr<Type> type = queryNormalizedSemanticType(expression);
             if (succeeded(type) && isa<sim::EventType>(*type))
               return !liveEventPaths.contains(path) &&
                      !namesPartOfAggregate(path);
@@ -887,7 +887,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       auto net = nets.lookup(path);
       if (!net || !getChildren(net).empty())
         continue;
-      auto type = getNormalizedSemanticType(net);
+      auto type = queryNormalizedSemanticType(net);
       if (failed(type) || !supportsInputNetStorage(*type))
         continue;
       if (!net->hasAttr("inferred_input_net")) {
@@ -1809,7 +1809,7 @@ FlatSymbolRefAttr DesignDescriptorMaterializer::internBuiltinTypespec(
     // Reuse the exact layout already normalized for the retained source
     // specialization. The semantic root deliberately strips typedef aliases;
     // storage offsets and tracing instead come from the executable type.
-    auto normalized = getNormalizedSemanticType(source);
+    auto normalized = queryNormalizedSemanticType(source);
     auto mailbox = succeeded(normalized)
                        ? dyn_cast<sim::MailboxType>(*normalized)
                        : sim::MailboxType{};

@@ -1535,7 +1535,7 @@ LogicalResult UnitLowering::lowerCase(semantic::SVCaseStatementOp op) {
   DenseMap<std::pair<APInt, APInt>, size_t> constantItems;
   for (size_t item = 0; disjointConstants && item < itemCount; ++item)
     for (Operation *label : layout->labels(item)) {
-      auto labelType = getNormalizedSemanticType(label);
+      auto labelType = queryNormalizedSemanticType(label);
       auto spelling = getConstantSpelling(label);
       if (failed(labelType) || !spelling || !selectorWidth ||
           sim::getPackedWidth(*labelType) != selectorWidth) {
@@ -1790,7 +1790,7 @@ LogicalResult UnitLowering::lowerRandCase(semantic::SVRandCaseStatementOp op) {
 
   unsigned sumWidth = 0;
   for (Operation *node : weights) {
-    FailureOr<Type> type = getNormalizedSemanticType(node);
+    FailureOr<Type> type = queryNormalizedSemanticType(node);
     std::optional<unsigned> width =
         succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
     if (!width || *width == 0) {
@@ -2883,7 +2883,7 @@ LogicalResult UnitLowering::lowerRandSequenceProduction(
   for (const Rule &rule : rules) {
     if (!rule.weight)
       continue;
-    FailureOr<Type> type = getNormalizedSemanticType(rule.weight);
+    FailureOr<Type> type = queryNormalizedSemanticType(rule.weight);
     std::optional<unsigned> width =
         succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
     if (!width || !*width)
@@ -3553,7 +3553,7 @@ LogicalResult UnitLowering::lowerRandSequenceNode(Operation *node) {
     SmallVector<Operation *> children = getChildren(repeat);
     if (children.size() != 2 || !isa<semantic::SVProdItemOp>(children[1]))
       return emitError(location) << "malformed randsequence repeat production";
-    FailureOr<Type> sourceType = getNormalizedSemanticType(children.front());
+    FailureOr<Type> sourceType = queryNormalizedSemanticType(children.front());
     std::optional<unsigned> width =
         succeeded(sourceType) ? sim::getPackedWidth(*sourceType) : std::nullopt;
     if (!width || *width > 64)

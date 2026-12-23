@@ -70,7 +70,7 @@ static bool isRowOperation(Operation *op) {
 }
 
 bool RandomizeLowering::canEncodeRowExpression(Operation *expression) {
-  FailureOr<Type> type = getNormalizedSemanticType(expression);
+  FailureOr<Type> type = queryNormalizedSemanticType(expression);
   if (failed(type) || !sim::getPackedWidth(*type))
     return false;
   if (!dependsOnCandidate(expression))
@@ -150,7 +150,7 @@ bool RandomizeLowering::canEncodeRowConstraint(Operation *constraint) {
     if (operands.size() != 2 || !getRuntimeIterator(loop) ||
         dependsOnCandidate(operands.front()))
       return false;
-    FailureOr<Type> type = getNormalizedSemanticType(operands.front());
+    FailureOr<Type> type = queryNormalizedSemanticType(operands.front());
     return succeeded(type) &&
            isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
                *type) &&

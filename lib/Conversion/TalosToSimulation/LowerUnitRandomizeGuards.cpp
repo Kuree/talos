@@ -1115,7 +1115,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
   // IEEE conversions consume integral X/Z bits as zero. Retain structural
   // evaluation errors, such as an invalid address, across that boundary.
   if (safeValues.size() == 1) {
-    auto inputType = getNormalizedSemanticType(inputs.front());
+    auto inputType = queryNormalizedSemanticType(inputs.front());
     auto realCall = dyn_cast<semantic::SVCallExpressionOp>(expression);
     if (succeeded(inputType) && !isa<FloatType>(*inputType) &&
         ((isa<semantic::SVConversionExpressionOp>(expression) &&
@@ -1316,7 +1316,7 @@ APInt RandomizeLowering::sourceReferences(Operation *source) {
   else {
     if (auto offset =
             sim::get<sim::metadata::RandomVariableBitOffset>(source)) {
-      auto type = getNormalizedSemanticType(source);
+      auto type = queryNormalizedSemanticType(source);
       auto width =
           succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
       if (width) {
@@ -1544,7 +1544,7 @@ bool RandomizeLowering::selectedStorage(Operation *source) {
            semantic::SVRangeSelectExpressionOp>(source) ||
       !dependsOnCandidate(source))
     return false;
-  auto type = getNormalizedSemanticType(source);
+  auto type = queryNormalizedSemanticType(source);
   if (failed(type) || !getRandomPropertyWidth(*type))
     return false;
   for (Operation *path = source;;) {
@@ -1570,7 +1570,7 @@ FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
     root = getChildren(root).front();
   }
   auto widthOf = [&](Operation *node) -> std::optional<unsigned> {
-    auto type = getNormalizedSemanticType(node);
+    auto type = queryNormalizedSemanticType(node);
     return succeeded(type) ? getRandomPropertyWidth(*type) : std::nullopt;
   };
   auto rootWidth = widthOf(root), resultWidth = widthOf(source);

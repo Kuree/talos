@@ -483,7 +483,7 @@ void DesignPreparation::computeCaptureSets() {
           complete = false;
           break;
         }
-        auto type = getNormalizedSemanticType(operands.front());
+        auto type = queryNormalizedSemanticType(operands.front());
         auto width =
             succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
         if (!width || covered.lookup(terminal) != *width) {

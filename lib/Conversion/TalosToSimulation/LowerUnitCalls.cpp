@@ -1137,7 +1137,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           op.getHasIteratorExpression() ? children.back() : children.front())) {
     Operation *receiverNode =
         op.getHasIteratorExpression() ? children.back() : children.front();
-    FailureOr<Type> receiverType = getNormalizedSemanticType(receiverNode);
+    FailureOr<Type> receiverType = queryNormalizedSemanticType(receiverNode);
     stringBuiltin =
         succeeded(receiverType) && isa<sim::StringType>(*receiverType);
     containerBuiltin =
@@ -2176,7 +2176,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   }
   auto callee = sim::get<sim::metadata::Callee>(op);
   if (!callee && !children.empty()) {
-    FailureOr<Type> receiverType = getNormalizedSemanticType(children.front());
+    FailureOr<Type> receiverType =
+        queryNormalizedSemanticType(children.front());
     if (succeeded(receiverType) && isa<sim::StringType>(*receiverType)) {
       StringRef name = op.getCalleeName();
       auto result = [&](Value value) -> FailureOr<Value> {
@@ -2338,7 +2339,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   if (!callee) {
     if (op.getHasThisClass() && !children.empty()) {
       FailureOr<Type> receiverType =
-          getNormalizedSemanticType(children.front());
+          queryNormalizedSemanticType(children.front());
       auto handle = succeeded(receiverType)
                         ? dyn_cast<sim::VirtualInterfaceType>(*receiverType)
                         : sim::VirtualInterfaceType{};
@@ -3672,7 +3673,7 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
   auto call = dyn_cast<semantic::SVCallExpressionOp>(children.front());
   if (call && isMailboxCall(call) && call.getCalleeName() == "new") {
     SmallVector<Operation *> actuals = getChildren(call);
-    FailureOr<Type> resultType = getNormalizedSemanticType(op);
+    FailureOr<Type> resultType = queryNormalizedSemanticType(op);
     auto mailbox = succeeded(resultType)
                        ? dyn_cast<sim::MailboxType>(*resultType)
                        : sim::MailboxType{};

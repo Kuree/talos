@@ -141,7 +141,7 @@ LogicalResult UnitLowering::publishCovergroupTypeOption(
              << "functional coverage item type option has no typed v1 identity";
     itemID = stableID.getValue().getZExtValue();
   }
-  FailureOr<Type> loweredType = getNormalizedSemanticType(covergroup);
+  FailureOr<Type> loweredType = queryNormalizedSemanticType(covergroup);
   auto handleType = succeeded(loweredType)
                         ? dyn_cast<sim::CovergroupHandleType>(*loweredType)
                         : sim::CovergroupHandleType{};
@@ -405,7 +405,7 @@ LogicalResult UnitLowering::enqueueCapturedCovergroupOption(
   Value path;
   if (destination.coverageGroup) {
     FailureOr<Type> lowered =
-        getNormalizedSemanticType(destination.coverageGroup);
+        queryNormalizedSemanticType(destination.coverageGroup);
     auto handle = succeeded(lowered)
                       ? dyn_cast<sim::CovergroupHandleType>(*lowered)
                       : sim::CovergroupHandleType{};
@@ -588,8 +588,8 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
     return failure();
   }
   FailureOr<Type> type = dispatchInheritance && !thisObject
-                             ? getNormalizedSemanticType(op)
-                             : getNormalizedSemanticType(covergroup);
+                             ? queryNormalizedSemanticType(op)
+                             : queryNormalizedSemanticType(covergroup);
   auto handleType = succeeded(type) ? dyn_cast<sim::CovergroupHandleType>(*type)
                                     : sim::CovergroupHandleType{};
   if (!handleType) {
@@ -997,7 +997,7 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
           expression->getParentOfType<semantic::SVCoverpointSymbolOp>();
       Type stateScalar;
       if (point && entry.candidates.size() == 1) {
-        FailureOr<Type> pointType = getNormalizedSemanticType(point);
+        FailureOr<Type> pointType = queryNormalizedSemanticType(point);
         if (succeeded(pointType))
           stateScalar = sim::getPackedScalarType(*pointType);
       }
@@ -1012,7 +1012,7 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
                                semantic::SVNamedValueExpressionOp reference) {
             if (reference.getReferencedPath() != path)
               return;
-            FailureOr<Type> normalized = getNormalizedSemanticType(reference);
+            FailureOr<Type> normalized = queryNormalizedSemanticType(reference);
             Type referencedScalar = succeeded(normalized)
                                         ? sim::getPackedScalarType(*normalized)
                                         : Type{};
@@ -3033,7 +3033,7 @@ UnitLowering::lowerCovergroupCall(semantic::SVCallExpressionOp op,
       if (hasTypeQueryReceiver)
         candidate = getChildren(member).front();
     } else {
-      FailureOr<Type> candidateType = getNormalizedSemanticType(candidate);
+      FailureOr<Type> candidateType = queryNormalizedSemanticType(candidate);
       hasTypeQueryReceiver = succeeded(candidateType) &&
                              isa<sim::CovergroupHandleType>(*candidateType);
     }

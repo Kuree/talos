@@ -609,7 +609,7 @@ void DesignPreparation::fillRootInitializer() {
           Operation *target = resolveDirectCallee(call);
           SmallVector<const PreparedVirtualInterfaceCallee *> virtualTargets =
               preparedUnits.resolveVirtualInterfaceCallees(call);
-          FailureOr<Type> callType = getNormalizedSemanticType(call);
+          FailureOr<Type> callType = queryNormalizedSemanticType(call);
           if (!target && virtualTargets.empty()) {
             result.unresolvedEventCall |=
                 succeeded(callType) && isa<sim::EventType>(*callType);
@@ -631,7 +631,7 @@ void DesignPreparation::fillRootInitializer() {
         SmallVector<Operation *> children = getChildren(event);
         if (children.empty())
           return;
-        FailureOr<Type> type = getNormalizedSemanticType(children.front());
+        FailureOr<Type> type = queryNormalizedSemanticType(children.front());
         if (failed(type)) {
           result.unresolvedEventCall = true;
           return;

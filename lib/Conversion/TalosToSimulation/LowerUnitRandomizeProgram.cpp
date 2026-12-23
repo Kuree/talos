@@ -139,7 +139,7 @@ void RandomizeLowering::literalInstruction(unsigned width, bool isSigned,
 }
 
 FailureOr<unsigned> RandomizeLowering::expressionWidth(Operation *expression) {
-  FailureOr<Type> type = getNormalizedSemanticType(expression);
+  FailureOr<Type> type = queryNormalizedSemanticType(expression);
   std::optional<unsigned> width;
   if (succeeded(type)) {
     if (auto floating = dyn_cast<FloatType>(*type)) {
@@ -1716,7 +1716,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
     literalInstruction(*width, false, APInt::getZero(*width));
     return success();
   }
-  auto normalizedType = getNormalizedSemanticType(expression);
+  auto normalizedType = queryNormalizedSemanticType(expression);
   bool floating = succeeded(normalizedType) && isa<FloatType>(*normalizedType);
   auto emitRealProperty = [&](unsigned index) -> LogicalResult {
     if (index >= realPropertyLeaves.size())
@@ -1937,7 +1937,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
       return captureExpression();
     if (nested.size() != 1 || failed(emitProgramExpression(nested.front())))
       return failure();
-    auto sourceType = getNormalizedSemanticType(nested.front());
+    auto sourceType = queryNormalizedSemanticType(nested.front());
     if (!floating && succeeded(sourceType) && isa<FloatType>(*sourceType)) {
       instruction(TALOS_RT_RANDOM_REAL_TO_INTEGER_V1, *width);
       return success();
@@ -1966,7 +1966,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
       unary &&
       unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot &&
       !dependsOnCandidate(expression) && nested.size() == 1) {
-    auto inputType = getNormalizedSemanticType(nested.front());
+    auto inputType = queryNormalizedSemanticType(nested.front());
     if (succeeded(inputType) && !sim::getPackedWidth(*inputType))
       return captureExpression();
   }
@@ -2040,7 +2040,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
       nested.front()->walk([&](Operation *node) {
         if (!dependsOnCandidate(node)) {
           auto type = node->getAttrOfType<TypeAttr>("semantic_type");
-          FailureOr<Type> normalized = type ? getNormalizedSemanticType(node)
+          FailureOr<Type> normalized = type ? queryNormalizedSemanticType(node)
                                             : FailureOr<Type>(failure());
           unknownState |=
               succeeded(normalized) && isa<sim::LogicType>(*normalized);
@@ -2505,7 +2505,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
           }
           auto variable = sim::get<sim::metadata::RandomVariable>(target);
           std::optional<unsigned> elementWidth = sim::getPackedWidth(element);
-          auto comparisonType = getNormalizedSemanticType(nested.front());
+          auto comparisonType = queryNormalizedSemanticType(nested.front());
           std::optional<unsigned> comparisonWidth =
               succeeded(comparisonType) ? sim::getPackedWidth(*comparisonType)
                                         : std::nullopt;

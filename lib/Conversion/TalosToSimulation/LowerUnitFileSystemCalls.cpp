@@ -96,7 +96,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
     }
 
     Operation *actual = children[1];
-    FailureOr<Type> memoryType = getNormalizedSemanticType(actual);
+    FailureOr<Type> memoryType = queryNormalizedSemanticType(actual);
     auto array = succeeded(memoryType)
                      ? dyn_cast<sim::UnpackedArrayType>(*memoryType)
                      : sim::UnpackedArrayType{};
@@ -696,7 +696,7 @@ UnitLowering::lowerFileSystemCall(semantic::SVCallExpressionOp op) {
           isa<semantic::SVEmptyArgumentExpressionOp>(outputChildren[1]))
         actual = outputChildren.front();
     }
-    FailureOr<Type> memoryType = getNormalizedSemanticType(actual);
+    FailureOr<Type> memoryType = queryNormalizedSemanticType(actual);
     auto array = succeeded(memoryType)
                      ? dyn_cast<sim::UnpackedArrayType>(*memoryType)
                      : sim::UnpackedArrayType{};

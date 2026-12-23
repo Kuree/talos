@@ -304,14 +304,15 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       SmallVector<NetRun> base;
       if (!flattenNetExpr(children.front(), base) || base.size() != 1)
         return false;
-      FailureOr<Type> sourceType = getNormalizedSemanticType(children.front());
+      FailureOr<Type> sourceType =
+          queryNormalizedSemanticType(children.front());
       auto ordinal = member->getAttrOfType<IntegerAttr>("field_ordinal");
       if (failed(sourceType) || !ordinal || ordinal.getValue().isNegative() ||
           ordinal.getValue().getActiveBits() > 32)
         return false;
       auto subelement = sim::getAggregateProvenanceSubelement(
           *sourceType, static_cast<unsigned>(ordinal.getInt()));
-      FailureOr<Type> resultType = getNormalizedSemanticType(expression);
+      FailureOr<Type> resultType = queryNormalizedSemanticType(expression);
       std::optional<unsigned> resultWidth =
           succeeded(resultType)
               ? analysis::getSimulationStorageBitWidth(*resultType)
@@ -342,8 +343,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     if (!first)
       return false;
     FailureOr<Type> normalizedSource =
-        getNormalizedSemanticType(children.front());
-    FailureOr<Type> resultType = getNormalizedSemanticType(expression);
+        queryNormalizedSemanticType(children.front());
+    FailureOr<Type> resultType = queryNormalizedSemanticType(expression);
     std::optional<unsigned> width =
         succeeded(resultType)
             ? analysis::getSimulationStorageBitWidth(*resultType)
@@ -722,8 +723,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       if (conversion && implicit && implicit.getValue()) {
         SmallVector<Operation *> converted = getChildren(conversion);
         if (converted.size() == 1) {
-          FailureOr<Type> source = getNormalizedSemanticType(converted.front());
-          FailureOr<Type> target = getNormalizedSemanticType(conversion);
+          FailureOr<Type> source =
+              queryNormalizedSemanticType(converted.front());
+          FailureOr<Type> target = queryNormalizedSemanticType(conversion);
           Type sourceScalar =
               succeeded(source) ? sim::getPackedScalarType(*source) : Type{};
           Type targetScalar =
@@ -1322,7 +1324,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         children.size() < (range ? 3u : 2u) ||
         !flattenNetExpr(children.front(), operand) || operand.size() != 1)
       return std::nullopt;
-    FailureOr<Type> source = getNormalizedSemanticType(children.front());
+    FailureOr<Type> source = queryNormalizedSemanticType(children.front());
     if (failed(source))
       return std::nullopt;
     int64_t left, right;
@@ -1863,7 +1865,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         uint64_t drivenLow = outputLow.value_or(0);
         uint64_t drivenWidth = *width;
         if (outputLow) {
-          FailureOr<Type> bits = getNormalizedSemanticType(destination);
+          FailureOr<Type> bits = queryNormalizedSemanticType(destination);
           std::optional<unsigned> bitWidth =
               succeeded(bits) ? sim::getPackedWidth(*bits) : std::nullopt;
           if (!bitWidth || drivenLow > *width ||

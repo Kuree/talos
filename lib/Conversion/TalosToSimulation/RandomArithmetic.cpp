@@ -401,7 +401,7 @@ struct RandomArithmetic::Impl {
         !isa<semantic::RangedUnpackedArrayType, semantic::UnpackedArrayType,
              sim::UnpackedArrayType>(type.getValue()))
       return false;
-    auto normalized = getNormalizedSemanticType(expression);
+    auto normalized = queryNormalizedSemanticType(expression);
     return succeeded(normalized) && isa<sim::UnpackedArrayType>(*normalized) &&
            getIntegralRandomWidth(*normalized).has_value();
   }
@@ -457,7 +457,7 @@ struct RandomArithmetic::Impl {
         (isa<semantic::SVConversionExpressionOp>(expression) ||
          (call && call.getIsSystemCall() &&
           isRealRandomSystemFunction(call.getCalleeName())))) {
-      auto inputType = getNormalizedSemanticType(children.front());
+      auto inputType = queryNormalizedSemanticType(children.front());
       if (succeeded(inputType) && isa<FloatType>(*inputType))
         result = true;
     }
@@ -797,7 +797,7 @@ struct RandomArithmetic::Impl {
     }
     if (!offset && isa<semantic::SVConversionExpressionOp>(source) &&
         parts.size() == 1) {
-      auto inputType = getNormalizedSemanticType(parts.front());
+      auto inputType = queryNormalizedSemanticType(parts.front());
       if (succeeded(inputType) && getRandomRealElementType(*inputType)) {
         auto value = realLeaf(parts.front(), ordinal);
         if (failed(value))
@@ -821,7 +821,7 @@ struct RandomArithmetic::Impl {
         }
         auto index = get(parts[1]);
         auto indexWidth = width(parts[1]);
-        auto baseType = getNormalizedSemanticType(parts.front());
+        auto baseType = queryNormalizedSemanticType(parts.front());
         auto baseWidth = succeeded(baseType) ? getRandomPropertyWidth(*baseType)
                                              : std::nullopt;
         if (failed(index) || failed(indexWidth) || !baseWidth ||
@@ -1645,7 +1645,7 @@ struct RandomArithmetic::Impl {
     auto method = dyn_cast<semantic::SVCallExpressionOp>(expression);
     bool readsArray =
         method && llvm::any_of(children, [](Operation *child) {
-          auto type = getNormalizedSemanticType(child);
+          auto type = queryNormalizedSemanticType(child);
           return succeeded(type) &&
                  isa<sim::UnpackedArrayType, sim::DynamicArrayType,
                      sim::QueueType, sim::AssocArrayType>(*type);
@@ -1731,7 +1731,7 @@ struct RandomArithmetic::Impl {
         (isa<semantic::SVConversionExpressionOp>(expression) ||
          (realCall && realCall.getIsSystemCall() &&
           isRealRandomSystemFunction(realCall.getCalleeName())))) {
-      auto inputType = getNormalizedSemanticType(children.front());
+      auto inputType = queryNormalizedSemanticType(children.front());
       if (succeeded(inputType) && isa<FloatType>(*inputType)) {
         Operation *value =
             realCall
