@@ -518,6 +518,13 @@ private:
 
   /// Whether the letters so far already make `formula` nonvacuous (16.14.8), of
   /// which an And keeps a Pass and an Or a Fail among its operands.
+  ///
+  /// An attempt that succeeds is judged by the letters up to that tick, even if
+  /// an operand is still open that later letters would make nonvacuous, as in
+  /// `((a ##1 1) |-> b) or (c |-> d)` when c is 0. 16.14.8 and F.5.3.3 take the
+  /// whole word and do not say when the vacuity has to be known, but the pass
+  /// statement belongs to the time step in which the attempt succeeds
+  /// (16.14.3), so it cannot wait for that operand.
   bool isNonvacuous(int formula) {
     if (!spend())
       return false;

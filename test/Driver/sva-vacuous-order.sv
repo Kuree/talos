@@ -7,7 +7,9 @@
 // 1800-2023 16.14.8 p, s, v, x), also when their results come later: LATE holds
 // vacuously from the first event, which only the last event decides, and NOW is
 // nonvacuous at the second event. A followed-by is nonvacuous only when its right
-// operand is (j, k). The pass actions of vacuous successes do not execute after
+// operand is (j, k). An attempt that succeeds at once is judged at once, as its
+// pass action belongs to that time step (16.14.3): that of p8 at the first event is
+// vacuous, although its left operand is nonvacuous an event later. The pass actions of vacuous successes do not execute after
 // $assertvacuousoff (20.11).
 module top;
   bit clk;
@@ -17,7 +19,7 @@ module top;
 
   `define LATE (c ##1 a ##1 (a && b) |-> c)
   `define NOW (!c |-> a)
-  int p[8];
+  int p[9];
   p0: assert property (`NOW until_with `LATE) p[0]++; else;
   p1: assert property (`NOW until `LATE) p[1]++; else;
   p2: assert property (s_eventually (`LATE and `NOW)) p[2]++; else;
@@ -26,6 +28,7 @@ module top;
   p5: assert property (s_eventually[0:1] (`LATE and `NOW)) p[5]++; else;
   p6: assert property (a #-# (if (!c) a)) p[6]++; else;
   p7: assert property (a #=# (if (!c) a)) p[7]++; else;
+  p8: assert property (((a ##1 1) |-> (b |-> 1)) or (!c |-> 1)) p[8]++; else;
 
   initial begin
     if ($test$plusargs("nonvacuous")) $assertvacuousoff(0);
@@ -39,5 +42,5 @@ module top;
   final $display("%p", p);
 endmodule
 
-// CHECK: '{3, 3, 3, 3, 3, 3, 3, 2}
-// NONVACUOUS: '{1, 1, 1, 1, 2, 1, 1, 1}
+// CHECK: '{3, 3, 3, 3, 3, 3, 3, 2, 3}
+// NONVACUOUS: '{1, 1, 1, 1, 2, 1, 1, 1, 1}
