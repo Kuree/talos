@@ -8013,7 +8013,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                            entryKind == sim::EntryKind::AlwaysComb ||
                            entryKind == sim::EntryKind::AlwaysFF ||
                            entryKind == sim::EntryKind::AlwaysLatch;
-    if ((entryKind != sim::EntryKind::Continuous && !proceduralActor) ||
+    if ((entryKind != sim::EntryKind::Continuous &&
+         entryKind != sim::EntryKind::PortOutput && !proceduralActor) ||
         rules.empty())
       return function.emitError("invalid timing path actor");
     for (auto rule : rules.getAsRange<sim::TimingPathRuleAttr>()) {

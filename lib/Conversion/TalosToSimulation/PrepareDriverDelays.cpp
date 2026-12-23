@@ -25,6 +25,8 @@
 
 #include <functional>
 #include <optional>
+#include <set>
+#include <tuple>
 
 using namespace mlir;
 
@@ -57,6 +59,32 @@ static SmallVector<Operation *> getDriverDependencyRoots(Operation *unit) {
     dependencyRoots = getNetInitializerExpressions(unit);
   }
   return dependencyRoots;
+}
+
+/// The paths of the signals that a driver reads.
+static SmallVector<StringRef> getDriverReadPaths(Operation *unit) {
+  SmallVector<StringRef> paths;
+  auto collect = [&](Operation *root) {
+    root->walk([&](Operation *nested) {
+      if (auto referenced =
+              nested->getAttrOfType<StringAttr>("referenced_path"))
+        paths.push_back(referenced.getValue());
+    });
+  };
+  // An output port is a continuous assignment from the port to what it connects
+  // to (IEEE 1800-2023 23.3.3.2).
+  if (auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit)) {
+    if (!connection.getInternal().empty() &&
+        !connection.getInternal().front().empty())
+      for (Operation &root : connection.getInternal().front())
+        collect(&root);
+    else if (std::optional<StringRef> path = connection.getInternalPath())
+      paths.push_back(*path);
+    return paths;
+  }
+  for (Operation *root : getDriverDependencyRoots(unit))
+    collect(root);
+  return paths;
 }
 
 } // namespace
@@ -110,88 +138,178 @@ void DesignPreparation::prepareDriverDelays() {
       if (!inserted.second && inserted.first->second != entry.first)
         ambiguousWholeDrivers.insert(netName(output));
     }
+  // A variable, such as an output port of an instance, has one continuous
+  // assignment or port connection instead of a driver (IEEE 1800-2023 10.3.2).
+  if (!simpleTimingPaths.empty())
+    for (Operation *source : sourceUnits)
+      source->walk([&](Operation *nested) {
+        if (!isa<semantic::SVNamedValueExpressionOp,
+                 semantic::SVHierarchicalValueExpressionOp>(nested))
+          return;
+        auto referenced = nested->getAttrOfType<StringAttr>("referenced_path");
+        auto descriptor = referenced ? descriptors.find(referenced.getValue())
+                                     : descriptors.end();
+        if (descriptor == descriptors.end() ||
+            descriptor->second.kind != DescriptorInfo::Kind::Storage ||
+            !isWrittenResolutionReference(nested))
+          return;
+        StringRef output = referenced.getValue();
+        Operation *root = nested->getParentOp();
+        bool whole = isa<semantic::SVContinuousAssignSymbolOp,
+                         semantic::SVPortConnectionOp>(source) &&
+                     isa<semantic::SVAssignmentExpressionOp>(root) &&
+                     root->getParentOp() == source &&
+                     !source->hasAttr("delay_fs") &&
+                     !getRuntimePropagationDelay(source);
+        if (!whole || !wholeDriverActors.try_emplace(output, source).second)
+          ambiguousWholeDrivers.insert(output);
+      });
   for (StringRef output : ambiguousWholeDrivers.keys())
     wholeDriverActors.erase(output);
 
   // Ports that connect to part of a net, and inout ports, keep a net of their
   // own that is joined to the other bit by bit.
-  SmallVector<sim::SimNetConnectDeclOp> netConnections;
-  SmallVector<sim::SimDriverDeclOp> driverDeclarations;
-  if (!simpleTimingPaths.empty()) {
-    llvm::append_range(
-        netConnections,
-        design.getBody().front().getOps<sim::SimNetConnectDeclOp>());
-    if (!netConnections.empty())
-      llvm::append_range(
-          driverDeclarations,
-          design.getBody().front().getOps<sim::SimDriverDeclOp>());
-  }
-  // Reports a driver under `scope` that reaches the output bits of `path` only
-  // through such a connection. The path would not delay it.
-  auto refuseConnectedDriver = [&](const SimpleTimingPath &path,
-                                   StringRef scope) {
-    auto output = descriptors.find(path.output.path);
-    if (netConnections.empty() || scope.empty() ||
-        output == descriptors.end() ||
-        output->second.kind != DescriptorInfo::Kind::Net)
-      return false;
-    using Bits = std::tuple<uint64_t, uint64_t, uint64_t>;
-    uint64_t outputNet = output->second.id;
-    SmallVector<Bits> reached{{outputNet, path.output.low, path.output.width}};
-    llvm::DenseSet<Bits> visited(reached.begin(), reached.end());
-    for (size_t index = 0; index != reached.size(); ++index) {
-      auto [net, low, width] = reached[index];
-      for (sim::SimNetConnectDeclOp connection : netConnections) {
-        uint64_t lhs = connection.getLhsNetId();
-        uint64_t rhs = connection.getRhsNetId();
-        uint64_t lhsLow = connection.getLhsOffset();
-        uint64_t rhsLow = connection.getRhsOffset();
-        uint64_t length = connection.getWidth();
-        auto follow = [&](uint64_t from, uint64_t fromLow, uint64_t to,
-                          uint64_t toLow) {
-          uint64_t first = std::max(low, fromLow);
-          uint64_t end = std::min(low + width, fromLow + length);
-          if (net != from || first >= end)
-            return;
-          uint64_t offset = connection.getRhsReversed() ? fromLow + length - end
-                                                        : first - fromLow;
-          Bits next{to, toLow + offset, end - first};
-          if (visited.insert(next).second)
-            reached.push_back(next);
-        };
-        follow(lhs, lhsLow, rhs, rhsLow);
-        follow(rhs, rhsLow, lhs, lhsLow);
-      }
-    }
-    bool found =
-        llvm::any_of(driverDeclarations, [&](sim::SimDriverDeclOp driver) {
-          if (driver.getNetId() == outputNet ||
-              !driver.getHierarchicalName().value_or("").starts_with(scope))
-            return false;
-          uint64_t drivenLow = driver.getDrivenLow().value_or(0);
-          uint64_t drivenEnd =
-              driver.getDrivenWidth()
-                  ? drivenLow + uint64_t(*driver.getDrivenWidth())
-                  : UINT64_MAX;
-          return llvm::any_of(reached, [&](const Bits &bits) {
-            auto [net, low, width] = bits;
-            return net == driver.getNetId() && low < drivenEnd &&
-                   drivenLow < low + width;
-          });
-        });
-    if (found)
-      emitError(getSemanticLocation(path.declaration))
-          << "specify path to an output that an instance in the module "
-             "drives through a net connection is not supported";
-    return found;
+  struct JoinedDriver {
+    Operation *unit;
+    const DriverInfo *info;
   };
+  llvm::DenseMap<uint64_t, SmallVector<sim::SimNetConnectDeclOp, 2>>
+      netConnections;
+  llvm::DenseMap<uint64_t, SmallVector<sim::SimDriverDeclOp, 1>> netDrivers;
+  llvm::DenseMap<uint64_t, StringRef> netHierarchies;
+  llvm::DenseMap<uint64_t, JoinedDriver> joinedDrivers;
+  Block &declarations = design.getBody().front();
+  if (!simpleTimingPaths.empty())
+    for (auto connection : declarations.getOps<sim::SimNetConnectDeclOp>()) {
+      netConnections[connection.getLhsNetId()].push_back(connection);
+      if (connection.getRhsNetId() != connection.getLhsNetId())
+        netConnections[connection.getRhsNetId()].push_back(connection);
+    }
+  if (!netConnections.empty()) {
+    for (auto driver : declarations.getOps<sim::SimDriverDeclOp>())
+      netDrivers[driver.getNetId()].push_back(driver);
+    for (auto net : declarations.getOps<sim::SimNetDeclOp>())
+      netHierarchies[net.getId()] = net.getHierarchicalName().value_or("");
+    for (const auto &entry : continuousDrivers)
+      for (const DriverInfo &driver : entry.second)
+        joinedDrivers[driver.descriptor.id] = {entry.first, &driver};
+  }
 
   struct TimingDriverSpan {
     Operation *unit;
     std::optional<uint64_t> nodeID;
+    /// The bits of the output.
     uint64_t low;
     uint64_t width;
     bool procedural = false;
+    /// The bits of the driver that reach them, and how many it has.
+    uint64_t driverLow = 0;
+    uint64_t driverWidth = width;
+  };
+  // Bits [low, low + width) of a net that are the bits of another net from
+  // rootLow on, in the opposite order if reversed.
+  struct JoinedBits {
+    uint64_t net;
+    uint64_t low;
+    uint64_t width;
+    uint64_t rootLow;
+    bool reversed;
+    auto key() const {
+      return std::make_tuple(net, low, width, rootLow, reversed);
+    }
+  };
+  // The bits of the other nets under `scope` that such connections join to the
+  // net (IEEE 1800-2023 23.3.3.7).
+  auto getJoinedBits = [&](StringRef path, uint64_t rootWidth,
+                           StringRef scope) {
+    SmallVector<JoinedBits> reached;
+    auto root = descriptors.find(path);
+    if (netConnections.empty() || scope.empty() || root == descriptors.end() ||
+        root->second.kind != DescriptorInfo::Kind::Net)
+      return reached;
+    const uint64_t rootNet = root->second.id;
+    reached.push_back({rootNet, 0, rootWidth, 0, false});
+    std::set<decltype(reached.front().key())> visited;
+    for (size_t index = 0; index != reached.size(); ++index) {
+      const JoinedBits bits = reached[index];
+      for (sim::SimNetConnectDeclOp connection :
+           netConnections.lookup(bits.net)) {
+        uint64_t length = connection.getWidth();
+        bool reversed = connection.getRhsReversed();
+        auto follow = [&](uint64_t from, uint64_t fromLow, uint64_t to,
+                          uint64_t toLow) {
+          uint64_t first = std::max(bits.low, fromLow);
+          uint64_t end = std::min(bits.low + bits.width, fromLow + length);
+          if (bits.net != from || first >= end || to == rootNet)
+            return;
+          // A net outside of the module joins nets that are not in it.
+          if (!netHierarchies.lookup(to).starts_with(scope))
+            return;
+          JoinedBits next{
+              to, toLow + (reversed ? fromLow + length - end : first - fromLow),
+              end - first,
+              bits.rootLow + (bits.reversed ? bits.low + bits.width - end
+                                            : first - bits.low),
+              bits.reversed != reversed};
+          if (visited.insert(next.key()).second)
+            reached.push_back(next);
+        };
+        uint64_t lhsLow = connection.getLhsOffset();
+        uint64_t rhsLow =
+            connection.getRhsOffset() - (reversed ? length - 1 : 0);
+        follow(connection.getLhsNetId(), lhsLow, connection.getRhsNetId(),
+               rhsLow);
+        follow(connection.getRhsNetId(), rhsLow, connection.getLhsNetId(),
+               lhsLow);
+      }
+    }
+    reached.erase(reached.begin());
+    return reached;
+  };
+  // Appends the spans of the drivers in the module that reach the output of
+  // `path` through such connections.
+  auto addJoinedDrivers = [&](const SimpleTimingPath &path, StringRef scope,
+                              SmallVectorImpl<TimingDriverSpan> &spans) {
+    // The two banks of a conditional gate are one driver.
+    std::set<std::tuple<Operation *, uint64_t, uint64_t, uint64_t, uint64_t>>
+        added;
+    for (const JoinedBits &bits :
+         getJoinedBits(path.output.path, path.output.rootWidth, scope))
+      for (sim::SimDriverDeclOp declaration : netDrivers.lookup(bits.net)) {
+        JoinedDriver driver = joinedDrivers.lookup(declaration.getId());
+        uint64_t drivenLow = declaration.getDrivenLow().value_or(0);
+        uint64_t drivenEnd =
+            declaration.getDrivenWidth()
+                ? drivenLow + uint64_t(*declaration.getDrivenWidth())
+                : UINT64_MAX;
+        uint64_t first = std::max(bits.low, drivenLow);
+        uint64_t end = std::min(bits.low + bits.width, drivenEnd);
+        if (first >= end)
+          continue;
+        if (!driver.unit || !driver.info->nodeId)
+          return emitError(getSemanticLocation(path.declaration))
+                     << "specify path to an output that an instance in the "
+                        "module drives through a net connection is not "
+                        "supported for this driver",
+                 failure();
+        // The bits of a run in the opposite order are spans of their own.
+        uint64_t step = bits.reversed ? 1 : end - first;
+        for (uint64_t low = first; low != end; low += step) {
+          uint64_t outputLow =
+              bits.rootLow + (bits.reversed ? bits.low + bits.width - 1 - low
+                                            : low - bits.low);
+          if (driver.info->strengthBank &&
+              !added
+                   .insert({driver.unit, *driver.info->nodeId, outputLow,
+                            low - drivenLow, step})
+                   .second)
+            continue;
+          spans.push_back({driver.unit, driver.info->nodeId, outputLow, step,
+                           /*procedural=*/false, low - drivenLow,
+                           driver.info->drivenWidth});
+        }
+      }
+    return success();
   };
   llvm::StringMap<StringRef> sdfTerminalNames;
   if (!runtimeSDFCalls.empty())
@@ -285,6 +403,10 @@ void DesignPreparation::prepareDriverDelays() {
     return success();
   };
   llvm::DenseMap<Operation *, llvm::StringMap<int32_t>> frozenTimingGroups;
+  // The rules of a driver share the snapshots of their inputs, also where parts
+  // of it reach different outputs.
+  llvm::DenseMap<std::pair<Operation *, uint64_t>, llvm::StringMap<std::string>>
+      driverSnapshots;
   for (auto &entry : simpleTimingPaths) {
     StringRef output = entry.getKey();
     SmallVectorImpl<SimpleTimingPath> &paths = entry.getValue();
@@ -347,6 +469,8 @@ void DesignPreparation::prepareDriverDelays() {
       if (invalid)
         break;
     }
+    if (!invalid && failed(addJoinedDrivers(path, scope, spans)))
+      invalid = true;
     // The driver map is keyed by operation address; order its spans by driver
     // node and bit range so that the storages created below get the same ids
     // on every compilation.
@@ -399,12 +523,11 @@ void DesignPreparation::prepareDriverDelays() {
     if (invalid)
       continue;
     if (spans.empty()) {
-      bool refused = refuseConnectedDriver(path, scope);
-      if (!refused && hasEdgeSensitive)
+      if (hasEdgeSensitive)
         emitError(getSemanticLocation(path.declaration))
             << "edge-sensitive specify path output has no executable "
                "continuous driver or direct procedural writer";
-      else if (!refused)
+      else
         emitError(getSemanticLocation(path.declaration))
             << "simple specify path output has no continuous driver";
       invalid = true;
@@ -460,62 +583,88 @@ void DesignPreparation::prepareDriverDelays() {
       }
       if (invalid)
         break;
-      if (refuseConnectedDriver(candidate, scope)) {
-        invalid = true;
-        break;
-      }
     }
     if (invalid)
       continue;
 
-    llvm::StringSet<> driverInputs;
-    bool hasSimplePath = false;
-    for (const SimpleTimingPath &candidate : paths)
-      if (!candidate.edgeSensitive) {
-        hasSimplePath = true;
-        for (const TimingTerminal &input : candidate.inputs)
-          driverInputs.insert(netName(input.path));
-      }
+    auto delaysSpan = [](const SimpleTimingPath &candidate,
+                         const TimingDriverSpan &span) {
+      return std::max(span.low, candidate.output.low) <
+             std::min(span.low + span.width,
+                      candidate.output.low + candidate.output.width);
+    };
+    // The inputs of the simple paths to the bits that a driver drives.
+    auto getSimplePathInputs = [&](const TimingDriverSpan &span) {
+      llvm::StringSet<> inputs;
+      for (const SimpleTimingPath &candidate : paths)
+        if (!candidate.edgeSensitive && delaysSpan(candidate, span))
+          for (const TimingTerminal &input : candidate.inputs)
+            inputs.insert(netName(input.path));
+      return inputs;
+    };
     bool identicalDelays =
         llvm::all_of(paths, [&](const SimpleTimingPath &candidate) {
           return candidate.delays == path.delays;
         });
-    bool hasStateDependent = llvm::any_of(paths, [](const SimpleTimingPath &p) {
-      return p.condition || p.ifnone;
-    });
+    // Which bits of the nets that instances in the module read are those of a
+    // path input.
+    struct JoinedInput {
+      StringRef path;
+      uint64_t width;
+    };
+    llvm::DenseMap<uint64_t, SmallVector<JoinedInput, 1>> joinedInputs;
+    llvm::StringSet<> followedInputs;
+    for (const SimpleTimingPath &candidate : paths)
+      for (const TimingTerminal &input : candidate.inputs)
+        if (followedInputs.insert(input.path).second)
+          for (const JoinedBits &bits :
+               getJoinedBits(input.path, input.rootWidth, scope))
+            joinedInputs[bits.net].push_back({netName(input.path), bits.width});
+    // Adds the signals that reading `path` reads, by the names of the path
+    // inputs they are.
+    auto addReadSignals = [&](StringRef path, llvm::StringSet<> &signals) {
+      StringRef name = netName(path);
+      auto descriptor = descriptors.find(path);
+      auto joined = descriptor == descriptors.end() ||
+                            descriptor->second.kind != DescriptorInfo::Kind::Net
+                        ? joinedInputs.end()
+                        : joinedInputs.find(descriptor->second.id);
+      uint64_t width = 0;
+      if (joined != joinedInputs.end())
+        for (const JoinedInput &input : joined->second) {
+          signals.insert(input.path);
+          width += input.width;
+        }
+      if (!width || width != sim::getPackedWidth(descriptor->second.rootType))
+        signals.insert(name);
+    };
     enum class DirectInputMatch { Missing, Exact, Superset };
-    llvm::DenseMap<Operation *, DirectInputMatch> directInputMatches;
-    auto classifyDirectInputs = [&](Operation *unit) {
-      auto cached = directInputMatches.find(unit);
-      if (cached != directInputMatches.end())
-        return cached->second;
+    auto classifyDirectInputs = [&](Operation *unit,
+                                    const llvm::StringSet<> &driverInputs) {
       llvm::StringSet<> referencedPaths;
-      for (Operation *root : getDriverDependencyRoots(unit))
-        root->walk([&](Operation *nested) {
-          if (auto referenced =
-                  nested->getAttrOfType<StringAttr>("referenced_path"))
-            referencedPaths.insert(netName(referenced.getValue()));
-        });
+      for (StringRef path : getDriverReadPaths(unit))
+        addReadSignals(path, referencedPaths);
       bool containsAll = referencedPaths.size() >= driverInputs.size();
       if (containsAll)
         for (StringRef input : driverInputs.keys())
           containsAll &= referencedPaths.contains(input);
-      DirectInputMatch match = DirectInputMatch::Missing;
-      if (containsAll)
-        match = referencedPaths.size() == driverInputs.size()
-                    ? DirectInputMatch::Exact
-                    : DirectInputMatch::Superset;
-      directInputMatches.try_emplace(unit, match);
-      return match;
+      if (!containsAll)
+        return DirectInputMatch::Missing;
+      return referencedPaths.size() == driverInputs.size()
+                 ? DirectInputMatch::Exact
+                 : DirectInputMatch::Superset;
     };
-    auto hasExactInputs = [&](Operation *unit, bool allowTransitive) {
+    auto hasExactInputs = [&](const TimingDriverSpan &span,
+                              bool allowTransitive) {
+      Operation *unit = span.unit;
+      llvm::StringSet<> driverInputs = getSimplePathInputs(span);
       // Clause 30.4.3 explicitly makes an edge path's arbitrary data-source
       // expression irrelevant to propagation and events. Its functional
       // destination actor therefore needs no dependency relationship to the
       // path source or the preserved metadata expression.
-      if (!hasSimplePath)
+      if (driverInputs.empty())
         return true;
-      DirectInputMatch direct = classifyDirectInputs(unit);
+      DirectInputMatch direct = classifyDirectInputs(unit, driverInputs);
       if (direct == DirectInputMatch::Exact)
         return true;
       if (direct == DirectInputMatch::Superset || !allowTransitive)
@@ -526,25 +675,23 @@ void DesignPreparation::prepareDriverDelays() {
         if (!activeDrivers.insert(driverUnit).second)
           return false;
         bool valid = true;
-        for (Operation *root : getDriverDependencyRoots(driverUnit))
-          root->walk([&](Operation *nested) {
-            if (!valid)
-              return;
-            auto referenced =
-                nested->getAttrOfType<StringAttr>("referenced_path");
-            if (!referenced)
-              return;
-            StringRef referencedPath = netName(referenced.getValue());
-            if (driverInputs.contains(referencedPath)) {
-              transitiveInputs.insert(referencedPath);
-              return;
+        for (StringRef path : getDriverReadPaths(driverUnit)) {
+          llvm::StringSet<> signals;
+          addReadSignals(path, signals);
+          for (StringRef signal : signals.keys()) {
+            if (driverInputs.contains(signal)) {
+              transitiveInputs.insert(signal);
+              continue;
             }
-            auto driver = wholeDriverActors.find(referencedPath);
+            auto driver = wholeDriverActors.find(signal);
             if (driver == wholeDriverActors.end() || !collect(driver->second)) {
-              transitiveInputs.insert(referencedPath);
+              transitiveInputs.insert(signal);
               valid = false;
             }
-          });
+          }
+          if (!valid)
+            break;
+        }
         activeDrivers.erase(driverUnit);
         return valid;
       };
@@ -555,13 +702,14 @@ void DesignPreparation::prepareDriverDelays() {
           exact &= transitiveInputs.contains(input);
       return exact;
     };
-    auto observesAllPathInputsDirectly = [&](Operation *unit) {
+    auto observesAllPathInputsDirectly = [&](const TimingDriverSpan &span) {
       // Extra functional dependencies are safe in the masked plan: a wake
       // with no changed path source has an empty active mask and publishes
       // immediately. A missing path dependency is not safe because its
       // snapshot would remain stale until an unrelated later wake.
-      return !hasSimplePath ||
-             classifyDirectInputs(unit) != DirectInputMatch::Missing;
+      llvm::StringSet<> inputs = getSimplePathInputs(span);
+      return inputs.empty() || classifyDirectInputs(span.unit, inputs) !=
+                                   DirectInputMatch::Missing;
     };
     auto hasDelayedEdgeDependency = [&](Operation *unit) {
       auto isLiteralZeroDelay = [&](Operation *operation) {
@@ -580,12 +728,8 @@ void DesignPreparation::prepareDriverDelays() {
                value->value.isZero();
       };
       llvm::StringSet<> referencedPaths;
-      for (Operation *root : getDriverDependencyRoots(unit))
-        root->walk([&](Operation *nested) {
-          if (auto referenced =
-                  nested->getAttrOfType<StringAttr>("referenced_path"))
-            referencedPaths.insert(referenced.getValue());
-        });
+      for (StringRef path : getDriverReadPaths(unit))
+        referencedPaths.insert(path);
       for (StringRef referenced : referencedPaths.keys()) {
         auto descriptor = descriptors.find(referenced);
         if (descriptor != descriptors.end() && descriptor->second.delayedNet)
@@ -613,41 +757,38 @@ void DesignPreparation::prepareDriverDelays() {
       return false;
     };
 
-    bool allWholeTerminals = llvm::all_of(paths, [](const SimpleTimingPath &p) {
-      return p.output.isWhole() &&
+    // A path that gives every transition of the bits it ends at one delay per
+    // transition, whichever input bit changes.
+    auto isPlainPath = [](const SimpleTimingPath &p) {
+      return !p.condition && !p.ifnone && !p.edgeSensitive &&
+             p.delays.size() <= 3 && p.pulseRejectLimits == p.delays &&
+             p.pulseErrorLimits == p.delays && !p.pulseOnDetect &&
+             !p.pulseShowCancelled &&
              llvm::all_of(p.inputs,
                           [](const TimingTerminal &t) { return t.isWhole(); });
-    });
+    };
+    auto isWholeDriver = [](const TimingDriverSpan &span) {
+      return !span.procedural && span.driverLow == 0 &&
+             span.width == span.driverWidth;
+    };
     bool hasExplicitDriverDelay =
         llvm::any_of(spans, [](const TimingDriverSpan &span) {
           return !span.procedural && (span.unit->hasAttr("delay_fs") ||
                                       getRuntimePropagationDelay(span.unit));
         });
-    bool defaultPulsePolicy =
-        llvm::all_of(paths, [](const SimpleTimingPath &p) {
-          return p.pulseRejectLimits == p.delays &&
-                 p.pulseErrorLimits == p.delays && !p.pulseOnDetect &&
-                 !p.pulseShowCancelled;
-        });
-    if (spans.size() == 1 && spans.front().low == 0 &&
-        spans.front().width == path.output.rootWidth && allWholeTerminals &&
-        !hasStateDependent && !hasEdgeSensitive && path.delays.size() <= 3 &&
-        !getRuntimePropagationDelay(spans.front().unit) && defaultPulsePolicy &&
-        (paths.size() == 1 || identicalDelays) &&
-        hasExactInputs(spans.front().unit,
-                       identicalDelays && !hasStateDependent)) {
-      // IEEE 1800-2023 30.6: of a path's delay and the distributed delay on
-      // that path, the larger is used. The driver's delay is the distributed
-      // delay here, for each of the rise, fall and turn-off transitions
-      // (28.16).
+    // Gives the driver the larger of the path delay and its own delay, which is
+    // the distributed delay on the path, for each of the rise, fall and
+    // turn-off transitions (IEEE 1800-2023 28.16, 30.6).
+    auto delayDriver = [&](const TimingDriverSpan &span,
+                           ArrayRef<int64_t> delays) -> LogicalResult {
       auto transitions = [](ArrayRef<int64_t> delays) {
         return timing::expandGateDelays(delays.data(), delays.size());
       };
-      SmallVector<int64_t, 3> effective(path.delays.begin(), path.delays.end());
+      SmallVector<int64_t, 3> effective(delays.begin(), delays.end());
       if (auto distributed =
-              spans.front().unit->getAttrOfType<DenseI64ArrayAttr>("delay_fs");
+              span.unit->getAttrOfType<DenseI64ArrayAttr>("delay_fs");
           distributed && !distributed.empty()) {
-        std::array<int64_t, 3> larger = transitions(path.delays);
+        std::array<int64_t, 3> larger = transitions(delays);
         std::array<int64_t, 3> driver = transitions(distributed.asArrayRef());
         effective.clear();
         for (auto [own, other] : llvm::zip_equal(larger, driver))
@@ -655,9 +796,9 @@ void DesignPreparation::prepareDriverDelays() {
       }
       // A path on one concatenation member must not change the statement
       // delay for its siblings (LRM 58410-58418).
-      auto &span = spans.front();
       Operation *leaf = nullptr;
-      if (span.nodeID && isa<semantic::SVContinuousAssignSymbolOp>(span.unit))
+      if (span.nodeID && isa<semantic::SVContinuousAssignSymbolOp,
+                             semantic::SVPortConnectionOp>(span.unit))
         span.unit->walk([&](Operation *node) {
           auto id = node->getAttrOfType<IntegerAttr>("node_id");
           if (!id || id.getUInt() != *span.nodeID)
@@ -671,17 +812,29 @@ void DesignPreparation::prepareDriverDelays() {
         });
       if (leaf) {
         auto ticks = delayTicks(effective);
-        if (!ticks) {
-          leaf->emitError("path delay is incompatible with design precision");
-          invalid = true;
-          continue;
-        }
+        if (!ticks)
+          return leaf->emitError(
+              "path delay is incompatible with design precision");
         sim::set<sim::metadata::PropagationDelays>(leaf, ticks);
-      } else
+      } else {
         span.unit->setAttr("delay_fs", builder.getDenseI64ArrayAttr(effective));
-      mergedPathDrivers.insert(spans.front().unit);
-      if (paths.size() == 1 && !hasExplicitDriverDelay &&
-          failed(addSDFDelayCells(path, spans.front().unit, effective)))
+      }
+      mergedPathDrivers.insert(span.unit);
+      if (paths.size() == 1 && path.output.isWhole() &&
+          span.width == path.output.rootWidth && !hasExplicitDriverDelay)
+        return addSDFDelayCells(path, span.unit, effective);
+      return success();
+    };
+    if (spans.size() == 1 && isWholeDriver(spans.front()) &&
+        spans.front().low == 0 &&
+        spans.front().width == path.output.rootWidth &&
+        llvm::all_of(paths,
+                     [&](const SimpleTimingPath &p) {
+                       return p.output.isWhole() && isPlainPath(p);
+                     }) &&
+        !getRuntimePropagationDelay(spans.front().unit) && identicalDelays &&
+        hasExactInputs(spans.front(), /*allowTransitive=*/true)) {
+      if (failed(delayDriver(spans.front(), path.delays)))
         invalid = true;
       continue;
     }
@@ -897,13 +1050,9 @@ void DesignPreparation::prepareDriverDelays() {
     if (invalid)
       continue;
 
-    llvm::DenseSet<Operation *> validatedUnits;
     for (const TimingDriverSpan &span : spans) {
       bool used = llvm::any_of(paths, [&](const SimpleTimingPath &candidate) {
-        uint64_t begin = std::max(span.low, candidate.output.low);
-        uint64_t end = std::min(span.low + span.width,
-                                candidate.output.low + candidate.output.width);
-        return begin < end;
+        return delaysSpan(candidate, span);
       });
       if (!used)
         continue;
@@ -974,8 +1123,31 @@ void DesignPreparation::prepareDriverDelays() {
         invalid = true;
         break;
       }
-      if (!span.procedural && validatedUnits.insert(span.unit).second &&
-          !observesAllPathInputsDirectly(span.unit)) {
+      if (!span.procedural && !observesAllPathInputsDirectly(span)) {
+        // A driver that sees the inputs through other nets of the module
+        // takes the delay itself where every path to it has the same one.
+        SmallVector<const SimpleTimingPath *> delaying;
+        for (const SimpleTimingPath &candidate : paths)
+          if (delaysSpan(candidate, span))
+            delaying.push_back(&candidate);
+        const SimpleTimingPath &first = *delaying.front();
+        if (isWholeDriver(span) &&
+            llvm::all_of(delaying,
+                         [&](const SimpleTimingPath *candidate) {
+                           return candidate->output.low <= span.low &&
+                                  span.low + span.width <=
+                                      candidate->output.low +
+                                          candidate->output.width &&
+                                  isPlainPath(*candidate) &&
+                                  candidate->delays == first.delays;
+                         }) &&
+            hasExactInputs(span, /*allowTransitive=*/true)) {
+          if (failed(delayDriver(span, first.delays))) {
+            invalid = true;
+            break;
+          }
+          continue;
+        }
         emitError(getSemanticLocation(path.declaration))
             << "simple specify path driver must directly observe every "
                "declared whole input";
@@ -983,10 +1155,11 @@ void DesignPreparation::prepareDriverDelays() {
         break;
       }
 
-      llvm::StringMap<std::string> snapshots;
+      llvm::StringMap<std::string> &snapshots =
+          driverSnapshots[{span.unit, *span.nodeID}];
       for (const SimpleTimingPath &candidate : paths)
         for (const TimingTerminal &input : candidate.inputs) {
-          if (snapshots.count(input.path))
+          if (snapshots.count(input.path) || !delaysSpan(candidate, span))
             continue;
           auto inputDescriptor = descriptors.find(input.path);
           Type snapshotType =
@@ -1083,7 +1256,7 @@ void DesignPreparation::prepareDriverDelays() {
         StringAttr edgePendingPath;
         StringAttr edgeEpochPath;
         if (candidate.edgeSensitive) {
-          if (span.width > UINT32_MAX) {
+          if (span.driverWidth > UINT32_MAX) {
             emitError(getSemanticLocation(candidate.declaration))
                 << "edge-sensitive specify path destination is too wide for "
                    "packed qualification state";
@@ -1115,9 +1288,9 @@ void DesignPreparation::prepareDriverDelays() {
                 sim::VPITypeSemanticsAttr{});
             return builder.getStringAttr(statePath);
           };
-          edgePendingPath =
-              addEdgeState(".$pending", builder.getIntegerType(span.width),
-                           "__talos_timing_path_edge_pending");
+          edgePendingPath = addEdgeState(
+              ".$pending", builder.getIntegerType(span.driverWidth),
+              "__talos_timing_path_edge_pending");
           edgeEpochPath = addEdgeState(".$epoch", builder.getI64Type(),
                                        "__talos_timing_path_edge_epoch");
           if (!edgePendingPath || !edgeEpochPath) {
@@ -1133,8 +1306,9 @@ void DesignPreparation::prepareDriverDelays() {
         auto selection = sim::TimingPathSelectionAttr::get(
             context, builder.getDenseI64ArrayAttr(inputLows),
             builder.getDenseI64ArrayAttr(inputWidths),
-            builder.getDenseI64ArrayAttr(inputLsbs), intersectionLow - span.low,
-            intersectionWidth, span.width, candidate.full, *span.nodeID);
+            builder.getDenseI64ArrayAttr(inputLsbs),
+            intersectionLow - span.low + span.driverLow, intersectionWidth,
+            span.driverWidth, candidate.full, *span.nodeID);
         sim::TimingPathEdgeAttr edge;
         if (candidate.edgeSensitive)
           edge = sim::TimingPathEdgeAttr::get(context, candidate.edgeIdentifier,

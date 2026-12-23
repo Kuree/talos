@@ -169,7 +169,8 @@ void DesignPreparation::fillRootInitializer() {
     bool unitDelayed =
         !initialized &&
         ((unitDelays && delayed(unitDelays.asArrayRef())) ||
-         sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit.function));
+         sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit.function) ||
+         mergedPathDrivers.contains(unit.source));
     for (unsigned index = 1; index < unit.function.getNumArguments(); ++index) {
       if (!isa<sim::DriverType>(unit.function.getArgumentTypes()[index]))
         continue;

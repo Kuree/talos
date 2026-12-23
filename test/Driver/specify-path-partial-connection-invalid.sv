@@ -2,14 +2,15 @@
 // RUN: not talos -O1 --execution-tier=bytecode --top=part %s -o %t 2>&1 | FileCheck %s
 
 // The path delays every driver of its output in the module (IEEE 1800-2023
-// 30.4.1). One that joins the output bit by bit would switch without a delay.
+// 30.4.1), also one that joins the output bit by bit, but not two drivers of
+// one bit.
 module inv(input a, output y);
   assign y = ~a;
 endmodule
 module both(input a, output y);
   inv child(~a, y);
   assign y = a;
-  // CHECK: error: specify path to an output that an instance in the module drives through a net connection is not supported
+  // CHECK: error: specify path destination has overlapping continuous drivers
   specify (a => y) = 3; endspecify
 endmodule
 module part(input a, output [1:0] y);
