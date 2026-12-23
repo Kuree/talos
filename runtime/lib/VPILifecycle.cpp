@@ -835,6 +835,7 @@ talos_rt_v1_vpi_startup(talos_rt_context *context, const char *const *modules,
   state->ownerSlot = activeSlotOwner;
   state->simulationThread = TalosContextMutex::threadTag();
   state->announceInteractiveScope = announceInteractiveScope;
+  state->noteSharedPuts = std::getenv("TALOS_RT_VERIFY_SHARED_PUTS") != nullptr;
   activeSlot->state.store(state.get(), std::memory_order_release);
   ActiveStateGuard bindingGuard(state.get());
   for (uint64_t moduleIndex = 0; moduleIndex != moduleCount; ++moduleIndex) {

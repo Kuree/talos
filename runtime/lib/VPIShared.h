@@ -844,6 +844,13 @@ struct VPIState {
   // (talos_rt_v1_vpi_capture_nba_commit).
   std::vector<uint64_t> watchHandoffRoots;
   uint64_t watchHandoffTime = 0;
+  // Tests only (TALOS_RT_VERIFY_SHARED_PUTS): whether puts are noted, the
+  // values they gave to variables no generated code writes, by state offset,
+  // and the check of the shared image, set by the first put
+  // (verifySharedPuts).
+  bool noteSharedPuts = false;
+  std::map<uint64_t, std::vector<uint64_t>> sharedPuts;
+  void (*verifySharedPuts)(VPIState *) = nullptr;
 };
 
 bool deliverValueChanges(VPIState *state, bool applicationReturned);

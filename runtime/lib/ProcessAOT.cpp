@@ -96,9 +96,8 @@ static bool nativeFanoutEnvironmentClean(const talos_rt_context *context) {
          context->designConditionalSignalWaiters.empty();
 }
 
-bool nativeAOTTransientBoundaryClean(const talos_rt_context *context) {
+bool nativeAOTUpdatesReconciled(const talos_rt_context *context) {
   if (!context || context->nativeScheduleExternalWritePending ||
-      (context->observedWriters && context->observedWriters->clockHandoff) ||
       context->nativeScheduleDirtyRootsPresent ||
       talos_rt_covergroup_strobes_pending_unlocked(context) ||
       context->vpiObservationDemand)
@@ -106,6 +105,11 @@ bool nativeAOTTransientBoundaryClean(const talos_rt_context *context) {
   // A held VPI put on a net (IEEE 1800-2023 38.34) marks its roots
   // persistently dirty, which the check above already sees.
   return !context->forceBitCount && !context->assignBitCount;
+}
+
+bool nativeAOTTransientBoundaryClean(const talos_rt_context *context) {
+  return nativeAOTUpdatesReconciled(context) &&
+         !(context->observedWriters && context->observedWriters->clockHandoff);
 }
 
 bool nativePeriodicAOTEnvironmentClean(const talos_rt_context *context) {

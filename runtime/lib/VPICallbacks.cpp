@@ -327,6 +327,8 @@ talos_rt_status vpi::dispatchLifecycle(VPIState *state, PLI_INT32 reason,
     setError(state, "could not snapshot VPI callbacks", vpiSystem);
     return TALOS_RT_OUT_OF_MEMORY;
   }
+  if (reason == cbEndOfSimulation && state->verifySharedPuts)
+    state->verifySharedPuts(state);
   talos_rt_status status = TALOS_RT_OK;
   ++state->callbackDepth;
   for (uint64_t id : scheduled) {
@@ -528,6 +530,8 @@ static talos_rt_status invokeTimeCallback(VPIState *state,
   invocation.cb_rtn = callback.routine;
   invocation.user_data = callback.userData;
   invocation.time = &time;
+  if (state->verifySharedPuts)
+    state->verifySharedPuts(state);
   ++state->callbackDepth;
   context->vpiTimeCallbackActive = true;
   state->activeTimeReason = callback.reason;

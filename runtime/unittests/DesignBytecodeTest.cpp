@@ -12,6 +12,7 @@
 #include "../lib/VPIHandleToken.h"
 #include "../lib/VPIStaticChangeTarget.h"
 #include "../lib/VPIValueChange.h"
+#include "TestEnvironment.h"
 #include "talos/Reflection/DesignReflection.h"
 #include "talos/Reflection/VPIObjectModel.h"
 #include "talos/Runtime/Runtime.h"
@@ -18431,8 +18432,12 @@ TEST_P(BoundaryDepositTest, EqualWatchedPutRechecksBothPlanesAtDelivery) {
   deliver();
   EXPECT_TRUE(context->stateValue.shared());
   EXPECT_TRUE(changes.empty());
+  // A change is published from the shared planes.
   timer([&] { put(vpiNoDelay, true); });
-  expectSplitHighBit();
+  EXPECT_TRUE(context->stateValue.shared());
+  EXPECT_EQ(value[1], GetParam() ? 0u : 1u);
+  EXPECT_EQ(unknown[1], GetParam() ? 0u : 1u);
+  EXPECT_EQ(changes.size(), 1u);
 }
 
 TEST_P(BoundaryDepositTest, DirectWaitCannotHideDesignWaitAtDelivery) {
@@ -18582,6 +18587,7 @@ TEST_P(BoundaryDepositTest, IndependentConsumerRefusesSharing) {
        [&] {
          context->exactEvents = std::make_unique<ExactEventFeatureState>();
        }},
+      // Without a scoped plan its writers mark it dirty instead.
       {"observed writer",
        [&] {
          context->observedWriters = std::make_unique<NativeObservedWriters>();
@@ -18643,10 +18649,56 @@ TEST_P(BoundaryDepositTest, WatchOfAnotherRootKeepsPlanesShared) {
     ASSERT_NE(put(vpiInertialDelay | vpiReturnEvent, true), nullptr);
     EXPECT_FALSE(context->nativeStateSharingRevokedByVPI);
   });
+  // A watch of the written root keeps them shared too, also while a watched
+  // clock hands its edges to the runtime.
   watched[1] = 1;
   deliver();
-  expectSplitHighBit();
+  EXPECT_TRUE(context->stateValue.shared());
+  EXPECT_EQ(value[1], GetParam() ? 0u : 1u);
+  EXPECT_EQ(unknown[1], GetParam() ? 0u : 1u);
+  context->observedWriters->clockHandoff = true;
+  timer([&] { put(vpiNoDelay); });
+  EXPECT_TRUE(context->stateValue.shared());
+  // An update that its writers have staged would land after the deposit.
+  context->nativeOwnerRevocation =
+      std::make_unique<NativeOwnerRevocationState>();
+  context->nativeOwnerRevocation->nbaRootGroup[1] = 0;
+  context->nativeOwnerRevocation->groupHasStaging = {true};
+  context->nativeOwnerRevocation->groupsWithStaging = {0};
+  timer([&] {
+    put(vpiNoDelay, true);
+    expectSplitHighBit();
+  });
+  context->nativeOwnerRevocation.reset();
   context->observedWriters.reset();
+}
+
+// TALOS_RT_VERIFY_SHARED_PUTS finds a store to the shared image after a put
+// that nothing published, at the next callback of the application.
+TEST_P(BoundaryDepositTest, CheckFindsUnpublishedStoreAfterPut) {
+  ASSERT_EQ(setTestEnvironment("TALOS_RT_VERIFY_SHARED_PUTS", "1"), 0);
+  for (bool watching : {false, true}) {
+    SCOPED_TRACE(watching);
+    TearDown();
+    SetUp();
+    context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
+    timer([&] {
+      if (watching)
+        watch();
+      put(vpiNoDelay);
+    });
+    timer([] {});
+    ASSERT_TRUE(context->stateValue.shared());
+    const uint64_t late = value[0] ^ 1;
+    EXPECT_DEATH(
+        {
+          value[0] = late;
+          timer([] {});
+        },
+        watching ? "published value of a watched object at time 0 differs"
+                 : "value of a VPI put at time 0 differs");
+  }
+  ASSERT_EQ(unsetTestEnvironment("TALOS_RT_VERIFY_SHARED_PUTS"), 0);
 }
 
 TEST_P(BoundaryDepositTest, PeriodicClockRequiresEqualImmediateDeposit) {
@@ -18680,7 +18732,7 @@ TEST_P(BoundaryDepositTest, YieldedCoordinatorRequiresEqualityAtDelivery) {
   expectSplitHighBit();
 }
 
-TEST_P(BoundaryDepositTest, EnqueueRechecksWatchBeforeDelivery) {
+TEST_P(BoundaryDepositTest, WatchInstalledAfterEnqueueSeesSharedDelivery) {
   context->nativeScopedWrite = std::make_unique<NativeScopedWriteState>();
   vpiHandle event = nullptr;
   timer([&] {
@@ -18697,7 +18749,7 @@ TEST_P(BoundaryDepositTest, EnqueueRechecksWatchBeforeDelivery) {
   EXPECT_TRUE(changes.empty());
   deliver();
   EXPECT_EQ(vpi_get(vpiScheduled, event), 0);
-  EXPECT_TRUE(context->nativeStateSharingRevokedByVPI);
+  EXPECT_TRUE(context->stateValue.shared());
   EXPECT_EQ(read(), 7);
   EXPECT_EQ(changes, std::vector<int>({7}));
 }

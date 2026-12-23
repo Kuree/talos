@@ -11,13 +11,16 @@
 
 #include "VPIShared.h"
 
+#include "OwnerRevocation.h"
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "ProcessSignals.h"
 #include "VPIDesignForce.h"
 #include "VPIHandleToken.h"
 
+#include <cinttypes>
 #include <cmath>
+#include <cstdio>
 
 using namespace talos::runtime::vpi;
 
@@ -566,10 +569,14 @@ bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
       (own != ranges.begin() && std::prev(own)->prefixEnd > offset))
     return false;
 
-  // A callback on this storage needs the old value. The writers of any other
-  // watched object, also one computed from this deposit, publish their own
-  // changes (IEEE 1800-2023 38.36.1, lrm-2023.txt:74042-74048).
-  if (observed && observed->rootUsers.count(id))
+  // The deposit compares and publishes the old and the new value itself, so a
+  // callback on this storage needs no second image (IEEE 1800-2023 38.36.1,
+  // lrm-2023.txt:74042-74048), if the writers of a watched root publish
+  // instead of marking it dirty (scoped plan) and none of them has an update
+  // staged that would land after the deposit.
+  const bool watched = observed && observed->rootUsers.count(id);
+  if (watched && (!context->nativeScopedWrite ||
+                  talos_rt_owner_revocation_holds_nba_unlocked(context, id)))
     return false;
   if (context->signalSubscriptionBuckets.empty())
     return true;
@@ -581,16 +588,21 @@ bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
   if (pages->empty())
     return true;
 
-  // Only the runtime calendar guarantees the subscription walk after
-  // static fanout. Direct waits match the saved change/edge masks and set
-  // readiness for later evaluation. They never sample the publication
-  // image (IEEE 1800-2023 4.5, 9.4.2, lrm-2023.txt:3797-3802,14752-14784).
-  if (!(context->nativeSchedulePlan->flags &
-        TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
+  // Only the runtime calendar or a watch of this root guarantees the
+  // subscription walk after static fanout. Direct waits match the saved
+  // change/edge masks and set readiness for later evaluation. They never
+  // sample the publication image (IEEE 1800-2023 4.5, 9.4.2,
+  // lrm-2023.txt:3797-3802,14752-14784). A value change callback captures the
+  // image as the deposit publishes it.
+  if (!watched && !(context->nativeSchedulePlan->flags &
+                    TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
     return false;
   for (const auto &page : *pages)
     for (const auto &entry : *page.bucket) {
       const auto *sub = entry.subscription;
+      if (sub && sub->target == SignalSubscription::VPIValueChange &&
+          !sub->outsideStaticFanout)
+        continue;
       if (!sub || sub->target != SignalSubscription::NativeDirectWait ||
           !sub->waiterToken || !sub->latch || sub->outsideStaticFanout ||
           sub->edge > TALOS_RT_WAIT_EDGE_BOTH)
@@ -617,7 +629,7 @@ bool canShareDepositUnlocked(const VPIState *state,
       context->schedulerStatus != TALOS_RT_OK || state->callbackDepth != 1 ||
       !context->vpiTimeCallbackActive || context->activeNativeProcess ||
       context->nativeScheduleCoordinatorRunning || context->vpiNBACapture ||
-      context->overridesActive() || !nativeAOTTransientBoundaryClean(context) ||
+      context->overridesActive() || !nativeAOTUpdatesReconciled(context) ||
       (context->exactEvents && !context->exactEvents->snapshots.empty()))
     return false;
 
@@ -644,7 +656,8 @@ bool canShareDepositUnlocked(const VPIState *state,
   // edge. An empty inventory rules out a reservation for this immediate
   // Pre-Active write only. Enqueue publishes nothing and delivery checks
   // again at Pre-NBA. Keep the yielded-coordinator guard at both points:
-  // a yield can retain staged updates.
+  // a yield can retain staged updates. While a clock is watched the runtime
+  // publishes its edges one at a time (clockHandoff) and reserves none.
   const bool preActive = stage == DepositStage::Immediate &&
                          boundary == CallbackBoundary::PreActive;
   if (!context->nativeScheduleCoordinatorYielded &&
@@ -664,6 +677,118 @@ bool canShareDepositUnlocked(const VPIState *state,
       return false;
   }
   return true;
+}
+
+void sharedPutMismatch(const talos_rt_context *context, const char *what,
+                       uint64_t offset) {
+  std::fprintf(stderr,
+               "talos: internal error: %s at time %" PRIu64
+               " differs from the shared state image, state bit %" PRIu64 "\n",
+               what, context->schedulerTime, offset);
+  std::abort();
+}
+
+// TALOS_RT_VERIFY_SHARED_PUTS, for tests: stand-in for the image a put did not
+// split off. Checked as a time or synchronization callback starts, when the
+// slot's generated code before it has run, and at the end of simulation. The
+// shared image must hold the value last published for each watched span, else
+// a store went unpublished, and the value of each put to a variable that no
+// generated code writes, else a late store undid it.
+void verifySharedPuts(VPIState *state) {
+  talos_rt_context *context = state->context;
+  ContextMutexLock lock(context);
+  if (!context->stateValue.shared() || context->overridesActive()) {
+    state->sharedPuts.clear();
+    return;
+  }
+  auto holds = [&](uint64_t offset, uint64_t width, const uint64_t *value,
+                   const uint64_t *unknown) {
+    for (uint64_t bit = 0; bit < width; bit += 64) {
+      const uint64_t count = std::min<uint64_t>(64, width - bit);
+      if (loadPackedBits(context->stateValue, offset + bit, count) !=
+              value[bit / 64] ||
+          (!context->twoState() &&
+           loadPackedBits(context->stateUnknown, offset + bit, count) !=
+               unknown[bit / 64]))
+        return false;
+    }
+    return true;
+  };
+  for (const auto &[alias, root] : state->valueChangeRoots) {
+    if (!root || !root->registrations)
+      continue;
+    const uint64_t width = root->spanEnd - root->spanStart;
+    const uint64_t *value = &root->value, *unknown = &root->unknown;
+    if (width > 64) {
+      value = root->wide.data();
+      unknown = value + (width + 63) / 64;
+    }
+    if (!holds(root->offset + root->spanStart, width, value, unknown))
+      sharedPutMismatch(context, "the published value of a watched object",
+                        root->offset);
+  }
+  // Each entry holds the bit width, the value and the unknown bits.
+  for (const auto &[offset, put] : state->sharedPuts) {
+    const uint64_t *value = put.data() + 1;
+    if (!holds(offset, put[0], value, value + (put[0] + 63) / 64))
+      sharedPutMismatch(context, "the value of a VPI put", offset);
+  }
+}
+
+// Whether generated code may store into [offset, offset + width).
+bool generatedCodeMayWrite(const talos_rt_context *context, uint64_t offset,
+                           uint64_t width) {
+  const auto *scope = context->nativeScopedWrite.get();
+  if (!scope || !scope->unscopedActors.empty())
+    return true;
+  for (const auto &range : context->nativeStaticStateRanges) {
+    if (range.bitOffset >= offset + width || range.bitEnd <= offset)
+      continue;
+    auto actors = scope->rootDependentActors.find(range.id);
+    if (actors == scope->rootDependentActors.end())
+      continue;
+    for (uint32_t slot : actors->second) {
+      auto [row, end] = context->nativeScheduleActorRootRanges[slot];
+      for (; row != end; ++row)
+        if (context->nativeScheduleActorRoots[row].static_state == range.id &&
+            (context->nativeScheduleActorRoots[row].flags &
+             TALOS_RT_STATIC_ROOT_WRITE))
+          return true;
+    }
+  }
+  return false;
+}
+
+// Checks the image right after a put that kept it shared, and notes the value
+// for later checks. Any other write to the bits ends the older notes.
+void noteSharedPut(VPIState *state, talos_rt_design_cursor_v1 storage,
+                   const talos_rt_design_info_v1 &info, const uint64_t *value,
+                   const uint64_t *unknown, bool shared) {
+  talos_rt_context *context = state->context;
+  uint64_t offset = 0;
+  if (talos_rt_design_state_offset(context, storage, 0, &offset) != TALOS_RT_OK)
+    return;
+  bool written;
+  {
+    ContextMutexLock lock(context);
+    for (auto it = state->sharedPuts.begin(); it != state->sharedPuts.end();)
+      it = it->first < offset + info.bit_width &&
+                   offset < it->first + it->second[0]
+               ? state->sharedPuts.erase(it)
+               : std::next(it);
+    if (!shared)
+      return;
+    const size_t limbs = static_cast<size_t>((info.bit_width + 63) / 64);
+    std::vector<uint64_t> put{info.bit_width};
+    put.insert(put.end(), value, value + limbs);
+    put.insert(put.end(), unknown, unknown + limbs);
+    state->sharedPuts.emplace(offset, std::move(put));
+    written = generatedCodeMayWrite(context, offset, info.bit_width);
+  }
+  verifySharedPuts(state);
+  if (written)
+    state->sharedPuts.erase(offset);
+  state->verifySharedPuts = verifySharedPuts;
 }
 
 // The vpiNoDelay or vpiForceFlag write of a decoded value to a variable, net
@@ -688,12 +813,12 @@ void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
   }
   talos_rt_context *context = handle->owner->context;
   ContextTransaction transaction(context);
+  bool sharedDeposit;
   {
     ContextMutexLock lock(context);
-    const bool sharedDeposit =
-        flags == vpiNoDelay &&
-        canShareDepositUnlocked(handle->owner, storage, info, value, unknown,
-                                stage);
+    sharedDeposit = flags == vpiNoDelay &&
+                    canShareDepositUnlocked(handle->owner, storage, info, value,
+                                            unknown, stage);
     if (!sharedDeposit && !prepareVPIMutationUnlocked(handle->owner))
       return;
   }
@@ -711,6 +836,9 @@ void writeDecodedValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,
     setError(handle->owner, "VPI force failed");
   else if (status != TALOS_RT_OK)
     reportWriteFailure(handle->owner, info, status);
+  if (handle->owner->noteSharedPuts && status == TALOS_RT_OK &&
+      flags == vpiNoDelay)
+    noteSharedPut(handle->owner, storage, info, value, unknown, sharedDeposit);
 }
 
 void writeStringValue(__vpiHandle *handle, talos_rt_design_cursor_v1 storage,

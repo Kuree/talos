@@ -486,6 +486,11 @@ uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
 
 bool canUseStaticAOTFanout(const talos_rt_context *context);
 bool canUseIndexedExternalAOTFanout(const talos_rt_context *context);
+/// No runtime write, dirty root, override or lease is left for the generated
+/// planes to take over.
+bool nativeAOTUpdatesReconciled(const talos_rt_context *context);
+/// The same, and generated code runs the clock loop: no watch of a clock has
+/// handed its edges to the runtime.
 bool nativeAOTTransientBoundaryClean(const talos_rt_context *context);
 bool validNativeStatePlanesUnlocked(const talos_rt_context *context,
                                     const uint8_t *value,

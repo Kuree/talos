@@ -1,0 +1,7 @@
+// REQUIRES: native-elf
+// RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-put-watched-split.c -I%resource_dir/include -o %t.so
+// RUN: talos -O1 --vpi=full --execution-tier=bytecode %S/vpi-put-watched-split.sv %t.so -o %t
+// RUN: %t +force | FileCheck %S/vpi-put-watched-split.sv --check-prefix=FORCE
+// RUN: %t +transport | FileCheck %S/vpi-put-watched-split.sv --check-prefix=TRANSPORT
+// RUN: %t +next | FileCheck %S/vpi-put-watched-split.sv --check-prefix=SLOT
+// RUN: %t +overlap | FileCheck %S/vpi-put-watched-split.sv --check-prefix=OVERLAP
