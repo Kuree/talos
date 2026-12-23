@@ -10,6 +10,7 @@ using talos::random::PlanOpcode;
 using talos::runtime::ModelCount;
 using talos::runtime::ModelCounter;
 using talos::runtime::ModelSampler;
+using talos::runtime::SolverWork;
 using ID = BooleanCircuit::ID;
 
 namespace {
@@ -526,6 +527,57 @@ TEST_F(RandModelCountTest, FrontierValidationAndBudgetedPreparation) {
   ModelCounter counter(unsupported, {a, b});
   EXPECT_FALSE(counter.build(unsupported.conjunction(
       unsupported.conjunction(a, parameter), unsupported.disjunction(a, b))));
+}
+
+/// The relation x * y == value over `width` bits for each factor.
+static ID product(BooleanCircuit &circuit, std::vector<ID> &variables,
+                  unsigned width, uint64_t value) {
+  std::vector<ID> x, y, sum(2 * width, 0);
+  for (unsigned index = 0; index != 2 * width; ++index)
+    variables.push_back(circuit.input(PlanOpcode::RandomBit, index, index));
+  for (unsigned index = 0; index != width; ++index) {
+    x.push_back(variables[width - 1 - index]);
+    y.push_back(variables[2 * width - 1 - index]);
+  }
+  for (unsigned row = 0; row != width; ++row) {
+    ID carry = 0;
+    for (unsigned column = row; column != 2 * width; ++column) {
+      ID term = column - row < width
+                    ? circuit.conjunction(x[column - row], y[row])
+                    : ID(0);
+      ID half = circuit.exclusiveOr(sum[column], term);
+      ID next = circuit.disjunction(circuit.conjunction(sum[column], term),
+                                    circuit.conjunction(half, carry));
+      sum[column] = circuit.exclusiveOr(half, carry);
+      carry = next;
+    }
+  }
+  ID predicate = 1;
+  for (unsigned bit = 0; bit != 2 * width; ++bit)
+    predicate =
+        circuit.conjunction(predicate, sum[bit] ^ ID(((value >> bit) & 1) ^ 1));
+  return predicate;
+}
+
+TEST(RandModelCountWorkTest, StopsAtItsLimits) {
+  unsigned expected = 0;
+  for (unsigned x = 0; x != 256; ++x)
+    for (unsigned y = 0; y != 256; ++y)
+      expected += x * y == 3600;
+  auto run = [&](uint64_t steps, uint64_t bytes, bool completes) {
+    BooleanCircuit circuit;
+    std::vector<ID> variables;
+    ID predicate = product(circuit, variables, 8, 3600);
+    SolverWork work(steps, bytes);
+    ModelCounter counter(circuit, variables, &work);
+    EXPECT_EQ(counter.build(predicate), completes);
+    EXPECT_EQ(work.exhausted(), !completes);
+    if (completes)
+      EXPECT_EQ(counter.count().compare(ModelCount(expected)), 0);
+  };
+  run(uint64_t{1} << 32, uint64_t{1} << 32, true);
+  run(1000, uint64_t{1} << 32, false);
+  run(uint64_t{1} << 32, 1000, false);
 }
 
 TEST(RandomFlatMapTest, FindsEveryEntryAcrossGrowth) {

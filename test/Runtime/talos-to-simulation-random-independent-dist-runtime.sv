@@ -13,6 +13,7 @@
 // Distributions coupled by a relation keep the exact joint measure. Past the
 // sampler's combination budget a solve reports exhausted resources instead
 // of enumerating 2^17 item combinations.
+// COUPLED: error: the constraints of a randomize() call are too complex for the solver
 // COUPLED: out of resources
 
 `define FIELD(n) f``n dist {0 := 1, [1:254] :/ 1, 255 := 1};

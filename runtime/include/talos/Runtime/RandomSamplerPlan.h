@@ -144,6 +144,7 @@ public:
     }
   }
   bool contains(const Key &key) const { return find(key) != nullptr; }
+  size_t storageBytes() const { return slots.capacity() * sizeof(Slot); }
   void reserve(size_t entries) {
     while ((entries + 1) * 4 > slots.size() * 3)
       grow();
@@ -286,6 +287,10 @@ public:
            (!(id & 1) || nodes[id / 2].opcode == PlanOpcode::RandomBit);
   }
   const std::vector<PlanNode> &getNodes() const { return nodes; }
+  size_t storageBytes() const {
+    return nodes.capacity() * (sizeof(PlanNode) + sizeof(uint32_t)) +
+           unique.storageBytes() + cofactors.storageBytes();
+  }
 
   /// The cofactors of `id` by `variable`, read off the gates conditional()
   /// builds, when `id` decides `variable` and its branches do not read it.
@@ -349,7 +354,9 @@ public:
   /// Restrict one variable. Hash-consing the simplified
   /// cofactors lets the sampler construct only the final relation's decision
   /// diagram, without constructing diagrams for intermediate arithmetic.
-  ID cofactor(ID root, uint32_t variable, bool high) {
+  /// Adds the number of gates it computed to `visited`.
+  ID cofactor(ID root, uint32_t variable, bool high,
+              size_t *visited = nullptr) {
     // Complemented handles share one memo: restricting !f negates the
     // restriction of f. Pending entries always name the positive node.
     auto known = [&](ID id, ID &result) {
@@ -400,6 +407,8 @@ public:
                                 std::make_pair(missing, missing))
                         .first;
       (high ? found->second : found->first) = result;
+      if (visited)
+        ++*visited;
       pending.pop_back();
     }
     return result ^ (root & 1);

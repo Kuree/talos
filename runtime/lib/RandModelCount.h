@@ -370,14 +370,40 @@ protected:
   std::vector<ModelCount> counts;
 };
 
+/// The work that one randomize() call may do on its decision diagrams: a number
+/// of steps for all of them, and the bytes that the storage of one may take.
+/// Exhaustion is final: every result computed after it is meaningless.
+class SolverWork {
+public:
+  SolverWork(uint64_t steps, uint64_t maxBytes)
+      : remaining(steps), maxBytes(maxBytes) {}
+  bool spend(uint64_t steps = 1) {
+    remaining -= std::min(remaining, steps);
+    return remaining != 0;
+  }
+  /// Whether a diagram that takes `bytes` may grow further.
+  bool allows(uint64_t bytes) {
+    if (bytes > maxBytes)
+      remaining = 0;
+    return remaining != 0;
+  }
+  bool exhausted() const { return remaining == 0; }
+  uint64_t left() const { return remaining; }
+
+private:
+  uint64_t remaining, maxBytes;
+};
+
 /// Exact counts, projections and ranks for a compiler-produced Boolean plan.
-/// Shared with bounded compiler preparation; target counting has no budget.
+/// Shared with bounded compiler preparation. Counters of one randomize() call
+/// share its remaining work; a counter without one has no limit.
 /// Iterative graph walks also avoid a bit-width-dependent WASM call stack.
 class ModelCounter : public ModelSampler {
 public:
   ModelCounter(random::BooleanCircuit &circuit,
-               const std::vector<random::BooleanCircuit::ID> &variables)
-      : ModelSampler(variables.size()), circuit(&circuit),
+               const std::vector<random::BooleanCircuit::ID> &variables,
+               SolverWork *work = nullptr)
+      : ModelSampler(variables.size()), circuit(&circuit), work(work),
         fixed(variableCount, false) {
     nodes.push_back({variableCount, 0, 0});
     nodes.push_back({variableCount, 1, 1});
@@ -404,11 +430,11 @@ public:
       return false;
     constructionBudget = 0;
     project(keep);
-    return true;
+    return !constructionExhausted;
   }
 
   /// Compiler-only preparation can stop optimizing at a resource budget and
-  /// retain the exact Boolean plan. Runtime sampling never truncates a count.
+  /// retain the exact Boolean plan. A count is never truncated.
   bool prepareDiagram(random::BooleanCircuit::ID predicate, size_t budget,
                       size_t circuitBudget) {
     constructionBudget = budget;
@@ -488,7 +514,7 @@ public:
       return false;
     root = conjunction(root, relation);
     restrict(fixedValues, fixed);
-    return true;
+    return !constructionExhausted;
   }
 
   /// Conjoin `predicate` unless that empties the relation. A greedy pass over
@@ -505,8 +531,11 @@ public:
     retained = conjoined != 0;
     if (retained)
       root = conjoined;
-    return true;
+    return !constructionExhausted;
   }
+
+  /// Account for a copy of this counter that outlives its construction.
+  bool spendCopy() { return !work || work->spend(nodes.size()); }
 
   /// Reuse a relation from the same compiled sampling plan. Weighted item
   /// combinations share the same input inventory and accepted prefix; importing
@@ -526,7 +555,7 @@ public:
       }
     root = conjunction(root, imported[other.root]);
     project(std::vector<bool>(variableCount, true));
-    return true;
+    return !constructionExhausted;
   }
 
   /// Existentially remove other fields before counting a solve-order layer.
@@ -648,7 +677,7 @@ private:
       // Diagram products can expand inside one outer conversion step. Count
       // this walk too, so bounded compiler preparation and speculative runtime
       // projection cannot bypass their budget through a large conjunction.
-      if (constructionExhausted ||
+      if (constructionExhausted || !spend() ||
           (constructionBudget && --constructionBudget == 0)) {
         constructionExhausted = true;
         return 0;
@@ -684,6 +713,22 @@ private:
     return result;
   }
 
+  /// Account for a number of steps. Storage only grows by a bounded amount in
+  /// each, so it is enough to look at it now and then.
+  bool spend(size_t steps = 1) {
+    if (!work)
+      return true;
+    if (!work->spend(steps))
+      return false;
+    uncheckedSteps += steps;
+    if (uncheckedSteps < 4096)
+      return true;
+    uncheckedSteps = 0;
+    return work->allows(
+        circuit->storageBytes() + nodes.capacity() * sizeof(Node) +
+        unique.storageBytes() + cache.storageBytes() + circuits.storageBytes());
+  }
+
   ID conjunction(ID a, ID b) { return conditional(a, b, 0); }
   ID disjunction(ID a, ID b) { return conditional(a, 1, b); }
   ID negate(ID a) { return conditional(a, 0, 1); }
@@ -706,7 +751,7 @@ private:
     const auto &gates = circuit->getNodes();
     constexpr uint32_t absent = UINT32_MAX;
     auto exhausted = [&] {
-      return (budget && --budget == 0) ||
+      return !spend() || (budget && --budget == 0) ||
              (circuitBudget && circuit->getNodes().size() > circuitBudget);
     };
     // Each Shannon frame touches only its reachable cone. Per-gate scratch is
@@ -909,7 +954,7 @@ private:
     std::vector<Frame> pending{{predicate}};
     std::vector<size_t> firstKept;
     while (!pending.empty()) {
-      if (constructionExhausted || (budget && --budget == 0) ||
+      if (constructionExhausted || !spend() || (budget && --budget == 0) ||
           (circuitBudget && circuit->getNodes().size() > circuitBudget))
         return false;
       Frame &frame = pending.back();
@@ -975,10 +1020,15 @@ private:
       }
       if (variable >= variableCount)
         return false;
-      CircuitID low =
-          frame.decided ? frame.low : circuit->cofactor(id, variable, false);
-      CircuitID high =
-          frame.decided ? frame.high : circuit->cofactor(id, variable, true);
+      size_t visited = 0;
+      CircuitID low = frame.decided
+                          ? frame.low
+                          : circuit->cofactor(id, variable, false, &visited);
+      CircuitID high = frame.decided
+                           ? frame.high
+                           : circuit->cofactor(id, variable, true, &visited);
+      if (visited && !spend(visited))
+        return false;
       if (!circuits.contains(low)) {
         pending.push_back({low});
         continue;
@@ -1006,6 +1056,8 @@ private:
   }
 
   random::BooleanCircuit *circuit;
+  SolverWork *work;
+  size_t uncheckedSteps = 0;
   ID root = 0;
   size_t constructionBudget = 0;
   bool constructionExhausted = false;

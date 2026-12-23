@@ -988,7 +988,7 @@ randomSolveModesImpl(talos_rt_context *context, const uint8_t *program,
           solveLayers.data(), solveLayers.size(), nullptr,
           plan.nodes ? &plan : nullptr);
       if (result == talos::runtime::SamplerResult::Exhausted)
-        return TALOS_RT_OUT_OF_RESOURCES;
+        return talos::runtime::reportSolverExhausted();
       if (result == talos::runtime::SamplerResult::OrderCycle) {
         talos::runtime::reportActiveSolveOrderCycle(context);
         return TALOS_RT_OK;

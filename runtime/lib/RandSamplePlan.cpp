@@ -189,6 +189,13 @@ struct CyclicHistory {
 /// Beyond this many combinations a solve reports exhausted resources.
 constexpr size_t maxDistributionTerms = size_t{1} << 16;
 
+/// The steps that all decision diagrams of one randomize() call may take, some
+/// minutes of work, and the bytes that one of them may take. A call that needs
+/// more reports exhausted resources instead of using up the machine's memory.
+constexpr uint64_t maxSolverSteps = uint64_t{1} << 32;
+constexpr uint64_t maxDiagramBytes =
+    std::min<uint64_t>(uint64_t{4} << 30, SIZE_MAX / 4);
+
 /// Union-find over relation inputs. A circuit node's representative is one
 /// input of its support; computing it unites that whole support. With
 /// `within`, only the selected inputs count as support; the others connect
@@ -677,8 +684,8 @@ private:
 /// expressions and their validity predicates were lowered by compiler Z3.
 class Formula {
 public:
-  Formula(BooleanCircuit &circuit, const Bits &bits)
-      : circuit(circuit), bits(bits), fixed(bits.size(), false),
+  Formula(BooleanCircuit &circuit, const Bits &bits, SolverWork &work)
+      : circuit(circuit), bits(bits), work(work), fixed(bits.size(), false),
         fixedValues(bits.size(), false) {}
 
   ID predicate() {
@@ -789,11 +796,11 @@ public:
         localKept.push_back(kept[original]);
         originals.push_back(bits[original]);
       }
-      ModelCounter counter(local.circuit, local.inputs);
+      ModelCounter counter(local.circuit, local.inputs, &work);
       if (!retainedFirstBudget ||
           !counter.buildProjection(local.root, localKept,
                                    retainedFirstBudget)) {
-        counter = ModelCounter(local.circuit, local.inputs);
+        counter = ModelCounter(local.circuit, local.inputs, &work);
         if (!counter.buildProjection(local.root, localKept))
           return SamplerResult::Invalid;
       }
@@ -881,7 +888,7 @@ public:
       if (!local.valid)
         return SamplerResult::Invalid;
       local.build();
-      ModelCounter counter(local.circuit, local.inputs);
+      ModelCounter counter(local.circuit, local.inputs, &work);
       if (!counter.build(local.root))
         return SamplerResult::Invalid;
       if (counter.count().zero())
@@ -950,8 +957,8 @@ public:
         if (same == candidates.end()) {
           local.build();
           candidates.push_back(counters.size());
-          counters.emplace_back(&local,
-                                ModelCounter(local.circuit, local.inputs));
+          counters.emplace_back(
+              &local, ModelCounter(local.circuit, local.inputs, &work));
           if (!counters.back().second.build(local.root))
             return SamplerResult::Invalid;
           cachedSamplers.remember(local, hash, counters.back().second);
@@ -1059,7 +1066,7 @@ public:
     ID cyclicRelation = 1;
     for (ID relation : relations)
       cyclicRelation = circuit.conjunction(cyclicRelation, relation);
-    ModelCounter completions(circuit, bits);
+    ModelCounter completions(circuit, bits, &work);
     if (!completions.build(cyclicRelation))
       return SamplerResult::Invalid;
     completions.project(keep);
@@ -1079,7 +1086,7 @@ public:
       if (keep[bit])
         renamed[bit] = domainBits[physicalBits[bit] - request.offset];
     ID predicate = completions.exportDiagram(domainCircuit, renamed, true);
-    ModelCounter domain(domainCircuit, domainBits);
+    ModelCounter domain(domainCircuit, domainBits, &work);
     if (!domain.build(predicate))
       return SamplerResult::Invalid;
     uint64_t cardinality = domain.count().word(0);
@@ -1103,7 +1110,7 @@ public:
       if (!history.rebuild(previousCircuit, previousBits, previousRoot,
                            request.width))
         return SamplerResult::Invalid;
-      ModelCounter previous(previousCircuit, previousBits);
+      ModelCounter previous(previousCircuit, previousBits, &work);
       if (!previous.build(previousRoot))
         return SamplerResult::Invalid;
       uint64_t previousCardinality = previous.count().word(0);
@@ -1312,7 +1319,7 @@ public:
       }
       // Inputs of a distribution component are fixed in the remaining
       // relation, which never reads them, so they consume no draw there.
-      Formula rest(circuit, bits);
+      Formula rest(circuit, bits, work);
       rest.physicalBits = physicalBits;
       rest.auxiliarySupport = auxiliarySupport;
       rest.setFreeFields(freeFields);
@@ -1355,7 +1362,7 @@ public:
       const uint32_t *captureWidths, const std::vector<size_t> &captureOffsets,
       const uint64_t *masks, size_t layerCount,
       talos_rt_random_state_v1 &nextState, std::vector<bool> &value) {
-    ModelCounter counter(circuit, bits);
+    ModelCounter counter(circuit, bits, &work);
     if (!counter.build(predicate))
       return SamplerResult::Invalid;
     size_t words = (uint64_t(width) + 63) / 64;
@@ -1593,13 +1600,18 @@ public:
               // to its count exactly when their target values are disjoint.
               if (covered.compare(count) != 0)
                 return SamplerResult::Invalid;
+              if (!weightedRange.spendCopy())
+                return SamplerResult::Exhausted;
               eligible.push_back({std::move(weightedRange),
                                   originalMass(ModelCount::powerOfTwo(bit)),
                                   count, ModelCount()});
             }
-          } else
+          } else {
+            if (!range.spendCopy())
+              return SamplerResult::Exhausted;
             eligible.push_back({std::move(range), originalMass(std::move(mass)),
                                 count, ModelCount()});
+          }
         }
         if (eligible.empty())
           return SamplerResult::Invalid;
@@ -1824,7 +1836,8 @@ public:
         push();
         require(soft[priority]);
         status = check();
-        if (status == SamplerResult::Invalid)
+        if (status != SamplerResult::Satisfiable &&
+            status != SamplerResult::Unsatisfiable)
           return status;
         if (status == SamplerResult::Unsatisfiable)
           pop();
@@ -1867,6 +1880,7 @@ public:
 
   BooleanCircuit &circuit;
   const Bits &bits;
+  SolverWork &work;
   std::vector<unsigned> physicalBits;
   // Inputs that an auxiliary expression-target bit is defined over; empty for
   // assignment bits.
@@ -2082,15 +2096,17 @@ private:
 
 } // namespace
 
-SamplerResult sampleRandomPlan(
-    const uint8_t *program, size_t programSize, const uint64_t *start,
-    const uint64_t *mutableMask, size_t assignmentWords,
-    uint64_t constraintMask, const uint64_t *captures,
-    const uint32_t *captureWidths, size_t captureCount, uint64_t *assignment,
-    talos_rt_random_state_v1 *randomState, const uint64_t *orderedMasks,
-    size_t orderedLayerCount, CyclicSampleRequest *cyclic,
-    const random::SamplerPlanView *validatedPlan,
-    FunctionStageSampleRequest *functionStage, talos_rt_context *context) {
+static SamplerResult
+samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
+           const uint64_t *mutableMask, size_t assignmentWords,
+           uint64_t constraintMask, const uint64_t *captures,
+           const uint32_t *captureWidths, size_t captureCount,
+           uint64_t *assignment, talos_rt_random_state_v1 *randomState,
+           const uint64_t *orderedMasks, size_t orderedLayerCount,
+           CyclicSampleRequest *cyclic,
+           const random::SamplerPlanView *validatedPlan,
+           FunctionStageSampleRequest *functionStage, talos_rt_context *context,
+           SolverWork &work) {
   if (programSize < TALOS_RT_RANDOM_PROGRAM_HEADER_SIZE ||
       read32(program + 16) != captureCount ||
       !(read32(program + 20) & TALOS_RT_RANDOM_PROGRAM_HAS_SAMPLER_PLAN))
@@ -2400,7 +2416,7 @@ SamplerResult sampleRandomPlan(
       auxiliaryEquivalences.push_back(circuit.exclusiveOr(input, bit) ^ 1);
     }
   }
-  Formula f(circuit, booleanBits);
+  Formula f(circuit, booleanBits, work);
   f.prepared = prepared ? &*prepared : nullptr;
   f.physicalBits = physicalBits;
   f.auxiliarySupport = std::move(auxiliarySupport);
@@ -2719,7 +2735,7 @@ SamplerResult sampleRandomPlan(
       if (softComponents[index] != InputPartition::none) {
         size_t component = partition.find(softComponents[index]);
         auto [relation, created] =
-            relations.try_emplace(component, circuit, booleanBits);
+            relations.try_emplace(component, circuit, booleanBits, &work);
         auto hard = componentHard.find(component);
         if ((created && !relation->second.build(
                             hard == componentHard.end() ? 1 : hard->second)) ||
@@ -2748,7 +2764,7 @@ SamplerResult sampleRandomPlan(
     SamplerResult result =
         f.ordered(width, start, mutableMask, nextState, orderedMasks,
                   orderedLayerCount, words.data());
-    if (result == SamplerResult::Satisfiable) {
+    if (result == SamplerResult::Satisfiable && !work.exhausted()) {
       uniformCache.remember(program, std::move(*prepared));
       std::copy(words.begin(), words.end(), assignment);
       *randomState = nextState;
@@ -2757,6 +2773,25 @@ SamplerResult sampleRandomPlan(
   }
   return f.ordered(width, start, mutableMask, *randomState, orderedMasks,
                    orderedLayerCount, assignment);
+}
+
+SamplerResult sampleRandomPlan(
+    const uint8_t *program, size_t programSize, const uint64_t *start,
+    const uint64_t *mutableMask, size_t assignmentWords,
+    uint64_t constraintMask, const uint64_t *captures,
+    const uint32_t *captureWidths, size_t captureCount, uint64_t *assignment,
+    talos_rt_random_state_v1 *randomState, const uint64_t *orderedMasks,
+    size_t orderedLayerCount, CyclicSampleRequest *cyclic,
+    const random::SamplerPlanView *validatedPlan,
+    FunctionStageSampleRequest *functionStage, talos_rt_context *context) {
+  SolverWork work(maxSolverSteps, maxDiagramBytes);
+  SamplerResult result =
+      samplePlan(program, programSize, start, mutableMask, assignmentWords,
+                 constraintMask, captures, captureWidths, captureCount,
+                 assignment, randomState, orderedMasks, orderedLayerCount,
+                 cyclic, validatedPlan, functionStage, context, work);
+  // Whatever the sampler concluded from an unfinished diagram is void.
+  return work.exhausted() ? SamplerResult::Exhausted : result;
 }
 
 } // namespace talos::runtime

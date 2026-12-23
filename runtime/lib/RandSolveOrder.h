@@ -294,6 +294,16 @@ inline void reportActiveSolveOrderCycle(talos_rt_context *context) {
   talos_rt_v1_scheduler_error(context);
 }
 
+/// The status of a randomize() call whose solver reached its limits. A
+/// constraint that nothing has disproved is not unsatisfiable, so the call does
+/// not return 0 (IEEE 1800-2023 18.6.1) but ends the simulation.
+inline talos_rt_status reportSolverExhausted() {
+  std::fprintf(stderr, "error: the constraints of a randomize() call are too "
+                       "complex for the solver, which reached its limit of "
+                       "time or memory\n");
+  return TALOS_RT_OUT_OF_RESOURCES;
+}
+
 } // namespace talos::runtime
 
 #endif

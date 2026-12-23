@@ -1289,7 +1289,7 @@ extern "C" talos_rt_status talos_rt_v1_random_cycle_sample(
     if (result == talos::runtime::SamplerResult::Unsatisfiable)
       return TALOS_RT_OK;
     if (result == talos::runtime::SamplerResult::Exhausted)
-      return TALOS_RT_OUT_OF_RESOURCES;
+      return talos::runtime::reportSolverExhausted();
     if (result != talos::runtime::SamplerResult::Satisfiable)
       return TALOS_RT_INVALID_ARGUMENT;
     talos_rt_string_v1 nextDomain = domain;
@@ -1418,7 +1418,7 @@ static talos_rt_status randomSolveWideModesImpl(
           program.samplerPlan.nodes ? &program.samplerPlan : nullptr,
           functionStage, context);
       if (result == talos::runtime::SamplerResult::Exhausted)
-        return TALOS_RT_OUT_OF_RESOURCES;
+        return talos::runtime::reportSolverExhausted();
       if (result == talos::runtime::SamplerResult::OrderCycle) {
         talos::runtime::reportActiveSolveOrderCycle(context);
         return TALOS_RT_OK;
