@@ -466,6 +466,8 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
     std::optional<StaticStorageView> actual;
   };
   SmallVector<EventInputCandidate> eventInputs;
+  // Input and output ports of an aggregate type with events in it.
+  SmallVector<EventInputCandidate> eventAggregateInputs, eventAggregateOutputs;
   llvm::StringMap<semantic::SVNetSymbolOp> nets;
   bool hasAnnotatedTimingOrSwitches = false;
   // Index constructor ref positions once per declaration. Repeated creates
@@ -558,7 +560,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
 
   // A virtual interface selects the event of the instance it holds when the
   // access runs (IEEE 1800-2023 25.9), so such events live in cells.
-  llvm::StringSet<> virtualEventMembers;
+  llvm::StringSet<> virtualEventMembers, virtualMembers;
   SmallVector<Operation *> interfaceEvents;
 
   // Fold alias, port, and event-cell collection into one semantic-tree walk.
@@ -592,9 +594,11 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
               ? TypeAttr{}
               : receiver.front()->getAttrOfType<TypeAttr>("semantic_type");
       if (type && member && handle &&
-          isa<semantic::EventType>(type.getValue()) &&
-          isa<semantic::VirtualInterfaceType>(handle.getValue()))
-        virtualEventMembers.insert(member.getValue());
+          isa<semantic::VirtualInterfaceType>(handle.getValue())) {
+        virtualMembers.insert(member.getValue());
+        if (isa<semantic::EventType>(type.getValue()))
+          virtualEventMembers.insert(member.getValue());
+      }
       return;
     }
     if (auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op)) {
@@ -667,6 +671,31 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       }
       return;
     }
+    bool aggregateInput =
+        connection.getDirection() == semantic::SVArgumentDirection::In;
+    if ((aggregateInput ||
+         (connection.getDirection() == semantic::SVArgumentDirection::Out &&
+          !connection.getIsNet())) &&
+        !isa<semantic::EventType>(connection.getFormalType()) &&
+        containsEventHandle(connection.getFormalType())) {
+      StringRef internal = connection.getInternalPath().value_or(StringRef{});
+      if (internal.empty())
+        return;
+      Operation *actual = aggregateInput
+                              ? getSingleRegionRoot(connection.getActual())
+                              : getPortActualLValue(connection);
+      FailureOr<StaticStorageView> view =
+          actual ? getStaticStorageView(actual)
+                 : FailureOr<StaticStorageView>(failure());
+      if (auto type = actual ? actual->getAttrOfType<TypeAttr>("semantic_type")
+                             : TypeAttr{};
+          !type || type.getValue() != connection.getFormalType())
+        view = failure();
+      (aggregateInput ? eventAggregateInputs : eventAggregateOutputs)
+          .push_back({connection, internal.str(),
+                      succeeded(view) ? std::optional(*view) : std::nullopt});
+      return;
+    }
     // Only an output port assigns the event it connects to (IEEE 1800-2023
     // 6.5), so the two always name one event, as with a ref port.
     bool eventOutput =
@@ -702,6 +731,63 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
     result.aliases[internal] = view->path;
     result.refViews[internal] = *view;
   });
+  // Whether a virtual interface may name the port. It selects the port of the
+  // instance that it holds, which must then have storage of its own.
+  auto isVirtualMember = [&](EventInputCandidate candidate,
+                             const llvm::StringSet<> &members) {
+    if (!members.contains(
+            candidate.connection.getFormalName().value_or(StringRef{})))
+      return false;
+    auto instance =
+        candidate.connection->getParentOfType<semantic::SVInstanceSymbolOp>();
+    auto reference =
+        instance ? instance->getAttrOfType<SymbolRefAttr>("referenced_symbol")
+                 : SymbolRefAttr{};
+    auto definition = reference
+                          ? dyn_cast_or_null<semantic::SVDefinitionSymbolOp>(
+                                symbols.lookup(reference.getLeafReference()))
+                          : semantic::SVDefinitionSymbolOp{};
+    return !definition || definition.getDefinitionKind() ==
+                              semantic::SVDefinitionKind::Interface;
+  };
+  // Whether the port has an initial value (23.2.2.2), which its own storage
+  // holds.
+  auto hasInitialValue = [&](EventInputCandidate candidate) {
+    auto symbol =
+        candidate.connection->getAttrOfType<SymbolRefAttr>("internal_symbol");
+    Operation *variable =
+        symbol ? symbols.lookup(symbol.getLeafReference()) : nullptr;
+    return variable && !getChildren(variable).empty();
+  };
+  auto isWholeView = [](const StaticStorageView &view) {
+    return view.identity && view.offset == 0 && view.packedOffset == 0 &&
+           view.indices.empty() && view.rootType == view.viewType;
+  };
+  // An event is a handle (IEEE 1800-2023 6.17, 15.5), and a process that waits
+  // for an event of the port from time zero waits for the one connected to it.
+  // The port is therefore the variable it connects to, which only an output
+  // port may assign (6.5, 23.3.3). Where a port is connected to another
+  // expression, or needs storage of its own, the handles are copied.
+  for (SmallVectorImpl<EventInputCandidate> *candidates :
+       {&eventAggregateInputs, &eventAggregateOutputs})
+    for (EventInputCandidate &candidate : *candidates) {
+      bool input = candidate.connection.getDirection() ==
+                   semantic::SVArgumentDirection::In;
+      if (candidate.actual && !isVirtualMember(candidate, virtualMembers) &&
+          (input || !hasInitialValue(candidate))) {
+        result.aliases[candidate.internal] = candidate.actual->path;
+        result.refViews[candidate.internal] = *candidate.actual;
+        llvm::erase(result.connections, candidate.connection);
+      } else if (input && nets.contains(candidate.internal)) {
+        // A net has no resolution for an event.
+        result.valueInputPorts.insert(candidate.internal);
+      }
+    }
+  for (const EventInputCandidate &candidate : eventInputs)
+    if (isVirtualMember(candidate, virtualEventMembers)) {
+      result.eventCellPaths.insert(candidate.internal);
+      result.valueInputPorts.insert(candidate.internal);
+    }
   for (Operation *event : interfaceEvents)
     if (virtualEventMembers.contains(getInstanceMemberPath(event)))
       result.eventCellPaths.insert(getHierarchyName(event));
@@ -763,7 +849,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   // formals before reaching a child-written formal that needs its own cell.
   // The closure keeps that last edge live instead of freezing a time-zero
   // handle merely because its immediate source formal is itself aliased.
-  if (!eventInputs.empty()) {
+  if (!eventInputs.empty() || !eventAggregateInputs.empty()) {
     llvm::StringSet<> liveEventPaths = result.eventCellPaths;
     // LRM 15.5: aliases share event identity, including future triggers.
     for (const EventInputCandidate &candidate : eventInputs)
@@ -793,7 +879,8 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
                   semantic::SVUnbasedUnsizedIntegerLiteralOp>(expression))
             return true;
           if (!isa<semantic::SVConditionalExpressionOp,
-                   semantic::SVConversionExpressionOp>(expression))
+                   semantic::SVConversionExpressionOp,
+                   semantic::SVSimpleAssignmentPatternExpressionOp>(expression))
             return false;
           SmallVector<Operation *> children = getChildren(expression);
           return !children.empty() &&
@@ -840,6 +927,15 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
             "actual_is_constant",
             BoolAttr::get(candidate.connection.getContext(), true));
     }
+    // The events of a copied aggregate may all be fixed as well.
+    for (EventInputCandidate &candidate : eventAggregateInputs)
+      if (Operation *actual =
+              getSingleRegionRoot(candidate.connection.getActual());
+          actual && !candidate.actual &&
+          isDependencyFreeEventExpression(actual))
+        candidate.connection->setAttr(
+            "actual_is_constant",
+            BoolAttr::get(candidate.connection.getContext(), true));
     for (EventInputCandidate &candidate : eventInputs) {
       if (!isWholeEvent(candidate))
         continue;
@@ -866,10 +962,6 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
         return isa<semantic::EventType>(connection.getFormalType()) &&
                !internal.empty() && result.aliases.count(internal);
       });
-  auto isWholeRefView = [](const StaticStorageView &view) {
-    return view.identity && view.offset == 0 && view.packedOffset == 0 &&
-           view.indices.empty() && view.rootType == view.viewType;
-  };
 
   // IEEE 1800-2023 23.3.3.3, 23.3.3.6, 23.3.3.7: whole, identically typed
   // wire/tri/uwire port nets can use one simulated net. Variable ports and
@@ -945,7 +1037,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       if (formal == nets.end() || !actual)
         continue;
       FailureOr<StaticStorageView> view = getStaticStorageView(actual);
-      if (failed(view) || !isWholeRefView(*view))
+      if (failed(view) || !isWholeView(*view))
         continue;
       if (result.valueInputPorts.contains(internal) ||
           result.valueInputPorts.contains(view->path))
@@ -970,7 +1062,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       if (Operation *expression =
               getSingleRegionRoot(connection.getInternal())) {
         FailureOr<StaticStorageView> low = getStaticStorageView(expression);
-        if (failed(low) || !isWholeRefView(*low) || low->path != internal)
+        if (failed(low) || !isWholeView(*low) || low->path != internal)
           continue;
       }
       uniteNetAliases(view->path, internal);
@@ -989,7 +1081,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
   while (!aliasWorklist.empty()) {
     std::string formal = aliasWorklist.pop_back_val();
     auto view = result.refViews.find(formal);
-    if (view == result.refViews.end() || !isWholeRefView(view->second))
+    if (view == result.refViews.end() || !isWholeView(view->second))
       continue;
     flattenedTargets.insert(view->second.path);
     uniteNetAliases(formal, view->second.path);
@@ -1025,7 +1117,7 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       continue;
     }
     if (auto view = result.refViews.find(path);
-        view != result.refViews.end() && !isWholeRefView(view->second))
+        view != result.refViews.end() && !isWholeView(view->second))
       continue;
     StringRef canonical = external->second;
     if (path != canonical)

@@ -10,6 +10,7 @@
 
 #include "PrepareDesign.h"
 
+#include "DesignDescriptorMaterializer.h"
 #include "Detail.h"
 #include "PrepareDeclarations.h"
 #include "PrepareTopology.h"
@@ -292,7 +293,132 @@ void DesignPreparation::fillRootInitializer() {
            connection.getDirection() == semantic::SVArgumentDirection::In &&
            isa<semantic::EventType>(connection.getFormalType());
   };
+  struct WatchedPaths {
+    SmallVector<std::string> all;
+    SmallVector<std::string> signalTriggers;
+    SmallVector<std::string> eventOperands;
+    bool unresolvedEventCall = false;
+  };
+  auto leadingWatchedPaths = [&](const PreparedUnit &unit) {
+    WatchedPaths result;
+    auto procedure = dyn_cast<semantic::SVProceduralBlockSymbolOp>(unit.source);
+    auto collectExpression = [&](Operation *expression, bool signalTrigger) {
+      expression->walk([&](Operation *nested) {
+        if (auto referenced =
+                nested->getAttrOfType<StringAttr>("referenced_path")) {
+          result.all.push_back(referenced.getValue().str());
+          (signalTrigger ? result.signalTriggers : result.eventOperands)
+              .push_back(referenced.getValue().str());
+        }
+        auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
+        if (!call)
+          return;
+        Operation *target = resolveDirectCallee(call);
+        SmallVector<const PreparedVirtualInterfaceCallee *> virtualTargets =
+            preparedUnits.resolveVirtualInterfaceCallees(call);
+        FailureOr<Type> callType = queryNormalizedSemanticType(call);
+        if (!target && virtualTargets.empty()) {
+          result.unresolvedEventCall |=
+              succeeded(callType) && isa<sim::EventType>(*callType);
+          return;
+        }
+        auto collectReads = [&](Operation *callee) {
+          for (const auto &read : unitReadCaptures[callee]) {
+            result.all.push_back(read.getKey().str());
+            if (signalTrigger)
+              result.signalTriggers.push_back(read.getKey().str());
+          }
+        };
+        collectReads(target);
+        for (const PreparedVirtualInterfaceCallee *candidate : virtualTargets)
+          collectReads(candidate->source);
+      });
+    };
+    auto collectEvent = [&](semantic::SVSignalEventControlOp event) {
+      SmallVector<Operation *> children = getChildren(event);
+      if (children.empty())
+        return;
+      FailureOr<Type> type = queryNormalizedSemanticType(children.front());
+      if (failed(type)) {
+        result.unresolvedEventCall = true;
+        return;
+      }
+      collectExpression(children.front(), !isa<sim::EventType>(*type));
+    };
+    if (!procedure) {
+      // Clocking-event and sequence-endpoint monitors have no procedural
+      // wrapper. Classify each watched primary exactly as an ordinary event
+      // list does; an iff guard is a condition, not a trigger that must arm
+      // ahead of its time-zero producer.
+      unit.source->walk(
+          [&](semantic::SVSignalEventControlOp event) { collectEvent(event); });
+      return result;
+    }
+    SmallVector<Operation *> body = getChildren(procedure);
+    Operation *leading = body.empty() ? nullptr : leadingStatement(body[0]);
+    auto timed = dyn_cast_or_null<semantic::SVTimedStatementOp>(leading);
+    SmallVector<Operation *> timedChildren =
+        timed ? getChildren(timed) : SmallVector<Operation *>{};
+    if (timedChildren.empty())
+      return result;
+    Operation *control = timedChildren.front();
+    if (auto event = dyn_cast<semantic::SVSignalEventControlOp>(control))
+      collectEvent(event);
+    else if (auto list = dyn_cast<semantic::SVEventListControlOp>(control))
+      for (Operation *member : getChildren(list))
+        if (auto event = dyn_cast<semantic::SVSignalEventControlOp>(member))
+          collectEvent(event);
+    return result;
+  };
+
+  // The path that has the storage of `path`, which may be a part of it.
+  auto storagePath = [&](StringRef path) -> StringRef {
+    llvm::StringSet<> visited;
+    while (visited.insert(path).second) {
+      auto alias = portAliases.aliases.find(path);
+      if (alias != portAliases.aliases.end()) {
+        path = alias->second;
+        continue;
+      }
+      auto member = portAliases.interfaceAliases.find(path);
+      if (member == portAliases.interfaceAliases.end())
+        break;
+      path = member->second;
+    }
+    return path;
+  };
+  // Events copied through a port of an aggregate type must be in place before a
+  // process waits for one of them. A process that does not start by waiting
+  // starts after the copy anyway.
+  llvm::StringSet<> waitedEventStorage;
+  for (PreparedUnit &unit : units)
+    if (isRootSpawned(unit) && startsByWaiting(unit))
+      for (StringRef path : leadingWatchedPaths(unit).eventOperands)
+        waitedEventStorage.insert(storagePath(path));
+  // The variable that a port connection assigns.
+  auto connectionDestination =
+      [&](semantic::SVPortConnectionOp connection) -> std::string {
+    if (connection.getDirection() == semantic::SVArgumentDirection::Out)
+      if (Operation *actual = getPortActualLValue(connection))
+        if (FailureOr<StaticStorageView> view = getStaticStorageView(actual);
+            succeeded(view))
+          return storagePath(view->path).str();
+    return connection.getInternalPath().value_or(StringRef{}).str();
+  };
+  auto initializesWaitedAggregate = [&](const PreparedUnit &unit) {
+    if (unit.entryKind != sim::EntryKind::PortInput &&
+        unit.entryKind != sim::EntryKind::PortInitialize &&
+        unit.entryKind != sim::EntryKind::PortOutput)
+      return false;
+    auto connection = dyn_cast<semantic::SVPortConnectionOp>(unit.source);
+    return connection &&
+           !isa<semantic::EventType>(connection.getFormalType()) &&
+           containsEventHandle(connection.getFormalType()) &&
+           waitedEventStorage.contains(connectionDestination(connection));
+  };
   auto isComputedEventInput = [&](const PreparedUnit &unit) {
+    if (initializesWaitedAggregate(unit))
+      return true;
     if (!initializesEventInput(unit))
       return false;
     auto connection = cast<semantic::SVPortConnectionOp>(unit.source);
@@ -310,7 +436,20 @@ void DesignPreparation::fillRootInitializer() {
   SmallVector<PreparedUnit *> earlyEventInputs;
   SmallVector<PreparedUnit *> computedEventInputs;
   for (PreparedUnit &unit : units) {
-    if (isRootSpawned(unit) && initializesEventInput(unit)) {
+    if (isRootSpawned(unit) && initializesWaitedAggregate(unit)) {
+      bool hasCall = false;
+      cast<semantic::SVPortConnectionOp>(unit.source)
+          .getActual()
+          .walk([&](semantic::SVCallExpressionOp) { hasCall = true; });
+      if (hasCall) {
+        emitError(getSemanticLocation(unit.source))
+            << "computed event input startup dependency has unresolved call "
+               "effects";
+        return abort();
+      }
+      earlyEventInputs.push_back(&unit);
+      computedEventInputs.push_back(&unit);
+    } else if (isRootSpawned(unit) && initializesEventInput(unit)) {
       earlyEventInputs.push_back(&unit);
       if (isComputedEventInput(unit))
         computedEventInputs.push_back(&unit);
@@ -508,12 +647,11 @@ void DesignPreparation::fillRootInitializer() {
     for (size_t cursor = 0; cursor != pending.size(); ++cursor) {
       PreparedUnit *consumer = pending[cursor];
       if (computedEventSet.contains(consumer)) {
-        std::string destination =
-            canonicalPath(cast<semantic::SVPortConnectionOp>(consumer->source)
-                              .getInternalPath()
-                              .value_or(StringRef{}));
+        std::string destination = canonicalPath(connectionDestination(
+            cast<semantic::SVPortConnectionOp>(consumer->source)));
         for (const auto &written : unitWrittenCaptures[consumer->source])
-          if (canonicalPath(written.getKey()) != destination) {
+          if (canonicalPath(written.getKey()) != destination &&
+              canonicalPath(storagePath(written.getKey())) != destination) {
             emitError(getSemanticLocation(consumer->source))
                 << "computed event input startup expression has effects "
                    "outside its formal";
@@ -522,6 +660,8 @@ void DesignPreparation::fillRootInitializer() {
       }
       auto addReadDependencies = [&](StringRef path) -> LogicalResult {
         auto found = producersByPath.find(canonicalPath(path));
+        if (found == producersByPath.end())
+          found = producersByPath.find(canonicalPath(storagePath(path)));
         if (found == producersByPath.end())
           return success();
         for (PreparedUnit *producer : found->second) {
@@ -539,9 +679,16 @@ void DesignPreparation::fillRootInitializer() {
         }
         return success();
       };
-      for (const auto &read : unitReadCaptures[consumer->source])
-        if (failed(addReadDependencies(read.getKey())))
-          return abort();
+      // An output port that is copied early reads nothing but its source: the
+      // destination is a fixed part of a variable.
+      auto copied = dyn_cast<semantic::SVPortConnectionOp>(consumer->source);
+      bool copiesOutput =
+          copied && computedEventSet.contains(consumer) &&
+          copied.getDirection() == semantic::SVArgumentDirection::Out;
+      if (!copiesOutput)
+        for (const auto &read : unitReadCaptures[consumer->source])
+          if (failed(addReadDependencies(read.getKey())))
+            return abort();
       // An output port's internal source is implicit in its semantic
       // connection rather than represented by an expression region, so the
       // capture inventory only contains the external destination. Follow the
@@ -583,95 +730,16 @@ void DesignPreparation::fillRootInitializer() {
     llvm::StringSet<> featureOutputs;
     for (PreparedUnit *unit : featureEventInputs) {
       auto connection = cast<semantic::SVPortConnectionOp>(unit->source);
-      featureOutputs.insert(
-          canonicalPath(connection.getInternalPath().value_or(StringRef{})));
+      featureOutputs.insert(canonicalPath(connectionDestination(connection)));
     }
-    struct WatchedPaths {
-      SmallVector<std::string> all;
-      SmallVector<std::string> signalTriggers;
-      bool unresolvedEventCall = false;
-    };
-    auto leadingWatchedPaths = [&](const PreparedUnit &unit) {
-      WatchedPaths result;
-      auto procedure =
-          dyn_cast<semantic::SVProceduralBlockSymbolOp>(unit.source);
-      auto collectExpression = [&](Operation *expression, bool signalTrigger) {
-        expression->walk([&](Operation *nested) {
-          if (auto referenced =
-                  nested->getAttrOfType<StringAttr>("referenced_path")) {
-            result.all.push_back(referenced.getValue().str());
-            if (signalTrigger)
-              result.signalTriggers.push_back(referenced.getValue().str());
-          }
-          auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
-          if (!call)
-            return;
-          Operation *target = resolveDirectCallee(call);
-          SmallVector<const PreparedVirtualInterfaceCallee *> virtualTargets =
-              preparedUnits.resolveVirtualInterfaceCallees(call);
-          FailureOr<Type> callType = queryNormalizedSemanticType(call);
-          if (!target && virtualTargets.empty()) {
-            result.unresolvedEventCall |=
-                succeeded(callType) && isa<sim::EventType>(*callType);
-            return;
-          }
-          auto collectReads = [&](Operation *callee) {
-            for (const auto &read : unitReadCaptures[callee]) {
-              result.all.push_back(read.getKey().str());
-              if (signalTrigger)
-                result.signalTriggers.push_back(read.getKey().str());
-            }
-          };
-          collectReads(target);
-          for (const PreparedVirtualInterfaceCallee *candidate : virtualTargets)
-            collectReads(candidate->source);
-        });
-      };
-      auto collectEvent = [&](semantic::SVSignalEventControlOp event) {
-        SmallVector<Operation *> children = getChildren(event);
-        if (children.empty())
-          return;
-        FailureOr<Type> type = queryNormalizedSemanticType(children.front());
-        if (failed(type)) {
-          result.unresolvedEventCall = true;
-          return;
-        }
-        collectExpression(children.front(), !isa<sim::EventType>(*type));
-      };
-      if (!procedure) {
-        // Clocking-event and sequence-endpoint monitors have no procedural
-        // wrapper. Classify each watched primary exactly as an ordinary event
-        // list does; an iff guard is a condition, not a trigger that must arm
-        // ahead of its time-zero producer.
-        unit.source->walk([&](semantic::SVSignalEventControlOp event) {
-          collectEvent(event);
-        });
-        return result;
-      }
-      SmallVector<Operation *> body = getChildren(procedure);
-      Operation *leading = body.empty() ? nullptr : leadingStatement(body[0]);
-      auto timed = dyn_cast_or_null<semantic::SVTimedStatementOp>(leading);
-      SmallVector<Operation *> timedChildren =
-          timed ? getChildren(timed) : SmallVector<Operation *>{};
-      if (timedChildren.empty())
-        return result;
-      Operation *control = timedChildren.front();
-      if (auto event = dyn_cast<semantic::SVSignalEventControlOp>(control))
-        collectEvent(event);
-      else if (auto list = dyn_cast<semantic::SVEventListControlOp>(control))
-        for (Operation *member : getChildren(list))
-          if (auto event = dyn_cast<semantic::SVSignalEventControlOp>(member))
-            collectEvent(event);
-      return result;
-    };
-
     llvm::SmallPtrSet<PreparedUnit *, 16> affectedWaits;
     for (PreparedUnit &unit : units) {
       if (!isRootSpawned(unit) || !startsByWaiting(unit))
         continue;
       WatchedPaths watched = leadingWatchedPaths(unit);
       bool affected = llvm::any_of(watched.all, [&](const std::string &path) {
-        return featureOutputs.contains(canonicalPath(path));
+        return featureOutputs.contains(canonicalPath(path)) ||
+               featureOutputs.contains(canonicalPath(storagePath(path)));
       });
       if (!affected)
         continue;

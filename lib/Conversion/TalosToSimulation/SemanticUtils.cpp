@@ -1118,6 +1118,14 @@ bool isUnboundedEndpoint(Operation *operation) {
   return semanticType && isa<semantic::UnboundedType>(semanticType.getValue());
 }
 
+bool containsEventHandle(Type type) {
+  AttrTypeWalker walker;
+  walker.addWalk([](semantic::EventType) { return WalkResult::interrupt(); });
+  // What a handle refers to is no part of the value.
+  walker.addWalk([](semantic::ClassHandleType) { return WalkResult::skip(); });
+  return walker.walk(type).wasInterrupted();
+}
+
 bool containsUnboundedLiteral(Operation *operation) {
   bool found = false;
   operation->walk([&](semantic::SVUnboundedLiteralOp) {

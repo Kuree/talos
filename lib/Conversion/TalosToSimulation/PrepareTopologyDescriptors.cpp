@@ -522,7 +522,7 @@ void DesignDescriptorMaterializer::emitDescriptors() {
           hierarchy, debug, schedule::ComputeObservabilityKindAttr{},
           retainedVPIType);
       if (portAliases.valueInputPorts.contains(path) &&
-          !isa<sim::EventType>(*type))
+          !(semanticType && containsEventHandle(semanticType.getValue())))
         sim::mark<sim::metadata::InitiallyUndriven>(declaration);
       auto *owner = op->getParentOp();
       if (preserveVPIMethodBindings && isa<semantic::SVVariableSymbolOp>(op) &&

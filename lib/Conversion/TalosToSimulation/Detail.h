@@ -457,6 +457,8 @@ bool isAddressableExpression(::mlir::Operation *operation);
 /// Whether a semantic endpoint is the unbounded `$` literal, ignoring
 /// source-level conversion wrappers.
 bool isUnboundedEndpoint(::mlir::Operation *operation);
+/// Whether a fixed-size aggregate type holds an event handle.
+bool containsEventHandle(::mlir::Type type);
 bool containsUnboundedLiteral(::mlir::Operation *operation);
 
 /// Deterministic nonzero identifier for an outlined semantic code unit.
