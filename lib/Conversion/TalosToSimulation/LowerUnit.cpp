@@ -1987,7 +1987,8 @@ FailureOr<Value> UnitLowering::rematerializeImplicitWatch(Value dependency) {
   return rematerializeManagedWatch(dependency);
 }
 
-bool UnitLowering::selectsSameObject(Value watched, Block *header) {
+bool UnitLowering::selectsSameObject(Value watched, Block *header,
+                                     const llvm::DenseSet<Value> *locals) {
   // Whether an operation that `writes` may run between `read` and the wait.
   auto followed = [&](Operation *read, function_ref<bool(Operation *)> writes) {
     if (!header)
@@ -2032,6 +2033,14 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header) {
     }
     return true;
   };
+  // A copy that the statement makes, or a variable of it.
+  auto isOwnContainer = [&](Value container) {
+    Value holder = getHoldingReference(container);
+    return isa_and_nonnull<sim::SimContainerCloneOp, sim::SimContainerCreateOp,
+                           sim::SimContainerCreateLikeOp,
+                           sim::SimAssocCreateOp>(holder.getDefiningOp()) ||
+           (locals && locals->contains(holder));
+  };
   SmallVector<Value> pending{watched};
   llvm::DenseSet<Value> visited;
   bool throughObject = false, same = true;
@@ -2074,15 +2083,17 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header) {
                    sim::SimAssocReadOp>(operation)) {
       // A wait after the body does not follow the elements that are written. A
       // call gets a copy of a container that it is passed, and making a copy
-      // writes only that.
+      // or finding a key writes none that exists. Only a container of the same
+      // type may be the one that is read.
+      Type read = operation->getOperand(0).getType();
       same &= !header && !followed(operation, [&](Operation *next) {
         return !calls(next) &&
-               !isa<sim::SimContainerCloneOp, sim::SimContainerCreateLikeOp>(
-                   next) &&
+               !isa<sim::SimContainerCloneOp, sim::SimContainerCreateLikeOp,
+                    sim::SimAssocTraverseOp>(next) &&
                hasEffect<MemoryEffects::Write>(next) &&
-               llvm::any_of(next->getOperandTypes(),
-                            llvm::IsaPred<sim::QueueType, sim::DynamicArrayType,
-                                          sim::AssocArrayType>);
+               llvm::any_of(next->getOperands(), [&](Value operand) {
+                 return operand.getType() == read && !isOwnContainer(operand);
+               });
       });
     }
     throughObject |= isa<sim::SimClassFieldRefOp>(operation);

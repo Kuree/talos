@@ -2426,7 +2426,8 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       // selects an element.
       auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
       FailureOr<Value> watch =
-          !managed || selectsSameObject(managed.getInput(), /*header=*/nullptr)
+          !managed || selectsSameObject(managed.getInput(), /*header=*/nullptr,
+                                        &activationLocals)
               ? rematerializeImplicitWatch(dependency)
               : rematerializeManagedWatch(dependency);
       // The wait watches the dynamic arrays of each instance that a virtual

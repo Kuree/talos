@@ -1256,7 +1256,10 @@ private:
   /// which goes back to `header`, and anywhere for one before the body, without
   /// a header, which does not see the handles inside objects that a called
   /// subroutine replaces.
-  bool selectsSameObject(::mlir::Value watched, ::mlir::Block *header);
+  /// `locals` are variables of the statement, whose containers are its own.
+  bool
+  selectsSameObject(::mlir::Value watched, ::mlir::Block *header,
+                    const ::llvm::DenseSet<::mlir::Value> *locals = nullptr);
   /// Wait for a change of any of `dependencies` or of what the process has
   /// reported to read (reportManagedWatchWhereMade).
   void emitReportedReadsWait(::mlir::ValueRange dependencies,
