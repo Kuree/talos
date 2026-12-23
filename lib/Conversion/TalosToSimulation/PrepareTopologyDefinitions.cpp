@@ -122,14 +122,18 @@ LogicalResult DesignDescriptorMaterializer::planDefinitionMembers() {
                    semantic::SVTypeParameterSymbolOp>(child))
             continue;
           if (isa<semantic::SVParameterSymbolOp>(child)) {
-            auto type = getNormalizedSemanticType(&child);
-            if (failed(type)) {
-              invalid = true;
-              return;
-            }
+            // $ is no value of a type (IEEE 1800-2023 6.20.7).
             auto value = child.getAttrOfType<StringAttr>("constant_value");
-            if (!sim::isVPIFrozenNumericType(*type) ||
-                (value && value.getValue() == "$"))
+            bool supported = !value || value.getValue() != "$";
+            if (supported) {
+              auto type = getNormalizedSemanticType(&child);
+              if (failed(type)) {
+                invalid = true;
+                return;
+              }
+              supported = sim::isVPIFrozenNumericType(*type);
+            }
+            if (!supported)
               unsupportedParameters[definition].insert(parameterOrdinal);
           }
           ++parameterOrdinal;
