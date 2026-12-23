@@ -709,8 +709,18 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
     return view.identity && view.offset == 0 && view.packedOffset == 0 &&
            view.indices.empty() && isa<sim::EventType>(view.rootType);
   };
+  // Whether `path` is a ref or output port, or one connected to such a port,
+  // that names an element or a member rather than an event of its own.
+  auto namesPartOfAggregate = [&](StringRef path) {
+    for (auto view = result.refViews.find(path); view != result.refViews.end();
+         view = result.refViews.find(view->second.path))
+      if (!isWholeEventView(view->second))
+        return true;
+    return false;
+  };
   auto isWholeEvent = [&](const EventInputCandidate &candidate) {
-    return candidate.actual && isWholeEventView(*candidate.actual);
+    return candidate.actual && isWholeEventView(*candidate.actual) &&
+           !namesPartOfAggregate(candidate.actual->path);
   };
   for (const EventInputCandidate &candidate : eventInputs) {
     if (isWholeEvent(candidate))
@@ -775,7 +785,8 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
           if (!path.empty()) {
             FailureOr<Type> type = getNormalizedSemanticType(expression);
             if (succeeded(type) && isa<sim::EventType>(*type))
-              return !liveEventPaths.contains(path);
+              return !liveEventPaths.contains(path) &&
+                     !namesPartOfAggregate(path);
             return false;
           }
           if (isa<semantic::SVIntegerLiteralOp,
