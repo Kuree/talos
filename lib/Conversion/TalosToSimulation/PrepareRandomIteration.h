@@ -203,12 +203,13 @@ void selectRandomObject(
 /// Replace each distribution of a real value in `roots` by one of the index of
 /// the item that contains the value. The solver weights integral values only,
 /// and spreads a real value evenly over the item that it selects. The items
-/// must be constants that do not overlap.
+/// must be constants that do not overlap. One that no value can equal gets a
+/// warning, unless its location is in `warnedItems` already.
 mlir::LogicalResult indexRealDistributions(
     llvm::ArrayRef<mlir::Operation *> roots,
     llvm::function_ref<std::optional<llvm::StringRef>(mlir::Operation *)>
         referencedConstant,
-    mlir::Builder &builder);
+    llvm::DenseSet<mlir::Location> &warnedItems, mlir::Builder &builder);
 
 /// Whether `expression` calls one of $bits, $size, $left, $right, $low, $high,
 /// $increment, $dimensions and $unpacked_dimensions.

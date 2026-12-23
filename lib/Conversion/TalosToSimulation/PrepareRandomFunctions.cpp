@@ -3116,6 +3116,7 @@ LogicalResult expandRandomConstraintFunctions(
     llvm::function_ref<
         FailureOr<RandomConstraintCallTarget>(semantic::SVCallExpressionOp)>
         resolveConstraintFunction,
+    llvm::DenseSet<Location> &warnedDistributionItems,
     llvm::function_ref<void(Operation *)> enterRoot) {
   ExpansionBudget budget;
   std::function<FailureOr<Operation *>(
@@ -3464,8 +3465,8 @@ LogicalResult expandRandomConstraintFunctions(
     return constant ? std::optional<StringRef>(constant.getValue())
                     : std::nullopt;
   };
-  if (failed(
-          indexRealDistributions(constraintRoots, referencedConstant, builder)))
+  if (failed(indexRealDistributions(constraintRoots, referencedConstant,
+                                    warnedDistributionItems, builder)))
     return failure();
   resolveUnboundedDistBounds(constraintRoots, builder);
   if (failed(expandRandomToleranceRanges(constraintRoots, builder)))

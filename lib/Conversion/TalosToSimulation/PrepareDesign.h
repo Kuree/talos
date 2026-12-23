@@ -410,6 +410,9 @@ private:
   ContinuousDriverMap continuousDrivers;
   llvm::StringMap<mlir::SmallVector<SimpleTimingPath, 2>> simpleTimingPaths;
   llvm::DenseSet<mlir::Operation *> solvedNegativeCorners;
+  /// The distribution items with a warning, as each randomize() call prepares
+  /// the constraints again.
+  llvm::DenseSet<mlir::Location> warnedDistributionItems;
 
   // Driver actors and SDF delay cells.
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<mlir::Attribute>>

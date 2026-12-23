@@ -560,7 +560,7 @@ bool DesignPreparation::freezeScopeRandomizeContract(
                     isRandomConstraintSystemFunction(
                         expression.getCalleeName()));
           },
-          resolveScopeFunction))) {
+          resolveScopeFunction, warnedDistributionItems))) {
     invalid = true;
     return true;
   }
@@ -4186,7 +4186,7 @@ bool DesignPreparation::freezeRandomizeContract(
                      isRandomArrayReductionMethod(expression.getCalleeName()) ||
                      expression.getCalleeName() == "index"));
           },
-          resolveConstraintFunction,
+          resolveConstraintFunction, warnedDistributionItems,
           [&](Operation *root) {
             randomValueOwner = getNestedConstraintOwner(root);
           }))) {

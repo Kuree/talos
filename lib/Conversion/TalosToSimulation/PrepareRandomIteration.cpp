@@ -10,12 +10,15 @@
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSwitch.h"
+#include "llvm/Support/Format.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <string>
 
@@ -733,8 +736,68 @@ evaluateRealDistItem(Operation *item, ReferencedConstant referencedConstant) {
                    std::max(*low - step, *low + step));
 }
 
+/// Whether a finite shortreal value is in the range from `low` to `high`.
+static bool containsShortReal(double low, double high) {
+  constexpr double largest = std::numeric_limits<float>::max();
+  if (low > largest || high < -largest)
+    return false;
+  float first = static_cast<float>(std::max(low, -largest));
+  if (first < low)
+    first = std::nextafter(first, std::numeric_limits<float>::infinity());
+  return first <= high;
+}
+
+/// The shortest decimal number that reads back as `value`.
+static std::string spellReal(double value) {
+  std::string text;
+  for (int digits = 6; digits <= 17; ++digits) {
+    text.clear();
+    llvm::raw_string_ostream(text) << llvm::format("%.*g", digits, value);
+    double read;
+    if (llvm::to_float(text, read) && read == value)
+      break;
+  }
+  return text;
+}
+
+/// Warn about an item that no value of the shortreal `value` can equal, as the
+/// comparison converts the value to real (11.3.1).
+static void warnUnreachableItem(Operation *value, Operation *item, double low,
+                                double high,
+                                llvm::DenseSet<Location> &warnedItems) {
+  while (auto conversion =
+             dyn_cast<semantic::SVConversionExpressionOp>(value)) {
+    SmallVector<Operation *> children = getChildren(conversion);
+    auto type = conversion->getAttrOfType<TypeAttr>("semantic_type");
+    if (children.size() != 1 || !type ||
+        !isa<semantic::RealType, semantic::RealtimeType>(type.getValue()))
+      return;
+    value = children.front();
+  }
+  auto type = value->getAttrOfType<TypeAttr>("semantic_type");
+  if (!type || !isa<semantic::ShortRealType>(type.getValue()) || low > high ||
+      containsShortReal(low, high) ||
+      !warnedItems.insert(getSemanticLocation(item)).second)
+    return;
+  InFlightDiagnostic warning = emitWarning(getSemanticLocation(item));
+  if (low != high) {
+    warning << "this item of the distribution never occurs, as no shortreal "
+               "value is from "
+            << spellReal(low) << " to " << spellReal(high);
+    return;
+  }
+  std::string text = spellReal(low);
+  warning << "the item " << text
+          << " of the distribution never occurs, as no shortreal value equals "
+             "the real value "
+          << text;
+  if (std::abs(low) <= std::numeric_limits<float>::max())
+    warning << "; shortreal'(" << text << ") is the nearest one";
+}
+
 LogicalResult indexRealDistributions(ArrayRef<Operation *> roots,
                                      ReferencedConstant referencedConstant,
+                                     llvm::DenseSet<Location> &warnedItems,
                                      Builder &builder) {
   SmallVector<semantic::SVDistExpressionOp> distributions;
   for (Operation *root : roots)
@@ -799,10 +862,13 @@ LogicalResult indexRealDistributions(ArrayRef<Operation *> roots,
                "with the :/ operator";
         return failure();
       }
+      auto itemBounds = evaluateRealDistItem(item, referencedConstant);
+      if (itemBounds)
+        warnUnreachableItem(children.front(), item, itemBounds->first,
+                            itemBounds->second, warnedItems);
       // One item takes every value, whatever its bounds are.
       if (items.size() == 1 && !dist.getHasDefaultWeight())
         break;
-      auto itemBounds = evaluateRealDistItem(item, referencedConstant);
       if (!itemBounds) {
         emitError(getSemanticLocation(item))
             << "the items of the distribution of a real value must be "
