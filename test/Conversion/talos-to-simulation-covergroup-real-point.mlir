@@ -8,7 +8,8 @@
 
 // IEEE 1800-2023 adds real-valued coverpoints.  Keep samples and option
 // values typed as f64 through preparation; the schema represents exact
-// values, simple ranges, and the two tolerance forms as real intervals.
+// values and ranges as real intervals. A tolerance range is evaluated to its
+// two bounds (11.4.13), so it is the same as a simple one.
 // SIM: simulation.covergroup.create {{.*}} payloads[{{.*}}] argument_count 0 formal_ids [] expression_ids [{{.*}}] : (f64
 // SIM: simulation.covergroup.sample {{.*}} values[{{.*}}] ids [{{.*}}] : (!simulation.context, !simulation.covergroup_handle<{{.*}}>, f64, !simulation.logic<1>) -> ()
 // SCHEMA-DAG: functional_expression id=[[SAMPLE:[1-9][0-9]*]] owner=[[ITEM:[1-9][0-9]*]] owner_kind=2 role=2 result_kind=3 width=0 signedness=3 {{.*}} phase=2
@@ -16,8 +17,8 @@
 // SCHEMA-DAG: functional_value_atom set=[[EXACT_SET:[1-9][0-9]*]] ordinal=0 kind=3 flags=3 lower_expression=[[EXACT:[1-9][0-9]*]] upper_expression=0
 // SCHEMA-DAG: functional_expression id=[[EXACT]] owner=[[EXACT_SET]] owner_kind=5 role=14 result_kind=3 width=0 signedness=3
 // SCHEMA-DAG: functional_value_atom set={{[1-9][0-9]*}} ordinal=0 kind=3 flags=67 lower_expression={{[1-9][0-9]*}} upper_expression={{[1-9][0-9]*}}
-// SCHEMA-DAG: functional_value_atom set={{[1-9][0-9]*}} ordinal=0 kind=3 flags=71 lower_expression={{[1-9][0-9]*}} upper_expression={{[1-9][0-9]*}}
-// SCHEMA-DAG: functional_value_atom set={{[1-9][0-9]*}} ordinal=0 kind=3 flags=75 lower_expression={{[1-9][0-9]*}} upper_expression={{[1-9][0-9]*}}
+// SCHEMA-DAG: functional_value_atom set={{[1-9][0-9]*}} ordinal=0 kind=3 flags=67 lower_expression={{[1-9][0-9]*}} upper_expression={{[1-9][0-9]*}}
+// SCHEMA-DAG: functional_value_atom set={{[1-9][0-9]*}} ordinal=0 kind=3 flags=67 lower_expression={{[1-9][0-9]*}} upper_expression={{[1-9][0-9]*}}
 // SCHEMA-DAG: functional_value_atom set={{[1-9][0-9]*}} ordinal=0 kind=3 flags=83 lower_expression=0 upper_expression={{[1-9][0-9]*}}
 // SCHEMA-DAG: functional_value_atom set={{[1-9][0-9]*}} ordinal=0 kind=3 flags=99 lower_expression={{[1-9][0-9]*}} upper_expression=0
 // SCHEMA-DAG: functional_bin id=[[OPEN:[1-9][0-9]*]] {{.*}} name=open

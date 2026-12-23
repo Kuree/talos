@@ -2337,24 +2337,31 @@ FailureOr<Value> UnitLowering::compareFloatMember(
 FailureOr<std::pair<Value, Value>>
 UnitLowering::lowerToleranceBounds(semantic::SVValueRangeExpressionOp range,
                                    Location location) {
-  // IEEE 1800-2023 11.4.13: [A +/- B] spans A -/+ type(A)'(B), and [A +%- B]
-  // spans A -/+ type(A)'(A*B/100.0). An integral A truncates a real
-  // tolerance instead of rounding it.
   SmallVector<Operation *> endpoints = getChildren(range);
   if (endpoints.size() != 2) {
     emitError(location) << "malformed inside range inventory";
     return failure();
   }
-  FailureOr<Type> centerType = getNormalizedSemanticType(endpoints[0]);
-  FailureOr<Value> center = lowerExpression(endpoints[0]);
-  FailureOr<Value> tolerance = lowerExpression(endpoints[1]);
+  return lowerToleranceBounds(endpoints[0], endpoints[1], range.getRangeKind(),
+                              location);
+}
+
+FailureOr<std::pair<Value, Value>> UnitLowering::lowerToleranceBounds(
+    Operation *centerNode, Operation *toleranceNode,
+    semantic::SVValueRangeKind kind, Location location) {
+  // IEEE 1800-2023 11.4.13: [A +/- B] spans A -/+ type(A)'(B), and [A +%- B]
+  // spans A -/+ type(A)'(A*B/100.0). An integral A truncates a real
+  // tolerance instead of rounding it.
+  FailureOr<Type> centerType = getNormalizedSemanticType(centerNode);
+  FailureOr<Value> center = lowerExpression(centerNode);
+  FailureOr<Value> tolerance = lowerExpression(toleranceNode);
   if (failed(centerType) || failed(center) || failed(tolerance))
     return failure();
-  bool centerSigned = isSignedNode(endpoints[0]);
+  bool centerSigned = isSignedNode(centerNode);
   Value amount = *tolerance;
-  bool amountSigned = isSignedNode(endpoints[1]);
+  bool amountSigned = isSignedNode(toleranceNode);
   Type f64 = builder.getF64Type();
-  if (range.getRangeKind() == semantic::SVValueRangeKind::RelativeTolerance) {
+  if (kind == semantic::SVValueRangeKind::RelativeTolerance) {
     FailureOr<Value> realCenter = convert(*center, f64, centerSigned, location);
     FailureOr<Value> percent = convert(amount, f64, amountSigned, location);
     if (failed(realCenter) || failed(percent))
@@ -2395,6 +2402,69 @@ UnitLowering::lowerToleranceBounds(semantic::SVValueRangeExpressionOp range,
   return std::pair<Value, Value>(
       arith::SubIOp::create(builder, location, *base, *offset),
       arith::AddIOp::create(builder, location, *base, *offset));
+}
+
+FailureOr<std::pair<Value, Value>>
+UnitLowering::lowerCoverageToleranceBounds(Operation *centerNode,
+                                           Operation *toleranceNode,
+                                           semantic::SVValueRangeKind kind) {
+  Location location = getSemanticLocation(centerNode);
+  FailureOr<std::pair<Value, Value>> bounds =
+      lowerToleranceBounds(centerNode, toleranceNode, kind, location);
+  if (failed(bounds))
+    return failure();
+  auto [low, high] = *bounds;
+  Value descending;
+  if (isa<FloatType>(low.getType())) {
+    descending = arith::CmpFOp::create(builder, location,
+                                       arith::CmpFPredicate::OLT, high, low);
+  } else {
+    unsigned width = *sim::getPackedWidth(low.getType());
+    auto integer = builder.getIntegerType(width);
+    if (isa<IntegerType>(low.getType())) {
+      // Two-state execution keeps the unknown bits a bound spells. The A*B of
+      // a relative tolerance is real, where an X or Z bit of B reads as zero.
+      bool unknown = false;
+      for (Operation *operand : {centerNode, toleranceNode}) {
+        if (operand == toleranceNode &&
+            kind == semantic::SVValueRangeKind::RelativeTolerance)
+          continue;
+        FailureOr<Type> type = getNormalizedSemanticType(operand);
+        if (failed(type))
+          return failure();
+        std::optional<unsigned> operandWidth = sim::getPackedWidth(*type);
+        if (!operandWidth)
+          continue;
+        FailureOr<std::optional<TwoStatePattern>> pattern =
+            getTwoStatePattern(operand, *operandWidth);
+        if (failed(pattern))
+          return failure();
+        unknown |= pattern->has_value();
+      }
+      if (unknown) {
+        Value bound = sim::SimLogicConstantOp::create(
+            builder, location,
+            sim::LogicType::get(function.getContext(), width),
+            builder.getIntegerAttr(integer, APInt::getZero(width)),
+            builder.getIntegerAttr(integer, APInt::getAllOnes(width)));
+        return std::pair<Value, Value>(bound, bound);
+      }
+    }
+    // Bounds with unknown bits are X as a whole, so their order is irrelevant.
+    auto bits = [&](Value bound) -> Value {
+      if (isa<IntegerType>(bound.getType()))
+        return bound;
+      return sim::SimLogicToBitsOp::create(builder, location, integer, bound);
+    };
+    descending = arith::CmpIOp::create(builder, location,
+                                       isSignedNode(centerNode)
+                                           ? arith::CmpIPredicate::slt
+                                           : arith::CmpIPredicate::ult,
+                                       bits(high), bits(low));
+  }
+  return std::pair<Value, Value>(
+      arith::SelectOp::create(builder, location, descending, high, low),
+      arith::SelectOp::create(builder, location, descending, low, high));
 }
 
 FailureOr<std::optional<Value>> lowerTwoStatePatternComparison(

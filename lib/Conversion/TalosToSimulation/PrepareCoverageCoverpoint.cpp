@@ -396,13 +396,9 @@ void CoveragePreparation::prepareCoverpoint(
                       .getZExtValue();
             }
             if (upper && !upperUnbounded) {
-              if (failed(addFunctionalExpression(
-                      upper, stepValueSetID,
-                      coverage::FunctionalExpressionOwnerKind::ValueSet,
-                      coverage::FunctionalExpressionRole::ValueAtomUpper,
-                      coverage::FunctionalExpressionEvaluationPhase::
-                          Constructor,
-                      atomOrdinal, 0))) {
+              if (failed(addFunctionalUpperBound(
+                      cast<ir::SVValueRangeExpressionOp>(value), lower, upper,
+                      stepValueSetID, atomOrdinal))) {
                 bin.emitError("cannot inventory a transition range bound");
                 signalPassFailure();
                 return;
@@ -620,9 +616,13 @@ void CoveragePreparation::prepareCoverpoint(
             signalPassFailure();
             return;
           }
+          const bool isTolerance =
+              valueRange &&
+              valueRange.getRangeKind() != ir::SVValueRangeKind::Simple;
           lower = peelFunctionalValueCast(
               lower, pointBitWidth,
-              succeeded(normalizedPointType) ? *normalizedPointType : Type{});
+              succeeded(normalizedPointType) ? *normalizedPointType : Type{},
+              isTolerance);
           if (upper)
             upper = peelFunctionalValueCast(
                 upper, pointBitWidth,
@@ -636,15 +636,8 @@ void CoveragePreparation::prepareCoverpoint(
                           : coverage::FunctionalValueAtomKind::IntegralValue;
           atom.flags = coverage::FunctionalValueAtomLowerInclusive |
                        coverage::FunctionalValueAtomUpperInclusive;
-          if (pointIsReal && valueRange) {
+          if (pointIsReal && valueRange)
             atom.flags |= coverage::FunctionalValueAtomRealRange;
-            if (valueRange.getRangeKind() ==
-                ir::SVValueRangeKind::AbsoluteTolerance)
-              atom.flags |= coverage::FunctionalValueAtomAbsoluteTolerance;
-            else if (valueRange.getRangeKind() ==
-                     ir::SVValueRangeKind::RelativeTolerance)
-              atom.flags |= coverage::FunctionalValueAtomRelativeTolerance;
-          }
           if (lowerUnbounded)
             atom.flags |= coverage::FunctionalValueAtomLowerUnbounded;
           if (upperUnbounded)
@@ -667,12 +660,8 @@ void CoveragePreparation::prepareCoverpoint(
                                        .getZExtValue();
           }
           if (upper && !upperUnbounded) {
-            if (failed(addFunctionalExpression(
-                    upper, valueSetID,
-                    coverage::FunctionalExpressionOwnerKind::ValueSet,
-                    coverage::FunctionalExpressionRole::ValueAtomUpper,
-                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
-                    atomOrdinal, 0))) {
+            if (failed(addFunctionalUpperBound(valueRange, lower, upper,
+                                               valueSetID, atomOrdinal))) {
               bin.emitError("cannot inventory a functional bin range bound");
               signalPassFailure();
               return;

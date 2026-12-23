@@ -102,8 +102,8 @@ static void appendFunctionalSemantics(llvm::raw_ostream &stream,
 } // namespace
 
 Operation *peelFunctionalValueCast(Operation *expression,
-                                   uint64_t effectiveWidth,
-                                   Type effectiveType) {
+                                   uint64_t effectiveWidth, Type effectiveType,
+                                   bool isToleranceCenter) {
   const bool pointIsReal =
       effectiveType && isa<Float32Type, Float64Type>(effectiveType);
 
@@ -128,8 +128,12 @@ Operation *peelFunctionalValueCast(Operation *expression,
     return children.front();
   if (pointIsReal && succeeded(normalized) && *normalized == effectiveType) {
     auto source = simlowering::getNormalizedSemanticType(children.front());
-    if (succeeded(source) && (isa<Float32Type, Float64Type>(*source) ||
-                              sim::getPackedWidth(*source)))
+    // The tolerance takes the type of the first operand (11.4.13), so the cast
+    // of an integral one to a real type comes first: it has no loss to report,
+    // and [5+/-0.5] keeps its tolerance as it does in an inside expression.
+    if (succeeded(source) &&
+        (isa<Float32Type, Float64Type>(*source) ||
+         (!isToleranceCenter && sim::getPackedWidth(*source))))
       return children.front();
   }
   return expression;
@@ -411,6 +415,35 @@ LogicalResult CoveragePreparation::addFunctionalExpression(
       expression, IntegerAttr::get(IntegerType::get(&getContext(), 32),
                                    static_cast<uint32_t>(descriptor.role)));
   return success();
+}
+
+LogicalResult CoveragePreparation::addFunctionalUpperBound(
+    ir::SVValueRangeExpressionOp range, Operation *lower, Operation *upper,
+    uint64_t valueSet, uint32_t atomOrdinal) {
+  std::optional<coverage::FunctionalExpressionResultKind> resultKind;
+  std::optional<uint32_t> bitWidth;
+  std::optional<coverage::CoverageSignedness> signedness;
+  if (range.getRangeKind() != ir::SVValueRangeKind::Simple) {
+    resultKind = static_cast<coverage::FunctionalExpressionResultKind>(
+        cov::get<cov::FunctionalExpressionKind>(lower)
+            .getValue()
+            .getZExtValue());
+    if (*resultKind == coverage::FunctionalExpressionResultKind::Integral) {
+      bitWidth = static_cast<uint32_t>(
+          cov::get<cov::FunctionalExpressionBitWidth>(lower)
+              .getValue()
+              .getZExtValue());
+      signedness = static_cast<coverage::CoverageSignedness>(
+          cov::get<cov::FunctionalExpressionSignedness>(lower)
+              .getValue()
+              .getZExtValue());
+    }
+  }
+  return addFunctionalExpression(
+      upper, valueSet, coverage::FunctionalExpressionOwnerKind::ValueSet,
+      coverage::FunctionalExpressionRole::ValueAtomUpper,
+      coverage::FunctionalExpressionEvaluationPhase::Constructor, atomOrdinal,
+      0, resultKind, bitWidth, signedness);
 }
 
 LogicalResult CoveragePreparation::addFunctionalOption(

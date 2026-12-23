@@ -888,21 +888,14 @@ Status DatabaseValidator::checkValueSets() {
       constexpr uint32_t definitionAtomFlags =
           FunctionalValueAtomLowerInclusive |
           FunctionalValueAtomUpperInclusive |
-          FunctionalValueAtomAbsoluteTolerance |
-          FunctionalValueAtomRelativeTolerance |
           FunctionalValueAtomLowerUnbounded |
           FunctionalValueAtomUpperUnbounded | FunctionalValueAtomRealRange;
-      const uint32_t toleranceFlags =
-          atom.flags & (FunctionalValueAtomAbsoluteTolerance |
-                        FunctionalValueAtomRelativeTolerance);
       const uint32_t integralAtomFlags = FunctionalValueAtomLowerInclusive |
                                          FunctionalValueAtomUpperInclusive |
                                          unboundedFlags;
       if (atom.valueSet != set.id || atom.ordinal != atomIndex ||
           !knownValueAtomKind(atomKind) ||
           (atom.flags & ~definitionAtomFlags) != 0 ||
-          toleranceFlags == (FunctionalValueAtomAbsoluteTolerance |
-                             FunctionalValueAtomRelativeTolerance) ||
           unboundedFlags == (FunctionalValueAtomLowerUnbounded |
                              FunctionalValueAtomUpperUnbounded) ||
           ((unboundedFlags & FunctionalValueAtomLowerUnbounded) &&
@@ -914,16 +907,13 @@ Status DatabaseValidator::checkValueSets() {
                         db.functionalValueLimbs.size()) ||
           (integralAtom != (set.kind == FunctionalValueSetKind::Integral)) ||
           (integralAtom && atom.flags != integralAtomFlags) ||
-          (toleranceFlags &&
-           (integralAtom || !deferredAtom || !atom.lowerExpression ||
-            !atom.upperExpression || unboundedFlags)) ||
           ((atom.flags & FunctionalValueAtomRealRange) && integralAtom) ||
           (!integralAtom && !(atom.flags & FunctionalValueAtomRealRange) &&
-           (toleranceFlags || unboundedFlags || atom.upperExpression ||
+           (unboundedFlags || atom.upperExpression ||
             (!deferredAtom &&
              decodeReal(atom.realLowBits) != decodeReal(atom.realHighBits)))) ||
           (unboundedFlags &&
-           (!deferredAtom || toleranceFlags ||
+           (!deferredAtom ||
             (integralAtom &&
              atom.kind != FunctionalValueAtomKind::IntegralRange) ||
             ((unboundedFlags & FunctionalValueAtomLowerUnbounded) &&

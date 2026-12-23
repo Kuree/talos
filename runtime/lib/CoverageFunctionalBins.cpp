@@ -639,18 +639,6 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
                          stderr);
               continue;
             }
-            const uint32_t toleranceFlags =
-                atom.flags & (FunctionalValueAtomAbsoluteTolerance |
-                              FunctionalValueAtomRelativeTolerance);
-            if (toleranceFlags) {
-              double delta = highValue;
-              if (toleranceFlags & FunctionalValueAtomRelativeTolerance)
-                delta = lowValue * delta / 100.0;
-              highValue = lowValue + delta;
-              lowValue -= delta;
-              if (highValue < lowValue)
-                std::swap(lowValue, highValue);
-            }
             if ((!lowerUnbounded && !std::isfinite(lowValue)) ||
                 (!upperUnbounded && !std::isfinite(highValue)) ||
                 (!lowerUnbounded && !upperUnbounded && lowValue > highValue))

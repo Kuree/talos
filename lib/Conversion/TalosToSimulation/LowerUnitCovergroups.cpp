@@ -46,6 +46,27 @@ Value captureObserverScalar(Value value, OpBuilder &builder, Location location,
         value);
   return entry->second;
 }
+
+// The tolerance range that has \p expression as an operand, looking through
+// the casts of the operands to the type of the coverpoint.
+semantic::SVValueRangeExpressionOp
+getCoverageToleranceRange(Operation *expression) {
+  auto role = cov::get<cov::FunctionalExpressionRole>(expression);
+  if (!role || !llvm::is_contained(
+                   {static_cast<uint64_t>(
+                        coverage::FunctionalExpressionRole::ValueAtomLower),
+                    static_cast<uint64_t>(
+                        coverage::FunctionalExpressionRole::ValueAtomUpper)},
+                   role.getValue().getZExtValue()))
+    return {};
+  Operation *parent = expression->getParentOp();
+  while (isa_and_nonnull<semantic::SVConversionExpressionOp>(parent))
+    parent = parent->getParentOp();
+  auto range = dyn_cast_or_null<semantic::SVValueRangeExpressionOp>(parent);
+  return range && range.getRangeKind() != semantic::SVValueRangeKind::Simple
+             ? range
+             : semantic::SVValueRangeExpressionOp{};
+}
 } // namespace
 
 semantic::SVCovergroupTypeOp
@@ -932,7 +953,10 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
   SmallVector<std::pair<size_t, size_t>> crossPredicates;
   std::optional<std::pair<uint32_t, uint32_t>> previousPosition;
   llvm::DenseSet<uint64_t> seenExpressionIDs;
-  for (size_t index : getCoverageOrder(llvm::ArrayRef(expressionKeys))) {
+  auto expressionOrder = getCoverageOrder(llvm::ArrayRef(expressionKeys));
+  // The upper bound of the tolerance range whose lower bound came last.
+  Value toleranceUpperBound;
+  for (auto [orderIndex, index] : llvm::enumerate(expressionOrder)) {
     const ConstructorExpression &entry = constructorExpressions[index];
     Operation *expression = entry.expression;
     const std::pair position{entry.phase, entry.ordinal};
@@ -1045,10 +1069,36 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
       }
     });
 
-    FailureOr<Value> lowered = lowerExpression(expression);
-    if (failed(lowered))
-      return failure();
-    Value value = *lowered;
+    semantic::SVValueRangeExpressionOp toleranceRange =
+        entry.candidates.empty() ? getCoverageToleranceRange(expression)
+                                 : semantic::SVValueRangeExpressionOp{};
+    Value value;
+    if (toleranceRange && toleranceUpperBound) {
+      value = std::exchange(toleranceUpperBound, Value{});
+    } else if (toleranceRange) {
+      // The upper bound directly follows the lower one, and each operand is
+      // evaluated once.
+      Operation *tolerance =
+          orderIndex + 1 < expressionOrder.size()
+              ? constructorExpressions[expressionOrder[orderIndex + 1]]
+                    .expression
+              : nullptr;
+      if (!tolerance ||
+          getCoverageToleranceRange(tolerance) != toleranceRange) {
+        expression->emitError("coverage tolerance range has no upper bound");
+        return failure();
+      }
+      FailureOr<std::pair<Value, Value>> bounds = lowerCoverageToleranceBounds(
+          expression, tolerance, toleranceRange.getRangeKind());
+      if (failed(bounds))
+        return failure();
+      std::tie(value, toleranceUpperBound) = *bounds;
+    } else {
+      FailureOr<Value> lowered = lowerExpression(expression);
+      if (failed(lowered))
+        return failure();
+      value = *lowered;
+    }
     if (!entry.candidates.empty()) {
       FailureOr<Value> predicate =
           truthValue(value, getSemanticLocation(expression));
@@ -1093,7 +1143,7 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
       // (IEEE 1800-2023 19.5.4, 19.5.7).
       auto role = cov::get<cov::FunctionalExpressionRole>(expression);
       auto scalarType = dyn_cast<IntegerType>((*scalar).getType());
-      if (scalarType && role &&
+      if (scalarType && role && !toleranceRange &&
           native::has<native::TwoState>(
               function->getParentOfType<ModuleOp>()) &&
           llvm::is_contained(

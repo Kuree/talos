@@ -1065,8 +1065,11 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
                                 "one bounded endpoint");
             return failure();
           }
+          const bool isTolerance =
+              valueRange &&
+              valueRange.getRangeKind() != ir::SVValueRangeKind::Simple;
           lower = peelFunctionalValueCast(lower, selected.set.bitWidth,
-                                          *normalized);
+                                          *normalized, isTolerance);
           if (upper)
             upper = peelFunctionalValueCast(upper, selected.set.bitWidth,
                                             *normalized);
@@ -1103,12 +1106,8 @@ void CoveragePreparation::prepareCross(ir::SVCoverCrossSymbolOp cross) {
                                        .getZExtValue();
           }
           if (upper && !upperUnbounded) {
-            if (failed(addFunctionalExpression(
-                    upper, valueSetID,
-                    coverage::FunctionalExpressionOwnerKind::ValueSet,
-                    coverage::FunctionalExpressionRole::ValueAtomUpper,
-                    coverage::FunctionalExpressionEvaluationPhase::Constructor,
-                    atomOrdinal, 0))) {
+            if (failed(addFunctionalUpperBound(valueRange, lower, upper,
+                                               valueSetID, atomOrdinal))) {
               condition.emitError("cannot inventory binsof intersect range");
               return failure();
             }

@@ -162,10 +162,13 @@ bool isExecutableStatement(mlir::Operation *operation);
 /// The operand of `expression` when it is the implicit cast of a bins or
 /// intersect range endpoint to the effective coverpoint type (IEEE 1800-2023
 /// 19.5.7): to a packed type of `effectiveWidth` bits, or to the real
-/// `effectiveType` from a real or packed operand; else `expression`.
+/// `effectiveType` from a real or packed operand; else `expression`. The first
+/// operand of a tolerance range keeps the cast of an integral value to a real
+/// type.
 mlir::Operation *peelFunctionalValueCast(mlir::Operation *expression,
                                          uint64_t effectiveWidth,
-                                         mlir::Type effectiveType);
+                                         mlir::Type effectiveType,
+                                         bool isToleranceCenter = false);
 
 /// The digest of `operation`'s semantics: the names and attributes of it and
 /// its nested operations, without ids, symbol names, source ranges and
@@ -413,6 +416,14 @@ private:
       std::optional<coverage::CoverageSignedness> forcedSignedness =
           std::nullopt,
       uint32_t expressionFlags = 0);
+
+  // The addition of the upper bound of a value range, after its lower bound.
+  // The bounds of a tolerance range both have the type of its first operand
+  // (IEEE 1800-2023 11.4.13).
+  mlir::LogicalResult
+  addFunctionalUpperBound(ir::SVValueRangeExpressionOp range,
+                          mlir::Operation *lower, mlir::Operation *upper,
+                          uint64_t valueSet, uint32_t atomOrdinal);
 
   // The addition of a covergroup option to the schema, with its typed plan and
   // the expression of its value.

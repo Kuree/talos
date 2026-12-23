@@ -246,14 +246,8 @@ struct FunctionalValueAtom {
 
 inline constexpr uint32_t FunctionalValueAtomLowerInclusive = uint32_t{1} << 0;
 inline constexpr uint32_t FunctionalValueAtomUpperInclusive = uint32_t{1} << 1;
-/// The unresolved real interval stores a center in lowerExpression and an
-/// absolute or percentage tolerance in upperExpression.  Resolution expands
-/// the pair to ordinary inclusive endpoints and clears these definition-only
-/// flags before persisting the resolved schema.
-inline constexpr uint32_t FunctionalValueAtomAbsoluteTolerance = uint32_t{1}
-                                                                 << 2;
-inline constexpr uint32_t FunctionalValueAtomRelativeTolerance = uint32_t{1}
-                                                                 << 3;
+/// Bits 2 and 3 are unused: the compiler evaluates a tolerance range to its
+/// ordinary inclusive endpoints.
 /// IEEE 1800 permits `$` as either endpoint of a covergroup value range.  An
 /// unresolved integral range omits the corresponding expression and is
 /// materialized to the effective type limit when an instance is constructed;

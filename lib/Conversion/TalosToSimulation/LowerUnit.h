@@ -515,6 +515,18 @@ private:
   ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
   lowerToleranceBounds(semantic::SVValueRangeExpressionOp range,
                        ::mlir::Location location);
+  /// The same bounds for the operands of a tolerance range of \p kind.
+  ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
+  lowerToleranceBounds(::mlir::Operation *centerNode,
+                       ::mlir::Operation *toleranceNode,
+                       semantic::SVValueRangeKind kind,
+                       ::mlir::Location location);
+  /// The bounds of a covergroup tolerance range in ascending order. An X or Z
+  /// bit in either operand makes both bounds X, in two-state execution too.
+  ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
+  lowerCoverageToleranceBounds(::mlir::Operation *centerNode,
+                               ::mlir::Operation *toleranceNode,
+                               semantic::SVValueRangeKind kind);
   ::mlir::FailureOr<::mlir::Value> lowerCall(semantic::SVCallExpressionOp op);
   /// Returns the variable expression an output or inout actual names, looking
   /// through the importer's `actual = <empty argument>` copy-out form.
