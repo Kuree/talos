@@ -301,6 +301,19 @@ bool owesComputedEvaluation(talos_rt_context *context,
 
 } // namespace
 
+void talos_rt_carry_cancellers_to_finals_unlocked(
+    talos_rt_context *context) noexcept {
+  for (ScheduledDesignTask &task : context->scheduledDesignTasks) {
+    if (!task.prioritySignal || !task.signalTriggered || task.phase != 0)
+      continue;
+    talos_rt_computed_wait_record_v1 *wait = currentComputedWait(task);
+    if (!wait || !computedWaitCancelsAttempts(*wait))
+      continue;
+    task.phase = 1;
+    task.urgent = true;
+  }
+}
+
 bool talos_rt_evaluate_design_clock_condition_unlocked(
     talos_rt_context *context, uint64_t taskID, uint64_t codeUnitID,
     const talos_rt_computed_capture_v1 *captures, uint32_t captureCount,

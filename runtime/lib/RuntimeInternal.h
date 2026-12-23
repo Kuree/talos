@@ -5442,6 +5442,10 @@ void talos_rt_promote_post_observed_resumptions_unlocked(
 // 1800-2023 14.13, 4.4.2.5). Returns whether there was any.
 bool talos_rt_promote_observed_end_unlocked(talos_rt_context *context,
                                             uint64_t selected);
+// The part of enterFinalPhaseUnlocked that concerns design tasks: moves the
+// woken cancellers of assertion attempts to the final phase.
+void talos_rt_carry_cancellers_to_finals_unlocked(
+    talos_rt_context *context) noexcept;
 bool talos_rt_promote_observed_end_design_tasks_unlocked(
     talos_rt_context *context, uint64_t selected);
 enum class PostObservedPromotion { Stale, Waiting, Promoted };

@@ -1,5 +1,6 @@
 //===- Process.cpp - Shared native/bytecode process instances ------------===//
 
+#include "ComputedWaits.h"
 #include "DesignBytecodeImage.h"
 #include "DesignBytecodeNets.h"
 #include "OwnerRevocation.h"
@@ -4604,6 +4605,35 @@ midSimulationStatusUnlocked(const talos_rt_context *context) noexcept {
              : TALOS_RT_OK;
 }
 
+/// An attempt of a concurrent assertion is disabled if its disable condition
+/// is true at any time up to its end, inclusive (IEEE 1800-2023 16.12), and one
+/// that is still pending ends with the simulation. A canceller that the time
+/// step of $finish woke thus still runs, before the attempts are reported as
+/// unfinished. It is the only process of the normal phase that does.
+static void
+carryCancellersToFinalsUnlocked(talos_rt_context *context) noexcept {
+  if (!context->prioritySignalPending)
+    return;
+  for (ScheduledProcess &process : context->scheduledProcesses) {
+    if (!process.instance || !process.prioritySignal ||
+        !process.signalTriggered || process.phase != 0)
+      continue;
+    talos_rt_computed_wait_record_v1 *wait = computedWait(process);
+    if (!wait || !computedWaitCancelsAttempts(*wait))
+      continue;
+    TALOS_RT_TRY { context->dormantNativeFinals.insert(process.token); }
+    TALOS_RT_CATCH(const std::bad_alloc &) {
+      context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+      return;
+    }
+    process.phase = 1;
+    process.urgent = true;
+  }
+  talos_rt_carry_cancellers_to_finals_unlocked(context);
+  if (++context->schedulerSelectionGeneration == 0)
+    context->schedulerSelectionGeneration = 1;
+}
+
 void enterFinalPhaseUnlocked(talos_rt_context *context) noexcept {
   if (context->vpiState)
     talos_rt_vpi_termination_reached(context);
@@ -4613,8 +4643,9 @@ void enterFinalPhaseUnlocked(talos_rt_context *context) noexcept {
           TALOS_RT_OK)
     return;
   if (!context->schedulerRunningFinals) {
-    // No normal-phase activation may run after this point. All final starts
-    // were indexed at registration, so switching phases needs no allocation.
+    carryCancellersToFinalsUnlocked(context);
+    // No other normal-phase activation may run after this point. All final
+    // starts were indexed at registration.
     std::swap(context->nativePollCandidates, context->dormantNativeFinals);
     context->dormantNativeFinals.clear();
     if (context->nativeReadyPublicationBatch)

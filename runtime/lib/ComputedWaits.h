@@ -124,6 +124,15 @@ computedWaitClauses(talos_rt_computed_wait_record_v1 &wait) {
       &wait, wait.clauses_offset, wait.clause_count);
 }
 
+// Whether the waiter ends the attempts of a concurrent assertion that a disable
+// or abort condition interrupts (IEEE 1800-2023 16.12, 16.12.14).
+inline bool
+computedWaitCancelsAttempts(talos_rt_computed_wait_record_v1 &wait) {
+  talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
+  return clauses && wait.clause_count &&
+         (clauses[0].flags & TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE) != 0;
+}
+
 // Whether the waiter owes the evaluation of a clause.
 inline bool computedWaitOwesEvaluation(talos_rt_computed_wait_record_v1 &wait) {
   talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
