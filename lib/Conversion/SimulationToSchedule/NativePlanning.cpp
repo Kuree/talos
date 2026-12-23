@@ -1118,6 +1118,9 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       // Every runtime-owned input still requires publication, including
       // inputs of actors with no slot in the generated plan.
       for (schedule::ComputeEffectAttr effect : watches) {
+        // The runtime wakes the process itself where an object changes.
+        if (effect.getResource() == schedule::ComputeResourceKind::Object)
+          continue;
         if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
             effect.getDynamic() || effect.getDeferred() ||
             (effect.getResource() != schedule::ComputeResourceKind::Storage &&
@@ -1169,11 +1172,14 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           rankedActiveActors.contains(function) &&
           function.getHomeRegion() == sim::EventRegion::Active &&
           (isa<sim::SimSuspendChangeOp>(wait) ||
-           (any && llvm::all_of(any.getEdges(), [](int32_t edge) {
-             return edge == static_cast<int32_t>(sim::EdgeKind::Change);
-           }))) &&
+           (any && llvm::all_of(any.getEdges(),
+                                [](int32_t edge) {
+                                  return edge == static_cast<int32_t>(
+                                                     sim::EdgeKind::Change);
+                                }))) &&
           llvm::all_of(watches, [](schedule::ComputeEffectAttr watch) {
-            return watch.getTrigger() == schedule::ComputeTriggerKind::Change;
+            return watch.getTrigger() == schedule::ComputeTriggerKind::Change &&
+                   watch.getResource() != schedule::ComputeResourceKind::Object;
           });
       if (!rankedWait)
         continue;

@@ -337,7 +337,8 @@ unsigned specializeSingleProcessQueues(sim::SimDesignOp design) {
       continue;
     for (auto effect :
          fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
-      if (effect.getResource() == schedule::ComputeResourceKind::Unknown &&
+      if ((effect.getResource() == schedule::ComputeResourceKind::Unknown ||
+           effect.getResource() == schedule::ComputeResourceKind::Object) &&
           effect.getTarget() == schedule::ComputeTargetKind::Unknown &&
           (effect.getEffect() == schedule::ComputeEffectKind::Read ||
            effect.getEffect() == schedule::ComputeEffectKind::Write ||

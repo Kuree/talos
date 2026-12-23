@@ -1880,6 +1880,14 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
                                      load.getResult().getType(), *input)
         .getResult();
   }
+  if (auto read = value.getDefiningOp<sim::SimNetReadOp>()) {
+    FailureOr<Value> net = rematerializeManagedInput(read.getNet());
+    if (failed(net))
+      return failure();
+    return sim::SimNetReadOp::create(builder, read.getLoc(),
+                                     read.getResult().getType(), *net)
+        .getResult();
+  }
   if (auto load = value.getDefiningOp<sim::SimArgumentRefLoadOp>()) {
     FailureOr<Value> input = rematerializeManagedInput(load.getReference());
     if (failed(input))

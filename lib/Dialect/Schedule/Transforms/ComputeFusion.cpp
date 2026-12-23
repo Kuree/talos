@@ -2301,9 +2301,10 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
       for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
         if (effect.getEffect() != schedule::ComputeEffectKind::Watch)
           continue;
-        // A named event carries no value (15.5); only an unresolved watch
-        // can reach any variable.
-        if (effect.getResource() == schedule::ComputeResourceKind::Event)
+        // A named event carries no value (15.5), and an object or container is
+        // no variable; only an unresolved watch can reach any variable.
+        if (effect.getResource() == schedule::ComputeResourceKind::Event ||
+            effect.getResource() == schedule::ComputeResourceKind::Object)
           continue;
         if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
             (effect.getResource() != schedule::ComputeResourceKind::Storage &&
@@ -2522,6 +2523,9 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
              })
              .wasInterrupted();
     for (schedule::ComputeEffectAttr watch : watches) {
+      // A watch of an object sees no update of a variable.
+      if (watch.getResource() == schedule::ComputeResourceKind::Object)
+        continue;
       // A watch through a subroutine formal or an unresolved handle can
       // reach any root.
       if (watch.getTarget() != schedule::ComputeTargetKind::Descriptor) {

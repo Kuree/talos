@@ -36,21 +36,21 @@ LogicalResult ComputeEffectAttr::verify(
     return emitError() << "non-descriptor effect has a descriptor value";
   if (target != ComputeTargetKind::Formal && formal != 0)
     return emitError() << "non-formal effect has a formal index";
-  if (resource == ComputeResourceKind::Unknown &&
-      target != ComputeTargetKind::Unknown)
+  // The object or container is known only where the process waits.
+  bool unnamed = resource == ComputeResourceKind::Unknown ||
+                 resource == ComputeResourceKind::Object;
+  if (unnamed && target != ComputeTargetKind::Unknown)
     return emitError() << "unknown effect has a concrete target";
   if (resource == ComputeResourceKind::Local &&
       target != ComputeTargetKind::Local)
     return emitError() << "local effect has a non-local target";
-  if (resource != ComputeResourceKind::Unknown &&
-      resource != ComputeResourceKind::Local &&
+  if (!unnamed && resource != ComputeResourceKind::Local &&
       target != ComputeTargetKind::Descriptor &&
       target != ComputeTargetKind::Formal)
     return emitError() << "concrete effect has no descriptor or formal target";
-  if (resource == ComputeResourceKind::Unknown &&
-      (low != 0 || width != 0 || dynamic))
+  if (unnamed && (low != 0 || width != 0 || dynamic))
     return emitError() << "unknown effect must not claim a concrete range";
-  if (resource != ComputeResourceKind::Unknown && width == 0)
+  if (!unnamed && width == 0)
     return emitError() << "concrete effect has zero width";
   if (width != 0 && low > UINT64_MAX - width)
     return emitError() << "effect packed range overflows";

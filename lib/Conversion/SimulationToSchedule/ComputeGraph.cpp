@@ -366,7 +366,10 @@ void appendEffect(
     bool deferred = false) {
   auto provenance = info.provenance.find(handle);
   if (provenance == info.provenance.end()) {
-    effects.push_back({kind, HandleFact{}, trigger, deferred});
+    HandleFact target;
+    if (isa<sim::ManagedWatchType>(handle.getType()))
+      target.resource = schedule::ComputeResourceKind::Object;
+    effects.push_back({kind, target, trigger, deferred});
     return;
   }
   // Process-local allocations are never shared scheduling resources.

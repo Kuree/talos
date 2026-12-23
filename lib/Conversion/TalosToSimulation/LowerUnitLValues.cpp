@@ -7603,10 +7603,14 @@ UnitLowering::lowerPortConnection(semantic::SVPortConnectionOp op) {
       return failure();
     }
     recordSensitivity(handle);
-    if (auto reference = dyn_cast<sim::RefType>(handle.getType()))
-      return sim::SimRefLoadOp::create(builder, location,
-                                       reference.getElementType(), handle)
-          .getResult();
+    if (auto reference = dyn_cast<sim::RefType>(handle.getType())) {
+      Value value = sim::SimRefLoadOp::create(
+          builder, location, reference.getElementType(), handle);
+      // A dynamic array changes in place, which the variable does not show.
+      if (failed(recordHeldContainersRead(value, location)))
+        return failure();
+      return value;
+    }
     if (auto net = dyn_cast<sim::NetType>(handle.getType()))
       return sim::SimNetReadOp::create(builder, location, net.getElementType(),
                                        handle)
@@ -7643,6 +7647,9 @@ UnitLowering::lowerPortConnection(semantic::SVPortConnectionOp op) {
         convert(source, elementType, sourceSigned, location);
     if (failed(converted))
       return failure();
+    // The port has its own copy of a dynamic array. Sharing the array of the
+    // actual, which changes in place, would hide the change from the module.
+    converted = cloneSequentialValue(*converted, location);
     if (isa<sim::RefType>(destination.getType())) {
       auto store = sim::SimRefStoreOp::create(builder, location, *converted,
                                               destination);

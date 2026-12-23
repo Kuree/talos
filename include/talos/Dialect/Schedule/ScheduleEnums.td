@@ -8,10 +8,14 @@ def SimComputeResourceStorage : I32EnumAttrCase<"Storage", 1, "storage">;
 def SimComputeResourceNet : I32EnumAttrCase<"Net", 2, "net">;
 def SimComputeResourceEvent : I32EnumAttrCase<"Event", 3, "event">;
 def SimComputeResourceLocal : I32EnumAttrCase<"Local", 4, "local">;
+/// A class object or a container, watched through a managed watch. The runtime
+/// wakes the process where it changes, which no store of a variable does.
+def SimComputeResourceObject : I32EnumAttrCase<"Object", 5, "object">;
 def SimComputeResourceKind
     : I32EnumAttr<"ComputeResourceKind", "compute-graph resource kind", [
         SimComputeResourceUnknown, SimComputeResourceStorage,
-        SimComputeResourceNet, SimComputeResourceEvent, SimComputeResourceLocal
+        SimComputeResourceNet, SimComputeResourceEvent, SimComputeResourceLocal,
+        SimComputeResourceObject
       ]> {
   let cppNamespace = "::talos::schedule";
 }
