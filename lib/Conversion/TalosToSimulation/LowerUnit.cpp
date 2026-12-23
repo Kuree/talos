@@ -7636,17 +7636,6 @@ LogicalResult UnitLowering::materializeProceduralAssertionFlushPoints() {
   });
   for (auto [suspension, procedural] : resumptions)
     flushEdge(suspension, 0, procedural);
-  if (externallyDisabledOutermostEnter && proceduralAssertionEpoch) {
-    // IEEE 1800-2023 16.14.6.4 (LRM 31824–31835) flushes pending attempts
-    // when this dynamic outer scope is disabled. Bind the same epoch that
-    // pending attempts consult on maturation to the runtime activation.
-    auto enter = externallyDisabledOutermostEnter;
-    OpBuilder bindBuilder(enter);
-    bindBuilder.setInsertionPointAfter(enter);
-    sim::SimControlBindAssertionEpochOp::create(bindBuilder, enter.getLoc(),
-                                                enter.getControl(),
-                                                proceduralAssertionEpoch);
-  }
   // Such a disable flushes the deferred queue (16.4.4) in a process that only
   // the runtime can observe. Keep these reports on its process queue.
   if (externallyDisabledOutermostEnter)
@@ -7662,21 +7651,13 @@ LogicalResult UnitLowering::materializeProceduralAssertionFlushPoints() {
   return success();
 }
 
-Value UnitLowering::getProceduralAssertionLabelEpoch(StringRef path,
-                                                     Location location) {
-  Value &epoch = proceduralAssertionLabelEpochs[path];
-  if (!epoch) {
-    OpBuilder entryBuilder =
-        OpBuilder::atBlockBegin(&function.getBody().front());
-    Value zero = arith::ConstantOp::create(entryBuilder, location,
-                                           entryBuilder.getI64Type(),
-                                           entryBuilder.getI64IntegerAttr(0));
-    epoch = sim::SimRefAllocOp::create(
-        entryBuilder, location,
-        sim::RefType::get(function.getContext(), entryBuilder.getI64Type()),
-        zero);
-  }
-  return epoch;
+Value UnitLowering::getAssertionEpoch(IntegerAttr storage, Location location) {
+  Block &entry = function.getBody().front();
+  OpBuilder entryBuilder = OpBuilder::atBlockBegin(&entry);
+  return sim::SimContextStorageOp::create(
+      entryBuilder, location,
+      sim::RefType::get(function.getContext(), entryBuilder.getI64Type()),
+      entry.getArgument(0), storage.getValue().getZExtValue());
 }
 
 LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
@@ -7696,7 +7677,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
               ? dyn_cast<semantic::SVConcurrentAssertionStatementOp>(
                     contents.front())
               : semantic::SVConcurrentAssertionStatementOp{};
-      if (path && concurrent && concurrent.getIsProcedural().value_or(false))
+      if (path && concurrent && concurrent.getIsProcedural().value_or(false) &&
+          sim::has<sim::metadata::AssertionEpochStorage>(block))
         proceduralAssertionLabels[concurrent] = path.getValue();
     });
   setCurrent(&function.getBody().front());

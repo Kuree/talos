@@ -365,6 +365,8 @@ using AssertionCoverageReport =
     TalosSimulationDialect::AssertionCoverageReportAttrHelper;
 using DefaultAssertionFailure =
     TalosSimulationDialect::DefaultAssertionFailureAttrHelper;
+using AssertionEpochStorage =
+    TalosSimulationDialect::AssertionEpochStorageAttrHelper;
 using DeferredEpochStorage =
     TalosSimulationDialect::DeferredEpochStorageAttrHelper;
 using ImmediateViolationReport =

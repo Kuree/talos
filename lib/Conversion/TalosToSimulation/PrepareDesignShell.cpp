@@ -802,6 +802,80 @@ void DesignPreparation::buildDesignShell() {
   if (invalid)
     return abort();
   Type i64 = builder.getI64Type();
+  // IEEE 1800-2023 16.14.6.4: a disable of a procedural concurrent assertion
+  // clears its pending instances, and one of the outermost scope of a procedure
+  // clears all of them. Any process may execute it, also after the procedure
+  // has ended, so the disable advances an epoch in design storage; an instance
+  // matures only while the epoch that it was queued with is current.
+  llvm::StringMap<uint64_t> assertionEpochs;
+  llvm::StringSet<> disabledPaths;
+  semanticRoot.walk([&](semantic::SVDisableStatementOp disable) {
+    if (auto path = disable.getTargetPathAttr())
+      disabledPaths.insert(path.getValue());
+  });
+  if (!disabledPaths.empty())
+    semanticRoot.walk(
+        [&](semantic::SVConcurrentAssertionStatementOp assertion) {
+          if (invalid || !assertion.getIsProcedural().value_or(false) ||
+              assertion.getAssertionKind() == semantic::SVAssertionKind::Expect)
+            return;
+          for (Operation *parent = assertion->getParentOp(); parent;
+               parent = parent->getParentOp()) {
+            auto block = dyn_cast<semantic::SVBlockStatementOp>(parent);
+            auto path = block ? block.getBlockPathAttr() : StringAttr{};
+            if (!path || !disabledPaths.contains(path.getValue()))
+              continue;
+            Operation *owner = block->getParentOp();
+            while (isa_and_nonnull<semantic::SVTimedStatementOp>(owner))
+              owner = owner->getParentOp();
+            bool label =
+                assertion->getParentOp() == block && isAssertionLabel(block);
+            if (!label &&
+                !isa_and_nonnull<semantic::SVProceduralBlockSymbolOp>(owner))
+              continue;
+            // A disable in the block itself advances the queue of its
+            // procedure.
+            if (!label &&
+                !sim::has<sim::metadata::ExternalControlTarget>(block))
+              continue;
+            auto [entry, inserted] =
+                assertionEpochs.try_emplace(path.getValue(), 0);
+            if (inserted) {
+              std::string name = (path.getValue() + ".$assertion_epoch").str();
+              if (descriptors.count(name) || nextStorageId == UINT64_MAX) {
+                emitError(getSemanticLocation(block))
+                    << "disabled assertion epoch has no unique storage";
+                invalid = true;
+                return;
+              }
+              DescriptorInfo epoch{DescriptorInfo::Kind::Storage,
+                                   nextStorageId++, getScopeId(block), i64,
+                                   sim::NetResolutionKind::Wire};
+              epoch.rootType = i64;
+              descriptors[name] = epoch;
+              entry->second = epoch.id;
+              sim::SimStorageDeclOp::create(
+                  builder, getSemanticLocation(block), epoch.id, epoch.scopeId,
+                  i64, sim::Lifetime::Design, builder.getStringAttr(name),
+                  builder.getStringAttr("__talos_assertion_epoch"),
+                  schedule::ComputeObservabilityKindAttr{},
+                  sim::VPITypeSemanticsAttr{});
+            }
+            sim::set<sim::metadata::AssertionEpochStorage>(
+                block, builder.getI64IntegerAttr(entry->second));
+          }
+        });
+  if (invalid)
+    return abort();
+  if (!assertionEpochs.empty())
+    semanticRoot.walk([&](semantic::SVDisableStatementOp disable) {
+      auto path = disable.getTargetPathAttr();
+      auto epoch =
+          path ? assertionEpochs.find(path.getValue()) : assertionEpochs.end();
+      if (epoch != assertionEpochs.end())
+        sim::set<sim::metadata::AssertionEpochStorage>(
+            disable, builder.getI64IntegerAttr(epoch->second));
+    });
   for (semantic::SVClassTypeOp classType : classSources)
     for (Operation *member : getChildren(classType)) {
       auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(member);

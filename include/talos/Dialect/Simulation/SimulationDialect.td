@@ -303,6 +303,10 @@ def TalosSimulationDialect : Dialect {
     // deferred assertion flush point (IEEE 1800 16.4.2). On a deferred
     // assertion and on the enqueue of its pending report.
     "::mlir::IntegerAttr":$deferred_epoch_storage,
+    // On a block that a disable names and on that disable: the storage that
+    // the disable advances to clear the pending procedural concurrent
+    // assertions of the block (IEEE 1800-2023 16.14.6.4).
+    "::mlir::IntegerAttr":$assertion_epoch_storage,
     // A unique, unique0 or priority check in a subroutine that $strobe or
     // $monitor arguments call, whose violation is reported when detected.
     "::mlir::UnitAttr":$immediate_violation_report,

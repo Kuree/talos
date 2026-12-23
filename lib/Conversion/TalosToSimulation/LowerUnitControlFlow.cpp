@@ -2013,6 +2013,9 @@ LogicalResult UnitLowering::lowerBlock(semantic::SVBlockStatementOp op) {
       return emitError(location)
              << "procedure has multiple externally disabled outermost scopes";
     externallyDisabledOutermostEnter = enter;
+    // The queue of the procedure uses the epoch that the disable advances.
+    if (auto storage = sim::get<sim::metadata::AssertionEpochStorage>(op))
+      proceduralAssertionEpoch = getAssertionEpoch(storage, location);
   }
   bool resumable = sim::has<sim::metadata::ResumableControlTarget>(op) &&
                    function.getEntryKind() != sim::EntryKind::Function &&
@@ -2080,19 +2083,21 @@ LogicalResult UnitLowering::lowerDisable(semantic::SVDisableStatementOp op) {
   // IEEE 1800-2023 16.4.4: only a disable of a procedure's outermost scope
   // flushes its deferred assertion reports (see Prepare).
   bool outermostScope = sim::has<sim::metadata::OutermostScopeDisable>(op);
-  // IEEE 1800-2023 16.14.6.4: disabling a procedural concurrent assertion
-  // clears its pending instances; its matured attempts are unaffected.
-  if (llvm::is_contained(llvm::make_second_range(proceduralAssertionLabels),
-                         path.getValue())) {
-    Value epoch = getProceduralAssertionLabelEpoch(path.getValue(), location);
+  // IEEE 1800-2023 16.14.6.4: disabling a procedural concurrent assertion, or
+  // the outermost scope of its procedure, clears its pending instances; its
+  // matured attempts are unaffected.
+  if (auto storage = sim::get<sim::metadata::AssertionEpochStorage>(op)) {
+    Value epoch = getAssertionEpoch(storage, location);
     Value current = sim::SimRefLoadOp::create(builder, location,
                                               builder.getI64Type(), epoch);
     Value one = arith::ConstantOp::create(
         builder, location, builder.getI64Type(), builder.getI64IntegerAttr(1));
     Value next = arith::AddIOp::create(builder, location, current, one);
     sim::SimRefStoreOp::create(builder, location, next, epoch);
-    return success();
   }
+  if (llvm::is_contained(llvm::make_second_range(proceduralAssertionLabels),
+                         path.getValue()))
+    return success();
   auto assertion = assertionControlIDs.find(path.getValue());
   if (assertion != assertionControlIDs.end() && assertion->second == targetID) {
     sim::SimControlDisableOp::create(

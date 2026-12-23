@@ -1728,13 +1728,11 @@ private:
   /// Suspensions whose resumption is no procedural assertion flush point,
   /// although they wait on an event: an expect statement's completion.
   ::llvm::SmallPtrSet<::mlir::Operation *, 2> nonFlushingSuspensions;
-  /// The label path of each labeled procedural concurrent assertion in this
-  /// unit.
-  /// Disabling a label clears only that assertion's pending instances
-  /// (IEEE 1800-2023 16.14.6.4), through a per-label epoch.
+  /// The label path of each procedural concurrent assertion in this unit whose
+  /// label a disable names. Disabling a label clears only that assertion's
+  /// pending instances (IEEE 1800-2023 16.14.6.4).
   ::llvm::DenseMap<::mlir::Operation *, ::llvm::StringRef>
       proceduralAssertionLabels;
-  ::llvm::StringMap<::mlir::Value> proceduralAssertionLabelEpochs;
   /// The exit of this process's outermost named block, and the local
   /// disable branches that reach it. Each is a procedural assertion flush
   /// point (IEEE 1800-2023 16.14.6.4). Another process may disable the block
@@ -1742,8 +1740,10 @@ private:
   ::mlir::Block *outermostScopeExit = nullptr;
   ::llvm::SmallVector<::mlir::Operation *, 2> outermostScopeDisables;
   sim::SimControlEnterOp externallyDisabledOutermostEnter;
-  ::mlir::Value getProceduralAssertionLabelEpoch(::llvm::StringRef path,
-                                                 ::mlir::Location location);
+  /// The design storage that a disable of an assertion or of the outermost
+  /// scope of its procedure advances (AssertionEpochStorage).
+  ::mlir::Value getAssertionEpoch(::mlir::IntegerAttr storage,
+                                  ::mlir::Location location);
   /// Current-endpoint values paired with cloned global-future calls. The
   /// detached resolver compares these values with the next global tick.
   ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value>

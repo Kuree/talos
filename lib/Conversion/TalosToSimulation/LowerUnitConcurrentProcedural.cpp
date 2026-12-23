@@ -144,8 +144,9 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
   std::string labelValuePath = epochValuePath + ".label";
   if (auto label = proceduralAssertionLabels.find(op);
       label != proceduralAssertionLabels.end()) {
-    Value labelEpoch =
-        unit.getProceduralAssertionLabelEpoch(label->second, location);
+    Value labelEpoch = unit.getAssertionEpoch(
+        sim::get<sim::metadata::AssertionEpochStorage>(op->getParentOp()),
+        location);
     epochCaptures.emplace_back(labelReferencePath, labelEpoch);
     epochCaptures.emplace_back(labelValuePath,
                                sim::SimRefLoadOp::create(builder, location,
