@@ -1072,6 +1072,33 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8 *name,
                         sourceType, sourceClassDefinitionOrigin, exactType));
 }
 
+// IEEE 1800-2023 37.10 details 2 and 3: the innermost module, or instance, in
+// which an object is. A declaration in a subroutine, block or interface has it
+// from the scope that it belongs to.
+static vpiHandle
+enclosingInstanceHandle(const talos::reflection::VPITraversalDescriptor *edge,
+                        PLI_INT32 type, uint32_t sourceType, vpiHandle object) {
+  if (!edge || (type != vpiModule && type != vpiInstance) ||
+      !talos::reflection::findVPITraversal(
+          sourceType, vpiScope, talos::reflection::VPITraversalMode::Handle))
+    return nullptr;
+  vpiHandle scope = vpi_handle(vpiScope, object);
+  if (!scope)
+    return nullptr;
+  uint32_t scopeType = static_cast<uint32_t>(vpi_get(vpiType, scope));
+  if (talos::reflection::vpiObjectSetContains(edge->targets, scopeType))
+    return scope;
+  vpiHandle instance = nullptr;
+  if (talos::reflection::findVPITraversal(
+          scopeType, static_cast<uint32_t>(type),
+          talos::reflection::VPITraversalMode::Handle))
+    instance = vpi_handle(type, scope);
+  else
+    instance = enclosingInstanceHandle(edge, type, scopeType, scope);
+  vpi_release_handle(scope);
+  return instance;
+}
+
 extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
                                                  vpiHandle reference) {
   VPICallScope vpiCallScope;
@@ -1813,7 +1840,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
       if (!infoFor(handle, info) ||
           info.kind == TALOS_RT_DESIGN_RECORD_STATIC_OBJECT ||
           (info.capabilities & TALOS_RT_DESIGN_CAP_LEXICAL_ANCHOR) != 0)
-        return nullptr;
+        return enclosingInstanceHandle(edge, type, sourceType, reference);
     }
     talos_rt_design_cursor_v1 parent{};
     uint32_t parentType = 0;
@@ -1829,7 +1856,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
         talos_rt_cached_vpi_type(handle->owner->context, parent, &parentType) !=
             TALOS_RT_OK ||
         !talos::reflection::vpiObjectSetContains(edge->targets, parentType))
-      return nullptr;
+      return enclosingInstanceHandle(edge, type, sourceType, reference);
     return makeHandle(
         handle->owner, parent, parentType, parentIsStatement,
         talos::runtime::hasClassDefinitionValueOrigin(
@@ -1837,7 +1864,7 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
   }
   // A hierarchical spelling does not establish a VPI relation. Queries
   // without a generated edge or an explicit/semantic target return NULL.
-  return nullptr;
+  return enclosingInstanceHandle(edge, type, sourceType, reference);
 }
 
 static vpiHandle iterateTimingCheckArguments(__vpiHandle *check) {

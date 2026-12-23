@@ -3967,8 +3967,10 @@ add("37.76", S({vpiInterface}), vpiAliasStmt, Mode::Iterate, S({vpiAliasStmt}),
     Order::None, true);
 add("37.76", S({vpiAliasStmt}), vpiInstance, Mode::Handle,
     S({vpiModule, vpiPackage, vpiInterface, vpiProgram}), Order::None);
-add("37.85", S({vpiModule, vpiGenScope, vpiGenVar}), vpiInstance, Mode::Handle,
-    S({vpiModule}), Order::None);
+add("37.85", S({vpiModule}), vpiInstance, Mode::Handle, S({vpiModule}),
+    Order::None);
+add("37.85", S({vpiGenScope, vpiGenVar}), vpiInstance, Mode::Handle,
+    S({vpiModule, vpiInterface, vpiProgram}), Order::None);
 add("37.52", S({vpiCaseProperty}), vpiCasePropertyItem, Mode::Iterate,
     S({vpiCasePropertyItem}), Order::None);
 add("37.85", S({vpiGenScope}), vpiNetTypedef, Mode::Iterate,

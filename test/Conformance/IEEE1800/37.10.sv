@@ -1,4 +1,4 @@
-// CLAUSE: Instance: vpiInstance gives the immediate instance of any object, vpiModule only inside a module, and instances report vpiTop, lifetime, time units and package-qualified names
+// CLAUSE: Instance: vpiInstance gives the immediate instance of any object, vpiModule the module around it, and instances report vpiTop, lifetime, time units and package-qualified names
 // SINCE: 0.2.0
 // RUN: %clang -c -fPIC %S/Inputs/37.10/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
@@ -6,7 +6,7 @@
 // CHECK: top type=vpiModule def=top vpiTop=1 auto=0 unit=-9 precision=-12
 // CHECK: u type=vpiModule def=leaf vpiTop=0 auto=1 unit=-6 precision=-9
 // CHECK: var in module instance=top.u module=top.u
-// CHECK: var in program instance=top.p module=null
+// CHECK: var in program instance=top.p module=top
 // CHECK: root top=1 unit=1 pkg=1 extra=1 nested=0
 // CHECK-NEXT: unit packages pkg=1 extra=1
 // CHECK: package type=vpiPackage full=pkg:: unit=0

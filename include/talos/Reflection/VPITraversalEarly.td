@@ -175,7 +175,7 @@ def VPIEarlyModuleChildren : VPIObjectSet<"EarlyModuleChildren",
   [Port, InterfaceArray, ContAssign, ModuleArray, Gate, Switch, Udp, GateArray,
    SwitchArray, UdpArray, ModPath, Tchk, DefParam, IODecl, AliasStmt],
   [ScopeFamily],
-  [Package, Program]>;
+  [Package]>;
 def VPIEarlyInterfaceChildren : VPIObjectSet<"EarlyInterfaceChildren",
   [InterfaceTfDecl, Modport, ContAssign, ClockingBlock, Interface,
    InterfaceArray, Program, Initial, Final, Always]>;

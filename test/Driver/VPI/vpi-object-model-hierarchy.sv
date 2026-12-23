@@ -82,7 +82,7 @@ endmodule
 // CHECK-NEXT: vpiFuncCall objects=1 properties=6/11 relations=2/8 answers=8
 // CHECK-NEXT: vpiFunction objects=1 properties=17/19 relations=3/27 answers=20
 // CHECK-NEXT: vpiGate objects=1 properties=14/14 relations=3/6 answers=17
-// CHECK-NEXT: vpiInitial objects=2 properties=5/5 relations=4/5 answers=17
+// CHECK-NEXT: vpiInitial objects=2 properties=5/5 relations=4/5 answers=18
 // CHECK-NEXT: vpiIODecl objects=18 properties=11/11 relations=9/10 answers=268
 // CHECK-NEXT: vpiModule objects=4 properties=23/28 relations=24/52 answers=135
 // CHECK-NEXT: vpiNet objects=19 properties=27/28 relations=18/24 answers=658
@@ -94,8 +94,8 @@ endmodule
 // CHECK-NEXT: vpiPort objects=8 properties=14/14 relations=6/7 answers=153
 // CHECK-NEXT: vpiPortBit objects=6 properties=10/12 relations=2/2 answers=72
 // CHECK-NEXT: vpiPrimTerm objects=6 properties=7/7 relations=2/4 answers=54
-// CHECK-NEXT: vpiReg objects=4 properties=21/24 relations=12/24 answers=117
-// CHECK-NEXT: vpiRegBit objects=6 properties=21/24 relations=8/20 answers=166
+// CHECK-NEXT: vpiReg objects=4 properties=21/24 relations=12/24 answers=119
+// CHECK-NEXT: vpiRegBit objects=6 properties=21/24 relations=8/20 answers=170
 // CHECK-NEXT: vpiTableEntry objects=3 properties=6/6 relations=0/1 answers=18
 // CHECK-NEXT: vpiTimeQueue objects=2 properties=3/3 relations=0/1 answers=6
 // CHECK-NEXT: vpiUdp objects=1 properties=12/14 relations=3/7 answers=15
@@ -107,7 +107,7 @@ endmodule
 // CHECK-NEXT: vpiGenScope objects=3 properties=9/9 relations=9/39 answers=47
 // CHECK-NEXT: vpiPackage objects=2 properties=20/23 relations=2/28 answers=41
 // CHECK-NEXT: vpiInterface objects=1 properties=21/25 relations=9/47 answers=30
-// CHECK-NEXT: vpiProgram objects=1 properties=21/25 relations=5/40 answers=26
+// CHECK-NEXT: vpiProgram objects=1 properties=21/25 relations=6/41 answers=27
 // CHECK-NEXT: vpiModport objects=2 properties=6/6 relations=3/3 answers=18
 // CHECK-NEXT: vpiIntVar objects=2 properties=21/24 relations=5/19 answers=51
 // CHECK-NEXT: vpiIntTypespec objects=18 properties=5/6 relations=1/2 answers=82

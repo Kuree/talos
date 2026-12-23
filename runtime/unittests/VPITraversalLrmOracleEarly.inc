@@ -95,7 +95,7 @@ add("37.5",
        vpiUdp,           vpiGateArray,  vpiModuleArray,   vpiSwitchArray,
        vpiUdpArray,      vpiGenScope,   vpiInterface,     vpiInterfaceArray,
        vpiClassTypespec, vpiAliasStmt,  vpiClockingBlock, vpiClassDefn,
-       vpiForeachStmt}),
+       vpiForeachStmt,   vpiProgram}),
     vpiModule, Mode::Handle, S({vpiModule}), Order::None);
 add("37.28", S({vpiParamAssign, vpiParameter, vpiTypeParameter}), vpiModule,
     Mode::Handle, S({vpiModule}), Order::None);

@@ -31,7 +31,8 @@ static void count_unit_packages(vpiHandle unit, int *primary, int *extra) {
 void probe(void) {
   instance("top", "top");
   instance("u", "top.u");
-  // Details 2 and 3: vpiInstance is the immediate instance; vpiModule is NULL outside a module.
+  // Details 2 and 3: vpiInstance is the immediate instance; vpiModule is the module
+  // that the object is inside, also through a program instance.
   owner("var in module", "top.u.s");
   owner("var in program", "top.p.pr");
   // Detail 5: a package's full name ends in "::" and its members start with that prefix.
