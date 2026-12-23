@@ -201,6 +201,26 @@ constexpr uint64_t maxDiagramBytes = uint64_t{1} << 30;
 constexpr uint64_t maxDistributionBytes =
     std::min<uint64_t>(uint64_t{3} << 30, SIZE_MAX / 4);
 
+/// Drops the gates that a diagram leaves in a circuit, if they are many. No
+/// handle of a gate that was created after the mark may be used later.
+class CircuitMark {
+public:
+  explicit CircuitMark(BooleanCircuit &circuit)
+      : circuit(circuit), gates(circuit.getNodes().size()) {}
+  CircuitMark(const CircuitMark &) = delete;
+  CircuitMark &operator=(const CircuitMark &) = delete;
+  ~CircuitMark() { drop(); }
+  void drop() {
+    constexpr size_t many = size_t{1} << 20;
+    if (circuit.getNodes().size() - gates > many)
+      circuit.truncate(gates);
+  }
+
+private:
+  BooleanCircuit &circuit;
+  size_t gates;
+};
+
 /// Union-find over relation inputs. A circuit node's representative is one
 /// input of its support; computing it unites that whole support. With
 /// `within`, only the selected inputs count as support; the others connect
@@ -1731,6 +1751,7 @@ public:
       const uint64_t *masks, size_t layerCount,
       talos_rt_random_state_v1 &nextState, std::vector<bool> &value) {
     SolverWork::MemoryLimit limit(work, maxDistributionBytes);
+    CircuitMark mark(circuit);
     ModelCounter counter(circuit, bits, &work);
     if (!counter.build(predicate))
       return SamplerResult::Invalid;
@@ -3117,6 +3138,7 @@ samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
                 .first->second;
         hard = circuit.conjunction(hard, parts[index]);
       }
+    CircuitMark mark(circuit);
     std::unordered_map<size_t, ModelCounter> relations;
     // The components whose diagram exceeds the solver limit. Each of their
     // preferences is decided by itself: one that fixes inputs often leaves a
@@ -3144,6 +3166,9 @@ samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
                                preference.predicate, retained);
           if (work.exhausted()) {
             relations.erase(component);
+            // Only the conjunctions for the tried components are new gates.
+            if (relations.empty() && tried.empty())
+              mark.drop();
             tried.insert(component);
           } else if (!built) {
             return SamplerResult::Invalid;

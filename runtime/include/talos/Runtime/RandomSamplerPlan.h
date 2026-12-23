@@ -246,6 +246,23 @@ public:
     return id;
   }
 
+  /// Remove all but the first `gates` gates, with their storage.
+  void truncate(size_t gates) {
+    nodes = std::vector<PlanNode>(nodes.begin(), nodes.begin() + gates);
+    firstVariables = std::vector<uint32_t>(firstVariables.begin(),
+                                           firstVariables.begin() + gates);
+    mandatoryLiterals.resize(gates);
+    unique = {};
+    cofactors = {};
+    restrictStamps = {};
+    restrictValues = {};
+    restrictGeneration = 0;
+    for (size_t gate = 0; gate != gates; ++gate)
+      if (nodes[gate].opcode == PlanOpcode::And)
+        unique.insert((uint64_t(nodes[gate].a) << 32) | nodes[gate].b,
+                      static_cast<ID>(gate * 2));
+  }
+
   ID conjunction(ID a, ID b) {
     if (!a || !b || a == (b ^ 1))
       return 0;
