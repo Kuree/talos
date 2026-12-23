@@ -32,6 +32,8 @@ constexpr unsigned kMaxAtomsPerState = 16;
 constexpr unsigned kMaxStates = 256;
 constexpr unsigned kMaxNodes = 1u << 18;
 constexpr int64_t kMaxExpansion = 1024;
+/// The steps, about a microsecond each at most, that the construction may take.
+constexpr unsigned kMaxWork = 1u << 21;
 /// The derivatives that all searches for a match in one property may compute.
 constexpr unsigned kMaxMatchSearch = 1u << 14;
 
@@ -136,7 +138,8 @@ public:
   /// Whether no word matches `sequence`, whatever its Booleans are.
   bool isImpossible(Operation *sequence) {
     FailureOr<int> regex = buildSequence(sequence);
-    return succeeded(regex) && !nullable(*regex) && !matchable(*regex);
+    return succeeded(regex) && work != 0 && !nullable(*regex) &&
+           !matchable(*regex);
   }
 
 private:
@@ -146,6 +149,7 @@ private:
 
   std::vector<Regex> regexes;
   std::map<Regex, int> regexIds;
+  std::vector<bool> nullables;
   std::vector<Formula> formulas;
   std::map<Formula, int> formulaIds;
   SmallVector<Operation *> atoms;
@@ -156,6 +160,12 @@ private:
   llvm::DenseMap<int, bool> matchableRegexes, intersections, holding;
   llvm::DenseMap<int, int> satisfiedDerivatives;
   unsigned matchSearch = kMaxMatchSearch;
+  unsigned work = kMaxWork;
+  /// Whether `steps` more are allowed. The results after that are meaningless.
+  bool spend(size_t steps = 1) {
+    work -= std::min<size_t>(work, steps);
+    return work != 0;
+  }
   struct ActiveInstance {
     StringRef path;
     SmallVector<Operation *> arguments;
@@ -175,8 +185,10 @@ private:
 
   int internRegex(Regex regex) {
     auto [found, inserted] = regexIds.try_emplace(regex, regexes.size());
-    if (inserted)
+    if (inserted) {
       regexes.push_back(regex);
+      nullables.push_back(computeNullable(regex));
+    }
     return found->second;
   }
   int intern(Formula formula) {
@@ -213,7 +225,7 @@ private:
     return internRegex({RK::NotAtom, atomOf(expression)});
   }
   int rCat(int x, int y) {
-    if (x == failRegex || y == failRegex)
+    if (!spend() || x == failRegex || y == failRegex)
       return failRegex;
     if (x == emptyRegex)
       return y;
@@ -246,6 +258,7 @@ private:
     };
     flatten(flatten, x);
     flatten(flatten, y);
+    spend(alternatives.size());
     llvm::sort(alternatives);
     alternatives.erase(llvm::unique(alternatives), alternatives.end());
     int result = alternatives.back();
@@ -297,8 +310,8 @@ private:
     return result;
   }
 
-  bool nullable(int regex) const {
-    const Regex &r = regexes[regex];
+  bool nullable(int regex) const { return nullables[regex]; }
+  bool computeNullable(const Regex &r) const {
     switch (r.kind) {
     case RK::Fail:
     case RK::Any:
@@ -434,6 +447,8 @@ private:
   }
 
   int derive(int regex, const Valuation &letter) {
+    if (!spend())
+      return failRegex;
     Regex r = regexes[regex];
     switch (r.kind) {
     case RK::Fail:
@@ -478,6 +493,8 @@ private:
   /// Whether the letters so far already make `formula` nonvacuous (16.14.8), of
   /// which an And keeps a Pass and an Or a Fail among its operands.
   bool isNonvacuous(int formula) {
+    if (!spend())
+      return false;
     const Formula &f = formulas[formula];
     switch (f.kind) {
     case FK::Pass:
@@ -504,6 +521,8 @@ private:
   /// where its own marks no longer count. Without this an until would nest
   /// them.
   int dropMarks(int formula) {
+    if (!spend())
+      return formula;
     Formula f = formulas[formula];
     switch (f.kind) {
     case FK::And:
@@ -541,6 +560,8 @@ private:
 
   // Property constructors.
   int fAnd(ArrayRef<int> parts) {
+    if (!spend(parts.size()))
+      return fail;
     std::vector<int> operands;
     bool nonvacuous = false;
     bool pending = false;
@@ -571,6 +592,7 @@ private:
       return nonvacuous ? pass : vacuous;
     if (nonvacuous)
       mark(operands, pass);
+    spend(operands.size());
     llvm::sort(operands);
     operands.erase(std::unique(operands.begin(), operands.end()),
                    operands.end());
@@ -581,6 +603,8 @@ private:
     return intern(std::move(formula));
   }
   int fOr(ArrayRef<int> parts) {
+    if (!spend(parts.size()))
+      return fail;
     std::vector<int> operands;
     bool nonvacuous = false;
     // F.5.3: a disjunct that holds decides the disjunction. The others make it
@@ -612,6 +636,7 @@ private:
       return nonvacuous ? fail : vacuousFail;
     if (nonvacuous && classifyVacuity)
       mark(operands, fail);
+    spend(operands.size());
     llvm::sort(operands);
     operands.erase(std::unique(operands.begin(), operands.end()),
                    operands.end());
@@ -763,6 +788,8 @@ private:
 
   /// The formula after `letter`.
   int step(int formula, const Valuation &letter) {
+    if (!spend())
+      return fail;
     return settle(computeStep(formula, letter));
   }
 
@@ -1164,31 +1191,28 @@ FailureOr<int> Compiler::buildSequence(Operation *operation) {
       FailureOr<int> nested = buildSequence(child);
       if (failed(nested))
         return failure();
-      // The letters a delay of `count` skips before the next element, for a
-      // left operand that ends on the letter before them (F.3.4.2).
-      auto joined = [&](int64_t count) {
-        int gap = rRepeat(anyRegex, count, count);
-        if (!result)
-          return rCat(gap, *nested);
-        if (count == 0)
-          return rFuse(*result, *nested);
-        return rCat(*result, rCat(rRepeat(anyRegex, count - 1, count - 1), *nested));
-      };
+      // A delay of `count` skips that many letters before the next element, one
+      // less after a left operand, which ends on the letter before them
+      // (F.3.4.2). ##[m:n] is ##m with up to n - m letters more, each of them
+      // optional, so that the size grows with n and not with its square.
+      int64_t skipped = minimum;
       int combined = failRegex;
-      if (unbounded) {
-        // ##[m:$]: at least m letters on, by any number after the minimum.
-        int tail = rCat(rStar(anyRegex), *nested);
-        combined = !result
-                       ? rCat(rRepeat(anyRegex, minimum, minimum), tail)
-                       : minimum == 0
-                             ? rOr(rFuse(*result, *nested), rCat(*result, tail))
-                             : rCat(*result,
-                                    rCat(rRepeat(anyRegex, minimum - 1, minimum - 1),
-                                         tail));
-      } else {
-        for (int64_t count = minimum; count <= maximum; ++count)
-          combined = rOr(combined, joined(count));
-      }
+      if (result && minimum == 0)
+        combined = rFuse(*result, *nested);
+      else if (result)
+        --skipped;
+      int more = *nested;
+      if (unbounded)
+        more = rCat(rStar(anyRegex), *nested);
+      else
+        for (int64_t count = std::max<int64_t>(minimum, result ? 1 : 0);
+             count < maximum; ++count)
+          more = rOr(*nested, rCat(anyRegex, more));
+      int following = rCat(rRepeat(anyRegex, skipped, skipped), more);
+      if (!result)
+        combined = following;
+      else if (unbounded || maximum != 0)
+        combined = rOr(combined, rCat(*result, following));
       result = combined;
     }
     return *result;
@@ -1531,6 +1555,8 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
   FailureOr<int> initial = buildProperty(property);
   if (failed(initial))
     return failure();
+  if (work == 0)
+    return reject(property, "property automaton exceeds its work limit");
 
   PropertyAutomaton result;
   std::map<std::tuple<int, int, int>, int> nodeIds;
@@ -1564,7 +1590,8 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
 
   size_t processed = 0;
   while (processed != pending.size()) {
-    if (pending.size() > kMaxStates || result.nodes.size() > kMaxNodes)
+    if (pending.size() > kMaxStates || result.nodes.size() > kMaxNodes ||
+        work == 0)
       return reject(property, "property automaton exceeds its state limit");
     int formula = pending[processed++];
     SmallVector<int> stateAtoms;
@@ -1578,6 +1605,8 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
             llvm::function_ref<int(const Valuation &)> transition) {
           Valuation letter(atoms.size(), false);
           auto expand = [&](auto &&self, size_t depth) -> int {
+            if (work == 0)
+              return 0;
             if (depth == inputs.size())
               return internNode(-1, targetOf(transition(letter)), 0);
             int atom = inputs[depth];
@@ -1611,6 +1640,8 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
     if (invalid)
       return failure();
   }
+  if (work == 0)
+    return reject(property, "property automaton exceeds its work limit");
   result.atoms = atoms;
   result.negatedAtoms = negatedAtoms;
   minimizeStates(result);
