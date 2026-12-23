@@ -26,6 +26,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/SparseBitVector.h"
 #include "llvm/IR/DataLayout.h"
 #include "llvm/Support/Error.h"
@@ -35,6 +36,7 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <type_traits>
@@ -766,68 +768,91 @@ LogicalResult Encoder::encodeFunctions() {
         // dispatch functions contain many allocation/call safepoints, making
         // that convenience API quadratic. A single backwards transfer gives
         // the same pre-operation set: discard definitions, then add operands.
+        // Many values may be live at many collection points, so keep the roots
+        // of the live values up to date instead of collecting them at each.
         llvm::SmallPtrSet<Value, 16> live;
+        RootSet roots, aggregateRoots;
+        // Values may share a register.
+        DenseMap<uint32_t, unsigned> liveInRegister;
+        auto addLive = [&](Value value) {
+          if (!live.insert(value).second)
+            return;
+          if (liveInRegister[reg(plan, value)]++ == 0)
+            addRoot(roots, value);
+          addAggregateRoots(aggregateRoots, value);
+        };
+        auto removeLive = [&](Value value) {
+          if (!live.erase(value))
+            return;
+          uint32_t valueRegister = reg(plan, value);
+          if (--liveInRegister[valueRegister] == 0)
+            roots.reset(valueRegister);
+          if (auto found = aggregateShadows.find(value);
+              found != aggregateShadows.end())
+            for (uint32_t shadow : found->second)
+              aggregateRoots.reset(shadow);
+        };
         for (Value value : liveOutRoots.lookup(&block))
-          live.insert(value);
+          addLive(value);
         for (Operation &operation : llvm::reverse(block)) {
           for (Value result : operation.getResults())
-            live.erase(result);
+            removeLive(result);
           auto use = [&](ValueRange operands) {
             for (Value operand : operands)
               if (rootValues.contains(operand))
-                live.insert(operand);
+                addLive(operand);
           };
           use(operation.getOperands());
           for (Value operand : operation.getOperands())
             if (auto binding = operand.getDefiningOp<sim::SimObserverBindOp>())
               use(binding->getOperands());
           if (mayCollect(&operation)) {
-            RootSet &roots = liveRoots[&operation];
-            for (Value value : live) {
-              addRoot(roots, value);
-              addAggregateRoots(liveAggregateRoots[&operation], value);
-            }
+            liveRoots[&operation] = roots;
+            if (!aggregateRoots.empty())
+              liveAggregateRoots[&operation] = aggregateRoots;
           }
         }
       }
     }
+    const RootSet noRoots;
+    auto rootsAt = [&](const DenseMap<Operation *, RootSet> &sets,
+                       Operation &operation) -> const RootSet & {
+      auto found = sets.find(&operation);
+      return found == sets.end() ? noRoots : found->second;
+    };
     DenseMap<Block *, RootSet> entryRoots;
-    DenseMap<Block *, RootSet> exitRoots;
     DenseMap<Block *, RootSet> entryAggregateRoots;
-    DenseMap<Block *, RootSet> exitAggregateRoots;
-    SmallVector<Block *> worklist;
-    llvm::DenseSet<Block *> queued;
-    llvm::DenseSet<Block *> computed;
-    Block *entry = &plan.function.getBody().front();
-    worklist.push_back(entry);
-    queued.insert(entry);
-    while (!worklist.empty()) {
-      Block *block = worklist.pop_back_val();
-      queued.erase(block);
+    // Visit the predecessors of a block before it where there is no loop. A
+    // stack visits a block again for each path that leads to it.
+    llvm::ReversePostOrderTraversal<Block *> order(
+        &plan.function.getBody().front());
+    SmallVector<Block *> blocks(order.begin(), order.end());
+    DenseMap<Block *, unsigned> positions;
+    for (auto [position, block] : llvm::enumerate(blocks))
+      positions[block] = position;
+    std::set<unsigned> pending;
+    for (unsigned position = 0; position != blocks.size(); ++position)
+      pending.insert(pending.end(), position);
+    while (!pending.empty()) {
+      Block *block = blocks[*pending.begin()];
+      pending.erase(pending.begin());
       RootSet roots = entryRoots.lookup(block);
       RootSet aggregateRoots = entryAggregateRoots.lookup(block);
       for (BlockArgument argument : block->getArguments())
         addRoot(roots, argument);
       for (Operation &operation : *block) {
         if (mayCollect(&operation)) {
-          roots &= liveRoots.lookup(&operation);
-          aggregateRoots = liveAggregateRoots.lookup(&operation);
+          roots &= rootsAt(liveRoots, operation);
+          aggregateRoots = rootsAt(liveAggregateRoots, operation);
         }
         for (Value result : operation.getResults())
           addRoot(roots, result);
       }
-      bool firstComputation = computed.insert(block).second;
-      if (!firstComputation && exitRoots.lookup(block) == roots &&
-          exitAggregateRoots.lookup(block) == aggregateRoots)
-        continue;
-      exitRoots[block] = roots;
-      exitAggregateRoots[block] = aggregateRoots;
       for (Block *successor : block->getSuccessors()) {
         bool changed = entryRoots[successor] |= roots;
         changed |= entryAggregateRoots[successor] |= aggregateRoots;
-        if ((changed || !computed.contains(successor)) &&
-            queued.insert(successor).second)
-          worklist.push_back(successor);
+        if (changed)
+          pending.insert(positions.lookup(successor));
       }
     }
     plan.firstInstruction = instructions.size();
@@ -840,14 +865,14 @@ LogicalResult Encoder::encodeFunctions() {
       for (Operation &operation : block) {
         if (mayCollect(&operation)) {
           RootSet dead = roots;
-          dead.intersectWithComplement(liveRoots.lookup(&operation));
+          dead.intersectWithComplement(rootsAt(liveRoots, operation));
           SmallVector<uint32_t> deadRegisters;
           for (unsigned deadRegister : dead)
             deadRegisters.push_back(deadRegister);
           emitDeadManagedClears(plan, deadRegisters);
-          roots &= liveRoots.lookup(&operation);
+          roots &= rootsAt(liveRoots, operation);
 
-          RootSet liveShadows = liveAggregateRoots.lookup(&operation);
+          const RootSet &liveShadows = rootsAt(liveAggregateRoots, operation);
           RootSet deadShadows = aggregateRoots;
           deadShadows.intersectWithComplement(liveShadows);
           deadRegisters.clear();

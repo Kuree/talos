@@ -26,7 +26,9 @@
 
 #include <array>
 #include <functional>
+#include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -1262,6 +1264,7 @@ private:
   /// A read that a short-circuit skipped yields a null, dormant handle.
   ::mlir::FailureOr<::mlir::Value>
   rematerializeManagedInput(::mlir::Value value);
+  ::mlir::FailureOr<::mlir::Value> makeManagedInput(::mlir::Value value);
   /// A managed watch rebuilt by rematerializeManagedInput; any other
   /// dependency is returned unchanged.
   ::mlir::FailureOr<::mlir::Value>
@@ -1296,6 +1299,14 @@ private:
   /// that is available at the wait, or another value of the statement.
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> availableAtWait;
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> selectedSources;
+  /// Names a value of the statement with the choices made for all that it is
+  /// computed from. Reports for one wait share the loads and leave out the
+  /// watches that have the same name.
+  using SelectionKey = std::vector<const void *>;
+  SelectionKey getSelectionKey(::mlir::Value selected);
+  bool sharesSelections = false;
+  std::map<SelectionKey, ::mlir::Value> selectedValues;
+  std::set<std::pair<sim::ManagedWatchKind, SelectionKey>> reportedSelections;
   /// Whether a wait finds the object that the process reads `watched` through
   /// by selecting it again: no loop selects it, and nothing that selects it is
   /// written in between. That is after the read for a wait after the body,
@@ -1314,6 +1325,19 @@ private:
                              ::mlir::Block *continuation);
   /// Whether `value` is available in the block being lowered.
   bool dominatesCurrent(::mlir::Value value);
+  /// Facts about the statement that hold while its wait is made, which adds
+  /// blocks but doesn't write what the statement reads. Each would else take a
+  /// walk of the whole function for each object that the statement reads.
+  struct WaitFacts {
+    WaitFacts(sim::SimFuncOp function, ::mlir::Block *wait);
+    /// The blocks that existed before, and those of them that dominate the
+    /// wait.
+    ::llvm::DenseSet<::mlir::Block *> statement, dominators;
+    /// Whether the statement writes a variable, an object or a container of
+    /// some type (selectsSameObject).
+    ::llvm::DenseMap<const void *, bool> written;
+  };
+  std::optional<WaitFacts> waitFacts;
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);
   void recordContainerSizeRead(::mlir::Value container,
                                ::mlir::Location location);

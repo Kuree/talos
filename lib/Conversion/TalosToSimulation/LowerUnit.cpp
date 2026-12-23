@@ -1794,7 +1794,46 @@ bool UnitLowering::methodBodyReadsAreSensitive() {
          calleeBodyReadsAreSensitive(/*task=*/false);
 }
 
+UnitLowering::SelectionKey UnitLowering::getSelectionKey(Value selected) {
+  SelectionKey key{selected.getAsOpaquePointer()};
+  llvm::DenseSet<Value> visited;
+  auto collect = [&](auto &&self, Value value) -> void {
+    if (!visited.insert(value).second)
+      return;
+    for (const auto *chosen : {&availableAtWait, &selectedSources})
+      if (Value source = chosen->lookup(value)) {
+        key.push_back(value.getAsOpaquePointer());
+        key.push_back(source.getAsOpaquePointer());
+        if (chosen == &selectedSources)
+          self(self, source);
+        return;
+      }
+    Value stored = getStoredElement(value);
+    if (Value container = materializedContainerSources.lookup(stored))
+      stored = container;
+    if (stored != value)
+      return self(self, stored);
+    if (Operation *source = value.getDefiningOp())
+      for (Value operand : source->getOperands())
+        self(self, operand);
+  };
+  collect(collect, selected);
+  return key;
+}
+
 FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
+  if (!sharesSelections || !value.getDefiningOp<sim::SimManagedLoadOp>())
+    return makeManagedInput(value);
+  SelectionKey key = getSelectionKey(value);
+  if (auto made = selectedValues.find(key); made != selectedValues.end())
+    return made->second;
+  FailureOr<Value> made = makeManagedInput(value);
+  if (succeeded(made))
+    selectedValues.emplace(std::move(key), *made);
+  return made;
+}
+
+FailureOr<Value> UnitLowering::makeManagedInput(Value value) {
   if (Value available = availableAtWait.lookup(value))
     return available;
   if (Value source = selectedSources.lookup(value))
@@ -1973,8 +2012,24 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
 
 bool UnitLowering::dominatesCurrent(Value value) {
   Block *definition = value.getParentBlock();
-  return definition == current ||
-         DominanceInfo(function).dominates(definition, current);
+  if (definition == current)
+    return true;
+  if (waitFacts) {
+    if (waitFacts->dominators.contains(definition))
+      return true;
+    if (waitFacts->statement.contains(definition))
+      return false;
+  }
+  return DominanceInfo(function).dominates(definition, current);
+}
+
+UnitLowering::WaitFacts::WaitFacts(sim::SimFuncOp function, Block *wait) {
+  DominanceInfo dominance(function);
+  for (Block &block : function.getBody()) {
+    statement.insert(&block);
+    if (dominance.dominates(&block, wait))
+      dominators.insert(&block);
+  }
 }
 
 FailureOr<Value> UnitLowering::rematerializeManagedWatch(Value dependency) {
@@ -2139,6 +2194,10 @@ UnitLowering::reportSelectableWatches(sim::SimManagedWatchOp watch,
     return true;
   };
   if (!find(find, watch.getInput())) {
+    if (!reportedSelections
+             .insert({watch.getKind(), getSelectionKey(watch.getInput())})
+             .second)
+      return success();
     FailureOr<Value> made = rematerializeImplicitWatch(watch.getResult());
     if (failed(made))
       return failure();
@@ -2198,9 +2257,14 @@ UnitLowering::reportSelectableWatches(sim::SimManagedWatchOp watch,
       convert(position, index.getType(), /*sourceSigned=*/true, location);
   if (failed(selected))
     return failure();
+  // What the body computes is not available after the loop.
+  auto outerValues = selectedValues;
+  auto outerReports = reportedSelections;
   availableAtWait[index] = *selected;
   LogicalResult reported = reportSelectableWatches(watch, locals);
   availableAtWait.erase(index);
+  selectedValues = std::move(outerValues);
+  reportedSelections = std::move(outerReports);
   if (failed(reported))
     return failure();
   Value next = arith::AddIOp::create(builder, location, position, constant(1));
@@ -2213,14 +2277,28 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
                                      const llvm::DenseSet<Value> *locals,
                                      bool followsLocals) {
   // Whether an operation that `writes` may run between `read` and the wait.
-  auto followed = [&](Operation *read, function_ref<bool(Operation *)> writes) {
-    if (!header)
+  // What `writes` finds depends only on `what`.
+  auto followed = [&](Operation *read, const void *what,
+                      function_ref<bool(Operation *)> writes) {
+    auto occurs = [&] {
       return function
           .walk([&](Operation *operation) {
             return writes(operation) ? WalkResult::interrupt()
                                      : WalkResult::advance();
           })
           .wasInterrupted();
+    };
+    bool written = true;
+    if (waitFacts) {
+      auto [known, first] = waitFacts->written.try_emplace(what, false);
+      if (first)
+        known->second = occurs();
+      written = known->second;
+    } else if (!header) {
+      written = occurs();
+    }
+    if (!header || !written)
+      return written;
     for (Operation *next = read->getNextNode(); next;
          next = next->getNextNode())
       if (writes(next))
@@ -2287,7 +2365,7 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
     if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
       Value root = getReferenceWindow(load.getReference()).root;
       bool calleesWrite = calleeWrittenVariables.contains(root);
-      same &= !followed(load, [&](Operation *next) {
+      same &= !followed(load, root.getAsOpaquePointer(), [&](Operation *next) {
         return (calleesWrite && calls(next)) ||
                (!isa<sim::SimRefLoadOp>(next) && !isMemoryEffectFree(next) &&
                 llvm::any_of(next->getOperands(), [&](Value to) {
@@ -2299,7 +2377,9 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
       // Another handle may name the object, so any store to an object counts,
       // and any call that may write the property of some object.
       bool calleesWrite = calleesWriteField(load.getReference());
-      same &= !followed(operation, [&](Operation *next) {
+      static const char object = 0, objectOrCall = 0;
+      const void *what = calleesWrite ? &objectOrCall : &object;
+      same &= !followed(operation, what, [&](Operation *next) {
         if (calleesWrite && calls(next))
           return true;
         return !isa<sim::SimManagedLoadOp, sim::SimManagedWatchOp>(next) &&
@@ -2314,15 +2394,18 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
       // or finding a key writes none that exists. Only a container of the same
       // type may be the one that is read.
       Type read = operation->getOperand(0).getType();
-      same &= !header && !followed(operation, [&](Operation *next) {
-        return !calls(next) &&
-               !isa<sim::SimContainerCloneOp, sim::SimContainerCreateLikeOp,
-                    sim::SimAssocTraverseOp>(next) &&
-               hasEffect<MemoryEffects::Write>(next) &&
-               llvm::any_of(next->getOperands(), [&](Value operand) {
-                 return operand.getType() == read && !isOwnContainer(operand);
-               });
-      });
+      same &=
+          !header &&
+          !followed(operation, read.getAsOpaquePointer(), [&](Operation *next) {
+            return !calls(next) &&
+                   !isa<sim::SimContainerCloneOp, sim::SimContainerCreateLikeOp,
+                        sim::SimAssocTraverseOp>(next) &&
+                   hasEffect<MemoryEffects::Write>(next) &&
+                   llvm::any_of(next->getOperands(), [&](Value operand) {
+                     return operand.getType() == read &&
+                            !isOwnContainer(operand);
+                   });
+          });
     }
     throughObject |= isa<sim::SimClassFieldRefOp>(operation);
     llvm::append_range(pending, operation->getOperands());
@@ -9591,6 +9674,9 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   };
   // Two reads of one dynamic array each watch it: wait on it once.
   Block *waitBlock = current;
+  llvm::SaveAndRestore facts(waitFacts);
+  if (!implicitProcessDependencies.empty())
+    waitFacts.emplace(function, waitBlock);
   Operation *waitStart = current->empty() ? nullptr : &current->back();
   bool waitsForReports = false;
   for (Value dependency : implicitProcessDependencies) {

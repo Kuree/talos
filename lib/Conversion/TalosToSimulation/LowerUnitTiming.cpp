@@ -2415,6 +2415,8 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     SmallVector<Value> waited;
     waited.reserve(dependencies.size());
     Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
+    llvm::SaveAndRestore facts(waitFacts);
+    waitFacts.emplace(function, waitBlock);
     SmallVector<sim::SimManagedWatchOp> selectable;
     for (Value dependency : dependencies) {
       // An argument reference has no handle a wait can watch directly.
@@ -2465,6 +2467,9 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     if (!selectable.empty()) {
       sim::SimObserverReadsBeginOp::create(
           builder, location, function.getBody().front().getArgument(0));
+      llvm::SaveAndRestore shares(sharesSelections, true);
+      selectedValues.clear();
+      reportedSelections.clear();
       for (sim::SimManagedWatchOp watch : selectable)
         if (failed(reportSelectableWatches(watch, activationLocals)))
           return emitError(location)
