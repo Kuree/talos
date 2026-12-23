@@ -975,8 +975,12 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentRepetition() {
   }
   StringRef completionTag =
       weakCompletion ? "repetition_weak" : "repetition_strong";
+  // An antecedent that has not matched yet leaves no obligation, so its
+  // attempts succeed, also those of a cover, whose sequences are strong
+  // (IEEE 1800-2023 F.5.3.1).
+  bool completionPasses = weakCompletion || persistentAntecedentImplication;
   if (failed(outlineCountedEndOfSimulation(endCounts, endBitsets,
-                                           weakCompletion, completionTag,
+                                           completionPasses, completionTag,
                                            sequenceCompletionSource)))
     return failure();
   if (pendingHandoff && failed(outlineCountedEndOfSimulation(
