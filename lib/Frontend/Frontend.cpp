@@ -91,6 +91,29 @@ public:
   }
 };
 
+/// Finds the concurrent assertions and expect statements of the source.
+class ConcurrentAssertionScan
+    : public slang::syntax::SyntaxVisitor<ConcurrentAssertionScan> {
+public:
+  void handle(const slang::syntax::ConcurrentAssertionStatementSyntax &) {
+    found = true;
+  }
+  bool found = false;
+};
+
+/// Slang analyzes one of several equal instances of a module and marks the
+/// others as its duplicates. The clock that an assertion takes from its context
+/// belongs to one instance, so each instance needs an analysis of its own.
+class DuplicateInstanceClear
+    : public slang::ast::ASTVisitor<DuplicateInstanceClear,
+                                    slang::ast::VisitFlags::Symbols> {
+public:
+  void handle(const slang::ast::InstanceSymbol &instance) {
+    instance.setCanonicalBody(nullptr);
+    visitDefault(instance);
+  }
+};
+
 // Slang resolves a system name only against subroutines registered before
 // elaboration (tmp/slang-upstream/ISSUES.md row 3). Collect each unknown name
 // written where a user-defined system task may be called: wherever a void
@@ -1000,6 +1023,14 @@ importSystemVerilog(ArrayRef<std::string> inputFilenames, MLIRContext &context,
   if (!driver.parseAllSources())
     return failure();
 
+  ConcurrentAssertionScan assertions;
+  for (const auto &tree : driver.syntaxTrees)
+    if (!assertions.found)
+      tree->root().visit(assertions);
+  // Analysis needs the bodies that it reads to be elaborated.
+  if (assertions.found)
+    driver.options.compilationFlags
+        [slang::ast::CompilationFlags::DisableInstanceCaching] = true;
   std::unique_ptr<slang::ast::Compilation> compilation =
       driver.createCompilation();
   SmallVector<slang::BufferID, 1> compilerBuffers;
@@ -1140,6 +1171,10 @@ endpackage
     }
   }
   driver.reportCompilation(*compilation, /*quiet=*/true);
+  if (assertions.found) {
+    DuplicateInstanceClear clear;
+    compilation->getRoot().visit(clear);
+  }
 
   // Slang's value-driver checks are part of semantic analysis rather than
   // AST construction. Run them through the driver so their diagnostics cross
