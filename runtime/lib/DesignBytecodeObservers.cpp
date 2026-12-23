@@ -38,6 +38,8 @@ using namespace talos::runtime;
 
 constexpr uint32_t kMaximumObserverDepth = 256;
 
+} // namespace
+
 talos_rt_computed_wait_record_v1 *
 currentComputedWait(ScheduledDesignTask &task) {
   if (task.terminated || !task.started ||
@@ -54,6 +56,8 @@ currentComputedWait(ScheduledDesignTask &task) {
              ? wait
              : nullptr;
 }
+
+namespace {
 
 // With `outKilled`, an evaluation that kills the waiter or an ancestor of it
 // (9.7) sets it and returns false, leaving the scheduler status alone.
@@ -316,7 +320,11 @@ bool awaitsBlockEvent(ScheduledDesignTask &task) {
 
 // Whether a publication may still change when woken `task` resumes.
 bool stillObserves(talos_rt_context *context, ScheduledDesignTask &task) {
-  return owesComputedEvaluation(context, task) || awaitsBlockEvent(task);
+  if (owesComputedEvaluation(context, task))
+    return true;
+  // The clocking event of a clocking block clause may still occur.
+  talos_rt_computed_wait_record_v1 *wait = currentComputedWait(task);
+  return wait && computedWaitNamesBlock(*wait);
 }
 
 } // namespace
@@ -363,6 +371,7 @@ bool talos_rt_resensitize_design_computed_wait_unlocked(
       task ? currentComputedWait(*task) : nullptr;
   if (!wait)
     return true;
+  bool blockEventAhead = keepBlockEventAhead(context, *task, taskID, *wait);
   task->signalTriggered = false;
   if (task->signalLatch) {
     task->signalLatch->triggered = false;
@@ -376,10 +385,12 @@ bool talos_rt_resensitize_design_computed_wait_unlocked(
   bool satisfied = false, killed = false;
   if (!resampleStaleClauses(context, taskID, &satisfied, &killed))
     return false;
-  if (!satisfied || killed)
+  if ((!satisfied && !blockEventAhead) || killed)
     return true;
   task = findDesignTask(context, taskID);
   if (task && currentComputedWait(*task) == wait) {
+    if (!satisfied && computedWaitNamesBlock(*wait))
+      deferToBlockEvent(context, *task, taskID);
     task->signalTriggered = true;
     context->prioritySignalPending |= task->prioritySignal;
     if (context->saif)
@@ -647,6 +658,8 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
     const uint64_t staleMarks = context->computedStaleMarks;
     bool resumed = false;
     bool owes = false;
+    const bool missesOccurrences =
+        task->explicitlySuspended && computedWaitNamesBlock(*wait);
     auto owe = [&](uint32_t clauseIndex, uint32_t evaluation) {
       if (talos_rt_computed_clause_v1 *current = computedWaitClauses(*wait))
         current[clauseIndex].flags |= evaluation;
@@ -709,19 +722,21 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       if (occurrence &&
           (clause.flags & TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT) != 0) {
         TALOS_RT_TRY {
-          deferToBlockEvent(context, *task, taskID);
+          noteClockingEvent(context, *task, taskID,
+                            computedWaitClauses(*wait)[clauseIndex]);
           context->designPollCandidates.insert(taskID);
         }
         TALOS_RT_CATCH(const std::bad_alloc &) {
           context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
           return false;
         }
-        computedWaitClauses(*wait)[clauseIndex].flags |=
-            TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING;
         if (++context->schedulerSelectionGeneration == 0)
           context->schedulerSelectionGeneration = 1;
         continue;
       }
+      // What a suspended waiter misses does not change what it waits for.
+      if (missesOccurrences)
+        continue;
       if (occurrence) {
         if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
             updated && !updated->terminated) {
@@ -751,7 +766,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
     }
     // Wake the waiter to make the evaluations it owes (4.5: the update
     // schedules its evaluation event).
-    if (owes)
+    if (owes && !missesOccurrences)
       if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
           updated && !updated->terminated &&
           (!updated->signalTriggered || awaitsBlockEvent(*updated))) {

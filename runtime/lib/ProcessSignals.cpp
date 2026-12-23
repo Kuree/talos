@@ -572,6 +572,26 @@ talos_rt_v1_clocking_block_event_pending(talos_rt_context *context,
   TALOS_RT_CATCH_ALL { return 0; }
 }
 
+void talos_rt_note_block_event_waiter_unlocked(talos_rt_context *context,
+                                               uint64_t logical) {
+  if (context->blockEventTime != context->schedulerTime ||
+      context->blockEventEpoch != context->observedRegionEpoch) {
+    context->blockEventWaiters.clear();
+    context->blockEventTime = context->schedulerTime;
+    context->blockEventEpoch = context->observedRegionEpoch;
+  }
+  context->blockEventWaiters.push_back(logical);
+}
+
+bool talos_rt_block_event_ahead_unlocked(const talos_rt_context *context,
+                                         uint64_t logical) {
+  return context->blockEventTime == context->schedulerTime &&
+         context->blockEventEpoch == context->observedRegionEpoch &&
+         std::find(context->blockEventWaiters.begin(),
+                   context->blockEventWaiters.end(),
+                   logical) != context->blockEventWaiters.end();
+}
+
 void talos_rt_index_static_signal_bucket(
     talos_rt_context *context, const SignalSubscriptionBucketKey &key,
     std::vector<SignalSubscriptionBucketEntry> *bucket) {

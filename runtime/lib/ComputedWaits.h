@@ -154,13 +154,25 @@ computedWaitAwaitsBlockEvent(talos_rt_computed_wait_record_v1 &wait) {
   return false;
 }
 
-// Queues `waiter`, logical process `logical`, to resume after the Observed
-// region of this time step.
+// Whether a clause of the wait names a clocking block (IEEE 1800-2023 14.10).
+inline bool computedWaitNamesBlock(talos_rt_computed_wait_record_v1 &wait) {
+  talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
+  for (uint32_t index = 0; clauses && index != wait.clause_count; ++index)
+    if (clauses[index].flags & TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT)
+      return true;
+  return false;
+}
+
+// Queues `waiter`, logical process `logical`, to resume at the end of the
+// Observed region of this time step if its wait says so, and else after it.
 template <typename Waiter>
 inline void deferToBlockEvent(talos_rt_context *context, Waiter &waiter,
                               uint64_t logical) {
+  talos_rt_note_block_event_waiter_unlocked(context, logical);
   waiter.signalTriggered = true;
-  if (waiter.postObserved() && waiter.queuedRegion == TALOS_RT_REGION_OBSERVED)
+  if (waiter.observedResumption == ObservedResumption::End ||
+      (waiter.postObserved() &&
+       waiter.queuedRegion == TALOS_RT_REGION_OBSERVED))
     return;
   context->postObservedResumptions.push_back(logical);
   waiter.queuedRegion = TALOS_RT_REGION_OBSERVED;
@@ -172,6 +184,50 @@ inline void deferToBlockEvent(talos_rt_context *context, Waiter &waiter,
 template <typename Waiter> inline void resumeBeforeBlockEvent(Waiter &waiter) {
   waiter.queuedRegion = waiter.homeRegion;
   waiter.observedResumption = ObservedResumption::Ordinary;
+}
+
+// The clocking event of a clocking block clause of `waiter` occurred. The
+// clause remembers it, and the waiter resumes at the block event unless another
+// clause has woken it already. A suspended waiter resumes there if resume() is
+// called before then.
+template <typename Waiter>
+inline void noteClockingEvent(talos_rt_context *context, Waiter &waiter,
+                              uint64_t logical,
+                              talos_rt_computed_clause_v1 &clause) {
+  clause.flags |= TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING;
+  if (waiter.explicitlySuspended ||
+      (waiter.signalTriggered && !waiter.postObserved()))
+    talos_rt_note_block_event_waiter_unlocked(context, logical);
+  else
+    deferToBlockEvent(context, waiter, logical);
+}
+
+inline void forgetPendingBlockEvents(talos_rt_computed_wait_record_v1 &wait) {
+  talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
+  for (uint32_t index = 0; clauses && index != wait.clause_count; ++index)
+    clauses[index].flags &= ~TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING;
+}
+
+// resume() resensitizes `waiter`, logical process `logical`, which waits on
+// `wait` (IEEE 1800-2023 9.7). Returns whether a clocking block event that is
+// still to come in this time step resumes it (14.10), and forgets one that has
+// occurred.
+template <typename Waiter>
+inline bool keepBlockEventAhead(talos_rt_context *context, Waiter &waiter,
+                                uint64_t logical,
+                                talos_rt_computed_wait_record_v1 &wait) {
+  // A wake of a wait that is at or after Observed as a whole is dropped once
+  // that region has passed.
+  if (!computedWaitNamesBlock(wait))
+    return waiter.observedResumption != ObservedResumption::Ordinary &&
+           waiter.signalTriggered;
+  if (waiter.postObserved())
+    resumeBeforeBlockEvent(waiter);
+  if (computedWaitAwaitsBlockEvent(wait) &&
+      talos_rt_block_event_ahead_unlocked(context, logical))
+    return true;
+  forgetPendingBlockEvents(wait);
+  return false;
 }
 
 // A clause occurred: the waiter resumes and owes no other evaluation.

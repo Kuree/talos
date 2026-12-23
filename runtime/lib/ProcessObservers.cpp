@@ -301,7 +301,11 @@ bool awaitsBlockEvent(ScheduledProcess &process) {
 
 // Whether a publication may still change when woken `process` resumes.
 bool stillObserves(talos_rt_context *context, ScheduledProcess &process) {
-  return owesComputedEvaluation(context, process) || awaitsBlockEvent(process);
+  if (owesComputedEvaluation(context, process))
+    return true;
+  // The clocking event of a clocking block clause may still occur.
+  talos_rt_computed_wait_record_v1 *wait = computedWait(process);
+  return wait && computedWaitNamesBlock(*wait);
 }
 
 // IEEE 1800-2023 9.4.2: before the waiter `token` waits on, it reads the
@@ -574,6 +578,8 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
     const uint64_t staleMarks = context->computedStaleMarks;
     bool resumed = false;
     bool owes = false;
+    const bool missesOccurrences =
+        process->explicitlySuspended && computedWaitNamesBlock(*wait);
     auto owe = [&](uint32_t clauseIndex, uint32_t evaluation) {
       if (talos_rt_computed_clause_v1 *current = computedWaitClauses(*wait))
         current[clauseIndex].flags |= evaluation;
@@ -635,20 +641,22 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
       if (occurrence &&
           (clause.flags & TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT) != 0) {
         TALOS_RT_TRY {
-          deferToBlockEvent(context, *process,
-                            TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token);
+          noteClockingEvent(context, *process,
+                            TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token,
+                            computedWaitClauses(*wait)[clauseIndex]);
           context->nativePollCandidates.insert(token);
         }
         TALOS_RT_CATCH(const std::bad_alloc &) {
           context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
           return false;
         }
-        computedWaitClauses(*wait)[clauseIndex].flags |=
-            TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING;
         if (++context->schedulerSelectionGeneration == 0)
           context->schedulerSelectionGeneration = 1;
         continue;
       }
+      // What a suspended waiter misses does not change what it waits for.
+      if (missesOccurrences)
+        continue;
       if (occurrence) {
         if (ScheduledProcess *updated = findScheduledProcess(context, token);
             updated && updated->instance) {
@@ -681,7 +689,7 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
     }
     // Wake the waiter to make the evaluations it owes (4.5: the update
     // schedules its evaluation event).
-    if (owes)
+    if (owes && !missesOccurrences)
       if (ScheduledProcess *updated = findScheduledProcess(context, token);
           updated && updated->instance &&
           (!updated->signalTriggered || awaitsBlockEvent(*updated))) {
@@ -1053,6 +1061,8 @@ bool talos_rt_resensitize_native_computed_wait_unlocked(
       process && process->instance ? computedWait(*process) : nullptr;
   if (!wait)
     return true;
+  bool blockEventAhead = keepBlockEventAhead(
+      context, *process, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token, *wait);
   process->signalTriggered = false;
   if (process->signalLatch) {
     process->signalLatch->triggered = false;
@@ -1066,10 +1076,13 @@ bool talos_rt_resensitize_native_computed_wait_unlocked(
   bool satisfied = false, killed = false;
   if (!resampleStaleClauses(context, token, &satisfied, &killed))
     return false;
-  if (!satisfied || killed)
+  if ((!satisfied && !blockEventAhead) || killed)
     return true;
   process = findScheduledProcess(context, token);
   if (process && process->instance && computedWait(*process) == wait) {
+    if (!satisfied && computedWaitNamesBlock(*wait))
+      deferToBlockEvent(context, *process,
+                        TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token);
     process->signalTriggered = true;
     context->prioritySignalPending |= process->prioritySignal;
     if (context->saif)

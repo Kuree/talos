@@ -598,7 +598,14 @@ inline constexpr uint32_t kResumeActionFlags =
     TALOS_RT_ACTION_RESUME_POST_OBSERVED;
 
 /// An ordinary resumption, or work ordered at the end of or after Observed.
-enum class ObservedResumption : uint8_t { Ordinary = 0, Post = 1, End = 2 };
+/// A process that is Promoted was ordered after Observed, which has passed: it
+/// has been woken and is queued in its home region.
+enum class ObservedResumption : uint8_t {
+  Ordinary = 0,
+  Post = 1,
+  End = 2,
+  Promoted = 3
+};
 
 /// Whether the resume bits of `flags` request at most one region override.
 inline bool talos_rt_valid_resume_action_flags(uint32_t flags) {
@@ -3412,6 +3419,17 @@ struct talos_rt_context {
   // tokens tagged with TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG. Promotion keeps
   // the entries still waiting and drops the rest.
   std::vector<uint64_t> postObservedResumptions;
+  // Logical processes with a computed wait for whose clocking block clause the
+  // clocking event occurred, while the clocking block event is still to come in
+  // this time step: in the Observed region of `blockEventTime` and
+  // `blockEventEpoch`, and stale after it. resume() reads them.
+  std::vector<uint64_t> blockEventWaiters;
+  uint64_t blockEventTime = 0;
+  uint64_t blockEventEpoch = 0;
+  // Suspended logical processes whose whole wait resumes in or after Observed.
+  // An occurrence they have latched is dropped when that region passes
+  // (talos_rt_observed_region_passed_unlocked).
+  std::vector<uint64_t> suspendedObservedWaiters;
   ReusableByteBufferPool designTaskFrames;
   uint64_t nextSchedulerSequence = 1;
   uint64_t nextDynamicEventID = 1;
@@ -5205,9 +5223,32 @@ inline talos_rt_status talos_rt_end_programs_if_any(talos_rt_context *context) {
 /// entry, reading through the current publication snapshot.
 bool talos_rt_level_wait_entry_true_unlocked(
     const talos_rt_context *context, const talos_rt_wait_entry_v1 &entry);
+/// Records that logical process `logical` waits for the clocking block event of
+/// a clocking event that has occurred.
+void talos_rt_note_block_event_waiter_unlocked(talos_rt_context *context,
+                                               uint64_t logical);
+/// Whether that clocking block event is still to come in this time step.
+bool talos_rt_block_event_ahead_unlocked(const talos_rt_context *context,
+                                         uint64_t logical);
+/// The Observed region of this time step passed, or the time step ended: the
+/// clocking block events have occurred, and suspended processes missed them.
+void talos_rt_drop_suspended_observed_wakes_unlocked(talos_rt_context *context);
+inline void
+talos_rt_observed_region_passed_unlocked(talos_rt_context *context) {
+  ++context->observedRegionEpoch;
+  if (!context->suspendedObservedWaiters.empty()) [[unlikely]]
+    talos_rt_drop_suspended_observed_wakes_unlocked(context);
+}
+/// suspend() suspends a process that may wait for a clocking block event. One
+/// that has been woken but has not run yet waits again (IEEE 1800-2023 9.7).
+void talos_rt_note_suspended_process_unlocked(talos_rt_context *context,
+                                              ScheduledProcess &process);
+void talos_rt_note_suspended_design_task_unlocked(talos_rt_context *context,
+                                                  ScheduledDesignTask &task);
 /// Resensitizes a process resumed while WAITING (IEEE 1800-2023 9.7): events
 /// that occurred while it was suspended are forgotten, while a level wait is
-/// satisfied by its current value and a delay keeps its deadline.
+/// satisfied by its current value, a delay keeps its deadline, and a clocking
+/// block event that is still to come in this time step resumes it (14.10).
 void talos_rt_resensitize_process_unlocked(talos_rt_context *context,
                                            ScheduledProcess &process);
 void talos_rt_resensitize_design_task_unlocked(talos_rt_context *context,

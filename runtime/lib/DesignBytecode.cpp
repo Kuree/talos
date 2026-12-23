@@ -6955,6 +6955,9 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
             return TALOS_RT_INVALID_HANDLE;
           bool resumed = kind == TALOS_RT_PROCESS_CONTROL_RESUME &&
                          found->explicitlySuspended;
+          if (kind == TALOS_RT_PROCESS_CONTROL_SUSPEND &&
+              !found->explicitlySuspended)
+            talos_rt_note_suspended_process_unlocked(context, *found);
           found->explicitlySuspended = kind == TALOS_RT_PROCESS_CONTROL_SUSPEND;
           if (resumed && found->suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
             if (!talos_rt_resensitize_native_computed_wait_unlocked(
@@ -6994,6 +6997,9 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
             return TALOS_RT_INVALID_HANDLE;
           bool resumed = kind == TALOS_RT_PROCESS_CONTROL_RESUME &&
                          task.explicitlySuspended;
+          if (kind == TALOS_RT_PROCESS_CONTROL_SUSPEND &&
+              !task.explicitlySuspended)
+            talos_rt_note_suspended_design_task_unlocked(context, task);
           task.explicitlySuspended = kind == TALOS_RT_PROCESS_CONTROL_SUSPEND;
           if (resumed && task.suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
             // The evaluation may end the task.
@@ -8383,7 +8389,7 @@ talos_rt_promote_post_observed_design_task_unlocked(talos_rt_context *context,
       !readiness.runnable)
     return PostObservedPromotion::Waiting;
   task.queuedRegion = task.homeRegion;
-  task.observedResumption = ObservedResumption::Ordinary;
+  task.observedResumption = ObservedResumption::Promoted;
   context->designPollCandidates.insert(taskID);
   return PostObservedPromotion::Promoted;
 }
@@ -8926,7 +8932,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       // 14.10, 14.13), so a process it wakes runs after that event.
       else if (!foundUrgent &&
                found->queuedRegion == TALOS_RT_REGION_OBSERVED) {
-        ++context->observedRegionEpoch;
+        talos_rt_observed_region_passed_unlocked(context);
         if (found->observedResumption == ObservedResumption::End &&
             talos_rt_promote_observed_end_unlocked(context, found->id) &&
             readyCohort)

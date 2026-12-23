@@ -1287,7 +1287,7 @@ promotePostObservedProcess(talos_rt_context &context, uint64_t token) {
   if (!nativeProcessReadyImpl<false>(context, *process))
     return PostObservedPromotion::Waiting;
   process->queuedRegion = process->homeRegion;
-  process->observedResumption = ObservedResumption::Ordinary;
+  process->observedResumption = ObservedResumption::Promoted;
   context.nativePollCandidates.insert(token);
   return PostObservedPromotion::Promoted;
 }
@@ -1295,7 +1295,7 @@ promotePostObservedProcess(talos_rt_context &context, uint64_t token) {
 void talos_rt_promote_post_observed_resumptions_unlocked(
     talos_rt_context *context) {
   // The active region set ended; the Observed region was processed.
-  ++context->observedRegionEpoch;
+  talos_rt_observed_region_passed_unlocked(context);
   std::vector<uint64_t> &pending = context->postObservedResumptions;
   size_t kept = 0;
   bool promoted = false;
@@ -4969,6 +4969,8 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
                                talos_rt_sampled_plane_copy copy) {
   if (context->schedulerPreponedTime == context->schedulerTime)
     return TALOS_RT_OK;
+  if (!context->suspendedObservedWaiters.empty()) [[unlikely]]
+    talos_rt_drop_suspended_observed_wakes_unlocked(context);
   if (context->schedulerCohortEnabled) {
     talos_rt_status cohort =
         nextSchedulerCohortUnlocked(context, TALOS_RT_REGION_ACTIVE);
@@ -5212,6 +5214,81 @@ void unparkSignalWait(talos_rt_context *context, ScheduledProcess &scheduled) {
 }
 
 template <typename Scheduled>
+static bool signalWaitTriggered(const Scheduled &scheduled) {
+  return scheduled.signalTriggered ||
+         (scheduled.signalLatch && scheduled.signalLatch->triggered);
+}
+
+template <typename Scheduled>
+static void forgetSignalWake(Scheduled &scheduled) {
+  scheduled.signalTriggered = false;
+  if (scheduled.signalLatch)
+    scheduled.signalLatch->triggered = false;
+}
+
+template <typename Scheduled>
+static void suspendWait(talos_rt_context *context, Scheduled &scheduled,
+                        uint64_t logical,
+                        talos_rt_computed_wait_record_v1 *computed) {
+  if (!scheduled.started ||
+      (!computed && scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+       scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
+    return;
+  bool namesBlock = computed && computedWaitNamesBlock(*computed);
+  if (scheduled.observedResumption == ObservedResumption::Promoted) {
+    forgetSignalWake(scheduled);
+    if (namesBlock) {
+      forgetPendingBlockEvents(*computed);
+      resumeBeforeBlockEvent(scheduled);
+    } else {
+      scheduled.queuedRegion = TALOS_RT_REGION_OBSERVED;
+      scheduled.observedResumption = ObservedResumption::Post;
+      context->postObservedResumptions.push_back(logical);
+    }
+  }
+  if (!namesBlock &&
+      scheduled.observedResumption != ObservedResumption::Ordinary)
+    context->suspendedObservedWaiters.push_back(logical);
+}
+
+void talos_rt_note_suspended_process_unlocked(talos_rt_context *context,
+                                              ScheduledProcess &process) {
+  suspendWait(context, process, kNativeLogicalProcessTag | process.token,
+              process.suspendKind == TALOS_RT_SUSPEND_OBSERVER
+                  ? computedWait(process)
+                  : nullptr);
+}
+
+void talos_rt_note_suspended_design_task_unlocked(talos_rt_context *context,
+                                                  ScheduledDesignTask &task) {
+  suspendWait(context, task, task.id,
+              task.suspendKind == TALOS_RT_SUSPEND_OBSERVER
+                  ? currentComputedWait(task)
+                  : nullptr);
+}
+
+void talos_rt_drop_suspended_observed_wakes_unlocked(
+    talos_rt_context *context) {
+  auto drop = [](auto *scheduled) {
+    if (!scheduled || !scheduled->explicitlySuspended)
+      return true;
+    forgetSignalWake(*scheduled);
+    return false;
+  };
+  std::vector<uint64_t> &waiters = context->suspendedObservedWaiters;
+  waiters.erase(
+      std::remove_if(waiters.begin(), waiters.end(),
+                     [&](uint64_t logical) {
+                       return (logical & kNativeLogicalProcessTag) != 0
+                                  ? drop(findScheduledProcess(
+                                        context,
+                                        logical & ~kNativeLogicalProcessTag))
+                                  : drop(findDesignTask(context, logical));
+                     }),
+      waiters.end());
+}
+
+template <typename Scheduled>
 static void resensitizeWait(talos_rt_context *context, Scheduled &scheduled,
                             const talos_rt_wait_record_v1 *wait) {
   if (!scheduled.started || !wait)
@@ -5226,9 +5303,13 @@ static void resensitizeWait(talos_rt_context *context, Scheduled &scheduled,
           talos_rt_level_wait_entry_true_unlocked(context, entries[0]);
       return;
     }
-    scheduled.signalTriggered = false;
-    if (scheduled.signalLatch)
-      scheduled.signalLatch->triggered = false;
+    // The clocking event of a clocking block has occurred, but the event of
+    // the block that the process waits for has not (14.10): it would have
+    // dropped the wake.
+    if (scheduled.observedResumption != ObservedResumption::Ordinary &&
+        signalWaitTriggered(scheduled))
+      return;
+    forgetSignalWake(scheduled);
     return;
   case TALOS_RT_SUSPEND_EVENT:
     if ((wait->flags & TALOS_RT_WAIT_CONDITION) != 0)
@@ -6361,7 +6442,7 @@ drainSimpleWaiters(talos_rt_context *context,
     }
     auto &process = context->scheduledProcesses[*index];
     if (!BeforeNBA && process.queuedRegion == TALOS_RT_REGION_OBSERVED)
-      ++context->observedRegionEpoch;
+      talos_rt_observed_region_passed_unlocked(context);
     talos_rt_status status;
     if (process.aotActorSlot != UINT32_MAX) {
       status = executeSelectedAOT(context, *index, false, readmit);
@@ -7682,7 +7763,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // wakes runs after that event.
         if (!candidate.urgent && !afterObserved &&
             candidate.queuedRegion == TALOS_RT_REGION_OBSERVED) {
-          ++context->observedRegionEpoch;
+          talos_rt_observed_region_passed_unlocked(context);
           if (candidate.observedResumption == ObservedResumption::End &&
               talos_rt_promote_observed_end_unlocked(
                   context, kNativeLogicalProcessTag | candidate.token))

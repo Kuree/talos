@@ -26,6 +26,8 @@ void updateScheduledProcessInstance(talos_rt_context *context,
                                     ScheduledProcess &process,
                                     talos_rt_process_instance_v1 *instance);
 talos_rt_computed_wait_record_v1 *computedWait(ScheduledProcess &process);
+talos_rt_computed_wait_record_v1 *
+currentComputedWait(ScheduledDesignTask &task);
 bool talos_rt_evaluate_native_clock_condition_unlocked(
     talos_rt_context *context, uint64_t processToken, uint64_t codeUnitID,
     const talos_rt_computed_capture_v1 *captures, uint32_t captureCount,
