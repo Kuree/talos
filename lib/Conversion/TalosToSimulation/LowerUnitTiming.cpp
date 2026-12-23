@@ -58,10 +58,8 @@ sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
                                        : sim::EventRegion::Reactive);
 }
 
-std::optional<std::pair<int64_t, unsigned>>
-UnitLowering::getTrackedClock(Value clock, StringAttr path) const {
-  if (!clock || !path)
-    return std::nullopt;
+/// The packed width of the variable or net `clock`.
+static std::optional<unsigned> getClockWidth(Value clock) {
   Type element;
   if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
     element = reference.getElementType();
@@ -69,10 +67,43 @@ UnitLowering::getTrackedClock(Value clock, StringAttr path) const {
     element = net.getElementType();
   std::optional<unsigned> width =
       element ? sim::getPackedWidth(element) : std::nullopt;
-  auto descriptor = descriptorIDs.find(path.getValue());
-  if (!width || *width == 0 || descriptor == descriptorIDs.end())
+  return width && *width != 0 ? width : std::nullopt;
+}
+
+std::optional<UnitLowering::TrackedClock>
+UnitLowering::getTrackedClock(Value clock, StringAttr path) const {
+  if (!clock || !path)
     return std::nullopt;
-  return std::pair{static_cast<int64_t>(descriptor->second), *width};
+  std::optional<unsigned> width = getClockWidth(clock);
+  auto descriptor = descriptorIDs.find(path.getValue());
+  if (!width || descriptor == descriptorIDs.end())
+    return std::nullopt;
+  return TrackedClock{{static_cast<int64_t>(descriptor->second)}, *width};
+}
+
+std::optional<UnitLowering::TrackedClock>
+UnitLowering::getTrackedVirtualClock(Value clock, Operation *access,
+                                     sim::VirtualInterfaceType interface) {
+  auto member =
+      access->getAttrOfType<StringAttr>("virtual_interface_clock_member");
+  std::optional<unsigned> width = getClockWidth(clock);
+  if (!interface || !member || !width)
+    return std::nullopt;
+  ensureVirtualInterfaceInventory();
+  std::string key = (Twine(interface.getInterfaceName().getValue()) + "\n" +
+                     member.getValue())
+                        .str();
+  TrackedClock tracked{{}, *width};
+  for (const auto *members :
+       {&virtualInterfaceStorageMembers, &virtualInterfaceNetMembers})
+    if (auto found = members->find(key); found != members->end()) {
+      for (auto [scope, descriptor] : found->second) {
+        (void)scope;
+        tracked.descriptors.push_back(static_cast<int64_t>(descriptor));
+      }
+      return tracked;
+    }
+  return std::nullopt;
 }
 
 FailureOr<Value> UnitLowering::lowerDelayValue(Operation *control) {
@@ -1045,7 +1076,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                current, *handle, edge,
                                /*clockingBlockOnly=*/true)
                          : std::nullopt;
-    std::optional<std::pair<int64_t, unsigned>> trackedBlockClock =
+    std::optional<TrackedClock> trackedBlockClock =
         staticBlockEvent && !blockEventPending &&
                 !(blockEventPassed && !*blockEventPassed)
             ? getTrackedClock(*handle,
@@ -1061,10 +1092,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       if (trackedBlockClock) {
         Block *pendingBlock = addBlock();
         Block *nextBlock = addBlock();
-        SmallVector<int64_t> descriptors{trackedBlockClock->first};
         Value pending = sim::SimClockingBlockEventPendingOp::create(
-            builder, location, *handle, edge, trackedBlockClock->second,
-            descriptors);
+            builder, location, *handle, edge, trackedBlockClock->width,
+            trackedBlockClock->descriptors);
         cf::CondBranchOp::create(builder, location, pending, pendingBlock,
                                  ValueRange{}, nextBlock, ValueRange{});
         setCurrent(pendingBlock);
@@ -1277,6 +1307,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     auto call = dyn_cast<semantic::SVCallExpressionOp>(watched);
     bool globalClock = call && call.getCalleeName() == "$global_clock";
     FailureOr<Value> handle = failure();
+    sim::VirtualInterfaceType interface;
     if (virtualBlock) {
       auto access = dyn_cast<semantic::SVMemberAccessExpressionOp>(watched);
       if (!access)
@@ -1284,6 +1315,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       FailureOr<Value> receiver = lowerVirtualInterfaceReceiver(access);
       if (failed(receiver))
         return failure();
+      interface = dyn_cast<sim::VirtualInterfaceType>((*receiver).getType());
       handle = lowerVirtualInterfaceClock(access, *receiver);
     } else {
       handle = lowerWatchedHandle(watched, /*lvalue=*/true);
@@ -1307,14 +1339,17 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     blockMembers.try_emplace(event, member);
     // The block event of a clocking event that has already occurred in this
     // time step is still to come (14.10, 15.5.2).
-    if (!member.atBlockEvent || virtualBlock)
+    if (!member.atBlockEvent)
       continue;
-    if (auto tracked = getTrackedClock(
-            *handle,
-            watched->getAttrOfType<StringAttr>(clockingEventPathAttrName))) {
-      SmallVector<int64_t> descriptors{tracked->first};
+    std::optional<TrackedClock> tracked =
+        virtualBlock
+            ? getTrackedVirtualClock(*handle, watched, interface)
+            : getTrackedClock(*handle, watched->getAttrOfType<StringAttr>(
+                                           clockingEventPathAttrName));
+    if (tracked) {
       Value occurred = sim::SimClockingBlockEventPendingOp::create(
-          builder, location, *handle, edge, tracked->second, descriptors);
+          builder, location, *handle, edge, tracked->width,
+          tracked->descriptors);
       pending = pending
                     ? arith::OrIOp::create(builder, location, pending, occurred)
                           .getResult()
@@ -1839,7 +1874,7 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   bool plainWake = !hasIff && isProcedure(function) &&
                    function.getHomeRegion() == sim::EventRegion::Active &&
                    isWokenByClockingEventOnly(current, *clock, clockingEdge);
-  std::optional<std::pair<int64_t, unsigned>> trackedClock =
+  std::optional<TrackedClock> trackedClock =
       hasIff ? std::nullopt : getTrackedClock(*clock, clockPath);
   // The monitor of a clocking event with iff or an event list triggers the
   // clocking block event itself, in the Observed region (14.10), so that
@@ -1891,18 +1926,17 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
       Block *pendingBlock = addBlock();
       Block *settled = addBlock();
       Block *next = addBlock();
-      SmallVector<int64_t> descriptors{trackedClock->first};
       Value pending = sim::SimClockingBlockEventPendingOp::create(
-          zeroBuilder, location, *clock, clockingEdge, trackedClock->second,
-          descriptors);
+          zeroBuilder, location, *clock, clockingEdge, trackedClock->width,
+          trackedClock->descriptors);
       cf::CondBranchOp::create(zeroBuilder, location, pending, pendingBlock,
                                ValueRange{}, settled, ValueRange{});
       OpBuilder pendingBuilder = OpBuilder::atBlockEnd(pendingBlock);
       emitPendingWait(pendingBuilder, continuation, continuationOperands);
       OpBuilder settledBuilder = OpBuilder::atBlockEnd(settled);
       Value occurred = sim::SimClockingOutputCurrentOp::create(
-          settledBuilder, location, *clock, clockingEdge,
-          trackedClock->second, descriptors);
+          settledBuilder, location, *clock, clockingEdge, trackedClock->width,
+          trackedClock->descriptors);
       cf::CondBranchOp::create(settledBuilder, location, occurred,
                                continuation, continuationOperands, next,
                                ValueRange{});
@@ -1946,10 +1980,9 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
     }
     Block *pendingBlock = addBlock();
     Block *next = addBlock();
-    SmallVector<int64_t> descriptors{trackedClock->first};
     Value pending = sim::SimClockingBlockEventPendingOp::create(
-        firstBuilder, location, *clock, clockingEdge, trackedClock->second,
-        descriptors);
+        firstBuilder, location, *clock, clockingEdge, trackedClock->width,
+        trackedClock->descriptors);
     cf::CondBranchOp::create(firstBuilder, location, pending, pendingBlock,
                              ValueRange{}, next, ValueRange{});
     OpBuilder pendingBuilder = OpBuilder::atBlockEnd(pendingBlock);

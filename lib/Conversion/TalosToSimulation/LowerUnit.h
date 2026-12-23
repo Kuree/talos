@@ -1519,11 +1519,22 @@ private:
   // itself, not a clocking block's event (IEEE 1800-2023 14.10).
   bool isWokenByClockingEventOnly(::mlir::Block *block, ::mlir::Value clock,
                                   sim::EdgeKind edge) const;
-  // The descriptor and packed width under which the runtime tracks `clock`,
-  // the clock of a static clocking event named by `path`, from time zero
-  // (IEEE 1800-2023 14.10, 14.16), or nullopt when it cannot.
-  std::optional<std::pair<int64_t, unsigned>>
-  getTrackedClock(::mlir::Value clock, ::mlir::StringAttr path) const;
+  // The descriptors and packed width under which the runtime tracks a clock
+  // from time zero (IEEE 1800-2023 14.10, 14.16).
+  struct TrackedClock {
+    ::llvm::SmallVector<int64_t> descriptors;
+    unsigned width;
+  };
+  // Those of `clock`, the clock of a static clocking event named by `path`, or
+  // nullopt when the runtime cannot track it.
+  std::optional<TrackedClock> getTrackedClock(::mlir::Value clock,
+                                              ::mlir::StringAttr path) const;
+  // Those of `clock`, the clock that `access` names through `interface`: it is
+  // the clock member of whichever instance the handle selects, so each one is
+  // tracked.
+  std::optional<TrackedClock>
+  getTrackedVirtualClock(::mlir::Value clock, ::mlir::Operation *access,
+                         sim::VirtualInterfaceType interface);
   void emitBranch(::mlir::Block *destination);
   void emitControlLeaves(size_t first, ::mlir::Location location);
   bool hasVPIFrameInstrumentation() const;

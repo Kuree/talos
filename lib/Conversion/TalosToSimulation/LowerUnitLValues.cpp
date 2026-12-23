@@ -4665,49 +4665,20 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   // the clock member of whichever instance the handle selects, so register
   // each.
   if (!currentOccurrence && !hasIff) {
-    Type clockElement;
-    if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
-      clockElement = reference.getElementType();
-    else if (auto net = dyn_cast<sim::NetType>(clock.getType()))
-      clockElement = net.getElementType();
-    trackedClockWidth =
-        clockElement ? sim::getPackedWidth(clockElement) : std::nullopt;
-    if (virtualInterface) {
-      auto interfaceType =
-          virtualInterfaceHandle
-              ? dyn_cast<sim::VirtualInterfaceType>(
-                    virtualInterfaceHandle.getType())
-              : sim::VirtualInterfaceType{};
-      auto member = destination->getAttrOfType<StringAttr>(
-          "virtual_interface_clock_member");
-      if (interfaceType && member) {
-        ensureVirtualInterfaceInventory();
-        std::string key = (Twine(interfaceType.getInterfaceName().getValue()) +
-                           "\n" + member.getValue())
-                              .str();
-        const VirtualMemberTargets *targets = nullptr;
-        if (auto found = virtualInterfaceStorageMembers.find(key);
-            found != virtualInterfaceStorageMembers.end())
-          targets = &found->second;
-        else if (auto found = virtualInterfaceNetMembers.find(key);
-                 found != virtualInterfaceNetMembers.end())
-          targets = &found->second;
-        if (targets)
-          for (auto [scope, descriptor] : *targets) {
-            (void)scope;
-            trackedClockDescriptors.push_back(
-                static_cast<int64_t>(descriptor));
-          }
-      }
-    } else if (auto clockPath = destination->getAttrOfType<StringAttr>(
-                   clockingEventPathAttrName)) {
-      if (auto descriptor = descriptorIDs.find(clockPath.getValue());
-          descriptor != descriptorIDs.end())
-        trackedClockDescriptors.push_back(
-            static_cast<int64_t>(descriptor->second));
+    auto interfaceType = virtualInterfaceHandle
+                             ? dyn_cast<sim::VirtualInterfaceType>(
+                                   virtualInterfaceHandle.getType())
+                             : sim::VirtualInterfaceType{};
+    std::optional<TrackedClock> tracked =
+        virtualInterface
+            ? getTrackedVirtualClock(clock, destination, interfaceType)
+            : getTrackedClock(clock, destination->getAttrOfType<StringAttr>(
+                                         clockingEventPathAttrName));
+    if (tracked) {
+      trackedClockWidth = tracked->width;
+      trackedClockDescriptors = std::move(tracked->descriptors);
+      trackRuntimeOccurrence = true;
     }
-    trackRuntimeOccurrence = trackedClockWidth && *trackedClockWidth != 0 &&
-                             !trackedClockDescriptors.empty();
   }
   // The monitor of a clocking event with iff or an event list triggers the
   // clocking block event itself, in the Observed region (14.10). The helper
