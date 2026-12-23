@@ -191,6 +191,18 @@ private:
   /// element selects names through one view for each select, and watches only
   /// that part. Null when `op` is not such a chain.
   ::mlir::FailureOr<::mlir::Value> lowerStaticNetRead(::mlir::Operation *op);
+  /// The part of `net` that `selects`, constant member and element selects from
+  /// the outermost value inwards, name through one view for each. Null when
+  /// one of them has no view of its own.
+  ::mlir::FailureOr<::mlir::Value>
+  lowerNetView(::mlir::Value net, ::mlir::ArrayRef<::mlir::Operation *> selects,
+               ::mlir::Location location);
+  /// The scalar net that `op`, whose value is `value`, selects, for its
+  /// strength (IEEE 1800-2023 21.2.1.4). With `variableIndex` one index may
+  /// be a variable. Null when `op` selects no net that has a view.
+  ::mlir::FailureOr<::mlir::Value> lowerStrengthNet(::mlir::Operation *op,
+                                                    ::mlir::Value value,
+                                                    bool variableIndex);
   ::mlir::FailureOr<PackedSelectionAddress> lowerPackedSelectionAddress(
       ::mlir::Operation *op, ::mlir::Type sourceValueType,
       ::mlir::Type resultType, bool constantOnly = false,

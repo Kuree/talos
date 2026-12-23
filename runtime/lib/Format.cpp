@@ -800,6 +800,15 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
           context, net->handle, &strengths, net->native_state != 0);
       if (status != TALOS_RT_OK)
         return status;
+      // An index that names no element of a net reads x: it has no strength
+      // of its own, and `net` is another element.
+      constexpr uint16_t highZ = uint16_t{1} << 7;
+      bool drives0 = (strengths & (highZ - 1)) != 0;
+      bool drives1 = (strengths & 0x7fff & ~(2 * highZ - 1)) != 0;
+      bool ambiguous =
+          (drives0 && drives1) || ((drives0 || drives1) && (strengths & highZ));
+      if (unknownBit(view, 0) && !valueBit(view, 0) && !ambiguous)
+        strengths = static_cast<uint16_t>(((uint16_t{1} << 13) - 1) << 1);
     } else {
       if (!getLogicView(argument, view) || view.width != 1)
         return TALOS_RT_ARGUMENT_MISMATCH;

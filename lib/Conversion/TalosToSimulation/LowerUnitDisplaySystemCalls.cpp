@@ -1045,8 +1045,18 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       // Preserve the identity of a direct net read for IEEE 1800-2017 %v.
       // Arithmetic derived from a net is a value, not a net, and therefore
       // intentionally keeps the ordinary packed-argument representation.
-      if (auto read = (*value).getDefiningOp<sim::SimNetReadOp>()) {
-        output.items.push_back(read.getNet());
+      Value net;
+      if (auto read = (*value).getDefiningOp<sim::SimNetReadOp>())
+        net = read.getNet();
+      else if (consumingSpecifier == 'v' || consumingSpecifier == '?') {
+        FailureOr<Value> selected = lowerStrengthNet(
+            child, *scalar, /*variableIndex=*/consumingSpecifier == 'v');
+        if (failed(selected))
+          return failure();
+        net = *selected;
+      }
+      if (net) {
+        output.items.push_back(net);
         flags |= TALOS_RT_OUTPUT_ITEM_NET;
       }
       output.flags.push_back(flags);
