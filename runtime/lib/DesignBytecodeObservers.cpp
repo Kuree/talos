@@ -305,6 +305,20 @@ bool owesComputedEvaluation(talos_rt_context *context,
   return wait && computedWaitOwesEvaluation(*wait);
 }
 
+// Whether a clocking block event is to resume `task` after the Observed region
+// (deferToBlockEvent).
+bool awaitsBlockEvent(ScheduledDesignTask &task) {
+  if (!task.postObserved())
+    return false;
+  talos_rt_computed_wait_record_v1 *wait = currentComputedWait(task);
+  return wait && computedWaitAwaitsBlockEvent(*wait);
+}
+
+// Whether a publication may still change when woken `task` resumes.
+bool stillObserves(talos_rt_context *context, ScheduledDesignTask &task) {
+  return owesComputedEvaluation(context, task) || awaitsBlockEvent(task);
+}
+
 } // namespace
 
 void talos_rt_carry_cancellers_to_finals_unlocked(
@@ -494,6 +508,12 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
       return TALOS_RT_OK;
     }
   }
+  if (computedWaitAwaitsBlockEvent(*currentComputedWait(*task))) {
+    deferToBlockEvent(context, *task, taskID);
+    if (++context->schedulerSelectionGeneration == 0)
+      context->schedulerSelectionGeneration = 1;
+    return TALOS_RT_OK;
+  }
   task->signalTriggered = false;
   if (task->signalLatch) {
     task->signalLatch->triggered = false;
@@ -526,7 +546,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
     for (ScheduledDesignTask &task : context->scheduledDesignTasks)
       if (!task.terminated && task.started &&
           task.suspendKind == TALOS_RT_SUSPEND_OBSERVER &&
-          (!task.signalTriggered || owesComputedEvaluation(context, task)))
+          (!task.signalTriggered || stillObserves(context, task)))
         taskIDs.push_back(task.id);
   }
   bool valueChangesPending = false;
@@ -547,7 +567,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
                             isEvaluatingComputedWait(context, taskID);
     if (!task || !wait ||
         (!evaluating && task->signalTriggered &&
-         !owesComputedEvaluation(context, *task)))
+         !stillObserves(context, *task)))
       continue;
     auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
         wait, wait->observers_offset, wait->observer_count);
@@ -637,7 +657,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       task = findDesignTask(context, taskID);
       wait = task ? currentComputedWait(*task) : nullptr;
       return !task || task->terminated || !wait ||
-             (task->signalTriggered && !owesComputedEvaluation(context, *task));
+             (task->signalTriggered && !stillObserves(context, *task));
     };
     for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
          ++clauseIndex) {
@@ -686,6 +706,22 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
           break;
         occurrence = computedConditionHolds(value, unknown);
       }
+      if (occurrence &&
+          (clause.flags & TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT) != 0) {
+        TALOS_RT_TRY {
+          deferToBlockEvent(context, *task, taskID);
+          context->designPollCandidates.insert(taskID);
+        }
+        TALOS_RT_CATCH(const std::bad_alloc &) {
+          context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+          return false;
+        }
+        computedWaitClauses(*wait)[clauseIndex].flags |=
+            TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING;
+        if (++context->schedulerSelectionGeneration == 0)
+          context->schedulerSelectionGeneration = 1;
+        continue;
+      }
       if (occurrence) {
         if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
             updated && !updated->terminated) {
@@ -698,6 +734,8 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
               forgetOwedEvaluations(*record);
           owes = false;
           resumed = true;
+          if (awaitsBlockEvent(*updated))
+            resumeBeforeBlockEvent(*updated);
           updated->signalTriggered = true;
           context->prioritySignalPending |= updated->prioritySignal;
           TALOS_RT_TRY { context->designPollCandidates.insert(taskID); }
@@ -715,7 +753,10 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
     // schedules its evaluation event).
     if (owes)
       if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
-          updated && !updated->terminated && !updated->signalTriggered) {
+          updated && !updated->terminated &&
+          (!updated->signalTriggered || awaitsBlockEvent(*updated))) {
+        if (awaitsBlockEvent(*updated))
+          resumeBeforeBlockEvent(*updated);
         updated->signalTriggered = true;
         context->prioritySignalPending |= updated->prioritySignal;
         TALOS_RT_TRY { context->designPollCandidates.insert(taskID); }

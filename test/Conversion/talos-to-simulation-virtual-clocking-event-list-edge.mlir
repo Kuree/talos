@@ -18,7 +18,7 @@
 //     initial begin #1 reset=1; #2 clk=1; #2 clk=0; #2 clk=1; end
 //   endmodule
 
-// CHECK: simulation.suspend.any {{.*}} edges [1, 1] to
+// CHECK: simulation.suspend.observe {{.*}} edges [1, 1] indices [-1, -1]{{.*}}schedule.block_event_clauses = array<i32: 0>
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.bus_if <{definition_kind = 1 : i32, hierarchical_name = "bus_if", name = "bus_if", node_id = 0 : i64, original_source_range = !talos.source_range<"r19.sv", 1, 1, "r19.sv", 3, 13, "">, source_end_column = 13 : i64, source_end_line = 3 : i64, source_file = "r19.sv", source_range = !talos.source_range<"r19.sv", 1, 1, "r19.sv", 3, 13, "">}> attributes {simulation.vpi_def_net_type = 1 : i32, simulation.vpi_unconn_drive = 1 : i32} {

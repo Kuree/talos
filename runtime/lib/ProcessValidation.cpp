@@ -878,6 +878,8 @@ bool talos_rt_validate_computed_wait_record(
         (clause.flags & ~(TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY |
                           TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE |
                           TALOS_RT_COMPUTED_CLAUSE_CONDITION |
+                          TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT |
+                          TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING |
                           talos::runtime::kComputedClauseRuntimeState)) != 0 ||
         ((clause.flags & TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY) != 0 &&
          (clause.flags & TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE) != 0))

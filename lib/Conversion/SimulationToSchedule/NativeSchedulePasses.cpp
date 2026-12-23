@@ -223,8 +223,10 @@ bool hasRuntimeRegionWait(sim::SimFuncOp actor, uint32_t continuation) {
     if (!site)
       continue;
     bool explicitRegion =
-        static_cast<bool>(wait->getAttrOfType<sim::EventRegionAttr>(
-            "resume_region"));
+        static_cast<bool>(
+            wait->getAttrOfType<sim::EventRegionAttr>("resume_region")) ||
+        ::talos::schedule::has<::talos::schedule::Field::BlockEventClauses>(
+            wait);
     late |= explicitRegion && !analysis::resumesInEvalRegion(wait);
     if (site.getId() != continuation)
       continue;

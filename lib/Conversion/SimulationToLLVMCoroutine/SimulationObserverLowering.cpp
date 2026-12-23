@@ -331,6 +331,20 @@ LogicalResult serializeComputedObserverRecord(
            operation)
            ? TALOS_RT_COMPUTED_CLAUSE_CONDITION
            : 0);
+  auto blockClauses =
+      ::talos::schedule::get<::talos::schedule::Field::BlockEventClauses>(
+          operation);
+  bool blockEventPending =
+      ::talos::schedule::has<::talos::schedule::Field::BlockEventPending>(
+          operation);
+  auto blockEventFlags = [&](uint32_t index) -> uint32_t {
+    if (!blockClauses || !llvm::is_contained(blockClauses.asArrayRef(),
+                                             static_cast<int32_t>(index)))
+      return 0;
+    return TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT |
+           (blockEventPending ? TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING
+                              : 0);
+  };
 
   for (uint32_t index = 0; index != primaryCount; ++index) {
     uint64_t clause =
@@ -343,10 +357,11 @@ LogicalResult serializeComputedObserverRecord(
                  : primaryCount + static_cast<uint32_t>(conditionIndex));
     storeI32(clause + 8, edges[index]);
     storeI32(clause + 12,
-             ::talos::schedule::has<::talos::schedule::Field::EventPrimary>(
-                 bindings[index])
-                 ? TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY
-                 : clauseFlags);
+             (::talos::schedule::has<::talos::schedule::Field::EventPrimary>(
+                  bindings[index])
+                  ? TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY
+                  : clauseFlags) |
+                 blockEventFlags(index));
   }
   for (uint32_t limb = 0; limb != previousLimbs * 2; ++limb)
     storeI64(previousValueOffset + uint64_t{limb} * 8, 0);

@@ -9132,6 +9132,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                   context, computed, task.id, true, task.signalSubscriptions,
                   task.signalLatch, task.computedExtraReads))
             finalizeStatus = context->schedulerStatus;
+          else if (talos::runtime::computedWaitAwaitsBlockEvent(*computed))
+            talos::runtime::deferToBlockEvent(context, task, task.id);
           break;
         }
         if (action.payload > task.scratchOffset ||

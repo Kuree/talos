@@ -503,6 +503,8 @@ bool isUnguardedFinishingWaiter(sim::SimFuncOp function) {
 }
 
 bool resumesInEvalRegion(Operation *wait) {
+  if (schedule::has<schedule::Field::BlockEventClauses>(wait))
+    return false;
   auto region = wait->getAttrOfType<sim::EventRegionAttr>("resume_region");
   return !region || region.getValue() == sim::EventRegion::Active ||
          region.getValue() == sim::EventRegion::Inactive;

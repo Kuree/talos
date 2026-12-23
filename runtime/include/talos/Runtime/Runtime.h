@@ -2469,6 +2469,13 @@ typedef struct talos_rt_wait_entry_v1 {
 // The clause is the condition of a wait statement (IEEE 1800-2023 9.4.3): a
 // resumed process goes on if it is true then (9.7), whatever it was before.
 #define TALOS_RT_COMPUTED_CLAUSE_CONDITION (UINT32_C(1) << 2)
+// The clause is a clocking block event (IEEE 1800-2023 14.10): its occurrence
+// resumes the process after the Observed region, unless another clause does so
+// before then.
+#define TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT (UINT32_C(1) << 3)
+// Such a clause has occurred and the Observed region is still to come.
+// Generated code sets it for a wait that starts at that point.
+#define TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING (UINT32_C(1) << 4)
 // Bits 28-31 of a clause's flags are runtime state of the waiting process;
 // generated code stores them zero.
 

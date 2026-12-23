@@ -142,6 +142,38 @@ inline bool computedWaitOwesEvaluation(talos_rt_computed_wait_record_v1 &wait) {
   return false;
 }
 
+// IEEE 1800-2023 9.4.2.1, 14.10: whether a clocking block event the waiter
+// waits for is to come in the Observed region of this time step. The waiter is
+// queued to resume after it, and another clause may still occur before.
+inline bool
+computedWaitAwaitsBlockEvent(talos_rt_computed_wait_record_v1 &wait) {
+  talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
+  for (uint32_t index = 0; clauses && index != wait.clause_count; ++index)
+    if (clauses[index].flags & TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING)
+      return true;
+  return false;
+}
+
+// Queues `waiter`, logical process `logical`, to resume after the Observed
+// region of this time step.
+template <typename Waiter>
+inline void deferToBlockEvent(talos_rt_context *context, Waiter &waiter,
+                              uint64_t logical) {
+  waiter.signalTriggered = true;
+  if (waiter.postObserved() && waiter.queuedRegion == TALOS_RT_REGION_OBSERVED)
+    return;
+  context->postObservedResumptions.push_back(logical);
+  waiter.queuedRegion = TALOS_RT_REGION_OBSERVED;
+  waiter.observedResumption = ObservedResumption::Post;
+}
+
+// Another clause occurred before the Observed region: `waiter` resumes in its
+// home region.
+template <typename Waiter> inline void resumeBeforeBlockEvent(Waiter &waiter) {
+  waiter.queuedRegion = waiter.homeRegion;
+  waiter.observedResumption = ObservedResumption::Ordinary;
+}
+
 // A clause occurred: the waiter resumes and owes no other evaluation.
 inline void forgetOwedEvaluations(talos_rt_computed_wait_record_v1 &wait) {
   talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);

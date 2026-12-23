@@ -58,19 +58,6 @@ sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
                                        : sim::EventRegion::Reactive);
 }
 
-/// The edge an event list member waits for. A virtual interface clocking
-/// block event stands for the edge of its clock that the block's event names
-/// (IEEE 1800-2023 14.10), not for any change of that clock. A variable of the
-/// block has the edge of the event control itself.
-static sim::EdgeKind getMemberEdge(semantic::SVSignalEventControlOp event) {
-  Operation *watched = getChildren(event).front();
-  if (watched->hasAttr("virtual_interface_clocking_block_event"))
-    if (auto clockingEdge = watched->getAttrOfType<semantic::EdgeKindAttr>(
-            "virtual_interface_clock_event_edge"))
-      return static_cast<sim::EdgeKind>(clockingEdge.getValue());
-  return static_cast<sim::EdgeKind>(event.getEdgeKind());
-}
-
 std::optional<std::pair<int64_t, unsigned>>
 UnitLowering::getTrackedClock(Value clock, StringAttr path) const {
   if (!clock || !path)
@@ -481,12 +468,11 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     }
     return watches;
   };
-  auto bindEventPrimary = [&](Value event,
-                              Operation *source) -> FailureOr<Value> {
-    if (!isa<sim::EventType>(event.getType()))
-      return emitError(location)
-                 << "clocking event monitor did not select a named event",
-             failure();
+  // Outline an evaluator of `handle`, an event or the clock of a clocking
+  // block, which no expression of the event control `source` spells.
+  auto bindHandlePrimary = [&](Value handle, Type resultType,
+                               ObserverResult resultKind,
+                               Operation *source) -> FailureOr<Value> {
     auto nodeAttr = source->getAttrOfType<IntegerAttr>("node_id");
     if (!nodeAttr)
       return emitError(location)
@@ -521,34 +507,58 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
             outlineBuilder.getStringAttr(identity)),
         sim::named<sim::metadata::ObserverResult>(
             outlineBuilder.getI32IntegerAttr(
-                static_cast<uint32_t>(ObserverResult::Event))),
+                static_cast<uint32_t>(resultKind))),
         ::talos::schedule::named<::talos::schedule::Field::ObserverWidth>(
-            outlineBuilder.getI32IntegerAttr(1)),
+            outlineBuilder.getI32IntegerAttr(
+                sim::getPackedWidth(resultType).value_or(1))),
         ::talos::schedule::named<::talos::schedule::Field::ObserverFourState>(
-            outlineBuilder.getBoolAttr(false))};
+            outlineBuilder.getBoolAttr(isa<sim::LogicType>(resultType)))};
     sim::SimFuncOp evaluator = sim::SimFuncOp::create(
         outlineBuilder, location, identity,
-        FunctionType::get(context,
-                          TypeRange{sim::ContextType::get(context),
-                                    sim::EventType::get(context)},
-                          TypeRange{outlineBuilder.getI1Type()}),
+        FunctionType::get(
+            context,
+            TypeRange{sim::ContextType::get(context), handle.getType()},
+            TypeRange{resultType}),
         sim::EntryKind::Observer, attributes, argumentAttrs);
     SymbolTable::setSymbolVisibility(evaluator,
                                      SymbolTable::Visibility::Private);
     OpBuilder evaluatorBuilder =
         OpBuilder::atBlockEnd(&evaluator.getBody().front());
-    Value triggered = sim::SimEventTriggeredOp::create(
-        evaluatorBuilder, location, evaluatorBuilder.getI1Type(),
-        evaluator.getBody().front().getArgument(1));
-    sim::SimReturnOp::create(evaluatorBuilder, location, ValueRange{triggered});
+    Value argument = evaluator.getBody().front().getArgument(1);
+    Value result;
+    if (isa<sim::EventType>(handle.getType()))
+      result = sim::SimEventTriggeredOp::create(evaluatorBuilder, location,
+                                                resultType, argument);
+    else if (auto net = dyn_cast<sim::NetType>(handle.getType()))
+      result = sim::SimNetReadOp::create(evaluatorBuilder, location,
+                                         net.getElementType(), argument);
+    else
+      result = sim::SimRefLoadOp::create(
+          evaluatorBuilder, location,
+          cast<sim::RefType>(handle.getType()).getElementType(), argument);
+    if (result.getType() != resultType)
+      result = sim::SimPackedFlattenOp::create(evaluatorBuilder, location,
+                                               resultType, result);
+    sim::SimReturnOp::create(evaluatorBuilder, location, ValueRange{result});
     sim::mark<sim::metadata::Lowered>(evaluator);
 
-    auto binding = sim::SimObserverBindOp::create(
-        builder, location, sim::ObserverType::get(context, builder.getI1Type()),
-        evaluator.getSymName(), ValueRange{event, event}, uint32_t{1});
-    ::talos::schedule::set<observerEventPrimaryAttrName>(binding,
-                                                         builder.getUnitAttr());
-    return binding.getResult();
+    return sim::SimObserverBindOp::create(
+               builder, location, sim::ObserverType::get(context, resultType),
+               evaluator.getSymName(), ValueRange{handle, handle}, uint32_t{1})
+        .getResult();
+  };
+  auto bindEventPrimary = [&](Value event,
+                              Operation *source) -> FailureOr<Value> {
+    if (!isa<sim::EventType>(event.getType()))
+      return emitError(location)
+                 << "clocking event monitor did not select a named event",
+             failure();
+    FailureOr<Value> primary = bindHandlePrimary(event, builder.getI1Type(),
+                                                 ObserverResult::Event, source);
+    if (succeeded(primary))
+      ::talos::schedule::set<observerEventPrimaryAttrName>(
+          (*primary).getDefiningOp(), builder.getUnitAttr());
+    return primary;
   };
   // The value an observer compares with: a real as a number, anything else as
   // its bits.
@@ -616,8 +626,18 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       return value;
     return getObservedScalar(*value, getSemanticLocation(expression));
   };
+  // The clocks and events of the clocking blocks among the events of a list.
+  struct BlockMember {
+    Value handle;
+    sim::EdgeKind edge;
+    // Whether the process resumes at the clocking block event.
+    bool atBlockEvent;
+  };
+  llvm::SmallDenseMap<Operation *, BlockMember, 2> blockMembers;
+  bool blockEventPending = false;
   auto emitObserved =
       [&](ArrayRef<semantic::SVSignalEventControlOp> events) -> LogicalResult {
+    SmallVector<int32_t> blockClauses;
     SmallVector<Value> primaries;
     SmallVector<Value> initials;
     SmallVector<Value> conditions;
@@ -637,6 +657,37 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       if (children.size() != expected) {
         unsupported(event) << " (event expression inventory)";
         return failure();
+      }
+      if (auto member = blockMembers.find(event);
+          member != blockMembers.end()) {
+        BlockMember block = member->second;
+        FailureOr<Value> primary = failure();
+        FailureOr<Value> initial = failure();
+        if (isa<sim::EventType>(block.handle.getType())) {
+          primary = bindEventPrimary(block.handle, event);
+          initial =
+              arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(false))
+                  .getResult();
+        } else {
+          FailureOr<Value> clock = loadReference(block.handle, location);
+          if (failed(clock))
+            return failure();
+          initial = toPackedScalar(*clock, location);
+          if (failed(initial))
+            return failure();
+          primary = bindHandlePrimary(block.handle, (*initial).getType(),
+                                      ObserverResult::Value, event);
+        }
+        if (failed(primary))
+          return failure();
+        if (block.atBlockEvent)
+          blockClauses.push_back(static_cast<int32_t>(primaries.size()));
+        primaries.push_back(*primary);
+        initials.push_back(*initial);
+        edges.push_back(static_cast<int32_t>(block.edge));
+        conditionIndices.push_back(-1);
+        continue;
       }
       SmallVector<Value> dynamicDependencies;
       FailureOr<Value> initial =
@@ -670,7 +721,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         return failure();
       primaries.push_back(*primary);
       initials.push_back(*initial);
-      auto edge = static_cast<int32_t>(getMemberEdge(event));
+      auto edge = static_cast<int32_t>(event.getEdgeKind());
       if (succeeded(primaryType) && isa<sim::EventType>(*primaryType))
         edge = static_cast<int32_t>(sim::EdgeKind::Change);
       edges.push_back(edge);
@@ -688,10 +739,17 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     llvm::append_range(values, initials);
     llvm::append_range(values, conditions);
     llvm::append_range(values, continuationOperands);
-    sim::SimSuspendObserveOp::create(
+    auto suspend = sim::SimSuspendObserveOp::create(
         builder, location, values, static_cast<uint32_t>(conditions.size()),
         edges, conditionIndices, schedule::ContinuationSiteAttr{},
         sim::EventRegionAttr{}, continuation);
+    if (!blockClauses.empty()) {
+      ::talos::schedule::set<::talos::schedule::Field::BlockEventClauses>(
+          suspend, builder.getDenseI32ArrayAttr(blockClauses));
+      if (blockEventPending)
+        ::talos::schedule::set<::talos::schedule::Field::BlockEventPending>(
+            suspend, builder.getUnitAttr());
+    }
     return success();
   };
 
@@ -1202,6 +1260,87 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
   FailureOr<bool> computed = classifyEventList(list, events);
   if (failed(computed))
     return failure();
+  // IEEE 1800-2023 9.4.2.1, 14.10: a clocking block in the list stands for its
+  // block event. The other events resume the process where they occur.
+  Value pending;
+  for (semantic::SVSignalEventControlOp event : events) {
+    Operation *watched = getChildren(event).front();
+    bool virtualBlock =
+        watched->hasAttr("virtual_interface_clocking_block_event");
+    if (!virtualBlock && !watched->hasAttr(clockingBlockEventAttrName))
+      continue;
+    if (event.getHasIff())
+      return emitError(getSemanticLocation(event))
+                 << "an iff condition on a clocking block in an event list is "
+                    "not supported",
+             failure();
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(watched);
+    bool globalClock = call && call.getCalleeName() == "$global_clock";
+    FailureOr<Value> handle = failure();
+    if (virtualBlock) {
+      auto access = dyn_cast<semantic::SVMemberAccessExpressionOp>(watched);
+      if (!access)
+        return unsupported(event) << " (clocking block event)", failure();
+      FailureOr<Value> receiver = lowerVirtualInterfaceReceiver(access);
+      if (failed(receiver))
+        return failure();
+      handle = lowerVirtualInterfaceClock(access, *receiver);
+    } else {
+      handle = lowerWatchedHandle(watched, /*lvalue=*/true);
+    }
+    if (failed(handle))
+      return failure();
+    if (!isa<sim::EventType, sim::RefType, sim::NetType>((*handle).getType()))
+      return emitError(getSemanticLocation(event))
+                 << "a clocking block in an event list has no clock that a "
+                    "process can wait for",
+             failure();
+    auto edge = sim::EdgeKind::Change;
+    if (!isa<sim::EventType>((*handle).getType()))
+      if (auto clockingEdge = watched->getAttrOfType<semantic::EdgeKindAttr>(
+              virtualBlock ? StringRef("virtual_interface_clock_event_edge")
+                           : StringRef(clockingEventEdgeAttrName)))
+        edge = static_cast<sim::EdgeKind>(clockingEdge.getValue());
+    BlockMember member{*handle, edge,
+                       proceduralEventControl && !globalClock &&
+                           isProcedureHome(function)};
+    blockMembers.try_emplace(event, member);
+    // The block event of a clocking event that has already occurred in this
+    // time step is still to come (14.10, 15.5.2).
+    if (!member.atBlockEvent || virtualBlock)
+      continue;
+    if (auto tracked = getTrackedClock(
+            *handle,
+            watched->getAttrOfType<StringAttr>(clockingEventPathAttrName))) {
+      SmallVector<int64_t> descriptors{tracked->first};
+      Value occurred = sim::SimClockingBlockEventPendingOp::create(
+          builder, location, *handle, edge, tracked->second, descriptors);
+      pending = pending
+                    ? arith::OrIOp::create(builder, location, pending, occurred)
+                          .getResult()
+                    : occurred;
+    }
+  }
+  if (pending) {
+    Block *pendingBlock = addBlock();
+    Block *nextBlock = addBlock();
+    cf::CondBranchOp::create(builder, location, pending, pendingBlock,
+                             ValueRange{}, nextBlock, ValueRange{});
+    // Each of the two waits resumes in a block of its own.
+    Block *resumedBlock = addBlock();
+    setCurrent(resumedBlock);
+    cf::BranchOp::create(builder, location, continuation, continuationOperands);
+    setCurrent(pendingBlock);
+    {
+      llvm::SaveAndRestore<bool> pendingWait(blockEventPending, true);
+      llvm::SaveAndRestore<Block *> successor(continuation, resumedBlock);
+      llvm::SaveAndRestore<ValueRange> operands(continuationOperands,
+                                                ValueRange{});
+      if (failed(emitObserved(events)))
+        return failure();
+    }
+    setCurrent(nextBlock);
+  }
   if (*computed)
     return emitObserved(events);
 
@@ -1213,7 +1352,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     if (failed(handle))
       return failure();
     watched.push_back(*handle);
-    edges.push_back(static_cast<int32_t>(getMemberEdge(event)));
+    edges.push_back(static_cast<int32_t>(event.getEdgeKind()));
   }
   if (watched.size() == 1) {
     emitDirect(watched.front(), static_cast<sim::EdgeKind>(edges.front()),
@@ -1288,6 +1427,13 @@ FailureOr<bool> UnitLowering::classifyEventList(
       unsupported(event) << " (event expression inventory)";
       return failure();
     }
+    if (eventChildren.front()->hasAttr(
+            "virtual_interface_clocking_block_event") ||
+        eventChildren.front()->hasAttr(clockingBlockEventAttrName)) {
+      computed = true;
+      events.push_back(event);
+      continue;
+    }
     computed |=
         event.getHasIff() ||
         eventChildren.front()->hasAttr(clockingVariableAttrName) ||
@@ -1297,9 +1443,7 @@ FailureOr<bool> UnitLowering::classifyEventList(
         !hasWatchableSignalHandle(eventChildren.front()) ||
         readsInstanceProperty(eventChildren.front());
     FailureOr<Type> watchedType =
-        eventChildren.front()->hasAttr("virtual_interface_clocking_block_event")
-            ? FailureOr<Type>(sim::LogicType::get(function.getContext(), 1))
-        : isa<semantic::SVAssertionInstanceExpressionOp>(eventChildren.front())
+        isa<semantic::SVAssertionInstanceExpressionOp>(eventChildren.front())
             ? FailureOr<Type>(sim::EventType::get(function.getContext()))
             : getNormalizedSemanticType(eventChildren.front());
     if (failed(watchedType))
@@ -1415,7 +1559,7 @@ LogicalResult UnitLowering::emitCountedEventSuspend(
                  << handle->getType(),
              failure();
     values.push_back(*handle);
-    edges.push_back(static_cast<int32_t>(getMemberEdge(event)));
+    edges.push_back(static_cast<int32_t>(event.getEdgeKind()));
   }
   llvm::append_range(values, wait->getArguments());
   auto nodeAttr = control->getAttrOfType<IntegerAttr>("node_id");

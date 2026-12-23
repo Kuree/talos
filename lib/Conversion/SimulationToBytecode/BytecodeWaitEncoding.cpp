@@ -195,6 +195,20 @@ LogicalResult Encoder::encodeObserverWait(FunctionPlan &plan,
            operation)
            ? TALOS_RT_COMPUTED_CLAUSE_CONDITION
            : 0);
+  auto blockClauses =
+      ::talos::schedule::get<::talos::schedule::Field::BlockEventClauses>(
+          operation);
+  bool blockEventPending =
+      ::talos::schedule::has<::talos::schedule::Field::BlockEventPending>(
+          operation);
+  auto blockEventFlags = [&](uint32_t index) -> uint32_t {
+    if (!blockClauses || !llvm::is_contained(blockClauses.asArrayRef(),
+                                             static_cast<int32_t>(index)))
+      return 0;
+    return TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT |
+           (blockEventPending ? TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING
+                              : 0);
+  };
   for (uint32_t index = 0; index != primaryCount; ++index) {
     uint64_t clause =
         clausesOffset + uint64_t{index} * sizeof(talos_rt_computed_clause_v1);
@@ -205,10 +219,11 @@ LogicalResult Encoder::encodeObserverWait(FunctionPlan &plan,
                           : primaryCount + static_cast<uint32_t>(condition));
     write32(bytes, clause + 8, operation.getEdges()[index]);
     write32(bytes, clause + 12,
-            ::talos::schedule::has<::talos::schedule::Field::EventPrimary>(
-                bindings[index])
-                ? TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY
-                : clauseFlags);
+            (::talos::schedule::has<::talos::schedule::Field::EventPrimary>(
+                 bindings[index])
+                 ? TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY
+                 : clauseFlags) |
+                blockEventFlags(index));
   }
 
   Layout record{Bits,

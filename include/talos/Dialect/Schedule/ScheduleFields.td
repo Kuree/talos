@@ -455,6 +455,12 @@ def ConcurrentAbortLevelTrue : ScheduleField<"ConcurrentAbortLevelTrue", "schedu
 // resumed after it was suspended in the wait goes on if the condition is met
 // then (IEEE 1800-2023 9.7).
 def ConditionWait : ScheduleField<"ConditionWait", "schedule.condition_wait", "::mlir::UnitAttr">;
+// The clauses of an observer wait that are clocking block events: the process
+// resumes for one after the Observed region, unless another clause occurs
+// before then (IEEE 1800-2023 9.4.2.1, 14.10).
+def BlockEventClauses : ScheduleField<"BlockEventClauses", "schedule.block_event_clauses", "::mlir::DenseI32ArrayAttr">;
+// Such a wait starts between the clocking event and its block event.
+def BlockEventPending : ScheduleField<"BlockEventPending", "schedule.block_event_pending", "::mlir::UnitAttr">;
 def EventPrimary : ScheduleField<"EventPrimary", "schedule.event_primary", "::mlir::UnitAttr">;
 def ObserverWidth : ScheduleField<"ObserverWidth", "schedule.observer_width", "::mlir::IntegerAttr">;
 def ObserverFourState : ScheduleField<"ObserverFourState", "schedule.observer_four_state", "::mlir::BoolAttr">;
