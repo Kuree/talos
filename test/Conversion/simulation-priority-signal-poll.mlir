@@ -53,4 +53,31 @@ module attributes {schedule.eval.runtime_calendar, schedule.eval.assertion_obser
     %p = llvm.call @talos_rt_v1_scheduler_priority_signal_pending(%ctx) : (!llvm.ptr) -> i32
     llvm.return %p : i32
   }
+  // The coordinator hands the latch's address to a word executor that only it
+  // calls. An executor whose address escapes keeps its signature.
+  // CHECK-LABEL: llvm.func @word(
+  // CHECK-SAME: %[[CTX:[^:]*]]: !llvm.ptr, %[[GIVEN:[^:]*]]: !llvm.ptr)
+  // CHECK-NOT: priority_signal_flag
+  // CHECK: llvm.load %[[GIVEN]]
+  // CHECK: llvm.call @talos_rt_v1_scheduler_priority_signal_pending(%[[CTX]])
+  llvm.func @word(%ctx: !llvm.ptr) -> i32 attributes {schedule.eval.role = #schedule.eval_role<dispatch>} {
+    %p = llvm.call @talos_rt_v1_scheduler_priority_signal_pending(%ctx) : (!llvm.ptr) -> i32
+    llvm.return %p : i32
+  }
+  // CHECK-LABEL: llvm.func @escaping(
+  // CHECK-SAME: %{{[^:,]*}}: !llvm.ptr)
+  llvm.func @escaping(%ctx: !llvm.ptr) -> i32 attributes {schedule.eval.role = #schedule.eval_role<dispatch>} {
+    %p = llvm.call @talos_rt_v1_scheduler_priority_signal_pending(%ctx) : (!llvm.ptr) -> i32
+    llvm.return %p : i32
+  }
+  // CHECK-LABEL: llvm.func @coordinator(
+  // CHECK: %[[OWN:.*]] = llvm.call @talos_rt_v1_scheduler_priority_signal_flag(
+  // CHECK: llvm.call @word(%{{.*}}, %[[OWN]])
+  // CHECK: llvm.call @escaping(%{{[^,]*}}) :
+  llvm.func @coordinator(%ctx: !llvm.ptr) -> !llvm.ptr attributes {schedule.eval.role = #schedule.eval_role<dispatch>} {
+    %a = llvm.call @word(%ctx) : (!llvm.ptr) -> i32
+    %b = llvm.call @escaping(%ctx) : (!llvm.ptr) -> i32
+    %address = llvm.mlir.addressof @escaping : !llvm.ptr
+    llvm.return %address : !llvm.ptr
+  }
 }

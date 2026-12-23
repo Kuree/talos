@@ -45,23 +45,68 @@ constexpr StringLiteral evalOwnerUnitsName = "__talos_eval_owner_units_v1";
 
 } // namespace
 
+namespace {
+// The direct calls of a function, and whether anything else refers to it.
+struct PollCallers {
+  SmallVector<LLVM::CallOp> calls;
+  bool escapes = false;
+};
+} // namespace
+
+static void collectPollCallers(ModuleOp module,
+                               llvm::StringMap<PollCallers> &callers) {
+  module.walk([&](Operation *op) {
+    if (auto call = dyn_cast<LLVM::CallOp>(op)) {
+      if (call.getCallee())
+        if (auto found = callers.find(*call.getCallee());
+            found != callers.end())
+          found->second.calls.push_back(call);
+    } else if (auto address = dyn_cast<LLVM::AddressOfOp>(op)) {
+      if (auto found = callers.find(address.getGlobalName());
+          found != callers.end())
+        found->second.escapes = true;
+    }
+  });
+}
+
 // A priority wait must preempt the next generated owner at the same poll
 // point (1800-2023 4.5, 16.12). Keep the address across the sweep and reload
 // the latch at every poll. A set latch still takes the runtime's live check.
 // This pays off where a function polls more than once: at several sites, or
-// at one inside a loop, such as the coordinator's owner loop.
+// at one inside a loop, such as the coordinator's owner loop. A function that
+// the coordinator calls, such as a word executor, takes the address from it.
 void lowerNativePrioritySignalPolls(ModuleOp module) {
   if (!schedule::has<schedule::Field::EvalRuntimeCalendar>(module) ||
       !schedule::has<schedule::Field::EvalAssertionObservers>(module))
     return;
   constexpr StringLiteral pending = getNativeRuntimeSymbol(
       NativeRuntimeEntry::SchedulerPrioritySignalPending);
-  for (auto fn : module.getOps<LLVM::LLVMFuncOp>()) {
-    if (fn.isExternal() ||
-        (fn.getSymName() != "__talos_aot_schedule_run_v1" &&
-         !schedule::hasEvalRoles(fn, schedule::EvalRole::Dispatch)))
-      continue;
-    llvm::MapVector<Value, SmallVector<LLVM::CallOp>> groups;
+  SmallVector<LLVM::LLVMFuncOp> functions;
+  llvm::StringMap<PollCallers> callers;
+  for (auto fn : module.getOps<LLVM::LLVMFuncOp>())
+    if (!fn.isExternal() &&
+        (fn.getSymName() == "__talos_aot_schedule_run_v1" ||
+         schedule::hasEvalRoles(fn, schedule::EvalRole::Dispatch))) {
+      functions.push_back(fn);
+      callers.try_emplace(fn.getSymName());
+    }
+  collectPollCallers(module, callers);
+  // The latch's address for the context argument `context` of its function.
+  llvm::MapVector<BlockArgument, Value> flags;
+  auto flagFor = [&](BlockArgument context) {
+    Value &flag = flags[context];
+    if (!flag) {
+      auto address = declareNativeRuntime(
+          module, NativeRuntimeEntry::SchedulerPrioritySignalFlag);
+      OpBuilder b = OpBuilder::atBlockBegin(context.getOwner());
+      flag = LLVM::CallOp::create(b, context.getLoc(), address,
+                                  ValueRange{context})
+                 .getResult();
+    }
+    return flag;
+  };
+  for (auto fn : functions) {
+    llvm::MapVector<BlockArgument, SmallVector<LLVM::CallOp>> groups;
     fn.walk([&](LLVM::CallOp call) {
       if (call.getCallee() == pending && call.getArgOperands().size() == 1)
         if (auto arg = dyn_cast<BlockArgument>(call.getArgOperands().front()))
@@ -82,14 +127,36 @@ void lowerNativePrioritySignalPolls(ModuleOp module) {
       return false;
     };
     for (auto &[context, calls] : groups) {
-      if (calls.size() < 2 && !repeats(calls.front()->getBlock()))
+      const PollCallers &known = callers.lookup(fn.getSymName());
+      unsigned index = context.getArgNumber();
+      // The coordinator itself keeps its signature: the plan calls it.
+      bool handed =
+          groups.size() == 1 && !known.escapes && !known.calls.empty() &&
+          !fn.getArgAttrsAttr() &&
+          llvm::all_of(known.calls, [&](LLVM::CallOp call) {
+            auto caller = call->getParentOfType<LLVM::LLVMFuncOp>();
+            auto arg = dyn_cast<BlockArgument>(call.getArgOperands()[index]);
+            return caller != fn && arg && !call.getArgAttrsAttr() &&
+                   schedule::hasEvalRoles(caller,
+                                          schedule::EvalRole::Dispatch) &&
+                   arg.getOwner() == &caller.getBody().front();
+          });
+      if (!handed && calls.size() < 2 && !repeats(calls.front()->getBlock()))
         continue;
-      auto address = declareNativeRuntime(
-          module, NativeRuntimeEntry::SchedulerPrioritySignalFlag);
-      OpBuilder b = OpBuilder::atBlockBegin(&fn.getBody().front());
-      Value flag =
-          LLVM::CallOp::create(b, fn.getLoc(), address, ValueRange{context})
-              .getResult();
+      OpBuilder b(module.getContext());
+      if (handed) {
+        auto type = fn.getFunctionType();
+        SmallVector<Type> inputs(type.getParams());
+        inputs.push_back(context.getType());
+        flags[context] =
+            fn.getBody().front().addArgument(context.getType(), fn.getLoc());
+        fn.setFunctionType(
+            LLVM::LLVMFunctionType::get(type.getReturnType(), inputs));
+        for (LLVM::CallOp call : known.calls)
+          call.getCalleeOperandsMutable().append(
+              flagFor(cast<BlockArgument>(call.getArgOperands()[index])));
+      }
+      Value flag = flagFor(context);
       for (auto call : calls) {
         Location loc = call.getLoc();
         Block *head = call->getBlock();
