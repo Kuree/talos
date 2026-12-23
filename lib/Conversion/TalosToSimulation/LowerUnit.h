@@ -1207,9 +1207,10 @@ private:
   /// Watches the interface members a called subroutine reads through a
   /// virtual interface handle in every instance. An implicit sensitivity
   /// leaves out what only a method reads and may write.
-  void recordCalleeVirtualInterfaceReads(::mlir::Operation *call,
-                                         bool implicitSensitivity,
-                                         ::mlir::Location location);
+  ::mlir::LogicalResult
+  recordCalleeVirtualInterfaceReads(::mlir::Operation *call,
+                                    bool implicitSensitivity,
+                                    ::mlir::Location location);
   /// Records what a called subroutine writes as the own writes of an
   /// always_comb or always_latch process, or only those of the given captures
   /// and members. A conditional method may not run.
@@ -1289,6 +1290,13 @@ private:
   /// equal values; any other operation that reads memory equals only itself.
   static bool computesSameValue(::mlir::Value left, ::mlir::Value right,
                                 ::mlir::Block *block, ::mlir::Operation *start);
+  /// Whether `reference` is what a virtual interface selected: the member of
+  /// one of several instances (IEEE 1800-2023 25.9).
+  bool isVirtualInterfaceSelection(::mlir::Value reference);
+  /// What a dynamic array was loaded from, through the aggregates and dynamic
+  /// arrays that hold it: the reference of a variable or an interface member,
+  /// or a value that is neither, such as one read from an object.
+  ::mlir::Value getHoldingReference(::mlir::Value container);
   ::mlir::FailureOr<::mlir::Value>
   watchWholeContainerRead(::mlir::Operation *op,
                           ::mlir::FailureOr<::mlir::Value> value, bool lvalue);

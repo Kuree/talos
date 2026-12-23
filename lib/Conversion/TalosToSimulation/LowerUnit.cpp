@@ -2357,6 +2357,25 @@ bool UnitLowering::computesSameValue(Value left, Value right, Block *block,
                       });
 }
 
+bool UnitLowering::isVirtualInterfaceSelection(Value reference) {
+  auto merged = dyn_cast<BlockArgument>(reference);
+  return merged && isa<sim::RefType>(reference.getType()) &&
+         merged.getOwner() != &function.getBody().front();
+}
+
+Value UnitLowering::getHoldingReference(Value container) {
+  while (true) {
+    container = getStoredElement(container);
+    Operation *source = container.getDefiningOp();
+    if (!isa_and_nonnull<sim::SimAggregateExtractOp, sim::SimArrayDynExtractOp,
+                         sim::SimContainerReadOp, sim::SimAssocReadOp,
+                         sim::SimRefLoadOp, sim::SimRefSubelementOp,
+                         sim::SimRefArrayElementOp>(source))
+      return container;
+    container = source->getOperand(0);
+  }
+}
+
 FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
                                                        FailureOr<Value> value,
                                                        bool lvalue) {
@@ -2437,6 +2456,13 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
       break;
   if (root && captured(root))
     return watch(selected);
+  // The dynamic arrays of what a virtual interface selects are watched where
+  // it selects it, or in every instance (lowerVirtualInterfaceMember).
+  if (root && isVirtualInterfaceSelection(root))
+    return implicitEventDependencies &&
+                   observedDependencies == implicitEventDependencies
+               ? value
+               : watch(selected);
   // Past a dynamic index, the longest static prefix is the variable the
   // selects start from: watch all of its dynamic arrays. When it holds more
   // than a wait can watch, watch the ones the index selects when the block
@@ -9341,14 +9367,17 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     // the process read, the process reports its reads instead.
     bool selectsSame = !excludesWrittenSensitivity ||
                        selectsSameObject(managed.getInput(), loopHeader);
-    if (!selectsSame && !updatesObjects) {
+    FailureOr<Value> watch = failure();
+    if (selectsSame)
+      watch = rematerializeImplicitWatch(dependency);
+    else if (updatesObjects)
+      watch = rematerializeManagedWatch(dependency);
+    // Neither does the wait select again what a virtual interface selected.
+    if (failed(watch) && !updatesObjects) {
       reportManagedWatchWhereMade(dependency, loopHeader, nullptr);
       waitsForReports = true;
       continue;
     }
-    FailureOr<Value> watch = selectsSame
-                                 ? rematerializeImplicitWatch(dependency)
-                                 : rematerializeManagedWatch(dependency);
     if (failed(watch)) {
       function.emitError()
           << "implicit managed dependency cannot be rematerialized at its "

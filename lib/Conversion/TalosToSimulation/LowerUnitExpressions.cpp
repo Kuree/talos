@@ -4149,6 +4149,7 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   // storage in each instance that mirrors its published sample (IEEE 1800-2023
   // 14.13, 14.15); sensitivity to the input is sensitivity to that storage.
   DenseMap<uint64_t, std::pair<Value, uint64_t>> publications;
+  LogicalResult recorded = success();
   auto recordRead = [&](Value selected) {
     if (!sensitivityExcluded) {
       virtualInterfaceReadSensitivity.insert(selected);
@@ -4158,10 +4159,15 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
         sensitivityReadWindows[selected].push_back({0, UINT64_MAX});
     }
     // An implicit event list waits on the variables its statement reads
-    // (IEEE 1800-2023 9.4.2.2), here every one the handle can select.
+    // (IEEE 1800-2023 9.4.2.2), here every one the handle can select. The wait
+    // comes before the statement selects one, so it also watches the dynamic
+    // arrays of every one.
     if (implicitEventDependencies &&
-        observedDependencies == implicitEventDependencies)
+        observedDependencies == implicitEventDependencies) {
       recordSensitivity(selected);
+      if (succeeded(recorded))
+        recorded = recordContainerContentsRead(selected, "reads", location);
+    }
   };
   if (clockedRead) {
     if (auto block =
@@ -4196,6 +4202,8 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
         virtualInterfaceWrittenSensitivity.insert(selected);
     }
   }
+  if (failed(recorded))
+    return failure();
 
   SmallVector<Value> clockedSamples;
   if (clockedRead) {

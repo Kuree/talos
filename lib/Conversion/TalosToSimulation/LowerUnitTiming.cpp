@@ -2429,6 +2429,14 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
           !managed || selectsSameObject(managed.getInput(), /*header=*/nullptr)
               ? rematerializeImplicitWatch(dependency)
               : rematerializeManagedWatch(dependency);
+      // The wait watches the dynamic arrays of each instance that a virtual
+      // interface may select.
+      if (failed(watch) && managed &&
+          managed.getKind() == sim::ManagedWatchKind::ContainerSize) {
+        Value holder = getHoldingReference(managed.getInput());
+        if (isVirtualInterfaceSelection(holder))
+          continue;
+      }
       if (failed(watch))
         return emitError(location)
                    << "implicit event dependency cannot be materialized at "

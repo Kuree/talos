@@ -313,12 +313,11 @@ void UnitLowering::forEachVirtualInterfaceInstanceMember(
     }
 }
 
-void UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
-                                                     bool implicitSensitivity,
-                                                     Location location) {
+LogicalResult UnitLowering::recordCalleeVirtualInterfaceReads(
+    Operation *call, bool implicitSensitivity, Location location) {
   auto reads = sim::get<sim::metadata::CalleeVirtualInterfaceReads>(call);
   if (!reads)
-    return;
+    return success();
   auto methodWrites =
       sim::get<sim::metadata::CalleeVirtualInterfaceMethodWrites>(call);
   // What the subroutine also writes is no input (9.2.2.2.1(b)), whichever
@@ -336,14 +335,22 @@ void UnitLowering::recordCalleeVirtualInterfaceReads(Operation *call,
          writes(methodReads, key)))
       continue;
     StringRef name = cast<StringAttr>(key).getValue();
+    LogicalResult recorded = success();
     forEachVirtualInterfaceInstanceMember(key, location, [&](Value member) {
       recordSensitivity(member);
       virtualInterfaceReadSensitivity.insert(member);
       recordReadWindows(member, implicitSensitivity && windows
                                     ? windows.getAs<DenseI64ArrayAttr>(name)
                                     : DenseI64ArrayAttr{});
+      // A dynamic array changes in place, which its variable does not show.
+      if (succeeded(recorded))
+        recorded = recordContainerContentsRead(
+            member, "calls a function that may read", location);
     });
+    if (failed(recorded))
+      return failure();
   }
+  return success();
 }
 
 // IEEE 1800-2023 9.2.2.2.1(b): what a subroutine writes, in a variable or
@@ -2486,8 +2493,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                                                  /*windows=*/{}, location)))
             return failure();
         }
-      recordCalleeVirtualInterfaceReads(op, /*implicitSensitivity=*/false,
-                                        location);
+      if (failed(recordCalleeVirtualInterfaceReads(
+              op, /*implicitSensitivity=*/false, location)))
+        return failure();
     }
     struct ClassCopyOut {
       Operation *actual;
@@ -3355,7 +3363,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   // What the function reaches through a virtual interface handle is read and
   // written as a variable it captures is.
   if (includeCalleeReadSensitivity) {
-    recordCalleeVirtualInterfaceReads(op, excludeWrittenSensitivity, location);
+    if (failed(recordCalleeVirtualInterfaceReads(op, excludeWrittenSensitivity,
+                                                 location)))
+      return failure();
     recordCalleeWrites(op, CalleeKind::Function, location);
   }
   bool dpiTask = dpi::has<dpi::Task>(op);
