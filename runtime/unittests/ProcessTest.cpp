@@ -4403,6 +4403,37 @@ TEST(Scheduler, PostObservedResumptionsRunTogetherAfterObserved) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, RepeatedSuspensionKeepsOneRecordOfAProcess) {
+  // IEEE 1800-2023 9.7, 14.10: a process that waits for a clocking block event
+  // can be suspended and resumed any number of times before the event.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  schedulerOrder.clear();
+  SchedulerFixture fixture(2);
+  fixture.descriptor.native_execute = postObservedExecute;
+  auto *instance = makeSchedulerInstance(fixture);
+  ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+  const uint64_t token = talos_rt_v1_scheduler_process_token(context, instance);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  talos_rt_process_control_disposition disposition{};
+  for (unsigned count = 0; count != 8; ++count)
+    for (auto control :
+         {TALOS_RT_PROCESS_CONTROL_SUSPEND, TALOS_RT_PROCESS_CONTROL_RESUME})
+      ASSERT_EQ(
+          talos_rt_v1_process_control(context, token, control, &disposition),
+          TALOS_RT_OK);
+  EXPECT_EQ(context->suspendedObservedWaiters.size(), 1u);
+  EXPECT_EQ(context->postObservedResumptions.size(), 1u);
+
+  talos_rt_v1_scheduler_signal(context, postObservedSignal, 1,
+                               TALOS_RT_SIGNAL_CHANGE);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{2}));
+  EXPECT_TRUE(context->suspendedObservedWaiters.empty());
+  EXPECT_TRUE(context->postObservedResumptions.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler,
      IncrementalSignalCohortOrdersNewWakesAndInvalidatesDisturbances) {
   for (unsigned mode : {0u, 1u, 2u}) {

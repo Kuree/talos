@@ -580,16 +580,14 @@ void talos_rt_note_block_event_waiter_unlocked(talos_rt_context *context,
     context->blockEventTime = context->schedulerTime;
     context->blockEventEpoch = context->observedRegionEpoch;
   }
-  context->blockEventWaiters.push_back(logical);
+  context->blockEventWaiters.insert(logical);
 }
 
 bool talos_rt_block_event_ahead_unlocked(const talos_rt_context *context,
                                          uint64_t logical) {
   return context->blockEventTime == context->schedulerTime &&
          context->blockEventEpoch == context->observedRegionEpoch &&
-         std::find(context->blockEventWaiters.begin(),
-                   context->blockEventWaiters.end(),
-                   logical) != context->blockEventWaiters.end();
+         context->blockEventWaiters.count(logical) != 0;
 }
 
 void talos_rt_index_static_signal_bucket(

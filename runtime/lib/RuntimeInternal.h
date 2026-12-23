@@ -3419,17 +3419,20 @@ struct talos_rt_context {
   // tokens tagged with TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG. Promotion keeps
   // the entries still waiting and drops the rest.
   std::vector<uint64_t> postObservedResumptions;
+  // Whether a suspend() or resume() may have repeated an entry of
+  // `postObservedResumptions` since the last promotion.
+  bool postObservedMayRepeat = false;
   // Logical processes with a computed wait for whose clocking block clause the
   // clocking event occurred, while the clocking block event is still to come in
   // this time step: in the Observed region of `blockEventTime` and
   // `blockEventEpoch`, and stale after it. resume() reads them.
-  std::vector<uint64_t> blockEventWaiters;
+  talos::runtime::FlatU64Set blockEventWaiters;
   uint64_t blockEventTime = 0;
   uint64_t blockEventEpoch = 0;
   // Suspended logical processes whose whole wait resumes in or after Observed.
   // An occurrence they have latched is dropped when that region passes
   // (talos_rt_observed_region_passed_unlocked).
-  std::vector<uint64_t> suspendedObservedWaiters;
+  talos::runtime::FlatU64Set suspendedObservedWaiters;
   ReusableByteBufferPool designTaskFrames;
   uint64_t nextSchedulerSequence = 1;
   uint64_t nextDynamicEventID = 1;

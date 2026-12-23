@@ -221,8 +221,10 @@ inline bool keepBlockEventAhead(talos_rt_context *context, Waiter &waiter,
   if (!computedWaitNamesBlock(wait))
     return waiter.observedResumption != ObservedResumption::Ordinary &&
            waiter.signalTriggered;
-  if (waiter.postObserved())
+  if (waiter.postObserved()) {
     resumeBeforeBlockEvent(waiter);
+    context->postObservedMayRepeat = true;
+  }
   if (computedWaitAwaitsBlockEvent(wait) &&
       talos_rt_block_event_ahead_unlocked(context, logical))
     return true;

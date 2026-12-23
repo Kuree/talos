@@ -1297,6 +1297,11 @@ void talos_rt_promote_post_observed_resumptions_unlocked(
   // The active region set ended; the Observed region was processed.
   talos_rt_observed_region_passed_unlocked(context);
   std::vector<uint64_t> &pending = context->postObservedResumptions;
+  if (context->postObservedMayRepeat) [[unlikely]] {
+    std::sort(pending.begin(), pending.end());
+    pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
+    context->postObservedMayRepeat = false;
+  }
   size_t kept = 0;
   bool promoted = false;
   for (uint64_t logical : pending) {
@@ -5240,6 +5245,7 @@ static void suspendWait(talos_rt_context *context, Scheduled &scheduled,
     if (namesBlock) {
       forgetPendingBlockEvents(*computed);
       resumeBeforeBlockEvent(scheduled);
+      context->postObservedMayRepeat = true;
     } else {
       scheduled.queuedRegion = TALOS_RT_REGION_OBSERVED;
       scheduled.observedResumption = ObservedResumption::Post;
@@ -5248,7 +5254,7 @@ static void suspendWait(talos_rt_context *context, Scheduled &scheduled,
   }
   if (!namesBlock &&
       scheduled.observedResumption != ObservedResumption::Ordinary)
-    context->suspendedObservedWaiters.push_back(logical);
+    context->suspendedObservedWaiters.insert(logical);
 }
 
 void talos_rt_note_suspended_process_unlocked(talos_rt_context *context,
@@ -5275,17 +5281,16 @@ void talos_rt_drop_suspended_observed_wakes_unlocked(
     forgetSignalWake(*scheduled);
     return false;
   };
-  std::vector<uint64_t> &waiters = context->suspendedObservedWaiters;
-  waiters.erase(
-      std::remove_if(waiters.begin(), waiters.end(),
-                     [&](uint64_t logical) {
-                       return (logical & kNativeLogicalProcessTag) != 0
-                                  ? drop(findScheduledProcess(
-                                        context,
+  talos::runtime::FlatU64Set &waiters = context->suspendedObservedWaiters;
+  // Erasing moves the last entry, which has been visited, to the free place.
+  for (size_t index = waiters.size(); index-- != 0;) {
+    uint64_t logical = *(waiters.begin() + index);
+    if ((logical & kNativeLogicalProcessTag) != 0
+            ? drop(findScheduledProcess(context,
                                         logical & ~kNativeLogicalProcessTag))
-                                  : drop(findDesignTask(context, logical));
-                     }),
-      waiters.end());
+            : drop(findDesignTask(context, logical)))
+      waiters.erase(logical);
+  }
 }
 
 template <typename Scheduled>
