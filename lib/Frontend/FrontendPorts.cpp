@@ -304,6 +304,38 @@ SlangASTImporter::analyzedPortScope(const slang::ast::Scope &scope) const {
   return result;
 }
 
+/// Whether a port connection expression names nets only.
+static bool namesNets(const slang::ast::Expression &expression) {
+  using namespace slang::ast;
+  switch (expression.kind) {
+  case ExpressionKind::NamedValue:
+  case ExpressionKind::HierarchicalValue: {
+    const Symbol *symbol = &expression.as<ValueExpressionBase>().symbol;
+    if (symbol->kind == SymbolKind::ModportPort) {
+      const auto &port = symbol->as<ModportPortSymbol>();
+      if (const Expression *connected = port.getConnectionExpr())
+        return namesNets(*connected);
+      symbol = port.internalSymbol;
+    }
+    return symbol && symbol->kind == SymbolKind::Net;
+  }
+  case ExpressionKind::ElementSelect:
+    return namesNets(expression.as<ElementSelectExpression>().value());
+  case ExpressionKind::RangeSelect:
+    return namesNets(expression.as<RangeSelectExpression>().value());
+  case ExpressionKind::MemberAccess:
+    return namesNets(expression.as<MemberAccessExpression>().value());
+  case ExpressionKind::Conversion:
+    return namesNets(expression.as<ConversionExpression>().operand());
+  case ExpressionKind::Concatenation:
+    return llvm::all_of(
+        expression.as<ConcatenationExpression>().operands(),
+        [](const Expression *operand) { return namesNets(*operand); });
+  default:
+    return false;
+  }
+}
+
 bool SlangASTImporter::isPortCoercedToInOut(
     const slang::ast::InstanceSymbol &instance,
     const slang::ast::PortConnection &connection,
@@ -392,8 +424,15 @@ bool SlangASTImporter::isPortCoercedToInOut(
         continue;
       for (const ValueDriver *other : drivers)
         if (other != portDriver && !other->isUnidirectionalPort() &&
-            overlaps(*portDriver, *other))
-          return true;
+            overlaps(*portDriver, *other)) {
+          // IEEE 1800-2023 23.3.3.1: an input port may be coerced to inout. An
+          // inout port connects to nets only (23.3.3.3), so one connected to a
+          // variable or another expression keeps the continuous assignment of
+          // an input port and the instance drives its net in addition.
+          const slang::ast::Expression *actual = connection.getExpression();
+          return port.direction != ArgumentDirection::In || !actual ||
+                 namesNets(*actual);
+        }
     }
   }
   drivenOnlyByInput = port.direction == ArgumentDirection::In &&
