@@ -1,11 +1,18 @@
 // RUN: not talos %s -o %t 2>&1 | FileCheck %s
 
-// CHECK: error: dist on a real value is not supported yet
+// CHECK: error: items of the distribution of a real value that overlap are not supported yet
+// CHECK: error: the items of the distribution of a real value must be constants
 module top;
   class W;
     rand real r;
-    constraint a { r dist {[3.2:3.4] :/ 13, [4.5:5.5] :/ 7}; }
+    constraint a { r dist {[3.0:4.0] :/ 13, 3.5 := 7}; }
+  endclass
+  class V;
+    rand real r;
+    real low = 1.0;
+    constraint a { r dist {[low:2.0] :/ 13, 3.5 := 7}; }
   endclass
   W w = new;
-  initial $display("%0d", w.randomize());
+  V v = new;
+  initial $display("%0d %0d", w.randomize(), v.randomize());
 endmodule

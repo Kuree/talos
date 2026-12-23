@@ -702,6 +702,166 @@ evaluateRealConstant(Operation *expression,
   return std::nullopt;
 }
 
+/// The bounds of an item of the distribution of a real value.
+static std::optional<std::pair<double, double>>
+evaluateRealDistItem(Operation *item, ReferencedConstant referencedConstant) {
+  auto evaluate = [&](Operation *expression) {
+    auto value = evaluateRealConstant(expression, referencedConstant);
+    return value && !std::isnan(*value) ? value : std::nullopt;
+  };
+  auto range = dyn_cast<semantic::SVValueRangeExpressionOp>(item);
+  if (!range) {
+    std::optional<double> value = evaluate(item);
+    return value ? std::optional(std::pair(*value, *value)) : std::nullopt;
+  }
+  SmallVector<Operation *> bounds = getChildren(range);
+  if (bounds.size() != 2)
+    return std::nullopt;
+  constexpr double infinity = std::numeric_limits<double>::infinity();
+  std::optional<double> low =
+      isUnboundedEndpoint(bounds[0]) ? -infinity : evaluate(bounds[0]);
+  std::optional<double> high =
+      isUnboundedEndpoint(bounds[1]) ? infinity : evaluate(bounds[1]);
+  if (!low || !high)
+    return std::nullopt;
+  if (range.getRangeKind() == semantic::SVValueRangeKind::Simple)
+    return std::pair(*low, *high);
+  double step = *high;
+  if (range.getRangeKind() == semantic::SVValueRangeKind::RelativeTolerance)
+    step = *low * *high / 100;
+  return std::pair(std::min(*low - step, *low + step),
+                   std::max(*low - step, *low + step));
+}
+
+LogicalResult indexRealDistributions(ArrayRef<Operation *> roots,
+                                     ReferencedConstant referencedConstant,
+                                     Builder &builder) {
+  SmallVector<semantic::SVDistExpressionOp> distributions;
+  for (Operation *root : roots)
+    root->walk([&](semantic::SVDistExpressionOp dist) {
+      auto type =
+          getChildren(dist).front()->getAttrOfType<TypeAttr>("semantic_type");
+      if (type && isa<semantic::RealType, semantic::ShortRealType,
+                      semantic::RealtimeType>(type.getValue()))
+        distributions.push_back(dist);
+    });
+  MLIRContext *context = builder.getContext();
+  TypeAttr bitType = TypeAttr::get(semantic::IntegralType::get(
+      context, 1, false, false, 0, 0, semantic::SVIntegralFlavor::Bit));
+  for (semantic::SVDistExpressionOp dist : distributions) {
+    // The solver weights the bits of the index, so it has no more of them than
+    // the items and the value in no item need.
+    unsigned indexWidth = llvm::Log2_64_Ceil(dist.getItemCount() + 2);
+    TypeAttr indexType = TypeAttr::get(semantic::IntegralType::get(
+        context, indexWidth, false, false, indexWidth - 1, 0,
+        semantic::SVIntegralFlavor::Bit));
+    auto make = [&](StringRef name, TypeAttr type,
+                    SmallVector<NamedAttribute> attributes,
+                    ArrayRef<Operation *> children) {
+      attributes.push_back(builder.getNamedAttr("semantic_type", type));
+      attributes.push_back(builder.getNamedAttr(
+          "is_signed",
+          builder.getBoolAttr(isSignedSemanticType(type.getValue()))));
+      if (sim::has<sim::metadata::RandomFunctionExpression>(dist))
+        attributes.push_back(builder.getNamedAttr(
+            sim::metadata::RandomFunctionExpression::getNameStr(),
+            builder.getUnitAttr()));
+      return create(name, dist.getLoc(), dist->getAttr("node_id"), attributes,
+                    children);
+    };
+    auto literal = [&](size_t index) {
+      return make(semantic::SVIntegerLiteralOp::getOperationName(), indexType,
+                  {builder.getNamedAttr("constant_value",
+                                        builder.getStringAttr(Twine(index)))},
+                  {});
+    };
+    SmallVector<Operation *> children = getChildren(dist);
+    ArrayRef<int64_t> weighted = dist.getItemHasWeight();
+    SmallVector<Operation *> items;
+    size_t next = 1;
+    for (int64_t hasWeight : weighted) {
+      if (next >= children.size())
+        break;
+      items.push_back(children[next]);
+      next += hasWeight ? 2 : 1;
+    }
+    if (items.size() != weighted.size() || next > children.size()) {
+      emitError(getSemanticLocation(dist))
+          << "distribution expression has malformed metadata";
+      return failure();
+    }
+    SmallVector<std::pair<double, double>> bounds;
+    for (auto [index, item] : llvm::enumerate(items)) {
+      if (isa<semantic::SVValueRangeExpressionOp>(item) &&
+          (!weighted[index] || dist.getItemWeightKinds()[index] == 0)) {
+        emitError(getSemanticLocation(item))
+            << "a range of real values in a distribution requires a weight "
+               "with the :/ operator";
+        return failure();
+      }
+      // One item takes every value, whatever its bounds are.
+      if (items.size() == 1 && !dist.getHasDefaultWeight())
+        break;
+      auto itemBounds = evaluateRealDistItem(item, referencedConstant);
+      if (!itemBounds) {
+        emitError(getSemanticLocation(item))
+            << "the items of the distribution of a real value must be "
+               "constants";
+        return failure();
+      }
+      if (itemBounds->first > itemBounds->second)
+        continue; // It has no values.
+      for (auto [low, high] : bounds)
+        if (itemBounds->first <= high && low <= itemBounds->second) {
+          emitError(getSemanticLocation(item))
+              << "items of the distribution of a real value that overlap are "
+                 "not supported yet";
+          return failure();
+        }
+      bounds.push_back(*itemBounds);
+    }
+    // A value in no item has the index of the default item.
+    Operation *index = literal(items.size());
+    for (size_t position = items.size(); position-- != 0;) {
+      Operation *contained = make(
+          semantic::SVInsideExpressionOp::getOperationName(), bitType,
+          {builder.getNamedAttr("item_count", builder.getI64IntegerAttr(1))},
+          {children.front()->clone(), items[position]->clone()});
+      index = make(semantic::SVConditionalExpressionOp::getOperationName(),
+                   indexType,
+                   {builder.getNamedAttr("condition_count",
+                                         builder.getI64IntegerAttr(1)),
+                    builder.getNamedAttr("condition_pattern_flags",
+                                         builder.getDenseI64ArrayAttr({0}))},
+                   {contained, literal(position), index});
+    }
+    auto replace = [](Operation *operand, Operation *replacement) {
+      operand->getBlock()->getOperations().insert(operand->getIterator(),
+                                                  replacement);
+      operand->erase();
+    };
+    replace(children.front(), index);
+    for (auto [position, item] : llvm::enumerate(items))
+      replace(item, literal(position));
+    if (dist.getHasDefaultWeight()) {
+      // The default weight is that of all other values, as one item.
+      int64_t count = items.size();
+      SmallVector<int64_t> hasWeight(weighted);
+      SmallVector<int64_t> kinds(dist.getItemWeightKinds());
+      hasWeight.push_back(1);
+      kinds.push_back(1);
+      Block &body = dist->getRegion(0).front();
+      body.getOperations().insert(children.back()->getIterator(),
+                                  literal(count));
+      dist->setAttr("item_count", builder.getI64IntegerAttr(count + 1));
+      dist->setAttr("item_has_weight", builder.getDenseI64ArrayAttr(hasWeight));
+      dist->setAttr("item_weight_kinds", builder.getDenseI64ArrayAttr(kinds));
+      dist->setAttr("has_default_weight", builder.getBoolAttr(false));
+    }
+  }
+  return success();
+}
+
 void resolveUnboundedDistBounds(ArrayRef<Operation *> roots, Builder &builder) {
   SmallVector<Operation *> bounds;
   for (Operation *root : roots)

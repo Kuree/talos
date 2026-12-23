@@ -3452,6 +3452,21 @@ LogicalResult expandRandomConstraintFunctions(
     root = *expanded;
   }
 
+  auto referencedConstant = [&](Operation *value) -> std::optional<StringRef> {
+    auto reference = value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto parameter =
+        reference ? dyn_cast_or_null<semantic::SVParameterSymbolOp>(
+                        semanticSymbols.lookup(reference.getLeafReference()))
+                  : semantic::SVParameterSymbolOp{};
+    auto constant = parameter
+                        ? parameter->getAttrOfType<StringAttr>("constant_value")
+                        : StringAttr{};
+    return constant ? std::optional<StringRef>(constant.getValue())
+                    : std::nullopt;
+  };
+  if (failed(
+          indexRealDistributions(constraintRoots, referencedConstant, builder)))
+    return failure();
   resolveUnboundedDistBounds(constraintRoots, builder);
   if (failed(expandRandomToleranceRanges(constraintRoots, builder)))
     return failure();
