@@ -1131,6 +1131,18 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
     for (unsigned waiting = 1; waiting <= bothConjuncts; ++waiting)
       conjunctionCounts.push_back(pendingCount());
 
+  // How many of the attempts that wait for a strictly subsequent tick began
+  // to wait in the time step of the latest cohort; the last count is that of
+  // the conjunction. No tick of that time step ends their wait.
+  SmallVector<Value, 8> freshStorages(tokenStorages.size() + 1);
+  for (size_t index = 0; index < linearStageCount; ++index)
+    if (multiClockSequence.stages[index].delay == 1)
+      freshStorages[index] = pendingCount();
+  if (multiClockSequence.terminalConjunction)
+    freshStorages.back() = pendingCount();
+  Value stepStorage = pendingCount();
+  Value tickedStorage = pendingCount();
+
   SmallVector<SmallVector<Value>> payloadQueues;
   SmallVector<Value> allQueues;
   Value localSuccess, localFailure;
@@ -1217,6 +1229,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
   // consumes them, even if $asserton ran after the kill.
   SmallVector<Value> liveStorages(tokenStorages.begin(), tokenStorages.end());
   llvm::append_range(liveStorages, conjunctionCounts);
+  llvm::append_range(liveStorages, freshStorages);
   if (failed(cancelKilledSample(liveStorages, allQueues)))
     return failure();
   if (localMonitor) {
@@ -1240,17 +1253,44 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
         builder, location, *truth, cohort,
         arith::AndIOp::create(builder, location, cohort, others));
   }
-  auto bitPresent = [&](unsigned index) -> Value {
+  // IEEE 1800-2023 16.13.1: a clock that ticks in the time step of an end
+  // point overlaps it, in whichever region iteration its edge arrives, and is
+  // not strictly subsequent to it. `ticked` holds the clocks that have ticked
+  // in this time step.
+  Value now = sim::SimTimeNowOp::create(builder, location, builder.getI64Type(),
+                                        context);
+  Value sameStep = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::eq, now,
+      sim::SimRefLoadOp::create(builder, location, stateType, stepStorage));
+  sim::SimRefStoreOp::create(builder, location, now, stepStorage);
+  auto loadInStep = [&](Value storage) -> Value {
+    return arith::SelectOp::create(
+        builder, location, sameStep,
+        sim::SimRefLoadOp::create(builder, location, stateType, storage), zero);
+  };
+  Value ticked = arith::OrIOp::create(builder, location,
+                                      loadInStep(tickedStorage), cohort);
+  sim::SimRefStoreOp::create(builder, location, ticked, tickedStorage);
+  SmallVector<Value, 8> freshCounts(freshStorages.size());
+  for (auto [count, storage] : llvm::zip_equal(freshCounts, freshStorages))
+    if (storage)
+      count = loadInStep(storage);
+  auto bitPresent = [&](Value mask, unsigned index) -> Value {
     Value bit = arith::ConstantOp::create(
         builder, location, stateType,
         builder.getI64IntegerAttr(uint64_t{1} << index));
-    Value selected = arith::AndIOp::create(builder, location, cohort, bit);
+    Value selected = arith::AndIOp::create(builder, location, mask, bit);
     return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                  selected, zero);
   };
+  // Whether each stage's clock ticks in this cohort, and whether it has
+  // ticked in this time step.
   SmallVector<Value, 8> present;
-  for (unsigned index : stageClockIndices)
-    present.push_back(bitPresent(index));
+  SmallVector<Value, 8> overlaps;
+  for (unsigned index : stageClockIndices) {
+    present.push_back(bitPresent(cohort, index));
+    overlaps.push_back(bitPresent(ticked, index));
+  }
 
   if (localMonitor) {
     // IEEE 1800-2023 16.13.7 (LRM 30969–30982) initializes locals
@@ -1269,7 +1309,16 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
           sim::SimRefLoadOp::create(builder, location, stateType, storage);
       increment(count, one);
       sim::SimRefStoreOp::create(builder, location, count, storage);
+      if (Value fresh = freshStorages[index]) {
+        Value begun =
+            sim::SimRefLoadOp::create(builder, location, stateType, fresh);
+        increment(begun, one);
+        sim::SimRefStoreOp::create(builder, location, begun, fresh);
+      }
     };
+    for (auto [count, storage] : llvm::zip_equal(freshCounts, freshStorages))
+      if (storage)
+        sim::SimRefStoreOp::create(builder, location, count, storage);
     auto runFrom = [&](size_t first,
                        SmallVector<Value> payload) -> LogicalResult {
       Block *end = unit.addBlock();
@@ -1280,8 +1329,9 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
           if (stage.delay == MultiClockSequenceStage::kAtOrAfterTick) {
             Block *defer = unit.addBlock();
             Block *current = unit.addBlock();
-            cf::CondBranchOp::create(builder, location, present[index], current,
-                                     ValueRange{}, defer, ValueRange{});
+            cf::CondBranchOp::create(builder, location, overlaps[index],
+                                     current, ValueRange{}, defer,
+                                     ValueRange{});
             unit.setCurrent(defer);
             queuePayload(index, payload);
             unit.emitBranch(end);
@@ -1297,7 +1347,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
         llvm::SaveAndRestore<Operation *> sampledClock(activeSampledClock,
                                                        stage.clock);
         bindLocals(payload);
-        Value matches = present[index];
+        Value matches = index == first ? present[index] : overlaps[index];
         for (Operation *predicate : stage.predicates) {
           FailureOr<Value> value = unit.lowerExpression(predicate);
           if (failed(value))
@@ -1344,6 +1394,10 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       drainPayloads->addArgument(stateType, location);
       Value count = sim::SimRefLoadOp::create(builder, location, stateType,
                                               tokenStorages[index]);
+      // The queue holds the attempts of this time step last.
+      if (freshCounts[index])
+        count =
+            arith::SubIOp::create(builder, location, count, freshCounts[index]);
       Value amount = arith::SelectOp::create(builder, location, present[index],
                                              count, zero);
       cf::BranchOp::create(builder, location, drainPayloads,
@@ -1356,7 +1410,12 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
                                ValueRange{}, after, ValueRange{});
       unit.setCurrent(evaluate);
       Value next = arith::SubIOp::create(builder, location, left, one);
-      sim::SimRefStoreOp::create(builder, location, next, tokenStorages[index]);
+      Value waiting = sim::SimRefLoadOp::create(builder, location, stateType,
+                                                tokenStorages[index]);
+      sim::SimRefStoreOp::create(
+          builder, location,
+          arith::SubIOp::create(builder, location, waiting, one),
+          tokenStorages[index]);
       SmallVector<Value> payload;
       for (auto [queue, local] : llvm::zip_equal(payloadQueues[index], locals))
         payload.push_back(sim::SimQueuePopOp::create(builder, location,
@@ -1366,7 +1425,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       cf::BranchOp::create(builder, location, drainPayloads, ValueRange{next});
       unit.setCurrent(after);
     }
-    Value enabled = bitPresent(sourceClockIndex);
+    Value enabled = bitPresent(cohort, sourceClockIndex);
     if (Value control = queryAttemptEnabled())
       enabled = arith::AndIOp::create(builder, location, enabled, control);
     Block *launch = unit.addBlock();
@@ -1426,6 +1485,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
   Value successCount = zero;
   Value failureCount = zero;
   SmallVector<Value, 8> nextAmounts(multiClockSequence.stages.size(), zero);
+  SmallVector<Value, 8> nextFreshCounts(freshCounts);
   auto add = [&](Value &destination, Value amount) {
     destination = arith::AddIOp::create(builder, location, destination, amount);
   };
@@ -1448,6 +1508,11 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
     for (unsigned waiting = 1; waiting <= bothConjuncts; ++waiting) {
       Value count = sim::SimRefLoadOp::create(builder, location, stateType,
                                               conjunctionCounts[waiting - 1]);
+      if (waiting == bothConjuncts) {
+        count =
+            arith::SubIOp::create(builder, location, count, freshCounts.back());
+        add(nextConjunctionCounts.back(), freshCounts.back());
+      }
       Value valid = trueValue;
       SmallVector<Value, conjunctionOperands> remains;
       for (unsigned branch = 0; branch < conjunctionOperands; ++branch) {
@@ -1490,16 +1555,17 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       uint8_t delay = multiClockSequence.stages[index].delay;
       if (delay == 1) {
         add(nextAmounts[index], amount);
+        add(nextFreshCounts[index], amount);
         return;
       }
-      // At or after: wait for the clock unless it ticks in this cohort.
+      // At or after: wait for the clock unless it ticks in this time step.
       if (delay == MultiClockSequenceStage::kAtOrAfterTick) {
-        Value now = selectAmount(present[index], amount);
+        Value current = selectAmount(overlaps[index], amount);
         add(nextAmounts[index],
-            arith::SubIOp::create(builder, location, amount, now));
-        amount = now;
+            arith::SubIOp::create(builder, location, amount, current));
+        amount = current;
       }
-      Value eligible = arith::AndIOp::create(builder, location, present[index],
+      Value eligible = arith::AndIOp::create(builder, location, overlaps[index],
                                              stageMatches[index]);
       Value matched = selectAmount(eligible, amount);
       addMismatch(index,
@@ -1508,19 +1574,26 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
     }
     if (nextConjunctionCounts.empty())
       add(successCount, amount);
-    else
+    else {
       add(nextConjunctionCounts.back(), amount);
+      add(nextFreshCounts.back(), amount);
+    }
   };
 
-  // Existing ##1 tokens see this cohort first. A token created by the source
-  // occurrence below cannot consume the same cohort, which is the exact
-  // nearest-strictly-later rule rather than an artifact of publication order.
+  // Existing ##1 tokens see this cohort first, except those of this time step.
+  // A token created by the source occurrence below cannot consume the same
+  // cohort, which is the exact nearest-strictly-later rule rather than an
+  // artifact of publication order.
   for (size_t index = 0; index < linearStageCount; ++index) {
     if (!tokenStorages[index])
       continue;
     Value amount = sim::SimRefLoadOp::create(builder, location, stateType,
                                              tokenStorages[index]);
-    Value consumed = selectAmount(present[index], amount);
+    Value waiting = amount;
+    if (freshCounts[index])
+      waiting =
+          arith::SubIOp::create(builder, location, amount, freshCounts[index]);
+    Value consumed = selectAmount(present[index], waiting);
     Value retained = arith::SubIOp::create(builder, location, amount, consumed);
     add(nextAmounts[index], retained);
     Value matched = selectAmount(stageMatches[index], consumed);
@@ -1531,11 +1604,13 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
 
   Value oneAmount = arith::ConstantOp::create(builder, location, stateType,
                                               builder.getI64IntegerAttr(1));
-  Value sourceAmount = selectAmount(bitPresent(sourceClockIndex), oneAmount);
+  Value sourceAmount =
+      selectAmount(bitPresent(cohort, sourceClockIndex), oneAmount);
   if (Value enabled = queryAttemptEnabled())
     sourceAmount = selectAmount(enabled, sourceAmount);
   if (multiClockSequence.stages.front().delay == 1) {
     add(nextAmounts.front(), sourceAmount);
+    add(nextFreshCounts.front(), sourceAmount);
   } else {
     Value eligible = arith::AndIOp::create(builder, location, present.front(),
                                            stageMatches.front());
@@ -1552,6 +1627,9 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
   for (auto [storage, count] :
        llvm::zip_equal(conjunctionCounts, nextConjunctionCounts))
     sim::SimRefStoreOp::create(builder, location, count, storage);
+  for (auto [storage, count] : llvm::zip_equal(freshStorages, nextFreshCounts))
+    if (storage)
+      sim::SimRefStoreOp::create(builder, location, count, storage);
   scheduleCount(successCount, true);
   scheduleCount(failureCount, false);
   cf::BranchOp::create(builder, location, drain);

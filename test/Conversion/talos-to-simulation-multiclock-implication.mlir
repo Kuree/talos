@@ -64,9 +64,9 @@ module attributes {coverage.language_version = 2023 : i32} {
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-SAME: simulation.multiclock_sequence_coordinator
-// CHECK: ^bb1([[PENDING:%.+]]: i64):
+// CHECK: ^bb1([[PENDING:%[0-9]+]]: i64, {{.*}}):
 // CHECK: simulation.suspend.clock_set %arg1, %arg2, {{.*}} edges [1, 1]
-// CHECK: ^bb2([[TOKENS:%.+]]: i64):
+// CHECK: ^bb2([[TOKENS:%[0-9]+]]: i64, {{.*}}):
 // CHECK: [[X:%.+]] = simulation.assert.sampled_read %arg0 from %arg3
 // CHECK: [[Z:%.+]] = simulation.assert.sampled_read %arg0 from %arg4
 // Pending consequent attempts are consumed by a b tick and fail unless z.
