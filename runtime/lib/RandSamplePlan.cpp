@@ -1286,16 +1286,35 @@ public:
     // Constraints iterated over an array give many components of one local
     // shape; each distinct relation is built and counted once.
     struct Built {
-      const LocalRelation *local;
+      LocalRelation *local;
       std::unique_ptr<LocalDiagram> diagram;
+      std::optional<ModelSampler> compact;
+      const ModelSampler &sampler() const {
+        return compact ? *compact : diagram->counter;
+      }
     };
     std::vector<Built> built;
     std::unordered_map<uint64_t, std::vector<size_t>> shapes;
     // The diagrams that wait for another relation of their shape take a
-    // bounded part of the memory. A larger one is built again.
+    // bounded part of the memory, the larger ones without what only their
+    // construction needs. One that is still too large stays
+    // until another relation needs the memory.
     constexpr uint64_t maxBuiltBytes = maxDiagramBytes / 4;
     uint64_t builtBytes = 0;
+    Built large{};
+    auto isFor = [&](const Built &entry, const LocalRelation &local,
+                     uint64_t bytes) {
+      return entry.local && entry.local->shape == local.shape &&
+             diagramBytes(*entry.local) == bytes;
+    };
     thread_local LocalSamplerCache cachedSamplers;
+    auto dropLarge = [&] {
+      if (!large.local)
+        return;
+      large.diagram.reset();
+      large.local->circuit = BooleanCircuit();
+      large.local = nullptr;
+    };
     for (LocalRelation &local : locals) {
       uint64_t hash = local.hash(), bytes = diagramBytes(local);
       const ModelSampler *sampler = cachedSamplers.find(local, hash, bytes);
@@ -1303,17 +1322,17 @@ public:
       SolverWork before = work;
       bool tried = !sampler && exhaustedRelations().contains(
                                    local, hash, everything, {bytes});
-      std::unique_ptr<LocalDiagram> large;
       if (!sampler && !tried) {
         std::vector<size_t> &candidates = shapes[hash];
         auto same = std::find_if(
-            candidates.begin(), candidates.end(), [&](size_t index) {
-              return built[index].local->shape == local.shape &&
-                     diagramBytes(*built[index].local) == bytes;
-            });
+            candidates.begin(), candidates.end(),
+            [&](size_t index) { return isFor(built[index], local, bytes); });
         if (same != candidates.end()) {
-          sampler = &built[*same].diagram->counter;
+          sampler = &built[*same].sampler();
+        } else if (isFor(large, local, bytes)) {
+          sampler = &large.sampler();
         } else {
+          dropLarge();
           auto diagram = std::make_unique<LocalDiagram>(local, work, bytes,
                                                         maxSolverSteps);
           if (!diagram->counter.build(local.root)) {
@@ -1322,19 +1341,31 @@ public:
           } else {
             diagram->report(work);
             cachedSamplers.remember(local, hash, bytes, diagram->counter);
-            sampler = &diagram->counter;
             uint64_t size = diagram->counter.accountedBytes();
-            if (size > maxBuiltBytes - builtBytes) {
-              large = std::move(diagram);
+            uint64_t left = maxBuiltBytes - builtBytes;
+            Built entry{&local, std::move(diagram), std::nullopt};
+            if (size > left) {
+              entry.compact = entry.diagram->counter.sampler(left);
+              if (entry.compact) {
+                size = entry.compact->storageBytes();
+                entry.diagram.reset();
+                local.circuit = BooleanCircuit();
+              }
+            }
+            if (size > left) {
+              large = std::move(entry);
+              sampler = &large.sampler();
             } else {
               builtBytes += size;
               candidates.push_back(built.size());
-              built.push_back({&local, std::move(diagram)});
+              built.push_back(std::move(entry));
+              sampler = &built.back().sampler();
             }
           }
         }
       }
       if (tried) {
+        dropLarge();
         talos_rt_random_state_v1 next = state;
         std::vector<bool> value =
             tryAssignments(local, before, trialSeed(next));
@@ -1360,10 +1391,6 @@ public:
       for (size_t input = 0; input != local.originals.size(); ++input) {
         fixed[local.originals[input]] = true;
         fixedValues[local.originals[input]] = value[input];
-      }
-      if (large) {
-        large.reset();
-        local.circuit = BooleanCircuit();
       }
     }
     return SamplerResult::Satisfiable;
