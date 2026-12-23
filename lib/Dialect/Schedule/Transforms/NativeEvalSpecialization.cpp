@@ -878,6 +878,16 @@ LogicalResult materializeEvalTwoStateVariants(
       // path-local predicates remain useful for conditional X/Z writes.
       if (alwaysUnknownNBA)
         continue;
+      // A copy of a body that can make X/Z from known inputs would prove its
+      // inductive roots alone and compute the rest in four states.
+      // VersionKnownActivations gives the canonical body a copy that tests
+      // every root it reads, which leaves less four-state work and has no
+      // guard for writers to publish. It copies only some segments of a
+      // clocked kernel, so a kernel keeps its inductive copy.
+      if (budgetIndependentOwners && closureRuntimeFree &&
+          !closureKnownPreserving && !sourceCallers.count(source) &&
+          !schedule::hasEvalRoles(source, schedule::EvalRole::ClockedKernel))
+        continue;
       if (closureRuntimeFree)
         for (PhysicalRange range : inductiveClosureRanges)
           selectedRanges.insert(range);

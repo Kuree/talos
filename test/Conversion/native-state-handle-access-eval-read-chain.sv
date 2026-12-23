@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval stop-after=materialize' | FileCheck %s --implicit-check-not=schedule.state.load_handle --implicit-check-not=schedule.state.store_handle
+// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval vpi=read stop-after=materialize' | FileCheck %s --implicit-check-not=schedule.state.load_handle --implicit-check-not=schedule.state.store_handle
 
 // The register reads a field of a dynamically indexed element of an array
 // that the initial block forces, so its generated eval body reads the field
@@ -12,7 +12,8 @@
 // from offset -64 to 383.
 // The guard of the two-state variant checks the index alone, since a forced
 // array can hold X/Z. The variant therefore reads the unknown plane of the
-// array too, and an invalid index still selects the all-ones fallback.
+// array too, and an invalid index still selects the all-ones fallback. A closed
+// executable without VPI builds no such variant, so the test compiles for VPI.
 // The input is SystemVerilog because the guarded root and the selection
 // chain come from native planning of a forced root.
 module top;

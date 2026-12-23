@@ -7,16 +7,18 @@
 
 // The optional two-state promotion budget bounds the cached copies of
 // independent owners, whose checks fail whenever an input flips to X/Z. The
-// clocked kernel and the combinational region below each store an unknown
-// constant on one path, so their copies check the inductive roots step and
-// phase alone, which stay known once every inductive root is known. Both keep
-// their copies outside the budget. The region reads only lane[1], so the
+// clocked kernel stores an unknown constant on one path, so its copy checks
+// the inductive root phase alone, which stays known once every inductive root
+// is known, and is kept outside the budget. The combinational region also
+// stores an unknown constant, but needs no such copy: its canonical body has a
+// copy that tests every root it reads. The region reads only lane[1], so the
 // assignment of lane[1] joins it, and the budget still drops three of the
 // other five lane copies. Unknown lane bits read inside the copies must still
 // reach q and result (IEEE 1800-2023 6.3.1).
-// TRACE: four-state promotion: local=3 candidates=5 cost={{[0-9]+}} inductive=2
-// IR-DAG: llvm.func @__talos_clocked_{{[0-9_]+}}.__talos_eval_body_0.__talos_two_state_0(
-// IR-DAG: llvm.func @__talos_region_kernel_{{[0-9_]+}}.__talos_eval_body_0.__talos_two_state_0(
+// TRACE: four-state promotion: local=3 candidates=5 cost={{[0-9]+}} inductive=1
+// IR-NOT: llvm.func @__talos_region_kernel_{{[0-9_]+}}.__talos_eval_body_0.__talos_two_state_0(
+// IR: llvm.func @__talos_clocked_{{[0-9_]+}}.__talos_eval_body_0.__talos_two_state_0(
+// IR-NOT: llvm.func @__talos_region_kernel_{{[0-9_]+}}.__talos_eval_body_0.__talos_two_state_0(
 // CHECK: phase=1 q=xxxxxxxx result=xxxxxxxx
 // CHECK-NEXT: phase=2 q=00010001 result=00100100
 // CHECK-NEXT: phase=3 q=xxxxxxxx result=00100101
@@ -40,7 +42,7 @@ module native_xz_promotion_inductive;
   always_ff @(posedge clk) phase <= phase + step;
   always_ff @(posedge clk) q <= phase[0] ? phase ^ lane[0] : 'x;
   // The two blocks read each other's outputs, so they form one region, which
-  // also writes an unknown constant on one path.
+  // also writes an unknown constant on one path and gets no inductive copy.
   always_comb begin
     address = phase + 8'd1;
     result = 'x;
