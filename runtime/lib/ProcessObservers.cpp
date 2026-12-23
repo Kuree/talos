@@ -160,10 +160,16 @@ bool evaluateNativeBoundObserver(
             descriptor->bytecode_function, copiedCaptures, captureCount, value,
             unknown, limbs);
       } else if (descriptor->native_evaluator) {
-        NativeWriterScope writer(context, NativeWriter::Open);
-        status = descriptor->native_evaluator(
-            context, reinterpret_cast<const uint64_t *>(copiedCaptures),
-            captureCount, value, unknown, limbs);
+        // The scheduler may evaluate between activations, where no lane is
+        // current for the managed values that the expression creates.
+        ManagedExecutionScope managedExecution(context);
+        status = managedExecution.getStatus();
+        if (status == TALOS_RT_OK) {
+          NativeWriterScope writer(context, NativeWriter::Open);
+          status = descriptor->native_evaluator(
+              context, reinterpret_cast<const uint64_t *>(copiedCaptures),
+              captureCount, value, unknown, limbs);
+        }
       } else {
         status = TALOS_RT_TIER_UNAVAILABLE;
       }
