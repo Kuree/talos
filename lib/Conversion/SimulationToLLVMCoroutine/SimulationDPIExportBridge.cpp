@@ -98,10 +98,40 @@ FailureOr<Value> materializeDescriptorCapture(OpBuilder &builder, Location loc,
     }
     break;
   }
-  case sim::CaptureKind::Net:
-    result = sim::SimContextNetOp::create(builder, loc, type, context,
-                                          builder.getI64IntegerAttr(id));
+  case sim::CaptureKind::Net: {
+    auto rootType =
+        attrs.getAs<TypeAttr>(sim::metadata::DescriptorRootType::getNameStr());
+    Type element = rootType ? rootType.getValue()
+                            : cast<sim::NetType>(type).getElementType();
+    result = sim::SimContextNetOp::create(
+        builder, loc, sim::NetType::get(builder.getContext(), element), context,
+        builder.getI64IntegerAttr(id));
+    auto extract = [&](Type view, uint64_t low) {
+      result = sim::SimNetExtractOp::create(
+          builder, loc, sim::NetType::get(builder.getContext(), view), result,
+          builder.getI64IntegerAttr(low));
+      element = view;
+    };
+    if (auto indices = attrs.getAs<DenseI64ArrayAttr>(
+            sim::metadata::DescriptorIndices::getNameStr()))
+      for (int64_t index : indices.asArrayRef()) {
+        auto part = sim::getAggregateProvenanceSubelement(element, index);
+        if (!part)
+          return diagnostic->emitError("DPI export net view has no element"),
+                 failure();
+        extract(sim::getAggregateElementType(element, index), part->first);
+      }
+    if (result.getType() == type)
+      break;
+    auto packedLow = attrs.getAs<IntegerAttr>(
+        sim::metadata::DescriptorPackedLow::getNameStr());
+    if (!packedLow)
+      return diagnostic->emitError("DPI export net view has no bit offset"),
+             failure();
+    extract(cast<sim::NetType>(type).getElementType(),
+            packedLow.getValue().getZExtValue());
     break;
+  }
   case sim::CaptureKind::Driver:
     result = sim::SimContextDriverOp::create(builder, loc, type, context,
                                              builder.getI64IntegerAttr(id));

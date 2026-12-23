@@ -3985,14 +3985,80 @@ void forEachCalleeCapture(Operation *call,
       visitAll(callee.getCaptures());
 }
 
-FailureOr<Value> bindStorageCapture(OpBuilder &builder, Location location,
-                                    Type type, DictionaryAttr attrs,
-                                    Value context) {
+FailureOr<Value> bindSignalCapture(OpBuilder &builder, Location location,
+                                   Type type, DictionaryAttr attrs,
+                                   Value context) {
   auto descriptor =
       attrs.getAs<IntegerAttr>(sim::metadata::DescriptorId::getNameStr());
   auto rootType =
       attrs.getAs<TypeAttr>(sim::metadata::DescriptorRootType::getNameStr());
   MLIRContext *mlirContext = builder.getContext();
+  if (auto driverType = dyn_cast<sim::DriverType>(type)) {
+    Type elementType =
+        rootType ? rootType.getValue() : driverType.getElementType();
+    Value driver = sim::SimContextDriverOp::create(
+        builder, location, sim::DriverType::get(mlirContext, elementType),
+        context, descriptor);
+    if (auto indices = attrs.getAs<DenseI64ArrayAttr>(
+            sim::metadata::DescriptorIndices::getNameStr())) {
+      auto aggregateType = attrs.getAs<TypeAttr>(
+          sim::metadata::DescriptorAggregateType::getNameStr());
+      if (!aggregateType)
+        return emitError(location)
+                   << "aggregate driver view capture has no result type",
+               failure();
+      driver = sim::SimDriverSubelementOp::create(
+          builder, location,
+          sim::DriverType::get(mlirContext, aggregateType.getValue()), driver,
+          indices);
+    }
+    if (driver.getType() == type)
+      return driver;
+    auto packedLow = attrs.getAs<IntegerAttr>(
+        sim::metadata::DescriptorPackedLow::getNameStr());
+    if (!packedLow)
+      return emitError(location)
+                 << "packed driver view capture is missing its bit offset",
+             failure();
+    return sim::SimDriverExtractOp::create(builder, location, driverType,
+                                           driver, packedLow)
+        .getResult();
+  }
+  if (isa<sim::NetType>(type)) {
+    Type elementType = rootType ? rootType.getValue()
+                                : cast<sim::NetType>(type).getElementType();
+    Value net = sim::SimContextNetOp::create(
+        builder, location, sim::NetType::get(mlirContext, elementType), context,
+        descriptor);
+    auto extract = [&](Type viewType, uint64_t lowBit) {
+      net = sim::SimNetExtractOp::create(
+          builder, location, sim::NetType::get(mlirContext, viewType), net,
+          builder.getI64IntegerAttr(lowBit));
+      elementType = viewType;
+    };
+    if (auto indices = attrs.getAs<DenseI64ArrayAttr>(
+            sim::metadata::DescriptorIndices::getNameStr()))
+      for (int64_t index : indices.asArrayRef()) {
+        auto subelement =
+            sim::getAggregateProvenanceSubelement(elementType, index);
+        Type viewType = sim::getAggregateElementType(elementType, index);
+        if (!subelement || !viewType)
+          return emitError(location) << "net view capture has no such element",
+                 failure();
+        extract(viewType, subelement->first);
+      }
+    if (net.getType() == type)
+      return net;
+    auto packedLow = attrs.getAs<IntegerAttr>(
+        sim::metadata::DescriptorPackedLow::getNameStr());
+    if (!packedLow)
+      return emitError(location)
+                 << "packed net view capture is missing its bit offset",
+             failure();
+    extract(cast<sim::NetType>(type).getElementType(),
+            packedLow.getValue().getZExtValue());
+    return net;
+  }
   Value storage =
       sim::SimContextStorageOp::create(
           builder, location,

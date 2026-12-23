@@ -188,7 +188,12 @@ buildNativePeriodicAliasPlan(ModuleOp module,
         return std::nullopt;
       auto descriptor = function.getArgAttrOfType<IntegerAttr>(
           argument.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
-      if (descriptor)
+      // The plan copies whole nets and drivers. A part of a variable has the
+      // handle of its own bits.
+      if (descriptor && (kind == sim::CaptureKind::Storage ||
+                         !function.getArgAttr(
+                             argument.getArgNumber(),
+                             sim::metadata::DescriptorRootType::getNameStr())))
         return descriptor.getValue().getZExtValue();
       return std::nullopt;
     }

@@ -135,13 +135,15 @@ getExactStaticDriverTarget(Value value, DenseSet<Value> &active, bool &cycle) {
   if (auto function =
           dyn_cast<sim::SimFuncOp>(argument.getOwner()->getParentOp())) {
     if (argument.getOwner() == &function.getBody().front()) {
-      // A driver capture is the whole descriptor: the function verifier
-      // rejects driver views, so the argument starts at bit 0.
+      // The capture may name a part of the descriptor.
+      auto low = function.getArgAttrOfType<IntegerAttr>(
+          argument.getArgNumber(), sim::metadata::DescriptorLow::getNameStr());
       auto descriptor = function.getArgAttrOfType<IntegerAttr>(
           argument.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
       if (descriptor)
         return done(
-            StaticDriverTarget{static_cast<uint64_t>(descriptor.getInt()), 0});
+            StaticDriverTarget{static_cast<uint64_t>(descriptor.getInt()),
+                               low ? low.getValue().getZExtValue() : 0});
     }
   }
 

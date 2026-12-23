@@ -165,6 +165,18 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     std::optional<std::pair<uint64_t, uint64_t>> reachable =
         std::pair(offset, width);
   };
+  // The bits of a net, or of the part of one that a modport expression names
+  // (IEEE 1800-2023 25.5.4), as a run of bits of the whole net.
+  auto appendNetRun = [&](const DescriptorInfo &descriptor, StringRef path,
+                          std::optional<uint64_t> nodeId,
+                          SmallVectorImpl<NetRun> &runs) {
+    std::optional<unsigned> width =
+        analysis::getSimulationStorageBitWidth(descriptor.type);
+    if (width)
+      runs.push_back(
+          {descriptor, descriptor.viewOffset, *width, path.str(), nodeId});
+    return width.has_value();
+  };
   auto appendInterconnectLeaves = [&](StringRef root,
                                       SmallVectorImpl<NetRun> &runs) {
     auto symbol = semanticSymbols.find(root);
@@ -183,13 +195,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       llvm::sort(matches, [](const auto &lhs, const auto &rhs) {
         return lhs.second->id < rhs.second->id;
       });
-      for (const auto &[path, descriptor] : matches) {
-        std::optional<unsigned> width =
-            analysis::getSimulationStorageBitWidth(descriptor->type);
-        if (!width)
+      for (const auto &[path, descriptor] : matches)
+        if (!appendNetRun(*descriptor, path, std::nullopt, runs))
           return false;
-        runs.push_back({*descriptor, 0, *width, path.str(), std::nullopt});
-      }
       return !matches.empty();
     }
     for (auto definition :
@@ -199,12 +207,9 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       if (descriptor == descriptors.end() ||
           descriptor->second.kind != DescriptorInfo::Kind::Net)
         return false;
-      std::optional<unsigned> width =
-          analysis::getSimulationStorageBitWidth(descriptor->second.type);
-      if (!width)
+      if (!appendNetRun(descriptor->second, path.getValue(), std::nullopt,
+                        runs))
         return false;
-      runs.push_back(
-          {descriptor->second, 0, *width, path.getValue().str(), std::nullopt});
     }
     return !runs.empty();
   };
@@ -243,16 +248,11 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       if (descriptor == descriptors.end() ||
           descriptor->second.kind != DescriptorInfo::Kind::Net)
         return false;
-      std::optional<unsigned> width =
-          analysis::getSimulationStorageBitWidth(descriptor->second.type);
-      if (!width)
-        return false;
       std::optional<uint64_t> nodeId;
       if (auto id = expression->getAttrOfType<IntegerAttr>("node_id"))
         nodeId = id.getValue().getZExtValue();
-      runs.push_back(
-          {descriptor->second, 0, *width, leafPath.getValue().str(), nodeId});
-      return true;
+      return appendNetRun(descriptor->second, leafPath.getValue(), nodeId,
+                          runs);
     }
     if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(expression)) {
       auto descriptor = descriptors.find(named.getReferencedPath());
@@ -260,16 +260,11 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         return appendInterconnectLeaves(named.getReferencedPath(), runs);
       if (descriptor->second.kind != DescriptorInfo::Kind::Net)
         return false;
-      std::optional<unsigned> width =
-          analysis::getSimulationStorageBitWidth(descriptor->second.type);
-      if (!width)
-        return false;
       std::optional<uint64_t> nodeId;
       if (auto id = named->getAttrOfType<IntegerAttr>("node_id"))
         nodeId = id.getValue().getZExtValue();
-      runs.push_back({descriptor->second, 0, *width,
-                      named.getReferencedPath().str(), nodeId});
-      return true;
+      return appendNetRun(descriptor->second, named.getReferencedPath(), nodeId,
+                          runs);
     }
     if (auto hierarchical =
             dyn_cast<semantic::SVHierarchicalValueExpressionOp>(expression)) {
@@ -278,16 +273,11 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         return appendInterconnectLeaves(hierarchical.getReferencedPath(), runs);
       if (descriptor->second.kind != DescriptorInfo::Kind::Net)
         return false;
-      std::optional<unsigned> width =
-          analysis::getSimulationStorageBitWidth(descriptor->second.type);
-      if (!width)
-        return false;
       std::optional<uint64_t> nodeId;
       if (auto id = hierarchical->getAttrOfType<IntegerAttr>("node_id"))
         nodeId = id.getValue().getZExtValue();
-      runs.push_back({descriptor->second, 0, *width,
-                      hierarchical.getReferencedPath().str(), nodeId});
-      return true;
+      return appendNetRun(descriptor->second, hierarchical.getReferencedPath(),
+                          nodeId, runs);
     }
     if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
       SmallVector<Operation *> children = getChildren(expression);
@@ -654,9 +644,10 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     for (const NetRun &run : runs) {
       std::optional<unsigned> width =
           analysis::getSimulationStorageBitWidth(run.descriptor.type);
-      if (isa<sim::UnpackedArrayType>(run.descriptor.type) && run.offset == 0 &&
-          width && run.width == *width)
-        appendElementRuns(run, run.descriptor.type, 0, split);
+      if (isa<sim::UnpackedArrayType>(run.descriptor.type) &&
+          run.offset == run.descriptor.viewOffset && width &&
+          run.width == *width)
+        appendElementRuns(run, run.descriptor.type, run.offset, split);
       else
         split.push_back(run);
     }
@@ -706,13 +697,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       internalNet = true;
     } else if (internalDescriptor != descriptors.end() &&
                internalDescriptor->second.kind == DescriptorInfo::Kind::Net) {
-      if (std::optional<unsigned> width =
-              analysis::getSimulationStorageBitWidth(
-                  internalDescriptor->second.type)) {
-        lhs.push_back({internalDescriptor->second, 0, *width,
-                       internalPath.str(), std::nullopt});
-        internalNet = true;
-      }
+      internalNet = appendNetRun(internalDescriptor->second, internalPath,
+                                 std::nullopt, lhs);
     }
     Operation *staticActual = actual;
     if (connection.getDirection() == semantic::SVArgumentDirection::InOut) {
@@ -1311,6 +1297,19 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
 
   ContinuousDriverMap continuousDrivers;
   uint64_t nextDriverId = 0;
+  // A driver of a net, or of the same part of it that `net` names.
+  auto makeDriver = [](const DescriptorInfo &net, uint64_t id,
+                       uint64_t scopeId) {
+    DescriptorInfo driver{DescriptorInfo::Kind::Driver, id, scopeId, net.type,
+                          net.netKind};
+    driver.rootType = net.rootType;
+    driver.viewOffset = net.viewOffset;
+    driver.packedViewOffset = net.packedViewOffset;
+    driver.viewIndices = net.viewIndices;
+    driver.aggregateViewType = net.aggregateViewType;
+    driver.delayedNet = net.delayedNet;
+    return driver;
+  };
   // The bits of `run`, the whole operand of the select `expression`, that the
   // select names, as offset and width: a constant index outside the declared
   // range names none (IEEE 1800-2023 11.5.1, 7.4.5). Null when not known.
@@ -1443,17 +1442,12 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           invalid = true;
           continue;
         }
-        if (target->second.kind == DescriptorInfo::Kind::Net) {
-          std::optional<unsigned> width =
-              analysis::getSimulationStorageBitWidth(target->second.type);
-          if (!width) {
-            emitError(getSemanticLocation(unit))
-                << "net connection target has no fixed storage width";
-            invalid = true;
-            continue;
-          }
-          sinks.push_back(
-              {target->second, 0, *width, path.str(), std::nullopt});
+        if (target->second.kind == DescriptorInfo::Kind::Net &&
+            !appendNetRun(target->second, path, std::nullopt, sinks)) {
+          emitError(getSemanticLocation(unit))
+              << "net connection target has no fixed storage width";
+          invalid = true;
+          continue;
         }
       }
     } else if (auto net = dyn_cast<semantic::SVNetSymbolOp>(unit)) {
@@ -1526,10 +1520,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       for (unsigned bank = 0; bank != bankCount; ++bank) {
         uint64_t id = nextDriverId++;
         uint64_t scopeId = scopes.lookup(unit);
-        DescriptorInfo info{DescriptorInfo::Kind::Driver, id, scopeId,
-                            sink.descriptor.type, sink.descriptor.netKind};
-        info.rootType = sink.descriptor.type;
-        info.delayedNet = sink.descriptor.delayedNet;
+        DescriptorInfo info = makeDriver(sink.descriptor, id, scopeId);
         info.runtimeNetDelay = runtimeDelays.contains(sink.descriptor.id);
         continuousDrivers[unit].push_back(
             {sink.path, info, sink.nodeId, sink.offset, sink.width,
@@ -1537,7 +1528,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
              sink.primitiveTerminalSource, sink.reachable});
         auto driver = sim::SimDriverDeclOp::create(
             builder, getSemanticLocation(unit), id, scopeId, sink.descriptor.id,
-            sink.descriptor.type, sim::Lifetime::Design,
+            sink.descriptor.rootType, sim::Lifetime::Design,
             builder.getStringAttr(sink.path),
             builder.getStringAttr(connection ? "port connection"
                                   : isa<semantic::SVNetSymbolOp>(unit)
@@ -1691,7 +1682,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           invalid = true;
           return WalkResult::interrupt();
         }
-        uint64_t drivenLow = 0;
+        uint64_t drivenLow = sink->second.viewOffset;
         uint64_t drivenWidth = *width;
         auto leafRun = leafRuns.find(leafNode);
         if (leafRun != leafRuns.end() && leafRun->second &&
@@ -1706,15 +1697,12 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         auto shared = staticClockingDrivers.find(driverKey);
         if (shared == staticClockingDrivers.end()) {
           uint64_t id = nextDriverId++;
-          DescriptorInfo info{DescriptorInfo::Kind::Driver, id,
-                              sink->second.scopeId, sink->second.type,
-                              sink->second.netKind};
-          info.rootType = sink->second.type;
-          info.delayedNet = sink->second.delayedNet;
+          DescriptorInfo info =
+              makeDriver(sink->second, id, sink->second.scopeId);
           shared = staticClockingDrivers.try_emplace(driverKey, info).first;
           staticClockingDriverDecls[driverKey] = sim::SimDriverDeclOp::create(
               builder, getSemanticLocation(destination), id,
-              sink->second.scopeId, sink->second.id, sink->second.type,
+              sink->second.scopeId, sink->second.id, sink->second.rootType,
               sim::Lifetime::Design, leafPath,
               builder.getStringAttr("clocking output"),
               builder.getI64IntegerAttr(drivenLow),

@@ -83,12 +83,14 @@ private:
 
 /// The operations that make `value` from `context` when it names a design
 /// object or a fixed part of one, such as the element of an array that a ref
-/// port is connected to. Empty for any other value.
+/// port is connected to or the bits of a net that a modport expression names.
+/// Empty for any other value.
 SmallVector<Operation *, 2> getFixedCapture(Value value, Value context) {
   SmallVector<Operation *, 2> operations;
   Operation *producer = value.getDefiningOp();
-  while (isa_and_nonnull<sim::SimRefSubelementOp, sim::SimRefExtractOp>(
-      producer)) {
+  while (isa_and_nonnull<sim::SimRefSubelementOp, sim::SimRefExtractOp,
+                         sim::SimNetExtractOp, sim::SimDriverSubelementOp,
+                         sim::SimDriverExtractOp>(producer)) {
     operations.push_back(producer);
     producer = producer->getOperand(0).getDefiningOp();
   }

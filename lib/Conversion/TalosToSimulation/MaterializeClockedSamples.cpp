@@ -288,22 +288,13 @@ public:
     OpBuilder rootBuilder(root.getBody().front().getTerminator());
     Value context = root.getBody().front().getArgument(0);
     for (const ClockingOutputTracker &tracker : clockingOutputTrackers) {
-      Value clock;
-      if (isa<sim::RefType>(tracker.type)) {
-        FailureOr<Value> storage = simlowering::bindStorageCapture(
-            rootBuilder, tracker.location, tracker.type, tracker.capture,
-            context);
-        if (failed(storage))
-          return signalPassFailure();
-        clock = *storage;
-      } else {
-        clock = sim::SimContextNetOp::create(
-            rootBuilder, tracker.location, tracker.type, context,
-            tracker.capture.getAs<IntegerAttr>(
-                sim::metadata::DescriptorId::getNameStr()));
-      }
-      sim::SimClockingOutputTrackOp::create(rootBuilder, tracker.location,
-                                            clock, tracker.edge, tracker.width);
+      FailureOr<Value> clock = simlowering::bindSignalCapture(
+          rootBuilder, tracker.location, tracker.type, tracker.capture,
+          context);
+      if (failed(clock))
+        return signalPassFailure();
+      sim::SimClockingOutputTrackOp::create(
+          rootBuilder, tracker.location, *clock, tracker.edge, tracker.width);
     }
     if (planGroups.empty())
       return;
@@ -407,13 +398,12 @@ public:
                                 : IntegerAttr{};
         Type type = sampler.getArgumentTypes()[index];
         Value value;
-        if (kind && descriptor && kind.getValue() == sim::CaptureKind::Storage)
-          value = simlowering::bindStorageCapture(rootBuilder, sampler.getLoc(),
-                                                  type, attrs, context)
+        if (kind && descriptor &&
+            (kind.getValue() == sim::CaptureKind::Storage ||
+             kind.getValue() == sim::CaptureKind::Net))
+          value = simlowering::bindSignalCapture(rootBuilder, sampler.getLoc(),
+                                                 type, attrs, context)
                       .value_or(Value{});
-        else if (kind && descriptor && kind.getValue() == sim::CaptureKind::Net)
-          value = sim::SimContextNetOp::create(rootBuilder, sampler.getLoc(),
-                                               type, context, descriptor);
         else if (kind && descriptor &&
                  kind.getValue() == sim::CaptureKind::Event)
           value = sim::SimContextEventOp::create(rootBuilder, sampler.getLoc(),

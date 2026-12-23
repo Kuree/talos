@@ -833,26 +833,16 @@ FailureOr<SmallVector<Value>> DesignPreparation::materializeRootOperands(
     Type type = unit.function.getArgumentTypes()[index];
     Location loc = unit.function.getLoc();
     switch (kind.getValue()) {
-    case sim::CaptureKind::Storage: {
-      FailureOr<Value> storage =
-          bindStorageCapture(bindingBuilder, loc, type, attrs, bindingContext);
-      if (failed(storage))
+    case sim::CaptureKind::Storage:
+    case sim::CaptureKind::Net:
+    case sim::CaptureKind::Driver: {
+      FailureOr<Value> signal =
+          bindSignalCapture(bindingBuilder, loc, type, attrs, bindingContext);
+      if (failed(signal))
         return failure();
-      operands.push_back(*storage);
+      operands.push_back(*signal);
       break;
     }
-    case sim::CaptureKind::Net:
-      operands.push_back(sim::SimContextNetOp::create(
-                             bindingBuilder, loc, type, bindingContext,
-                             bindingBuilder.getI64IntegerAttr(id))
-                             .getResult());
-      break;
-    case sim::CaptureKind::Driver:
-      operands.push_back(sim::SimContextDriverOp::create(
-                             bindingBuilder, loc, type, bindingContext,
-                             bindingBuilder.getI64IntegerAttr(id))
-                             .getResult());
-      break;
     case sim::CaptureKind::Event:
       operands.push_back(sim::SimContextEventOp::create(
                              bindingBuilder, loc, type, bindingContext,

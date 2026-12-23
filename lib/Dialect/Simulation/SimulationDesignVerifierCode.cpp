@@ -925,8 +925,13 @@ LogicalResult DesignVerifier::verifyFunctionDescriptors() {
       Type expected;
       switch (*kind) {
       case CaptureKind::Storage:
-        if (descriptorId && storageTypes.count(*descriptorId)) {
-          Type storageType = storageTypes.lookup(*descriptorId);
+      case CaptureKind::Net:
+      case CaptureKind::Driver: {
+        const auto &rootTypes = *kind == CaptureKind::Storage ? storageTypes
+                                : *kind == CaptureKind::Net   ? netTypes
+                                                              : driverTypes;
+        if (descriptorId && rootTypes.count(*descriptorId)) {
+          Type storageType = rootTypes.lookup(*descriptorId);
           auto rootType = function.getArgAttrOfType<TypeAttr>(
               index, sim::metadata::DescriptorRootType::getNameStr());
           auto low = function.getArgAttrOfType<IntegerAttr>(
@@ -941,14 +946,27 @@ LogicalResult DesignVerifier::verifyFunctionDescriptors() {
                 function.getArgAttr(
                     index, sim::metadata::DescriptorPackedLow::getNameStr()))
               break;
-            expected = RefType::get(design.getContext(), storageType);
+            expected =
+                *kind == CaptureKind::Storage
+                    ? Type(RefType::get(design.getContext(), storageType))
+                : *kind == CaptureKind::Net
+                    ? Type(NetType::get(design.getContext(), storageType))
+                    : Type(DriverType::get(design.getContext(), storageType));
             break;
           }
-          auto reference = dyn_cast<RefType>(argument);
+          Type viewElement;
+          if (auto reference = dyn_cast<RefType>(argument);
+              reference && *kind == CaptureKind::Storage)
+            viewElement = reference.getElementType();
+          else if (auto net = dyn_cast<NetType>(argument);
+                   net && *kind == CaptureKind::Net)
+            viewElement = net.getElementType();
+          else if (auto driver = dyn_cast<DriverType>(argument);
+                   driver && *kind == CaptureKind::Driver)
+            viewElement = driver.getElementType();
           std::optional<uint64_t> rootSpan = getProvenanceSpan(storageType);
           std::optional<uint64_t> viewSpan =
-              reference ? getProvenanceSpan(reference.getElementType())
-                        : std::nullopt;
+              viewElement ? getProvenanceSpan(viewElement) : std::nullopt;
           if (rootType.getValue() != storageType || !low ||
               low.getValue().isNegative() ||
               low.getValue().getActiveBits() > 64 || !rootSpan || !viewSpan)
@@ -985,7 +1003,6 @@ LogicalResult DesignVerifier::verifyFunctionDescriptors() {
 
           auto packedLow = function.getArgAttrOfType<IntegerAttr>(
               index, sim::metadata::DescriptorPackedLow::getNameStr());
-          Type viewElement = reference ? reference.getElementType() : Type{};
           if (validView && selected != viewElement) {
             std::optional<unsigned> selectedWidth = getPackedWidth(selected);
             std::optional<unsigned> resultWidth = getPackedWidth(viewElement);
@@ -1018,16 +1035,7 @@ LogicalResult DesignVerifier::verifyFunctionDescriptors() {
             expected = argument;
         }
         break;
-      case CaptureKind::Net:
-        if (descriptorId && netTypes.count(*descriptorId))
-          expected =
-              NetType::get(design.getContext(), netTypes.lookup(*descriptorId));
-        break;
-      case CaptureKind::Driver:
-        if (descriptorId && driverTypes.count(*descriptorId))
-          expected = DriverType::get(design.getContext(),
-                                     driverTypes.lookup(*descriptorId));
-        break;
+      }
       case CaptureKind::Event:
         if (isa<EventType>(argument))
           expected = argument;
