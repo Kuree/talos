@@ -2,17 +2,18 @@
 
 // $test$plusargs matches whatever text it is handed; $value$plusargs splits
 // its literal format so the runtime matches the name and the conversion is
-// picked here. A miss leaves the destination alone, so the store selects
-// between the parsed value and the one already there.
+// picked here. A miss leaves the destination alone, so only a match stores.
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: simulation.plusarg.test
 // CHECK: %[[PREFIX:.*]] = simulation.string.literal "SEED="
 // CHECK: %[[TAIL:.*]], %[[FOUND:.*]] = simulation.plusarg.value {{.*}}, %[[PREFIX]]
 // CHECK: %[[PARSED:.*]] = simulation.plusarg.parse_logic %[[TAIL]] <{radix = #simulation.radix<decimal>}> : (!simulation.string) -> !simulation.logic<32>
-// CHECK: %[[CURRENT:.*]] = simulation.ref.load
 // CHECK: %[[MATCHED:.*]] = arith.cmpi ne, %[[FOUND]]
-// CHECK: arith.select %[[MATCHED]], {{.*}}, %[[CURRENT]]
+// CHECK-NEXT: cf.cond_br %[[MATCHED]], ^[[STORE:.*]], ^[[RESUME:[^ ]*]]
+// CHECK: ^[[STORE]]:
+// CHECK-NEXT: simulation.ref.store %[[PARSED]] to
+// CHECK-NEXT: cf.br ^[[RESUME]]
 
 module {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

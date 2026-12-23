@@ -11,6 +11,7 @@
 #include "LowerUnit.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 
 using namespace mlir;
 
@@ -256,21 +257,22 @@ UnitLowering::lowerPlusargSystemCall(semantic::SVCallExpressionOp op) {
   if (failed(converted))
     return failure();
 
-  // A miss leaves the destination alone, so the store writes back what is
-  // already there rather than the value parsed from an empty tail.
-  FailureOr<Value> current = loadReference(*destination, location);
-  if (failed(current))
-    return failure();
   Value zero = arith::ConstantOp::create(builder, location, i32,
                                          builder.getIntegerAttr(i32, 0));
   Value found = arith::CmpIOp::create(
       builder, location, arith::CmpIPredicate::ne, queryFound, zero);
   if (validConversion)
     found = arith::AndIOp::create(builder, location, found, validConversion);
-  Value updated =
-      arith::SelectOp::create(builder, location, found, *converted, *current);
-  if (failed(storeReference(*destination, updated, location)))
+  // A miss does not modify the destination (21.6). A store of its old value
+  // would create an element that it names.
+  Block *store = addBlock();
+  Block *resume = addBlock();
+  cf::CondBranchOp::create(builder, location, found, store, resume);
+  setCurrent(store);
+  if (failed(storeReference(*destination, *converted, location)))
     return failure();
+  emitBranch(resume);
+  setCurrent(resume);
   Value result = arith::ExtUIOp::create(builder, location, i32, found);
   return convertResult(result);
 }

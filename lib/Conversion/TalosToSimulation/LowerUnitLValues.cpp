@@ -4222,8 +4222,7 @@ UnitLowering::captureWriteTarget(Operation *destination, Location location) {
 FailureOr<Value> UnitLowering::lowerWriteTarget(Operation *destination) {
   // Like captureWriteTarget, for a destination stored through directly.
   if (outputCopies && !hasReference(destination)) {
-    // The call stores into a copy, which is written back when it has ended. A
-    // call that stores nothing leaves the value as it is.
+    // The call stores into a copy, which is written back when it has ended.
     Location location = getSemanticLocation(destination);
     llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
     FailureOr<CapturedLValue> target = captureLValue(destination, location);
@@ -4271,6 +4270,36 @@ bool UnitLowering::hasReference(Operation *destination) {
   return !selectsBits || !sim::get<sim::metadata::ClassField>(node);
 }
 
+Value UnitLowering::emitWasStored(Value copy) {
+  Operation *allocation = copy.getDefiningOp();
+  SmallVector<Operation *> stores;
+  for (Operation *user : copy.getUsers()) {
+    if (isa<sim::SimRefLoadOp>(user))
+      continue;
+    auto store = dyn_cast<sim::SimRefStoreOp>(user);
+    if (!store || store.getReference() != copy ||
+        store->getBlock() == allocation->getBlock() ||
+        store->getBlock() == current)
+      return {};
+    stores.push_back(store);
+  }
+  Location location = allocation->getLoc();
+  OpBuilder::InsertionGuard guard(builder);
+  builder.setInsertionPoint(allocation);
+  Value no = arith::ConstantIntOp::create(builder, location, 0, 1);
+  Value yes = arith::ConstantIntOp::create(builder, location, 1, 1);
+  Value flag = sim::SimRefAllocOp::create(
+      builder, location,
+      sim::RefType::get(function.getContext(), builder.getI1Type()), no);
+  for (Operation *store : stores) {
+    builder.setInsertionPointAfter(store);
+    sim::SimRefStoreOp::create(builder, location, yes, flag);
+  }
+  builder.setInsertionPointToEnd(current);
+  return sim::SimRefLoadOp::create(builder, location, builder.getI1Type(),
+                                   flag);
+}
+
 FailureOr<Value>
 UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
   SmallVector<OutputCopy> copies;
@@ -4283,11 +4312,24 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
     return failure();
   Location location = getSemanticLocation(op);
   for (OutputCopy &copy : copies) {
+    // A call that stored nothing must not write the old value back, which
+    // would create an element that the destination names.
+    Block *resume = nullptr;
+    if (Value stored = emitWasStored(copy.reference)) {
+      Block *store = addBlock();
+      resume = addBlock();
+      cf::CondBranchOp::create(builder, location, stored, store, resume);
+      setCurrent(store);
+    }
     FailureOr<Value> value = loadReference(copy.reference, location);
     if (failed(value) ||
         failed(writeCapturedLValue(copy.target, *value, /*sourceSigned=*/false,
                                    /*nonblocking=*/false, location)))
       return failure();
+    if (resume) {
+      emitBranch(resume);
+      setCurrent(resume);
+    }
   }
   return result;
 }

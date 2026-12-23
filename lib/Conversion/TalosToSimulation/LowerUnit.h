@@ -422,6 +422,9 @@ private:
   /// concatenation, bits of a property or of an element of a dynamic array, or
   /// a character of a string.
   bool hasReference(::mlir::Operation *destination);
+  /// Reads whether a system call has stored into `copy`; null when it always
+  /// has.
+  ::mlir::Value emitWasStored(::mlir::Value copy);
   ::mlir::FailureOr<::mlir::Value>
   loadCapturedLValue(const CapturedLValue &destination,
                      ::mlir::Location location);
