@@ -1796,6 +1796,9 @@ bool UnitLowering::methodBodyReadsAreSensitive() {
 
 FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
   value = getStoredElement(value);
+  if (selectsElementsAgain)
+    if (Value container = materializedContainerSources.lookup(value))
+      value = container;
   if (auto extract = value.getDefiningOp<sim::SimAggregateExtractOp>()) {
     FailureOr<Value> input = rematerializeManagedInput(extract.getInput());
     if (failed(input))
@@ -1904,9 +1907,43 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
   if (dominatesCurrent(value))
     return value;
   Operation *source = value.getDefiningOp();
-  if (!selectsElementsAgain || !source || source->getNumRegions() ||
-      source->getNumResults() != 1 ||
-      !(isMemoryEffectFree(source) || isa<sim::SimContainerReadOp>(source)))
+  if (!selectsElementsAgain || !source)
+    return failure();
+  if (auto read = dyn_cast<sim::SimAssocReadOp>(source)) {
+    // The array may be null at the wait, where it has no entry to read.
+    FailureOr<Value> array = rematerializeManagedInput(read.getArray());
+    FailureOr<Value> key = succeeded(array)
+                               ? rematerializeManagedInput(read.getKey())
+                               : FailureOr<Value>(failure());
+    if (failed(key))
+      return failure();
+    // A key with x or z bits reads the default (7.8.6). The statement warns.
+    Location location = read.getLoc();
+    Type type = read.getResult().getType();
+    Block *ready = nullptr;
+    if (isa<sim::LogicType>(key->getType())) {
+      Value missing = createDefaultValue(builder, location, type);
+      if (!missing)
+        return failure();
+      Block *known = addBlock();
+      ready = addBlock();
+      ready->addArgument(type, location);
+      cf::CondBranchOp::create(builder, location,
+                               splitKnownBits(*key, location).second, known,
+                               ValueRange{}, ready, ValueRange{missing});
+      setCurrent(known);
+    }
+    FailureOr<Value> entry = loadAssocEntry(*array, *key, type, location);
+    if (failed(entry) || !ready)
+      return entry;
+    cf::BranchOp::create(builder, location, ready, ValueRange{*entry});
+    setCurrent(ready);
+    return Value(ready->getArgument(0));
+  }
+  if (source->getNumRegions() || source->getNumResults() != 1 ||
+      !(isMemoryEffectFree(source) ||
+        isa<sim::SimContainerReadOp, sim::SimContainerSizeOp,
+            sim::SimStringLiteralOp>(source)))
     return failure();
   IRMapping mapping;
   for (Value operand : source->getOperands()) {
@@ -1979,6 +2016,8 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header) {
   bool throughObject = false, same = true;
   while (!pending.empty()) {
     Value source = getStoredElement(pending.pop_back_val());
+    if (Value container = materializedContainerSources.lookup(source))
+      source = container;
     if (!visited.insert(source).second)
       continue;
     Operation *operation = source.getDefiningOp();
@@ -2006,7 +2045,8 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header) {
                llvm::any_of(next->getOperandTypes(),
                             llvm::IsaPred<sim::ManagedRefType>);
       });
-    } else if (isa<sim::SimContainerReadOp, sim::SimAssocReadOp>(operation)) {
+    } else if (isa<sim::SimContainerReadOp, sim::SimContainerSizeOp,
+                   sim::SimAssocReadOp>(operation)) {
       // A wait after the body does not follow the elements that are written.
       same &= !header && !followed(operation, [](Operation *next) {
         return hasEffect<MemoryEffects::Write>(next) &&
