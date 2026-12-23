@@ -88,6 +88,8 @@ enum class FK {
   // a: left. b: right. Only where vacuity counts.
   Implies,
   Not,
+  // a: formula with its result, but always vacuous. Only where vacuity counts.
+  Vacuous,
   // a: formula after this letter. b: 1 when strong.
   Next,
   // a: formula starting at the next letter. b: 1 when that letter has to exist.
@@ -655,6 +657,18 @@ private:
       return formulas[part].a;
     return intern({FK::Not, part});
   }
+  /// `part` as an operand that does not make its operator nonvacuous.
+  int fVacuous(int part) {
+    if (!classifyVacuity)
+      return part;
+    if (isFalse(part))
+      return vacuousFail;
+    if (holds(part))
+      return vacuous;
+    if (formulas[part].kind == FK::Vacuous)
+      return part;
+    return intern({FK::Vacuous, dropMarks(part)});
+  }
   /// 16.14.8 z: an implies is nonvacuous only when its left operand holds.
   int fImplies(int left, int right) {
     if (!classifyVacuity)
@@ -692,6 +706,7 @@ private:
     case FK::Await:
     case FK::Always:
     case FK::SEventually:
+    case FK::Vacuous:
       result = holds(f.a);
       break;
     case FK::And:
@@ -750,10 +765,20 @@ private:
   /// Bit 0 of `flags` is s_until, bit 1 is until_with (16.12.12).
   int fUntil(int left, int right, int flags) {
     bool strong = (flags & 1) != 0, with = (flags & 2) != 0;
+    // 16.14.8 x, y: only the left operand of an until_with makes it nonvacuous.
+    // The derivation in F.3.4.3.8 would count the right one too, but F.5.3.3
+    // unrolls a derivation just for operators that no rule describes.
+    int counted = right;
+    if (with)
+      right = fVacuous(right);
     if (isFalse(left))
-      return with ? left : right;
-    if (isFalse(right))
-      return strong ? right : fAlways(left);
+      return with ? left : fOr({left, right});
+    if (isFalse(right)) {
+      if (strong)
+        return counted;
+      int always = fAlways(left);
+      return classifyVacuity && right == fail ? fAnd({always, pass}) : always;
+    }
     if (isTrue(right))
       return with ? fAnd({left, right}) : right;
     if (isTrue(left) && !strong)
@@ -829,6 +854,8 @@ private:
       return fImplies(step(f.a, letter), step(f.b, letter));
     case FK::Not:
       return fNot(step(f.a, letter));
+    case FK::Vacuous:
+      return fVacuous(step(f.a, letter));
     case FK::Next:
       return intern({FK::Await, f.a, f.b});
     case FK::Await:
@@ -881,6 +908,8 @@ private:
       return fImplies(fire(f.a, letter), fire(f.b, letter));
     case FK::Not:
       return fNot(fire(f.a, letter));
+    case FK::Vacuous:
+      return fVacuous(fire(f.a, letter));
     case FK::Abort: {
       if ((f.c & 2) != 0 && letter[f.a])
         return (f.c & 1) != 0 ? vacuous : vacuousFail;
@@ -905,6 +934,7 @@ private:
       collectActiveAbortAtoms(state.b, seen, active);
       break;
     case FK::Not:
+    case FK::Vacuous:
       collectActiveAbortAtoms(state.a, seen, active);
       break;
     case FK::Abort:
@@ -955,6 +985,8 @@ private:
       return fImplies(decideAtEnd(f.a), decideAtEnd(f.b));
     case FK::Not:
       return fNot(decideAtEnd(f.a));
+    case FK::Vacuous:
+      return fVacuous(decideAtEnd(f.a));
     case FK::Abort:
       return decideAtEnd(f.b);
     case FK::Trigger:
@@ -1024,6 +1056,7 @@ private:
         collectAtoms(operand, seen, visited, result);
       return;
     case FK::Not:
+    case FK::Vacuous:
     case FK::Await:
     case FK::Always:
     case FK::SEventually:

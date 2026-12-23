@@ -12,7 +12,7 @@ module top;
   bit a, b, c;
   default clocking @(posedge clk); endclocking
 
-  int p[16], f[16];
+  int p[18], f[18];
   `define P(I, PROPERTY) p``I: assert property (PROPERTY) p[I]++; else f[I]++;
   `P(0, (a |-> b) or c)
   `P(1, (a |-> b) or (c |-> b))
@@ -30,6 +30,9 @@ module top;
   `P(13, not (sync_reject_on(c) a))
   `P(14, (a |-> b) iff (c |-> b))
   `P(15, (a |-> b) or (not (c |-> b)))
+  // Only the left operand of an until_with counts (x).
+  `P(16, (c |-> b) until_with a)
+  `P(17, (a |-> b) until_with c)
 
   initial begin
     $assertvacuousoff;
@@ -60,3 +63,5 @@ endmodule
 // CHECK-NEXT: {{^}}13: 1 2{{$}}
 // CHECK-NEXT: {{^}}14: 3 2{{$}}
 // CHECK-NEXT: {{^}}15: 4 1{{$}}
+// CHECK-NEXT: {{^}}16: 3 1{{$}}
+// CHECK-NEXT: {{^}}17: 2 1{{$}}
