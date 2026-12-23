@@ -50,8 +50,9 @@ bool DatabaseValidator::checkRelations() {
   };
   std::optional<std::vector<std::pair<PortConnectionIdentity, uint32_t>>>
       connectionObjects;
-  auto hasUniqueConnectionTarget = [&](const uint8_t *port,
-                                       uint32_t targetIndex) {
+  // Nets that an alias joins (IEEE 1800-2023 10.11) have the same physical
+  // storage. The one with the name of the port, if any, is its connection.
+  auto isConnectionTarget = [&](const uint8_t *port, uint32_t targetIndex) {
     if (!connectionObjects) {
       connectionObjects.emplace();
       connectionObjects->reserve(static_cast<size_t>(database.objectCount));
@@ -76,7 +77,16 @@ bool DatabaseValidator::checkRelations() {
         std::upper_bound(first, connectionObjects->end(), identity,
                          [](const PortConnectionIdentity &key,
                             const auto &entry) { return key < entry.first; });
-    return last - first == 1 && first->second == targetIndex;
+    bool found = false;
+    for (; first != last; ++first) {
+      if (first->second == targetIndex)
+        found = true;
+      else if (read64(database.data + database.objects +
+                      uint64_t{first->second} * kObjectSize + 40) ==
+               read64(port + 40))
+        return false;
+    }
+    return found;
   };
 
   incomingRelations = std::vector<IncomingRelation>(database.statementCount);
@@ -1444,7 +1454,7 @@ bool DatabaseValidator::checkRelations() {
       if (sourceTable != talos::reflection::TableKind::Object ||
           targetTable != talos::reflection::TableKind::Object ||
           !isWholePortConnection(sourceRecord, target) ||
-          !hasUniqueConnectionTarget(sourceRecord, targetIndex))
+          !isConnectionTarget(sourceRecord, targetIndex))
         return false;
       break;
     case talos::reflection::VPIAutomaticRelation::IndexedContainer:
