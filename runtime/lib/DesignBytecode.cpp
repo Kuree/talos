@@ -9619,7 +9619,16 @@ talos_rt_status talos_rt_prime_design_task(talos_rt_context *context,
     bool runningFinals = context->schedulerRunningFinals;
     std::vector<uint64_t> controls = std::move(context->activeControls);
 
+    talos_rt_context::PrimingDesignTask priming{designTask,
+                                                context->primingDesignTask};
+
+    explicit ActiveStateGuard(talos_rt_context *context) : context(context) {
+      if (designTask)
+        context->primingDesignTask = &priming;
+    }
+
     ~ActiveStateGuard() noexcept {
+      context->primingDesignTask = priming.outer;
       context->schedulerDrainingReactive = drainingReactive;
       context->schedulerRunningFinals = runningFinals;
       context->activeControls = std::move(controls);

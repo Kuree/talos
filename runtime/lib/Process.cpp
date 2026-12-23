@@ -4132,6 +4132,21 @@ extern "C" talos_rt_status
 talos_rt_v1_process_status(talos_rt_context *context, uint64_t logicalProcess,
                            talos_rt_process_state *outState);
 
+/// The executing design task with this identity: the active one, or one whose
+/// current statement runs another process (IEEE 1800-2023 21.2.3).
+static const ScheduledDesignTask *
+findExecutingDesignTask(const talos_rt_context *context,
+                        uint64_t logicalProcess) {
+  if (context->activeDesignTask &&
+      context->activeDesignTask->id == logicalProcess)
+    return context->activeDesignTask;
+  for (const auto *priming = context->primingDesignTask; priming;
+       priming = priming->outer)
+    if (priming->task->id == logicalProcess)
+      return priming->task;
+  return nullptr;
+}
+
 /// The state of a caller parked in an import call: that of the part of its
 /// thread that can run (talos_rt_dpi_host_thread). Once that exported task
 /// has ended, the call is returning to the thread, which then runs.
@@ -4178,11 +4193,14 @@ talos_rt_v1_process_status(talos_rt_context *context, uint64_t logicalProcess,
           &context->scheduledProcesses[indexed->second];
       if (process->token != token || !process->instance)
         return TALOS_RT_INVALID_HANDLE;
-      *outState = process->explicitlySuspended
-                      ? TALOS_RT_PROCESS_EXPLICITLY_SUSPENDED
-                  : process->suspendKind != TALOS_RT_SUSPEND_NONE
-                      ? TALOS_RT_PROCESS_WAITING
-                      : TALOS_RT_PROCESS_RUNNING;
+      *outState =
+          process->explicitlySuspended ? TALOS_RT_PROCESS_EXPLICITLY_SUSPENDED
+          // The process whose statement runs the active one has the
+          // record of the wait it resumed from.
+          : process->suspendKind != TALOS_RT_SUSPEND_NONE &&
+                  process->instance->lifecycle != TALOS_RT_PROCESS_EXECUTING
+              ? TALOS_RT_PROCESS_WAITING
+              : TALOS_RT_PROCESS_RUNNING;
       return TALOS_RT_OK;
     }
     if (context->killedDesignTasks.count(logicalProcess) != 0) {
@@ -4195,8 +4213,7 @@ talos_rt_v1_process_status(talos_rt_context *context, uint64_t logicalProcess,
     // running while a write it makes evaluates another process's wait
     // (DesignBytecodeObservers), which makes that process the active one.
     if (context->activeLogicalProcessToken == logicalProcess ||
-        (context->activeDesignTask &&
-         context->activeDesignTask->id == logicalProcess)) {
+        findExecutingDesignTask(context, logicalProcess)) {
       *outState = TALOS_RT_PROCESS_RUNNING;
       return TALOS_RT_OK;
     }
@@ -4259,11 +4276,9 @@ extern "C" talos_rt_status talos_rt_v1_process_event_pending(
     // its live record, including a new occurrence latched during its handler.
     // A synchronous observer may temporarily borrow the logical identity;
     // the live task pointer still identifies the dequeued producer.
-    const ScheduledDesignTask *process = nullptr;
-    if (context->activeDesignTask &&
-        context->activeDesignTask->id == logicalProcess) {
-      process = context->activeDesignTask;
-    } else {
+    const ScheduledDesignTask *process =
+        findExecutingDesignTask(context, logicalProcess);
+    if (!process) {
       auto index = context->scheduledDesignTaskIndices.find(logicalProcess);
       if (index != context->scheduledDesignTaskIndices.end() &&
           index->second < context->scheduledDesignTasks.size())
@@ -9746,7 +9761,16 @@ runScheduledProcessNow(talos_rt_context *context,
     uint64_t forcedDesignTask = context->nativeScheduleForcedDesignTask;
     std::vector<uint64_t> controls = std::move(context->activeControls);
 
+    talos_rt_context::PrimingDesignTask priming{designTask,
+                                                context->primingDesignTask};
+
+    explicit ActiveStateGuard(talos_rt_context *context) : context(context) {
+      if (designTask)
+        context->primingDesignTask = &priming;
+    }
+
     ~ActiveStateGuard() noexcept {
+      context->primingDesignTask = priming.outer;
       context->activeControls = std::move(controls);
       context->activeNativeProcess = native;
       context->activeLogicalProcessToken = logical;

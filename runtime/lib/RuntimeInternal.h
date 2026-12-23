@@ -3443,6 +3443,14 @@ struct talos_rt_context {
   } mailboxGrant;
   uint64_t activeDesignTaskID = 0;
   ScheduledDesignTask *activeDesignTask = nullptr;
+  // The executing tasks one of whose statements runs another process now, as
+  // $monitoron runs the monitor, innermost first. They are in neither
+  // activeDesignTask nor scheduledDesignTasks.
+  struct PrimingDesignTask {
+    const ScheduledDesignTask *task = nullptr;
+    const PrimingDesignTask *outer = nullptr;
+  };
+  const PrimingDesignTask *primingDesignTask = nullptr;
   uint32_t activeDesignTaskPhase = 0;
   bool activeWaitOrderFailed = false;
   uint32_t activeHomeRegion = UINT32_MAX;
