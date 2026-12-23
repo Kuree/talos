@@ -608,13 +608,19 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                   semantic::SVBinaryOperator::LogicalAnd ||
               binary.getOperatorKind() ==
                   semantic::SVBinaryOperator::LogicalOr ||
+              binary.getOperatorKind() ==
+                  semantic::SVBinaryOperator::LogicalImplication ||
               sim::has<sim::metadata::RandomArithmeticLogical>(expression))) {
     if (safeValues.size() != 2)
       return failure();
     bool conjunction =
         binary.getOperatorKind() == semantic::SVBinaryOperator::LogicalAnd ||
         binary.getOperatorKind() == semantic::SVBinaryOperator::BinaryAnd;
-    FailureOr<Value> lhsAbsorbs = stateGuard(safeValues[0], !conjunction);
+    // p -> q is !p || q (11.4.7).
+    bool implication = binary.getOperatorKind() ==
+                       semantic::SVBinaryOperator::LogicalImplication;
+    FailureOr<Value> lhsAbsorbs =
+        stateGuard(safeValues[0], !conjunction && !implication);
     FailureOr<Value> rhsAbsorbs = stateGuard(safeValues[1], !conjunction);
     FailureOr<Value> lhs = unit.truthValue(safeValues[0].value, location);
     FailureOr<Value> rhs = unit.truthValue(safeValues[1].value, location);
@@ -632,7 +638,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     guardArguments = selectGuardInputs(
         guardNot(absorbs),
         unionGuardInputs(safeValues[0].arguments, safeValues[1].arguments));
-    Value predicate = conjunction ? guardAnd(*lhs, *rhs) : guardOr(*lhs, *rhs);
+    Value first = implication ? guardNot(*lhs) : *lhs;
+    Value predicate =
+        conjunction ? guardAnd(first, *rhs) : guardOr(first, *rhs);
     if (isa<sim::LogicType>(*resultType)) {
       FailureOr<Value> left =
           unit.conditionalPredicate(safeValues[0].value, location);
@@ -640,6 +648,12 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           unit.conditionalPredicate(safeValues[1].value, location);
       if (failed(left) || failed(right))
         return failure();
+      if (implication)
+        left = sim::SimLogicUnaryOp::create(
+                   builder, location,
+                   sim::LogicType::get(function.getContext(), 1),
+                   sim::UnaryKind::LogicalNot, *left)
+                   .getResult();
       predicate = sim::SimLogicLogicalOp::create(
           builder, location, sim::LogicType::get(function.getContext(), 1),
           conjunction ? sim::LogicalKind::And : sim::LogicalKind::Or, *left,
