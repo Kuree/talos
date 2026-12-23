@@ -124,6 +124,13 @@ mlir::LogicalResult expandShadowedRandomArrayReductions(
 mlir::LogicalResult expandStaticRandomUniquenessConstraints(
     llvm::MutableArrayRef<mlir::Operation *> roots, mlir::Builder &builder);
 
+/// Replace each tolerance range [A +/- B] or [A +%- B] of an inside set or a
+/// distribution by the ordinary range of its bounds in ascending order. The
+/// bounds have the type of A, to which the tolerance is truncated (11.4.13).
+mlir::LogicalResult
+expandRandomToleranceRanges(llvm::ArrayRef<mlir::Operation *> roots,
+                            mlir::Builder &builder);
+
 /// Descend through fixed unpacked array members of an inside set until each
 /// member is singular (11.4.13). Preserve declared coordinates and expression
 /// types; ordinary membership lowering supplies the comparison context.

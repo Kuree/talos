@@ -3432,18 +3432,8 @@ LogicalResult expandRandomConstraintFunctions(
     root = *expanded;
   }
 
-  for (Operation *root : constraintRoots) {
-    WalkResult ranges =
-        root->walk([](semantic::SVValueRangeExpressionOp range) {
-          if (range.getRangeKind() == semantic::SVValueRangeKind::Simple)
-            return WalkResult::advance();
-          emitError(getSemanticLocation(range))
-              << "a tolerance range is not supported in a constraint";
-          return WalkResult::interrupt();
-        });
-    if (ranges.wasInterrupted())
-      return failure();
-  }
+  if (failed(expandRandomToleranceRanges(constraintRoots, builder)))
+    return failure();
   return expandStaticRandomInsideExpressions(constraintRoots, builder);
 }
 

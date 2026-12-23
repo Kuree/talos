@@ -589,7 +589,8 @@ private:
         Value itemMatched;
         if (auto range = dyn_cast<semantic::SVValueRangeExpressionOp>(item)) {
           SmallVector<Operation *> endpoints = getChildren(range);
-          if (endpoints.size() != 2)
+          if (endpoints.size() != 2 ||
+              range.getRangeKind() != semantic::SVValueRangeKind::Simple)
             return failure();
           FailureOr<Value> value = expression(children.front());
           FailureOr<Value> low = expression(endpoints[0]);

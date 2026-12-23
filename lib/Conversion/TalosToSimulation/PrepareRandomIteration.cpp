@@ -12,8 +12,10 @@
 #include "llvm/ADT/StringSwitch.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
+#include <numeric>
 #include <string>
 
 using namespace mlir;
@@ -625,6 +627,167 @@ static Operation *expandRealMembership(Operation *inside, Builder &builder) {
   conversion.addRegion()->push_back(body);
   body->push_back(result);
   return Operation::create(conversion);
+}
+
+LogicalResult expandRandomToleranceRanges(ArrayRef<Operation *> roots,
+                                          Builder &builder) {
+  using Binary = semantic::SVBinaryOperator;
+  SmallVector<semantic::SVValueRangeExpressionOp> ranges;
+  for (Operation *root : roots)
+    root->walk([&](semantic::SVValueRangeExpressionOp range) {
+      if (range.getRangeKind() != semantic::SVValueRangeKind::Simple)
+        ranges.push_back(range);
+    });
+  MLIRContext *context = builder.getContext();
+  for (semantic::SVValueRangeExpressionOp range : ranges) {
+    SmallVector<Operation *> operands = getChildren(range);
+    auto centerType =
+        operands.size() == 2
+            ? operands[0]->getAttrOfType<TypeAttr>("semantic_type")
+            : TypeAttr{};
+    auto toleranceType =
+        operands.size() == 2
+            ? operands[1]->getAttrOfType<TypeAttr>("semantic_type")
+            : TypeAttr{};
+    if (!centerType || !toleranceType)
+      return emitError(getSemanticLocation(range))
+                 << "malformed tolerance range",
+             failure();
+    auto create = [&](StringRef name, TypeAttr type,
+                      ArrayRef<NamedAttribute> attributes,
+                      ArrayRef<Operation *> children) {
+      OperationState state(range.getLoc(), name);
+      state.addAttribute("node_id", range->getAttr("node_id"));
+      state.addAttribute("semantic_type", type);
+      state.addAttribute("is_signed", builder.getBoolAttr(isSignedSemanticType(
+                                          type.getValue())));
+      if (sim::has<sim::metadata::RandomFunctionExpression>(range))
+        state.addAttribute(
+            sim::metadata::RandomFunctionExpression::getNameStr(),
+            builder.getUnitAttr());
+      state.addAttributes(attributes);
+      Block *body = new Block();
+      state.addRegion()->push_back(body);
+      for (Operation *child : children)
+        body->push_back(child);
+      return Operation::create(state);
+    };
+    auto binary = [&](Binary kind, TypeAttr type, Operation *lhs,
+                      Operation *rhs) {
+      return create(semantic::SVBinaryExpressionOp::getOperationName(), type,
+                    {builder.getNamedAttr(
+                        "operator_kind",
+                        semantic::SVBinaryOperatorAttr::get(context, kind))},
+                    {lhs, rhs});
+    };
+    auto convert = [&](TypeAttr type, Operation *value) {
+      return create(
+          semantic::SVConversionExpressionOp::getOperationName(), type,
+          {builder.getNamedAttr("is_implicit", builder.getBoolAttr(true))},
+          {value});
+    };
+    auto isReal = [](TypeAttr type) {
+      return isa<semantic::RealType, semantic::ShortRealType,
+                 semantic::RealtimeType>(type.getValue());
+    };
+    // A constant whole percentage of an integral center, if its product with
+    // the center is so small that the truncated real quotient of 11.4.13 is
+    // the integer one. The solver handles integer arithmetic on a random
+    // center far better than real arithmetic.
+    std::optional<int64_t> percentage;
+    if (range.getRangeKind() == semantic::SVValueRangeKind::RelativeTolerance &&
+        !isReal(centerType)) {
+      std::optional<uint64_t> width =
+          getSemanticPackedWidth(centerType.getValue());
+      std::optional<StringRef> spelling = getConstantSpelling(operands[1]);
+      double value;
+      if (width && *width <= 36 && spelling &&
+          llvm::to_float(*spelling, value) && std::abs(value) <= 1000 &&
+          std::trunc(value) == value)
+        percentage = static_cast<int64_t>(value);
+    }
+    auto step = [&]() -> Operation * {
+      if (percentage) {
+        TypeAttr wide = TypeAttr::get(
+            semantic::IntegralType::get(context, 64, true, false, 63, 0,
+                                        semantic::SVIntegralFlavor::LongInt));
+        auto literal = [&](int64_t value) {
+          return create(
+              semantic::SVIntegerLiteralOp::getOperationName(), wide,
+              {builder.getNamedAttr("constant_value",
+                                    builder.getStringAttr(Twine(value)))},
+              {});
+        };
+        int64_t divisor = std::gcd(*percentage, int64_t(100));
+        Operation *amount = convert(wide, operands[0]->clone());
+        if (*percentage != divisor)
+          amount = binary(Binary::Multiply, wide, amount,
+                          literal(*percentage / divisor));
+        if (divisor != 100)
+          amount = binary(Binary::Divide, wide, amount, literal(100 / divisor));
+        return convert(centerType, amount);
+      }
+      Operation *amount = operands[1]->clone();
+      TypeAttr amountType = toleranceType;
+      if (range.getRangeKind() ==
+          semantic::SVValueRangeKind::RelativeTolerance) {
+        amountType = TypeAttr::get(semantic::RealType::get(context));
+        Operation *hundred =
+            create(semantic::SVRealLiteralOp::getOperationName(), amountType,
+                   {builder.getNamedAttr("constant_value",
+                                         builder.getStringAttr("100"))},
+                   {});
+        amount = binary(Binary::Divide, amountType,
+                        binary(Binary::Multiply, amountType,
+                               convert(amountType, operands[0]->clone()),
+                               convert(amountType, amount)),
+                        hundred);
+      }
+      if (!isReal(amountType) || isReal(centerType))
+        return convert(centerType, amount);
+      // $rtoi truncates; its result here has the type of the center.
+      NamedAttrList attributes;
+      attributes.set("callee_name", builder.getStringAttr("$rtoi"));
+      attributes.set("argument_count", builder.getI64IntegerAttr(1));
+      attributes.set("defaulted_arguments", builder.getDenseI64ArrayAttr({0}));
+      attributes.set("constraint_restrictions", builder.getArrayAttr({}));
+      attributes.set("subroutine_kind",
+                     semantic::SVSubroutineKindAttr::get(
+                         context, semantic::SVSubroutineKind::Function));
+      attributes.set("is_system_call", builder.getBoolAttr(true));
+      for (StringRef flag :
+           {"has_this_class", "is_super_class", "has_output_arguments",
+            "has_iterator_expression", "has_inline_constraints"})
+        attributes.set(flag, builder.getBoolAttr(false));
+      return create(semantic::SVCallExpressionOp::getOperationName(),
+                    centerType, attributes.getAttrs(), {amount});
+    };
+    auto bound = [&](Binary kind) {
+      return binary(kind, centerType, operands[0]->clone(), step());
+    };
+    TypeAttr bit = TypeAttr::get(semantic::IntegralType::get(
+        context, 1, false, false, 0, 0, semantic::SVIntegralFlavor::Bit));
+    auto ordered = [&](Binary whenAscending, Binary otherwise) {
+      return create(semantic::SVConditionalExpressionOp::getOperationName(),
+                    centerType,
+                    {builder.getNamedAttr("condition_count",
+                                          builder.getI64IntegerAttr(1)),
+                     builder.getNamedAttr("condition_pattern_flags",
+                                          builder.getDenseI64ArrayAttr({0}))},
+                    {binary(Binary::LessThanEqual, bit, bound(Binary::Subtract),
+                            bound(Binary::Add)),
+                     bound(whenAscending), bound(otherwise)});
+    };
+    Operation *low = ordered(Binary::Subtract, Binary::Add);
+    Operation *high = ordered(Binary::Add, Binary::Subtract);
+    Block &body = range->getRegion(0).front();
+    for (Operation *operand : operands)
+      operand->erase();
+    body.push_back(low);
+    body.push_back(high);
+    range.setRangeKind(semantic::SVValueRangeKind::Simple);
+  }
+  return success();
 }
 
 LogicalResult
