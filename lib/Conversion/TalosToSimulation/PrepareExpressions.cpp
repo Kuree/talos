@@ -102,6 +102,31 @@ VPIExpressionResolver::VPIExpressionResolver(
     : design(design), module(design->getParentOfType<ModuleOp>()),
       descriptors(descriptors), index(std::move(index)) {}
 
+// The value of a constant index of a select, without X or Z.
+static std::optional<int64_t> getKnownIndex(Operation *subscript) {
+  auto spelling = getElaboratedConstantSpelling(subscript);
+  // Preserve an authored X/Z index even in the two-state execution profile.
+  if (auto pattern = subscript->getAttrOfType<StringAttr>("two_state_pattern"))
+    spelling = pattern.getValue();
+  auto sourceType = subscript->getAttrOfType<TypeAttr>("semantic_type");
+  if (!spelling || !sourceType)
+    return std::nullopt;
+  auto normalized = queryNormalizedSemanticType(subscript);
+  auto width =
+      succeeded(normalized) ? sim::getPackedWidth(*normalized) : std::nullopt;
+  if (!width)
+    return std::nullopt;
+  auto value =
+      parseSVInteger(*spelling, *width, getSemanticLocation(subscript));
+  if (failed(value))
+    return std::nullopt;
+  auto signedness = subscript->getAttrOfType<BoolAttr>("is_signed");
+  return sim::knownVPIConstantInteger(
+      {std::move(value->value), std::move(value->unknown)},
+      signedness ? signedness.getValue()
+                 : isSignedSemanticType(sourceType.getValue()));
+}
+
 std::optional<VPIExpressionEndpoint>
 VPIExpressionResolver::resolveNamedEventElement(Operation *expression) {
   using Kind = reflection::VPIObjectKind;
@@ -110,29 +135,7 @@ VPIExpressionResolver::resolveNamedEventElement(Operation *expression) {
     auto children = getChildren(expression);
     if (children.size() != 2)
       return std::nullopt;
-    Operation *subscript = children[1];
-    auto spelling = getElaboratedConstantSpelling(subscript);
-    // Preserve an authored X/Z index even in the two-state execution profile.
-    if (auto pattern =
-            subscript->getAttrOfType<StringAttr>("two_state_pattern"))
-      spelling = pattern.getValue();
-    auto sourceType = subscript->getAttrOfType<TypeAttr>("semantic_type");
-    if (!spelling || !sourceType)
-      return std::nullopt;
-    auto normalized = queryNormalizedSemanticType(subscript);
-    auto width =
-        succeeded(normalized) ? sim::getPackedWidth(*normalized) : std::nullopt;
-    if (!width)
-      return std::nullopt;
-    auto value =
-        parseSVInteger(*spelling, *width, getSemanticLocation(subscript));
-    if (failed(value))
-      return std::nullopt;
-    auto signedness = subscript->getAttrOfType<BoolAttr>("is_signed");
-    auto index = sim::knownVPIConstantInteger(
-        {std::move(value->value), std::move(value->unknown)},
-        signedness ? signedness.getValue()
-                   : isSignedSemanticType(sourceType.getValue()));
+    auto index = getKnownIndex(children[1]);
     if (!index)
       return std::nullopt;
     indices.push_back(*index);
@@ -344,6 +347,45 @@ VPIExpressionMaterializer::VPIExpressionMaterializer(
     if (auto name = operation.getAttrOfType<StringAttr>(
             SymbolTable::getSymbolAttrName()))
       designSymbols.insert(name.getValue());
+}
+
+Operation *
+VPIExpressionMaterializer::getModportPortExpression(Operation *reference) {
+  if (!isa<semantic::SVNamedValueExpressionOp,
+           semantic::SVHierarchicalValueExpressionOp>(reference))
+    return nullptr;
+  auto module = design->getParentOfType<ModuleOp>();
+  auto symbol = reference->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+  auto port = symbol && module
+                  ? dyn_cast_or_null<semantic::SVModportPortSymbolOp>(
+                        sourceSymbols.lookupSymbolIn(module, symbol))
+                  : semantic::SVModportPortSymbolOp{};
+  return port ? getSingleRegionRoot(port.getBody()) : nullptr;
+}
+
+Operation *
+VPIExpressionMaterializer::getSelectBase(Operation *base,
+                                         ArrayRef<Operation *> indices) {
+  while (Operation *expression = getModportPortExpression(base)) {
+    base = expression;
+    // The bits of a part-select keep the indices that they have in the whole
+    // vector, so a select within its bounds is one from that vector.
+    auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(base);
+    if (!range ||
+        range.getSelectionKind() != semantic::SVRangeSelectionKind::Simple)
+      continue;
+    SmallVector<Operation *> operands = getChildren(range);
+    if (operands.size() != 3)
+      continue;
+    auto left = getKnownIndex(operands[1]), right = getKnownIndex(operands[2]);
+    if (left && right && llvm::all_of(indices, [&](Operation *index) {
+          auto value = getKnownIndex(index);
+          return value && *value >= std::min(*left, *right) &&
+                 *value <= std::max(*left, *right);
+        }))
+      base = operands[0];
+  }
+  return base;
 }
 
 FailureOr<std::optional<VPIExpressionEndpoint>>
@@ -1379,6 +1421,14 @@ VPIExpressionMaterializer::resolveImpl(
         source = children.front();
         continue;
       }
+      // IEEE 1800-2023 25.5.4: a reference to a port of a modport denotes the
+      // expression that the modport gives to the port.
+      if (Operation *expression = getModportPortExpression(source)) {
+        if (!plan[index].sourceLocation)
+          plan[index].sourceLocation = getSemanticLocation(source);
+        source = expression;
+        continue;
+      }
       if ((isa<semantic::SVSequenceConcatExprOp>(source) &&
            !plan[index].sequenceCount) ||
           (isa<semantic::SVClockingAssertionExprOp>(source) &&
@@ -1669,7 +1719,11 @@ VPIExpressionMaterializer::resolveImpl(
       }
       plan[index].endpoint = endpoint;
       plan[index].kind = endpoint->kind;
-      if (isa<semantic::SVNamedValueExpressionOp>(source)) {
+      // A name in the expression of a modport port is not one of the scope that
+      // refers to the port.
+      if (isa<semantic::SVNamedValueExpressionOp>(source) &&
+          source->getParentOfType<semantic::SVModportPortSymbolOp>() ==
+              expression->getParentOfType<semantic::SVModportPortSymbolOp>()) {
         auto reference =
             source->getAttrOfType<SymbolRefAttr>("referenced_symbol");
         auto *declaration =
@@ -2050,14 +2104,15 @@ VPIExpressionMaterializer::resolveImpl(
       // IEEE 1800-2023 37.17 and 37.19: a[i][j] is one selection from the
       // array variable, with its indices in source order.
       SmallVector<Operation *> indices{children[1]};
-      Operation *array = children[0];
+      Operation *array = getSelectBase(children[0], children[1]);
       while (isa<semantic::SVElementSelectExpressionOp>(array)) {
         auto outer = getChildren(array);
         if (outer.size() != 2)
           return unsupported();
         indices.push_back(outer[1]);
-        array = outer[0];
+        array = getSelectBase(outer[0], outer[1]);
       }
+      children[0] = array;
       if (indices.size() > 1) {
         children.assign({array});
         llvm::append_range(children, llvm::reverse(indices));
@@ -2089,6 +2144,7 @@ VPIExpressionMaterializer::resolveImpl(
       children = getChildren(source);
       if (children.size() != 1)
         return unsupported();
+      children.front() = getSelectBase(children.front(), {});
       auto parent = declarations.resolve(children.front());
       if (!parent || (parent->kind != uint32_t(Kind::StructVar) &&
                       parent->kind != uint32_t(Kind::UnionVar)))
@@ -2117,6 +2173,8 @@ VPIExpressionMaterializer::resolveImpl(
       children = getChildren(source);
       if (children.size() != 3)
         return unsupported();
+      if (range.getSelectionKind() == semantic::SVRangeSelectionKind::Simple)
+        children[0] = getSelectBase(children[0], {children[1], children[2]});
       auto parentType = children[0]->getAttrOfType<TypeAttr>("semantic_type");
       auto layout = parentType
                         ? getSemanticSelectionLayout(parentType.getValue())

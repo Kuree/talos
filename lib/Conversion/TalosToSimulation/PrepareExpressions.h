@@ -119,6 +119,14 @@ private:
   mlir::OpBuilder &builder;
   const VPIEnumConstantMap *enumConstants;
   uint64_t nextID = 0;
+  // The expression of the modport port that a value reference names, if any.
+  mlir::Operation *getModportPortExpression(mlir::Operation *reference);
+
+  // What a select with `indices` from `base` selects from, with each modport
+  // port replaced by its expression (IEEE 1800-2023 25.5.4).
+  mlir::Operation *getSelectBase(mlir::Operation *base,
+                                 llvm::ArrayRef<mlir::Operation *> indices);
+
   /// Source declarations referenced by expression leaves; the source tree is
   /// not modified while relations are materialized.
   mlir::SymbolTableCollection sourceSymbols;

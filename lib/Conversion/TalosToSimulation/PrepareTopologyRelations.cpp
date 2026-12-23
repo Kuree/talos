@@ -181,7 +181,16 @@ DesignDescriptorMaterializer::directEndpoint(Operation *expression) {
       view->packedOffset != 0 || !view->indices.empty() ||
       view->rootType != view->viewType)
     return std::nullopt;
-  return directEndpointForPath(view->path);
+  // A port of a modport that names a whole item of the interface is another
+  // spelling of that item (IEEE 1800-2023 25.5.4).
+  StringRef path = view->path;
+  while (!portAliases.interfaceViews.contains(path)) {
+    auto item = portAliases.interfaceAliases.find(path);
+    if (item == portAliases.interfaceAliases.end())
+      break;
+    path = item->second;
+  }
+  return directEndpointForPath(path);
 }
 
 LogicalResult
