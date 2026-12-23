@@ -358,8 +358,7 @@ void DesignDescriptorMaterializer::collectAnchorSources() {
     auto block = dyn_cast<semantic::SVBlockStatementOp>(operation);
     if (!block)
       return;
-    if (auto label = sim::get<sim::metadata::VpiAssertionLabel>(block);
-        label && !label.getValue())
+    if (!isAssertionLabel(block))
       return;
     SmallVector<Operation *> children = getChildren(block);
     // A wrapper without a path has no name to give to the assertion.

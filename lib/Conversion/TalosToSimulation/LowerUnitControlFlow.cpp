@@ -1966,7 +1966,7 @@ LogicalResult UnitLowering::lowerBlock(semantic::SVBlockStatementOp op) {
   // so a later `disable label` can cancel its pending deferred report without
   // entering a dynamic control activation around the assertion statement.
   if (op.getBlockKind() == semantic::SVStatementBlockKind::Sequential &&
-      contents.size() == 1 &&
+      contents.size() == 1 && isAssertionLabel(op) &&
       isa<semantic::SVImmediateAssertionStatementOp>(contents.front())) {
     auto targetID = sim::get<sim::metadata::ControlTargetId>(op);
     if (!targetID || !targetID.getValue().isStrictlyPositive())

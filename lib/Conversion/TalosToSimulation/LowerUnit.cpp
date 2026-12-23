@@ -7687,7 +7687,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       auto path = block.getBlockPathAttr();
       auto targetID = sim::get<sim::metadata::ControlTargetId>(block);
       SmallVector<Operation *> contents = getChildren(block);
-      if (path && targetID && contents.size() == 1 &&
+      if (path && targetID && contents.size() == 1 && isAssertionLabel(block) &&
           isa<semantic::SVImmediateAssertionStatementOp>(contents.front()))
         assertionControlIDs[path.getValue()] =
             targetID.getValue().getZExtValue();

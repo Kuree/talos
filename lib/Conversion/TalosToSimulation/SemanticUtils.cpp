@@ -294,6 +294,11 @@ Location getSemanticLocation(Operation *op) {
   return op->getLoc();
 }
 
+bool isAssertionLabel(semantic::SVBlockStatementOp block) {
+  auto label = sim::get<sim::metadata::VpiAssertionLabel>(block);
+  return !label || label.getValue();
+}
+
 SmallVector<Operation *> getChildren(Operation *op) {
   SmallVector<Operation *> children;
   if (op->getNumRegions() && !op->getRegion(0).empty())

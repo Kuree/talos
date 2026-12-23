@@ -335,6 +335,10 @@ std::optional<bool> getCompileTimeOnlyDecision(::mlir::Operation *op);
 /// Operations in the first block of an AST node's inventory region.
 ::mlir::SmallVector<::mlir::Operation *> getChildren(::mlir::Operation *op);
 
+/// Whether a block that holds one assertion stands for the label of that
+/// assertion, and not for a `begin : name` block around it.
+bool isAssertionLabel(semantic::SVBlockStatementOp block);
+
 /// Whether an expression is a packed selection or method result applied to a
 /// queue, dynamic array, associative array, or string, possibly through
 /// unpacked elements in between. IEEE 1800-2023 16.5.1 samples such a value
