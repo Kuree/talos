@@ -1693,6 +1693,23 @@ public:
     return TALOS_RT_OK;
   }
 
+  talos_rt_status registerDesignCandidate(size_t word, uint32_t allowedKinds,
+                                          bool activeCaller) {
+    if (allowedKinds == 0 ||
+        (allowedKinds & ~TALOS_RT_MANAGED_ROOT_KIND_ALL) != 0)
+      return TALOS_RT_INVALID_ARGUMENT;
+    std::unique_lock<std::mutex> worldLock(worldMutex, std::defer_lock);
+    if (!activeCaller)
+      worldLock.lock();
+    std::lock_guard<std::mutex> rootLock(rootMutex);
+    if (std::any_of(
+            designCandidateRoots.begin(), designCandidateRoots.end(),
+            [&](const DesignCandidateRoot &root) { return root.word == word; }))
+      return TALOS_RT_INVALID_LIFECYCLE;
+    designCandidateRoots.push_back({word, allowedKinds});
+    return TALOS_RT_OK;
+  }
+
   talos_rt_status unregisterStatic(talos_rt_object_v1 **slot,
                                    bool activeCaller) {
     if (!slot)
@@ -2393,6 +2410,15 @@ private:
                                      root.allowedKinds),
                pending);
       }
+      for (const DesignCandidateRoot &root : designCandidateRoots) {
+        mark(candidateRootMetadata(this, context->stateValue[root.word],
+                                   root.allowedKinds),
+             pending);
+        if (hiddenAssignActive(root.word))
+          mark(candidateRootMetadata(this, context->assignValue[root.word],
+                                     root.allowedKinds),
+               pending);
+      }
     }
     talos_rt_enumerate_design_managed_roots(context, visitProviderRoot,
                                             &providerVisitor);
@@ -2571,6 +2597,13 @@ private:
     uint32_t allowedKinds;
   };
   std::vector<CandidateStaticRoot> candidateStaticRoots;
+  /// A word of the canonical value plane. The plane can move after
+  /// registration, as when it joins or leaves the generated state image.
+  struct DesignCandidateRoot {
+    size_t word;
+    uint32_t allowedKinds;
+  };
+  std::vector<DesignCandidateRoot> designCandidateRoots;
   std::vector<std::unique_ptr<Chunk>> chunks;
   std::vector<std::unique_ptr<LargeAllocation>> largeAllocations;
   std::array<std::vector<Span *>, kSizeClassCount> availableSpans;
@@ -3953,11 +3986,8 @@ talos_rt_v1_gc_design_root_register(talos_rt_context *context,
   if (word >= context->stateValue.size())
     return TALOS_RT_INVALID_DESIGN;
   return guarded(context, [&] {
-    auto *slot = reinterpret_cast<talos_rt_managed_word_v1 *>(
-        context->stateValue.data() + word);
-    bool activeCaller = heap->hasActiveCaller();
-    return heap->registerCandidateStatic(slot, TALOS_RT_MANAGED_ROOT_KIND_CLASS,
-                                         activeCaller);
+    return heap->registerDesignCandidate(word, TALOS_RT_MANAGED_ROOT_KIND_CLASS,
+                                         heap->hasActiveCaller());
   });
 }
 
@@ -3971,9 +4001,7 @@ extern "C" talos_rt_status talos_rt_v1_gc_design_candidate_root_register(
   if (word >= context->stateValue.size())
     return TALOS_RT_INVALID_DESIGN;
   return guarded(context, [&] {
-    auto *slot = reinterpret_cast<talos_rt_managed_word_v1 *>(
-        context->stateValue.data() + word);
-    return heap->registerCandidateStatic(slot, allowedKinds,
+    return heap->registerDesignCandidate(word, allowedKinds,
                                          heap->hasActiveCaller());
   });
 }
