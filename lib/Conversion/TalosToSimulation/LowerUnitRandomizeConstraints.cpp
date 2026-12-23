@@ -598,6 +598,7 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
     SmallVector<std::pair<Operation *, bool>> guards;
   };
   SmallVector<SizeConstraintUse> hardSizeUses, softSizeUses;
+  SmallVector<std::pair<Operation *, uint32_t>> sizeItems;
   APInt allSizeBits = APInt::getZero(assignmentWidth);
   for (auto [index, property] : llvm::enumerate(planned))
     if (property.isContainerSize)
@@ -617,6 +618,62 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
     }
     if (!(use.inputs & allSizeBits).isZero())
       uses.push_back(std::move(use));
+  };
+  // Whether `expression` reads one of the variables in `size` whichever object
+  // its state selects, as in arr[n].data.size().
+  std::function<bool(Operation *, const APInt &)> alwaysReads =
+      [&](Operation *expression, const APInt &size) {
+        if ((priorityInputs(expression) & size).isZero())
+          return false;
+        SmallVector<Operation *> operands = getChildren(expression);
+        auto reads = [&](Operation *operand) {
+          return alwaysReads(operand, size);
+        };
+        if (auto conditional =
+                dyn_cast<semantic::SVConditionalExpressionOp>(expression);
+            conditional && operands.size() == 3 &&
+            priorityInputs(operands.front()).isZero())
+          return reads(operands[1]) && reads(operands[2]);
+        return llvm::any_of(operands, reads) ||
+               llvm::none_of(operands, [&](Operation *operand) {
+                 return !(priorityInputs(operand) & size).isZero();
+               });
+      };
+  // Whether a hard constraint in `item` that applies whatever its guards are
+  // worth reads one of the variables in `size`.
+  std::function<bool(Operation *, const APInt &)> alwaysConstrains =
+      [&](Operation *item, const APInt &size) {
+        if (auto expression =
+                dyn_cast<semantic::SVExpressionConstraintOp>(item))
+          return !expression.getIsSoft() && alwaysReads(item, size);
+        SmallVector<Operation *> operands = getChildren(item);
+        auto constrains = [&](Operation *operand) {
+          return alwaysConstrains(operand, size);
+        };
+        if (isa<semantic::SVConstraintListOp>(item))
+          return llvm::any_of(operands, constrains);
+        if (isa<semantic::SVConditionalConstraintOp,
+                semantic::SVImplicationConstraintOp>(item))
+          return !(priorityInputs(operands.front()) & size).isZero() ||
+                 (operands.size() == 3 &&
+                  llvm::all_of(llvm::drop_begin(operands), constrains));
+        return !(priorityInputs(item) & size).isZero();
+      };
+  // Whether one of the enabled constraint blocks constrains the size in
+  // `size` under every guard. A size that no enabled block mentions is not a
+  // random variable of the call.
+  auto alwaysResizes = [&](const APInt &size) {
+    llvm::SmallDenseMap<uint32_t, bool> blocks;
+    for (const auto *uses : {&hardSizeUses, &softSizeUses})
+      for (const SizeConstraintUse &use : *uses)
+        if (!(use.inputs & size).isZero())
+          blocks.try_emplace(use.block, false);
+    for (auto [item, block] : sizeItems)
+      if (auto found = blocks.find(block);
+          found != blocks.end() && !found->second)
+        found->second = alwaysConstrains(item, size);
+    return blocks.lookup(TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1) ||
+           llvm::all_of(blocks, [](auto entry) { return entry.second; });
   };
   if (constraintTemplate) {
     for (auto [index, root] : llvm::enumerate(children)) {
@@ -719,6 +776,7 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
         }
       });
       if (!allSizeBits.isZero()) {
+        sizeItems.push_back({item, constraintBlock});
         for (Operation *hard : hardConstraints) {
           if (auto expression =
                   dyn_cast<semantic::SVExpressionConstraintOp>(hard);
@@ -797,18 +855,20 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
   }
   for (auto [index, property] : llvm::enumerate(planned)) {
     if (!property.isContainerSize ||
-        llvm::none_of(softSizeUses,
-                      [&, &index = index](const SizeConstraintUse &use) {
-                        return !(use.inputs & propertyMasks[index]).isZero();
-                      }))
+        (llvm::none_of(softSizeUses,
+                       [&, &index = index](const SizeConstraintUse &use) {
+                         return !(use.inputs & propertyMasks[index]).isZero();
+                       }) &&
+         alwaysResizes(propertyMasks[index])))
       continue;
     discardAwareSizes.insert(index);
     // A candidate can resize this container if a hard size constraint
-    // participates or if an applicable soft size constraint is true. If an
-    // applicable soft constraint was discarded for inconsistency, no legal
-    // candidate can make it true: the solver retains every feasible
-    // preference in priority order. The otherwise free size remains the
-    // live size (18.4 and 18.5.13, lrm-2023.txt:34421–34426,35919–35933).
+    // participates, which one under a false guard does not, or if an applicable
+    // soft size constraint is true. If an applicable soft constraint was
+    // discarded for inconsistency, no legal candidate can make it true: the
+    // solver retains every feasible preference in priority order. The otherwise
+    // free size remains the live size (18.4 and 18.5.13,
+    // lrm-2023.txt:34421–34426,35919–35933).
     uint32_t currentSizeCapture = programCaptures.size();
     Value currentSize =
         arith::ExtUIOp::create(builder, location, i64, property.currentValue);
@@ -849,6 +909,20 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
           return failure();
         instruction(TALOS_RT_RANDOM_LOGICAL_NOT_V1, 1);
         instruction(TALOS_RT_RANDOM_LOGICAL_AND_V1, 1);
+      } else if (operands.size() == 1 &&
+                 !alwaysReads(use.source, propertyMasks[index])) {
+        auto live = safeConstraintValue(operands.front());
+        if (failed(live))
+          return failure();
+        Value reads = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::ne,
+            arith::AndIOp::create(builder, location, live->inputs,
+                                  constantAssignment(propertyMasks[index])),
+            constantAssignment64(0));
+        uint32_t capture = programCaptures.size();
+        programCaptures.push_back(
+            arith::ExtUIOp::create(builder, location, i64, reads));
+        instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false, capture);
       } else {
         emitLiteral(true);
       }
