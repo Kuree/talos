@@ -1232,9 +1232,15 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
 LogicalResult
 UnitLowering::lowerClockingEventMonitor(ArrayRef<Operation *> roots) {
   auto path = sim::get<sim::metadata::ClockingEventMonitorPath>(function);
-  if (!path || roots.size() != 1 ||
+  // The delays of the default skews follow the event. The samples and drives of
+  // the clocking block apply them.
+  if (!path || roots.empty() ||
       !isa<semantic::SVSignalEventControlOp, semantic::SVEventListControlOp>(
-          roots.front()))
+          roots.front()) ||
+      !llvm::all_of(roots.drop_front(), [](Operation *root) {
+        return isa<semantic::SVDelayControlOp,
+                   semantic::SVOneStepDelayControlOp>(root);
+      }))
     return function.emitError(
         "clocking event monitor requires one frozen event control");
   Value event = values.lookup(path.getValue());
