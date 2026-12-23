@@ -4382,6 +4382,11 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             managed = slot;
           else {
             previous = slot;
+            if (isContinuous) {
+              context->ensureContinuousHistory();
+              context->continuousValue[absolute / 64] = managed;
+              context->continuousMask[absolute / 64] = UINT64_MAX;
+            }
             uint64_t mask = uint64_t{1} << (absolute % 64);
             bool forced = absolute / 64 < context->forceMask.size() &&
                           (context->forceMask[absolute / 64] & mask) != 0;

@@ -40,7 +40,6 @@ module attributes {
   }
 }
 
-// A managed value has its own change detection and publication path. It must
-// not acquire the packed-state continuous-store flag, which is not a legal
-// operand combination for STORE_STATE.
-// CHECK: opcode=28 flags=0
+// A release shows the value of the continuous assignment again (IEEE 1800-2023
+// 10.6.2), so the store of a managed value has the flag that retains it.
+// CHECK: opcode=28 flags=2

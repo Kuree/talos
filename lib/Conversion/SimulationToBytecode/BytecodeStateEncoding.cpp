@@ -115,11 +115,10 @@ Encoder::encodeStateOperation(FunctionPlan &plan, Operation *operation) {
     uint32_t reference = reg(plan, op.getReference());
     uint32_t value = reg(plan, op.getValue());
     uint8_t valueKind = plan.layouts[value].kind;
-    // Managed object words use the dedicated change-publication path in the
-    // interpreter; packed continuous-value retention does not apply to them.
+    // A release shows the retained value again. An event handle has none.
     bool supportsContinuousStore = valueKind == Bits || valueKind == Logic ||
                                    valueKind == String || valueKind == Real32 ||
-                                   valueKind == Real64;
+                                   valueKind == Real64 || valueKind == Managed;
     sim::EntryKind entryKind = plan.function.getEntryKind();
     bool continuous = retainContinuousHistory && supportsContinuousStore &&
                       (sim::has<sim::metadata::ContinuousStore>(op) ||

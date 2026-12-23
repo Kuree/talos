@@ -2976,8 +2976,10 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
           ((instruction.flags & TALOS_RT_DB_STORE_STATE_CONTINUOUS) != 0 &&
            !numeric(instruction.source1) && !floating(instruction.source1) &&
            (!reg(instruction.source1) ||
-            layoutAt(image, function, instruction.source1).kind !=
-                TALOS_RT_DBREG_STRING)) ||
+            (layoutAt(image, function, instruction.source1).kind !=
+                 TALOS_RT_DBREG_MANAGED &&
+             layoutAt(image, function, instruction.source1).kind !=
+                 TALOS_RT_DBREG_STRING))) ||
           instruction.source2 || instruction.auxiliary ||
           instruction.immediate >
               ((instruction.flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE)
