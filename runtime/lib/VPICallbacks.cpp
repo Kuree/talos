@@ -1110,6 +1110,21 @@ talos_rt_vpi_bind_static_change_target(talos_rt_context *context, void *object,
     return TALOS_RT_TIER_UNAVAILABLE;
   if (!allowProtectedSource(handle, "vpi_register_cb"))
     return TALOS_RT_PERMISSION_DENIED;
+  // A ref obj changes when the object that it refers to does (IEEE 1800-2023
+  // 37.15 detail 1).
+  vpiHandle watched = nullptr;
+  VPIExpressionInfo element{};
+  if (vpiTypeForHandle(handle) == vpiRefObj)
+    watched = vpi_handle(vpiActual, static_cast<vpiHandle>(object));
+  else if (isElementSelection(handle, &element) &&
+           (element.kind != vpiVarSelect || element.constantSelect))
+    watched = selectedElement(handle, element);
+  if (watched) {
+    const auto status =
+        talos_rt_vpi_bind_static_change_target(context, watched, format, out);
+    state->handles.erase(reinterpret_cast<uintptr_t>(watched));
+    return status;
+  }
   talos_rt_design_info_v1 original{};
   if (!infoFor(handle, original))
     return TALOS_RT_INVALID_HANDLE;
@@ -1412,7 +1427,7 @@ vpiHandle registerValueChangeCallback(VPIState *state, p_cb_data data) {
     record.callback.ticksPerUnit =
         std::pow(10.0L, static_cast<long double>(scope->timeUnit) - precision);
   }
-  if (propertyFor(source, vpiArrayMember) && isIndexedArrayMember(source)) {
+  if (isIndexedArrayMember(source) && propertyFor(source, vpiArrayMember)) {
     bool indexed = false;
     for (auto step = source->selectionSteps.rbegin();
          step != source->selectionSteps.rend(); ++step)

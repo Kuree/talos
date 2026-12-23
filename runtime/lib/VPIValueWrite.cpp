@@ -1083,6 +1083,28 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_put_value(vpiHandle opaque,
   if (!allowProtectedSource(handle, "vpi_put_value") ||
       rejectUnavailableVariableValue(handle))
     return nullptr;
+  // A ref obj has the value of the object that it refers to (IEEE 1800-2023
+  // 37.15 detail 1), so a write is one to that object.
+  vpiHandle written = nullptr;
+  VPIExpressionInfo element{};
+  if (vpiTypeForHandle(handle) == vpiRefObj) {
+    written = vpi_handle(vpiActual, opaque);
+  } else if (isElementSelection(handle, &element)) {
+    // The indices are those at the time of the put. An invalid one selects
+    // nothing to write (7.4.5).
+    written = selectedElement(handle, element);
+    if (!written) {
+      setError(handle->owner, "VPI select has no writable span", vpiNotice);
+      return nullptr;
+    }
+  }
+  if (written) {
+    vpiHandle event = vpi_put_value(written, source, time,
+                                    flags | (returnEvent ? vpiReturnEvent : 0));
+    // Not vpi_release_handle, which would clear the error of the put.
+    handle->owner->handles.erase(reinterpret_cast<uintptr_t>(written));
+    return event;
+  }
   talos_rt_design_info_v1 localInfo{};
   if (frameLocalInfo(handle, localInfo)) {
     setError(handle->owner, "automatic frame variable writes are unavailable",

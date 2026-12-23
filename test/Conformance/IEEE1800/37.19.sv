@@ -1,6 +1,5 @@
 // CLAUSE: Variable select: an element selected from an array var reports its parent, index, size, value and vpiConstantSelect, and a run-time index follows the index variable
-// XFAIL: *
-// No vpiVarSelect object exists: vpiRhs of "assign y = mem[i]" returns NULL, and vpi_put_value on an array element reports "indexed VPI writes require selected-state scheduling support".
+// SINCE: 0.4.0
 // RUN: %clang -c -fPIC %S/Inputs/37.19/probe.c -I%resource_dir/include -o %t.helper0.o
 // RUN: %talos --std=1800-2023 --compile-threads=1 --top=top --vpi=full -O3 --execution-tier=%tier %s %t.helper0.o -o %t.exe
 // RUN: %t.exe

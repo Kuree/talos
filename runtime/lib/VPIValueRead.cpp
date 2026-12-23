@@ -1799,6 +1799,70 @@ talos_rt_status readSelectedNetStrength(__vpiHandle *handle,
 
 } // namespace
 
+bool vpi::isElementSelection(__vpiHandle *handle, VPIExpressionInfo *out) {
+  if (handle->form != VPIObjectForm::Design || handle->statement)
+    return false;
+  VPIExpressionInfo expression{};
+  if (talos_rt_cached_vpi_expression(handle->owner->context, handle->cursor,
+                                     &expression) != TALOS_RT_OK ||
+      (expression.kind != vpiVarSelect &&
+       !talos::reflection::isVPIExpressionMember(expression.kind,
+                                                 expression.code)))
+    return false;
+  if (out)
+    *out = expression;
+  return true;
+}
+
+vpiHandle vpi::selectedElement(__vpiHandle *handle,
+                               const VPIExpressionInfo &expression) {
+  auto *context = handle->owner->context;
+  __vpiHandle parent;
+  parent.owner = handle->owner;
+  parent.protectedObject = handle->protectedObject;
+  if (talos_rt_cached_vpi_expression_operand(
+          context, handle->cursor, 0, &parent.cursor, &parent.exactVpiType) !=
+      TALOS_RT_OK)
+    return nullptr;
+  inheritExpressionContext(parent, *handle);
+  const auto *access =
+      talos::reflection::findVPIIndexedAccess(parent.exactVpiType);
+  if (!access)
+    return nullptr;
+  std::vector<VPISelectionStep> steps;
+  if (expression.kind != vpiVarSelect) {
+    if (!appendAggregateMemberSelection(&parent, access->accessKind,
+                                        expression.code - 1, steps))
+      return nullptr;
+  } else {
+    talos_rt_design_cursor_v1 semantic{};
+    if (!semanticCursorFor(&parent, semantic))
+      return nullptr;
+    for (uint32_t operand = 1; operand < expression.operandCount; ++operand) {
+      __vpiHandle child;
+      child.owner = handle->owner;
+      int64_t index = 0;
+      uint64_t ordinal = 0, extent = 0;
+      talos_rt_design_semantic_type_info_v1 type{};
+      if (talos_rt_cached_vpi_expression_operand(
+              context, handle->cursor, operand, &child.cursor,
+              &child.exactVpiType) != TALOS_RT_OK)
+        return nullptr;
+      inheritExpressionContext(child, *handle);
+      if (!readKnownExpressionInteger(&child, index) ||
+          !semanticTypeInfo(&parent, semantic, type) ||
+          type.kind != TALOS_RT_DESIGN_SEMANTIC_UNPACKED_ARRAY ||
+          !sourceIndexOrdinal(type.range_left, type.range_right, index, ordinal,
+                              extent) ||
+          !appendIndexedSelection(&parent, access->accessKind, index, steps))
+        return nullptr;
+      semantic = steps.back().semanticType;
+    }
+  }
+  return makeIndexedHandle(&parent, parent.exactVpiType, access->accessKind,
+                           std::move(steps));
+}
+
 bool vpi::isSourceSelection(__vpiHandle *handle, VPIExpressionInfo *out) {
   if (handle->form != VPIObjectForm::Design || handle->statement)
     return false;

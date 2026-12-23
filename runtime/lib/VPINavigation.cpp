@@ -1065,11 +1065,29 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle_by_name(PLI_BYTE8 *name,
              vpiNotice);
     return nullptr;
   }
-  if (base && !absolute)
-    return makeRelatedHandle(base, cursor, exactType);
-  return makeHandle(state, cursor, exactType, false,
-                    talos::runtime::hasClassDefinitionValueOrigin(
-                        sourceType, sourceClassDefinitionOrigin, exactType));
+  vpiHandle object =
+      base && !absolute
+          ? makeRelatedHandle(base, cursor, exactType)
+          : makeHandle(state, cursor, exactType, false,
+                       talos::runtime::hasClassDefinitionValueOrigin(
+                           sourceType, sourceClassDefinitionOrigin, exactType));
+  // A port has no full name; the name of a ref port is that of the ref obj that
+  // the port declares (IEEE 1800-2023 37.14, 37.15).
+  if (exactType == vpiPort && object)
+    if (vpiHandle low = vpi_handle(vpiLowConn, object)) {
+      // Both are in the scope of the port; only the last component can differ.
+      std::string declared;
+      if (vpiTypeForHandle(findHandle(low)) == vpiRefObj &&
+          nameFor(findHandle(low), declared) &&
+          declared.size() < resolvedName.size() &&
+          resolvedName.compare(resolvedName.size() - declared.size() - 1,
+                               std::string::npos, "." + declared) == 0) {
+        vpi_release_handle(object);
+        return low;
+      }
+      vpi_release_handle(low);
+    }
+  return object;
 }
 
 // IEEE 1800-2023 37.15 detail 3: the element or member that a ref port refers

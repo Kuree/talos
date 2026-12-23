@@ -1890,6 +1890,15 @@ struct VPISelectedSpan {
 
 bool readKnownExpressionInteger(__vpiHandle *expression, int64_t &result);
 
+/// Whether `handle` is an expression that selects an element of an array
+/// variable or a member of a structure or union.
+bool isElementSelection(__vpiHandle *handle, VPIExpressionInfo *out);
+
+/// The element or member that such an expression selects now, as an object of
+/// its variable, or null when an index is unknown or out of range.
+vpiHandle selectedElement(__vpiHandle *handle,
+                          const VPIExpressionInfo &expression);
+
 talos_rt_status selectedObjectSpan(__vpiHandle *handle,
                                    const VPIValueSource &initial,
                                    uint64_t width, bool forwardScalarConcat,
