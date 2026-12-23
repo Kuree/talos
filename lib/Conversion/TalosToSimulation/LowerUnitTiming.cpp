@@ -1331,6 +1331,30 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                        waitNext);
           });
     }
+    // The clock of an assertion: the block event follows the update of the
+    // variables of the block (14.13), so a condition that no signal holds is
+    // evaluated where the assertion resumes. The caller sets that region on the
+    // wait that ends the current block.
+    if (clockingBlockEvent && !globalClockEvent && current->empty() &&
+        continuationOperands.empty() &&
+        (!isAddressableExpression(children[1]) ||
+         !hasWatchableSignalHandle(children[1]))) {
+      Block *wait = current;
+      Block *check = addBlock();
+      emitDirect(*handle, edge, check, ValueRange{}, sim::EventRegionAttr{});
+      setCurrent(check);
+      FailureOr<Value> value = lowerExpression(children[1]);
+      if (failed(value))
+        return failure();
+      FailureOr<Value> truth = truthValue(*value, location);
+      if (failed(truth))
+        return failure();
+      cf::CondBranchOp::create(builder, location, *truth, continuation,
+                               ValueRange{}, wait, ValueRange{});
+      recordClockingOccurrence(*handle, edge);
+      setCurrent(wait);
+      return success();
+    }
     FailureOr<Value> condition = lowerWatchedHandle(children[1], true);
     if (failed(condition))
       return failure();
