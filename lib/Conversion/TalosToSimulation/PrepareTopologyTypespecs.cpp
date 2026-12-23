@@ -1129,7 +1129,7 @@ LogicalResult DesignDescriptorMaterializer::emitEnumTypespecsAndImports() {
     // The typespec is unindexed and its exact owner and source type identity
     // distinguish it even when several units share this display prefix.
     if (hierarchy.empty() &&
-        isa<semantic::SVCompilationUnitSymbolOp>(enumValue->getParentOp()))
+        enumValue->getParentOfType<semantic::SVCompilationUnitSymbolOp>())
       hierarchy = "$unit";
     if (hierarchy.empty() || name.empty()) {
       emitError(getSemanticLocation(enumValue))
