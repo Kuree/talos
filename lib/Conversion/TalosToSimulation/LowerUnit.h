@@ -1250,6 +1250,30 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   rematerializeImplicitWatch(::mlir::Value dependency);
   bool selectsElementsAgain = false;
+  /// The values that the statement of an implicit event control assigns to
+  /// the variable of `locals` that `value` loads, or passes to a merge of its
+  /// branches; none for any other value.
+  std::optional<::llvm::SmallVector<::mlir::Value>>
+  getStatementValues(::mlir::Value value,
+                     const ::llvm::DenseSet<::mlir::Value> &locals);
+  /// How many values `selected` can have by the assignments to `locals`; zero
+  /// where the wait can't make them all, as for the variable of a loop.
+  uint64_t countSelectableValues(::mlir::Value selected,
+                                 const ::llvm::DenseSet<::mlir::Value> &locals);
+  /// Reports, for a wait before the statement that makes `watch`, a watch on
+  /// everything that the statement may read there. The statement selects it by
+  /// `locals`, its own variables, which don't exist while the process waits,
+  /// so that 9.4.2.2 gives no exact list. The rule here is that the wait
+  /// watches the object of each value that is assigned to a handle, and each
+  /// element of an array that a loop variable selects from, as they are at the
+  /// wait, also before the first run.
+  ::mlir::LogicalResult
+  reportSelectableWatches(sim::SimManagedWatchOp watch,
+                          const ::llvm::DenseSet<::mlir::Value> &locals);
+  /// What rematerializeManagedInput takes for a value of the statement: one
+  /// that is available at the wait, or another value of the statement.
+  ::llvm::DenseMap<::mlir::Value, ::mlir::Value> availableAtWait;
+  ::llvm::DenseMap<::mlir::Value, ::mlir::Value> selectedSources;
   /// Whether a wait finds the object that the process reads `watched` through
   /// by selecting it again: no loop selects it, and nothing that selects it is
   /// written in between. That is after the read for a wait after the body,
@@ -1257,9 +1281,11 @@ private:
   /// a header, which does not see the handles inside objects that a called
   /// subroutine replaces.
   /// `locals` are variables of the statement, whose containers are its own.
+  /// With `followsLocals`, what is assigned to them is examined in their place.
   bool
   selectsSameObject(::mlir::Value watched, ::mlir::Block *header,
-                    const ::llvm::DenseSet<::mlir::Value> *locals = nullptr);
+                    const ::llvm::DenseSet<::mlir::Value> *locals = nullptr,
+                    bool followsLocals = false);
   /// Wait for a change of any of `dependencies` or of what the process has
   /// reported to read (reportManagedWatchWhereMade).
   void emitReportedReadsWait(::mlir::ValueRange dependencies,

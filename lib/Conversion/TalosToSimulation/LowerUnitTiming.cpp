@@ -2415,6 +2415,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     SmallVector<Value> waited;
     waited.reserve(dependencies.size());
     Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
+    SmallVector<sim::SimManagedWatchOp> selectable;
     for (Value dependency : dependencies) {
       // An argument reference has no handle a wait can watch directly.
       if (isa<sim::ArgumentRefType>(dependency.getType()))
@@ -2440,6 +2441,16 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
             activationLocals.contains(holder))
           continue;
       }
+      // Where the statement also writes a variable of the design that selects
+      // the object, its value at the wait may not be the one that the
+      // statement uses: that stays an error.
+      if (failed(watch) && managed &&
+          selectsSameObject(managed.getInput(), /*header=*/nullptr,
+                            &activationLocals, /*followsLocals=*/true) &&
+          countSelectableValues(managed.getInput(), activationLocals)) {
+        selectable.push_back(managed);
+        continue;
+      }
       if (failed(watch))
         return emitError(location)
                    << "implicit event dependency cannot be materialized at "
@@ -2450,6 +2461,19 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
             return computesSameValue(earlier, *watch, waitBlock, waitStart);
           }))
         waited.push_back(*watch);
+    }
+    if (!selectable.empty()) {
+      sim::SimObserverReadsBeginOp::create(
+          builder, location, function.getBody().front().getArgument(0));
+      for (sim::SimManagedWatchOp watch : selectable)
+        if (failed(reportSelectableWatches(watch, activationLocals)))
+          return emitError(location)
+                     << "implicit event dependency cannot be materialized at "
+                        "its wait",
+                 failure();
+      emitReportedReadsWait(waited, continuation);
+      setCurrent(statementEnd);
+      return success();
     }
     SmallVector<int32_t> edges(waited.size(),
                                static_cast<int32_t>(sim::EdgeKind::Change));

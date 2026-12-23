@@ -1795,10 +1795,18 @@ bool UnitLowering::methodBodyReadsAreSensitive() {
 }
 
 FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
+  if (Value available = availableAtWait.lookup(value))
+    return available;
+  if (Value source = selectedSources.lookup(value))
+    return rematerializeManagedInput(source);
   value = getStoredElement(value);
   if (selectsElementsAgain)
     if (Value container = materializedContainerSources.lookup(value))
       value = container;
+  if (Value available = availableAtWait.lookup(value))
+    return available;
+  if (Value source = selectedSources.lookup(value))
+    return rematerializeManagedInput(source);
   if (auto extract = value.getDefiningOp<sim::SimAggregateExtractOp>()) {
     FailureOr<Value> input = rematerializeManagedInput(extract.getInput());
     if (failed(input))
@@ -1987,8 +1995,223 @@ FailureOr<Value> UnitLowering::rematerializeImplicitWatch(Value dependency) {
   return rematerializeManagedWatch(dependency);
 }
 
+std::optional<SmallVector<Value>>
+UnitLowering::getStatementValues(Value value,
+                                 const llvm::DenseSet<Value> &locals) {
+  SmallVector<Value> assigned;
+  if (auto argument = dyn_cast<BlockArgument>(value)) {
+    // One of the values that the branches of the statement pass on.
+    Block *merge = argument.getOwner();
+    if (merge->isEntryBlock())
+      return std::nullopt;
+    for (auto edge = merge->pred_begin(); edge != merge->pred_end(); ++edge) {
+      auto branch = dyn_cast<BranchOpInterface>((*edge)->getTerminator());
+      Value passed =
+          branch ? branch.getSuccessorOperands(
+                       edge.getSuccessorIndex())[argument.getArgNumber()]
+                 : Value{};
+      if (!passed)
+        return std::nullopt;
+      assigned.push_back(passed);
+    }
+    return assigned;
+  }
+  auto load = value.getDefiningOp<sim::SimRefLoadOp>();
+  if (!load || !locals.contains(load.getReference()))
+    return std::nullopt;
+  auto allocation = load.getReference().getDefiningOp<sim::SimRefAllocOp>();
+  if (!allocation)
+    return std::nullopt;
+  assigned.push_back(allocation.getInitialValue());
+  for (Operation *user : load.getReference().getUsers()) {
+    if (auto store = dyn_cast<sim::SimRefStoreOp>(user);
+        store && store.getReference() == load.getReference())
+      assigned.push_back(store.getValue());
+    else if (!isa<sim::SimRefLoadOp, sim::SimRefReleaseOwnerOp>(user))
+      return std::nullopt;
+  }
+  return assigned;
+}
+
+static bool selectsByIndex(Operation *source) {
+  return isa<sim::SimContainerReadOp, sim::SimRefArrayElementOp,
+             sim::SimArrayDynExtractOp>(source);
+}
+
+uint64_t
+UnitLowering::countSelectableValues(Value selected,
+                                    const llvm::DenseSet<Value> &locals) {
+  constexpr uint64_t limit = 1024;
+  // A value that is not finished counts as none, so one that depends on itself
+  // has none.
+  llvm::DenseMap<Value, uint64_t> counts;
+  auto count = [&](auto &&self, Value value) -> uint64_t {
+    if (availableAtWait.contains(value))
+      return 1;
+    value = getStoredElement(value);
+    if (Value container = materializedContainerSources.lookup(value))
+      value = container;
+    if (availableAtWait.contains(value) || dominatesCurrent(value))
+      return 1;
+    auto [entry, first] = counts.try_emplace(value, 0);
+    if (!first)
+      return entry->second;
+    Operation *source = value.getDefiningOp();
+    uint64_t total = 1;
+    if (auto assigned = getStatementValues(value, locals)) {
+      total = 0;
+      for (Value each : *assigned) {
+        uint64_t values = self(self, each);
+        if (!values)
+          return 0;
+        total += values;
+      }
+    } else if (!source || source->getNumRegions() ||
+               source->getNumResults() != 1 ||
+               (isa<sim::SimRefLoadOp>(source) &&
+                locals.contains(source->getOperand(0))) ||
+               !(isMemoryEffectFree(source) ||
+                 isa<sim::SimRefLoadOp, sim::SimManagedLoadOp,
+                     sim::SimNetReadOp, sim::SimArgumentRefLoadOp,
+                     sim::SimContainerReadOp, sim::SimContainerSizeOp,
+                     sim::SimAssocReadOp, sim::SimStringLiteralOp,
+                     sim::SimClassCastOp>(source))) {
+      return 0;
+    } else {
+      for (Value operand : source->getOperands()) {
+        uint64_t values = self(self, operand);
+        // Such an index goes through the array.
+        if (!values && selectsByIndex(source) &&
+            operand == source->getOperand(1))
+          continue;
+        if (!values || (total *= values) > limit)
+          return 0;
+      }
+    }
+    if (total > limit)
+      return 0;
+    return counts[value] = total;
+  };
+  return count(count, selected);
+}
+
+LogicalResult
+UnitLowering::reportSelectableWatches(sim::SimManagedWatchOp watch,
+                                      const llvm::DenseSet<Value> &locals) {
+  Location location = watch.getLoc();
+  // The first value that the wait can't compute, after those that it depends
+  // on: one that the statement assigns, or an index into an array.
+  Value assigned, array, index;
+  llvm::DenseSet<Value> visited;
+  auto find = [&](auto &&self, Value value) -> bool {
+    if (availableAtWait.contains(value) || !visited.insert(value).second)
+      return false;
+    if (Value source = selectedSources.lookup(value))
+      return self(self, source);
+    value = getStoredElement(value);
+    if (Value container = materializedContainerSources.lookup(value))
+      value = container;
+    if (availableAtWait.contains(value))
+      return false;
+    if (Value source = selectedSources.lookup(value))
+      return self(self, source);
+    Operation *source = value.getDefiningOp();
+    if (dominatesCurrent(value))
+      return false;
+    if (getStatementValues(value, locals)) {
+      assigned = value;
+      return true;
+    }
+    if (!source)
+      return false;
+    if (!selectsByIndex(source))
+      return llvm::any_of(source->getOperands(),
+                          [&](Value operand) { return self(self, operand); });
+    if (self(self, source->getOperand(0)))
+      return true;
+    Value selected = source->getOperand(1);
+    if (availableAtWait.contains(selected))
+      return false;
+    if (countSelectableValues(selected, locals))
+      return self(self, selected);
+    array = source->getOperand(0);
+    index = source->getOperand(1);
+    return true;
+  };
+  if (!find(find, watch.getInput())) {
+    FailureOr<Value> made = rematerializeImplicitWatch(watch.getResult());
+    if (failed(made))
+      return failure();
+    sim::SimObserverManagedReadOp::create(
+        builder, location, function.getBody().front().getArgument(0), *made);
+    return success();
+  }
+
+  if (assigned) {
+    for (Value source : *getStatementValues(assigned, locals)) {
+      if (isa_and_nonnull<sim::SimManagedNullOp, sim::SimClassNullOp>(
+              source.getDefiningOp()))
+        continue;
+      selectedSources[assigned] = source;
+      LogicalResult reported = reportSelectableWatches(watch, locals);
+      selectedSources.erase(assigned);
+      if (failed(reported))
+        return failure();
+    }
+    return success();
+  }
+
+  // Go through the array as it is at the wait.
+  Type i64 = builder.getI64Type();
+  Value first, end;
+  auto constant = [&](int64_t value) -> Value {
+    return arith::ConstantIntOp::create(builder, location, value, 64);
+  };
+  Type fixed = array.getType();
+  if (auto reference = dyn_cast<sim::RefType>(fixed))
+    fixed = reference.getElementType();
+  if (auto type = dyn_cast<sim::UnpackedArrayType>(fixed)) {
+    first = constant(std::min(type.getLeft(), type.getRight()));
+    end = constant(std::max(type.getLeft(), type.getRight()) + 1);
+  } else if (isa<sim::DynamicArrayType, sim::QueueType>(fixed)) {
+    llvm::SaveAndRestore<bool> selects(selectsElementsAgain, true);
+    FailureOr<Value> container = rematerializeManagedInput(array);
+    if (failed(container))
+      return failure();
+    first = constant(0);
+    end = sim::SimContainerSizeOp::create(builder, location, i64, *container);
+  } else {
+    return failure();
+  }
+  Block *header = addBlock();
+  Block *body = addBlock();
+  Block *exit = addBlock();
+  Value position = header->addArgument(i64, location);
+  cf::BranchOp::create(builder, location, header, ValueRange{first});
+  setCurrent(header);
+  Value more = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::slt, position, end);
+  cf::CondBranchOp::create(builder, location, more, body, ValueRange{}, exit,
+                           ValueRange{});
+  setCurrent(body);
+  FailureOr<Value> selected =
+      convert(position, index.getType(), /*sourceSigned=*/true, location);
+  if (failed(selected))
+    return failure();
+  availableAtWait[index] = *selected;
+  LogicalResult reported = reportSelectableWatches(watch, locals);
+  availableAtWait.erase(index);
+  if (failed(reported))
+    return failure();
+  Value next = arith::AddIOp::create(builder, location, position, constant(1));
+  cf::BranchOp::create(builder, location, header, ValueRange{next});
+  setCurrent(exit);
+  return success();
+}
+
 bool UnitLowering::selectsSameObject(Value watched, Block *header,
-                                     const llvm::DenseSet<Value> *locals) {
+                                     const llvm::DenseSet<Value> *locals,
+                                     bool followsLocals) {
   // Whether an operation that `writes` may run between `read` and the wait.
   auto followed = [&](Operation *read, function_ref<bool(Operation *)> writes) {
     if (!header)
@@ -2050,6 +2273,11 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
       source = container;
     if (!visited.insert(source).second)
       continue;
+    if (followsLocals)
+      if (auto assigned = getStatementValues(source, *locals)) {
+        llvm::append_range(pending, *assigned);
+        continue;
+      }
     Operation *operation = source.getDefiningOp();
     if (!operation) {
       // A loop variable has its last value at the wait.
@@ -2099,7 +2327,7 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header,
     throughObject |= isa<sim::SimClassFieldRefOp>(operation);
     llvm::append_range(pending, operation->getOperands());
   }
-  return !throughObject || same;
+  return same || (!throughObject && !followsLocals);
 }
 
 void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
