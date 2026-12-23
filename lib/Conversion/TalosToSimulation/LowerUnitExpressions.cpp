@@ -3595,7 +3595,13 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
     // Clocking inputs are latched in Observed. Clocking-block waiters resume
     // after every Observed sample, so both #1step and #0 sampling are complete
     // first.
-    if (failed(waitForClock(sampler, wait, sample, sim::EventRegion::Observed)))
+    // The region may end with a #0 sample of an input of another clocking
+    // block, which that block has updated by then.
+    bool readsSamples =
+        sourcePlan && dynamicSource && !oneStep && !skewTicks && !skewEdge;
+    if (failed(waitForClock(sampler, wait, sample,
+                            readsSamples ? sim::EventRegion::ObservedEnd
+                                         : sim::EventRegion::Observed)))
       return failure();
     // The value that a sample taken in a process of the input has.
     auto sampleSource = [&](OpBuilder &sampleBuilder,

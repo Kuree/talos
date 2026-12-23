@@ -16,6 +16,8 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/StringMap.h"
 
 #include <optional>
@@ -62,6 +64,13 @@ matchSamplePublisher(sim::SimFuncOp function,
   if (!loop || loop.getDest() != suspend->getBlock() ||
       publish->getNumArguments() != 0)
     return std::nullopt;
+  // A sampler that waits for the end of the region stores no sample.
+  Value published = function.getArguments().back();
+  if (llvm::none_of(publish->getOps<sim::SimRefStoreOp>(),
+                    [&](sim::SimRefStoreOp store) {
+                      return store.getReference() == published;
+                    }))
+    return std::nullopt;
   // The block can run in another process only if it computes all it uses.
   Block *entry = &function.getBody().front();
   for (Operation &operation : *publish)
@@ -87,6 +96,56 @@ matchSamplePublisher(sim::SimFuncOp function,
   else
     stream << suspend->getName();
   return SamplePublisher{function, publish, std::move(event)};
+}
+
+/// Orders the processes that resume at the end of the Observed region, which
+/// run in the order of their creation, after those that update what they read:
+/// a #0 sample of an input of another clocking block or the publication of a
+/// sample takes the value of this clocking event (IEEE 1800-2023 14.13).
+void orderEndSamplers(SmallVectorImpl<sim::SimFuncOp> &samplers,
+                      SymbolTable &symbols) {
+  auto resumesAtEnd = [](sim::SimFuncOp sampler) {
+    return llvm::any_of(sampler.getBody(), [](Block &block) {
+      auto region = block.getTerminator()->getAttrOfType<sim::EventRegionAttr>(
+          "resume_region");
+      return region && region.getValue() == sim::EventRegion::ObservedEnd;
+    });
+  };
+  llvm::DenseMap<int64_t, SmallVector<unsigned, 1>> writers;
+  SmallVector<llvm::SetVector<int64_t>> reads(samplers.size());
+  for (auto [index, sampler] : llvm::enumerate(samplers)) {
+    llvm::SetVector<Operation *> functions;
+    functions.insert(sampler);
+    for (unsigned next = 0; next != functions.size(); ++next)
+      functions[next]->walk([&](Operation *nested) {
+        if (auto update = dyn_cast<sim::SimClockedSampleUpdateOp>(nested))
+          writers[update.getId()].push_back(index);
+        else if (auto read = dyn_cast<sim::SimClockedSampleReadOp>(nested))
+          reads[index].insert(read.getId());
+        else if (auto call = dyn_cast<sim::SimCallOp>(nested))
+          if (Operation *callee = symbols.lookup(call.getCallee()))
+            functions.insert(callee);
+      });
+  }
+  SmallVector<sim::SimFuncOp> ordered;
+  llvm::SmallBitVector visited(samplers.size());
+  for (auto [index, sampler] : llvm::enumerate(samplers))
+    if (!resumesAtEnd(sampler)) {
+      visited.set(index);
+      ordered.push_back(sampler);
+    }
+  auto visit = [&](auto &self, unsigned index) -> void {
+    if (visited.test(index))
+      return;
+    visited.set(index);
+    for (int64_t site : reads[index])
+      for (unsigned writer : writers.lookup(site))
+        self(self, writer);
+    ordered.push_back(samplers[index]);
+  };
+  for (unsigned index = 0; index != samplers.size(); ++index)
+    visit(visit, index);
+  samplers.assign(ordered.begin(), ordered.end());
 }
 
 /// The clocking event samples all inputs of a clocking block (IEEE 1800-2023
@@ -385,6 +444,10 @@ public:
           declarationBuilder.getStringAttr("alternate-clock sampler"),
           declarationBuilder.getUnitAttr());
       samplers.push_back(sampler);
+    }
+    if (samplers.size() > 1) {
+      SymbolTable functions(design);
+      orderEndSamplers(samplers, functions);
     }
     for (sim::SimFuncOp sampler : samplers) {
       SmallVector<Value> operands{context};
