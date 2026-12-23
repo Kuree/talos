@@ -71,16 +71,20 @@ struct Regex {
 //===----------------------------------------------------------------------===//
 
 enum class FK {
-  // The outcome of an attempt.
+  // The outcome of an attempt. A property that fails vacuously (16.14.8) fails
+  // as any other, but it leaves the enclosing or and not vacuous.
   PassVacuous,
   Pass,
   Fail,
+  FailVacuous,
   // a: sequence. b: 1 when strong.
   Sequence,
   // a: antecedent sequence still running. b: formula a match starts.
   Trigger,
   And,
   Or,
+  // a: left. b: right. Only where vacuity counts.
+  Implies,
   Not,
   // a: formula after this letter. b: 1 when strong.
   Next,
@@ -124,6 +128,7 @@ public:
     vacuous = intern({FK::PassVacuous});
     pass = intern({FK::Pass});
     fail = intern({FK::Fail});
+    vacuousFail = classifyVacuity ? intern({FK::FailVacuous}) : fail;
   }
 
   FailureOr<PropertyAutomaton> compile(Operation *property);
@@ -160,7 +165,7 @@ private:
   std::vector<ActiveInstance> activeInstances;
 
   int failRegex, emptyRegex, anyRegex;
-  int vacuous, pass, fail;
+  int vacuous, pass, fail, vacuousFail;
 
   LogicalResult reject(Operation *at, const Twine &message) {
     invalid = true;
@@ -467,22 +472,90 @@ private:
     return failRegex;
   }
 
-  // Property constructors. A Pass among And's operands records that a
-  // nonvacuous result has been seen (16.14.8).
+  bool isTrue(int part) const { return part == pass || part == vacuous; }
+  bool isFalse(int part) const { return part == fail || part == vacuousFail; }
+
+  /// Whether the letters so far already make `formula` nonvacuous (16.14.8), of
+  /// which an And keeps a Pass and an Or a Fail among its operands.
+  bool isNonvacuous(int formula) {
+    const Formula &f = formulas[formula];
+    switch (f.kind) {
+    case FK::Pass:
+    case FK::Fail:
+    // A sequence always is.
+    case FK::Sequence:
+      return true;
+    case FK::And:
+    case FK::Or:
+      return llvm::any_of(f.operands,
+                          [&](int operand) { return isNonvacuous(operand); });
+    case FK::Not:
+      return isNonvacuous(f.a);
+    case FK::Abort:
+      return isNonvacuous(f.b);
+    case FK::Implies:
+      return isTrue(decideAtEnd(f.a)) && isNonvacuous(f.a) && isNonvacuous(f.b);
+    default:
+      return false;
+    }
+  }
+
+  /// `formula` as an operand of an And or an Or that is nonvacuous already,
+  /// where its own marks no longer count. Without this an until would nest
+  /// them.
+  int dropMarks(int formula) {
+    Formula f = formulas[formula];
+    switch (f.kind) {
+    case FK::And:
+    case FK::Or: {
+      SmallVector<int> operands;
+      for (int operand : f.operands)
+        if (operand != pass && operand != fail)
+          operands.push_back(dropMarks(operand));
+      return f.kind == FK::And ? fAnd(operands) : fOr(operands);
+    }
+    case FK::Not:
+      return fNot(dropMarks(f.a));
+    case FK::Abort:
+      return fAbort(f.a, dropMarks(f.b), f.c);
+    default:
+      return formula;
+    }
+  }
+  /// Record in the operands of an And or an Or that it is nonvacuous.
+  void mark(std::vector<int> &operands, int with) {
+    if (classifyVacuity) {
+      FK kind = with == pass ? FK::And : FK::Or;
+      std::vector<int> unmarked;
+      for (int operand : operands) {
+        int dropped = dropMarks(operand);
+        if (formulas[dropped].kind == kind)
+          llvm::append_range(unmarked, formulas[dropped].operands);
+        else
+          unmarked.push_back(dropped);
+      }
+      operands = std::move(unmarked);
+    }
+    operands.push_back(with);
+  }
+
+  // Property constructors.
   int fAnd(ArrayRef<int> parts) {
     std::vector<int> operands;
     bool nonvacuous = false;
-    bool allVacuous = true;
+    bool pending = false;
+    if (llvm::any_of(parts, [&](int part) { return isFalse(part); }))
+      return llvm::any_of(parts, [&](int part) { return isNonvacuous(part); })
+                 ? fail
+                 : vacuousFail;
     for (int part : parts) {
-      if (part == fail)
-        return fail;
       if (part == vacuous)
         continue;
       if (part == pass) {
         nonvacuous = true;
         continue;
       }
-      allVacuous = false;
+      pending = true;
       if (formulas[part].kind == FK::And) {
         for (int nested : formulas[part].operands) {
           if (nested == pass)
@@ -494,10 +567,10 @@ private:
         operands.push_back(part);
       }
     }
-    if (allVacuous)
+    if (!pending)
       return nonvacuous ? pass : vacuous;
     if (nonvacuous)
-      operands.push_back(pass);
+      mark(operands, pass);
     llvm::sort(operands);
     operands.erase(std::unique(operands.begin(), operands.end()),
                    operands.end());
@@ -509,27 +582,36 @@ private:
   }
   int fOr(ArrayRef<int> parts) {
     std::vector<int> operands;
-    bool sawVacuous = false;
+    bool nonvacuous = false;
+    // F.5.3: a disjunct that holds decides the disjunction. The others make it
+    // nonvacuous as far as they have come.
+    if (llvm::any_of(parts, [&](int part) { return isTrue(part); }))
+      return llvm::is_contained(parts, pass) ||
+                     (classifyVacuity &&
+                      llvm::any_of(
+                          parts, [&](int part) { return isNonvacuous(part); }))
+                 ? pass
+                 : vacuous;
     for (int part : parts) {
-      if (part == pass)
-        return pass;
-      if (part == fail)
-        continue;
-      if (part == vacuous) {
-        sawVacuous = true;
+      if (isFalse(part)) {
+        nonvacuous |= part == fail;
         continue;
       }
-      if (formulas[part].kind == FK::Or)
-        llvm::append_range(operands, formulas[part].operands);
-      else
+      if (formulas[part].kind == FK::Or) {
+        for (int nested : formulas[part].operands) {
+          if (nested == fail)
+            nonvacuous = true;
+          else
+            operands.push_back(nested);
+        }
+      } else {
         operands.push_back(part);
+      }
     }
-    // F.5.3: the disjunction already holds. It is vacuous here, as any other
-    // disjunct that could still make it nonvacuous only changes the action class.
-    if (sawVacuous)
-      return vacuous;
     if (operands.empty())
-      return fail;
+      return nonvacuous ? fail : vacuousFail;
+    if (nonvacuous && classifyVacuity)
+      mark(operands, fail);
     llvm::sort(operands);
     operands.erase(std::unique(operands.begin(), operands.end()),
                    operands.end());
@@ -540,15 +622,31 @@ private:
     return intern(std::move(formula));
   }
   int fNot(int part) {
-    if (part == fail)
-      return pass;
+    if (isFalse(part))
+      return part == fail ? pass : vacuous;
     if (holds(part))
-      return fail;
+      return isNonvacuous(part) ? fail : vacuousFail;
     if (formulas[part].kind == FK::Not)
       return formulas[part].a;
     return intern({FK::Not, part});
   }
-  bool isTrue(int part) const { return part == pass || part == vacuous; }
+  /// 16.14.8 z: an implies is nonvacuous only when its left operand holds.
+  int fImplies(int left, int right) {
+    if (!classifyVacuity)
+      return fOr({fNot(left), right});
+    if (isFalse(left))
+      return vacuous;
+    if (left == pass)
+      return right;
+    Formula formula{FK::Implies, left, right};
+    if (isTrue(right) || (holds(left) && isFalse(right))) {
+      bool nonvacuous = isTrue(decideAtEnd(left)) && isNonvacuous(left) &&
+                        isNonvacuous(right);
+      return isTrue(right) ? (nonvacuous ? pass : vacuous)
+                           : (nonvacuous ? fail : vacuousFail);
+    }
+    return intern(std::move(formula));
+  }
 
   /// F.5.3.2: whether `formula` holds strongly, whatever letters follow.
   bool holds(int formula) {
@@ -577,6 +675,9 @@ private:
     case FK::Or:
       result = llvm::any_of(f.operands, operandHolds);
       break;
+    case FK::Implies:
+      result = holds(f.b);
+      break;
     case FK::If:
       result = holds(f.b) && holds(f.c);
       break;
@@ -600,43 +701,34 @@ private:
   int settle(int formula) {
     if (!holds(formula))
       return formula;
-    auto nonvacuous = [&](auto &&self, int part) -> bool {
-      const Formula &f = formulas[part];
-      if (f.kind == FK::Abort)
-        return self(self, f.b);
-      return part == pass ||
-             (f.kind == FK::And && llvm::any_of(f.operands, [&](int operand) {
-                return self(self, operand);
-              }));
-    };
-    return nonvacuous(nonvacuous, formula) ? pass : vacuous;
+    return isNonvacuous(formula) ? pass : vacuous;
   }
 
   // The temporal operators over operands whose result no letter can change. The
   // same letters that decide the operand at a later tick decide it here
   // (F.5.3).
   int fNext(int part, bool strong) {
-    if (part == fail || isTrue(part))
+    if (isFalse(part) || isTrue(part))
       return part;
     return intern({FK::Next, part, strong ? 1 : 0});
   }
   int fAlways(int part) {
-    if (part == fail || isTrue(part))
+    if (isFalse(part) || isTrue(part))
       return part;
     return intern({FK::Always, part});
   }
   int fEventually(int part) {
-    if (part == fail || isTrue(part))
+    if (isFalse(part) || isTrue(part))
       return part;
     return intern({FK::SEventually, part});
   }
   /// Bit 0 of `flags` is s_until, bit 1 is until_with (16.12.12).
   int fUntil(int left, int right, int flags) {
     bool strong = (flags & 1) != 0, with = (flags & 2) != 0;
-    if (left == fail)
-      return with ? fail : right;
-    if (right == fail)
-      return strong ? fail : fAlways(left);
+    if (isFalse(left))
+      return with ? left : right;
+    if (isFalse(right))
+      return strong ? right : fAlways(left);
     if (isTrue(right))
       return with ? fAnd({left, right}) : right;
     if (isTrue(left) && !strong)
@@ -644,7 +736,7 @@ private:
     return intern({FK::Until, left, right, flags});
   }
   int fAbort(int atom, int part, int flags) {
-    if (part == fail || isTrue(part))
+    if (isFalse(part) || isTrue(part))
       return part;
     return intern({FK::Abort, atom, part, flags});
   }
@@ -680,6 +772,7 @@ private:
     case FK::PassVacuous:
     case FK::Pass:
     case FK::Fail:
+    case FK::FailVacuous:
       return formula;
     case FK::Sequence: {
       int derived = derive(f.a, letter);
@@ -705,6 +798,8 @@ private:
         parts.push_back(step(operand, letter));
       return fOr(parts);
     }
+    case FK::Implies:
+      return fImplies(step(f.a, letter), step(f.b, letter));
     case FK::Not:
       return fNot(step(f.a, letter));
     case FK::Next:
@@ -727,7 +822,7 @@ private:
     case FK::Abort: {
       // 16.12.14: the abort condition decides the property as soon as it holds.
       if (letter[f.a])
-        return (f.c & 1) != 0 ? vacuous : fail;
+        return (f.c & 1) != 0 ? vacuous : vacuousFail;
       return fAbort(f.a, step(f.b, letter), f.c);
     }
     case FK::Call:
@@ -755,11 +850,13 @@ private:
         parts.push_back(fire(operand, letter));
       return fOr(parts);
     }
+    case FK::Implies:
+      return fImplies(fire(f.a, letter), fire(f.b, letter));
     case FK::Not:
       return fNot(fire(f.a, letter));
     case FK::Abort: {
       if ((f.c & 2) != 0 && letter[f.a])
-        return (f.c & 1) != 0 ? vacuous : fail;
+        return (f.c & 1) != 0 ? vacuous : vacuousFail;
       return fAbort(f.a, fire(f.b, letter), f.c);
     }
     default:
@@ -775,6 +872,10 @@ private:
     case FK::Or:
       for (int operand : state.operands)
         collectActiveAbortAtoms(operand, seen, active);
+      break;
+    case FK::Implies:
+      collectActiveAbortAtoms(state.a, seen, active);
+      collectActiveAbortAtoms(state.b, seen, active);
       break;
     case FK::Not:
       collectActiveAbortAtoms(state.a, seen, active);
@@ -800,16 +901,17 @@ private:
     case FK::PassVacuous:
     case FK::Pass:
     case FK::Fail:
+    case FK::FailVacuous:
       return formula;
     case FK::Sequence:
       return f.b == 0 ? pass : fail;
     case FK::Next:
     case FK::Await:
-      return f.b == 0 ? vacuous : fail;
+      return f.b == 0 ? vacuous : vacuousFail;
     case FK::SEventually:
-      return fail;
+      return vacuousFail;
     case FK::Until:
-      return (f.c & 1) == 0 ? vacuous : fail;
+      return (f.c & 1) == 0 ? vacuous : vacuousFail;
     case FK::And: {
       SmallVector<int> parts;
       for (int operand : f.operands)
@@ -822,6 +924,8 @@ private:
         parts.push_back(decideAtEnd(operand));
       return fOr(parts);
     }
+    case FK::Implies:
+      return fImplies(decideAtEnd(f.a), decideAtEnd(f.b));
     case FK::Not:
       return fNot(decideAtEnd(f.a));
     case FK::Abort:
@@ -877,6 +981,7 @@ private:
     case FK::PassVacuous:
     case FK::Pass:
     case FK::Fail:
+    case FK::FailVacuous:
     case FK::Next:
       return;
     case FK::Sequence:
@@ -897,6 +1002,7 @@ private:
     case FK::SEventually:
       collectAtoms(f.a, seen, visited, result);
       return;
+    case FK::Implies:
     case FK::Until:
       collectAtoms(f.a, seen, visited, result);
       collectAtoms(f.b, seen, visited, result);
@@ -1344,7 +1450,7 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
     case SVAssertionBinaryOperator::Or:
       return fOr({*left, *right});
     case SVAssertionBinaryOperator::Implies:
-      return fOr({fNot(*left), *right});
+      return fImplies(*left, *right);
     case SVAssertionBinaryOperator::Iff:
       return fOr({fAnd({*left, *right}), fAnd({fNot(*left), fNot(*right)})});
     case SVAssertionBinaryOperator::Until:
@@ -1443,7 +1549,7 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
     if (formula == vacuous)
       return classifyVacuity ? PropertyAutomaton::kVacuousPass
                              : PropertyAutomaton::kPass;
-    if (formula == fail)
+    if (isFalse(formula))
       return PropertyAutomaton::kFail;
     auto [found, inserted] = stateIds.try_emplace(formula, stateIds.size());
     if (inserted)
