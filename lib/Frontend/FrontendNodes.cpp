@@ -1747,9 +1747,10 @@ void SlangASTImporter::addCoverageBinAttributes(
   SmallVector<int64_t> transitionRangeHasRepeatFrom;
   SmallVector<int64_t> transitionRangeHasRepeatTo;
   // IEEE 1800-2023 19.5.2: a transition of length 0, one value range that
-  // is not repeated or can be repeated exactly once, is illegal. A count
-  // that depends on a covergroup argument is checked when the bin is
-  // built.
+  // is not repeated or is repeated once, is illegal. A range of consecutive
+  // repetitions includes the transition for its lower bound; one of goto or
+  // nonconsecutive repetitions is a single unbounded sequence. A count that
+  // depends on a covergroup argument is checked when the bin is built.
   slang::ast::EvalContext transitionEvalContext(node);
   auto evaluatesToOne = [&](const slang::ast::Expression *expression) {
     slang::ConstantValue value = expression->eval(transitionEvalContext);
@@ -1762,8 +1763,9 @@ void SlangASTImporter::addCoverageBinAttributes(
       continue;
     const auto &range = set.front();
     if (range.repeatKind == RepeatKind::None ||
-        (range.repeatKind == RepeatKind::Consecutive && range.repeatFrom &&
-         evaluatesToOne(range.repeatFrom))) {
+        (range.repeatFrom && evaluatesToOne(range.repeatFrom) &&
+         (range.repeatKind == RepeatKind::Consecutive || !range.repeatTo ||
+          evaluatesToOne(range.repeatTo)))) {
       emitError(sourceLocation(node.location))
           << "transition bin '" << node.name
           << "' has a transition of length 0";

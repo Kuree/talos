@@ -1683,6 +1683,14 @@ FunctionalTypeResolver::resolveBin(const talos::coverage::FunctionalBin *bin) {
   return TALOS_RT_OK;
 }
 
+static talos_rt_status
+reportLengthZeroTransition(const talos::coverage::FunctionalBin &bin) {
+  std::fprintf(stderr,
+               "error: transition bin '%s' has a transition of length 0\n",
+               bin.name.c_str());
+  return TALOS_RT_INVALID_DESIGN;
+}
+
 talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
     const talos::coverage::FunctionalBin *bin,
     IndexMap<uint64_t, uint64_t>::iterator item) {
@@ -1770,8 +1778,10 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
                 schema.functionalValueAtoms.size())
           return TALOS_RT_INVALID_DESIGN;
 
-        if (templateAlternative.stepCount == 1 && lowerBound == 1)
-          return TALOS_RT_INVALID_DESIGN;
+        if (templateAlternative.stepCount == 1 &&
+            hasLengthZeroTransition(templateStep.repetition, lowerBound,
+                                    upperBound))
+          return reportLengthZeroTransition(*bin);
 
         const bool targetSigned = set->signedness == CoverageSignedness::Signed;
         const uint32_t limbCount = functionalLimbCount(set->bitWidth);
@@ -2193,12 +2203,12 @@ talos_rt_status FunctionalTypeResolver::resolveTransitionBin(
       PendingSet pending = packPendingSet(base, resolvedAtoms, resolvedSetID,
                                           binID, resolvedAlternativeOrdinal);
       alternativeSets.push_back(std::move(pending));
-      // A single repeated item with a repetition-count-1 expansion has
-      // no transition and is illegal under IEEE 1800-2023 19.5.2.  The
-      // bounds can depend on constructor arguments, so enforce this while
+      // The bounds can depend on constructor arguments, so enforce this while
       // resolving each instance as well as in database validation.
-      if (templateAlternative.stepCount == 1 && lowerBound == 1)
-        return TALOS_RT_INVALID_DESIGN;
+      if (templateAlternative.stepCount == 1 &&
+          hasLengthZeroTransition(templateStep.repetition, lowerBound,
+                                  upperBound))
+        return reportLengthZeroTransition(*bin);
       alternativeSteps.push_back({typeID,
                                   {},
                                   binID,

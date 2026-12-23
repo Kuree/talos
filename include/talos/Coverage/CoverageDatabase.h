@@ -615,6 +615,17 @@ struct ResolvedFunctionalBin {
   std::string hierarchy;
 };
 
+/// Whether a trans_set of one item that repeats within these bounds has a
+/// transition of length 0, which IEEE 1800-2023 19.5.2 makes illegal. Each
+/// count of a consecutive repetition is a transition of its own, while a goto
+/// or nonconsecutive repetition is one unbounded sequence.
+inline bool hasLengthZeroTransition(TransitionRepetitionKind repetition,
+                                    uint64_t lowerBound, uint64_t upperBound) {
+  bool unbounded = repetition == TransitionRepetitionKind::Goto ||
+                   repetition == TransitionRepetitionKind::Nonconsecutive;
+  return lowerBound == 1 && (!unbounded || upperBound == 1);
+}
+
 struct ResolvedTransitionStep {
   uint64_t type = 0;
   Digest configuration{};

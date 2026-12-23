@@ -3742,7 +3742,8 @@ Status DatabaseValidator::checkResolvedTransitions() {
           templateStep.repetition == TransitionRepetitionKind::Nonconsecutive ||
           step.upperBound == TransitionUnbounded;
       bool arrayed = templatePlan->arrayMode != FunctionalBinArrayMode::Scalar;
-      hasZeroLengthExpansion &= step.lowerBound == 1;
+      hasZeroLengthExpansion &= hasLengthZeroTransition(
+          templateStep.repetition, step.lowerBound, step.upperBound);
       if (step.type != alternative.type ||
           step.configuration != alternative.configuration ||
           step.bin != alternative.bin || step.alternative != alternative.id ||
