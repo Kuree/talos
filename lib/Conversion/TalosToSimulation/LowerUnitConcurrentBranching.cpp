@@ -352,6 +352,8 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
       sim::mark<sim::metadata::ConcurrentEosReport>(info.function);
       sim::mark<sim::metadata::BranchingAntecedentEosReport>(info.function);
       outlineBuilder.insert(clonedReport);
+      if (info.report->action)
+        unit.recordThreadOrigin(info.function, info.report->action);
     };
     if (finalPass)
       outlineFinalReport(*finalPass, "pass");

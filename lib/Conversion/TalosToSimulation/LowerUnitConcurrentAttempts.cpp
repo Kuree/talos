@@ -744,7 +744,7 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
         callback->first, callback->second, location,
         sim::metadata::ConcurrentReportKillEpoch::getNameStr());
     report.emplace(ReportCallback{callback->first, std::move(callback->second),
-                                  getSemanticLocation(outlined)});
+                                  getSemanticLocation(outlined), selected});
     return success();
   };
   if (failed(outlineReport(true, passReport)) ||
@@ -1610,6 +1610,8 @@ LogicalResult ConcurrentAssertionLowering::outlineEndOfSimulationReports(
         finalReport, outlineBuilder.getStringAttr(reportHierarchy));
     sim::mark<sim::metadata::ConcurrentEosReport>(finalReport);
     outlineBuilder.insert(clonedReport);
+    if (report.action)
+      unit.recordThreadOrigin(finalReport, report.action);
 
     Value context = function.getBody().front().getArgument(0);
     SmallVector<Value> captures{context};

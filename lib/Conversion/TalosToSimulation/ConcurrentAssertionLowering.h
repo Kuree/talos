@@ -426,6 +426,9 @@ private:
     sim::SimFuncOp function;
     mlir::SmallVector<mlir::Value> captures;
     mlir::Location location;
+    /// The action block that the function and each copy of it run, or null for
+    /// a default or coverage report.
+    mlir::Operation *action = nullptr;
   };
   std::optional<ReportCallback> passReport;
   std::optional<ReportCallback> failReport;
