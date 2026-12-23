@@ -62,14 +62,17 @@ vpiHandle makeSemanticRelation(__vpiHandle *handle, PLI_INT32 selector) {
       talos_rt_design_cursor_v1 actual{};
       uint32_t actualType = 0;
       bool actualStatement = false;
-      if (talos_rt_cached_vpi_relation_range(handle->owner->context,
-                                             handle->cursor, vpiActual, false,
-                                             &range) != TALOS_RT_OK ||
-          talos_rt_cached_vpi_relation_target(
-              handle->owner->context, range.first, &actual, &actualType,
-              &actualStatement) != TALOS_RT_OK ||
-          actualStatement ||
-          !talos::runtime::hasRefObjectTypespecActual(actualType))
+      talos_rt_status status = talos_rt_cached_vpi_relation_range(
+          handle->owner->context, handle->cursor, vpiActual, false, &range);
+      // Without an actual object it refers to an element or a member of an
+      // aggregate, which is a variable.
+      if (status != TALOS_RT_EOF &&
+          (status != TALOS_RT_OK ||
+           talos_rt_cached_vpi_relation_target(
+               handle->owner->context, range.first, &actual, &actualType,
+               &actualStatement) != TALOS_RT_OK ||
+           actualStatement ||
+           !talos::runtime::hasRefObjectTypespecActual(actualType)))
         return nullptr;
     }
     const auto *relation = talos::reflection::findVPITraversal(

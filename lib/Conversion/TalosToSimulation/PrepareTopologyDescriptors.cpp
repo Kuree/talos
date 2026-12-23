@@ -1318,10 +1318,7 @@ void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
       if (connection == connectionsByFormalSymbol.end())
         connection = connectionsByFormalSymbol.find(
             getSemanticSymbolReference(&child, true));
-      // A reference to an element or member has no object of its own to be the
-      // vpiActual of a ref obj, so none is bound here.
-      if (connection != connectionsByFormalSymbol.end() &&
-          directEndpoint(getSingleRegionRoot(connection->second.getActual()))) {
+      if (connection != connectionsByFormalSymbol.end()) {
         RefMemberSource source{instance.scope.getId(),
                                plan.memberSymbols[ordinal]};
         if (!refMembersByFormalSymbol

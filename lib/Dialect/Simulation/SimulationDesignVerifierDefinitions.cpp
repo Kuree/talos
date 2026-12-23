@@ -374,10 +374,8 @@ LogicalResult DesignVerifier::verifyMemberInstanceRelations() {
             VPIIODirection::Ref)
       return relation.emitOpError(
           "source member does not materialize a RefObj");
-    if (!instanceMemberBindings.contains(std::make_pair(
-            relation.getScopeId(), Attribute(relation.getMemberAttr()))))
-      return relation.emitOpError(
-          "source member has no expression endpoint in this instance");
+    // The instance may have no expression endpoint for the member: a ref obj
+    // for an element or a member of an aggregate has no actual to name.
     if (relation.getTarget().getKind() != VPIObjectRefKind::Port)
       return relation.emitOpError("target must be a canonical VPI port");
     uint64_t targetId = relation.getTarget().getId().getValue().getZExtValue();

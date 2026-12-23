@@ -99,6 +99,9 @@ bool hasValueRequirement(
   return (policy.requirements & static_cast<uint8_t>(requirement)) != 0;
 }
 
+// The storage of a ref obj: that of its vpiActual or, for an element or a
+// member of an aggregate, which the design has no such object for, that of the
+// port it is the vpiLowConn of.
 struct VPIRefActualValueSource {
   talos_rt_design_cursor_v1 cursor{};
   uint32_t exactType = 0;
@@ -114,10 +117,32 @@ bool refActualValueSource(__vpiHandle *handle,
   }
   VPIRelationRange range{};
   bool statement = false;
-  if (talos_rt_cached_vpi_relation_range(handle->owner->context, handle->cursor,
-                                         vpiActual, false,
-                                         &range) != TALOS_RT_OK ||
-      range.count != 1 ||
+  talos_rt_status status = talos_rt_cached_vpi_relation_range(
+      handle->owner->context, handle->cursor, vpiActual, false, &range);
+  if (status == TALOS_RT_EOF) {
+    talos_rt_design_cursor_v1 semantic{};
+    const talos::reflection::VPIIndexedTypeResultDescriptor *element = nullptr;
+    if (talos_rt_cached_vpi_relation_range(handle->owner->context,
+                                           handle->cursor, vpiPort, true,
+                                           &range) == TALOS_RT_OK &&
+        range.count == 1 &&
+        talos_rt_cached_vpi_relation_target(handle->owner->context, range.first,
+                                            &source.cursor, &source.exactType,
+                                            &statement) == TALOS_RT_OK &&
+        !statement &&
+        talos_rt_cached_design_info(handle->owner->context, source.cursor,
+                                    &source.info) == TALOS_RT_OK &&
+        talos_rt_cached_design_semantic_root(
+            handle->owner->context, source.cursor, &semantic) == TALOS_RT_OK)
+      element = talos::reflection::findVPIIndexedTypeResult(
+          talos::reflection::VPIIndexedAccessKind::VariableElement,
+          semanticTypespecKind(handle->owner, semantic));
+    if (element) {
+      source.exactType = element->resultType;
+      return true;
+    }
+  }
+  if (status != TALOS_RT_OK || range.count != 1 ||
       talos_rt_cached_vpi_relation_target(handle->owner->context, range.first,
                                           &source.cursor, &source.exactType,
                                           &statement) != TALOS_RT_OK ||

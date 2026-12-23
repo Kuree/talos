@@ -2,11 +2,13 @@
 
 // A ref port may name a member of a structure (IEEE 1800-2023 23.3.3.2). The
 // port is the member's bits; the member has no object to be the vpiActual of
-// the port's ref obj, so none is bound to it (37.18).
+// the port's ref obj, so none is bound to it, but the port has the ref obj
+// (37.14, 37.15).
 // CHECK: simulation.vpi_definition_member.decl {{.*}} name "r" direction ref
-// CHECK-NOT: simulation.vpi_definition_member.relation
+// CHECK-NOT: simulation.vpi_definition_member.bind
 // CHECK: simulation.port.decl 0 in 2 source 0 net = false at 32 : i1 inout ordinal 0 hierarchy "top.u.r"
-// CHECK-NOT: simulation.vpi_definition_member.relation
+// CHECK-NEXT: simulation.vpi_definition_member.relation {{.*}} selector 44 iterate ordinal 0 to <kind = port, id = 0 : i64>
+// CHECK-NOT: simulation.vpi_definition_member.bind
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @sub <{definition_kind = 0 : i32, hierarchical_name = "sub", name = "sub", node_id = 0 : i64}> {

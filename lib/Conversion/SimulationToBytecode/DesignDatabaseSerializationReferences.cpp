@@ -580,9 +580,7 @@ LogicalResult DesignDatabaseSerializer::bindDefinitionMembers() {
       uint32_t endpointIndex =
           sourceBinding.firstMemberEndpoint +
           definitionMemberEndpointOrdinals.lookup(memberIndex);
-      if (endpointIndex >= definitionMemberEndpoints.size() ||
-          definitionMemberEndpoints[endpointIndex].targetIndexAndTable ==
-              UINT32_MAX) {
+      if (endpointIndex >= definitionMemberEndpoints.size()) {
         relation.emitOpError(
             "VPI definition-member relation source has no instance endpoint");
         return failure();

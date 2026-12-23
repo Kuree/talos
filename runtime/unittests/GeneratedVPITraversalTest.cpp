@@ -780,11 +780,6 @@ TEST(GeneratedVPITraversal, RejectsMalformedDefinitionMemberImages) {
   rejects(std::move(malformed));
 
   malformed = original;
-  write32(malformed, endpoint + 3 * 4,
-          UINT32_MAX); // Relation source endpoint is absent.
-  rejects(std::move(malformed));
-
-  malformed = original;
   write32(malformed, typeBinding + 3 * 8 + 4,
           read32(original,
                  typeBinding + 1 * 8 + 4)); // Ref actual type mismatch.

@@ -2252,11 +2252,8 @@ bool DatabaseValidator::checkMemberInstances() {
                                                      memberIndex - firstMember);
     if (endpointIndex >= database.definitionMemberEndpointCount)
       return false;
-    const uint8_t *endpoint =
-        database.data + database.definitionMemberEndpoints +
-        uint64_t{endpointIndex} * kDefinitionMemberEndpointSize;
-    if (read32(endpoint) == UINT32_MAX)
-      return false;
+    // The endpoint may be absent (UINT32_MAX): a ref obj for an element or a
+    // member of an aggregate has no actual object to name.
     const uint8_t *member = database.data + database.definitionMembers +
                             uint64_t{memberIndex} * kDefinitionMemberSize;
     const auto *edge = talos::reflection::findVPITraversal(
