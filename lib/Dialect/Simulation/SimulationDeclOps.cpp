@@ -4231,6 +4231,10 @@ LogicalResult SimManagedWatchOp::verify() {
     if (!isa<ProcessType>(input))
       return emitOpError("process-state watches require a process");
     break;
+  case ManagedWatchKind::Coverage:
+    if (!matchPattern(getInput(), m_Zero()) || !input.isInteger(64))
+      return emitOpError("coverage watches require the i64 constant zero");
+    break;
   }
   return success();
 }

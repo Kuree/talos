@@ -469,10 +469,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   // of a process is evaluated again when they change. A method call of a
   // class object adds nothing to always_comb (9.2.2.2.1) or @* (9.4.2.2).
   auto recordBuiltinStateRead = [&](Value receiver) {
-    if (!observedDependencies ||
-        function.getEntryKind() == sim::EntryKind::AlwaysComb ||
-        function.getEntryKind() == sim::EntryKind::AlwaysLatch ||
-        !calleeBodyReadsAreSensitive(/*task=*/false))
+    if (!observesBuiltinState())
       return;
     if (isa<sim::ProcessType>(receiver.getType()))
       recordSensitivity(sim::SimManagedWatchOp::create(

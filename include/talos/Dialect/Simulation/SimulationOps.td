@@ -3419,8 +3419,10 @@ def SimManagedWatchOp : SimOp<"managed.watch", [
     array, queue, associative array or mailbox and changes whenever the
     container is mutated. An event watch is formed from a named event and
     changes whenever the event is triggered. A process-state watch is formed
-    from a process and changes whenever its status changes. The stable token
-    is scheduler-owned and contains no managed pointer.
+    from a process and changes whenever its status changes. A coverage watch
+    is formed from the i64 constant zero and changes whenever the functional
+    coverage of the design may have changed. The stable token is
+    scheduler-owned and contains no managed pointer.
   }];
   let arguments = (ins AnyType:$input, SimManagedWatchKind:$kind);
   let results = (outs SimManagedWatchType:$result);

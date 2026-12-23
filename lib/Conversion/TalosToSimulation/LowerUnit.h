@@ -1192,6 +1192,12 @@ private:
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);
   void recordContainerSizeRead(::mlir::Value container,
                                ::mlir::Location location);
+  /// Whether the state of a built-in object or the coverage that is read now
+  /// is a dependency of a wait. A method call adds nothing to always_comb
+  /// (9.2.2.2.1) or @* (9.4.2.2).
+  bool observesBuiltinState();
+  /// Records a read of the functional coverage of the design.
+  void recordCoverageRead(::mlir::Location location);
   /// Records a capture that a called function reads, with the dynamic arrays
   /// it holds when the function may read into them.
   ::mlir::LogicalResult recordCalleeRead(::mlir::Value capture, bool containers,

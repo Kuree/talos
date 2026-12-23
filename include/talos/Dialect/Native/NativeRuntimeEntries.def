@@ -851,6 +851,8 @@ TALOS_NATIVE_RUNTIME(EventWatch, talos_rt_v1_event_watch, SIG(I64, Ptr, I64),
                      None)
 TALOS_NATIVE_RUNTIME(ProcessWatch, talos_rt_v1_process_watch,
                      SIG(I64, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(CoverageWatch, talos_rt_v1_coverage_watch,
+                     SIG(I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(MethodInvoke, talos_rt_v1_method_invoke,
                      SIG(I32, Ptr, Ptr, I64, I64, Ptr, I32, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(MethodTaskActivate, talos_rt_v1_method_task_activate,

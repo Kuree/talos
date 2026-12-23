@@ -3401,6 +3401,7 @@ UnitLowering::lowerSystemCall(semantic::SVCallExpressionOp op) {
         emitError(location) << "$get_coverage has a non-real result type";
         return failure();
       }
+      recordCoverageRead(location);
       Value result = sim::SimFunctionalCoverageGetOp::create(
           builder, location, builder.getF64Type(), context);
       return convertResult(result);

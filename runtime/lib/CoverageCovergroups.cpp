@@ -832,7 +832,7 @@ talos_rt_v1_covergroup_candidates(talos_rt_context *context, uint64_t token,
   }
 }
 
-extern "C" talos_rt_status talos_rt_v1_covergroup_create(
+static talos_rt_status applyCovergroupCreate(
     talos_rt_context *context, uint64_t typeID,
     const talos_rt_functional_value_v1 *formals, uint64_t formalCount,
     const talos_rt_functional_value_v1 *expressions, uint64_t expressionCount,
@@ -1040,6 +1040,16 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_create(
   return TALOS_RT_OK;
 }
 
+extern "C" talos_rt_status talos_rt_v1_covergroup_create(
+    talos_rt_context *context, uint64_t typeID,
+    const talos_rt_functional_value_v1 *formals, uint64_t formalCount,
+    const talos_rt_functional_value_v1 *expressions, uint64_t expressionCount,
+    talos_rt_covergroup_v1 *outHandle) {
+  return talos_rt_publish_coverage(
+      context, applyCovergroupCreate(context, typeID, formals, formalCount,
+                                     expressions, expressionCount, outHandle));
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_covergroup_set_enabled(talos_rt_context *context,
                                    talos_rt_covergroup_v1 handle,
@@ -1160,7 +1170,7 @@ talos_rt_status talos_rt_covergroup_validate_option_reference(
   }
 }
 
-extern "C" talos_rt_status talos_rt_v1_covergroup_set_integer_option(
+static talos_rt_status applyCovergroupSetIntegerOption(
     talos_rt_context *context, talos_rt_covergroup_v1 handle, uint64_t itemID,
     talos_rt_covergroup_instance_option_v1 option, int64_t value) {
   if (!context || value < 0 ||
@@ -1269,6 +1279,14 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_set_integer_option(
   TALOS_RT_CATCH(const std::length_error &) {
     return TALOS_RT_OUT_OF_RESOURCES;
   }
+}
+
+extern "C" talos_rt_status talos_rt_v1_covergroup_set_integer_option(
+    talos_rt_context *context, talos_rt_covergroup_v1 handle, uint64_t itemID,
+    talos_rt_covergroup_instance_option_v1 option, int64_t value) {
+  return talos_rt_publish_coverage(
+      context,
+      applyCovergroupSetIntegerOption(context, handle, itemID, option, value));
 }
 
 extern "C" talos_rt_status talos_rt_v1_covergroup_get_integer_option(
@@ -1459,7 +1477,7 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_get_string_option(
   }
 }
 
-extern "C" talos_rt_status talos_rt_v1_covergroup_set_type_integer_option(
+static talos_rt_status applyCovergroupSetTypeIntegerOption(
     talos_rt_context *context, uint64_t typeID, uint64_t itemID,
     talos_rt_covergroup_instance_option_v1 option, int64_t value) {
   if (!context || !typeID || value < 0 ||
@@ -1544,6 +1562,14 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_set_type_integer_option(
   }
 }
 
+extern "C" talos_rt_status talos_rt_v1_covergroup_set_type_integer_option(
+    talos_rt_context *context, uint64_t typeID, uint64_t itemID,
+    talos_rt_covergroup_instance_option_v1 option, int64_t value) {
+  return talos_rt_publish_coverage(
+      context, applyCovergroupSetTypeIntegerOption(context, typeID, itemID,
+                                                   option, value));
+}
+
 extern "C" talos_rt_status talos_rt_v1_covergroup_set_type_string_option(
     talos_rt_context *context, uint64_t typeID, uint64_t itemID,
     talos_rt_covergroup_instance_option_v1 option, talos_rt_string_v1 value) {
@@ -1607,9 +1633,10 @@ talos_rt_status talos_rt_covergroup_strobe_unlocked(talos_rt_context *context,
   return TALOS_RT_OK;
 }
 
-extern "C" talos_rt_status talos_rt_v1_covergroup_sample(
-    talos_rt_context *context, talos_rt_covergroup_v1 handle,
-    const talos_rt_functional_value_v1 *expressions, uint64_t expressionCount) {
+static talos_rt_status
+applyCovergroupSample(talos_rt_context *context, talos_rt_covergroup_v1 handle,
+                      const talos_rt_functional_value_v1 *expressions,
+                      uint64_t expressionCount) {
   if (!context || (expressionCount && !expressions))
     return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
@@ -2264,6 +2291,14 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_sample(
   TALOS_RT_CATCH(const std::length_error &) {
     return TALOS_RT_OUT_OF_RESOURCES;
   }
+}
+
+extern "C" talos_rt_status talos_rt_v1_covergroup_sample(
+    talos_rt_context *context, talos_rt_covergroup_v1 handle,
+    const talos_rt_functional_value_v1 *expressions, uint64_t expressionCount) {
+  return talos_rt_publish_coverage(
+      context,
+      applyCovergroupSample(context, handle, expressions, expressionCount));
 }
 
 extern "C" talos_rt_status talos_rt_v1_covergroup_formal_read(

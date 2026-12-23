@@ -2988,6 +2988,9 @@ UnitLowering::lowerCovergroupCall(semantic::SVCallExpressionOp op,
     return failure();
   }
 
+  // A wait condition or event expression that reads coverage is evaluated
+  // again when the coverage changes (IEEE 1800-2023 9.4.2, 9.4.3).
+  recordCoverageRead(location);
   Value percentage;
   Value covered;
   Value total;

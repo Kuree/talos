@@ -3269,6 +3269,11 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                  ? TALOS_RT_OK
                  : TALOS_RT_INVALID_BYTECODE;
     }
+    case TALOS_RT_MANAGED_WATCH_COVERAGE:
+      return writeScalar(image, frame, outputRegister(0),
+                         talos_rt_v1_coverage_watch(context))
+                 ? TALOS_RT_OK
+                 : TALOS_RT_INVALID_BYTECODE;
     case TALOS_RT_MANAGED_WATCH_PROCESS_STATE: {
       std::optional<uint64_t> logicalProcess = scalar(0);
       if (!logicalProcess)

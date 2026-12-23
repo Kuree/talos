@@ -3070,7 +3070,9 @@ enum {
   // Bytecode only: the input is a named event (talos_rt_v1_event_watch).
   TALOS_RT_MANAGED_WATCH_EVENT = 3,
   // Bytecode only: the input is a process (talos_rt_v1_process_watch).
-  TALOS_RT_MANAGED_WATCH_PROCESS_STATE = 4
+  TALOS_RT_MANAGED_WATCH_PROCESS_STATE = 4,
+  // Bytecode only: the input is ignored (talos_rt_v1_coverage_watch).
+  TALOS_RT_MANAGED_WATCH_COVERAGE = 5
 };
 
 // Return a scheduler-stable dependency token for one exact managed value.
@@ -3091,6 +3093,11 @@ uint64_t talos_rt_v1_event_watch(talos_rt_context *context, uint64_t event);
 // process produces token zero.
 uint64_t talos_rt_v1_process_watch(talos_rt_context *context,
                                    uint64_t logicalProcess);
+// Return the dependency token of the functional coverage of the design, which
+// each sample, option, new covergroup or loaded database publishes, so a
+// computed wait reading coverage is evaluated again (IEEE 1800-2023 9.4.3,
+// 19.8, 19.9).
+uint64_t talos_rt_v1_coverage_watch(talos_rt_context *context);
 // Report that the observer being evaluated for a computed wait read the
 // managed value `token` names; the wait then watches it (IEEE 1800-2023
 // 9.4.2). Outside such an evaluation, a process evaluating the expressions of

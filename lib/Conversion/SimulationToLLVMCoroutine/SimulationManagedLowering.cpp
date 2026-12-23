@@ -388,6 +388,7 @@ public:
       break;
     case sim::ManagedWatchKind::Event:
     case sim::ManagedWatchKind::ProcessState:
+    case sim::ManagedWatchKind::Coverage:
       // IdentityWatchConversion.
       return failure();
     }

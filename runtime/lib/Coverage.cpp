@@ -2131,9 +2131,8 @@ extern "C" talos_rt_status talos_rt_v1_coverage_database_merge(
   }
 }
 
-extern "C" talos_rt_status talos_rt_v1_coverage_load(talos_rt_context *context,
-                                                     const char *path,
-                                                     uint64_t pathSize) {
+static talos_rt_status applyCoverageLoad(talos_rt_context *context,
+                                         const char *path, uint64_t pathSize) {
   if (!context || !path || !pathSize || pathSize > SIZE_MAX)
     return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
@@ -2195,6 +2194,13 @@ extern "C" talos_rt_status talos_rt_v1_coverage_load(talos_rt_context *context,
   TALOS_RT_CATCH(const std::length_error &) {
     return TALOS_RT_OUT_OF_RESOURCES;
   }
+}
+
+extern "C" talos_rt_status talos_rt_v1_coverage_load(talos_rt_context *context,
+                                                     const char *path,
+                                                     uint64_t pathSize) {
+  return talos_rt_publish_coverage(context,
+                                   applyCoverageLoad(context, path, pathSize));
 }
 
 extern "C" talos_rt_status talos_rt_v1_coverage_save(talos_rt_context *context,

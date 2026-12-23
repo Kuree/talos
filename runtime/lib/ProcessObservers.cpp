@@ -894,6 +894,28 @@ extern "C" uint64_t talos_rt_v1_process_watch(talos_rt_context *context,
   return 0;
 }
 
+extern "C" uint64_t talos_rt_v1_coverage_watch(talos_rt_context *context) {
+  if (!context)
+    return 0;
+  ContextMutexLock lock(context);
+  if (context->coverageWatchToken == 0 && context->nextManagedWatchToken != 0 &&
+      context->nextManagedWatchToken < kClassWatchGroupBit)
+    context->coverageWatchToken = context->nextManagedWatchToken++;
+  return context->coverageWatchToken;
+}
+
+talos_rt_status talos_rt_publish_coverage(talos_rt_context *context,
+                                          talos_rt_status status) {
+  if (status != TALOS_RT_OK || !context || !context->coverageWatchToken)
+    return status;
+  ContextMutexLock lock(context);
+  uint64_t token = context->coverageWatchToken;
+  if (!talos_rt_notify_managed_waiters_unlocked(context, token) ||
+      !talos_rt_notify_observer_managed_unlocked(context, token))
+    return context->schedulerStatus;
+  return status;
+}
+
 bool talos_rt_publish_process_states_unlocked(talos_rt_context *context) {
   std::vector<uint64_t> changed;
   TALOS_RT_TRY {

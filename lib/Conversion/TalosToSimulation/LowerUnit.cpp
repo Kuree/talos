@@ -1874,6 +1874,22 @@ void UnitLowering::recordManagedRead(Value reference, Location location) {
   recordSensitivity(watch);
 }
 
+bool UnitLowering::observesBuiltinState() {
+  return observedDependencies &&
+         function.getEntryKind() != sim::EntryKind::AlwaysComb &&
+         function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
+         calleeBodyReadsAreSensitive(/*task=*/false);
+}
+
+void UnitLowering::recordCoverageRead(Location location) {
+  if (!observesBuiltinState())
+    return;
+  Value design = arith::ConstantIntOp::create(builder, location, 0, 64);
+  recordSensitivity(sim::SimManagedWatchOp::create(
+      builder, location, sim::ManagedWatchType::get(function.getContext()),
+      design, sim::ManagedWatchKind::Coverage));
+}
+
 void UnitLowering::recordContainerSizeRead(Value container, Location location) {
   if (!observedDependencies ||
       !isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,

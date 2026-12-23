@@ -556,6 +556,28 @@ module {
 // -----
 
 module {
+  simulation.design @bad_coverage_watch {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 function hierarchy "C.f"
+    simulation.class.decl @C id 1 <{
+      is_abstract = false, is_final = false, is_interface = false
+    }>
+    simulation.func @f(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %this: !simulation.class_handle<@C>
+          {simulation.capture_kind = 1 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+      // expected-error @below {{coverage watches require the i64 constant zero}}
+      %watch = simulation.managed.watch coverage %this :
+        !simulation.class_handle<@C>
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+module {
   simulation.design @bad_process_state_watch {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 function hierarchy "C.f"

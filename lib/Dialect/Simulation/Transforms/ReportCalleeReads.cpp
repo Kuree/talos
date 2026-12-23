@@ -19,6 +19,7 @@
 #include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/SymbolTable.h"
@@ -367,6 +368,7 @@ private:
     SmallVector<Operation *> builtinReads;
     SmallVector<sim::SimEventTriggeredOp> triggered;
     SmallVector<sim::SimProcessStatusOp> statuses;
+    SmallVector<Operation *> coverageQueries;
     copy.walk([&](Operation *operation) {
       if (isa<sim::SimCallOp, sim::SimClassDirectCallOp,
               sim::SimClassVirtualCallOp>(operation))
@@ -379,6 +381,10 @@ private:
         triggered.push_back(event);
       else if (auto status = dyn_cast<sim::SimProcessStatusOp>(operation))
         statuses.push_back(status);
+      else if (isa<sim::SimCovergroupInstanceQueryOp,
+                   sim::SimCovergroupTypeQueryOp,
+                   sim::SimFunctionalCoverageGetOp>(operation))
+        coverageQueries.push_back(operation);
       else if (isa<sim::SimManagedLoadOp>(operation) ||
                (readsStoredContainer(operation) &&
                 llvm::any_of(operation->getResultTypes(), isContainer)))
@@ -420,6 +426,12 @@ private:
       builder.setInsertionPoint(status);
       report(status.getLoc(), status.getProcess(),
              sim::ManagedWatchKind::ProcessState);
+    }
+    for (Operation *query : coverageQueries) {
+      builder.setInsertionPoint(query);
+      Value design = arith::ConstantIntOp::create(builder, query->getLoc(),
+                                                  /*value=*/0, /*width=*/64);
+      report(query->getLoc(), design, sim::ManagedWatchKind::Coverage);
     }
     for (Operation *call : calls)
       retarget(call, symbols, design, pending);

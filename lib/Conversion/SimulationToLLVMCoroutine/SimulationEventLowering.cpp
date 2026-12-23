@@ -308,7 +308,8 @@ public:
   }
 };
 
-/// An event or process watch: the runtime token of its i64 identity.
+/// An event or process watch: the runtime token of its i64 identity. Or the
+/// one coverage watch.
 class IdentityWatchConversion final
     : public OpConversionPattern<sim::SimManagedWatchOp> {
 public:
@@ -322,16 +323,20 @@ public:
       entry = NativeRuntimeEntry::EventWatch;
     else if (op.getKind() == sim::ManagedWatchKind::ProcessState)
       entry = NativeRuntimeEntry::ProcessWatch;
+    else if (op.getKind() == sim::ManagedWatchKind::Coverage)
+      entry = NativeRuntimeEntry::CoverageWatch;
     else
       return failure();
     if (input.size() != 1)
       return failure();
+    SmallVector<Value> arguments{
+        loadCurrentRuntimeContext(rewriter, op.getLoc())};
+    if (entry != NativeRuntimeEntry::CoverageWatch)
+      arguments.push_back(input.front());
     rewriter.replaceOp(
         op, LLVM::CallOp::create(
                 rewriter, op.getLoc(), TypeRange{rewriter.getI64Type()},
-                getNativeRuntimeCallee(rewriter.getContext(), entry),
-                ValueRange{loadCurrentRuntimeContext(rewriter, op.getLoc()),
-                           input.front()})
+                getNativeRuntimeCallee(rewriter.getContext(), entry), arguments)
                 .getResults());
     return success();
   }

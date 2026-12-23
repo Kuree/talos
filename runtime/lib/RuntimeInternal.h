@@ -3845,6 +3845,9 @@ struct talos_rt_context {
     talos_rt_process_state state = UINT32_MAX;
   };
   std::unordered_map<uint64_t, ProcessStateWatch> processStateWatches;
+  // The managed-watch token of the functional coverage of the design, or zero
+  // before a computed wait reads it (talos_rt_v1_coverage_watch).
+  uint64_t coverageWatchToken = 0;
   uint64_t nextManagedWatchToken = 1;
   std::unique_ptr<CoverageState> coverage;
   std::shared_ptr<SAIFState> saif;
@@ -5530,6 +5533,10 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
                                               uint64_t token);
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
                                              uint64_t stableID);
+/// Evaluates the computed waits that read functional coverage, where `status`
+/// tells that a change of it succeeded. Returns `status` or a new error.
+talos_rt_status talos_rt_publish_coverage(talos_rt_context *context,
+                                          talos_rt_status status);
 /// Publishes the token of each watched process whose status() changed since
 /// it was last published, and forgets the processes that have ended.
 bool talos_rt_publish_process_states_unlocked(talos_rt_context *context);
