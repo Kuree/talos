@@ -330,6 +330,18 @@ bool readsDynamicContainerValueWithin(Operation *expression) {
       .wasInterrupted();
 }
 
+bool readsUnsnapshottedClockingSource(Operation *expression) {
+  return readsDynamicContainerValueWithin(expression) ||
+         expression
+             ->walk([](Operation *nested) {
+               return nested->hasAttr(clockingVariableAttrName) ||
+                              nested->hasAttr("virtual_interface_clocking")
+                          ? WalkResult::interrupt()
+                          : WalkResult::advance();
+             })
+             .wasInterrupted();
+}
+
 FailureOr<CoverageBinChildren>
 decodeCoverageBinChildren(semantic::SVCoverageBinSymbolOp bin) {
   auto malformed = [&](const Twine &detail) -> FailureOr<CoverageBinChildren> {

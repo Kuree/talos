@@ -86,6 +86,12 @@ using CaseProd = RandSeqProductionSymbol::CaseProd;
 
 namespace talos::frontend {
 
+/// The signal that a clocking event or the expression of a clockvar names, or
+/// null for another expression. An input of another clocking block is no
+/// signal: it changes when that block samples it (IEEE 1800-2023 14.13).
+const slang::ast::Symbol *
+getDirectClockSignal(const slang::ast::Expression &expression);
+
 /// One SDF annotation of a timing path's delays or pulse limits.
 using PathAnnotation = SDFAnnotationDatabase::DelayAnnotation;
 

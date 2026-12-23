@@ -341,10 +341,7 @@ SlangASTImporter::getGlobalClocking(const slang::ast::CallExpression &call) {
   return nullptr;
 }
 
-/// The signal that a clocking event names, or null for another expression. An
-/// input of another clocking block is no signal: it changes when that block
-/// samples it (IEEE 1800-2023 14.13).
-static const slang::ast::Symbol *
+const slang::ast::Symbol *
 getDirectClockSignal(const slang::ast::Expression &expression) {
   const auto *named = expression.as_if<slang::ast::ValueExpressionBase>();
   return named && named->symbol.kind != slang::ast::SymbolKind::ClockVar
@@ -558,14 +555,8 @@ void SlangASTImporter::addStaticClockingVariable(
             slangir::ArgumentDirectionAttr::get(
                 builder.getContext(), convertEnum(clockVar.direction)));
   const slang::ast::Expression *source = clockVar.getInitializer();
-  const slang::ast::Symbol *sourceSymbol = nullptr;
-  if (auto *named =
-          source ? source->as_if<slang::ast::NamedValueExpression>() : nullptr)
-    sourceSymbol = &named->symbol;
-  else if (auto *hierarchical =
-               source ? source->as_if<slang::ast::HierarchicalValueExpression>()
-                      : nullptr)
-    sourceSymbol = &hierarchical->symbol;
+  const slang::ast::Symbol *sourceSymbol =
+      source ? getDirectClockSignal(*source) : nullptr;
   if (sourceSymbol)
     setSymbolReference(attrs, *sourceSymbol,
                        builder.getStringAttr("clocking_source_symbol"),

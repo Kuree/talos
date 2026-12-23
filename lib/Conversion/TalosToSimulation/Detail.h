@@ -331,6 +331,12 @@ bool readsDynamicContainerValue(::mlir::Operation *expression);
 /// Whether `expression` or a subexpression reads a packed value from a
 /// dynamic container.
 bool readsDynamicContainerValueWithin(::mlir::Operation *expression);
+/// Whether the source expression of a clocking input reads what the Preponed
+/// state snapshot does not hold: the contents of a dynamic container, or an
+/// input of a clocking block, whose value is the sample of its own block. A
+/// #1step sample then takes the value that the expression had at the end of the
+/// previous time step (IEEE 1800-2023 14.13).
+bool readsUnsnapshottedClockingSource(::mlir::Operation *expression);
 
 /// Lossless view of the heterogeneous direct children of a coverage-bin
 /// symbol.  The frontend records source roles and transition grouping in

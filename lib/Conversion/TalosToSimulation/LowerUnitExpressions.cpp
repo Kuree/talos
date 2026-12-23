@@ -267,7 +267,7 @@ FailureOr<Value> UnitLowering::lowerStaticClockingVariable(Operation *op,
       emitError(location) << "clocking input has no frozen source expression";
       return failure();
     }
-    dynamicSource = readsDynamicContainerValueWithin(children[childIndex]);
+    dynamicSource = readsUnsnapshottedClockingSource(children[childIndex]);
     FailureOr<Value> source = bindObserver(children[childIndex++]);
     if (failed(source))
       return failure();
@@ -2873,7 +2873,8 @@ FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
                             : IntegerAttr{};
     if (!kind || !descriptor ||
         (kind.getValue() != sim::CaptureKind::Storage &&
-         kind.getValue() != sim::CaptureKind::Net))
+         kind.getValue() != sim::CaptureKind::Net &&
+         kind.getValue() != sim::CaptureKind::Event))
       return emitError(location)
                  << "a sampled dynamic container value requires statically "
                     "descriptor-bound signals",

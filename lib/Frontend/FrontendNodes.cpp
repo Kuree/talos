@@ -3993,9 +3993,7 @@ void SlangASTImporter::importNode(const Node &node,
       const auto &clockVar =
           node.symbol.template as<slang::ast::ClockVarSymbol>();
       const slang::ast::Expression *source = clockVar.getInitializer();
-      if (source &&
-          !source->template as_if<slang::ast::NamedValueExpression>() &&
-          !source->template as_if<slang::ast::HierarchicalValueExpression>() &&
+      if (source && !getDirectClockSignal(*source) &&
           clockVar.direction != slang::ast::ArgumentDirection::Out)
         source->visit(*this);
       const auto &clocking =

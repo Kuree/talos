@@ -1116,15 +1116,16 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           return;
         }
         if (sourceCount) {
-          // A dynamic container is not in the Preponed snapshot: the
-          // clocking sampler reads such a source through a helper that keeps
-          // its value at the end of each time step (16.5.1). So it does for a
+          // A dynamic container and an input of a clocking block are not in the
+          // Preponed snapshot: the clocking sampler reads such a source
+          // through a helper that keeps its value at the end of each time step
+          // (14.13, 16.5.1). So it does for a
           // virtual interface: the evaluator is shared by the instances and
           // names no one signal of the snapshot.
           bool sampled =
               nested->hasAttr(clockingInputSkewOneStepAttrName) &&
               !virtualClockingSource &&
-              !readsDynamicContainerValueWithin(children[expressionOffset]);
+              !readsUnsnapshottedClockingSource(children[expressionOffset]);
           observerCandidates.push_back(
               {children[expressionOffset], ObserverResult::Value,
                "clocking_source", unit.id, unit.hierarchy, sampled});
