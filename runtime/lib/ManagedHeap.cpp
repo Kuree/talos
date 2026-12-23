@@ -2390,34 +2390,46 @@ private:
           return std::nullopt;
         return static_cast<size_t>((address - begin) / sizeof(uint64_t));
       };
-      auto hiddenAssignActive = [&](size_t word) {
-        return word < context->assignMask.size() &&
-               context->assignMask[word] == UINT64_MAX &&
-               word < context->assignValue.size();
+      // The values that a release of the word shows again (IEEE 1800-2023
+      // 10.6): that of a procedural assign beneath a force, and that of the
+      // continuous assignment beneath either.
+      auto visitHidden = [&](size_t word, auto &&visit) {
+        auto active = [&](const auto &mask) {
+          return word < mask.size() && mask[word] == UINT64_MAX;
+        };
+        bool assigned = active(context->assignMask);
+        if (assigned && word < context->assignValue.size())
+          visit(talos_rt_managed_word_v1{context->assignValue[word]});
+        if ((assigned || active(context->forceMask)) &&
+            active(context->continuousMask) &&
+            word < context->continuousValue.size())
+          visit(talos_rt_managed_word_v1{context->continuousValue[word]});
       };
       for (talos_rt_object_v1 **slot : staticRoots) {
         markObject(slot ? *slot : nullptr, pending);
         std::optional<size_t> word = designWordIndex(slot);
-        if (word && hiddenAssignActive(*word))
-          markObject(managedWordObject(context->assignValue[*word]), pending);
+        if (word)
+          visitHidden(*word, [&](talos_rt_managed_word_v1 hidden) {
+            markObject(managedWordObject(hidden), pending);
+          });
       }
       for (const CandidateStaticRoot &root : candidateStaticRoots) {
         talos_rt_managed_word_v1 word = root.slot ? *root.slot : 0;
         mark(candidateRootMetadata(this, word, root.allowedKinds), pending);
         std::optional<size_t> index = designWordIndex(root.slot);
-        if (index && hiddenAssignActive(*index))
-          mark(candidateRootMetadata(this, context->assignValue[*index],
-                                     root.allowedKinds),
-               pending);
+        if (index)
+          visitHidden(*index, [&](talos_rt_managed_word_v1 hidden) {
+            mark(candidateRootMetadata(this, hidden, root.allowedKinds),
+                 pending);
+          });
       }
       for (const DesignCandidateRoot &root : designCandidateRoots) {
         mark(candidateRootMetadata(this, context->stateValue[root.word],
                                    root.allowedKinds),
              pending);
-        if (hiddenAssignActive(root.word))
-          mark(candidateRootMetadata(this, context->assignValue[root.word],
-                                     root.allowedKinds),
-               pending);
+        visitHidden(root.word, [&](talos_rt_managed_word_v1 hidden) {
+          mark(candidateRootMetadata(this, hidden, root.allowedKinds), pending);
+        });
       }
     }
     talos_rt_enumerate_design_managed_roots(context, visitProviderRoot,
