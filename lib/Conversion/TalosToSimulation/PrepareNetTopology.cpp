@@ -111,6 +111,28 @@ static bool isControlledPassSwitch(Operation *unit) {
           name.getValue() == "rtranif0" || name.getValue() == "rtranif1");
 }
 
+// Whether two expressions of the source are the same but for the identity of
+// their nodes.
+static bool isSameSourceExpression(Operation *left, Operation *right) {
+  if (left->getName() != right->getName())
+    return false;
+  NamedAttrList leftAttrs(left->getAttrDictionary());
+  NamedAttrList rightAttrs(right->getAttrDictionary());
+  leftAttrs.erase("node_id");
+  rightAttrs.erase("node_id");
+  if (leftAttrs.getDictionary(left->getContext()) !=
+      rightAttrs.getDictionary(right->getContext()))
+    return false;
+  SmallVector<Operation *> leftChildren = getChildren(left);
+  SmallVector<Operation *> rightChildren = getChildren(right);
+  return leftChildren.size() == rightChildren.size() &&
+         llvm::all_of(llvm::zip_equal(leftChildren, rightChildren),
+                      [](auto pair) {
+                        return isSameSourceExpression(std::get<0>(pair),
+                                                      std::get<1>(pair));
+                      });
+}
+
 static bool isPassSwitch(Operation *unit) {
   auto primitive = dyn_cast<semantic::SVPrimitiveInstanceSymbolOp>(unit);
   auto name = primitive ? primitive->getAttrOfType<StringAttr>("primitive_name")
@@ -844,6 +866,30 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       if (Operation *parent = unit->getParentOp();
           isa_and_nonnull<semantic::SVInstanceArraySymbolOp>(parent))
         passArrayMembers[parent].push_back(unit);
+  // IEEE 1800-2023 28.3.6: a control of one bit controls every element of an
+  // array, and one of a bit per element gives each its own.
+  llvm::DenseMap<Operation *, bool> sharedArrayControls;
+  auto hasSharedArrayControl = [&](Operation *array,
+                                   ArrayRef<Operation *> members) {
+    auto [entry, inserted] = sharedArrayControls.try_emplace(array, false);
+    if (inserted) {
+      auto control = [](Operation *member) -> Operation * {
+        SmallVector<Operation *> roots = getChildren(member);
+        llvm::erase_if(roots, [](Operation *root) {
+          return isa<semantic::SVDelayControlOp, semantic::SVDelay3ControlOp>(
+              root);
+        });
+        return roots.size() == 3 ? roots.back() : nullptr;
+      };
+      Operation *first = control(members.front());
+      entry->second =
+          first && llvm::all_of(members.drop_front(), [&](Operation *member) {
+            Operation *other = control(member);
+            return other && isSameSourceExpression(first, other);
+          });
+    }
+    return entry->second;
+  };
   llvm::DenseMap<Operation *, uint64_t> sharedArrayControlGroups;
   std::set<
       std::tuple<Operation *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t>>
@@ -980,11 +1026,10 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       continue;
 
     // IEEE 1800-2017 28.2 primitive arrays arrive from Slang as one elaborated
-    // child per element, with vector terminals and vector controls already
-    // reduced to constant element selects.  Preserve every child edge (a
-    // scalar terminal may intentionally make parallel devices), but publish a
-    // shared unsliced scalar control as one frozen runtime group and one
-    // executable process.
+    // child per element, with a vector control already reduced to the bit of
+    // the element.  Preserve every child edge (a scalar terminal may
+    // intentionally make parallel devices), but publish a control that all
+    // elements share as one frozen runtime group and one executable process.
     ArrayRef<Operation *> arrayMembers;
     size_t arrayOrdinal = 0;
     Operation *arrayParent = nullptr;
@@ -998,32 +1043,35 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           arrayOrdinal = static_cast<size_t>(member - arrayMembers.begin());
       }
     }
-    bool sharedArrayControl =
-        controlled && !topologyMos && arrayParent &&
-        !isa<semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(roots[2]);
+    bool sharedArrayControl = controlled && !topologyMos && arrayParent &&
+                              hasSharedArrayControl(arrayParent, arrayMembers);
 
     // Some Slang primitive-array forms expose an already-selected scalar
     // terminal on each child, while controlled forms can retain the complete
     // vector expression.  Normalize the latter to this child's distributed
     // slice.  A scalar remains repeated on every array element.
     if (!arrayMembers.empty()) {
+      // The members come from the lowest index on. The element of the right
+      // index of the range takes the least significant bit (28.3.6).
+      auto range = cast<semantic::SVInstanceArraySymbolOp>(arrayParent)
+                       .getArrayRangeAttr();
+      const bool ascending = range && range.size() == 2 && range[0] < range[1];
+      const size_t position =
+          ascending ? arrayMembers.size() - 1 - arrayOrdinal : arrayOrdinal;
       for (unsigned terminal = 0; terminal != 2; ++terminal) {
         uint64_t width = totalRunWidth(terminals[terminal]);
         if (width == 1)
           continue;
-        if (width % arrayMembers.size() != 0) {
+        if (width != arrayMembers.size()) {
           emitError(getSemanticLocation(roots[terminal]))
-              << "tran/rtran terminal width is not divisible by its "
-                 "instance-array size";
+              << "tran/rtran terminal width differs from its instance-array "
+                 "size";
           invalid = true;
           invalidTerminal = true;
           break;
         }
-        uint64_t elementWidth = width / arrayMembers.size();
         SmallVector<NetRun> selected;
-        if (!sliceRuns(terminals[terminal], arrayOrdinal * elementWidth,
-                       elementWidth, selected)) {
+        if (!sliceRuns(terminals[terminal], position, 1, selected)) {
           emitError(getSemanticLocation(roots[terminal]))
               << "could not distribute tran/rtran array terminal";
           invalid = true;
