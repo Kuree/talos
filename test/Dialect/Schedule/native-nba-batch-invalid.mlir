@@ -148,3 +148,17 @@ module {
     llvm.return
   }
 }
+// -----
+#batch = #schedule.nba_batch_layout<plan = @plan, value = @value, unknown = @unknown, dirty = @dirty, summary = @summary, ingress = @__talos_aot_model_ingress_v1, bitCount = 256, rootCount = 1, capacity = 130>
+#bank = #schedule.nba_bank_layout<value = @bank_value, transient = @bank_transient, valid = @bank_valid>
+#root = #schedule.nba_commit_layout<offset = 4, width = 100, slots = [], consumers = [], bank = #bank>
+module {
+  llvm.func @unaligned_bank(%ctx: !llvm.ptr, %region: i32, %changed: !llvm.ptr) {
+    %r = schedule.nba.batch %ctx, %region, %changed {
+      // expected-error @+1 {{a change bank must be the only capture form of a byte-aligned root of at least 64 bits}}
+      schedule.nba.commit 0 <{layout = #root}>
+      schedule.nba.yield
+    } {layout = #batch} : (!llvm.ptr, i32, !llvm.ptr) -> i32
+    llvm.return
+  }
+}

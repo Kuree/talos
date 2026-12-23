@@ -36,6 +36,9 @@ using namespace mlir;
 
 namespace talos::detail {
 
+/// The widest whole-value change bank that a generated barrier commits.
+static constexpr uint64_t kMaxGeneratedBankBits = 4096;
+
 void NativeEvalPlanBuilder::beginNBACommitFunction() {
   builder.setInsertionPointToEnd(module.getBody());
   nbaCommit = LLVM::LLVMFuncOp::create(
@@ -1774,7 +1777,13 @@ void NativeEvalPlanBuilder::emitRuntimeNBACommit() {
           module))
     for (auto [index, root] : llvm::enumerate(nbaRoots)) {
       bool accumulator = !staticNBAPlan.generatedAccumulators[index].empty();
-      if (root.bit_width == 0 || (!accumulator && rootSlots[index].empty()) ||
+      // A larger bank keeps the runtime loop: the generated commit has code
+      // for every word.
+      bool bank = !changeBanks[index].empty() &&
+                  root.bit_width <= kMaxGeneratedBankBits &&
+                  staticNBAPlan.generatedOffsets[index] % 8 == 0;
+      if (root.bit_width == 0 ||
+          (!accumulator && !bank && rootSlots[index].empty()) ||
           (accumulator && !staticNBAPlan.mergeSafeRoots[index]) ||
           staticFanoutPlan.runtimeTransitionStates.contains(
               root.static_state) ||
@@ -1851,6 +1860,17 @@ void NativeEvalPlanBuilder::emitRuntimeNBACommit() {
                          nbaRoots[root].bit_width - entry.low_bit),
                 entry.merged_bit));
         auto name = staticNBAPlan.generatedAccumulators[root];
+        schedule::NBABankLayoutAttr bank;
+        if (!changeBanks[root].empty()) {
+          auto field = [&](StringRef suffix) {
+            return FlatSymbolRefAttr::get(
+                context, (Twine(changeBanks[root]) + "." + suffix).str());
+          };
+          bank = schedule::NBABankLayoutAttr::get(
+              context, field("value"),
+              twoStateBanks ? FlatSymbolRefAttr{} : field("unknown"),
+              field("transient"), field("valid"));
+        }
         schedule::NativeNBACommitOp::create(
             builder, location, root,
             schedule::NBACommitLayoutAttr::get(
@@ -1858,7 +1878,8 @@ void NativeEvalPlanBuilder::emitRuntimeNBACommit() {
                 nbaRoots[root].bit_width,
                 name.empty() ? FlatSymbolRefAttr{}
                              : FlatSymbolRefAttr::get(context, name),
-                builder.getArrayAttr(slots), builder.getArrayAttr(consumers)));
+                builder.getArrayAttr(slots), builder.getArrayAttr(consumers),
+                bank));
       }
       schedule::NativeNBAYieldOp::create(builder, location);
     }

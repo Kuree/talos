@@ -1020,8 +1020,14 @@ LogicalResult NativeNBACommitOp::verify() {
         layout.getOffset() > parent.getBitCount() ||
         layout.getWidth() > parent.getBitCount() - layout.getOffset())
       return emitOpError("commit range must lie within the batch state layout");
-    if ((!layout.getAccumulator() && layout.getSlots().empty()) ||
-        (layout.getAccumulator() && layout.getWidth() > 256))
+    if (layout.getBank()) {
+      // Whole words move between the bank and the state planes.
+      if (layout.getAccumulator() || !layout.getSlots().empty() ||
+          layout.getOffset() % 8 || layout.getWidth() < 64)
+        return emitOpError("a change bank must be the only capture form of a "
+                           "byte-aligned root of at least 64 bits");
+    } else if ((!layout.getAccumulator() && layout.getSlots().empty()) ||
+               (layout.getAccumulator() && layout.getWidth() > 256))
       return emitOpError(
           "requires slots or an accumulator no wider than 256 bits");
     for (auto attr : layout.getSlots()) {

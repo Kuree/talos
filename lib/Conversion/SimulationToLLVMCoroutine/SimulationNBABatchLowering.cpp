@@ -145,6 +145,9 @@ public:
                 b, loc, i32, accumulator(acc), NBAField::Valid, 0, 4);
             stillPending.setPendingRoot(root.getRoot());
             retained = resize(stillPending, i64);
+          } else if (auto bank = root.getLayoutAttr().getBank()) {
+            // A change of X/Z bits left the whole capture for the runtime.
+            retained = resize(load32(address(bank.getValid())), i64);
           }
           store(bor(load(consumed), select(ne(retained, c(0)), c(0), c(bit))),
                 consumed);
@@ -441,7 +444,127 @@ private:
             scratch);
     }
   }
+  /// Commit a whole-value change bank. All words change before any consumer
+  /// runs, and each consumer wakes on its bits of the difference, joined with
+  /// the round trips of overwritten captures (IEEE 1800-2023 4.6(b), 9.4.2).
+  /// A capture that changes X/Z bits is left for the runtime commit that
+  /// follows the batch, which maintains the promotion certificates.
+  void emitBank(schedule::NBACommitLayoutAttr root,
+                schedule::NBABankLayoutAttr bank) {
+    uint64_t words = root.getWidth() / 64, tail = root.getWidth() % 64;
+    uint64_t byte = root.getOffset() / 8,
+             tailBit = root.getOffset() + words * 64;
+    auto type = VectorType::get({int64_t(words)}, i64);
+    auto loadState = [&](const PlaneBase &base) -> Value {
+      return base.plane
+                 ? Value(schedule::NativeStateLoadOp::create(
+                       b, loc, type, *base.plane, Value(), byte, 1))
+                 : Value(LLVM::LoadOp::create(
+                       b, loc, type, windowAddress(base, Value(), byte), 1));
+    };
+    auto loadWords = [&](FlatSymbolRefAttr array) -> Value {
+      return LLVM::LoadOp::create(b, loc, type, address(array), 8);
+    };
+    // Each operand is a statement: hosts evaluate arguments in different
+    // orders.
+    auto loadTail = [&](FlatSymbolRefAttr array) {
+      Value word = load(byteGEP(b, loc, address(array), words * 8));
+      return band(word, c(mask(tail)));
+    };
+    auto unpackTail = [&](const PlaneBase &base) {
+      Plane word = plane(base, {}, tailBit, tail);
+      return unpack(word, c(mask(tail)));
+    };
+    auto anyBit = [&](Value vector) -> Value {
+      return LLVM::vector_reduce_or::create(b, loc, i64, vector);
+    };
+    Value valid = address(bank.getValid());
+    Value state = load32(valid);
+    Block *pending = block(), *write = block(), *next = block();
+    cf::CondBranchOp::create(b, loc, ne(state, llvmConstant(b, loc, i32, 0)),
+                             pending, next);
+    b.setInsertionPointToStart(pending);
+    if (auto unknown = bank.getUnknown()) {
+      Value old = loadState(unknownPlane);
+      Value difference = anyBit(bxor(old, loadWords(unknown)));
+      if (tail) {
+        Value oldTail = unpackTail(unknownPlane);
+        difference = bor(difference, bxor(oldTail, loadTail(unknown)));
+      }
+      Block *known = block();
+      cf::CondBranchOp::create(b, loc, ne(difference, c(0)), next, known);
+      b.setInsertionPointToStart(known);
+    }
+    LLVM::StoreOp::create(b, loc, llvmConstant(b, loc, i32, 0), valid, 4);
+    increment(stages, c(words + (tail != 0)));
+    increment(commits, c(words + (tail != 0)));
+    // A first capture leaves the transient words of an earlier one behind.
+    Value first = arith::CmpIOp::create(
+        b, loc, arith::CmpIPredicate::eq, state,
+        llvmConstant(b, loc, i32, TALOS_RT_NBA_WHOLE_PENDING));
+    Value values = loadWords(bank.getValue());
+    Value changes = bxor(loadState(valuePlane), values);
+    Value none = LLVM::ConstantOp::create(
+        b, loc, type, DenseElementsAttr::get(type, uint64_t{0}));
+    changes = bor(changes, select(first, none, loadWords(bank.getTransient())));
+    Value observed = anyBit(changes);
+    Value tailValue, tailChanges;
+    if (tail) {
+      tailValue = loadTail(bank.getValue());
+      tailChanges = bxor(unpackTail(valuePlane), tailValue);
+      Value zero = c(0);
+      tailChanges =
+          bor(tailChanges, select(first, zero, loadTail(bank.getTransient())));
+      observed = bor(observed, tailChanges);
+    }
+    store(bor(load(changed), observed), changed);
+    cf::CondBranchOp::create(b, loc, ne(observed, c(0)), write, next);
+    b.setInsertionPointToStart(write);
+    if (valuePlane.plane)
+      schedule::NativeStateStoreOp::create(b, loc, values, *valuePlane.plane,
+                                           Value(), byte, 1);
+    else
+      LLVM::StoreOp::create(b, loc, values,
+                            windowAddress(valuePlane, Value(), byte), 1);
+    if (tail) {
+      Plane word = plane(valuePlane, {}, tailBit, tail);
+      pack(word, tailValue, c(mask(tail)));
+    }
+    std::map<std::pair<uint64_t, uint64_t>, std::map<uint32_t, uint64_t>>
+        ranges;
+    for (auto consumer :
+         root.getConsumers().getAsRange<schedule::NBAConsumerAttr>())
+      ranges[{consumer.getLow(), consumer.getLow() + consumer.getWidth()}]
+            [consumer.getBit() / 64] |= uint64_t{1} << (consumer.getBit() % 64);
+    for (auto &[range, bits] : ranges) {
+      auto [low, high] = range;
+      Value selected;
+      if (low == 0 && high == root.getWidth()) {
+        selected = observed;
+      } else {
+        for (uint64_t word = low / 64; word * 64 < high; ++word) {
+          uint64_t begin = std::max(low, word * 64) - word * 64;
+          uint64_t end = std::min<uint64_t>(high - word * 64, 64);
+          Value lane = word == words ? tailChanges
+                                     : Value(LLVM::ExtractElementOp::create(
+                                           b, loc, changes, c(word)));
+          if (begin || end != 64)
+            lane = band(lane, c(mask(end - begin) << begin));
+          selected = selected ? bor(selected, lane) : lane;
+        }
+      }
+      Value woken = ne(selected, c(0));
+      for (auto &[word, owners] : bits) {
+        Value old = load(ready.at(word)), wakes = c(owners);
+        store(bor(old, select(woken, wakes, c(0))), ready.at(word));
+      }
+    }
+    cf::BranchOp::create(b, loc, next);
+    b.setInsertionPointToStart(next);
+  }
   void emitRoot(schedule::NBACommitLayoutAttr root) {
+    if (auto bank = root.getBank())
+      return emitBank(root, bank);
     for (auto slot :
          root.getSlots().getAsRange<schedule::NBASlotLayoutAttr>()) {
       Value valid = address(slot.getValid());

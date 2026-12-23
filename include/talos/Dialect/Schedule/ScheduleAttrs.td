@@ -39,10 +39,20 @@ def NBAConsumerAttr : ScheduleAttr<"NBAConsumer", "nba_consumer"> {
   let parameters = (ins "uint64_t":$low, "uint64_t":$width, "uint32_t":$bit);
   let assemblyFormat = "`<` struct(params) `>`";
 }
+// The whole-value change bank of a root (talos_rt_generated_nba_slot): its
+// arrays hold one i64 word per 64 bits of the root. A two-state bank has no
+// unknown array.
+def NBABankLayoutAttr : ScheduleAttr<"NBABankLayout", "nba_bank_layout"> {
+  let parameters = (ins "::mlir::FlatSymbolRefAttr":$value,
+      OptionalParameter<"::mlir::FlatSymbolRefAttr">:$unknown,
+      "::mlir::FlatSymbolRefAttr":$transient, "::mlir::FlatSymbolRefAttr":$valid);
+  let assemblyFormat = "`<` struct(params) `>`";
+}
 def NBACommitLayoutAttr : ScheduleAttr<"NBACommitLayout", "nba_commit_layout"> {
   let parameters = (ins "uint64_t":$offset, "uint64_t":$width,
       OptionalParameter<"::mlir::FlatSymbolRefAttr">:$accumulator,
-      "::mlir::ArrayAttr":$slots, "::mlir::ArrayAttr":$consumers);
+      "::mlir::ArrayAttr":$slots, "::mlir::ArrayAttr":$consumers,
+      OptionalParameter<"::talos::schedule::NBABankLayoutAttr">:$bank);
   let assemblyFormat = "`<` struct(params) `>`";
 }
 def SimComputeEffectAttr : ScheduleAttr<"ComputeEffect", "effect"> {
