@@ -6280,12 +6280,13 @@ static std::optional<talos_rt_status>
 drainSimpleWaiters(talos_rt_context *context,
                    const SchedulerRunOptions &options, bool *drainedIdle) {
   auto readmit = [](const ScheduledProcess &, size_t, bool) {};
-  // A waiter can change what $monitor reads or end the last program. The
-  // general loop then ends the slot (21.2.3, 24.3).
+  // A waiter can change what $monitor reads, end the last program or begin to
+  // watch the status of a process. The general loop then ends the slot (9.4.3,
+  // 21.2.3, 24.3).
   auto endSlot = [&]() -> std::optional<talos_rt_status> {
     if ((context->postponedSlotHooks &
          (kMonitorSlotHook | kVPIWriterSlotHook)) ||
-        context->programFinishPending)
+        context->programFinishPending || !context->processStateWatches.empty())
       return std::nullopt;
     return idleCurrentSlotResult(context, options);
   };

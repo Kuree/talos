@@ -12996,6 +12996,8 @@ TEST(Scheduler, SlotDrainRunsObservedWaiterAfterActive) {
   schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
   schedulerWaitWidth = 1;
   enum : uint64_t { active = 411, observe };
+  static talos_rt_context *watching;
+  watching = nullptr;
   std::vector<std::unique_ptr<SchedulerFixture>> fixtures;
   for (uint64_t id : {1, 2}) {
     fixtures.push_back(std::make_unique<SchedulerFixture>(id));
@@ -13005,6 +13007,10 @@ TEST(Scheduler, SlotDrainRunsObservedWaiterAfterActive) {
       schedulerWaitHandle = observed ? observe : active;
       if (instance->continuation)
         schedulerOrder.push_back(instance->descriptor->handle.id);
+      if (observed && watching)
+        EXPECT_NE(talos_rt_v1_process_watch(
+                      watching, watching->activeLogicalProcessToken),
+                  0u);
       // Wait again after every activation.
       instance->continuation = 0;
       auto status = schedulerExecute(instance);
@@ -13041,10 +13047,21 @@ TEST(Scheduler, SlotDrainRunsObservedWaiterAfterActive) {
   EXPECT_EQ(context->signalDiagnostics.schedulerIterations - before, 3u);
   EXPECT_FALSE(context->schedulerFinishRequested.load());
 
+  // The status of the waiter that is watched from inside its activation is
+  // published in the same slot (9.4.3, 9.7).
+  watching = context;
+  talos_rt_v1_scheduler_signal(context, observe, 1, TALOS_RT_SIGNAL_CHANGE);
+  drain();
+  ASSERT_EQ(context->processStateWatches.size(), 1u);
+  EXPECT_EQ(context->processStateWatches.begin()->second.state,
+            TALOS_RT_PROCESS_WAITING);
+  context->processStateWatches.clear();
+  watching = nullptr;
+
   context->programFinishPending = true;
   talos_rt_v1_scheduler_signal(context, observe, 1, TALOS_RT_SIGNAL_CHANGE);
   drain();
-  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{2, 1, 1}));
+  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{2, 1, 1, 1}));
   EXPECT_TRUE(context->schedulerFinishRequested.load());
   talos_rt_v1_context_destroy(context);
 }
