@@ -15,6 +15,18 @@
 #include <shared_mutex>
 #include <unordered_set>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif !defined(__EMSCRIPTEN__)
+#include <sys/mman.h>
+#endif
+
 struct talos_rt_object_v1 {};
 
 struct talos_rt_random_graph_v1 {
@@ -158,14 +170,55 @@ struct Span {
 // Drop the directory entry before releasing or reassigning its slot metadata.
 void releaseSpan(Span &span) noexcept;
 
+/// Allocate the zeroed memory of a chunk, aligned to its spans. It comes from
+/// the system, not from the C++ allocator: glibc allocates an aligned block
+/// only where its size plus its alignment is free, so with small blocks around
+/// it the hole of a freed chunk does not take another chunk, and the process
+/// would grow with every collection.
+uint8_t *mapChunkMemory() {
+#if defined(_WIN32)
+  // The system aligns a reservation to 64 KiB.
+  static_assert(kSpanSize <= 64 * 1024);
+  void *memory = VirtualAlloc(nullptr, kChunkSize, MEM_RESERVE | MEM_COMMIT,
+                              PAGE_READWRITE);
+  if (!memory)
+    talos_rt_out_of_memory();
+  return static_cast<uint8_t *>(memory);
+#elif defined(__EMSCRIPTEN__)
+  void *memory = ::operator new(kChunkSize, std::align_val_t(kSpanSize));
+  std::memset(memory, 0, kChunkSize);
+  return static_cast<uint8_t *>(memory);
+#else
+  constexpr uint64_t mappedSize = kChunkSize + kSpanSize;
+  void *mapping = mmap(nullptr, mappedSize, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mapping == MAP_FAILED)
+    talos_rt_out_of_memory();
+  auto *begin = static_cast<uint8_t *>(mapping);
+  uint64_t before = -reinterpret_cast<uintptr_t>(begin) & (kSpanSize - 1);
+  if (before != 0)
+    munmap(begin, before);
+  munmap(begin + before + kChunkSize, kSpanSize - before);
+  return begin + before;
+#endif
+}
+
+void unmapChunkMemory(uint8_t *memory) noexcept {
+#if defined(_WIN32)
+  VirtualFree(memory, 0, MEM_RELEASE);
+#elif defined(__EMSCRIPTEN__)
+  ::operator delete(memory, std::align_val_t(kSpanSize));
+#else
+  munmap(memory, kChunkSize);
+#endif
+}
+
 struct Chunk {
   uint8_t *memory = nullptr;
   std::array<Span, kSpansPerChunk> spans;
 
   Chunk() {
-    memory = static_cast<uint8_t *>(
-        ::operator new(kChunkSize, std::align_val_t(kSpanSize)));
-    std::memset(memory, 0, kChunkSize);
+    memory = mapChunkMemory();
     for (size_t index = 0; index != spans.size(); ++index)
       spans[index].memory = memory + index * kSpanSize;
   }
@@ -173,7 +226,7 @@ struct Chunk {
   ~Chunk() {
     for (Span &span : spans)
       releaseSpan(span);
-    ::operator delete(memory, std::align_val_t(kSpanSize));
+    unmapChunkMemory(memory);
   }
 
   bool empty() const {
