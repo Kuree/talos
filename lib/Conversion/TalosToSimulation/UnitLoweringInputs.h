@@ -57,6 +57,9 @@ class UnitLoweringInputs {
 public:
   SemanticTypeIndex semanticTypes;
   bool powerIntent = false;
+  /// Whether the source calls a method named suspend, so that a process may be
+  /// suspended (IEEE 1800-2023 9.7) while it waits.
+  bool suspendsProcesses = false;
   struct Callable {
     mlir::FunctionType type;
     bool voidFunction;

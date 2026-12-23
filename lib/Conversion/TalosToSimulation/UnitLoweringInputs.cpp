@@ -146,6 +146,8 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
   ScopedSemanticTypeIndex semanticTypeScope(semanticTypes);
   symbols.getSymbolTable(module);
   module->walk<WalkOrder::PreOrder>([&](Operation *operation) {
+    if (auto call = dyn_cast<ir::SVCallExpressionOp>(operation))
+      suspendsProcesses |= call.getCalleeName() == "suspend";
     if (auto design = dyn_cast<sim::SimDesignOp>(operation)) {
       symbols.getSymbolTable(design);
       designs.try_emplace(design, std::make_unique<Design>(design));

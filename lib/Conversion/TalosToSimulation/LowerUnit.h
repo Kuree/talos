@@ -1535,6 +1535,27 @@ private:
   std::optional<TrackedClock>
   getTrackedVirtualClock(::mlir::Value clock, ::mlir::Operation *access,
                          sim::VirtualInterfaceType interface);
+  ::mlir::FailureOr<::mlir::Value> bindHandlePrimary(::mlir::Value handle,
+                                                     ::mlir::Type resultType,
+                                                     ObserverResult resultKind,
+                                                     ::mlir::Operation *source);
+  ::mlir::FailureOr<::mlir::Value> bindEventPrimary(::mlir::Value event,
+                                                    ::mlir::Operation *source);
+  // The observer of `clock`, the clock or the monitor event of a clocking
+  // block that the timing control `source` waits for, and its value now.
+  ::mlir::FailureOr<std::pair<::mlir::Value, ::mlir::Value>>
+  bindClockPrimary(::mlir::Value clock, ::mlir::Operation *source);
+  // Wait for the clocking block event of the clocking event, `edge` of `clock`,
+  // that has occurred in this time step. The block event is still to come in
+  // the Observed region (IEEE 1800-2023 14.10); a process that is suspended
+  // across it waits for the next one (9.7). `region` is ObservedEnd for a
+  // process that resumes at the end of that region, and else null.
+  ::mlir::LogicalResult emitPendingBlockEventWait(::mlir::Value clock,
+                                                  sim::EdgeKind edge,
+                                                  ::mlir::Operation *source,
+                                                  sim::EventRegionAttr region,
+                                                  ::mlir::Block *successor,
+                                                  ::mlir::ValueRange operands);
   void emitBranch(::mlir::Block *destination);
   void emitControlLeaves(size_t first, ::mlir::Location location);
   bool hasVPIFrameInstrumentation() const;

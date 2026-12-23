@@ -330,6 +330,15 @@ public:
         continue;
 
       Block *continuation = suspension->getSuccessor(0);
+      // The compute graph gives a bridge the continuation ID of the block it
+      // leads to, which must name one block to resume in: not a bridge, where
+      // another suspension resumes in that block itself.
+      bool sharesContinuation =
+          llvm::any_of(continuation->getPredecessors(), [&](Block *block) {
+            Operation *terminator = block->getTerminator();
+            return terminator != suspension &&
+                   isSuspensionTerminator(terminator);
+          });
       auto *resume = new Block;
       function.getBody().getBlocks().insert(Region::iterator(continuation),
                                             resume);
@@ -344,8 +353,9 @@ public:
       auto bridge = cf::BranchOp::create(
           builder, suspension->getLoc(), continuation,
           resume->getArguments().take_front(forwarded.size()));
-      ::talos::schedule::set<::talos::schedule::Field::ObserverCaptureBridge>(
-          bridge, builder.getUnitAttr());
+      if (!sharesContinuation)
+        ::talos::schedule::set<::talos::schedule::Field::ObserverCaptureBridge>(
+            bridge, builder.getUnitAttr());
     }
 
     // Apart from graph-transparent observer-capture bridges, threading only

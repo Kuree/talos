@@ -452,6 +452,153 @@ FailureOr<Value> UnitLowering::lowerWatchedHandle(Operation *expression,
   return handle;
 }
 
+/// Outline an evaluator of `handle`, an event or the clock of a clocking block,
+/// which no expression of the event control `source` spells.
+FailureOr<Value> UnitLowering::bindHandlePrimary(Value handle, Type resultType,
+                                                 ObserverResult resultKind,
+                                                 Operation *source) {
+  Location location = getSemanticLocation(source);
+  auto nodeAttr = source->getAttrOfType<IntegerAttr>("node_id");
+  if (!nodeAttr)
+    return emitError(location)
+               << "clocking event control is missing its node identity",
+           failure();
+  uint64_t node = nodeAttr.getValue().getZExtValue();
+  std::string identity =
+      (function.getSymName() + ".$clocking_event_primary." + Twine(node)).str();
+  uint64_t codeUnitID = getOutlinedUseID(stableCodeUnitID(identity), identity);
+  uint64_t scopeID = getCodeUnit().scopeID;
+
+  OpBuilder outlineBuilder = getOutlineBuilder();
+  sim::SimCodeUnitDeclOp::create(
+      outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Observer,
+      outlineBuilder.getStringAttr(identity),
+      outlineBuilder.getStringAttr("clocking event primary"),
+      outlineBuilder.getUnitAttr());
+  MLIRContext *context = function.getContext();
+  SmallVector<DictionaryAttr> argumentAttrs{
+      captureMetadata(outlineBuilder, sim::CaptureKind::Context),
+      captureMetadata(outlineBuilder, sim::CaptureKind::Formal)};
+  SmallVector<NamedAttribute> attributes{
+      outlineBuilder.getNamedAttr("code_unit_id",
+                                  outlineBuilder.getI64IntegerAttr(codeUnitID)),
+      outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
+      outlineBuilder.getNamedAttr("home_region", function.getHomeRegionAttr()),
+      outlineBuilder.getNamedAttr("domain", function.getDomainAttr()),
+      sim::named<sim::metadata::HierarchicalName>(
+          outlineBuilder.getStringAttr(identity)),
+      sim::named<sim::metadata::ObserverResult>(
+          outlineBuilder.getI32IntegerAttr(static_cast<uint32_t>(resultKind))),
+      ::talos::schedule::named<::talos::schedule::Field::ObserverWidth>(
+          outlineBuilder.getI32IntegerAttr(
+              sim::getPackedWidth(resultType).value_or(1))),
+      ::talos::schedule::named<::talos::schedule::Field::ObserverFourState>(
+          outlineBuilder.getBoolAttr(isa<sim::LogicType>(resultType)))};
+  sim::SimFuncOp evaluator = sim::SimFuncOp::create(
+      outlineBuilder, location, identity,
+      FunctionType::get(
+          context, TypeRange{sim::ContextType::get(context), handle.getType()},
+          TypeRange{resultType}),
+      sim::EntryKind::Observer, attributes, argumentAttrs);
+  SymbolTable::setSymbolVisibility(evaluator, SymbolTable::Visibility::Private);
+  OpBuilder evaluatorBuilder =
+      OpBuilder::atBlockEnd(&evaluator.getBody().front());
+  Value argument = evaluator.getBody().front().getArgument(1);
+  Value result;
+  if (isa<sim::EventType>(handle.getType()))
+    result = sim::SimEventTriggeredOp::create(evaluatorBuilder, location,
+                                              resultType, argument);
+  else if (auto net = dyn_cast<sim::NetType>(handle.getType()))
+    result = sim::SimNetReadOp::create(evaluatorBuilder, location,
+                                       net.getElementType(), argument);
+  else
+    result = sim::SimRefLoadOp::create(
+        evaluatorBuilder, location,
+        cast<sim::RefType>(handle.getType()).getElementType(), argument);
+  if (result.getType() != resultType)
+    result = sim::SimPackedFlattenOp::create(evaluatorBuilder, location,
+                                             resultType, result);
+  sim::SimReturnOp::create(evaluatorBuilder, location, ValueRange{result});
+  sim::mark<sim::metadata::Lowered>(evaluator);
+
+  return sim::SimObserverBindOp::create(
+             builder, location, sim::ObserverType::get(context, resultType),
+             evaluator.getSymName(), ValueRange{handle, handle}, uint32_t{1})
+      .getResult();
+}
+
+FailureOr<Value> UnitLowering::bindEventPrimary(Value event,
+                                                Operation *source) {
+  Location location = getSemanticLocation(source);
+  if (!isa<sim::EventType>(event.getType()))
+    return emitError(location)
+               << "clocking event monitor did not select a named event",
+           failure();
+  FailureOr<Value> primary = bindHandlePrimary(event, builder.getI1Type(),
+                                               ObserverResult::Event, source);
+  if (succeeded(primary))
+    ::talos::schedule::set<observerEventPrimaryAttrName>(
+        (*primary).getDefiningOp(), builder.getUnitAttr());
+  return primary;
+}
+
+FailureOr<std::pair<Value, Value>>
+UnitLowering::bindClockPrimary(Value clock, Operation *source) {
+  Location location = getSemanticLocation(source);
+  if (isa<sim::EventType>(clock.getType())) {
+    FailureOr<Value> primary = bindEventPrimary(clock, source);
+    if (failed(primary))
+      return failure();
+    Value initial = arith::ConstantOp::create(
+        builder, location, builder.getI1Type(), builder.getBoolAttr(false));
+    return std::pair{*primary, initial};
+  }
+  FailureOr<Value> value = loadReference(clock, location);
+  if (failed(value))
+    return failure();
+  FailureOr<Value> initial = toPackedScalar(*value, location);
+  if (failed(initial))
+    return failure();
+  FailureOr<Value> primary = bindHandlePrimary(clock, (*initial).getType(),
+                                               ObserverResult::Value, source);
+  if (failed(primary))
+    return failure();
+  return std::pair{*primary, *initial};
+}
+
+LogicalResult UnitLowering::emitPendingBlockEventWait(
+    Value clock, sim::EdgeKind edge, Operation *source,
+    sim::EventRegionAttr region, Block *successor, ValueRange operands) {
+  // The block event is certain to come in this time step. Only a process that
+  // is suspended can miss it; without one, a wait for zero time that resumes
+  // after it is enough, and the native schedule can own the process.
+  if (!loweringInputs.suspendsProcesses) {
+    Location location = getSemanticLocation(source);
+    Value zero = sim::SimTimeConstantOp::create(
+        builder, location, sim::TimeType::get(function.getContext()),
+        builder.getI64IntegerAttr(0));
+    sim::SimSuspendDelayOp::create(
+        builder, location, zero, schedule::TimingSiteAttr{}, operands,
+        schedule::ContinuationSiteAttr{},
+        region ? region : getPostObservedResume(function), successor);
+    return success();
+  }
+  FailureOr<std::pair<Value, Value>> primary = bindClockPrimary(clock, source);
+  if (failed(primary))
+    return failure();
+  SmallVector<Value> values{primary->first, primary->second};
+  llvm::append_range(values, operands);
+  auto suspend = sim::SimSuspendObserveOp::create(
+      builder, getSemanticLocation(source), values, 0,
+      ArrayRef<int32_t>{static_cast<int32_t>(edge)}, ArrayRef<int32_t>{-1},
+      schedule::ContinuationSiteAttr{}, region, successor);
+  ::talos::schedule::set<::talos::schedule::Field::BlockEventClauses>(
+      suspend, builder.getDenseI32ArrayAttr({0}));
+  ::talos::schedule::set<::talos::schedule::Field::BlockEventPending>(
+      suspend, builder.getUnitAttr());
+  return success();
+}
+
 LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                              Block *continuation,
                                              ValueRange continuationOperands) {
@@ -498,98 +645,6 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       reference = load ? load.getReference() : Value{};
     }
     return watches;
-  };
-  // Outline an evaluator of `handle`, an event or the clock of a clocking
-  // block, which no expression of the event control `source` spells.
-  auto bindHandlePrimary = [&](Value handle, Type resultType,
-                               ObserverResult resultKind,
-                               Operation *source) -> FailureOr<Value> {
-    auto nodeAttr = source->getAttrOfType<IntegerAttr>("node_id");
-    if (!nodeAttr)
-      return emitError(location)
-                 << "clocking event control is missing its node identity",
-             failure();
-    uint64_t node = nodeAttr.getValue().getZExtValue();
-    std::string identity =
-        (function.getSymName() + ".$clocking_event_primary." + Twine(node))
-            .str();
-    uint64_t codeUnitID =
-        getOutlinedUseID(stableCodeUnitID(identity), identity);
-    uint64_t scopeID = getCodeUnit().scopeID;
-
-    OpBuilder outlineBuilder = getOutlineBuilder();
-    sim::SimCodeUnitDeclOp::create(
-        outlineBuilder, location, codeUnitID, scopeID, sim::EntryKind::Observer,
-        outlineBuilder.getStringAttr(identity),
-        outlineBuilder.getStringAttr("clocking event primary"),
-        outlineBuilder.getUnitAttr());
-    MLIRContext *context = function.getContext();
-    SmallVector<DictionaryAttr> argumentAttrs{
-        captureMetadata(outlineBuilder, sim::CaptureKind::Context),
-        captureMetadata(outlineBuilder, sim::CaptureKind::Formal)};
-    SmallVector<NamedAttribute> attributes{
-        outlineBuilder.getNamedAttr(
-            "code_unit_id", outlineBuilder.getI64IntegerAttr(codeUnitID)),
-        outlineBuilder.getNamedAttr("internal", outlineBuilder.getUnitAttr()),
-        outlineBuilder.getNamedAttr("home_region",
-                                    function.getHomeRegionAttr()),
-        outlineBuilder.getNamedAttr("domain", function.getDomainAttr()),
-        sim::named<sim::metadata::HierarchicalName>(
-            outlineBuilder.getStringAttr(identity)),
-        sim::named<sim::metadata::ObserverResult>(
-            outlineBuilder.getI32IntegerAttr(
-                static_cast<uint32_t>(resultKind))),
-        ::talos::schedule::named<::talos::schedule::Field::ObserverWidth>(
-            outlineBuilder.getI32IntegerAttr(
-                sim::getPackedWidth(resultType).value_or(1))),
-        ::talos::schedule::named<::talos::schedule::Field::ObserverFourState>(
-            outlineBuilder.getBoolAttr(isa<sim::LogicType>(resultType)))};
-    sim::SimFuncOp evaluator = sim::SimFuncOp::create(
-        outlineBuilder, location, identity,
-        FunctionType::get(
-            context,
-            TypeRange{sim::ContextType::get(context), handle.getType()},
-            TypeRange{resultType}),
-        sim::EntryKind::Observer, attributes, argumentAttrs);
-    SymbolTable::setSymbolVisibility(evaluator,
-                                     SymbolTable::Visibility::Private);
-    OpBuilder evaluatorBuilder =
-        OpBuilder::atBlockEnd(&evaluator.getBody().front());
-    Value argument = evaluator.getBody().front().getArgument(1);
-    Value result;
-    if (isa<sim::EventType>(handle.getType()))
-      result = sim::SimEventTriggeredOp::create(evaluatorBuilder, location,
-                                                resultType, argument);
-    else if (auto net = dyn_cast<sim::NetType>(handle.getType()))
-      result = sim::SimNetReadOp::create(evaluatorBuilder, location,
-                                         net.getElementType(), argument);
-    else
-      result = sim::SimRefLoadOp::create(
-          evaluatorBuilder, location,
-          cast<sim::RefType>(handle.getType()).getElementType(), argument);
-    if (result.getType() != resultType)
-      result = sim::SimPackedFlattenOp::create(evaluatorBuilder, location,
-                                               resultType, result);
-    sim::SimReturnOp::create(evaluatorBuilder, location, ValueRange{result});
-    sim::mark<sim::metadata::Lowered>(evaluator);
-
-    return sim::SimObserverBindOp::create(
-               builder, location, sim::ObserverType::get(context, resultType),
-               evaluator.getSymName(), ValueRange{handle, handle}, uint32_t{1})
-        .getResult();
-  };
-  auto bindEventPrimary = [&](Value event,
-                              Operation *source) -> FailureOr<Value> {
-    if (!isa<sim::EventType>(event.getType()))
-      return emitError(location)
-                 << "clocking event monitor did not select a named event",
-             failure();
-    FailureOr<Value> primary = bindHandlePrimary(event, builder.getI1Type(),
-                                                 ObserverResult::Event, source);
-    if (succeeded(primary))
-      ::talos::schedule::set<observerEventPrimaryAttrName>(
-          (*primary).getDefiningOp(), builder.getUnitAttr());
-    return primary;
   };
   // The value an observer compares with: a real as a number, anything else as
   // its bits.
@@ -692,30 +747,14 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       if (auto member = blockMembers.find(event);
           member != blockMembers.end()) {
         BlockMember block = member->second;
-        FailureOr<Value> primary = failure();
-        FailureOr<Value> initial = failure();
-        if (isa<sim::EventType>(block.handle.getType())) {
-          primary = bindEventPrimary(block.handle, event);
-          initial =
-              arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(false))
-                  .getResult();
-        } else {
-          FailureOr<Value> clock = loadReference(block.handle, location);
-          if (failed(clock))
-            return failure();
-          initial = toPackedScalar(*clock, location);
-          if (failed(initial))
-            return failure();
-          primary = bindHandlePrimary(block.handle, (*initial).getType(),
-                                      ObserverResult::Value, event);
-        }
+        FailureOr<std::pair<Value, Value>> primary =
+            bindClockPrimary(block.handle, event);
         if (failed(primary))
           return failure();
         if (block.atBlockEvent)
           blockClauses.push_back(static_cast<int32_t>(primaries.size()));
-        primaries.push_back(*primary);
-        initials.push_back(*initial);
+        primaries.push_back(primary->first);
+        initials.push_back(primary->second);
         edges.push_back(static_cast<int32_t>(block.edge));
         conditionIndices.push_back(-1);
         continue;
@@ -877,11 +916,11 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     // iteration, just like @(cb). `dispatch` branches to what its first
     // argument emits where the block event of this time step is still to come,
     // and else to what its second one does.
-    auto emitCheckedBlockEvent =
-        [&](Value handle, sim::EdgeKind edge,
-            llvm::function_ref<void(llvm::function_ref<void()>,
-                                    llvm::function_ref<void()>)>
-                dispatch) -> LogicalResult {
+    auto emitCheckedBlockEvent = [&](Value handle, sim::EdgeKind edge,
+                                     llvm::function_ref<LogicalResult(
+                                         llvm::function_ref<LogicalResult()>,
+                                         llvm::function_ref<void()>)>
+                                         dispatch) -> LogicalResult {
       auto addCarrier = [&] {
         Block *block = addBlock();
         for (Value operand : continuationOperands)
@@ -893,11 +932,17 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       Block *wait = addCarrier();
       Block *check = addCarrier();
       Block *enabled = addCarrier();
-      dispatch([&] { emitZeroWait(check, continuationOperands, checkRegion); },
-               [&] {
-                 cf::BranchOp::create(builder, location, wait,
-                                      continuationOperands);
-               });
+      if (failed(dispatch(
+              [&] {
+                return emitPendingBlockEventWait(handle, edge, event,
+                                                 checkRegion, check,
+                                                 continuationOperands);
+              },
+              [&] {
+                cf::BranchOp::create(builder, location, wait,
+                                     continuationOperands);
+              })))
+        return failure();
       setCurrent(wait);
       emitDirect(handle, edge, check, wait->getArguments(), checkRegion);
       setCurrent(check);
@@ -963,11 +1008,12 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       // The monitor of the block triggers its event before the samples of the
       // block are published.
       if (proceduralEventControl && !globalClockEvent)
-        return emitCheckedBlockEvent(
-            *handle, sim::EdgeKind::Change,
-            [](llvm::function_ref<void()>, llvm::function_ref<void()> next) {
-              next();
-            });
+        return emitCheckedBlockEvent(*handle, sim::EdgeKind::Change,
+                                     [](llvm::function_ref<LogicalResult()>,
+                                        llvm::function_ref<void()> next) {
+                                       next();
+                                       return success();
+                                     });
       FailureOr<Value> primary = bindEventPrimary(*handle, event);
       FailureOr<Value> condition =
           virtualClockingBlockEvent
@@ -1060,9 +1106,10 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     // and wakes a process that executed @(cb) before then. A module procedure
     // woken on every path by that clocking event itself runs before then, so
     // this time step's block event is still to come: it waits for that one,
-    // for zero time, not for the next edge. When every path comes after the
-    // block event it waits for the next edge; otherwise the runtime tells, as
-    // in a task, which may run in the Reactive region of a program (24.3.1).
+    // not for the next edge, unless it is suspended across it (9.7). When every
+    // path comes after the block event it waits for the next edge; otherwise
+    // the runtime tells, as in a task, which may run in the Reactive region of
+    // a program (24.3.1).
     bool waitsForBlockEvent = proceduralEventControl && clockingBlockEvent &&
                               !globalClockEvent && isProcedureHome(function) &&
                               !isa<sim::EventType>((*handle).getType());
@@ -1090,8 +1137,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                   clockingEventPathAttrName));
     // Branch to the pending block event of this time step, waited for by
     // `waitPending`, or else to what `waitNext` emits.
-    auto emitBlockEventDispatch = [&](llvm::function_ref<void()> waitPending,
-                                      llvm::function_ref<void()> waitNext) {
+    auto emitBlockEventDispatch =
+        [&](llvm::function_ref<LogicalResult()> waitPending,
+            llvm::function_ref<void()> waitNext) -> LogicalResult {
       if (blockEventPending)
         return waitPending();
       if (trackedBlockClock) {
@@ -1103,10 +1151,12 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         cf::CondBranchOp::create(builder, location, pending, pendingBlock,
                                  ValueRange{}, nextBlock, ValueRange{});
         setCurrent(pendingBlock);
-        waitPending();
+        if (failed(waitPending()))
+          return failure();
         setCurrent(nextBlock);
       }
       waitNext();
+      return success();
     };
     if (virtualClockingBlockEvent && virtualClockingIff) {
       SmallVector<Operation *> clockingChildren =
@@ -1206,17 +1256,19 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     if (!event.getHasIff()) {
       sim::EventRegionAttr resume =
           clockingBlockEvent ? clockingResume() : sim::EventRegionAttr{};
-      if (clockingBlockEvent)
-        emitBlockEventDispatch(
-            [&] {
-              emitZeroWait(continuation, continuationOperands,
-                           clockingResume());
-            },
-            [&] {
-              emitDirect(*handle, edge, continuation, continuationOperands,
-                         resume);
-            });
-      else
+      if (clockingBlockEvent) {
+        if (failed(emitBlockEventDispatch(
+                [&] {
+                  return emitPendingBlockEventWait(
+                      *handle, edge, event, sim::EventRegionAttr{},
+                      continuation, continuationOperands);
+                },
+                [&] {
+                  emitDirect(*handle, edge, continuation, continuationOperands,
+                             resume);
+                })))
+          return failure();
+      } else
         emitDirect(*handle, edge, continuation, continuationOperands, resume);
       if (clockingBlockEvent)
         recordClockingOccurrence(*handle, edge);
@@ -1902,17 +1954,15 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
     primaryObserver = *primary;
     conditionObserver = *condition;
   }
-  // Wait for zero time and resume after the Observed region, where this
-  // time step's clocking block event is still to come.
-  auto emitPendingWait = [&](OpBuilder &waitBuilder, Block *successor,
-                             ValueRange operands) {
-    Value zero = sim::SimTimeConstantOp::create(
-        waitBuilder, location, sim::TimeType::get(function.getContext()),
-        waitBuilder.getI64IntegerAttr(0));
-    sim::SimSuspendDelayOp::create(waitBuilder, location, zero,
-                                   schedule::TimingSiteAttr{}, operands,
-                                   schedule::ContinuationSiteAttr{},
-                                   getPostObservedResume(function), successor);
+  // Wait at the end of `from` for this time step's clocking block event, which
+  // is still to come in the Observed region.
+  auto emitPendingWait = [&](Block *from, Block *successor,
+                             ValueRange operands) -> LogicalResult {
+    OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToEnd(from);
+    return emitPendingBlockEventWait(*clock, clockingEdge, control,
+                                     sim::EventRegionAttr{}, successor,
+                                     operands);
   };
   // Emit a ##0 at the end of `from`. Every path reaches the continuation
   // after the clocking block event of this time step.
@@ -1923,10 +1973,8 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
                            continuationOperands);
       return success();
     }
-    if (plainWake) {
-      emitPendingWait(zeroBuilder, continuation, continuationOperands);
-      return success();
-    }
+    if (plainWake)
+      return emitPendingWait(from, continuation, continuationOperands);
     if (trackedClock) {
       Block *pendingBlock = addBlock();
       Block *settled = addBlock();
@@ -1936,8 +1984,9 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
           trackedClock->descriptors);
       cf::CondBranchOp::create(zeroBuilder, location, pending, pendingBlock,
                                ValueRange{}, settled, ValueRange{});
-      OpBuilder pendingBuilder = OpBuilder::atBlockEnd(pendingBlock);
-      emitPendingWait(pendingBuilder, continuation, continuationOperands);
+      if (failed(emitPendingWait(pendingBlock, continuation,
+                                 continuationOperands)))
+        return failure();
       OpBuilder settledBuilder = OpBuilder::atBlockEnd(settled);
       Value occurred = sim::SimClockingOutputCurrentOp::create(
           settledBuilder, location, *clock, clockingEdge, trackedClock->width,
@@ -1979,10 +2028,9 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
                             ValueRange operands) -> LogicalResult {
     if (blockEventOccurred || (!plainWake && !trackedClock))
       return emitClockWait(firstBuilder, successor, operands);
-    if (plainWake) {
-      emitPendingWait(firstBuilder, successor, operands);
-      return success();
-    }
+    if (plainWake)
+      return emitPendingWait(firstBuilder.getInsertionBlock(), successor,
+                             operands);
     Block *pendingBlock = addBlock();
     Block *next = addBlock();
     Value pending = sim::SimClockingBlockEventPendingOp::create(
@@ -1990,8 +2038,8 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
         trackedClock->descriptors);
     cf::CondBranchOp::create(firstBuilder, location, pending, pendingBlock,
                              ValueRange{}, next, ValueRange{});
-    OpBuilder pendingBuilder = OpBuilder::atBlockEnd(pendingBlock);
-    emitPendingWait(pendingBuilder, successor, operands);
+    if (failed(emitPendingWait(pendingBlock, successor, operands)))
+      return failure();
     OpBuilder nextBuilder = OpBuilder::atBlockEnd(next);
     return emitClockWait(nextBuilder, successor, operands);
   };
