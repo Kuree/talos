@@ -513,6 +513,7 @@ private:
 /// one that gave up.
 class ExhaustedRelations {
 public:
+  bool empty() const { return entries.empty(); }
   bool contains(const LocalRelation &local, uint64_t hash,
                 const std::vector<bool> &kept, const SolverWork &work) const {
     return std::any_of(entries.begin(), entries.end(), [&](const Entry &entry) {
@@ -981,6 +982,37 @@ public:
     return tryAssignments(local, before, {1, 2, 3, 4}).empty()
                ? SamplerResult::Exhausted
                : SamplerResult::Satisfiable;
+  }
+
+  /// Whether the whole diagram of `relation`, to which preferences are added,
+  /// exceeded the solver limit in an earlier call.
+  bool exceedsLimit(ID relation) {
+    if (relation <= 1 || exhaustedRelations().empty())
+      return false;
+    LocalRelation local(circuit, relation, scratch);
+    return local.valid &&
+           exhaustedRelations().contains(local, local.hash(), {}, work);
+  }
+  void rememberExceeding(ID relation, const SolverWork &before) {
+    LocalRelation local(circuit, relation, scratch);
+    if (local.valid)
+      exhaustedRelations().remember(local, local.hash(), {}, before);
+  }
+
+  /// Whether `relation`, a part of the constraints, has a solution, after the
+  /// diagram of a relation that contains it exceeded the solver limit in work
+  /// that began as `before`.
+  SamplerResult existsAfter(ID relation, const SolverWork &before) {
+    work.resume(before, laterSteps);
+    if (relation <= 1)
+      return relation ? SamplerResult::Satisfiable
+                      : SamplerResult::Unsatisfiable;
+    LocalRelation local(circuit, relation, scratch);
+    if (!local.valid)
+      return SamplerResult::Invalid;
+    return exists(local, [&](ModelCounter &counter) {
+      return counter.build(local.root);
+    });
   }
 
   /// The gates that the trials for one relation evaluate, and the steps that a
@@ -2996,19 +3028,50 @@ samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
         hard = circuit.conjunction(hard, parts[index]);
       }
     std::unordered_map<size_t, ModelCounter> relations;
+    // The components whose diagram exceeds the solver limit. Each of their
+    // preferences is decided by itself: one that fixes inputs often leaves a
+    // relation that is easy to solve, and trials find solutions of others.
+    std::set<size_t> tried;
+    std::unordered_map<size_t, std::vector<ID>> acceptedSoft;
     for (size_t index = preferences.size(); index-- != 0;) {
       const Preference &preference = preferences[index];
       bool retained = preference.predicate != 0;
       if (softComponents[index] != InputPartition::none) {
         size_t component = partition.find(softComponents[index]);
-        auto [relation, created] =
-            relations.try_emplace(component, circuit, booleanBits, &work);
-        auto hard = componentHard.find(component);
-        if ((created && !relation->second.build(
-                            hard == componentHard.end() ? 1 : hard->second)) ||
-            !relation->second.conjoinIfSatisfiable(preference.predicate,
-                                                   retained))
-          return SamplerResult::Invalid;
+        ID &hard = componentHard.try_emplace(component, 1).first->second;
+        SolverWork before = work;
+        if (!relations.count(component) && !tried.count(component) &&
+            f.exceedsLimit(hard))
+          tried.insert(component);
+        if (!tried.count(component)) {
+          auto [relation, created] =
+              relations.try_emplace(component, circuit, booleanBits, &work);
+          bool built = !created || relation->second.build(hard);
+          if (created && work.exhausted())
+            f.rememberExceeding(hard, before);
+          built = built && relation->second.conjoinIfSatisfiable(
+                               preference.predicate, retained);
+          if (work.exhausted()) {
+            relations.erase(component);
+            tried.insert(component);
+          } else if (!built) {
+            return SamplerResult::Invalid;
+          }
+        }
+        std::vector<ID> &accepted = acceptedSoft[component];
+        if (tried.count(component)) {
+          for (ID predicate : accepted)
+            hard = circuit.conjunction(hard, predicate);
+          accepted.clear();
+          SamplerResult status = f.existsAfter(
+              circuit.conjunction(hard, preference.predicate), before);
+          if (status != SamplerResult::Satisfiable &&
+              status != SamplerResult::Unsatisfiable)
+            return status;
+          retained = status == SamplerResult::Satisfiable;
+        }
+        if (retained)
+          accepted.push_back(preference.predicate);
       }
       if (retained) {
         f.require(preference.predicate);
