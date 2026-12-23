@@ -26,14 +26,9 @@ using talos::runtime::implicitNetStrength;
 using talos::runtime::strengthBit;
 using talos::runtime::strengthCount;
 
-// IEEE 1800-2017 28.13 and 28.14: a nonresistive bidirectional pass switch
-// limits supply to strong, while a resistive switch applies Table 28-8. Apply
-// the transfer pointwise because an ambiguous value is represented as a range
-// on the signed strength scale.
-static uint16_t propagateThroughPass(uint16_t strengths,
-                                     uint8_t resistiveEdges) {
-  // Table 28-8. Four resistive crossings are enough to reach the fixed small
-  // strength for every non-high-impedance input.
+// The strength level that remains of `level` behind one pass device.
+static int reduceThroughPass(int level, bool resistive) {
+  // Table 28-8.
   static constexpr std::array<int, 8> resistiveReduction = {
       0, // high impedance
       1, // small capacitor -> small capacitor
@@ -44,18 +39,27 @@ static uint16_t propagateThroughPass(uint16_t strengths,
       5, // strong drive -> pull drive
       5, // supply drive -> pull drive
   };
+  return resistive ? resistiveReduction[level] : std::min(level, 6);
+}
+
+// IEEE 1800-2017 28.13 and 28.14: a nonresistive bidirectional pass switch
+// limits supply to strong, while a resistive switch applies Table 28-8. Apply
+// the transfer pointwise because an ambiguous value is represented as a range
+// on the signed strength scale.
+static uint16_t propagateThroughPass(uint16_t strengths,
+                                     uint8_t resistiveEdges) {
+  // Four resistive crossings are enough to reach the fixed small strength for
+  // every non-high-impedance input.
   uint16_t propagated = 0;
   for (int strength = -7; strength <= 7; ++strength) {
     if ((strengths & strengthBit(strength)) == 0)
       continue;
     int sign = strength < 0 ? -1 : 1;
     int magnitude = std::abs(strength);
-    if (resistiveEdges == 0) {
-      magnitude = std::min(magnitude, 6);
-    } else {
-      for (uint8_t edge = 0; edge != resistiveEdges; ++edge)
-        magnitude = resistiveReduction[magnitude];
-    }
+    if (resistiveEdges == 0)
+      magnitude = reduceThroughPass(magnitude, false);
+    for (uint8_t edge = 0; edge != resistiveEdges; ++edge)
+      magnitude = reduceThroughPass(magnitude, true);
     propagated |= strengthBit(sign * magnitude);
   }
   return propagated;
@@ -150,6 +154,23 @@ static bool rebuildPassComponent(NetPassComponent &component) {
         component.reductions);
   close(component.possibleNonresistive, component.possibleResistive,
         component.possibleReductions);
+  component.incoming.assign(count, {});
+  for (size_t target = 0; target != count; ++target)
+    for (size_t source = 0; source != count; ++source) {
+      size_t slot = target * count + source;
+      auto direct = [&](const std::vector<uint32_t> &nonresistive,
+                        const std::vector<uint32_t> &resistive) -> uint8_t {
+        return nonresistive[slot] != 0 ? 0 : resistive[slot] != 0 ? 1 : 5;
+      };
+      uint8_t possible =
+          direct(component.possibleNonresistive, component.possibleResistive);
+      if (target != source && possible != 5)
+        component.incoming[target].push_back(
+            {static_cast<uint32_t>(source),
+             direct(component.definiteNonresistive,
+                    component.definiteResistive),
+             possible});
+    }
   component.reachableSources.assign(count, {});
   for (size_t target = 0; target != count; ++target)
     for (size_t source = 0; source != count; ++source) {
@@ -483,6 +504,18 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
   }
   cache.resolutionByRoot.assign(std::move(components), bitByIndex,
                                 std::move(rootResolution));
+  for (auto &[component, passComponent] : cache.passComponents) {
+    const std::vector<uint64_t> &roots = passComponent.roots;
+    auto isWired = [&](uint64_t root) {
+      uint8_t resolution = cache.resolutionByRoot.at(root);
+      return resolution == 3 || resolution == 4;
+    };
+    auto isResistive = [](uint32_t devices) { return devices != 0; };
+    passComponent.resolvesPerNet =
+        std::any_of(roots.begin(), roots.end(), isWired) ||
+        std::any_of(passComponent.possibleResistive.begin(),
+                    passComponent.possibleResistive.end(), isResistive);
+  }
   context->netAliases = std::move(cache);
   return &context->netAliases;
 }
@@ -899,6 +932,144 @@ static uint16_t storedChargeStrengths(bool value, bool unknown,
   return stored;
 }
 
+// Resolves one net of a network of pass devices. A pass device passes the
+// resolved value of the net at its input (IEEE 1800-2023 28.8, 28.13, 28.14),
+// so a drive that a stronger one dominates there does not reach the output,
+// even if both have the same strength behind the device: supply and strong
+// drives are both strong behind a tran and pull behind an rtran.
+//
+// The strengths of a net are a range (28.12.2). It extends to the strongest
+// possible 0 and 1, and its known drives dominate every level below the
+// strongest of them (28.12.3). No device makes a value stronger, so the levels
+// of all nets settle from supply downwards.
+class PassNetworkResolver {
+public:
+  PassNetworkResolver(const NetPassComponent &component, size_t target)
+      : sources(component.reachableSources[target]), nets(sources.size()) {
+    // The sources of a net include those of each net that conducts into it.
+    for (size_t index = 0; index != sources.size(); ++index)
+      for (const NetPassComponent::ReachableSource &edge :
+           component.incoming[sources[index].index])
+        nets[localIndex(edge.index)].outgoing.push_back(
+            {static_cast<uint32_t>(index), edge.definiteReduction,
+             edge.possibleReduction});
+  }
+
+  void setResolution(size_t net, uint8_t resolution) {
+    nets[net].resolution = resolution;
+    wiredAnd |= resolution == 3;
+    wiredOr |= resolution == 4;
+  }
+
+  void addDrive(size_t net, uint16_t strengths) {
+    bool possible[2] = {(strengths & 0x007f) != 0, (strengths & 0x7f00) != 0};
+    bool known =
+        (strengths & strengthBit(0)) == 0 && possible[0] != possible[1];
+    for (int value = 0; value != 2; ++value) {
+      if (!possible[value])
+        continue;
+      int lowest = 0, highest = 0;
+      for (int level = 7; level != 0; --level)
+        if ((strengths & strengthBit(value ? level : -level)) != 0) {
+          highest = std::max(highest, level);
+          lowest = level;
+        }
+      push(highest, possibleKind(value), net);
+      if (known)
+        push(lowest, knownKind(value), net);
+    }
+  }
+
+  uint16_t resolve(size_t target) {
+    // Wired logic decides between known drives of one level (28.12.4), so
+    // those with the winning value settle first.
+    std::array<unsigned, 4> order = {knownKind(0), knownKind(1),
+                                     possibleKind(0), possibleKind(1)};
+    if (wiredOr)
+      std::swap(order[0], order[1]);
+    for (int level = 7; level != 0; --level)
+      for (unsigned kind : order) {
+        std::vector<uint32_t> &queue = queues[level][kind];
+        for (size_t next = 0; next != queue.size(); ++next)
+          settle(queue[next], level, kind);
+      }
+    const Net &net = nets[target];
+    int zero = net.possible[0], one = net.possible[1];
+    if (net.resolution == 3 && one == net.known[0])
+      one = 0;
+    if (net.resolution == 4 && zero == net.known[1])
+      zero = 0;
+    int first = zero ? -zero : net.known[1];
+    int last = one ? one : -net.known[0];
+    uint16_t strengths = 0;
+    for (int strength = first; strength <= last; ++strength)
+      strengths |= strengthBit(strength);
+    return strengths;
+  }
+
+private:
+  struct Edge {
+    uint32_t net;
+    uint8_t definiteReduction;
+    uint8_t possibleReduction;
+  };
+  struct Net {
+    std::vector<Edge> outgoing;
+    uint8_t resolution = 0;
+    // The strongest possible and known drive of each value.
+    std::array<int, 2> possible = {0, 0};
+    std::array<int, 2> known = {0, 0};
+  };
+
+  static unsigned knownKind(int value) { return value; }
+  static unsigned possibleKind(int value) { return 2 + value; }
+
+  size_t localIndex(uint32_t root) const {
+    return std::lower_bound(
+               sources.begin(), sources.end(), root,
+               [](const NetPassComponent::ReachableSource &source,
+                  uint32_t index) { return source.index < index; }) -
+           sources.begin();
+  }
+
+  void push(int level, unsigned kind, size_t net) {
+    if (level != 0)
+      queues[level][kind].push_back(static_cast<uint32_t>(net));
+  }
+
+  void settle(uint32_t index, int level, unsigned kind) {
+    Net &net = nets[index];
+    int value = kind & 1;
+    bool known = kind < 2;
+    if (std::max(net.known[0], net.known[1]) > level ||
+        (known ? net.known : net.possible)[value] != 0)
+      return;
+    // With both kinds of wired nets in one network, neither goes first.
+    if (wiredAnd != wiredOr && net.known[!value] == level &&
+        net.resolution == (value ? 3 : 4))
+      return;
+    if (known)
+      net.known[value] = level;
+    bool possible = net.possible[value] == 0;
+    if (possible)
+      net.possible[value] = level;
+    for (const Edge &edge : net.outgoing) {
+      if (possible)
+        push(reduceThroughPass(level, edge.possibleReduction != 0),
+             possibleKind(value), edge.net);
+      if (known && edge.definiteReduction != 5)
+        push(reduceThroughPass(level, edge.definiteReduction != 0),
+             knownKind(value), edge.net);
+    }
+  }
+
+  const std::vector<NetPassComponent::ReachableSource> &sources;
+  std::vector<Net> nets;
+  std::array<std::array<std::vector<uint32_t>, 4>, 8> queues;
+  bool wiredAnd = false;
+  bool wiredOr = false;
+};
+
 // `query` reads a mirror driver's contribution from its net bit: native drives
 // leave that slot stale. Queries are the strength format (IEEE 1800-2023
 // 21.2.1.4), VPI strength values and delayed MOS sources; resolution after a
@@ -925,11 +1096,8 @@ static bool computeResolvedStrengths(const NetAliasCache &cache,
       drivenOne |= symbol.value;
     }
   };
-  auto accumulateRoot = [&](uint64_t sourceRoot, uint8_t resistiveEdges,
-                            uint8_t possibleResistiveEdges) {
-    if (possibleResistiveEdges == 5)
-      return true;
-    bool remote = sourceRoot != root;
+  // Calls `add` with the strengths of each drive of `sourceRoot` itself.
+  auto forEachDrive = [&](uint64_t sourceRoot, auto &&add) {
     auto sourceMembers = cache.members.find(sourceRoot);
     if (sourceMembers == cache.members.end())
       return false;
@@ -941,39 +1109,18 @@ static bool computeResolvedStrengths(const NetAliasCache &cache,
                                (uint64_t{1} << (member % 64))) != 0;
                      });
     if (forcedMember != sourceMembers->second.end()) {
-      uint16_t strengths = driverStrengths(stateBit(false, *forcedMember),
-                                           stateBit(true, *forcedMember), 7, 7);
-      if (remote)
-        strengths = propagateFromRemote(strengths, resistiveEdges,
-                                        possibleResistiveEdges);
-      noteDrive(strengths, resistiveEdges != 5);
-      resolvedStrengths =
-          combineStrengthRanges(resolvedStrengths, strengths, resolution);
+      add(driverStrengths(stateBit(false, *forcedMember),
+                          stateBit(true, *forcedMember), 7, 7));
       return true;
     }
-    uint16_t implicit =
-        implicitNetStrength(cache.resolutionByRoot.at(sourceRoot));
-    if (remote)
-      implicit =
-          propagateFromRemote(implicit, resistiveEdges, possibleResistiveEdges);
-    noteDrive(implicit, resistiveEdges != 5);
-    resolvedStrengths =
-        combineStrengthRanges(resolvedStrengths, implicit, resolution);
+    add(implicitNetStrength(cache.resolutionByRoot.at(sourceRoot)));
     auto componentDrivers = cache.driverBits.find(sourceRoot);
     if (componentDrivers != cache.driverBits.end())
       for (const NetDriverBit &driver : componentDrivers->second) {
         uint64_t offset =
             query && driver.mirrorsNet ? driver.netOffset : driver.valueOffset;
-        bool driverValue = stateBit(false, offset);
-        bool driverUnknown = stateBit(true, offset);
-        uint16_t strengths = driverStrengths(
-            driverValue, driverUnknown, driver.strength0, driver.strength1);
-        if (remote)
-          strengths = propagateFromRemote(strengths, resistiveEdges,
-                                          possibleResistiveEdges);
-        noteDrive(strengths, resistiveEdges != 5);
-        resolvedStrengths =
-            combineStrengthRanges(resolvedStrengths, strengths, resolution);
+        add(driverStrengths(stateBit(false, offset), stateBit(true, offset),
+                            driver.strength0, driver.strength1));
       }
     auto delayed = cache.delayedMosByDestination.find(sourceRoot);
     if (delayed != cache.delayedMosByDestination.end())
@@ -981,15 +1128,24 @@ static bool computeResolvedStrengths(const NetAliasCache &cache,
         auto contribution = context->delayedMosContributions.find(edge);
         if (contribution == context->delayedMosContributions.end())
           return false;
-        uint16_t strengths = contribution->second;
-        if (remote)
-          strengths = propagateFromRemote(strengths, resistiveEdges,
-                                          possibleResistiveEdges);
-        noteDrive(strengths, resistiveEdges != 5);
-        resolvedStrengths =
-            combineStrengthRanges(resolvedStrengths, strengths, resolution);
+        add(contribution->second);
       }
     return true;
+  };
+  bool hasSupplyDrive = false;
+  auto accumulateRoot = [&](uint64_t sourceRoot, uint8_t resistiveEdges,
+                            uint8_t possibleResistiveEdges) {
+    if (possibleResistiveEdges == 5)
+      return true;
+    return forEachDrive(sourceRoot, [&](uint16_t strengths) {
+      hasSupplyDrive |= (strengths & (strengthBit(-7) | strengthBit(7))) != 0;
+      if (sourceRoot != root)
+        strengths = propagateFromRemote(strengths, resistiveEdges,
+                                        possibleResistiveEdges);
+      noteDrive(strengths, resistiveEdges != 5);
+      resolvedStrengths =
+          combineStrengthRanges(resolvedStrengths, strengths, resolution);
+    });
   };
   if (component != cache.passComponentByRoot.end()) {
     const NetPassComponent &passComponent =
@@ -1000,7 +1156,8 @@ static bool computeResolvedStrengths(const NetAliasCache &cache,
         passComponent.reductions.size() != roots.size() * roots.size() ||
         passComponent.possibleReductions.size() !=
             roots.size() * roots.size() ||
-        passComponent.reachableSources.size() != roots.size())
+        passComponent.reachableSources.size() != roots.size() ||
+        passComponent.incoming.size() != roots.size())
       return false;
     size_t targetIndex = static_cast<size_t>(target - roots.begin());
     for (const NetPassComponent::ReachableSource &source :
@@ -1009,6 +1166,32 @@ static bool computeResolvedStrengths(const NetAliasCache &cache,
           !accumulateRoot(roots[source.index], source.definiteReduction,
                           source.possibleReduction))
         return false;
+    // Without a supply drive or resistive device every strength passes
+    // unchanged, and combining all drives at the target dominates alike. That
+    // fails behind a device with an unknown control: a drive that dominates in
+    // front of it is only a possible one behind it.
+    const auto &sources = passComponent.reachableSources[targetIndex];
+    bool mayConduct = std::any_of(
+        sources.begin(), sources.end(),
+        [](const NetPassComponent::ReachableSource &source) {
+          return source.definiteReduction == 5 && source.possibleReduction != 5;
+        });
+    if ((hasSupplyDrive || mayConduct || passComponent.resolvesPerNet) &&
+        sources.size() > 1) {
+      PassNetworkResolver network(passComponent, targetIndex);
+      size_t local = 0;
+      for (size_t index = 0; index != sources.size(); ++index) {
+        uint64_t source = roots[sources[index].index];
+        if (source == root)
+          local = index;
+        network.setResolution(index, cache.resolutionByRoot.at(source));
+        if (!forEachDrive(source, [&](uint16_t strengths) {
+              network.addDrive(index, strengths);
+            }))
+          return false;
+      }
+      resolvedStrengths = network.resolve(local);
+    }
   } else if (!accumulateRoot(root, 0, 0)) {
     return false;
   }

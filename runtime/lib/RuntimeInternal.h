@@ -2100,6 +2100,10 @@ struct NetPassComponent {
   // sources. This matters for a common MOS fanout: N one-way outputs share a
   // source, but each output has only two contributing roots rather than N.
   std::vector<std::vector<ReachableSource>> reachableSources;
+  // The devices that conduct into each root, and whether every root has to be
+  // resolved before its value passes on even without a supply drive.
+  std::vector<std::vector<ReachableSource>> incoming;
+  bool resolvesPerNet = false;
 };
 
 struct DynamicNetDelays {
