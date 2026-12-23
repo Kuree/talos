@@ -182,10 +182,14 @@ Encoder::encodeSuspensionOperation(FunctionPlan &plan, Operation *operation) {
   }
   if (auto suspend = dyn_cast<sim::SimSuspendEventOp>(operation)) {
     uint32_t edge = TALOS_RT_WAIT_EDGE_NONE;
-    return encodeWait(plan, suspend.getOperation(),
-                      suspend.getContinuationOperands(), TALOS_RT_SUSPEND_EVENT,
-                      TALOS_RT_WAIT_FLAGS_NONE, ArrayRef<uint32_t>(&edge, 1),
-                      {suspend.getEvent()});
+    return encodeWait(
+        plan, suspend.getOperation(), suspend.getContinuationOperands(),
+        TALOS_RT_SUSPEND_EVENT,
+        ::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
+            operation)
+            ? TALOS_RT_WAIT_CONDITION
+            : TALOS_RT_WAIT_FLAGS_NONE,
+        ArrayRef<uint32_t>(&edge, 1), {suspend.getEvent()});
   }
   if (auto suspend = dyn_cast<sim::SimSuspendEventOrderOp>(operation)) {
     SmallVector<uint32_t> edges(suspend.getEvents().size(),

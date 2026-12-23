@@ -447,6 +447,10 @@ def PreArmingNba : ScheduleField<"PreArmingNba", "schedule.pre_arming_nba", "::m
 def ConcurrentAbort : ScheduleField<"ConcurrentAbort", "schedule.concurrent_abort", "::mlir::UnitAttr">;
 def ConcurrentCancelLevelTrue : ScheduleField<"ConcurrentCancelLevelTrue", "schedule.concurrent_cancel_level_true", "::mlir::UnitAttr">;
 def ConcurrentAbortLevelTrue : ScheduleField<"ConcurrentAbortLevelTrue", "schedule.concurrent_abort_level_true", "::mlir::UnitAttr">;
+// A process wait for a condition that stays met, not for an event: a process
+// resumed after it was suspended in the wait goes on if the condition is met
+// then (IEEE 1800-2023 9.7).
+def ConditionWait : ScheduleField<"ConditionWait", "schedule.condition_wait", "::mlir::UnitAttr">;
 def EventPrimary : ScheduleField<"EventPrimary", "schedule.event_primary", "::mlir::UnitAttr">;
 def ObserverWidth : ScheduleField<"ObserverWidth", "schedule.observer_width", "::mlir::IntegerAttr">;
 def ObserverFourState : ScheduleField<"ObserverFourState", "schedule.observer_four_state", "::mlir::BoolAttr">;

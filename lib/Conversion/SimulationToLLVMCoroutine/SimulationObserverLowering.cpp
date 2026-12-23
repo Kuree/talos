@@ -325,6 +325,12 @@ LogicalResult serializeComputedObserverRecord(
           ::talos::schedule::Field::ConcurrentCancelLevelTrue>(operation) ||
       ::talos::schedule::has<
           ::talos::schedule::Field::ConcurrentAbortLevelTrue>(operation);
+  uint32_t clauseFlags =
+      (levelTrue ? TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE : 0) |
+      (::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
+           operation)
+           ? TALOS_RT_COMPUTED_CLAUSE_CONDITION
+           : 0);
 
   for (uint32_t index = 0; index != primaryCount; ++index) {
     uint64_t clause =
@@ -340,7 +346,7 @@ LogicalResult serializeComputedObserverRecord(
              ::talos::schedule::has<::talos::schedule::Field::EventPrimary>(
                  bindings[index])
                  ? TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY
-                 : (levelTrue ? TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE : 0));
+                 : clauseFlags);
   }
   for (uint32_t limb = 0; limb != previousLimbs * 2; ++limb)
     storeI64(previousValueOffset + uint64_t{limb} * 8, 0);

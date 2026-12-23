@@ -2301,10 +2301,12 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
     if (failed(observer))
       return failure();
     SmallVector<Value> values{*observer, *condition};
-    sim::SimSuspendObserveOp::create(
+    auto suspend = sim::SimSuspendObserveOp::create(
         builder, location, values, 0, ArrayRef<int32_t>{0},
         ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
         sim::EventRegionAttr{}, bodyBlock);
+    ::talos::schedule::set<::talos::schedule::Field::ConditionWait>(
+        suspend, builder.getUnitAttr());
     setCurrent(bodyBlock);
     return lowerStatement(children[1]);
   }

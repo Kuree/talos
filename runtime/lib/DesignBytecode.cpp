@@ -6953,10 +6953,21 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
           ScheduledProcess *found = findScheduledProcess(context, nativeToken);
           if (!found || !found->instance)
             return TALOS_RT_INVALID_HANDLE;
-          if (kind == TALOS_RT_PROCESS_CONTROL_RESUME &&
-              found->explicitlySuspended)
-            talos_rt_resensitize_process_unlocked(context, *found);
+          bool resumed = kind == TALOS_RT_PROCESS_CONTROL_RESUME &&
+                         found->explicitlySuspended;
           found->explicitlySuspended = kind == TALOS_RT_PROCESS_CONTROL_SUSPEND;
+          if (resumed && found->suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
+            if (!talos_rt_resensitize_native_computed_wait_unlocked(
+                    context, nativeToken))
+              return context->schedulerStatus != TALOS_RT_OK
+                         ? context->schedulerStatus
+                         : TALOS_RT_INVALID_FRAME;
+            // The evaluation may have ended it.
+            found = findScheduledProcess(context, nativeToken);
+            if (!found || !found->instance)
+              return TALOS_RT_OK;
+          } else if (resumed)
+            talos_rt_resensitize_process_unlocked(context, *found);
           if (found->phase == 0 &&
               found->suspendKind == TALOS_RT_SUSPEND_DELAY &&
               (found->explicitlySuspended ||
@@ -6981,10 +6992,18 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
               context->scheduledDesignTasks[indexed->second];
           if (task.terminated || task.id != logicalProcess)
             return TALOS_RT_INVALID_HANDLE;
-          if (kind == TALOS_RT_PROCESS_CONTROL_RESUME &&
-              task.explicitlySuspended)
-            talos_rt_resensitize_design_task_unlocked(context, task);
+          bool resumed = kind == TALOS_RT_PROCESS_CONTROL_RESUME &&
+                         task.explicitlySuspended;
           task.explicitlySuspended = kind == TALOS_RT_PROCESS_CONTROL_SUSPEND;
+          if (resumed && task.suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
+            // The evaluation may end the task.
+            if (!talos_rt_resensitize_design_computed_wait_unlocked(
+                    context, logicalProcess))
+              return context->schedulerStatus != TALOS_RT_OK
+                         ? context->schedulerStatus
+                         : TALOS_RT_INVALID_FRAME;
+          } else if (resumed)
+            talos_rt_resensitize_design_task_unlocked(context, task);
           context->designPollCandidates.insert(logicalProcess);
         }
         if (++context->schedulerEpoch == 0)
@@ -9156,7 +9175,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                      TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE |
                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
-                     TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS)) == 0 &&
+                     TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS |
+                     TALOS_RT_WAIT_CONDITION)) == 0 &&
                       (!suppressActiveSelf ||
                        (signalWait &&
                         (behaviorFlags == 0 ||
@@ -9164,6 +9184,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                       (behaviorFlags == TALOS_RT_WAIT_FLAGS_NONE ||
                        (action.suspend_kind == TALOS_RT_SUSPEND_JOIN &&
                         behaviorFlags <= 1) ||
+                       (action.suspend_kind == TALOS_RT_SUSPEND_EVENT &&
+                        behaviorFlags == TALOS_RT_WAIT_CONDITION) ||
                        (action.suspend_kind == TALOS_RT_SUSPEND_CHANGE &&
                         behaviorFlags == TALOS_RT_WAIT_LEVEL_TRUE) ||
                        (action.suspend_kind == TALOS_RT_SUSPEND_EDGE &&

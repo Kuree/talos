@@ -189,6 +189,12 @@ LogicalResult Encoder::encodeObserverWait(FunctionPlan &plan,
           ::talos::schedule::Field::ConcurrentCancelLevelTrue>(operation) ||
       ::talos::schedule::has<
           ::talos::schedule::Field::ConcurrentAbortLevelTrue>(operation);
+  uint32_t clauseFlags =
+      (levelTrue ? TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE : 0) |
+      (::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
+           operation)
+           ? TALOS_RT_COMPUTED_CLAUSE_CONDITION
+           : 0);
   for (uint32_t index = 0; index != primaryCount; ++index) {
     uint64_t clause =
         clausesOffset + uint64_t{index} * sizeof(talos_rt_computed_clause_v1);
@@ -202,7 +208,7 @@ LogicalResult Encoder::encodeObserverWait(FunctionPlan &plan,
             ::talos::schedule::has<::talos::schedule::Field::EventPrimary>(
                 bindings[index])
                 ? TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY
-                : (levelTrue ? TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE : 0));
+                : clauseFlags);
   }
 
   Layout record{Bits,

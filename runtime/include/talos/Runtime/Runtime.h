@@ -2398,7 +2398,11 @@ enum {
   // condition entry carries the evaluator ID and capture count; existing
   // computed-capture records follow all wait entries. Direct-only waits never
   // set this bit and retain their byte-for-byte frame representation.
-  TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS = UINT32_C(1) << 5
+  TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS = UINT32_C(1) << 5,
+  // An event wait whose event reports a completion that stays true: a trigger
+  // made while the waiter is suspended resumes it once it is resumed (IEEE
+  // 1800-2023 9.7), where an ordinary event wait misses it.
+  TALOS_RT_WAIT_CONDITION = UINT32_C(1) << 6
 };
 typedef uint32_t talos_rt_wait_edge_kind;
 // A macro for the same reason as TALOS_RT_CLASS_BITSTREAM_NO_BYTECODE.
@@ -2458,6 +2462,9 @@ typedef struct talos_rt_wait_entry_v1 {
 #define TALOS_RT_OBSERVER_CONDITION_NONE UINT32_MAX
 #define TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY (UINT32_C(1) << 0)
 #define TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE (UINT32_C(1) << 1)
+// The clause is the condition of a wait statement (IEEE 1800-2023 9.4.3): a
+// resumed process goes on if it is true then (9.7), whatever it was before.
+#define TALOS_RT_COMPUTED_CLAUSE_CONDITION (UINT32_C(1) << 2)
 // Bits 28-31 of a clause's flags are runtime state of the waiting process;
 // generated code stores them zero.
 

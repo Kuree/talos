@@ -678,8 +678,9 @@ talos_rt_named_event_waiters(talos_rt_context *context, uint64_t eventID,
         const auto *wait =
             reinterpret_cast<const talos_rt_wait_record_v1 *>(bytes);
         if (wait->version != TALOS_RT_VERSION || wait->kind != suspendKind ||
-            wait->flags != 0 || wait->payload != 0 || wait->auxiliary != 0 ||
-            wait->count == 0 ||
+            (wait->flags != 0 && (suspendKind != TALOS_RT_SUSPEND_EVENT ||
+                                  wait->flags != TALOS_RT_WAIT_CONDITION)) ||
+            wait->payload != 0 || wait->auxiliary != 0 || wait->count == 0 ||
             wait->count >
                 (waitSize - sizeof(*wait)) / sizeof(talos_rt_wait_entry_v1))
           return false;
@@ -5213,6 +5214,8 @@ static void resensitizeWait(talos_rt_context *context, Scheduled &scheduled,
       scheduled.signalLatch->triggered = false;
     return;
   case TALOS_RT_SUSPEND_EVENT:
+    if ((wait->flags & TALOS_RT_WAIT_CONDITION) != 0)
+      return;
     scheduled.waitGenerations.clear();
     for (uint32_t index = 0; index != wait->count; ++index) {
       auto event = context->events.find(entries[index].stable_id);

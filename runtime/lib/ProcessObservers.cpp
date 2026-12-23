@@ -286,8 +286,11 @@ bool owesComputedEvaluation(talos_rt_context *context,
 
 // IEEE 1800-2023 9.4.2: before the waiter `token` waits on, it reads the
 // clauses its own evaluations made stale as their previous values, with no
-// occurrence. Marks these reads make are dropped.
-bool resampleStaleClauses(talos_rt_context *context, uint64_t token) {
+// occurrence. Marks these reads make are dropped. `satisfied` reports whether
+// the condition of a wait statement among them is true, `killed` whether a read
+// killed the waiter.
+bool resampleStaleClauses(talos_rt_context *context, uint64_t token,
+                          bool *satisfied = nullptr, bool *killed = nullptr) {
   const uint64_t logical = TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token;
   std::vector<uint64_t> value, unknown;
   ScheduledProcess *process = findScheduledProcess(context, token);
@@ -308,8 +311,8 @@ bool resampleStaleClauses(talos_rt_context *context, uint64_t token) {
     EvaluatingComputedClause mark(context, logical, clauseIndex);
     if (!mark ||
         !evaluateNativeObserver(context, token, wait, clause.primary_observer,
-                                value, unknown))
-      return false;
+                                value, unknown, killed))
+      return killed && *killed;
     process = findScheduledProcess(context, token);
     wait = process && process->instance ? computedWait(*process) : nullptr;
     if (!wait)
@@ -321,6 +324,9 @@ bool resampleStaleClauses(talos_rt_context *context, uint64_t token) {
     (void)computedClauseOccurs(*descriptor, *wait, primary, clause, value,
                                unknown, /*eventTriggered=*/false,
                                /*postponed=*/false);
+    if (satisfied && (clause.flags & TALOS_RT_COMPUTED_CLAUSE_CONDITION) != 0 &&
+        computedConditionHolds(value, unknown))
+      *satisfied = true;
   }
   if (talos_rt_computed_clause_v1 *clauses =
           wait ? computedWaitClauses(*wait) : nullptr)
@@ -998,6 +1004,39 @@ bool talos_rt_evaluate_native_bound_observer_unlocked(
   return evaluateNativeBoundObserver(context, processToken, codeUnitID,
                                      captures, captureCount, value, unknown,
                                      limbCapacity);
+}
+
+bool talos_rt_resensitize_native_computed_wait_unlocked(
+    talos_rt_context *context, uint64_t token) {
+  ScheduledProcess *process = findScheduledProcess(context, token);
+  talos_rt_computed_wait_record_v1 *wait =
+      process && process->instance ? computedWait(*process) : nullptr;
+  if (!wait)
+    return true;
+  process->signalTriggered = false;
+  if (process->signalLatch) {
+    process->signalLatch->triggered = false;
+    process->signalLatch->affected = false;
+    process->signalLatch->armed = true;
+  }
+  forgetOwedEvaluations(*wait);
+  if (talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait))
+    for (uint32_t index = 0; index != wait->clause_count; ++index)
+      clauses[index].flags |= kComputedClauseStale;
+  bool satisfied = false, killed = false;
+  if (!resampleStaleClauses(context, token, &satisfied, &killed))
+    return false;
+  if (!satisfied || killed)
+    return true;
+  process = findScheduledProcess(context, token);
+  if (process && process->instance && computedWait(*process) == wait) {
+    process->signalTriggered = true;
+    context->prioritySignalPending |= process->prioritySignal;
+    if (context->saif)
+      talos_rt_saif_wake_unlocked(context,
+                                  TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token);
+  }
+  return true;
 }
 
 talos_rt_status talos_rt_retest_native_computed_wait_unlocked(

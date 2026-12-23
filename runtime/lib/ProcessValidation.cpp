@@ -519,8 +519,10 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
     break;
   case TALOS_RT_SUSPEND_EVENT:
   case TALOS_RT_SUSPEND_AWAIT:
-    valid = wait->flags == 0 && wait->count == 1 && wait->payload == 0 &&
-            wait->auxiliary == 0 && entriesMatch(false, 0);
+    valid = (wait->flags == 0 || (wait->kind == TALOS_RT_SUSPEND_EVENT &&
+                                  wait->flags == TALOS_RT_WAIT_CONDITION)) &&
+            wait->count == 1 && wait->payload == 0 && wait->auxiliary == 0 &&
+            entriesMatch(false, 0);
     break;
   case TALOS_RT_SUSPEND_EVENT_ORDER:
     valid = wait->flags == 0 && wait->count != 0 && wait->payload == 0 &&
@@ -876,6 +878,7 @@ bool talos_rt_validate_computed_wait_record(
         clause.edge > TALOS_RT_WAIT_EDGE_BOTH ||
         (clause.flags & ~(TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY |
                           TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE |
+                          TALOS_RT_COMPUTED_CLAUSE_CONDITION |
                           talos::runtime::kComputedClauseRuntimeState)) != 0 ||
         ((clause.flags & TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY) != 0 &&
          (clause.flags & TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE) != 0))

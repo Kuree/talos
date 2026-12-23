@@ -5190,6 +5190,14 @@ void talos_rt_resensitize_process_unlocked(talos_rt_context *context,
                                            ScheduledProcess &process);
 void talos_rt_resensitize_design_task_unlocked(talos_rt_context *context,
                                                ScheduledDesignTask &task);
+/// The same for a computed wait, whose expressions it evaluates: this may start
+/// and end processes, or run process control. An event expression's value now
+/// is the one the next change is compared with, and the condition of a wait
+/// statement resumes the process if it is true now. False after an error.
+bool talos_rt_resensitize_native_computed_wait_unlocked(
+    talos_rt_context *context, uint64_t token);
+bool talos_rt_resensitize_design_computed_wait_unlocked(
+    talos_rt_context *context, uint64_t taskID);
 
 /// Drops finished-process links from which no live process descends.
 void talos_rt_prune_finished_process_parents_unlocked(

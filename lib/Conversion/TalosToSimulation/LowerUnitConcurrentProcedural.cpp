@@ -301,6 +301,10 @@ LogicalResult ConcurrentAssertionLowering::lowerExpect() {
       builder, location, completed, ValueRange{},
       schedule::ContinuationSiteAttr{}, getPostObservedResume(function),
       completedBlock);
+  // IEEE 1800-2023 9.7, 16.17: the statement stays complete, so a process
+  // suspended while it completes goes on when it is resumed.
+  ::talos::schedule::set<::talos::schedule::Field::ConditionWait>(
+      completion, builder.getUnitAttr());
   nonFlushingSuspensions.insert(completion);
   unit.setCurrent(completedBlock);
   if (hasDisable) {

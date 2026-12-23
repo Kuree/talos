@@ -27,6 +27,10 @@ uint32_t runtimeWaitFlags(Operation *operation) {
     waitFlags = static_cast<uint32_t>(join.getKind());
   else if (isa<schedule::NativeSuspendLevelOp>(operation))
     waitFlags = TALOS_RT_WAIT_LEVEL_TRUE;
+  else if (isa<schedule::NativeSuspendEventOp>(operation) &&
+           ::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
+               operation))
+    waitFlags = TALOS_RT_WAIT_CONDITION;
   else if (isa<schedule::NativeSuspendEdgeIffOp>(operation))
     waitFlags = TALOS_RT_WAIT_EDGE_IFF;
   else if (isa<schedule::NativeSuspendClockSetOp>(operation)) {
