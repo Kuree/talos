@@ -16,6 +16,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -428,9 +429,9 @@ private:
   mlir::Value windowLive;
   mlir::SmallVector<mlir::SmallVector<mlir::Value>> windowHistories;
   // The live attempts of each automaton state. Under assertion action control
-  // (IEEE 1800-2023 20.11) three lanes follow each other, which count the
-  // attempts that started while a nonvacuous pass, a vacuous pass and a failure
-  // executed their action.
+  // (IEEE 1800-2023 20.11) a counter has three lanes, for the attempts that
+  // started while a nonvacuous pass, a vacuous pass and a failure executed
+  // their action, so that the code for a state is that of one counter.
   mlir::SmallVector<mlir::Value> automatonCounts, automatonNextCounts;
   mlir::Value automatonPassesAtEnd, automatonFailsAtEnd;
   mlir::Value initialDisable;
@@ -449,10 +450,24 @@ private:
 
   mlir::Value countNewAttempt(mlir::Value enabled);
   mlir::Value automatonRef();
-  unsigned getAutomatonLanes() const { return actionControlled ? 3 : 1; }
-  /// The index in automatonCounts of the attempts in `state` that `outcome`
-  /// reports.
-  size_t getAutomatonCount(size_t state, int outcome) const;
+  mlir::Value automatonCounter();
+  /// Choose the layout of the counters. Where no state can repeat, an attempt
+  /// ends after a known number of ticks, which bounds a lane, and one word can
+  /// hold the counters of all states.
+  void planAutomatonCounters();
+  /// No run starts so many attempts that a lane of 42 bits overflows.
+  unsigned automatonLaneBits = 42;
+  bool automatonPacked = false;
+  /// The most attempts that one tick can move to each target, if no state can
+  /// repeat.
+  std::map<int, unsigned> automatonArrivals;
+  unsigned automatonWordBits = 128;
+  /// Whether each tick steps all states without a branch.
+  bool automatonStraight = false;
+  mlir::Type getAutomatonCounterType() const;
+  /// The attempts in a counter that `outcome` reports.
+  mlir::Value getAutomatonLane(mlir::OpBuilder &atBuilder, mlir::Location at,
+                               mlir::Value counter, int outcome) const;
   void guardReactiveCallback(sim::SimFuncOp evaluator,
                              mlir::SmallVectorImpl<mlir::Value> &captures,
                              mlir::Location callbackLocation,

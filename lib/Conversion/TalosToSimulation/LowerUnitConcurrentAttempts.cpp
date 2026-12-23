@@ -257,6 +257,91 @@ Value ConcurrentAssertionLowering::countNewAttempt(Value enabled) {
   return count;
 }
 
+/// A zero for the counter or the bit set that `reference` holds.
+static Value zeroFor(OpBuilder &builder, Location location, Value reference) {
+  Type type = cast<sim::RefType>(reference.getType()).getElementType();
+  return arith::ConstantOp::create(builder, location, type,
+                                   builder.getIntegerAttr(type, 0));
+}
+
+void ConcurrentAssertionLowering::planAutomatonCounters() {
+  // The monitors of one clock share a process, which carries the state of each
+  // through the blocks of all of them. A few states without action control keep
+  // their branches, which skip a state without attempts.
+  constexpr size_t maxBranchedStates = 32;
+  constexpr size_t maxStraightSteps = 65536;
+  size_t states = automaton->states.size(), steps = 0;
+  automatonStraight = automaton->asyncAtoms.empty() &&
+                      (actionControlled || states > maxBranchedStates);
+  for (size_t state = 0; state != states && automatonStraight; ++state) {
+    DenseSet<int> seen;
+    SmallVector<int> pending{automaton->states[state].root};
+    while (!pending.empty()) {
+      int index = pending.pop_back_val();
+      if (!seen.insert(index).second)
+        continue;
+      const PropertyAutomaton::Node &node = automaton->nodes[index];
+      if (node.atom >= 0)
+        pending.append({node.whenFalse, node.whenTrue});
+    }
+    steps += seen.size();
+    automatonStraight = steps <= maxStraightSteps;
+  }
+  if (!automatonStraight)
+    return;
+  // Follow an attempt from its first tick. One attempt starts on a tick, so a
+  // target gets at most one on each tick of an attempt that can lead to it.
+  DenseSet<int> reached{0};
+  size_t ticks = 0;
+  for (; !reached.empty(); ++ticks) {
+    // An attempt without repeated states leaves one behind on each tick.
+    if (ticks == states) {
+      automatonArrivals.clear();
+      return;
+    }
+    DenseSet<int> next, seen;
+    SmallVector<int> pending;
+    for (int state : reached)
+      pending.push_back(automaton->states[state].root);
+    while (!pending.empty()) {
+      int index = pending.pop_back_val();
+      if (!seen.insert(index).second)
+        continue;
+      const PropertyAutomaton::Node &node = automaton->nodes[index];
+      if (node.atom >= 0)
+        pending.append({node.whenFalse, node.whenTrue});
+      else if (next.insert(node.whenFalse).second)
+        ++automatonArrivals[node.whenFalse];
+    }
+    reached.clear();
+    for (int target : next)
+      if (target >= 0)
+        reached.insert(target);
+  }
+  unsigned most = 1;
+  for (auto [target, arrivals] : automatonArrivals)
+    most = std::max(most, arrivals);
+  unsigned laneBits = llvm::Log2_32(most) + 1;
+  if (!actionControlled || states * 3 * laneBits > 128)
+    return;
+  automatonPacked = true;
+  automatonLaneBits = laneBits;
+  automatonWordBits = states * 3 * laneBits > 64 ? 128 : 64;
+}
+
+Type ConcurrentAssertionLowering::getAutomatonCounterType() const {
+  return actionControlled ? builder.getIntegerType(automatonWordBits)
+                          : stateType;
+}
+
+Value ConcurrentAssertionLowering::automatonCounter() {
+  Type type = getAutomatonCounterType();
+  return sim::SimRefAllocOp::create(
+      builder, location, sim::RefType::get(function.getContext(), type),
+      arith::ConstantOp::create(builder, location, type,
+                                builder.getIntegerAttr(type, 0)));
+}
+
 Value ConcurrentAssertionLowering::automatonRef() {
   return sim::SimRefAllocOp::create(
       builder, location, sim::RefType::get(function.getContext(), stateType),
@@ -345,13 +430,12 @@ LogicalResult ConcurrentAssertionLowering::outlineDisableObserver(
       disable, disableObserverBinding, initialDisable, "cancel",
       sim::EventRegion::Active, stateStorages,
       [&](OpBuilder &cancelBuilder, Block &entry) {
-        Value cancelZero = arith::ConstantOp::create(
-            cancelBuilder, getSemanticLocation(disable), stateType,
-            cancelBuilder.getI64IntegerAttr(0));
-        for (unsigned index = 0; index != stateStorages.size(); ++index)
-          sim::SimRefStoreOp::create(cancelBuilder,
-                                     getSemanticLocation(disable), cancelZero,
-                                     entry.getArgument(extraBegin + index));
+        Location at = getSemanticLocation(disable);
+        for (unsigned index = 0; index != stateStorages.size(); ++index) {
+          Value storage = entry.getArgument(extraBegin + index);
+          sim::SimRefStoreOp::create(
+              cancelBuilder, at, zeroFor(cancelBuilder, at, storage), storage);
+        }
       });
   return success();
 }
@@ -412,8 +496,9 @@ LogicalResult ConcurrentAssertionLowering::cancelDisabledSample(
                            ValueRange{});
   unit.setCurrent(cancelSample);
   for (Value storage : stateStorages)
-    sim::SimRefStoreOp::create(builder, getSemanticLocation(disable), zero,
-                               storage);
+    sim::SimRefStoreOp::create(
+        builder, getSemanticLocation(disable),
+        zeroFor(builder, getSemanticLocation(disable), storage), storage);
   cf::BranchOp::create(builder, getSemanticLocation(disable), wait);
   unit.setCurrent(evaluateSample);
   disabledTicks.push_back({cancelSample, evaluateSample, wait});
@@ -500,7 +585,8 @@ ConcurrentAssertionLowering::cancelKilledSample(ArrayRef<Value> stateStorages,
   unit.setCurrent(cancelLive);
   for (Value storage : stateStorages)
     if (storage)
-      sim::SimRefStoreOp::create(builder, location, zero, storage);
+      sim::SimRefStoreOp::create(builder, location,
+                                 zeroFor(builder, location, storage), storage);
   for (Value queue : queues)
     sim::SimContainerDeleteOp::create(builder, location, queue);
   sim::SimRefStoreOp::create(builder, location, currentEpoch, killEpochStorage);
@@ -630,10 +716,12 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
   // The automaton counts the live attempts per state and the attempts that
   // pass or fail if the run ends. Disable and kill clear these counts.
   if (automaton) {
-    for (size_t count = 0;
-         count != automaton->states.size() * getAutomatonLanes(); ++count) {
-      automatonCounts.push_back(automatonRef());
-      automatonNextCounts.push_back(automatonRef());
+    planAutomatonCounters();
+    size_t counters = automatonPacked ? 1 : automaton->states.size();
+    for (size_t index = 0; index != counters; ++index) {
+      automatonCounts.push_back(automatonCounter());
+      if (!automatonStraight)
+        automatonNextCounts.push_back(automatonCounter());
     }
     automatonPassesAtEnd = automatonRef();
     automatonFailsAtEnd = automatonRef();
