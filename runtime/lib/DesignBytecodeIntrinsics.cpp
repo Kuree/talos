@@ -6006,10 +6006,14 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
              0, frame.data + layout.offset, nullptr});
       } else if ((itemFlags & TALOS_RT_OUTPUT_ITEM_CONTAINER) != 0) {
         if (layout.kind != TALOS_RT_DBREG_MANAGED || layout.size != 8 ||
-            itemFlags != TALOS_RT_OUTPUT_ITEM_CONTAINER)
+            (itemFlags & ~TALOS_RT_OUTPUT_ITEM_SIGNED) !=
+                TALOS_RT_OUTPUT_ITEM_CONTAINER)
           return TALOS_RT_INVALID_BYTECODE;
-        arguments.push_back({TALOS_RT_ARG_MANAGED_CONTAINER, 0, 0,
-                             frame.data + layout.offset, nullptr});
+        arguments.push_back({TALOS_RT_ARG_MANAGED_CONTAINER,
+                             (itemFlags & TALOS_RT_OUTPUT_ITEM_SIGNED)
+                                 ? talos_rt_arg_flags{TALOS_RT_ARG_SIGNED}
+                                 : talos_rt_arg_flags{0},
+                             0, frame.data + layout.offset, nullptr});
       } else if ((itemFlags & TALOS_RT_OUTPUT_ITEM_CLASS) != 0) {
         if (layout.kind != TALOS_RT_DBREG_MANAGED || layout.size != 8 ||
             itemFlags != TALOS_RT_OUTPUT_ITEM_CLASS)

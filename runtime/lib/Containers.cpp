@@ -4808,6 +4808,7 @@ extern "C" talos_rt_status talos_rt_v1_string_scan_source_container(
 }
 
 talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
+                                           bool signedElements,
                                            std::string &output,
                                            unsigned depth) {
   if (!container) {
@@ -4950,7 +4951,8 @@ talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
       if ((leafFlags & TALOS_RT_ELEMENT_FOUR_STATE) != 0)
         std::memcpy(unknownWords.data(), unknown.data() + offset, leafSize);
       output += talos_rt_pattern_integer_text(
-          leafWidth, (leafFlags & TALOS_RT_ELEMENT_SIGNED) != 0,
+          leafWidth,
+          signedElements || (leafFlags & TALOS_RT_ELEMENT_SIGNED) != 0,
           valueWords.data(),
           unknownWords.empty() ? nullptr : unknownWords.data());
     }
@@ -5070,7 +5072,7 @@ talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
           // A stored element key is a one-element array; print its element.
           std::string key;
           talos_rt_status keyStatus =
-              talos_rt_container_pattern(slot->object, key, depth + 1);
+              talos_rt_container_pattern(slot->object, false, key, depth + 1);
           if (keyStatus != TALOS_RT_OK)
             return keyStatus;
           if (key.size() < 3 || key.compare(0, 2, "'{") != 0 ||
@@ -5132,7 +5134,8 @@ talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
         std::memcpy(unknownWords.data(), unknown.data(), valueSize);
       output += talos_rt_pattern_integer_text(
           snapshot.element->bit_width,
-          (snapshot.element->flags & TALOS_RT_ELEMENT_SIGNED) != 0,
+          signedElements ||
+              (snapshot.element->flags & TALOS_RT_ELEMENT_SIGNED) != 0,
           valueWords.data(),
           unknownWords.empty() ? nullptr : unknownWords.data());
       break;
@@ -5183,7 +5186,8 @@ talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
       talos_rt_object_v1 *nested = talos_rt_object_from_managed_word(word);
       if (word != talos_rt_managed_word_from_object(nested))
         return TALOS_RT_INVALID_HANDLE;
-      status = talos_rt_container_pattern(nested, output, depth + 1);
+      status =
+          talos_rt_container_pattern(nested, signedElements, output, depth + 1);
       if (status != TALOS_RT_OK)
         return status;
       break;

@@ -1331,9 +1331,11 @@ static LogicalResult verifyOutputItems(Operation *operation, ValueRange items,
             "the format flag");
     } else if (isa<DynamicArrayType, QueueType, AssocArrayType>(
                    item.getType())) {
-      if (flags != TALOS_RT_OUTPUT_ITEM_CONTAINER)
+      if ((flags & ~TALOS_RT_OUTPUT_ITEM_SIGNED) !=
+          TALOS_RT_OUTPUT_ITEM_CONTAINER)
         return operation->emitOpError(
-            "managed container items require only the container flag");
+            "managed container items require the container flag and may also "
+            "carry the signed flag");
     } else if (isa<ClassHandleType>(item.getType())) {
       if (flags != TALOS_RT_OUTPUT_ITEM_CLASS)
         return operation->emitOpError(

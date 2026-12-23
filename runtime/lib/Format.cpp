@@ -973,7 +973,8 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
           status != TALOS_RT_OK)
         return status;
       std::string value;
-      talos_rt_status status = talos_rt_container_pattern(container, value, 0);
+      talos_rt_status status = talos_rt_container_pattern(
+          container, (argument.flags & TALOS_RT_ARG_SIGNED) != 0, value, 0);
       if (status != TALOS_RT_OK)
         return status;
       return formatStringValue(output, value, options);

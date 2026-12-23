@@ -563,7 +563,10 @@ bool extendsSign(Operation *conversion) {
 
 bool hasSignedElements(Operation *expression) {
   auto attribute = expression->getAttrOfType<TypeAttr>("semantic_type");
-  Type type = attribute ? attribute.getValue() : Type{};
+  return attribute && hasSignedElements(attribute.getValue());
+}
+
+bool hasSignedElements(Type type) {
   bool array = false;
   while (type) {
     Type element =

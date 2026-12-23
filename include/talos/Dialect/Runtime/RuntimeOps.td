@@ -144,9 +144,12 @@ def RTArgumentManagedStringOp
 def RTArgumentManagedContainerOp
     : RTOp<"argument.managed_container", [MemoryEffects<[MemAlloc]>]> {
   let summary = "package a managed container for formatting";
-  let arguments = (ins I64:$value);
+  let description = [{
+    `is_signed` says that the singular elements of the container are signed.
+  }];
+  let arguments = (ins I64:$value, UnitAttr:$is_signed);
   let results = (outs RTArgumentType:$result);
-  let assemblyFormat = "$value attr-dict";
+  let assemblyFormat = "$value (`signed` $is_signed^)? attr-dict";
 }
 
 def RTArgumentManagedObjectOp

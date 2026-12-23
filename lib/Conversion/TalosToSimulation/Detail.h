@@ -500,6 +500,9 @@ bool extendsSign(::mlir::Operation *conversion);
 /// Whether an expression is an array whose singular elements are signed.
 bool hasSignedElements(::mlir::Operation *expression);
 
+/// Whether a type is an array whose singular elements are signed.
+bool hasSignedElements(::mlir::Type type);
+
 /// Packed width and four-state domain of a source semantic type.  These
 /// queries are non-diagnostic so speculative lowering can decline a construct
 /// without poisoning an otherwise supported fallback path.

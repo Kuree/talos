@@ -209,7 +209,7 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
             op, "managed container output item did not convert 1:1");
       arguments.push_back(runtime::RTArgumentManagedContainerOp::create(
           rewriter, loc, runtime::ArgumentType::get(rewriter.getContext()),
-          converted.front()));
+          converted.front(), (flags & TALOS_RT_OUTPUT_ITEM_SIGNED) != 0));
       continue;
     }
     if (isa<sim::ClassHandleType>(sourceType)) {

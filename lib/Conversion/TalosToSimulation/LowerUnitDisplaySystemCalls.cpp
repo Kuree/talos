@@ -50,7 +50,9 @@ sim::EnumFormatAttr findEnumFormat(ArrayAttr formats, Type type) {
 
 /// Whether the IEEE 1800-2023 21.2.1.6 rendering of a source type needs
 /// names only the source type has: structure members, enum names, or a
-/// chandle or event, which the runtime's container rendering cannot know.
+/// chandle or event, which the runtime's container rendering cannot know. An
+/// index that is an array of signed elements needs it too, since the flag of
+/// a container item only gives the sign of the elements.
 bool needsSourcePattern(Type type) {
   if (!type)
     return false;
@@ -67,8 +69,15 @@ bool needsSourcePattern(Type type) {
     return needsSourcePattern(array.getElementType());
   if (auto assoc = dyn_cast<semantic::AssocArrayType>(type))
     return needsSourcePattern(assoc.getKeyType()) ||
+           hasSignedElements(assoc.getKeyType()) ||
            needsSourcePattern(assoc.getElementType());
   return false;
+}
+
+/// The flags of an output item that is a container of source type `type`.
+int32_t getContainerItemFlags(Type type) {
+  return TALOS_RT_OUTPUT_ITEM_CONTAINER |
+         (type && hasSignedElements(type) ? TALOS_RT_OUTPUT_ITEM_SIGNED : 0);
 }
 
 } // namespace
@@ -298,7 +307,7 @@ FailureOr<Value> UnitLowering::formatAssignmentPattern(Value value,
       }
       format.append("%p");
       items.push_back(element);
-      flags.push_back(TALOS_RT_OUTPUT_ITEM_CONTAINER);
+      flags.push_back(getContainerItemFlags(source));
       return success();
     }
     if (aggregate && aggregate.getIsPacked() && !aggregate.getIsUnion()) {
@@ -938,7 +947,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
     } else if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
                    (*value).getType())) {
       output.items.push_back(*value);
-      output.flags.push_back(TALOS_RT_OUTPUT_ITEM_CONTAINER);
+      output.flags.push_back(getContainerItemFlags(sourceType));
     } else if (isa<sim::ClassHandleType>((*value).getType())) {
       // IEEE 1800-2017 21.2.1.7 gives class handles singular assignment-
       // pattern formatting: null is spelled "null" and non-null rendering is

@@ -683,6 +683,12 @@ public:
           llvmEnumConstant(rewriter, location, abi.i32,
                            runtime::ArgumentKind::ManagedContainer),
           0);
+      if (cast<runtime::RTArgumentManagedContainerOp>(operation).getIsSigned())
+        argument =
+            insertStructValue(rewriter, location, argument,
+                              llvmEnumConstant(rewriter, location, abi.i32,
+                                               runtime::ArgumentFlags::Signed),
+                              1);
       argument = insertStructValue(rewriter, location, argument, *data, 3);
       rewriter.replaceOp(operation, argument);
       return success();

@@ -5768,6 +5768,7 @@ enum {
 
 typedef uint32_t talos_rt_arg_flags;
 enum {
+  // The value, or each integral element of a container, is signed.
   TALOS_RT_ARG_SIGNED = 1u << 0,
   TALOS_RT_ARG_FORMAT_STRING = 1u << 1,
   // Marks the sole format expression of $sformat/$sformatf. It owns format

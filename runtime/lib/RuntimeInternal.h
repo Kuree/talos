@@ -263,8 +263,11 @@ struct OwnedElementTypeDescriptor {
 
 // Append an IEEE-style recursive assignment-pattern representation of a
 // managed sequential container. This is shared by display formatting while
-// keeping the container storage layout private to Containers.cpp.
+// keeping the container storage layout private to Containers.cpp. The
+// storage does not record the sign of its elements: signedElements says that
+// the integral ones print as signed decimals.
 talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
+                                           bool signedElements,
                                            std::string &output, unsigned depth);
 
 // Append the characters of a managed dynamic array or queue of 8-bit
