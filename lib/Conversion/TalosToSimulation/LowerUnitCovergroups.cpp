@@ -808,6 +808,13 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
           defaultValue = arguments.back();
         }
       }
+      // The batch carries a packed array as its bits.
+      if (sim::getPackedScalarType(defaultValue.getType())) {
+        auto scalar = toPackedScalar(defaultValue, getSemanticLocation(actual));
+        if (failed(scalar))
+          return failure();
+        defaultValue = *scalar;
+      }
       defaultValues.push_back(defaultValue);
       defaultExpressionIDs.push_back(
           static_cast<int64_t>(defaultID.getValue().getZExtValue()));
@@ -2506,6 +2513,13 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
         if (failed(captured))
           return failure();
         defaultValue = *captured;
+      }
+      // The batch carries a packed array as its bits.
+      if (sim::getPackedScalarType(defaultValue.getType())) {
+        auto scalar = toPackedScalar(defaultValue, getSemanticLocation(actual));
+        if (failed(scalar))
+          return failure();
+        defaultValue = *scalar;
       }
       defaultValues.push_back(defaultValue);
       defaultExpressionIDs.push_back(
