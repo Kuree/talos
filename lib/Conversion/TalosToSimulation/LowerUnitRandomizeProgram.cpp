@@ -7,6 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "PrepareRandomIteration.h"
 #include "RandomizeLowering.h"
 
 #include "LowerUnit.h"
@@ -1801,6 +1802,13 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
                 planned[index].isSigned, propertyOffsets[index]);
     return success();
   }
+  auto emitRealConstant = [&](double value) {
+    auto payload = builder.getFloatAttr(*normalizedType, value);
+    literalInstruction(*width, false, payload.getValue().bitcastToAPInt());
+    instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
+                             : TALOS_RT_RANDOM_REAL64_BITS_V1,
+                *width);
+  };
   if (std::optional<StringRef> spelling = getConstantSpelling(expression)) {
     if (floating) {
       double value;
@@ -1809,11 +1817,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
             << "invalid IEEE real literal";
         return failure();
       }
-      auto payload = builder.getFloatAttr(*normalizedType, value);
-      literalInstruction(*width, false, payload.getValue().bitcastToAPInt());
-      instruction(*width == 32 ? TALOS_RT_RANDOM_REAL32_BITS_V1
-                               : TALOS_RT_RANDOM_REAL64_BITS_V1,
-                  *width);
+      emitRealConstant(value);
       return success();
     }
     FailureOr<ParsedConstant> parsed =
@@ -1828,6 +1832,15 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
                        parsed->value);
     return success();
   }
+  // The solver compares a real variable with a constant by its rank, which it
+  // can't see behind the gates of a conversion, such as that of r < 5.
+  if (floating && isa<semantic::SVConversionExpressionOp>(expression) &&
+      !sim::has<sim::metadata::RandomArithmeticNode>(expression))
+    if (std::optional<double> value = evaluateRealConstant(
+            expression, [](Operation *) { return std::nullopt; })) {
+      emitRealConstant(*value);
+      return success();
+    }
   SmallVector<Operation *> nested = arithmetic->operands(expression);
   if (isa<semantic::SVMinTypMaxExpressionOp>(expression)) {
     auto selected = expression->getAttrOfType<IntegerAttr>("selected_index");

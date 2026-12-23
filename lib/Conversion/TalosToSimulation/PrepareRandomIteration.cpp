@@ -629,6 +629,79 @@ static Operation *expandMembership(Operation *inside, Builder &builder) {
   return Operation::create(conversion);
 }
 
+std::optional<double>
+evaluateRealConstant(Operation *expression,
+                     ReferencedConstant referencedConstant) {
+  auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
+  if (!type)
+    return std::nullopt;
+  bool isShort = isa<semantic::ShortRealType>(type.getValue());
+  auto round = [&](double value) {
+    return isShort ? static_cast<double>(static_cast<float>(value)) : value;
+  };
+  auto isPacked = [](Operation *operand) {
+    auto type = operand->getAttrOfType<TypeAttr>("semantic_type");
+    return type && getSemanticPackedWidth(type.getValue());
+  };
+  SmallVector<Operation *> children = getChildren(expression);
+  bool convertsInteger = isa<semantic::SVConversionExpressionOp>(expression) &&
+                         children.size() == 1 && isPacked(children.front());
+  if (isPacked(expression) || convertsInteger) {
+    auto integer = evaluateRandomConstantOperand(
+        convertsInteger ? children.front() : expression, referencedConstant);
+    if (!integer)
+      return std::nullopt;
+    APFloat value(isShort ? APFloat::IEEEsingle() : APFloat::IEEEdouble());
+    value.convertFromAPInt(*integer, integer->isSigned(),
+                           APFloat::rmNearestTiesToEven);
+    return isShort ? value.convertToFloat() : value.convertToDouble();
+  }
+  std::optional<StringRef> spelling = getConstantSpelling(expression);
+  if (!spelling)
+    spelling = referencedConstant(expression);
+  if (spelling) {
+    double value;
+    return llvm::to_float(*spelling, value) ? std::optional(round(value))
+                                            : std::nullopt;
+  }
+  if (!isa<semantic::SVConversionExpressionOp, semantic::SVUnaryExpressionOp,
+           semantic::SVBinaryExpressionOp>(expression))
+    return std::nullopt;
+  SmallVector<double, 2> operands;
+  for (Operation *child : children) {
+    auto operand = evaluateRealConstant(child, referencedConstant);
+    if (!operand)
+      return std::nullopt;
+    operands.push_back(*operand);
+  }
+  if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression)) {
+    if (operands.size() != 2)
+      return std::nullopt;
+    switch (binary.getOperatorKind()) {
+    case semantic::SVBinaryOperator::Add:
+      return round(operands[0] + operands[1]);
+    case semantic::SVBinaryOperator::Subtract:
+      return round(operands[0] - operands[1]);
+    case semantic::SVBinaryOperator::Multiply:
+      return round(operands[0] * operands[1]);
+    case semantic::SVBinaryOperator::Divide:
+      return round(operands[0] / operands[1]);
+    default:
+      return std::nullopt;
+    }
+  }
+  if (operands.size() != 1)
+    return std::nullopt;
+  if (isa<semantic::SVConversionExpressionOp>(expression))
+    return round(operands[0]);
+  auto unary = cast<semantic::SVUnaryExpressionOp>(expression);
+  if (unary.getOperatorKind() == semantic::SVUnaryOperator::Minus)
+    return -operands[0];
+  if (unary.getOperatorKind() == semantic::SVUnaryOperator::Plus)
+    return operands[0];
+  return std::nullopt;
+}
+
 void resolveUnboundedDistBounds(ArrayRef<Operation *> roots, Builder &builder) {
   SmallVector<Operation *> bounds;
   for (Operation *root : roots)

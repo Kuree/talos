@@ -25,6 +25,16 @@ std::optional<llvm::APSInt> evaluateRandomConstantOperand(
     llvm::function_ref<std::optional<llvm::StringRef>(mlir::Operation *)>
         referencedConstant);
 
+/// An operand that reads a constant symbol gives its spelling.
+using ReferencedConstant =
+    llvm::function_ref<std::optional<llvm::StringRef>(mlir::Operation *)>;
+
+/// The value of a real constraint operand built from constants, constant
+/// symbols, conversions, and +, -, *, /, rounded like the operand.
+std::optional<double>
+evaluateRealConstant(mlir::Operation *expression,
+                     ReferencedConstant referencedConstant);
+
 /// The operand inside the conversions of `expression` that preserve its
 /// value: to a type at least as wide of the same signedness, or strictly
 /// wider and signed. A `nonnegative` operand also keeps its value through a
