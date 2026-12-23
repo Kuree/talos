@@ -2160,13 +2160,17 @@ VPIExpressionMaterializer::resolveImpl(
       if (!fieldIndex || fieldIndex.getUInt() >= UINT16_MAX || !type ||
           !integral(type.getValue()))
         return unsupported();
-      auto semantic = makeVPITypeSemantics(
-          type.getValue(), getSemanticLocation(source), {}, source);
-      if (failed(semantic))
-        return failure();
+      auto fields =
+          parent->semantic ? parent->semantic.getChildren() : ArrayAttr{};
+      if (!fields || fieldIndex.getUInt() >= fields.size())
+        return unsupported();
       // IEEE 1800-2023 37.26: a member is itself a variable, with the
-      // aggregate as its parent.
-      kind = sim::vpiKindForStorage(*semantic);
+      // aggregate as its parent. Its typespec is that of the declared member,
+      // with the typedef that names it.
+      auto semantic =
+          cast<sim::VPITypeSemanticsAttr>(fields[fieldIndex.getUInt()]);
+      kind = sim::vpiKindForStorage(semantic);
+      plan[index].semantic = semantic;
       plan[index].memberIndex = builder.getI32IntegerAttr(fieldIndex.getUInt());
     } else if (auto range =
                    dyn_cast<semantic::SVRangeSelectExpressionOp>(source)) {
