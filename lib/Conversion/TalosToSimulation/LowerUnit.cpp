@@ -2072,9 +2072,14 @@ bool UnitLowering::selectsSameObject(Value watched, Block *header) {
       });
     } else if (isa<sim::SimContainerReadOp, sim::SimContainerSizeOp,
                    sim::SimAssocReadOp>(operation)) {
-      // A wait after the body does not follow the elements that are written.
-      same &= !header && !followed(operation, [](Operation *next) {
-        return hasEffect<MemoryEffects::Write>(next) &&
+      // A wait after the body does not follow the elements that are written. A
+      // call gets a copy of a container that it is passed, and making a copy
+      // writes only that.
+      same &= !header && !followed(operation, [&](Operation *next) {
+        return !calls(next) &&
+               !isa<sim::SimContainerCloneOp, sim::SimContainerCreateLikeOp>(
+                   next) &&
+               hasEffect<MemoryEffects::Write>(next) &&
                llvm::any_of(next->getOperandTypes(),
                             llvm::IsaPred<sim::QueueType, sim::DynamicArrayType,
                                           sim::AssocArrayType>);
