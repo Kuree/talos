@@ -2575,6 +2575,145 @@ static Operation *unwrapAssertionInstance(Operation *operation) {
   }
 }
 
+/// Whether an attempt of the sequence `operation` can still be pending after
+/// its first clock tick.
+static bool sequenceSpansTicks(Operation *operation) {
+  operation = unwrapAssertionInstance(operation);
+  if (!operation)
+    return true;
+  SmallVector<Operation *> children = getChildren(operation);
+  if (auto simple = dyn_cast<semantic::SVSimpleAssertionExprOp>(operation)) {
+    bool repeats = simple.getHasRepetition() &&
+                   (simple.getRepetitionKind() !=
+                        semantic::SVSequenceRepetitionKind::Consecutive ||
+                    simple.getRepetitionIsUnbounded() ||
+                    simple.getRepetitionMax().value_or(
+                        simple.getRepetitionMin().value_or(0)) > 1);
+    return repeats ||
+           (children.size() == 1 &&
+            isa<semantic::SVAssertionInstanceExpressionOp>(children.front()) &&
+            sequenceSpansTicks(children.front()));
+  }
+  if (auto concat = dyn_cast<semantic::SVSequenceConcatExprOp>(operation))
+    return llvm::any_of(
+               concat.getDelays(),
+               [](Attribute attribute) {
+                 auto delay = cast<DictionaryAttr>(attribute);
+                 return delay.getAs<BoolAttr>("is_unbounded").getValue() ||
+                        delay.getAs<IntegerAttr>("max").getInt() != 0;
+               }) ||
+           llvm::any_of(children, sequenceSpansTicks);
+  if (isa<semantic::SVBinaryAssertionExprOp>(operation))
+    return llvm::any_of(children, sequenceSpansTicks);
+  if (isa<semantic::SVFirstMatchAssertionExprOp,
+          semantic::SVSequenceWithMatchExprOp>(operation))
+    return sequenceSpansTicks(children.front());
+  return true;
+}
+
+/// The results that a pending attempt of a property can have when the run ends,
+/// which depend on the part of the property that waits for another clock tick:
+/// a weak part holds and a strong one does not (IEEE 1800-2023 16.12.2,
+/// 16.12.10, 16.12.11, 16.12.13).
+struct EndStrengths {
+  bool weak = false;
+  bool strong = false;
+};
+
+static void collectEndStrengths(Operation *operation, bool negated,
+                                bool sequencesAreStrong,
+                                EndStrengths &strengths) {
+  auto note = [&](bool strong) {
+    (strong != negated ? strengths.strong : strengths.weak) = true;
+  };
+  auto visit = [&](Operation *operand, bool negates = false) {
+    collectEndStrengths(operand, negated != negates, sequencesAreStrong,
+                        strengths);
+  };
+  operation = unwrapAssertionInstance(operation);
+  if (!operation)
+    return note(true), note(false);
+  SmallVector<Operation *> children = getChildren(operation);
+  if (auto strength =
+          dyn_cast<semantic::SVStrongWeakAssertionExprOp>(operation)) {
+    if (sequenceSpansTicks(children.front()))
+      note(strength.getStrength() == semantic::SVAssertionStrength::Strong);
+    return;
+  }
+  if (auto unary = dyn_cast<semantic::SVUnaryAssertionExprOp>(operation)) {
+    using Operator = semantic::SVAssertionUnaryOperator;
+    Operator kind = unary.getOperatorKind();
+    if (kind == Operator::Not)
+      return visit(children.front(), /*negates=*/true);
+    if (!unary.getHasRange() || unary.getRangeIsUnbounded() ||
+        unary.getRangeMax().value_or(unary.getRangeMin().value_or(0)) != 0)
+      note(kind == Operator::SNextTime || kind == Operator::SAlways ||
+           kind == Operator::SEventually);
+    return visit(children.front());
+  }
+  if (isa<semantic::SVConditionalAssertionExprOp>(operation)) {
+    for (Operation *branch : ArrayRef<Operation *>(children).drop_front())
+      visit(branch);
+    return;
+  }
+  if (isa<semantic::SVAbortAssertionExprOp,
+          semantic::SVDisableIffAssertionExprOp,
+          semantic::SVClockingAssertionExprOp>(operation))
+    return visit(children.back());
+  if (auto choice = dyn_cast<semantic::SVCaseAssertionExprOp>(operation)) {
+    size_t index = 1;
+    for (Attribute labels : choice.getItemGroupSizes()) {
+      index += cast<IntegerAttr>(labels).getInt();
+      visit(children[index++]);
+    }
+    if (choice.getHasDefault())
+      visit(children[index]);
+    return;
+  }
+  if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(operation)) {
+    using Operator = semantic::SVAssertionBinaryOperator;
+    switch (binary.getOperatorKind()) {
+    case Operator::And:
+    case Operator::Or:
+      visit(children.front());
+      return visit(children.back());
+    case Operator::Iff:
+      for (Operation *child : children)
+        visit(child), visit(child, /*negates=*/true);
+      return;
+    case Operator::Implies:
+      visit(children.front(), /*negates=*/true);
+      return visit(children.back());
+    case Operator::Until:
+    case Operator::UntilWith:
+    case Operator::SUntil:
+    case Operator::SUntilWith:
+      note(binary.getOperatorKind() == Operator::SUntil ||
+           binary.getOperatorKind() == Operator::SUntilWith);
+      visit(children.front());
+      return visit(children.back());
+    case Operator::OverlappedImplication:
+    case Operator::NonOverlappedImplication:
+    case Operator::OverlappedFollowedBy:
+    case Operator::NonOverlappedFollowedBy: {
+      bool nonoverlapped =
+          binary.getOperatorKind() == Operator::NonOverlappedImplication ||
+          binary.getOperatorKind() == Operator::NonOverlappedFollowedBy;
+      if (nonoverlapped || sequenceSpansTicks(children.front()))
+        note(binary.getOperatorKind() == Operator::OverlappedFollowedBy ||
+             binary.getOperatorKind() == Operator::NonOverlappedFollowedBy);
+      return visit(children.back());
+    }
+    case Operator::Intersect:
+    case Operator::Throughout:
+    case Operator::Within:
+      break;
+    }
+  }
+  if (sequenceSpansTicks(operation))
+    note(sequencesAreStrong);
+}
+
 /// Return the uniform intrinsic end strength of a directly bounded temporal
 /// property, or std::nullopt when its completion depends on progress phase.
 /// A direct temporal unary over an EOS-insensitive one-cycle property is
@@ -5238,33 +5377,23 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
   // property of assert/assume (a sequence there is weak(sequence), F.3.4.3.1),
   // strong for cover and restrict, and the operator's own strength for
   // s_nexttime, s_always, s_eventually and their weak forms (16.12.11).
-  if (!implication && !expectMonitor && !endStrengthSource &&
-      !multiClockAttempt && !hasPersistentDelay && !hasPersistentUnary &&
-      !hasPersistentUntil && !hasPersistentRepetition) {
-    bool pendingAges = branchingSequence
-                           ? llvm::any_of(sequenceAlternatives,
-                                          [](const FixedSequence &alternative) {
-                                            return alternative.ages.size() > 1;
-                                          })
-                           : sequence.ages.size() > 1;
-    bool uniform = true;
-    std::optional<bool> strength;
-    auto note = [&](const FixedSequence &alternative) {
-      if (alternative.intrinsicEndStrong.has_value()) {
-        if (strength && *strength != *alternative.intrinsicEndStrong)
-          uniform = false;
-        strength = alternative.intrinsicEndStrong;
-      } else if (alternative.hasIntrinsicEndStrength) {
-        uniform = false;
-      }
-    };
-    if (branchingSequence)
-      llvm::for_each(sequenceAlternatives, note);
-    else
-      note(sequence);
-    if (pendingAges && uniform) {
-      endStrengthSource = property;
-      plainEndStrong = strength;
+  if (!implication && !expectMonitor && !endStrength && !multiClockAttempt &&
+      !hasPersistentDelay && !hasPersistentUnary && !hasPersistentUntil &&
+      !hasPersistentRepetition) {
+    EndStrengths strengths;
+    collectEndStrengths(property, /*negated=*/false,
+                        /*sequencesAreStrong=*/!assertion, strengths);
+    if (strengths.weak && strengths.strong)
+      return emitError(getSemanticLocation(property))
+                 << "a property whose pending attempts end with weak and "
+                    "strong "
+                    "operators requires per-progress end-of-simulation "
+                    "completion metadata",
+             failure();
+    if (strengths.weak || strengths.strong) {
+      if (!endStrengthSource)
+        endStrengthSource = property;
+      plainEndStrong = strengths.strong;
     }
   }
   if (combinedBoundedBranching)
