@@ -4641,6 +4641,17 @@ LogicalResult ConcurrentAssertionLowering::analyzeProperty() {
                    << "persistent repetition antecedents do not yet compose "
                       "with followed-by",
                failure();
+      // The aggregate DFA keeps an attempt through the matches of a goto or
+      // nonconsecutive repetition that ends the antecedent. In every other form
+      // one attempt can hold several tokens, and only its last match decides it
+      // (IEEE 1800-2023 16.12.7).
+      if (repetitionLhs->hasTerminal ||
+          repetitionLhs->kind ==
+              semantic::SVSequenceRepetitionKind::Consecutive)
+        return emitError(getSemanticLocation(operands.front()))
+                   << "persistent implication antecedents currently require a "
+                      "goto or nonconsecutive repetition at their end",
+               failure();
       bool oneCycleBooleanConsequent =
           succeeded(rhs) && rhs->size() == 1 &&
           isSingleBooleanAge(rhs->front()) && !rhs->front().vacuousSuccess &&
