@@ -137,14 +137,22 @@ FailureOr<StaticStorageView> getStaticStorageView(Operation *expression) {
     return failure();
   if (children.size() < 2)
     return failure();
-  auto literal = dyn_cast<semantic::SVIntegerLiteralOp>(children[1]);
-  if (!literal)
+  // Any constant expression may be an index, such as a literal, a parameter or
+  // a genvar (IEEE 1800-2023 11.2.1).
+  auto constantIndex = [](Operation *index) -> std::optional<int64_t> {
+    std::optional<StringRef> spelling = getConstantSpelling(index);
+    if (!spelling)
+      return std::nullopt;
+    FailureOr<ParsedConstant> parsed =
+        parseSVInteger(*spelling, 64, getSemanticLocation(index));
+    if (failed(parsed) || !parsed->unknown.isZero())
+      return std::nullopt;
+    return parsed->value.getSExtValue();
+  };
+  std::optional<int64_t> firstIndex = constantIndex(children[1]);
+  if (!firstIndex)
     return failure();
-  FailureOr<ParsedConstant> parsed = parseSVInteger(
-      literal.getConstantValue(), 64, getSemanticLocation(children[1]));
-  if (failed(parsed) || !parsed->unknown.isZero())
-    return failure();
-  int64_t first = parsed->value.getSExtValue();
+  int64_t first = *firstIndex;
   auto semanticType =
       children.front()->getAttrOfType<TypeAttr>("semantic_type");
   if (!semanticType)
@@ -197,14 +205,10 @@ FailureOr<StaticStorageView> getStaticStorageView(Operation *expression) {
   if (!element) {
     if (children.size() < 3)
       return failure();
-    auto secondLiteral = dyn_cast<semantic::SVIntegerLiteralOp>(children[2]);
-    if (!secondLiteral)
+    std::optional<int64_t> bound = constantIndex(children[2]);
+    if (!bound)
       return failure();
-    FailureOr<ParsedConstant> bound = parseSVInteger(
-        secondLiteral.getConstantValue(), 64, getSemanticLocation(children[2]));
-    if (failed(bound) || !bound->unknown.isZero())
-      return failure();
-    second = bound->value.getSExtValue();
+    second = *bound;
     semantic::SVRangeSelectionKind kind =
         cast<semantic::SVRangeSelectExpressionOp>(expression)
             .getSelectionKind();
