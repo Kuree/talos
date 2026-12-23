@@ -12986,6 +12986,69 @@ TEST(Scheduler, PreNBARankedWaitersSurviveIndexCollisionsAndCompaction) {
   talos_rt_v1_context_destroy(context);
 }
 
+// IEEE 1800-2023 4.5, 24.3: a slot drain runs an Observed waiter after the
+// Active ones, and still ends the simulation when the last program has ended.
+TEST(Scheduler, SlotDrainRunsObservedWaiterAfterActive) {
+  schedulerOrder.clear();
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  schedulerWaitKind = TALOS_RT_SUSPEND_CHANGE;
+  schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
+  schedulerWaitWidth = 1;
+  enum : uint64_t { active = 411, observe };
+  std::vector<std::unique_ptr<SchedulerFixture>> fixtures;
+  for (uint64_t id : {1, 2}) {
+    fixtures.push_back(std::make_unique<SchedulerFixture>(id));
+    fixtures.back()->descriptor.native_execute =
+        +[](talos_rt_process_instance_v1 *instance) -> talos_rt_status {
+      bool observed = instance->descriptor->handle.id == 1;
+      schedulerWaitHandle = observed ? observe : active;
+      if (instance->continuation)
+        schedulerOrder.push_back(instance->descriptor->handle.id);
+      // Wait again after every activation.
+      instance->continuation = 0;
+      auto status = schedulerExecute(instance);
+      if (status == TALOS_RT_OK && observed)
+        instance->action->flags |=
+            TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_OBSERVED);
+      return status;
+    };
+    ASSERT_EQ(talos_rt_v1_scheduler_add_ranked(
+                  context, makeSchedulerInstance(*fixtures.back()), 0, 4),
+              TALOS_RT_OK);
+  }
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  talos_rt_native_schedule_plan plan{};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+               TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC;
+  context->nativeSchedulePlan = &plan;
+  context->stateValue.bind(nullptr, 0);
+  context->signalDiagnosticsEnabled = true;
+  auto drain = [&] {
+    ContextMutexLock lock(context);
+    NativeAOTContextScope aot(context);
+    NativeAOTMutexScope mutex(context);
+    talos_rt_native_periodic_control_v1 control{};
+    (void)talos_rt_v1_scheduler_drain_periodic_aot(context, &control);
+  };
+  schedulerOrder.clear();
+  talos_rt_v1_scheduler_signal(context, observe, 1, TALOS_RT_SIGNAL_CHANGE);
+  talos_rt_v1_scheduler_signal(context, active, 1, TALOS_RT_SIGNAL_CHANGE);
+  auto before = context->signalDiagnostics.schedulerIterations;
+  drain();
+  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{2, 1}));
+  // Two activations and the empty slot.
+  EXPECT_EQ(context->signalDiagnostics.schedulerIterations - before, 3u);
+  EXPECT_FALSE(context->schedulerFinishRequested.load());
+
+  context->programFinishPending = true;
+  talos_rt_v1_scheduler_signal(context, observe, 1, TALOS_RT_SIGNAL_CHANGE);
+  drain();
+  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{2, 1, 1}));
+  EXPECT_TRUE(context->schedulerFinishRequested.load());
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, EvalNBACutRetainsCanonicalNBAs) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);

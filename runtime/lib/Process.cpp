@@ -5686,7 +5686,7 @@ static bool nativeSignalWaitsAfterNBACut(talos_rt_context *context) {
 // candidate set (see the index rebuild below), so an empty set proves that no
 // process can be selected. Lazy erasure of stale unstarted actor entries is
 // left to the next full pass.
-std::optional<talos_rt_status>
+__attribute__((always_inline)) inline std::optional<talos_rt_status>
 idleCurrentSlotResult(talos_rt_context *context,
                       const SchedulerRunOptions &options) {
   const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
@@ -6079,11 +6079,22 @@ static talos_rt_status evalCutHandoffUnlocked(talos_rt_context *context) {
 }
 
 // A generated pre-NBA call drains only Active and Inactive (1800-2023
-// 4.4.2, 4.5). If the earlier calendars are empty, a small set of simple
-// waiters can be ordered directly. SIZE_MAX is the NBA cut, nullopt asks
-// the general arbiter to handle another region or a side-effectful wait.
+// 4.4.2, 4.5), a slot drain also Observed. If the earlier calendars are empty,
+// a small set of simple waiters can be ordered directly. SIZE_MAX means that
+// no waiter below the cut can run, nullopt asks the general arbiter to handle
+// another region or a side-effectful wait.
+template <bool BeforeNBA>
 static std::optional<size_t>
-selectBeforeNBACutUnlocked(talos_rt_context *context) {
+selectSimpleWaiterUnlocked(talos_rt_context *context) {
+  constexpr uint32_t cut =
+      BeforeNBA ? TALOS_RT_REGION_NBA : TALOS_RT_REGION_OBSERVED + 1;
+  // The general loop runs a larger Observed cohort as one batch.
+  constexpr size_t maxCandidates = BeforeNBA ? maxLinearNativeCandidates : 2;
+  // Observed waits for all Active and NBA work, generated or not (4.5).
+  if (!BeforeNBA && (context->nativeScheduleClockIngressPending ||
+                     context->nativePollCandidates.empty() ||
+                     !context->processStateWatches.empty()))
+    return std::nullopt;
   if (context->nativeScheduleDeoptimized ||
       context->nativeStaticEvalIslandCertified ||
       context->schedulerCompactionPending || context->saifReferenceModel ||
@@ -6093,9 +6104,9 @@ selectBeforeNBACutUnlocked(talos_rt_context *context) {
       !context->scheduledDesignTasks.empty() ||
       context->activeLogicalProcessToken || context->activeNativeProcess ||
       context->designTaskExecuting ||
-      context->nativePollCandidates.size() > maxLinearNativeCandidates ||
+      context->nativePollCandidates.size() > maxCandidates ||
       !context->stateValue.shared() ||
-      otherRuntimeSlotWorkPending(context, true) ||
+      otherRuntimeSlotWorkPending(context, BeforeNBA) ||
       (!context->unstartedActiveActors.empty() &&
        talos_rt_unstarted_actor_region(context, 0) != UINT32_MAX))
     return std::nullopt;
@@ -6104,8 +6115,10 @@ selectBeforeNBACutUnlocked(talos_rt_context *context) {
                                    context, plan->state_value,
                                    plan->state_unknown, plan->state_bit_count))
     return std::nullopt;
+  if (!BeforeNBA && nextDueNBABarrierRegionUnlocked(context) != UINT32_MAX)
+    return std::nullopt;
   size_t selected = SIZE_MAX;
-  uint32_t bestRegion = TALOS_RT_REGION_NBA;
+  uint32_t bestRegion = cut;
   bool bestSignal = false;
   const auto &processes = context->scheduledProcesses;
   for (uint64_t token : context->nativePollCandidates) {
@@ -6120,10 +6133,10 @@ selectBeforeNBACutUnlocked(talos_rt_context *context) {
          process.suspendKind != TALOS_RT_SUSPEND_NONE &&
          process.suspendKind != TALOS_RT_SUSPEND_DELAY))
       return std::nullopt;
-    // Only Active and Inactive candidates participate in this selection.
-    // The ordering adjustment for a timing-check waiter can only move it
-    // later. Its latched edge remains available after the NBA cut (4.5).
-    if (process.queuedRegion >= TALOS_RT_REGION_NBA ||
+    // Only candidates below the cut participate in this selection. The
+    // ordering adjustment for a timing-check waiter can only move it later.
+    // Its latched edge remains available after the cut (4.5).
+    if (process.queuedRegion >= cut ||
         !nativeProcessReadyImpl<false>(*context, process))
       continue;
     bool signal = process.signalTriggered ||
@@ -6131,7 +6144,7 @@ selectBeforeNBACutUnlocked(talos_rt_context *context) {
     // Rank and insertion sequence only break ties within the earliest
     // runnable region. Preserve the first member on equal keys (4.4, 4.5).
     uint32_t region = schedulerOrderingRegion(*context, process, signal);
-    if (region >= TALOS_RT_REGION_NBA || region > bestRegion ||
+    if (region >= cut || region > bestRegion ||
         (region == bestRegion &&
          nativeRankAndSequence(process, signal) >=
              nativeRankAndSequence(processes[selected], bestSignal)))
@@ -6140,9 +6153,14 @@ selectBeforeNBACutUnlocked(talos_rt_context *context) {
     bestSignal = signal;
     selected = index;
   }
-  if (selected != SIZE_MAX &&
-      (bestRegion != TALOS_RT_REGION_ACTIVE ||
-       processes[selected].suspendedAOTActorSlot != UINT32_MAX))
+  if (selected == SIZE_MAX)
+    return selected;
+  // A resumption at the end of Observed moves its peers as well.
+  const auto &process = processes[selected];
+  if (process.suspendedAOTActorSlot != UINT32_MAX ||
+      (bestRegion != TALOS_RT_REGION_ACTIVE &&
+       (bestRegion != TALOS_RT_REGION_OBSERVED ||
+        process.observedResumption != ObservedResumption::Ordinary)))
     return std::nullopt;
   return selected;
 }
@@ -6251,15 +6269,27 @@ executeSelectedAOT(talos_rt_context *context, size_t selectedIndex,
   return TALOS_RT_OK;
 }
 
-// The generated clock coordinator holds the calendar lock. Run its bounded
-// Active prefix on the canonical process instances before constructing the
-// general scheduler's ready heap, publication batch, and callback state.
+// The generated clock coordinator holds the calendar lock. Run the simple
+// waiters of its bounded Active prefix, or of a whole slot, on the canonical
+// process instances before constructing the general scheduler's ready heap,
+// publication batch, and callback state.
 // Re-select after every action: a body can rearm a peer, post #0 work, call
 // foreign code or terminate the simulation (1800-2023 4.4.2, 4.5, 9.4.2).
+template <bool BeforeNBA>
 static std::optional<talos_rt_status>
-drainClockedActiveProcesses(talos_rt_context *context, bool *drainedIdle) {
+drainSimpleWaiters(talos_rt_context *context,
+                   const SchedulerRunOptions &options, bool *drainedIdle) {
   auto readmit = [](const ScheduledProcess &, size_t, bool) {};
-  while (auto index = selectBeforeNBACutUnlocked(context)) {
+  // A waiter can change what $monitor reads or end the last program. The
+  // general loop then ends the slot (21.2.3, 24.3).
+  auto endSlot = [&]() -> std::optional<talos_rt_status> {
+    if ((context->postponedSlotHooks &
+         (kMonitorSlotHook | kVPIWriterSlotHook)) ||
+        context->programFinishPending)
+      return std::nullopt;
+    return idleCurrentSlotResult(context, options);
+  };
+  while (auto index = selectSimpleWaiterUnlocked<BeforeNBA>(context)) {
     if (context->signalDiagnosticsEnabled) {
       ++context->signalDiagnostics.schedulerIterations;
       context->signalDiagnostics.candidateScans +=
@@ -6267,11 +6297,15 @@ drainClockedActiveProcesses(talos_rt_context *context, bool *drainedIdle) {
     }
     verifyNativeUnknownSummaryUnlocked(context);
     if (*index == SIZE_MAX) {
+      if constexpr (!BeforeNBA)
+        return endSlot();
       if (drainedIdle)
         *drainedIdle = true;
       return TALOS_RT_OK;
     }
     auto &process = context->scheduledProcesses[*index];
+    if (!BeforeNBA && process.queuedRegion == TALOS_RT_REGION_OBSERVED)
+      ++context->observedRegionEpoch;
     talos_rt_status status;
     if (process.aotActorSlot != UINT32_MAX) {
       status = executeSelectedAOT(context, *index, false, readmit);
@@ -6282,6 +6316,10 @@ drainClockedActiveProcesses(talos_rt_context *context, bool *drainedIdle) {
     }
     if (status != TALOS_RT_OK || context->nativeScheduleSingleStep)
       return status;
+    // The last waiter usually leaves the slot empty: skip a selection.
+    if (!BeforeNBA && context->nativePollCandidates.empty())
+      if (auto idle = endSlot())
+        return idle;
   }
   return std::nullopt;
 }
@@ -6359,13 +6397,16 @@ talos_rt_status runScheduler(talos_rt_context *context,
   // lane, and each activation's scope first serves a collector another
   // thread requested.
   SchedulerRunHold runHold(context);
-  if (options.nativePlan && options.currentSlotOnly && options.stopBeforeNBA &&
+  if (options.nativePlan && options.currentSlotOnly &&
       !options.returnGeneratedIngress && !options.stopBeforeUnscopedActors &&
       options.completeNBABarrier == UINT32_MAX &&
       (context->nativeSchedulePlan->flags &
        TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
       !context->nativeReadyPublicationBatch)
-    if (auto status = drainClockedActiveProcesses(context, drainedIdle))
+    if (auto status =
+            options.stopBeforeNBA
+                ? drainSimpleWaiters<true>(context, options, drainedIdle)
+                : drainSimpleWaiters<false>(context, options, drainedIdle))
       return *status;
   NativeReadyPublicationBatch publications;
   struct PublicationBatchScope {
