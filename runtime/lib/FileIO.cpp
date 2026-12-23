@@ -688,6 +688,11 @@ bool talos_rt_file_name_unlocked(talos_rt_context *context, uint32_t descriptor,
   return true;
 }
 
+static void recordOpenError(talos_rt_context *context, int error) {
+  std::lock_guard<TalosContextMutex> lock(context->mutex);
+  context->openError = error;
+}
+
 extern "C" talos_rt_status talos_rt_v1_file_open_mcd(talos_rt_context *context,
                                                      const char *path,
                                                      uint64_t pathSize,
@@ -699,11 +704,13 @@ extern "C" talos_rt_status talos_rt_v1_file_open_mcd(talos_rt_context *context,
     std::optional<std::string> pathString = copyCStringBytes(path, pathSize);
     if (!pathString) {
       setLastError(context, "file path is invalid or contains a NUL byte");
+      recordOpenError(context, EINVAL);
       return TALOS_RT_INVALID_ARGUMENT;
     }
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     if (context->freeMCDs.empty()) {
       setLastErrorUnlocked(context, "no multichannel descriptor bits remain");
+      context->openError = EMFILE;
       return TALOS_RT_OUT_OF_RESOURCES;
     }
     errno = 0;
@@ -712,12 +719,14 @@ extern "C" talos_rt_status talos_rt_v1_file_open_mcd(talos_rt_context *context,
     if (!stream) {
       int error = errno ? errno : EIO;
       setLastErrorUnlocked(context, "fopen failed: " + hostErrorMessage(error));
+      context->openError = error;
       return TALOS_RT_IO_ERROR;
     }
     uint32_t bit = context->freeMCDs.back();
     context->freeMCDs.pop_back();
     context->mcd[bit] = {stream, 0, true, false, {}, std::move(*pathString)};
     changeFile(context, context->mcd[bit]);
+    context->openError = 0;
     *outDescriptor = uint32_t{1} << bit;
     return TALOS_RT_OK;
   });
@@ -745,10 +754,12 @@ talos_rt_v1_file_open(talos_rt_context *context, const char *path,
     std::string normalized;
     if (!pathString) {
       setLastError(context, "file path is invalid or contains a NUL byte");
+      recordOpenError(context, EINVAL);
       return TALOS_RT_INVALID_ARGUMENT;
     }
     if (!modeString || !normalizeMode(*modeString, normalized)) {
       setLastError(context, "invalid SystemVerilog file open mode");
+      recordOpenError(context, EINVAL);
       return TALOS_RT_INVALID_ARGUMENT;
     }
     errno = 0;
@@ -770,6 +781,7 @@ talos_rt_v1_file_open(talos_rt_context *context, const char *path,
     if (!stream) {
       int error = errno ? errno : EIO;
       setLastError(context, "fopen failed: " + hostErrorMessage(error));
+      recordOpenError(context, error);
       return TALOS_RT_IO_ERROR;
     }
     // Access is tracked per descriptor so that reading a write-only file is
@@ -785,6 +797,7 @@ talos_rt_v1_file_open(talos_rt_context *context, const char *path,
         errno == ESPIPE &&
         std::setvbuf(stream.get(), nullptr, _IONBF, 0) != 0) {
       setLastError(context, "could not disable buffering for update stream");
+      recordOpenError(context, EIO);
       return TALOS_RT_IO_ERROR;
     }
 #endif
@@ -798,6 +811,7 @@ talos_rt_v1_file_open(talos_rt_context *context, const char *path,
     } else {
       if (context->files.size() > kFDIndexMask) {
         setLastErrorUnlocked(context, "file descriptor table is full");
+        context->openError = EMFILE;
         return TALOS_RT_OUT_OF_RESOURCES;
       }
       index = static_cast<uint32_t>(context->files.size());
@@ -805,6 +819,7 @@ talos_rt_v1_file_open(talos_rt_context *context, const char *path,
           {stream.get(), 0, writable, readable, {}, std::move(*pathString)});
     }
     changeFile(context, context->files[index]);
+    context->openError = 0;
     stream.release();
     *outDescriptor = kFDTag | index;
     return TALOS_RT_OK;
@@ -1825,6 +1840,15 @@ talos_rt_v1_file_error(talos_rt_context *context, uint32_t descriptor,
   return guarded(context, [&] {
     FileEntry *entry;
     std::unique_lock<TalosContextMutex> lock;
+    // IEEE 1800-2023 21.3.1: 0 is what $fopen returns for a file that could
+    // not be opened, and 21.3.7 describes that error.
+    if (descriptor == 0) {
+      lock = std::unique_lock<TalosContextMutex>(context->mutex);
+      *outErrorCode = context->openError;
+      return makeBuffer(
+          context->openError ? hostErrorMessage(context->openError) : "",
+          outMessage);
+    }
     talos_rt_status status =
         checkFileArguments(context, descriptor, entry, lock);
     if (status != TALOS_RT_OK)

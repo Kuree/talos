@@ -4145,6 +4145,9 @@ struct talos_rt_context {
                               std::optional<uint64_t> after);
   talos_rt_context();
   ~talos_rt_context();
+  // The error of the latest $fopen if it failed. No descriptor names that
+  // operation, so $ferror reports it for the 0 that $fopen returned.
+  int openError = 0;
 };
 
 /// Whether the runtime holds the activation running now: a process
