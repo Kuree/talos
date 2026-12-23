@@ -182,8 +182,7 @@ void DesignPreparation::prepareDriverDelays() {
     if (found)
       emitError(getSemanticLocation(path.declaration))
           << "specify path to an output that an instance in the module "
-             "drives through a connection to part of a net, or to an inout "
-             "port, is not supported";
+             "drives through a net connection is not supported";
     return found;
   };
 

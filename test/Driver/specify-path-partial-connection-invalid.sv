@@ -9,7 +9,7 @@ endmodule
 module both(input a, output y);
   inv child(~a, y);
   assign y = a;
-  // CHECK: error: specify path to an output that an instance in the module drives through a connection to part of a net, or to an inout port, is not supported
+  // CHECK: error: specify path to an output that an instance in the module drives through a net connection is not supported
   specify (a => y) = 3; endspecify
 endmodule
 module part(input a, output [1:0] y);
