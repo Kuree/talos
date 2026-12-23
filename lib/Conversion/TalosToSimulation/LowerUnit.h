@@ -559,29 +559,35 @@ private:
   /// Returns the variable expression an output or inout actual names, looking
   /// through the importer's `actual = <empty argument>` copy-out form.
   ::mlir::Operation *getCopyOutActual(::mlir::Operation *actual);
-  /// Reads an inout actual on entry and converts it to the formal's type.
-  ::mlir::FailureOr<::mlir::Value> copyInFromActual(::mlir::Operation *actual,
-                                                    ::mlir::Type formalType,
-                                                    bool formalSigned,
-                                                    ::mlir::Location location);
-  struct DPIShapeSelector {
+  /// The value that a call or an assignment inside an actual had when the
+  /// actual was evaluated on entry, for the evaluation on return.
+  struct ActualSelector {
     ::mlir::Operation *expression;
     ::mlir::Value evaluated;
     ::mlir::Value result;
   };
-  ::mlir::LogicalResult
-  prepareDPIShapeSelectors(::mlir::Operation *actual,
-                           ::mlir::SmallVectorImpl<DPIShapeSelector> &selectors,
-                           ::mlir::Location location);
+  using ActualSelectors = ::llvm::SmallVector<ActualSelector, 0>;
+  /// Reads an inout actual on entry and converts it to the formal's type.
+  ::mlir::FailureOr<::mlir::Value> copyInFromActual(::mlir::Operation *actual,
+                                                    ::mlir::Type formalType,
+                                                    bool formalSigned,
+                                                    ActualSelectors &selectors,
+                                                    ::mlir::Location location);
+  /// Collects what `actual` must evaluate once; its increments only where the
+  /// evaluation on entry performs them.
+  ::mlir::LogicalResult prepareActualSelectors(::mlir::Operation *actual,
+                                               bool increments,
+                                               ActualSelectors &selectors,
+                                               ::mlir::Location location);
   ::mlir::FailureOr<::mlir::Value>
-  lowerDPIShapeSelector(const DPIShapeSelector &selector);
+  lowerActualSelector(const ActualSelector &selector);
   /// Assigns a returned output or inout formal to its actual. `scopeObject`
   /// is the receiver a defaulted actual is evaluated against.
-  ::mlir::LogicalResult copyOutToActual(::mlir::Operation *actual,
-                                        ::mlir::Value scopeObject,
-                                        ::mlir::Value value, bool formalSigned,
-                                        ::mlir::Location location,
-                                        bool unpackDPIArray = false);
+  ::mlir::LogicalResult
+  copyOutToActual(::mlir::Operation *actual, ::mlir::Value scopeObject,
+                  ::mlir::Value value, bool formalSigned,
+                  ::mlir::ArrayRef<ActualSelector> selectors,
+                  ::mlir::Location location, bool unpackDPIArray = false);
   ::mlir::FailureOr<::mlir::Value>
   lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
                      semantic::SVCovergroupTypeOp covergroup = {},
@@ -1678,8 +1684,9 @@ private:
   }
   // A DPI output may need the selected array's dimensions before an import.
   // Ordinary lvalue evaluation and its side effects belong to copy-out.
-  bool projectingDPIOutputShape = false;
-  ::mlir::ArrayRef<DPIShapeSelector> dpiShapeSelectors;
+  // An inout actual is read on entry, where its calls and assignments run once.
+  bool projectingActual = false;
+  ::mlir::ArrayRef<ActualSelector> actualSelectors;
   /// The procedural assertion queue epoch of this process (IEEE 1800-2023
   /// 16.14.6); pending instances queued under an older epoch do not mature.
   ::mlir::Value proceduralAssertionEpoch;

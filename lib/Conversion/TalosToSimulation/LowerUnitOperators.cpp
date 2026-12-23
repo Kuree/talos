@@ -93,7 +93,7 @@ FailureOr<Value> UnitLowering::lowerUnary(semantic::SVUnaryExpressionOp op) {
         oldValue, destinationType, increment, isSigned, location);
     if (failed(newValue))
       return failure();
-    if (!projectingDPIOutputShape &&
+    if (!projectingActual &&
         failed(writeCapturedLValue(*destination, *newValue, false, false,
                                    location)))
       return failure();

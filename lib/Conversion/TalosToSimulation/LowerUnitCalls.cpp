@@ -46,6 +46,13 @@ bool isSemaphoreCall(semantic::SVCallExpressionOp op) {
          authoredClassPath(path.getValue()).starts_with("std::semaphore::");
 }
 
+bool isIncrementOrDecrement(semantic::SVUnaryOperator kind) {
+  return kind == semantic::SVUnaryOperator::Preincrement ||
+         kind == semantic::SVUnaryOperator::Postincrement ||
+         kind == semantic::SVUnaryOperator::Predecrement ||
+         kind == semantic::SVUnaryOperator::Postdecrement;
+}
+
 bool isReadOnlySelectorCall(semantic::SVCallExpressionOp call) {
   if (!call.getIsSystemCall())
     return dpi::has<dpi::Pure>(call);
@@ -86,7 +93,14 @@ Operation *UnitLowering::getCopyOutActual(Operation *actual) {
 FailureOr<Value> UnitLowering::copyInFromActual(Operation *actual,
                                                 Type formalType,
                                                 bool formalSigned,
+                                                ActualSelectors &selectors,
                                                 Location location) {
+  if (failed(prepareActualSelectors(actual, /*increments=*/true, selectors,
+                                    location)))
+    return failure();
+  llvm::SaveAndRestore entry(projectingActual, true);
+  llvm::SaveAndRestore evaluated(actualSelectors,
+                                 ArrayRef<ActualSelector>(selectors));
   FailureOr<Value> value = failure();
   if (holdsEvent(formalType)) {
     // The call reads and writes the actual, so a nonexistent element is
@@ -103,17 +117,21 @@ FailureOr<Value> UnitLowering::copyInFromActual(Operation *actual,
                  formalSigned);
 }
 
-LogicalResult UnitLowering::prepareDPIShapeSelectors(
-    Operation *actual, SmallVectorImpl<DPIShapeSelector> &selectors,
-    Location location) {
+LogicalResult UnitLowering::prepareActualSelectors(Operation *actual,
+                                                   bool increments,
+                                                   ActualSelectors &selectors,
+                                                   Location location) {
   // Opaque calls and assignments can supply a selector or an object containing
-  // the output array. Allocate their slots here and fill each only if its
+  // the actual. Allocate their slots here and fill each only if its
   // branch executes. Read-only queries can read the live state again on return.
   auto walked = actual->walk<WalkOrder::PreOrder>([&](Operation *expr) {
     if (expressionCaptures.count(expr))
       return WalkResult::skip();
     if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expr)) {
       if (isReadOnlySelectorCall(call))
+        return WalkResult::advance();
+    } else if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expr)) {
+      if (!increments || !isIncrementOrDecrement(unary.getOperatorKind()))
         return WalkResult::advance();
     } else if (!isa<semantic::SVAssignmentExpressionOp,
                     semantic::SVNewClassExpressionOp,
@@ -142,10 +160,10 @@ LogicalResult UnitLowering::prepareDPIShapeSelectors(
 }
 
 FailureOr<Value>
-UnitLowering::lowerDPIShapeSelector(const DPIShapeSelector &selector) {
-  bool atEntry = projectingDPIOutputShape;
-  llvm::SaveAndRestore project(projectingDPIOutputShape, false);
-  llvm::SaveAndRestore capture(dpiShapeSelectors, ArrayRef<DPIShapeSelector>{});
+UnitLowering::lowerActualSelector(const ActualSelector &selector) {
+  bool atEntry = projectingActual;
+  llvm::SaveAndRestore project(projectingActual, false);
+  llvm::SaveAndRestore capture(actualSelectors, ArrayRef<ActualSelector>{});
   Location location = getSemanticLocation(selector.expression);
   if (atEntry) {
     auto value = lowerExpression(selector.expression);
@@ -181,11 +199,14 @@ UnitLowering::lowerDPIShapeSelector(const DPIShapeSelector &selector) {
 LogicalResult UnitLowering::copyOutToActual(Operation *actual,
                                             Value scopeObject, Value value,
                                             bool formalSigned,
+                                            ArrayRef<ActualSelector> selectors,
                                             Location location,
                                             bool unpackDPIArray) {
   // IEEE 1800-2023 4.9.7: copy-out on return behaves as a blocking
   // assignment, so the actual is addressed on return. A subroutine that
-  // changes an index of its own actual writes the element it selects then.
+  // changes an index of its own actual writes the element it selects then. What
+  // the copy-in of an inout actual called or assigned is not evaluated again.
+  llvm::SaveAndRestore evaluated(actualSelectors, selectors);
   Value savedThisObject = thisObject;
   if (scopeObject)
     thisObject = scopeObject;
@@ -2473,12 +2494,14 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       Value scopeObject;
       Type formalType;
       bool formalSigned;
+      ActualSelectors selectors;
     };
     struct TaskCopyOut {
       Value formal;
       Operation *actual;
       Value scopeObject;
       bool formalSigned;
+      ActualSelectors selectors;
     };
     SmallVector<Value> arguments;
     SmallVector<ClassCopyOut> copyOuts;
@@ -2535,6 +2558,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       }
 
       Value initial;
+      ActualSelectors selectors;
       if (direction == sim::FormalDirection::Out) {
         bool staticFormal = formal.getIsStatic();
         initial =
@@ -2549,8 +2573,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           return failure();
         }
       } else {
-        FailureOr<Value> copied =
-            copyInFromActual(destination, formalType, formalSigned, location);
+        FailureOr<Value> copied = copyInFromActual(
+            destination, formalType, formalSigned, selectors, location);
         if (failed(copied))
           return failure();
         initial = *copied;
@@ -2564,11 +2588,11 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
             builder, location,
             sim::RefType::get(function.getContext(), formalType), initial);
         arguments.push_back(temporary);
-        taskCopyOuts.push_back(
-            {temporary, destination, scopeObject, formalSigned});
+        taskCopyOuts.push_back({temporary, destination, scopeObject,
+                                formalSigned, std::move(selectors)});
       } else {
-        copyOuts.push_back(
-            {destination, scopeObject, formalType, formalSigned});
+        copyOuts.push_back({destination, scopeObject, formalType, formalSigned,
+                            std::move(selectors)});
       }
     }
     if (auto captures = sim::get<sim::metadata::CalleeCaptures>(op))
@@ -2604,7 +2628,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
               cast<sim::RefType>(copyOut.formal.getType()).getElementType(),
               copyOut.formal);
           if (failed(copyOutToActual(copyOut.actual, copyOut.scopeObject,
-                                     returned, copyOut.formalSigned, location)))
+                                     returned, copyOut.formalSigned,
+                                     copyOut.selectors, location)))
             return failure();
         }
         return arith::ConstantOp::create(builder, location, builder.getI1Type(),
@@ -2662,7 +2687,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       for (auto [index, copyOut] : llvm::enumerate(copyOuts))
         if (failed(copyOutToActual(copyOut.actual, copyOut.scopeObject,
                                    results[index + (hasFunctionResult ? 1 : 0)],
-                                   copyOut.formalSigned, location)))
+                                   copyOut.formalSigned, copyOut.selectors,
+                                   location)))
           return failure();
     if (hasFunctionResult)
       return results.front();
@@ -2711,7 +2737,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     bool dpiFourState;
     dpi::OpenArrayABIAttr openArray;
     dpi::AggregateABIAttr aggregate;
-    SmallVector<DPIShapeSelector, 0> shapeSelectors;
+    ActualSelectors selectors;
   };
   auto getDPITransportWidth = [](Type type) -> std::optional<unsigned> {
     if (isa<sim::StringType, sim::ChandleType, sim::DynamicArrayType,
@@ -3046,7 +3072,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         return failure();
 
       Value value;
-      SmallVector<DPIShapeSelector, 0> shapeSelectors;
+      ActualSelectors selectors;
       // A static output needs only its type on entry. Evaluate the lvalue
       // (including any subscript side effects) when copying back on return.
       if (outputOnly && layout->getStorage() == 0) {
@@ -3057,13 +3083,14 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                 : Type(builder.getIntegerType(width));
         value = createDefaultValue(builder, location, plane);
       } else {
-        llvm::SaveAndRestore project(projectingDPIOutputShape);
-        llvm::SaveAndRestore capture(dpiShapeSelectors);
-        if (outputOnly) {
-          if (failed(prepareDPIShapeSelectors(actual, shapeSelectors, location)))
+        llvm::SaveAndRestore project(projectingActual);
+        llvm::SaveAndRestore capture(actualSelectors);
+        if (!isInput) {
+          if (failed(prepareActualSelectors(actual, /*increments=*/!outputOnly,
+                                            selectors, location)))
             return failure();
-          projectingDPIOutputShape = true;
-          dpiShapeSelectors = shapeSelectors;
+          projectingActual = true;
+          actualSelectors = selectors;
         }
         auto loaded = lowerExpression(actual);
         if (failed(loaded))
@@ -3091,7 +3118,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                             layout->getFourState(),
                             *layout,
                             {},
-                            std::move(shapeSelectors)});
+                            std::move(selectors)});
       continue;
     }
     dpi::AggregateABIAttr formalAggregateLayout;
@@ -3178,6 +3205,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
     }
 
     Value initial;
+    ActualSelectors selectors;
     if (direction == sim::FormalDirection::Out) {
       bool staticFormal = formal.getIsStatic();
       initial = staticFormal && isa<sim::EventType>(formalType)
@@ -3191,8 +3219,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         return failure();
       }
     } else {
-      FailureOr<Value> copied =
-          copyInFromActual(actual, formalType, formalSigned, location);
+      FailureOr<Value> copied = copyInFromActual(
+          actual, formalType, formalSigned, selectors, location);
       if (failed(copied))
         return failure();
       initial = *copied;
@@ -3221,7 +3249,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                                : isDPIFourState(formalType),
          {},
          formalAggregateLayout,
-         {}});
+         std::move(selectors)});
   }
 
   llvm::StringSet<> readCaptures;
@@ -3563,11 +3591,9 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   if (!directTask) {
     for (auto [index, copyOut] : llvm::enumerate(copyOuts)) {
       Value result = callResults[index + (hasFunctionResult ? 1 : 0)];
-      llvm::SaveAndRestore capture(
-          dpiShapeSelectors,
-          ArrayRef<DPIShapeSelector>(copyOut.shapeSelectors));
       if (failed(copyOutToActual(
-              copyOut.actual, {}, result, copyOut.formalSigned, location,
+              copyOut.actual, {}, result, copyOut.formalSigned,
+              copyOut.selectors, location,
               copyOut.openArray && copyOut.openArray.getStorage() == 0)))
         return failure();
     }
@@ -3577,7 +3603,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           loadReference(copyOut.taskDestination, location);
       if (failed(returned) ||
           failed(copyOutToActual(copyOut.actual, {}, *returned,
-                                 copyOut.formalSigned, location)))
+                                 copyOut.formalSigned, copyOut.selectors,
+                                 location)))
         return failure();
     }
   }
@@ -3791,6 +3818,7 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
     Value scopeObject;
     Type formalType;
     bool formalSigned;
+    ActualSelectors selectors;
   };
   SmallVector<Value> arguments;
   SmallVector<ConstructorCopyOut> copyOuts;
@@ -3841,6 +3869,7 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
     }
 
     Value initial;
+    ActualSelectors selectors;
     if (direction == sim::FormalDirection::Out) {
       bool staticFormal = formal.getIsStatic();
       initial = staticFormal && isa<sim::EventType>(formalType)
@@ -3854,15 +3883,15 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
                    << formalType,
                failure();
     } else {
-      FailureOr<Value> copied =
-          copyInFromActual(destination, formalType, formalSigned, location);
+      FailureOr<Value> copied = copyInFromActual(
+          destination, formalType, formalSigned, selectors, location);
       if (failed(copied))
         return failure();
       initial = *copied;
     }
     arguments.push_back(cloneSequentialValue(initial, location));
     copyOuts.push_back({destination, usesDefault ? receiver : Value(),
-                        formalType, formalSigned});
+                        formalType, formalSigned, std::move(selectors)});
   }
   recordReadCaptures(call);
   if (calleeBodyReadsAreSensitive(/*task=*/false))
@@ -3903,7 +3932,8 @@ UnitLowering::lowerNewClass(semantic::SVNewClassExpressionOp op) {
   for (auto [result, copyOut] :
        llvm::zip_equal(invocation.getResults(), copyOuts))
     if (failed(copyOutToActual(copyOut.actual, copyOut.scopeObject, result,
-                               copyOut.formalSigned, location)))
+                               copyOut.formalSigned, copyOut.selectors,
+                               location)))
       return failure();
   if (!op.getIsSuperClass())
     return receiver;
