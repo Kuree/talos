@@ -2442,12 +2442,7 @@ bool DesignPreparation::freezeRandomizeContract(
     invalid = true;
     return true;
   }
-  llvm::DenseMap<Operation *, unsigned> constraintIndices;
   llvm::DenseMap<Operation *, SmallVector<unsigned>> constraintRootIndices;
-  for (auto [index, group] : llvm::enumerate(constraintGroups)) {
-    for (semantic::SVConstraintBlockSymbolOp constraint : group)
-      constraintIndices[constraint] = index;
-  }
   // Stable mode-bit order follows the first base declaration of each named
   // block. Executable body and soft-priority order instead follow active
   // source declaration order, with every derived declaration after all base
@@ -2480,47 +2475,204 @@ bool DesignPreparation::freezeRandomizeContract(
       }
     }
   }
-  for (RandomContainerProperty &property : containerProperties) {
-    if (property.classElement)
-      continue;
-    bool referenced = llvm::any_of(constraintRoots, [&](Operation *root) {
-      bool found = false;
-      root->walk([&](Operation *nested) {
-        auto reference =
-            nested->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-        if (reference && reference.getLeafReference() ==
-                             property.source->getAttrOfType<StringAttr>(
-                                 SymbolTable::getSymbolAttrName()))
-          found = true;
-      });
-      return found;
-    });
-    if (isa<sim::AssocArrayType>(property.type))
-      continue;
-    if (referenced) {
-      uint64_t constraintMask = 0;
-      bool unconditionalConstraint = false;
-      for (Operation *root : constraintRoots) {
-        bool rootReferences = false;
-        root->walk([&](Operation *nested) {
-          auto reference =
-              nested->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-          if (reference && reference.getLeafReference() ==
-                               property.source->getAttrOfType<StringAttr>(
-                                   SymbolTable::getSymbolAttrName()))
-            rootReferences = true;
-        });
-        if (!rootReferences)
-          continue;
-        auto block =
-            root->getParentOfType<semantic::SVConstraintBlockSymbolOp>();
-        auto index =
-            block ? constraintIndices.find(block) : constraintIndices.end();
-        if (index == constraintIndices.end())
-          unconditionalConstraint = true;
-        else
-          constraintMask |= uint64_t{1} << index->second;
+  auto referencedConstant = [&](Operation *value) -> std::optional<StringRef> {
+    auto reference = value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
+                            : semanticSymbols.end();
+    if (symbol == semanticSymbols.end() ||
+        !isa<semantic::SVParameterSymbolOp, semantic::SVEnumValueSymbolOp,
+             semantic::SVSpecparamSymbolOp>(symbol->second))
+      return std::nullopt;
+    auto constant = symbol->second->getAttrOfType<StringAttr>("constant_value");
+    return constant ? std::optional<StringRef>(constant.getValue())
+                    : std::nullopt;
+  };
+  auto evaluateConstant = [&](Operation *expression) {
+    return evaluateRandomConstantOperand(expression, referencedConstant);
+  };
+  NestedObjectPlan *randomValueOwner = nullptr;
+  auto getObjectFieldPath = [&](const RandomObjectSlot &slot,
+                                ArrayRef<RandomObjectPathElement> path) {
+    SmallVector<Attribute> fields;
+    if (slot)
+      slot.appendTo(fields);
+    for (const RandomObjectPathElement &element : path)
+      element.slot.appendTo(fields);
+    return builder.getArrayAttr(fields);
+  };
+  ArrayAttr rootObjectPath = builder.getArrayAttr({});
+  llvm::DenseMap<NestedObjectPlan *, ArrayAttr> randomOwnerPaths;
+  for (NestedObjectPlan &plan : nestedObjectPlans)
+    randomOwnerPaths[&plan] =
+        getObjectFieldPath(plan.slot, plan.nestedObjectPath);
+  // A global member reference selects a leaf by its receiver path, not by
+  // the shared declaration of that leaf. Runtime object-identity equations
+  // still unify aliases. Keep the receiver expression intact so creation
+  // validity evaluates each null dereference under the normal guard algebra.
+  auto getMemberSourceAndOwner = [&](Operation *expression)
+      -> std::optional<std::pair<Operation *, ArrayAttr>> {
+    if (!isa<semantic::SVMemberAccessExpressionOp>(expression))
+      return std::nullopt;
+    auto operands = getChildren(expression);
+    auto receiverType =
+        operands.size() == 1
+            ? operands.front()->getAttrOfType<TypeAttr>("semantic_type")
+            : TypeAttr{};
+    if (!receiverType ||
+        !isa<semantic::ClassHandleType>(receiverType.getValue()))
+      return std::nullopt;
+    auto leafReference =
+        expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto leaf = leafReference
+                    ? semanticSymbols.find(leafReference.getLeafReference())
+                    : semanticSymbols.end();
+    if (leaf == semanticSymbols.end())
+      return std::nullopt;
+    SmallVector<Attribute> reversedFields;
+    Operation *address = operands.front();
+    Operation *rootSource = nullptr;
+    bool rootReceiver = false;
+    while (address) {
+      SmallVector<int64_t> indices;
+      while (isa<semantic::SVElementSelectExpressionOp>(address)) {
+        auto parts = getChildren(address);
+        std::optional<llvm::APSInt> index =
+            parts.size() == 2 ? evaluateConstant(parts.back()) : std::nullopt;
+        if (!index || !index->isSignedIntN(64))
+          return std::nullopt;
+        indices.insert(indices.begin(), index->getSExtValue());
+        address = parts.front();
       }
+      auto reference =
+          address->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      auto symbol = reference
+                        ? semanticSymbols.find(reference.getLeafReference())
+                        : semanticSymbols.end();
+      if (symbol == semanticSymbols.end())
+        return std::nullopt;
+      // Inline constraints can name the randomized object, by this or by the
+      // variable that randomize() is called through. It is the root occurrence
+      // even though the declaration of the name is outside its class hierarchy.
+      if (address->hasAttr(randomizedObjectAttrName) && !randomValueOwner) {
+        rootReceiver = true;
+        break;
+      }
+      // The object whose method calls randomize() is another one.
+      if (address->hasAttr(localScopeAttrName))
+        return std::nullopt;
+      auto property =
+          dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second);
+      if (!property) {
+        auto name = symbol->second->getAttrOfType<StringAttr>("name");
+        if (!name || name.getValue() != "this" ||
+            !isa<semantic::SVVariableSymbolOp>(symbol->second))
+          return std::nullopt;
+        rootSource = symbol->second;
+        break;
+      }
+      if (property.getLifetime() == semantic::SVVariableLifetime::Static)
+        return std::nullopt;
+      FlatSymbolRefAttr field = classFieldSymbols.lookup(property);
+      if (!field)
+        return std::nullopt;
+      if (!indices.empty()) {
+        FailureOr<Type> type = queryNormalizedSemanticType(property);
+        auto element = succeeded(type) ? getRandomArrayElement(*type, indices)
+                                       : sim::RandomArrayElementAttr{};
+        if (!element)
+          return std::nullopt;
+        reversedFields.push_back(element);
+      }
+      reversedFields.push_back(field);
+      rootSource = property;
+      if (!isa<semantic::SVMemberAccessExpressionOp>(address))
+        break;
+      auto parents = getChildren(address);
+      if (parents.size() != 1)
+        return std::nullopt;
+      address = parents.front();
+    }
+    SmallVector<Attribute> fields;
+    if (!rootReceiver && randomValueOwner &&
+        llvm::is_contained(randomValueOwner->hierarchy,
+                           getOwningClass(rootSource)))
+      llvm::append_range(fields, randomOwnerPaths.lookup(randomValueOwner));
+    else if (!rootReceiver &&
+             !llvm::is_contained(hierarchy, getOwningClass(rootSource)))
+      return std::nullopt;
+    llvm::append_range(fields, llvm::reverse(reversedFields));
+    return std::make_pair(leaf->second, builder.getArrayAttr(fields));
+  };
+  // The constraints that each object with a random container has on it. Two
+  // objects of one class share the declarations of the container and of its
+  // constraint blocks, so the object at the end of a reference tells them apart
+  // (IEEE 1800-2023 18.4 keeps the size of a container without a constraint).
+  struct ContainerConstraints {
+    bool referenced = false;
+    bool unconditional = false;
+    uint64_t mask = 0;
+  };
+  SmallVector<ContainerConstraints> containerConstraints(
+      containerProperties.size());
+  llvm::DenseMap<Operation *, unsigned> rootOccurrences;
+  for (Operation *root : constraintRoots) {
+    std::optional<unsigned> block;
+    if (auto indices = constraintRootIndices.find(root);
+        indices != constraintRootIndices.end())
+      block = indices->second[rootOccurrences[root]++];
+    auto owner = llvm::find_if(nestedObjectPlans, [&](NestedObjectPlan &plan) {
+      return block && llvm::is_contained(plan.globalConstraintIndices, *block);
+    });
+    randomValueOwner = owner == nestedObjectPlans.end() ? nullptr : &*owner;
+    root->walk([&](Operation *nested) {
+      auto reference =
+          nested->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      if (!reference)
+        return;
+      SmallVector<unsigned> declared;
+      for (auto [index, property] : llvm::enumerate(containerProperties))
+        if (!property.classElement &&
+            reference.getLeafReference() ==
+                property.source->getAttrOfType<StringAttr>(
+                    SymbolTable::getSymbolAttrName()))
+          declared.push_back(index);
+      if (declared.empty())
+        return;
+      ArrayAttr object;
+      if (isa<semantic::SVMemberAccessExpressionOp>(nested)) {
+        if (auto member = getMemberSourceAndOwner(nested))
+          object = member->second;
+      } else {
+        object = randomValueOwner ? randomOwnerPaths.lookup(randomValueOwner)
+                                  : rootObjectPath;
+      }
+      auto isObject = [&](unsigned index) {
+        const RandomContainerProperty &property = containerProperties[index];
+        return getObjectFieldPath(property.nestedObjectSlot,
+                                  property.nestedObjectPath) == object;
+      };
+      // A receiver that is only known at run time can be any of the objects.
+      bool known = llvm::any_of(declared, isObject);
+      for (unsigned index : declared) {
+        if (known && !isObject(index))
+          continue;
+        ContainerConstraints &constraints = containerConstraints[index];
+        constraints.referenced = true;
+        if (block)
+          constraints.mask |= uint64_t{1} << *block;
+        else
+          constraints.unconditional = true;
+      }
+    });
+  }
+  randomValueOwner = nullptr;
+  for (auto [property, constraints] :
+       llvm::zip_equal(containerProperties, containerConstraints)) {
+    if (property.classElement || isa<sim::AssocArrayType>(property.type))
+      continue;
+    if (constraints.referenced) {
+      uint64_t constraintMask = constraints.mask;
+      bool unconditionalConstraint = constraints.unconditional;
       RandomSubdomain nonnegative;
       nonnegative.offset = 31;
       nonnegative.width = 1;
@@ -2644,21 +2796,6 @@ bool DesignPreparation::freezeRandomizeContract(
   llvm::DenseSet<unsigned> diagnosedContainers;
   llvm::DenseSet<StringAttr> shadowedContainers;
   llvm::DenseMap<Operation *, RandomContainerShadow> containerShadows;
-  auto referencedConstant = [&](Operation *value) -> std::optional<StringRef> {
-    auto reference = value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-    auto symbol = reference ? semanticSymbols.find(reference.getLeafReference())
-                            : semanticSymbols.end();
-    if (symbol == semanticSymbols.end() ||
-        !isa<semantic::SVParameterSymbolOp, semantic::SVEnumValueSymbolOp,
-             semantic::SVSpecparamSymbolOp>(symbol->second))
-      return std::nullopt;
-    auto constant = symbol->second->getAttrOfType<StringAttr>("constant_value");
-    return constant ? std::optional<StringRef>(constant.getValue())
-                    : std::nullopt;
-  };
-  auto evaluateConstant = [&](Operation *expression) {
-    return evaluateRandomConstantOperand(expression, referencedConstant);
-  };
   std::function<Operation *(Operation *, SmallVectorImpl<int64_t> &,
                             Operation *&)>
       getStructureStoragePath = [&](Operation *expression,
@@ -3267,21 +3404,6 @@ bool DesignPreparation::freezeRandomizeContract(
                  shadowedContainers.contains(referenced.getLeafReference());
         },
         evaluateConstant, builder);
-  NestedObjectPlan *randomValueOwner = nullptr;
-  auto getObjectFieldPath = [&](const RandomObjectSlot &slot,
-                                ArrayRef<RandomObjectPathElement> path) {
-    SmallVector<Attribute> fields;
-    if (slot)
-      slot.appendTo(fields);
-    for (const RandomObjectPathElement &element : path)
-      element.slot.appendTo(fields);
-    return builder.getArrayAttr(fields);
-  };
-  ArrayAttr rootObjectPath = builder.getArrayAttr({});
-  llvm::DenseMap<NestedObjectPlan *, ArrayAttr> randomOwnerPaths;
-  for (NestedObjectPlan &plan : nestedObjectPlans)
-    randomOwnerPaths[&plan] =
-        getObjectFieldPath(plan.slot, plan.nestedObjectPath);
   llvm::DenseMap<std::pair<Operation *, ArrayAttr>, unsigned>
       randomValueIndices;
   llvm::SmallPtrSet<Operation *, 16> nestedRandomSources;
@@ -3302,104 +3424,6 @@ bool DesignPreparation::freezeRandomizeContract(
     return found != randomValueIndices.end()
                ? std::optional<unsigned>(found->second)
                : std::nullopt;
-  };
-  // A global member reference selects a leaf by its receiver path, not by
-  // the shared declaration of that leaf. Runtime object-identity equations
-  // still unify aliases. Keep the receiver expression intact so creation
-  // validity evaluates each null dereference under the normal guard algebra.
-  auto getMemberSourceAndOwner = [&](Operation *expression)
-      -> std::optional<std::pair<Operation *, ArrayAttr>> {
-    if (!isa<semantic::SVMemberAccessExpressionOp>(expression))
-      return std::nullopt;
-    auto operands = getChildren(expression);
-    auto receiverType =
-        operands.size() == 1
-            ? operands.front()->getAttrOfType<TypeAttr>("semantic_type")
-            : TypeAttr{};
-    if (!receiverType ||
-        !isa<semantic::ClassHandleType>(receiverType.getValue()))
-      return std::nullopt;
-    auto leafReference =
-        expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-    auto leaf = leafReference
-                    ? semanticSymbols.find(leafReference.getLeafReference())
-                    : semanticSymbols.end();
-    if (leaf == semanticSymbols.end())
-      return std::nullopt;
-    SmallVector<Attribute> reversedFields;
-    Operation *address = operands.front();
-    Operation *rootSource = nullptr;
-    bool rootReceiver = false;
-    while (address) {
-      SmallVector<int64_t> indices;
-      while (isa<semantic::SVElementSelectExpressionOp>(address)) {
-        auto parts = getChildren(address);
-        std::optional<llvm::APSInt> index =
-            parts.size() == 2 ? evaluateConstant(parts.back()) : std::nullopt;
-        if (!index || !index->isSignedIntN(64))
-          return std::nullopt;
-        indices.insert(indices.begin(), index->getSExtValue());
-        address = parts.front();
-      }
-      auto reference =
-          address->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-      auto symbol = reference
-                        ? semanticSymbols.find(reference.getLeafReference())
-                        : semanticSymbols.end();
-      if (symbol == semanticSymbols.end())
-        return std::nullopt;
-      // Inline constraints can name the randomized object, by this or by the
-      // variable that randomize() is called through. It is the root occurrence
-      // even though the declaration of the name is outside its class hierarchy.
-      if (address->hasAttr(randomizedObjectAttrName) && !randomValueOwner) {
-        rootReceiver = true;
-        break;
-      }
-      // The object whose method calls randomize() is another one.
-      if (address->hasAttr(localScopeAttrName))
-        return std::nullopt;
-      auto property =
-          dyn_cast<semantic::SVClassPropertySymbolOp>(symbol->second);
-      if (!property) {
-        auto name = symbol->second->getAttrOfType<StringAttr>("name");
-        if (!name || name.getValue() != "this" ||
-            !isa<semantic::SVVariableSymbolOp>(symbol->second))
-          return std::nullopt;
-        rootSource = symbol->second;
-        break;
-      }
-      if (property.getLifetime() == semantic::SVVariableLifetime::Static)
-        return std::nullopt;
-      FlatSymbolRefAttr field = classFieldSymbols.lookup(property);
-      if (!field)
-        return std::nullopt;
-      if (!indices.empty()) {
-        FailureOr<Type> type = queryNormalizedSemanticType(property);
-        auto element = succeeded(type) ? getRandomArrayElement(*type, indices)
-                                       : sim::RandomArrayElementAttr{};
-        if (!element)
-          return std::nullopt;
-        reversedFields.push_back(element);
-      }
-      reversedFields.push_back(field);
-      rootSource = property;
-      if (!isa<semantic::SVMemberAccessExpressionOp>(address))
-        break;
-      auto parents = getChildren(address);
-      if (parents.size() != 1)
-        return std::nullopt;
-      address = parents.front();
-    }
-    SmallVector<Attribute> fields;
-    if (!rootReceiver && randomValueOwner &&
-        llvm::is_contained(randomValueOwner->hierarchy,
-                           getOwningClass(rootSource)))
-      llvm::append_range(fields, randomOwnerPaths.lookup(randomValueOwner));
-    else if (!rootReceiver &&
-             !llvm::is_contained(hierarchy, getOwningClass(rootSource)))
-      return std::nullopt;
-    llvm::append_range(fields, llvm::reverse(reversedFields));
-    return std::make_pair(leaf->second, builder.getArrayAttr(fields));
   };
   auto getNestedMemberIndex =
       [&](Operation *expression) -> std::optional<unsigned> {
