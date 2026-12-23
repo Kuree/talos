@@ -2580,6 +2580,7 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
   // republication; the union of direct owners must still cover the SCC.
   if (evalScheduler) {
     std::string invalidConvergenceOwnership;
+    Location unownedProcess = module.getLoc();
     // Report a direct executor that runs in the convergence fixpoint.
     std::function<void(NativeDirectFragment &, StringRef, std::string)>
         reportTier2;
@@ -2721,9 +2722,14 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
           memberSummary += std::to_string(member);
           if (member < threeTierPlan.sourceGraph.getNodes().size())
             if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(
-                    threeTierPlan.sourceGraph.getNodes()[member]))
-              memberSummary +=
-                  (Twine("@") + fragment.getFunction().getValue()).str();
+                    threeTierPlan.sourceGraph.getNodes()[member])) {
+              FlatSymbolRefAttr process = fragment.getFunction();
+              memberSummary += (Twine("@") + process.getValue()).str();
+              if (auto body = evalSymbols.getSymbolTable(metadataDesign)
+                                  .lookup<sim::SimFuncOp>(process.getAttr());
+                  body && member == kernel.memberIDs.front())
+                unownedProcess = body.getLoc();
+            }
         }
         std::string directSummary;
         for (const NativeDirectFragment &direct : *directFragments) {
@@ -2750,9 +2756,15 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
       }
     }
     if (!invalidConvergenceOwnership.empty()) {
-      if (nativeScheduler != schedule::NativeSchedulerMode::Auto)
-        return emitError(module.getLoc(), invalidConvergenceOwnership),
-               failure();
+      if (nativeScheduler != schedule::NativeSchedulerMode::Auto) {
+        InFlightDiagnostic error =
+            emitError(unownedProcess, "process cannot enter the eval schedule: "
+                                      "it may trigger itself, directly or "
+                                      "through others, and no generated eval "
+                                      "body runs it");
+        error.attachNote() << invalidConvergenceOwnership;
+        return failure();
+      }
       emitRemark(module.getLoc(), "generated eval disabled: ")
           << invalidConvergenceOwnership;
       if (detailedTiming)
