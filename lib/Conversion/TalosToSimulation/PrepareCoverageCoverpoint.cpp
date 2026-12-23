@@ -340,32 +340,20 @@ void CoveragePreparation::prepareCoverpoint(
           pending.set.flags = coverage::FunctionalValueSetNeedsResolution;
           for (auto [atomOrdinal, value] :
                llvm::enumerate(transitionRange.items)) {
+            // Only a value range has bounds. The children of any other item
+            // are operands of its expression, such as P and 1 in P + 1.
             SmallVector<Operation *> endpoints =
-                simlowering::getChildren(value);
+                isa<ir::SVValueRangeExpressionOp>(value)
+                    ? simlowering::getChildren(value)
+                    : SmallVector<Operation *>{};
             Operation *lower = endpoints.empty() ? value : endpoints.front();
             Operation *upper =
                 endpoints.size() == 2 ? endpoints.back() : nullptr;
-            auto peelEffectiveTypeCast = [&](Operation *expression) {
-              auto conversion =
-                  dyn_cast<ir::SVConversionExpressionOp>(expression);
-              BoolAttr implicit =
-                  expression->getAttrOfType<BoolAttr>("is_implicit");
-              if (!conversion || !implicit || !implicit.getValue())
-                return expression;
-              FailureOr<Type> normalized =
-                  simlowering::getNormalizedSemanticType(expression);
-              std::optional<unsigned> width =
-                  succeeded(normalized) ? sim::getPackedWidth(*normalized)
-                                        : std::nullopt;
-              SmallVector<Operation *> children =
-                  simlowering::getChildren(conversion);
-              return width && *width == pointWidth && children.size() == 1
-                         ? children.front()
-                         : expression;
-            };
-            lower = peelEffectiveTypeCast(lower);
+            const Type pointType =
+                succeeded(normalizedPointType) ? *normalizedPointType : Type{};
+            lower = peelFunctionalValueCast(lower, pointWidth, pointType);
             if (upper)
-              upper = peelEffectiveTypeCast(upper);
+              upper = peelFunctionalValueCast(upper, pointWidth, pointType);
             const bool lowerUnbounded = simlowering::isUnboundedEndpoint(lower);
             const bool upperUnbounded =
                 upper && simlowering::isUnboundedEndpoint(upper);
