@@ -103,6 +103,8 @@ static bool areEquivalentClockConditions(Operation *left, Operation *right) {
 }
 
 bool areEquivalentDirectClocks(Operation *left, Operation *right) {
+  if (left && left == right)
+    return true;
   auto lhs = dyn_cast_or_null<semantic::SVSignalEventControlOp>(left);
   auto rhs = dyn_cast_or_null<semantic::SVSignalEventControlOp>(right);
   if (!lhs || !rhs || lhs.getHasIff() != rhs.getHasIff())
@@ -113,6 +115,15 @@ bool areEquivalentDirectClocks(Operation *left, Operation *right) {
   if (lhsChildren.size() != expectedChildren ||
       rhsChildren.size() != expectedChildren)
     return false;
+  // A clocking input carries the event of its block as well, which is not the
+  // event that a change of the input is (IEEE 1800-2023 14.13).
+  if (readsUnsnapshottedClockingSource(lhsChildren.front()) ||
+      readsUnsnapshottedClockingSource(rhsChildren.front()))
+    return lhs.getEdgeKind() == rhs.getEdgeKind() &&
+           areEquivalentDirectClockAddresses(lhsChildren.front(),
+                                             rhsChildren.front()) &&
+           (!lhs.getHasIff() || areEquivalentClockConditions(
+                                    lhsChildren.back(), rhsChildren.back()));
   auto effectiveEdge = [](semantic::SVSignalEventControlOp event,
                           Operation *expression) {
     if (auto edge = expression->getAttrOfType<semantic::EdgeKindAttr>(

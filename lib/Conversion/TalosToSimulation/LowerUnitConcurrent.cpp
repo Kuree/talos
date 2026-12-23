@@ -2676,11 +2676,10 @@ UnitLowering::lowerSequenceEndpointMonitor(ArrayRef<Operation *> roots) {
            failure();
   }
   auto clock = dyn_cast<semantic::SVSignalEventControlOp>(resolvedClock);
-  if (!clock || getChildren(clock).size() != (clock.getHasIff() ? 2u : 1u) ||
-      !isAddressableExpression(getChildren(clock).front()))
+  if (!clock || getChildren(clock).size() != (clock.getHasIff() ? 2u : 1u))
     return emitError(getSemanticLocation(resolvedClock))
-               << "sequence endpoint monitor requires one direct signal "
-                  "edge clock",
+               << "sequence endpoint monitor requires one event expression "
+                  "with an optional iff condition as its clock",
            failure();
   FailureOr<FixedSequenceAlternatives> compiled =
       compileFixedSequenceAlternatives(sequence, resolvedClock);
@@ -3648,24 +3647,21 @@ LogicalResult ConcurrentAssertionLowering::prepareAttemptControl() {
   size_t expectedClockChildren = clockEvent && clockEvent.getHasIff() ? 2 : 1;
   // IEEE 1800-2023 F.3.1: `e1 or e2` and `e1, e2` tick when any member event
   // occurs, once per time step. The suspension watches the members together, so
-  // a list of direct signal events needs no further handling by the monitor.
+  // a list of events needs no further handling by the monitor.
   if (auto list = dyn_cast<semantic::SVEventListControlOp>(clock)) {
     clockEventList = llvm::all_of(getChildren(list), [](Operation *member) {
       auto event = dyn_cast<semantic::SVSignalEventControlOp>(member);
       if (!event)
         return false;
       SmallVector<Operation *> eventChildren = getChildren(event);
-      return eventChildren.size() == (event.getHasIff() ? 2u : 1u) &&
-             isAddressableExpression(eventChildren.front());
+      return eventChildren.size() == (event.getHasIff() ? 2u : 1u);
     });
   }
   if (!clockEventList &&
-      (!clockEvent || clockChildren.size() != expectedClockChildren ||
-       !isAddressableExpression(clockChildren.front())))
+      (!clockEvent || clockChildren.size() != expectedClockChildren))
     return emitError(getSemanticLocation(clock))
-               << "AOT concurrent monitors currently require one direct "
-                  "signal edge clock with an optional executable iff "
-                  "condition",
+               << "a concurrent assertion requires a clock that is an event "
+                  "expression with an optional iff condition or a list of them",
            failure();
 
   if (auto disabled =
