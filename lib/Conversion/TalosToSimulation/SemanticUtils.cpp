@@ -1118,6 +1118,15 @@ bool isUnboundedEndpoint(Operation *operation) {
   return semanticType && isa<semantic::UnboundedType>(semanticType.getValue());
 }
 
+bool containsUnboundedLiteral(Operation *operation) {
+  bool found = false;
+  operation->walk([&](semantic::SVUnboundedLiteralOp) {
+    found = true;
+    return WalkResult::interrupt();
+  });
+  return found;
+}
+
 uint64_t stableCodeUnitID(StringRef key) {
   uint64_t hash = talos_stable_hash(key.data(), key.size());
   hash &= static_cast<uint64_t>(std::numeric_limits<int64_t>::max());

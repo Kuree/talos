@@ -457,6 +457,7 @@ bool isAddressableExpression(::mlir::Operation *operation);
 /// Whether a semantic endpoint is the unbounded `$` literal, ignoring
 /// source-level conversion wrappers.
 bool isUnboundedEndpoint(::mlir::Operation *operation);
+bool containsUnboundedLiteral(::mlir::Operation *operation);
 
 /// Deterministic nonzero identifier for an outlined semantic code unit.
 uint64_t stableCodeUnitID(::mlir::StringRef key);

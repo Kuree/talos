@@ -24,15 +24,6 @@ using namespace mlir;
 namespace talos::simlowering {
 namespace {
 
-bool containsUnboundedLiteral(Operation *operation) {
-  bool found = false;
-  operation->walk([&](semantic::SVUnboundedLiteralOp) {
-    found = true;
-    return WalkResult::interrupt();
-  });
-  return found;
-}
-
 bool isTaggedUnionType(Type type) {
   if (auto packed = dyn_cast<sim::PackedUnionType>(type))
     return packed.getIsTagged();

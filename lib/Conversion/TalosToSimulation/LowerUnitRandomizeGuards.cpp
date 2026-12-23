@@ -20,6 +20,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <functional>
 #include <optional>
@@ -27,6 +28,22 @@
 using namespace mlir;
 
 namespace talos::simlowering {
+FailureOr<RandomizeLowering::SafeConstraintValue>
+RandomizeLowering::safeQueueIndexValue(Operation *index, Value queue) {
+  Value size = sim::SimContainerSizeOp::create(builder, location, i64, queue);
+  Value last = arith::SubIOp::create(builder, location, size, constant64(1));
+  if (isUnboundedEndpoint(index)) {
+    Value valid = guardConstant(true);
+    Value empty = constantAssignment64(0);
+    return SafeConstraintValue{last,  valid, guardConstant(false),
+                               empty, empty, valid};
+  }
+  // The same index means another element in another queue.
+  SafeValueScope scope(*this);
+  llvm::SaveAndRestore placeholder(unit.unboundedPlaceholder, last);
+  return safeConstraintValue(index);
+}
+
 FailureOr<RandomizeLowering::SafeConstraintValue>
 RandomizeLowering::safeConstraintValue(Operation *expression) {
   // Every recursive evaluation appends straight-line values and guarded
@@ -38,6 +55,18 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     safeRawArithmeticValues.clear();
   }
   auto finishEvaluation = llvm::scope_exit([&] { --safeEvaluationDepth; });
+  // `$` within an index of a queue is the last index of that queue.
+  if (isa<semantic::SVUnboundedLiteralOp>(expression) &&
+      unit.unboundedPlaceholder) {
+    Value valid = guardConstant(true);
+    Value empty = constantAssignment64(0);
+    return SafeConstraintValue{unit.unboundedPlaceholder,
+                               valid,
+                               guardConstant(false),
+                               empty,
+                               empty,
+                               valid};
+  }
   bool graphNode = arithmetic->isNode(expression);
   auto &graphValues =
       preserveArithmeticSource ? safeRawArithmeticValues : safeArithmeticValues;
@@ -343,7 +372,15 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           (index == 0 && realConditional) ||
           (index != 0 && isa<semantic::SVElementSelectExpressionOp,
                              semantic::SVRangeSelectExpressionOp>(expression));
-      FailureOr<SafeConstraintValue> value = safeConstraintValue(input);
+      bool relativeToLast =
+          index != 0 &&
+          isa<semantic::SVElementSelectExpressionOp,
+              semantic::SVRangeSelectExpressionOp>(expression) &&
+          isa<sim::QueueType>(safeValues.front().value.getType()) &&
+          (isUnboundedEndpoint(input) || containsUnboundedLiteral(input));
+      FailureOr<SafeConstraintValue> value =
+          relativeToLast ? safeQueueIndexValue(input, safeValues.front().value)
+                         : safeConstraintValue(input);
       if (failed(value))
         return failure();
       safeValues.push_back(*value);
@@ -923,26 +960,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           guardConstant(true));
       auto evaluate = [&]() -> FailureOr<Value> {
         // What the clause reads belongs to one element.
-        auto savedState = std::move(safeStateValues);
-        auto savedRawState = std::move(safeRawStateValues);
-        auto savedArithmetic = std::move(safeArithmeticValues);
-        auto savedRawArithmetic = std::move(safeRawArithmeticValues);
-        auto savedInputMasks = std::move(argumentInputMasks);
-        auto clear = [&] {
-          safeStateValues.clear();
-          safeRawStateValues.clear();
-          safeArithmeticValues.clear();
-          safeRawArithmeticValues.clear();
-          argumentInputMasks.clear();
-        };
-        clear();
-        auto restore = llvm::scope_exit([&] {
-          safeStateValues = std::move(savedState);
-          safeRawStateValues = std::move(savedRawState);
-          safeArithmeticValues = std::move(savedArithmetic);
-          safeRawArithmeticValues = std::move(savedRawArithmetic);
-          argumentInputMasks = std::move(savedInputMasks);
-        });
+        SafeValueScope scope(*this);
         auto element = safeConstraintValue(clause);
         if (failed(element))
           return failure();

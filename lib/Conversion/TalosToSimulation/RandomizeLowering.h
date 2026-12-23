@@ -604,6 +604,9 @@ private:
   mlir::Operation *arithmeticValidity(mlir::Operation *expression);
   mlir::FailureOr<SafeConstraintValue>
   safeConstraintValue(mlir::Operation *expression);
+  /// Evaluate an index of `queue` that may name its last element with `$`.
+  mlir::FailureOr<SafeConstraintValue>
+  safeQueueIndexValue(mlir::Operation *index, mlir::Value queue);
   mlir::FailureOr<mlir::Value>
   constraintCreationValid(mlir::Operation *constraint);
   mlir::LogicalResult emitProgramExpression(mlir::Operation *expression);
@@ -677,6 +680,30 @@ private:
   llvm::SmallDenseSet<mlir::Operation *> evaluatingNativeCalls;
   llvm::SmallDenseSet<mlir::Value> nonNullReceivers;
   llvm::DenseMap<mlir::Operation *, mlir::Value> argumentInputMasks;
+  /// While it lives, evaluated expressions are shared neither with those
+  /// before it nor with those after it.
+  class SafeValueScope {
+  public:
+    explicit SafeValueScope(RandomizeLowering &lowering) : lowering(lowering) {
+      swap();
+    }
+    ~SafeValueScope() { swap(); }
+    SafeValueScope(const SafeValueScope &) = delete;
+    SafeValueScope &operator=(const SafeValueScope &) = delete;
+
+  private:
+    void swap() {
+      state.swap(lowering.safeStateValues);
+      rawState.swap(lowering.safeRawStateValues);
+      arithmetic.swap(lowering.safeArithmeticValues);
+      rawArithmetic.swap(lowering.safeRawArithmeticValues);
+      inputMasks.swap(lowering.argumentInputMasks);
+    }
+    RandomizeLowering &lowering;
+    llvm::DenseMap<mlir::Operation *, SafeConstraintValue> state, rawState,
+        arithmetic, rawArithmetic;
+    llvm::DenseMap<mlir::Operation *, mlir::Value> inputMasks;
+  };
   uint64_t remainingStorageMaskOperations;
 
   mlir::APInt sourceReferences(mlir::Operation *source);
