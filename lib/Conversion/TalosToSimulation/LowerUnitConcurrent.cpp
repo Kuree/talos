@@ -3377,9 +3377,10 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
   // The bounded monitor stays the first choice for every property it accepts,
   // so its cost and behavior do not change. One it rejects, with nothing of it
   // kept, runs through the automaton. If that rejects it too, the monitor's
-  // diagnostics stand. The automaton comes first for an operand that no word
-  // matches, and under assertion action control where the vacuity at the end of
-  // the run depends on the operator.
+  // diagnostics stand, unless only its size keeps the automaton from it. The
+  // automaton comes first for an operand that no word matches, and under
+  // assertion action control where the vacuity at the end of the run depends on
+  // the operator.
   SmallVector<Operation *> children = getChildren(op);
   size_t propertyIndex =
       static_cast<size_t>(op.getHasDefaultDisable()) +
@@ -3417,12 +3418,15 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
                               ? &outlines.after->front()
                               : nullptr;
   DictionaryAttr attributes = function->getAttrDictionary();
-  SmallVector<std::pair<Location, std::string>> boundedErrors;
+  SmallVector<std::pair<Location, std::string>> boundedErrors, sizeErrors;
+  bool tooLarge = false;
   {
     CapturedDiagnostics captured(op.getContext());
-    if (succeeded(lowerConcurrentAssertionImpl(op, automatonFirst)))
+    if (succeeded(lowerConcurrentAssertionImpl(op, automatonFirst, &tooLarge)))
       return success();
-    if (!automatonFirst)
+    if (tooLarge)
+      sizeErrors = std::move(captured.errors);
+    else if (!automatonFirst)
       boundedErrors = std::move(captured.errors);
   }
 
@@ -3461,12 +3465,17 @@ LogicalResult UnitLowering::lowerConcurrentAssertion(
 
   {
     CapturedDiagnostics captured(op.getContext());
-    if (succeeded(lowerConcurrentAssertionImpl(op, !automatonFirst)))
+    bool secondTooLarge = false;
+    if (succeeded(
+            lowerConcurrentAssertionImpl(op, !automatonFirst, &secondTooLarge)))
       return success();
-    if (automatonFirst)
+    if (secondTooLarge)
+      sizeErrors = std::move(captured.errors);
+    else if (automatonFirst)
       boundedErrors = std::move(captured.errors);
   }
-  for (const auto &[at, message] : boundedErrors)
+  for (const auto &[at, message] :
+       sizeErrors.empty() ? boundedErrors : sizeErrors)
     emitError(at) << message;
   return failure();
 }
@@ -3534,7 +3543,8 @@ LogicalResult ConcurrentAssertionLowering::classifyStatement() {
           [&](Operation *nestedClock) {
             return nestedClock == assertionClock ||
                    areEquivalentDirectClocks(nestedClock, assertionClock);
-          });
+          },
+          automatonTooLarge);
       if (failed(compiled))
         return failure();
       automaton = std::move(*compiled);
@@ -5605,9 +5615,13 @@ LogicalResult ConcurrentAssertionLowering::run() {
 }
 
 LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
-    semantic::SVConcurrentAssertionStatementOp op, bool useAutomaton) {
+    semantic::SVConcurrentAssertionStatementOp op, bool useAutomaton,
+    bool *automatonTooLarge) {
   ConcurrentAssertionLowering lowering(*this, op, useAutomaton);
-  if (failed(lowering.run()))
+  LogicalResult lowered = lowering.run();
+  if (automatonTooLarge)
+    *automatonTooLarge = lowering.isAutomatonTooLarge();
+  if (failed(lowered))
     return failure();
   return lowering.advanceDisabledTickHistories();
 }

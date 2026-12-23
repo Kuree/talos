@@ -64,10 +64,11 @@ bool hasImpossibleSequence(mlir::Operation *property);
 /// `strongSequences`, per IEEE 1800-2023 16.12.2. A vacuous pass is an outcome
 /// of its own only with `classifyVacuity`. `sameClock` tells whether a nested
 /// clocking event is the clock of the assertion.
-mlir::FailureOr<PropertyAutomaton>
-compilePropertyAutomaton(mlir::Operation *property, bool strongSequences,
-                         bool classifyVacuity,
-                         llvm::function_ref<bool(mlir::Operation *)> sameClock);
+/// On failure, `tooLarge` tells whether only the size of `property` is in the
+/// way.
+mlir::FailureOr<PropertyAutomaton> compilePropertyAutomaton(
+    mlir::Operation *property, bool strongSequences, bool classifyVacuity,
+    llvm::function_ref<bool(mlir::Operation *)> sameClock, bool &tooLarge);
 
 } // namespace talos::simlowering
 

@@ -208,6 +208,9 @@ public:
         nextForkOrdinal(unit.nextForkOrdinal), op(op),
         useAutomaton(useAutomaton), location(getSemanticLocation(op)) {}
 
+  /// Whether run() failed because the property is too large for the automaton.
+  bool isAutomatonTooLarge() const { return automatonTooLarge; }
+
   mlir::LogicalResult run();
 
   /// Advances, on each tick that `disable iff` cancels, the sampled value
@@ -287,6 +290,7 @@ private:
   // The statement being lowered.
   semantic::SVConcurrentAssertionStatementOp op;
   bool useAutomaton;
+  bool automatonTooLarge = false;
 
   // The statement.
   mlir::Location location;

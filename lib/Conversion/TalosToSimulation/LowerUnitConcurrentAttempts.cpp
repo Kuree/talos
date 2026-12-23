@@ -266,13 +266,16 @@ static Value zeroFor(OpBuilder &builder, Location location, Value reference) {
 
 void ConcurrentAssertionLowering::planAutomatonCounters() {
   // The monitors of one clock share a process, which carries the state of each
-  // through the blocks of all of them. A few states without action control keep
-  // their branches, which skip a state without attempts.
-  constexpr size_t maxBranchedStates = 32;
+  // through the blocks of all of them. A few states with few decisions and
+  // without action control keep their branches, which skip a state without
+  // attempts.
+  constexpr size_t maxBranchedStates = 32, maxBranchedNodes = 128;
   constexpr size_t maxStraightSteps = 65536;
   size_t states = automaton->states.size(), steps = 0;
-  automatonStraight = automaton->asyncAtoms.empty() &&
-                      (actionControlled || states > maxBranchedStates);
+  bool isAsync = !automaton->asyncAtoms.empty();
+  automatonStraight = (actionControlled && !isAsync) ||
+                      states > maxBranchedStates ||
+                      automaton->nodes.size() > maxBranchedNodes;
   for (size_t state = 0; state != states && automatonStraight; ++state) {
     DenseSet<int> seen;
     SmallVector<int> pending{automaton->states[state].root};
@@ -287,7 +290,8 @@ void ConcurrentAssertionLowering::planAutomatonCounters() {
     steps += seen.size();
     automatonStraight = steps <= maxStraightSteps;
   }
-  if (!automatonStraight)
+  // The actor of the asynchronous conditions has a counter for each state.
+  if (!automatonStraight || isAsync)
     return;
   // Follow an attempt from its first tick. One attempt starts on a tick, so a
   // target gets at most one on each tick of an attempt that can lead to it.
@@ -720,7 +724,7 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
     size_t counters = automatonPacked ? 1 : automaton->states.size();
     for (size_t index = 0; index != counters; ++index) {
       automatonCounts.push_back(automatonCounter());
-      if (!automatonStraight)
+      if (!automatonStraight || !automaton->asyncAtoms.empty())
         automatonNextCounts.push_back(automatonCounter());
     }
     automatonPassesAtEnd = automatonRef();

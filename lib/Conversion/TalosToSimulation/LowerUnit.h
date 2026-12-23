@@ -922,10 +922,12 @@ private:
   ::mlir::LogicalResult
   lowerConcurrentAssertion(semantic::SVConcurrentAssertionStatementOp op);
   /// `useAutomaton` runs the property through PropertyAutomaton instead of the
-  /// bounded monitor.
+  /// bounded monitor. `automatonTooLarge` tells after a failure whether only
+  /// the size of the property kept the automaton from it.
   ::mlir::LogicalResult
   lowerConcurrentAssertionImpl(semantic::SVConcurrentAssertionStatementOp op,
-                               bool useAutomaton);
+                               bool useAutomaton,
+                               bool *automatonTooLarge = nullptr);
   ::mlir::LogicalResult lowerGlobalFutureAssertionResolver(
       semantic::SVConcurrentAssertionStatementOp op);
   ::mlir::LogicalResult

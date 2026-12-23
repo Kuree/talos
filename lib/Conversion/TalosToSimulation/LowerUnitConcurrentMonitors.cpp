@@ -192,10 +192,11 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
     if (counterType != stateType) {
       Value wide =
           arith::ExtUIOp::create(builder, location, counterType, start);
-      start = arith::ShLIOp::create(
+      Value high = arith::ShLIOp::create(
           builder, location, wide,
           arith::ConstantOp::create(builder, location, counterType,
                                     builder.getIntegerAttr(counterType, 64)));
+      start = arith::OrIOp::create(builder, location, high, wide);
     }
     for (Value count : automatonCounts)
       sim::SimRefStoreOp::create(builder, location, start, count);

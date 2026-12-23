@@ -29,11 +29,17 @@ using semantic::SVAssertionBinaryOperator;
 using semantic::SVAssertionUnaryOperator;
 
 constexpr unsigned kMaxAtomsPerState = 16;
+/// The monitor pays for each state, so the limit counts those that are left
+/// when equal ones are merged. The construction finds many more, above all when
+/// a four-state operand and its negation are different Booleans.
 constexpr unsigned kMaxStates = 256;
+constexpr unsigned kMaxBuiltStates = 1u << 15;
 constexpr unsigned kMaxNodes = 1u << 18;
 constexpr int64_t kMaxExpansion = 1024;
-/// The steps, about a microsecond each at most, that the construction may take.
-constexpr unsigned kMaxWork = 1u << 21;
+/// The steps that the construction may take, about half a second altogether.
+constexpr unsigned kMaxWork = 1u << 25;
+/// The decisions that merging equal states may visit.
+constexpr size_t kMaxMergeWork = 1u << 24;
 /// The derivatives that all searches for a match in one property may compute.
 constexpr unsigned kMaxMatchSearch = 1u << 14;
 
@@ -147,6 +153,9 @@ public:
 
   FailureOr<PropertyAutomaton> compile(Operation *property);
 
+  /// Whether compile() failed because the property is too large.
+  bool isTooLarge() const { return tooLarge; }
+
   /// Whether no word matches `sequence`, whatever its Booleans are.
   bool isImpossible(Operation *sequence) {
     FailureOr<int> regex = buildSequence(sequence);
@@ -157,7 +166,7 @@ public:
 private:
   bool strongSequences, classifyVacuity;
   llvm::function_ref<bool(Operation *)> sameClock;
-  bool invalid = false;
+  bool invalid = false, tooLarge = false;
 
   std::vector<Regex> regexes;
   std::map<Regex, int> regexIds;
@@ -193,6 +202,11 @@ private:
     invalid = true;
     emitError(getSemanticLocation(at)) << message;
     return failure();
+  }
+
+  LogicalResult rejectSize(Operation *at, const Twine &message) {
+    tooLarge = true;
+    return reject(at, message);
   }
 
   int internRegex(Regex regex) {
@@ -1156,7 +1170,11 @@ private:
   }
 
   void collectRegexAtoms(int regex, llvm::DenseSet<int> &seen,
+                         llvm::DenseSet<int> &visited,
                          SmallVectorImpl<int> &result) {
+    // The alternatives of a range share most of their tails.
+    if (!visited.insert(~regex).second)
+      return;
     const Regex &r = regexes[regex];
     switch (r.kind) {
     case RK::Fail:
@@ -1171,22 +1189,23 @@ private:
     case RK::Through:
       if (seen.insert(r.a).second)
         result.push_back(r.a);
-      collectRegexAtoms(r.b, seen, result);
+      collectRegexAtoms(r.b, seen, visited, result);
       return;
     case RK::Star:
     case RK::First:
-      collectRegexAtoms(r.a, seen, result);
+      collectRegexAtoms(r.a, seen, visited, result);
       return;
     case RK::Cat:
     case RK::Fuse:
     case RK::Or:
     case RK::Inter:
-      collectRegexAtoms(r.a, seen, result);
-      collectRegexAtoms(r.b, seen, result);
+      collectRegexAtoms(r.a, seen, visited, result);
+      collectRegexAtoms(r.b, seen, visited, result);
       return;
     }
   }
-  /// The atoms the next letter of `formula` can depend on.
+  /// The atoms the next letter of `formula` can depend on. `visited` has the
+  /// formulas, and the regexes as the complement of their number.
   void collectAtoms(int formula, llvm::DenseSet<int> &seen,
                     llvm::DenseSet<int> &visited, SmallVectorImpl<int> &result) {
     if (!visited.insert(formula).second)
@@ -1200,10 +1219,10 @@ private:
     case FK::Next:
       return;
     case FK::Sequence:
-      collectRegexAtoms(f.a, seen, result);
+      collectRegexAtoms(f.a, seen, visited, result);
       return;
     case FK::Trigger:
-      collectRegexAtoms(f.a, seen, result);
+      collectRegexAtoms(f.a, seen, visited, result);
       collectAtoms(f.b, seen, visited, result);
       return;
     case FK::And:
@@ -1321,7 +1340,9 @@ FailureOr<int> Compiler::applyRepetition(semantic::SVSimpleAssertionExprOp simpl
   if (!simple.getRepetitionIsUnbounded())
     maximum = simple.getRepetitionMax().value_or(minimum);
   if (minimum > kMaxExpansion || (maximum && *maximum > kMaxExpansion))
-    return reject(simple, "property automaton repetition exceeds its limit");
+    return rejectSize(simple, "a repetition of more than " +
+                                  Twine(kMaxExpansion) +
+                                  " times in this property is not supported");
   if (simple.getRepetitionKind() ==
       semantic::SVSequenceRepetitionKind::Consecutive)
     return rRepeat(body, minimum, maximum);
@@ -1381,7 +1402,10 @@ FailureOr<int> Compiler::buildSequence(Operation *operation) {
       int64_t maximum =
           unbounded ? minimum : delay.getAs<IntegerAttr>("max").getInt();
       if (minimum > kMaxExpansion || (!unbounded && maximum > kMaxExpansion))
-        return reject(concat, "property automaton delay exceeds its limit");
+        return rejectSize(concat, "a delay of more than " +
+                                      Twine(kMaxExpansion) +
+                                      " ticks in this property is not "
+                                      "supported");
       FailureOr<int> nested = buildSequence(child);
       if (failed(nested))
         return failure();
@@ -1529,7 +1553,8 @@ Compiler::buildTemporalUnary(semantic::SVUnaryAssertionExprOp unary) {
   bool unbounded = !hasRange || unary.getRangeIsUnbounded();
   int64_t maximum = unbounded ? minimum : unary.getRangeMax().value_or(minimum);
   if (minimum > kMaxExpansion || maximum > kMaxExpansion)
-    return reject(unary, "property automaton range exceeds its limit");
+    return rejectSize(unary, "a range of more than " + Twine(kMaxExpansion) +
+                                 " ticks in this property is not supported");
   auto delayed = [&](int formula, int64_t count, bool strong) {
     for (int64_t index = 0; index != count; ++index)
       formula = fNext(formula, strong);
@@ -1690,11 +1715,13 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
 /// Merge the states that no word tells apart, since the monitor keeps a counter
 /// for each state. The decisions of a state are reduced and in the order of the
 /// atoms, so two states have the same ones when their roots are the same node.
+/// All states stay when this would take too long.
 static void minimizeStates(PropertyAutomaton &automaton) {
   size_t count = automaton.states.size();
   SmallVector<int> classes(count);
   size_t numClasses = 0;
-  while (true) {
+  size_t rounds = kMaxMergeWork / (automaton.nodes.size() + count + 1);
+  for (; rounds != 0; --rounds) {
     // The first round tells no states apart, and each round refines the last.
     SmallVector<PropertyAutomaton::Node> nodes;
     std::map<std::tuple<int, int, int>, int> nodeIds;
@@ -1749,8 +1776,12 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
   FailureOr<int> initial = buildProperty(property);
   if (failed(initial))
     return failure();
+  auto rejectWork = [&] {
+    return rejectSize(property, "this property is too large to execute, as its "
+                                "states take too long to compute");
+  };
   if (work == 0)
-    return reject(property, "property automaton exceeds its work limit");
+    return rejectWork();
 
   PropertyAutomaton result;
   std::map<std::tuple<int, int, int>, int> nodeIds;
@@ -1784,22 +1815,32 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
 
   size_t processed = 0;
   while (processed != pending.size()) {
-    if (pending.size() > kMaxStates || result.nodes.size() > kMaxNodes ||
+    if (pending.size() > kMaxBuiltStates || result.nodes.size() > kMaxNodes ||
         work == 0)
-      return reject(property, "property automaton exceeds its state limit");
+      return rejectWork();
     int formula = pending[processed++];
     SmallVector<int> stateAtoms;
     llvm::DenseSet<int> seen, visited;
     collectAtoms(formula, seen, visited, stateAtoms);
     llvm::sort(stateAtoms);
-    if (stateAtoms.size() > kMaxAtomsPerState)
-      return reject(property, "property automaton exceeds its Boolean limit");
+    // A Boolean and its negation are one expression.
+    size_t expressions = llvm::count_if(stateAtoms, [&](int atom) {
+      int opposite = oppositeOf(atom);
+      return opposite < 0 || opposite > atom || !seen.contains(opposite);
+    });
+    if (expressions > kMaxAtomsPerState)
+      return rejectSize(property,
+                        "this property is too large to execute, as one tick "
+                        "can depend on " +
+                            Twine(expressions) +
+                            " Boolean expressions and the limit is " +
+                            Twine(kMaxAtomsPerState));
     auto buildDecisions =
         [&](ArrayRef<int> inputs,
             llvm::function_ref<int(const Valuation &)> transition) {
           Valuation letter(atoms.size(), false);
           auto expand = [&](auto &&self, size_t depth) -> int {
-            if (work == 0)
+            if (work == 0 || result.nodes.size() > kMaxNodes)
               return 0;
             if (depth == inputs.size())
               return internNode(-1, targetOf(transition(letter)), 0);
@@ -1834,11 +1875,17 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
     if (invalid)
       return failure();
   }
-  if (work == 0)
-    return reject(property, "property automaton exceeds its work limit");
+  if (work == 0 || result.nodes.size() > kMaxNodes)
+    return rejectWork();
   result.atoms = atoms;
   result.negatedAtoms = negatedAtoms;
   minimizeStates(result);
+  if (result.states.size() > kMaxStates)
+    return rejectSize(property, "this property is too large to execute, as it "
+                                "needs " +
+                                    Twine(result.states.size()) +
+                                    " states and the limit is " +
+                                    Twine(kMaxStates));
   return result;
 }
 
@@ -1859,12 +1906,13 @@ bool hasImpossibleSequence(Operation *property) {
       .wasInterrupted();
 }
 
-FailureOr<PropertyAutomaton>
-compilePropertyAutomaton(Operation *property, bool strongSequences,
-                         bool classifyVacuity,
-                         llvm::function_ref<bool(Operation *)> sameClock) {
-  return Compiler(strongSequences, classifyVacuity, sameClock)
-      .compile(property);
+FailureOr<PropertyAutomaton> compilePropertyAutomaton(
+    Operation *property, bool strongSequences, bool classifyVacuity,
+    llvm::function_ref<bool(Operation *)> sameClock, bool &tooLarge) {
+  Compiler compiler(strongSequences, classifyVacuity, sameClock);
+  FailureOr<PropertyAutomaton> automaton = compiler.compile(property);
+  tooLarge = compiler.isTooLarge();
+  return automaton;
 }
 
 } // namespace talos::simlowering
