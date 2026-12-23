@@ -641,6 +641,9 @@ bool UnitLowering::selectsSampledReferences(Operation *base) const {
   while (isa<semantic::SVMemberAccessExpressionOp,
              semantic::SVRangeSelectExpressionOp,
              semantic::SVElementSelectExpressionOp>(base)) {
+    // The sample of a container element is a value.
+    if (readsDynamicContainerValue(base))
+      return false;
     auto children = getChildren(base);
     if (children.empty())
       break;

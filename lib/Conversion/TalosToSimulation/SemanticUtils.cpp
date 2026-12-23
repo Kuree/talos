@@ -308,27 +308,23 @@ SmallVector<Operation *> getChildren(Operation *op) {
 }
 
 bool readsDynamicContainerValue(Operation *expression) {
-  auto semanticType = [](Operation *operation) -> Type {
-    auto type = operation->getAttrOfType<TypeAttr>("semantic_type");
-    return type ? type.getValue() : Type{};
+  auto getType = [](Operation *operation) -> Type {
+    if (!operation->hasAttr("semantic_type"))
+      return {};
+    FailureOr<Type> type = queryNormalizedSemanticType(operation);
+    return succeeded(type) ? *type : Type{};
   };
-  Type type = semanticType(expression);
-  if (!isa_and_nonnull<semantic::IntegralType, semantic::RangedPackedArrayType,
-                       semantic::PackedArrayType, semantic::EnumType,
-                       semantic::PackedStructType, semantic::PackedUnionType>(
-          type))
+  Type type = getType(expression);
+  if (!type || (!sim::getPackedWidth(type) && !isa<FloatType>(type)))
     return false;
   std::function<bool(Operation *)> reaches = [&](Operation *operation) {
     for (Operation *child : getChildren(operation)) {
-      Type childType = semanticType(child);
-      if (isa_and_nonnull<semantic::QueueType, semantic::DynArrayType,
-                          semantic::AssocArrayType, semantic::StringType>(
-              childType))
+      Type childType = getType(child);
+      if (isa_and_nonnull<sim::QueueType, sim::DynamicArrayType,
+                          sim::AssocArrayType, sim::StringType>(childType))
         return true;
-      if (isa_and_nonnull<
-              semantic::RangedUnpackedArrayType, semantic::UnpackedArrayType,
-              semantic::UnpackedStructType, semantic::UnpackedUnionType>(
-              childType) &&
+      if (isa_and_nonnull<sim::UnpackedArrayType, sim::UnpackedStructType,
+                          sim::UnpackedUnionType>(childType) &&
           reaches(child))
         return true;
     }
