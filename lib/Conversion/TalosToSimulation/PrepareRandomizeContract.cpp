@@ -3670,6 +3670,62 @@ bool DesignPreparation::freezeRandomizeContract(
     return reference ? semanticSymbols.lookup(reference.getLeafReference())
                      : nullptr;
   };
+  // An expression for the object of `plan`, or for the randomized object.
+  auto createRandomObject = [&](Operation *user, TypeAttr type,
+                                const NestedObjectPlan *plan) {
+    OperationState state(
+        user->getLoc(), semantic::SVNamedValueExpressionOp::getOperationName());
+    state.addAttribute("node_id", user->getAttr("node_id"));
+    state.addAttribute("is_signed", builder.getBoolAttr(false));
+    state.addAttribute(
+        "referenced_symbol",
+        cast<semantic::ClassHandleType>(type.getValue()).getClassName());
+    state.addAttribute("referenced_path", builder.getStringAttr(""));
+    state.addAttribute("semantic_type", type);
+    state.addRegion()->push_back(new Block());
+    Operation *object = Operation::create(state);
+    if (plan)
+      nameRandomObject(object, *plan);
+    else
+      object->setAttr(randomizedObjectAttrName, builder.getUnitAttr());
+    return object;
+  };
+  // The variables that the argument list of randomize() leaves out are state
+  // variables (18.11), but a listed handle can lead back to the same object.
+  // Name them through the randomized object, to compare it as well.
+  if (explicitPropertyList)
+    for (Operation *root : constraintRoots) {
+      if (getNestedConstraintOwner(root))
+        continue;
+      SmallVector<Operation *> names;
+      root->walk([&](semantic::SVNamedValueExpressionOp name) {
+        auto property = dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(
+            symbolOfMember(name));
+        if (property && nestedRandomSources.contains(property) &&
+            property.getLifetime() != semantic::SVVariableLifetime::Static &&
+            llvm::is_contained(hierarchy, getOwningClass(property)) &&
+            !randomObjectVariables.contains({property, rootObjectPath}))
+          names.push_back(name);
+      });
+      for (Operation *name : names) {
+        auto property =
+            cast<semantic::SVClassPropertySymbolOp>(symbolOfMember(name));
+        auto type = TypeAttr::get(semantic::ClassHandleType::get(
+            context, FlatSymbolRefAttr::get(SymbolTable::getSymbolName(
+                         getOwningClass(property)))));
+        OperationState state(
+            name->getLoc(),
+            semantic::SVMemberAccessExpressionOp::getOperationName());
+        state.addAttributes(name->getAttrs());
+        state.addAttribute("member_name", property->getAttr("name"));
+        state.addRegion()->push_back(new Block());
+        Operation *member = Operation::create(state);
+        member->getRegion(0).front().push_back(
+            createRandomObject(name, type, nullptr));
+        name->getBlock()->getOperations().insert(name->getIterator(), member);
+        name->erase();
+      }
+    }
   for (Operation *root : constraintRoots) {
     randomValueOwner = getNestedConstraintOwner(root);
     SmallVector<std::pair<Operation *, Operation *>> reads;
@@ -3681,7 +3737,10 @@ bool DesignPreparation::freezeRandomizeContract(
         return;
       if (auto source = getMemberSourceAndOwner(member);
           source &&
-          (readsNoObject(member) || namesPlannedObject(source->second)))
+          (readsNoObject(member) ||
+           (namesPlannedObject(source->second) &&
+            !(explicitPropertyList && source->second == rootObjectPath &&
+              !randomObjectVariables.contains({property, rootObjectPath})))))
         return;
       // Take the selections inside the variable along, and size().
       Operation *read = member;
@@ -3732,24 +3791,14 @@ bool DesignPreparation::freezeRandomizeContract(
       addObject(hierarchy, rootObjectPath, nullptr);
       for (NestedObjectPlan &plan : nestedObjectPlans)
         addObject(plan.hierarchy, randomOwnerPaths.lookup(&plan), &plan);
-      if (paths.empty())
+      if (paths.empty()) {
+        // No random object has the class of the handle.
+        if (nestedRandomSources.contains(source))
+          member->setAttr(comparedObjectAttrName, builder.getUnitAttr());
         continue;
-      auto createObject = [&](size_t index) -> Operation * {
-        OperationState state(
-            read->getLoc(),
-            semantic::SVNamedValueExpressionOp::getOperationName());
-        state.addAttribute("node_id", read->getAttr("node_id"));
-        state.addAttribute("is_signed", builder.getBoolAttr(false));
-        state.addAttribute("referenced_symbol", handle.getClassName());
-        state.addAttribute("referenced_path", builder.getStringAttr(""));
-        state.addAttribute("semantic_type", receiverType);
-        state.addRegion()->push_back(new Block());
-        Operation *object = Operation::create(state);
-        if (objects[index])
-          nameRandomObject(object, *objects[index]);
-        else
-          object->setAttr(randomizedObjectAttrName, builder.getUnitAttr());
-        return object;
+      }
+      auto createObject = [&](size_t index) {
+        return createRandomObject(read, receiverType, objects[index]);
       };
       selectRandomObject(read, member, paths, createObject, builder);
     }
