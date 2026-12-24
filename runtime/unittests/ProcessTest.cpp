@@ -20317,6 +20317,67 @@ TEST(Scheduler, FanoutKeepsAChangeTheRunningProcessMakesItself) {
   }
 }
 
+// A fused body that changes the signal of its wait and suspends on it again, or
+// at another place on the same signal.
+bool selfWakingOwnerMoves = false;
+talos_rt_status selfWakingOwnerExecute(talos_rt_process_instance_v1 *instance) {
+  uint8_t changed = 1, noEdge = 0;
+  if (!talos_rt_publish_signal_transition_batch_unlocked(
+          instance->context, yieldTestHandle, 1, &changed, &changed, &noEdge))
+    return TALOS_RT_INVALID_ARGUMENT;
+  talos_rt_status status = startedOwnerExecute(instance);
+  if (selfWakingOwnerMoves)
+    instance->continuation = instance->action->continuation = 0;
+  return status;
+}
+
+TEST(Scheduler, GeneratedSuspendKeepsAChangeTheProcessMadeItself) {
+  // The same when the plan's own executor takes the suspension: the wait has no
+  // subscription, but the runtime published the change, so that the process is
+  // due again (IEEE 1800-2023 9.4.2). A change for another wait of the process
+  // does not count.
+  struct {
+    bool suppressed, sameWait;
+  } cases[] = {{false, true}, {true, true}, {false, false}};
+  for (auto [suppressed, sameWait] : cases) {
+    SCOPED_TRACE(testing::Message() << suppressed << sameWait);
+    YieldTestDesign design(/*timeZero=*/false);
+    ASSERT_EQ(design.status, TALOS_RT_OK);
+    auto *context = design.context;
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                       {0, 1, UINT32_MAX}};
+    ASSERT_EQ(
+        initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+        TALOS_RT_OK);
+    context->nativeDynamicSignalSubscriptions = 1;
+    ASSERT_FALSE(canUseStaticAOTFanout(context));
+    if (suppressed)
+      for (auto &entry : design.fanout)
+        entry.reserved |= TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF;
+    // Static fanout wakes both of its waits.
+    context->nativeScheduleOwnedWaits = {0, 1};
+    context->nativeScheduleOwnedWaitStarts = {0, 2};
+    auto &owner = context->scheduledProcesses.front();
+    design.owner.descriptor.native_execute = selfWakingOwnerExecute;
+    selfWakingOwnerMoves = false;
+    ASSERT_EQ(executeNativeAOTNodeUnlocked(context, 0), TALOS_RT_OK);
+    // Only the first activation replays the start, which has one wait.
+    selfWakingOwnerMoves = !sameWait;
+    ASSERT_EQ(executeNativeAOTNodeUnlocked(context, 0), TALOS_RT_OK);
+    EXPECT_EQ(owner.suspendKind, TALOS_RT_SUSPEND_CHANGE);
+    EXPECT_TRUE(owner.signalSubscriptions.empty());
+    EXPECT_EQ(owner.signalTriggered, !suppressed && sameWait);
+    EXPECT_EQ(nativeProcessReady(*context, owner), !suppressed && sameWait);
+    // Nor does it count for a later activation that returns to that wait.
+    for (auto [continuation, node] : context->nativeScheduleActorNodes[0])
+      EXPECT_EQ(context->nativeScheduleReadyNodes.test(node),
+                !suppressed && sameWait &&
+                    continuation == owner.instance->continuation);
+  }
+}
+
 TEST(Scheduler, WakeupCheckReportsSecondWakeForOneChange) {
   // A subscription must not run the process in addition to generated fanout.
   for (bool generated : {false, true}) {

@@ -1574,6 +1574,12 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
   auto ownsStaticSignalWait = [&](uint32_t continuation) {
     return staticFanoutOwnsWaitUnlocked(context, actorSlot, continuation);
   };
+  // Whether a change has woken the actor at `continuation`. A different
+  // returned continuation does not inherit the old node's publication.
+  auto isReadyNode = [&](uint32_t continuation) {
+    uint32_t node = findNativeAOTNodeUnlocked(context, actorSlot, continuation);
+    return node != UINT32_MAX && context->nativeScheduleReadyNodes.test(node);
+  };
   generatedActions &= tier == TALOS_RT_TIER_NATIVE;
   if (tier == TALOS_RT_TIER_BYTECODE) {
     ContextMutexLock lock(context);
@@ -1687,6 +1693,17 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         context->schedulerFinishRequested.load(std::memory_order_relaxed);
     if (terminationRequested)
       enterFinalPhaseUnlocked(context);
+    // The process wrote a signal of one of its waits while it ran. A mark of
+    // any other wait than the one it returns to is no wake: it must not count
+    // for a later activation that does return there.
+    if (status == TALOS_RT_OK &&
+        selectedIndex < context->scheduledProcesses.size() &&
+        context->scheduledProcesses[selectedIndex].instance == selected &&
+        context->scheduledProcesses[selectedIndex].signalTriggered)
+      for (auto [continuation, node] :
+           context->nativeScheduleActorNodes[actorSlot])
+        if (continuation != selected->continuation)
+          clearNativeAOTNodeReadyUnlocked(context, node);
     if (!terminationRequested && !killRequested && status == TALOS_RT_OK &&
         generatedActions && action.kind == TALOS_RT_FRAGMENT_SUSPEND &&
         (action.suspend_kind == TALOS_RT_SUSPEND_DELAY ||
@@ -1719,7 +1736,13 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         scheduled.waitSize = action.auxiliary;
         updateNativeAOTContinuationRank(scheduled, action.continuation);
         scheduled.observedEpoch = context->schedulerEpoch;
-        scheduled.signalTriggered = false;
+        // A wake since the activation began is one that the process, or an
+        // observer of its writes, caused while it ran. It is the next
+        // activation if it was for the wait that the process returns to.
+        scheduled.signalTriggered =
+            scheduled.signalTriggered &&
+            action.suspend_kind != TALOS_RT_SUSPEND_DELAY &&
+            isReadyNode(action.continuation);
         scheduled.startupProcess = false;
         scheduled.urgent = false;
         if (!talos_rt_next_queued_region(
@@ -2037,15 +2060,12 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
 
     // A generated transition can queue the very wait that this activation
     // resuspends on. Preserve that distinct publication in the shared wait
-    // state before the driver reconstructs readiness. A different returned
-    // continuation does not inherit the old node's publication.
-    if (!destroy && (scheduled.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
-                     scheduled.suspendKind == TALOS_RT_SUSPEND_EDGE)) {
-      uint32_t node =
-          findNativeAOTNodeUnlocked(context, actorSlot, selected->continuation);
-      if (node != UINT32_MAX && context->nativeScheduleReadyNodes.test(node))
-        scheduled.signalTriggered = true;
-    }
+    // state before the driver reconstructs readiness.
+    if (!destroy &&
+        (scheduled.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
+         scheduled.suspendKind == TALOS_RT_SUSPEND_EDGE) &&
+        isReadyNode(selected->continuation))
+      scheduled.signalTriggered = true;
     if (!destroy && !requestFallback &&
         action.kind == TALOS_RT_FRAGMENT_SUSPEND &&
         action.suspend_kind == TALOS_RT_SUSPEND_DELAY) {
