@@ -1,5 +1,5 @@
 // REQUIRES: compiled-sampler, system-linux
-// RUN: ulimit -v 4000000 && talos -O3 --execution-tier=native %s -o %t
+// RUN: ulimit -v 4000000 && env MALLOC_ARENA_MAX=2 talos -O3 --execution-tier=native %s -o %t
 // RUN: %t | FileCheck %s
 
 // Comparing two random reals compiles in limited memory (IEEE 1800-2023 18.4).
