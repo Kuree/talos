@@ -772,6 +772,8 @@ void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
     return;
   context->nativeFannedOutSubscriptionsStale = false;
   context->nativeFannedOutSubscriptionsHeld = false;
+  if (context->wakeupCheck) [[unlikely]]
+    context->wakeupCheck->heldAtSlotEnd = false;
   for (ScheduledProcess &scheduled : context->scheduledProcesses)
     if (scheduled.instance && scheduled.started &&
         scheduled.instance != context->activeNativeProcess &&
@@ -1797,6 +1799,10 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         scheduled.suspendKind = action.suspend_kind;
         scheduled.terminationParkSerial = 0;
         noteNativeSlotFinalWait(context, wait);
+        if (context->wakeupCheck) [[unlikely]]
+          talos_rt_note_sleep_unlocked(
+              context, kNativeLogicalProcessTag | scheduled.token,
+              action.suspend_kind, wait);
         scheduled.waitOffset = action.payload;
         scheduled.waitSize = action.auxiliary;
         updateNativeAOTContinuationRank(scheduled, action.continuation);
@@ -1991,6 +1997,10 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
       const auto *wait = reinterpret_cast<const talos_rt_wait_record_v1 *>(
           static_cast<const uint8_t *>(selected->frame) + action.payload);
       noteNativeSlotFinalWait(context, wait);
+      if (context->wakeupCheck) [[unlikely]]
+        talos_rt_note_sleep_unlocked(context,
+                                     kNativeLogicalProcessTag | scheduled.token,
+                                     action.suspend_kind, wait);
       uint64_t delayPayload =
           action.suspend_kind == TALOS_RT_SUSPEND_DELAY ? wait->payload : 1;
       if (!talos_rt_next_queued_region(
@@ -3259,6 +3269,11 @@ static talos_rt_status preparePeriodicClock(
       scope->indexedClockViews = useViews ? aliases : nullptr;
       scope->indexedViewCount = useViews ? aliasCount : 0;
     }
+    if (context->wakeupCheck) [[unlikely]] {
+      context->wakeupCheck->aliases = aliases;
+      context->wakeupCheck->aliasCount = aliasCount;
+      context->wakeupCheck->aliasViews = useViews;
+    }
     context->nativePeriodicClockActorSlots.clear();
     context->nativePeriodicClockActorSlots.reserve(clockCount);
     for (uint32_t index = 0; index != clockCount; ++index) {
@@ -3615,6 +3630,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_drain_periodic_aot(
     }
     TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   }
+  if (context->wakeupCheck && !talos_rt_check_wakeups_unlocked(context))
+    return context->schedulerStatus;
   control->next_runtime_deadline = nextPeriodicRuntimeDeadlineUnlocked(context);
   context->nativePeriodicRuntimeDeadline = control->next_runtime_deadline;
   return context->schedulerStatus;
@@ -3653,6 +3670,8 @@ talos_rt_v1_scheduler_postponed_slot_aot(talos_rt_context *context) {
         return TALOS_RT_TIER_UNAVAILABLE;
     }
     (void)talos_rt_dump_slot_unlocked(context);
+    if (context->wakeupCheck && !talos_rt_check_wakeups_unlocked(context))
+      return context->schedulerStatus;
     // IEEE 1800-2023 21.2.3: a $monitor argument changed in this slot. The
     // monitor runs in the runtime's Postponed region: hand the slot over once
     // (a transient handoff), then the loop resumes.
@@ -4813,6 +4832,8 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   context->nativePeriodicClockActorSlots.clear();
   context->nativePeriodicAliasContinuations.clear();
   context->nativePeriodicAliasSlots.clear();
+  if (context->wakeupCheck) [[unlikely]]
+    context->wakeupCheck->aliasCount = 0;
   context->nativeScheduleClockIngressPending = false;
   context->nativeScheduleCoordinatorYielded = false;
   releaseNBAsHeldBehindGeneratedStagingUnlocked(context);

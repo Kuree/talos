@@ -4022,6 +4022,10 @@ addAOTProcess(talos_rt_context *context, talos_rt_process_instance_v1 *instance,
         found->suspendKind = start->wait_record->kind;
         found->terminationParkSerial = 0;
         noteNativeSlotFinalWait(context, start->wait_record);
+        if (context->wakeupCheck) [[unlikely]]
+          talos_rt_note_sleep_unlocked(
+              context, kNativeLogicalProcessTag | found->token,
+              start->wait_record->kind, start->wait_record);
         found->waitOffset = start->wait_offset;
         found->waitSize = start->wait_size;
         updateNativeAOTContinuationRank(*found, start->continuation);
@@ -5352,11 +5356,19 @@ static void resensitizeWait(talos_rt_context *context, Scheduled &scheduled,
 void talos_rt_resensitize_process_unlocked(talos_rt_context *context,
                                            ScheduledProcess &process) {
   resensitizeWait(context, process, currentWait(process));
+  // The wait begins again: what changed meanwhile does not count (9.7).
+  if (context->wakeupCheck) [[unlikely]]
+    talos_rt_note_sleep_unlocked(context,
+                                 kNativeLogicalProcessTag | process.token,
+                                 process.suspendKind, currentWait(process));
 }
 
 void talos_rt_resensitize_design_task_unlocked(talos_rt_context *context,
                                                ScheduledDesignTask &task) {
   resensitizeWait(context, task, designTaskWait(task));
+  if (context->wakeupCheck) [[unlikely]]
+    talos_rt_note_sleep_unlocked(context, task.id, task.suspendKind,
+                                 designTaskWait(task));
 }
 
 void talos_rt_prune_finished_process_parents_unlocked(

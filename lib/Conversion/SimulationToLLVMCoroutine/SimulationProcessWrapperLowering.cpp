@@ -626,7 +626,8 @@ makeDirectFragmentBody(LLVM::LLVMFuncOp wrapper, sim::SimFuncOp body,
 // entire activation, including its NBA prefix. An idle path can simply
 // return to the evaluator at this same edge (IEEE 1800-2023 4.5, 9.4.2).
 static bool guardIdleCheckpoint(sim::SimFuncOp body, LLVM::LLVMFuncOp wrapper,
-                                OpBuilder &builder, uint32_t continuation) {
+                                OpBuilder &builder, uint32_t actorSlot,
+                                uint32_t continuation) {
   Region &source = body.getBody();
   Block *first = &source.front();
   DenseSet<Value> emptyRootRecords;
@@ -758,6 +759,10 @@ static bool guardIdleCheckpoint(sim::SimFuncOp body, LLVM::LLVMFuncOp wrapper,
           target(br.getFalseDest()),
           edgeArgs(br.getFalseDest(), br.getFalseDestOperands()));
     } else {
+      if (auto module = wrapper->getParentOfType<ModuleOp>();
+          native::has<native::CheckWakeups>(module))
+        createSleepNote(module, builder, loc, wrapper.getArgument(0), actorSlot,
+                        continuation, /*asleep=*/true);
       LLVM::ReturnOp::create(
           builder, loc,
           llvmConstant(builder, loc, builder.getI32Type(), TALOS_RT_OK));
@@ -823,7 +828,8 @@ LogicalResult makeRuntimeCheckpointWrapper(
   Block *entry = wrapper.addEntryBlock(builder);
   builder.setInsertionPointToStart(entry);
   if (idleCandidate &&
-      guardIdleCheckpoint(idleCandidate, wrapper, builder, continuation) &&
+      guardIdleCheckpoint(idleCandidate, wrapper, builder, actorSlot,
+                          continuation) &&
       native::has<native::DebugTiming>(module))
     llvm::errs() << "talos idle checkpoint guard: "
                  << idleCandidate.getSymName() << '\n';

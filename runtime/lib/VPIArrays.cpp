@@ -11,6 +11,7 @@
 #include "VPIShared.h"
 
 #include "ProcessShared.h"
+#include "WakeupCheck.h"
 
 #include <new>
 
@@ -766,6 +767,8 @@ extern "C" TALOS_VPI_EXPORT void vpi_put_value_array(vpiHandle opaque,
     }
 
     ContextTransaction transaction(context);
+    WakeupCheckSilentWrite silent(
+        context, propagation == DesignWritePropagation::Suppress);
     bool connected = false;
     uint64_t stateOffset = 0;
     if (root.kind == TALOS_RT_DESIGN_RECORD_NET) {

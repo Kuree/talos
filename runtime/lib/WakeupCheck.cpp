@@ -8,19 +8,27 @@
 // (IEEE 1800-2023 9.4.2) lost its wake-up. The simulation then stops with an
 // error.
 //
-// Generated code can rerun a process of its plan without telling the runtime,
-// so the comparison covers only processes outside the plan. It compares bits:
-// a change that is none for its type (-0.0 to 0.0, another string of equal
-// contents) and one that a VPI write asked not to propagate (38.35) are
-// reported as well.
+// What it cannot judge:
+// - of a wait with an iff condition, or one that counts clock occurrences, it
+//   verifies the deliverer only, as no value tells whether the event occurred;
+// - a wait for an expression that an evaluator computes, and a wait for a named
+//   event with a condition or an order, are not checked;
+// - a lost wake-up between two processes merged into one generated body;
+// - a change back to the old value within a slot, and between 0 and the sign
+//   bit alone of 32 or 64 bits, which can be the two zeros of a real.
+//
+// Generated code reruns a process of its plan without the runtime; in this mode
+// each generated body reports the process it leaves asleep.
 //
 //===----------------------------------------------------------------------===//
 
 #include "WakeupCheck.h"
+#include "ProcessObservers.h"
 #include "ProcessShared.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 
@@ -37,8 +45,66 @@ bool comparable(const talos_rt_wait_record_v1 *wait) {
   return wait && (wait->flags & ~TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) == 0;
 }
 
+/// Read one bit of a signal. While generated code keeps state planes apart from
+/// the runtime's, they hold the current value of each root that no runtime
+/// write has left dirty. Nothing is copied here, as the check must not change
+/// what it checks.
+bool readBit(const talos_rt_context *context, uint64_t handle, uint64_t index,
+             WatchedBit &bit) {
+  if (!talos_rt_read_signal_bit_unlocked(context, handle, index, bit.first,
+                                         bit.second))
+    return false;
+  const auto *plan = context->nativeSchedulePlan;
+  if (!plan || !plan->state_value || context->nativeScheduleDeoptimized ||
+      context->stateValue.shared())
+    return true;
+  talos_rt_stable_handle_v1 decoded;
+  if (!talos_rt_stable_handle_decode(handle, &decoded) ||
+      decoded.kind == TALOS_RT_STABLE_HANDLE_AUTOMATIC)
+    return true;
+  uint64_t offset = static_cast<uint64_t>(decoded.offset) + index;
+  if (decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC)
+    offset += findNativeStaticState(context, decoded.id)->bitOffset;
+  auto covers = [&](const auto &roots) {
+    return std::any_of(roots.begin(), roots.end(), [&](uint32_t id) {
+      const NativeStaticState *root = findNativeStaticState(context, id);
+      return root && offset >= root->bitOffset &&
+             offset - root->bitOffset < root->bitWidth;
+    });
+  };
+  if (offset >= plan->state_bit_count ||
+      covers(context->nativeScheduleTransientDirtyRoots) ||
+      covers(context->nativeSchedulePersistentDirtyRoots))
+    return true;
+  bit = {byteBit(plan->state_value, offset),
+         plan->state_unknown && byteBit(plan->state_unknown, offset)};
+  return true;
+}
+
+/// The wait record has no type. Bits that are the word of a string of this heap
+/// stand for its contents, as another string with equal contents is no change,
+/// and bits that are a real zero for the positive one.
+void normalizeValue(talos_rt_context *context, std::vector<WatchedBit> &bits) {
+  uint64_t word = 0;
+  for (size_t bit = 0; bit != bits.size(); ++bit)
+    word |= uint64_t{bits[bit].first} << bit;
+  if (word == uint64_t{1} << (bits.size() - 1)) {
+    bits.back().first = false;
+    return;
+  }
+  if (bits.size() != 64 || word == 0 ||
+      talos_rt_validate_string(context, word) != TALOS_RT_OK)
+    return;
+  // One bit more than the characters have tells contents from a number.
+  bits.assign(1, {true, false});
+  for (uint64_t at = 0, end = talos_rt_v1_string_length(word); at != end; ++at)
+    for (uint32_t bit = 0, code = talos_rt_v1_string_getc(word, at); bit != 8;
+         ++bit)
+      bits.push_back({(code >> bit) & 1, false});
+}
+
 /// The bits a wait entry watches; none for an entry without a packed signal.
-std::vector<WatchedBit> readEntry(const talos_rt_context *context,
+std::vector<WatchedBit> readEntry(talos_rt_context *context,
                                   const talos_rt_wait_entry_v1 &entry) {
   std::vector<WatchedBit> bits;
   if (entry.stable_id == UINT64_MAX ||
@@ -48,10 +114,20 @@ std::vector<WatchedBit> readEntry(const talos_rt_context *context,
   uint32_t width = entry.edge == TALOS_RT_WAIT_EDGE_CHANGE ? entry.reserved : 1;
   bits.resize(width);
   for (uint32_t bit = 0; bit != width; ++bit)
-    if (!talos_rt_read_signal_bit_unlocked(context, entry.stable_id, bit,
-                                           bits[bit].first, bits[bit].second))
+    if (!readBit(context, entry.stable_id, bit, bits[bit]))
       return {};
+  if (entry.edge == TALOS_RT_WAIT_EDGE_CHANGE && (width == 32 || width == 64) &&
+      std::none_of(bits.begin(), bits.end(),
+                   [](const WatchedBit &bit) { return bit.second; }))
+    normalizeValue(context, bits);
   return bits;
+}
+
+/// Whether a condition with these bits is true: some bit is a known one.
+bool holds(const std::vector<WatchedBit> &bits) {
+  return std::any_of(bits.begin(), bits.end(), [](const WatchedBit &bit) {
+    return bit.first && !bit.second;
+  });
 }
 
 /// Whether going from `before` to `after` needs an event of kind `edge`,
@@ -59,7 +135,7 @@ std::vector<WatchedBit> readEntry(const talos_rt_context *context,
 bool impliesEvent(talos_rt_wait_edge_kind edge,
                   const std::vector<WatchedBit> &before,
                   const std::vector<WatchedBit> &after) {
-  if (before.size() != after.size() || before.empty() || before == after)
+  if (before.empty() || after.empty() || before == after)
     return false;
   if (edge == TALOS_RT_WAIT_EDGE_CHANGE || edge == TALOS_RT_WAIT_EDGE_BOTH)
     return true;
@@ -72,7 +148,59 @@ bool impliesEvent(talos_rt_wait_edge_kind edge,
                                               : false;
 }
 
+/// Visit every process with the wait record it holds, if any.
+template <typename Visit>
+void forEachWaiter(talos_rt_context *context, Visit &&visit) {
+  for (const ScheduledProcess &process : context->scheduledProcesses)
+    if (process.instance)
+      visit(process, kNativeLogicalProcessTag | process.token,
+            currentWait(process), &process);
+  for (const ScheduledDesignTask &task : context->scheduledDesignTasks)
+    if (!task.terminated)
+      visit(task, task.id, designTaskWait(task), nullptr);
+}
+
 } // namespace
+
+WakeupCheckSilentWrite::WakeupCheckSilentWrite(talos_rt_context *context,
+                                               bool silent)
+    : context(silent && context->wakeupCheck ? context : nullptr) {
+  if (this->context)
+    before = readSleepers();
+}
+
+WakeupCheckSilentWrite::~WakeupCheckSilentWrite() {
+  if (!context)
+    return;
+  auto &asleep = context->wakeupCheck->asleep;
+  for (auto &[logical, values] : readSleepers()) {
+    auto old = before.find(logical);
+    auto noted = asleep.find(logical);
+    if (old == before.end() || noted == asleep.end() ||
+        old->second.size() != values.size() ||
+        noted->second.size() != values.size())
+      continue;
+    // A change that was lost before this write stays one.
+    for (size_t index = 0; index != values.size(); ++index)
+      if (noted->second[index] == old->second[index])
+        noted->second[index] = values[index];
+  }
+}
+
+std::unordered_map<uint64_t, std::vector<std::vector<WakeupCheck::Bit>>>
+WakeupCheckSilentWrite::readSleepers() const {
+  std::unordered_map<uint64_t, std::vector<std::vector<WakeupCheck::Bit>>> all;
+  forEachWaiter(context, [&](const auto &, uint64_t logical,
+                             const talos_rt_wait_record_v1 *wait,
+                             const ScheduledProcess *) {
+    if (!wait || !context->wakeupCheck->asleep.count(logical))
+      return;
+    auto &values = all[logical];
+    for (uint32_t index = 0; index != wait->count; ++index)
+      values.push_back(readEntry(context, waitEntries(wait)[index]));
+  });
+  return all;
+}
 
 void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
                                   uint32_t suspendKind,
@@ -90,8 +218,38 @@ void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
   asleep[logical] = std::move(values);
 }
 
+void talos_rt_check_runtime_wake_unlocked(talos_rt_context *context,
+                                          const ScheduledProcess &process) {
+  if (context->wakeupCheck->reported ||
+      !talos_rt_generated_wait_unlocked(context, process))
+    return;
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64 " process %" PRIu64
+               " is woken twice for one change\n",
+               context->schedulerTime, process.token);
+  context->wakeupCheck->reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+}
+
 bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
+  // One report is enough: a generated clock loop can run on for some slots.
+  if (context->wakeupCheck->reported)
+    return false;
+  // The slot goes on after the cold part of a generated body has run.
+  if (context->nativeScheduleCheckpointCallback)
+    return true;
   bool sound = true;
+  // A subscription that a slot leaves behind is taken back at the next slot
+  // entry, or once no force, assign or VPI write holds a variable any more.
+  // Until then a change that both see sets one ready bit;
+  // talos_rt_check_runtime_wake_unlocked reports the opposite.
+  bool written = context->nativeScheduleDirtyRootsPresent ||
+                 context->nativeScheduleExternalWritePending ||
+                 context->vpiObservationDemand;
+  bool &survived = context->wakeupCheck->heldAtSlotEnd;
+  bool held =
+      context->nativeFannedOutSubscriptionsHeld && (written || !survived);
+  survived = context->nativeFannedOutSubscriptionsHeld && !written;
   auto fail = [&](uint64_t logical, const char *what) {
     sound = false;
     std::fprintf(stderr,
@@ -103,13 +261,23 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
   auto check = [&](const auto &scheduled, uint64_t logical,
                    const talos_rt_wait_record_v1 *wait,
                    const ScheduledProcess *process) {
+    if (scheduled.started && !scheduled.explicitlySuspended && wait &&
+        scheduled.suspendKind == TALOS_RT_SUSPEND_EVENT && wait->flags == 0 &&
+        scheduled.waitGenerations.size() == wait->count) {
+      for (uint32_t index = 0; index != wait->count; ++index) {
+        auto event = context->events.find(waitEntries(wait)[index].stable_id);
+        if ((event == context->events.end() ? 0 : event->second.generation) !=
+            scheduled.waitGenerations[index])
+          return fail(logical, "sleeps through an event it waits for");
+      }
+      return;
+    }
     if (!scheduled.started || scheduled.explicitlySuspended ||
         (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
         !wait || signalWaitWoken(scheduled))
       return;
     bool design = !(logical & kNativeLogicalProcessTag);
-    bool planned = process && process->aotActorSlot != UINT32_MAX;
     bool generated =
         process && talos_rt_generated_wait_unlocked(context, *process);
     bool restorable =
@@ -117,7 +285,7 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
     bool subscribed = !scheduled.signalSubscriptions.empty() ||
                       talos_rt_conditional_waiter_registered(
                           context, logical & ~kNativeLogicalProcessTag, design);
-    if (subscribed && generated)
+    if (subscribed && generated && !held)
       return fail(logical, "has two deliverers for one wait");
     // A null virtual interface or handle selects nothing to wait for.
     bool watches = false;
@@ -125,23 +293,54 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
       watches |= waitEntries(wait)[index].stable_id != UINT64_MAX;
     if (!subscribed && !generated && !restorable && watches)
       return fail(logical, "waits for a signal that nobody reports to it");
+    // A level wait asks for a true value, not for a change (9.4.3).
+    if (wait->flags == TALOS_RT_WAIT_LEVEL_TRUE && wait->count == 1 &&
+        holds(readEntry(context, waitEntries(wait)[0])))
+      return fail(logical, "sleeps although its condition is true");
     auto found = context->wakeupCheck->asleep.find(logical);
-    if (generated || planned || !comparable(wait) ||
-        found == context->wakeupCheck->asleep.end() ||
+    if (!comparable(wait) || found == context->wakeupCheck->asleep.end() ||
         found->second.size() != wait->count)
       return;
-    for (uint32_t index = 0; index != wait->count; ++index)
+    // The periodic loop writes a copy of its clock itself. The process that
+    // forwards the clock sleeps meanwhile, but the copy has to follow.
+    const WakeupCheck &state = *context->wakeupCheck;
+    const auto *end = state.aliases + state.aliasCount;
+    const auto *alias =
+        process ? std::find_if(state.aliases, end,
+                               [&](const auto &candidate) {
+                                 return candidate.forwarding_actor_slot ==
+                                            process->aotActorSlot &&
+                                        candidate.forwarding_continuation ==
+                                            process->instance->continuation;
+                               })
+                : end;
+    if (alias != end) {
+      const auto *plan = context->nativeSchedulePlan;
+      auto read = [&](uint64_t bit) {
+        return WatchedBit{byteBit(plan->state_value, bit),
+                          plan->state_unknown &&
+                              byteBit(plan->state_unknown, bit)};
+      };
+      if (!state.aliasViews &&
+          read(alias->source_bit_offset) != read(alias->target_bit_offset))
+        return fail(logical, "is replaced by a copy that is not up to date");
+      talos_rt_note_sleep_unlocked(context, logical, scheduled.suspendKind,
+                                   wait);
+      return;
+    }
+    // It rightly sleeps on after any other change, which is where the next one
+    // starts: a wait for a falling edge sleeps through the rising one.
+    for (uint32_t index = 0; index != wait->count; ++index) {
+      std::vector<WatchedBit> now =
+          readEntry(context, waitEntries(wait)[index]);
       if (impliesEvent(waitEntries(wait)[index].edge, found->second[index],
-                       readEntry(context, waitEntries(wait)[index])))
+                       now))
         return fail(logical, "sleeps through a change it waits for");
+      found->second[index] = std::move(now);
+    }
   };
-  for (const ScheduledProcess &process : context->scheduledProcesses)
-    if (process.instance)
-      check(process, kNativeLogicalProcessTag | process.token,
-            currentWait(process), &process);
-  for (const ScheduledDesignTask &task : context->scheduledDesignTasks)
-    if (!task.terminated)
-      check(task, task.id, designTaskWait(task), nullptr);
+  forEachWaiter(context, check);
+  context->wakeupCheck->reported = !sound;
   if (!sound)
     context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
   return sound;
@@ -154,7 +353,34 @@ talos_rt_v1_context_check_wakeups(talos_rt_context *context) {
   TALOS_RT_TRY {
     ContextMutexLock lock(context);
     context->wakeupCheck.reset(new WakeupCheck);
+    context->postponedSlotHooks |= kWakeupCheckSlotHook;
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+}
+
+extern "C" void talos_rt_v1_context_note_generated_sleep(
+    talos_rt_context *context, uint32_t actorSlot, uint32_t continuation,
+    uint32_t asleep) {
+  ContextMutexLock lock(context);
+  if (!context->wakeupCheck ||
+      actorSlot >= context->nativeScheduleActorTokens.size())
+    return;
+  uint64_t token = context->nativeScheduleActorTokens[actorSlot];
+  const ScheduledProcess *process = findScheduledProcess(context, token);
+  const talos_rt_wait_record_v1 *wait =
+      asleep && process && process->instance &&
+              process->instance->continuation == continuation
+          ? currentWait(*process)
+          : nullptr;
+  TALOS_RT_TRY {
+    if (wait)
+      talos_rt_note_sleep_unlocked(context, kNativeLogicalProcessTag | token,
+                                   process->suspendKind, wait);
+    else
+      context->wakeupCheck->asleep.erase(kNativeLogicalProcessTag | token);
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+  }
 }

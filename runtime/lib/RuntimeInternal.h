@@ -720,6 +720,16 @@ inline constexpr uint32_t kFinalProcedureOrderingRegion =
 struct WakeupCheck {
   using Bit = std::pair<bool, bool>;
   std::unordered_map<uint64_t, std::vector<std::vector<Bit>>> asleep;
+  bool reported = false;
+  // A slot has ended with nativeFannedOutSubscriptionsHeld, though no write
+  // from outside was pending.
+  bool heldAtSlotEnd = false;
+  // The copies of a clock that the periodic loop now writes with the clock,
+  // in place of the processes that forward it.
+  const talos_rt_native_periodic_alias_v1 *aliases = nullptr;
+  uint64_t aliasCount = 0;
+  // Their readers use the clock itself, so the copies may be old.
+  bool aliasViews = false;
 };
 
 struct ScheduledProcess {
@@ -6061,6 +6071,8 @@ inline constexpr uint8_t kDumpSlotHook = 1;
 inline constexpr uint8_t kMonitorSlotHook = 2;
 // A source route queued work outside the generated periodic NBA barrier.
 inline constexpr uint8_t kVPIWriterSlotHook = 4;
+// --debug-check-wakeups: every waiter is checked (WakeupCheck.cpp).
+inline constexpr uint8_t kWakeupCheckSlotHook = 8;
 // End of the current time slot (IEEE 1800-2023 4.4.2.9, 21.2.3): evaluate every
 // postponed observer wait and wake the waiters whose observed value changed.
 // `triggered` reports whether any woke; they run in the Postponed region.

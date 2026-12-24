@@ -5282,6 +5282,7 @@ TEST(Scheduler, WakeupCheckReportsMissingDelivererAndLostChange) {
     EXPECT_EQ(sound, text.empty()) << text;
     EXPECT_EQ(sound, context->schedulerStatus == TALOS_RT_OK);
     context->schedulerStatus = TALOS_RT_OK;
+    context->wakeupCheck->reported = false;
     return text;
   };
   EXPECT_EQ(check(), "");
@@ -5299,6 +5300,90 @@ TEST(Scheduler, WakeupCheckReportsMissingDelivererAndLostChange) {
                                            process.token, false);
   EXPECT_NE(check().find("nobody reports"), std::string::npos);
   EXPECT_EQ(schedulerResumeCount, 0u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, WakeupCheckComparesByEdge) {
+  // IEEE 1800-2023 9.4.2, Table 9-2. Nobody publishes the changes here.
+  struct Step {
+    uint8_t value, unknown;
+  };
+  constexpr Step steps[] = {{1, 0}, {0, 0}, {0, 1}, {1, 0}, {0, 1}, {0, 0}};
+  struct Kind {
+    talos_rt_wait_edge_kind edge;
+    bool lost[6];
+  };
+  constexpr Kind kinds[] = {
+      {TALOS_RT_WAIT_EDGE_CHANGE, {true, true, true, true, true, true}},
+      {TALOS_RT_WAIT_EDGE_BOTH, {true, true, true, true, true, true}},
+      {TALOS_RT_WAIT_EDGE_POSEDGE, {true, false, true, true, false, false}},
+      {TALOS_RT_WAIT_EDGE_NEGEDGE, {false, true, false, false, true, true}}};
+  for (const Kind &kind : kinds) {
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+    context->stateValue.assign(1, 0);
+    context->stateUnknown.assign(1, 0);
+    SchedulerFixture fixture(23);
+    schedulerWaitKind = kind.edge == TALOS_RT_WAIT_EDGE_CHANGE
+                            ? TALOS_RT_SUSPEND_CHANGE
+                            : TALOS_RT_SUSPEND_EDGE;
+    schedulerWaitEdge = kind.edge;
+    schedulerWaitHandle =
+        talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
+    schedulerWaitWidth = 1;
+    schedulerResumeCount = 0;
+    ASSERT_EQ(
+        talos_rt_v1_scheduler_add(context, makeSchedulerInstance(fixture), 0),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    ScheduledProcess &process = context->scheduledProcesses.front();
+    for (size_t index = 0; index != std::size(steps); ++index) {
+      SCOPED_TRACE(testing::Message()
+                   << "edge " << kind.edge << " step " << index);
+      context->stateValue[0] = steps[index].value;
+      context->stateUnknown[0] = steps[index].unknown;
+      testing::internal::CaptureStderr();
+      bool sound = talos_rt_check_wakeups_unlocked(context);
+      std::string text = testing::internal::GetCapturedStderr();
+      EXPECT_EQ(sound, !kind.lost[index]);
+      EXPECT_EQ(text.find("sleeps through a change") != std::string::npos,
+                kind.lost[index]);
+      context->schedulerStatus = TALOS_RT_OK;
+      context->wakeupCheck->reported = false;
+      talos_rt_note_sleep_unlocked(
+          context, kNativeLogicalProcessTag | process.token,
+          process.suspendKind, talos::process::currentWait(process));
+    }
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
+TEST(Scheduler, WakeupCheckReportsTrueLevelWait) {
+  // A level wait continues when its condition is true (IEEE 1800-2023 9.4.3).
+  levelWaitResumes = 0;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+  context->stateValue.assign(1, 0);
+  context->stateUnknown.assign(1, 0);
+  levelWaitHandle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
+  SchedulerFixture fixture(24);
+  fixture.descriptor.native_execute = levelWaitExecute;
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_add(context, makeSchedulerInstance(fixture), 0),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  context->stateUnknown[0] = 1;
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  context->stateUnknown[0] = 0;
+  context->stateValue[0] = 1;
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("condition is true"),
+            std::string::npos);
   talos_rt_v1_context_destroy(context);
 }
 
@@ -19537,46 +19622,21 @@ TEST(Scheduler, WakeupCheckReportsTwoDeliverers) {
   ASSERT_FALSE(owner.signalSubscriptions.empty());
   EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
   context->nativeFannedOutSubscriptionsStale = false;
+  context->wakeupCheck->heldAtSlotEnd = false;
+  EXPECT_TRUE(context->nativeFannedOutSubscriptionsHeld);
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  // While a VPI write is pending, more slots can pass.
+  context->nativeScheduleExternalWritePending = true;
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  context->nativeScheduleExternalWritePending = false;
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  // The next slot entry has not taken it back.
   testing::internal::CaptureStderr();
   EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
   EXPECT_NE(testing::internal::GetCapturedStderr().find("two deliverers"),
             std::string::npos);
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_LIFECYCLE);
-}
-
-TEST(Scheduler, WakeupCheckAcceptsWaitsOfGeneratedCode) {
-  YieldTestDesign design(/*timeZero=*/false);
-  ASSERT_EQ(design.status, TALOS_RT_OK);
-  auto *context = design.context;
-  NativeAOTContextScope active(context);
-  NativeAOTMutexScope locked(context);
-  constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
-                                                     {0, 1, UINT32_MAX}};
-  ASSERT_EQ(initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
-            TALOS_RT_OK);
-  context->wakeupCheck.reset(new WakeupCheck);
-  auto &owner = context->scheduledProcesses.front();
-  // Fanout is not available, and no publication came since: the next one
-  // gives the wait its subscription.
-  context->nativeConditionalSignalWaiters.insert(2);
-  ASSERT_FALSE(talos_rt_generated_wait_unlocked(context, owner));
-  ASSERT_TRUE(owner.signalSubscriptions.empty());
-  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  // The values noted when the runtime last saw the process go to sleep are
-  // old, as generated code has run it since.
-  restoreFannedOutSubscriptionsUnlocked(context);
-  ASSERT_FALSE(owner.signalSubscriptions.empty());
-  uint64_t logical = kNativeLogicalProcessTag | owner.token;
-  talos_rt_note_sleep_unlocked(context, logical, owner.suspendKind,
-                               talos::process::currentWait(owner));
-  auto &asleep = context->wakeupCheck->asleep;
-  ASSERT_TRUE(asleep.count(logical));
-  ASSERT_FALSE(asleep[logical].empty());
-  ASSERT_FALSE(asleep[logical][0].empty());
-  for (auto &entry : asleep[logical])
-    for (auto &bit : entry)
-      bit.first = !bit.first;
-  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
 }
 
 TEST(Scheduler, SlotEntryTakesBackHeldSubscription) {
@@ -19633,6 +19693,103 @@ TEST(Scheduler, SlotEntryTakesBackHeldSubscription) {
   EXPECT_FALSE(context->nativeFannedOutSubscriptionsHeld);
   EXPECT_TRUE(talos_rt_generated_wait_unlocked(context, owner));
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+}
+
+TEST(Scheduler, WakeupCheckReportsSecondWakeForOneChange) {
+  // The check tolerates a held subscription until the next slot entry, but
+  // not that it runs the process in addition to generated fanout. With a row
+  // of its own, the wait has one ready bit in which the two meet.
+  for (auto [generated, row] :
+       {std::pair(false, false), {true, true}, {true, false}}) {
+    SCOPED_TRACE(testing::Message() << generated << row);
+    const bool twice = generated && !row;
+    YieldTestDesign design(/*timeZero=*/false);
+    ASSERT_EQ(design.status, TALOS_RT_OK);
+    auto *context = design.context;
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                       {0, 1, UINT32_MAX}};
+    ASSERT_EQ(
+        initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+        TALOS_RT_OK);
+    context->wakeupCheck.reset(new WakeupCheck);
+    restoreFannedOutSubscriptionsUnlocked(context);
+    context->nativeFannedOutSubscriptionsStale = false;
+    ASSERT_TRUE(talos_rt_check_wakeups_unlocked(context));
+    if (!row)
+      context->nativeScheduleNodeIngress.clear();
+    const uint64_t handle = talos_rt_v1_native_state_static_handle(1);
+    context->nativeGeneratedWakeHandle = generated ? handle : 0;
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(talos_rt_publish_signal_occurrence_unlocked(
+                  context, handle, 1, TALOS_RT_SIGNAL_CHANGE),
+              !twice);
+    EXPECT_EQ(testing::internal::GetCapturedStderr().find("woken twice") !=
+                  std::string::npos,
+              twice);
+    EXPECT_EQ(context->schedulerStatus,
+              twice ? TALOS_RT_INVALID_LIFECYCLE : TALOS_RT_OK);
+  }
+}
+
+TEST(Scheduler, WakeupCheckAcceptsWaitsOfGeneratedCode) {
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  NativeAOTContextScope active(context);
+  NativeAOTMutexScope locked(context);
+  constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                     {0, 1, UINT32_MAX}};
+  ASSERT_EQ(initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+            TALOS_RT_OK);
+  context->wakeupCheck.reset(new WakeupCheck);
+  auto &owner = context->scheduledProcesses.front();
+  // Fanout is not available, and no publication came since: the next one
+  // gives the wait its subscription.
+  context->nativeConditionalSignalWaiters.insert(2);
+  ASSERT_FALSE(talos_rt_generated_wait_unlocked(context, owner));
+  ASSERT_TRUE(owner.signalSubscriptions.empty());
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  context->nativeConditionalSignalWaiters.clear();
+  // Generated code has run the process on the new value and says so.
+  uint64_t logical = kNativeLogicalProcessTag | owner.token;
+  auto &asleep = context->wakeupCheck->asleep;
+  auto sleepOnOtherValue = [&] {
+    talos_rt_note_sleep_unlocked(context, logical, owner.suspendKind,
+                                 talos::process::currentWait(owner));
+    ASSERT_TRUE(asleep.count(logical));
+    ASSERT_FALSE(asleep[logical].empty());
+    ASSERT_FALSE(asleep[logical][0].empty());
+    for (auto &entry : asleep[logical])
+      for (auto &bit : entry)
+        bit.first = !bit.first;
+  };
+  uint32_t slot = owner.aotActorSlot;
+  uint32_t continuation = owner.instance->continuation;
+  sleepOnOtherValue();
+  talos_rt_v1_context_note_generated_sleep(context, slot, continuation, 1);
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  // It has run the process on to a wait that is not this one.
+  sleepOnOtherValue();
+  talos_rt_v1_context_note_generated_sleep(context, slot, continuation, 0);
+  EXPECT_FALSE(asleep.count(logical));
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  // Without a note the process has slept through the change, whether fanout
+  // or a restored subscription should have delivered it.
+  for (bool restored : {false, true}) {
+    SCOPED_TRACE(restored);
+    if (restored)
+      restoreFannedOutSubscriptionsUnlocked(context);
+    EXPECT_EQ(owner.signalSubscriptions.empty(), !restored);
+    sleepOnOtherValue();
+    context->wakeupCheck->reported = false;
+    testing::internal::CaptureStderr();
+    EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
+    EXPECT_NE(testing::internal::GetCapturedStderr().find("sleeps through"),
+              std::string::npos);
+    context->schedulerStatus = TALOS_RT_OK;
+  }
 }
 
 TEST(Scheduler, SignalPublicationRestoresWaitAfterFanoutLoss) {

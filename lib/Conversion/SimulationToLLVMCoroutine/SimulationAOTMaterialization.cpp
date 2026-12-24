@@ -830,6 +830,8 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
     return failure();
   if (failed(emitNodeTablesAndIngressGlobals()))
     return failure();
+  if (native::has<native::CheckWakeups>(module))
+    emitSleepNotes();
   if (failed(rewriteClockKernelTransitions()))
     return failure();
   if (failed(emitRootSlotTables()))

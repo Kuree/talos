@@ -71,6 +71,12 @@ makeDirectFragmentBody(mlir::LLVM::LLVMFuncOp wrapper, sim::SimFuncOp body,
                        sim::SimFuncOp actor, uint32_t actorSlot,
                        uint32_t continuation,
                        const SimulationProcessFrameAnalysis &analysis);
+/// Tell the wake-up check (--debug-check-wakeups) that generated code has run
+/// the process of `actorSlot`, which now waits at `continuation`, or, if not
+/// `asleep`, stands elsewhere. `simulation` is the runtime context.
+void createSleepNote(mlir::ModuleOp module, mlir::OpBuilder &builder,
+                     mlir::Location location, mlir::Value simulation,
+                     uint32_t actorSlot, uint32_t continuation, bool asleep);
 mlir::LogicalResult makeRuntimeCheckpointWrapper(
     mlir::ModuleOp module, sim::SimFuncOp actor, sim::SimFuncOp idleCandidate,
     llvm::StringRef wrapperName, uint32_t actorSlot, uint32_t continuation);

@@ -14,6 +14,7 @@
 #include "SimulationAOTPlanning.h"
 #include "SimulationEvalNBAQueue.h"
 #include "SimulationEvalReadySet.h"
+#include "SimulationProcessWrapperLowering.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -21,6 +22,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Runtime/Runtime.h"
@@ -215,6 +217,49 @@ struct DynamicPlaneLoad {
   }
 };
 } // namespace
+
+void createSleepNote(ModuleOp module, OpBuilder &builder, Location location,
+                     Value simulation, uint32_t actorSlot,
+                     uint32_t continuation, bool asleep) {
+  constexpr auto entry = NativeRuntimeEntry::ContextNoteGeneratedSleep;
+  declareNativeRuntime(module, entry);
+  Type i32 = builder.getI32Type();
+  LLVM::CallOp::create(
+      builder, location, TypeRange{},
+      getNativeRuntimeCallee(module.getContext(), entry),
+      ValueRange{simulation, llvmConstant(builder, location, i32, actorSlot),
+                 llvmConstant(builder, location, i32, continuation),
+                 llvmConstant(builder, location, i32, asleep)});
+}
+
+void NativeEvalPlanBuilder::emitSleepNotes() {
+  // The process a body stands for runs when it runs and waits again when it
+  // returns. Processes fused into one body are one actor from here on.
+  llvm::StringMap<const NativeDirectFragment *> byBody;
+  for (const NativeDirectFragment &direct : directFragments)
+    for (StringRef body :
+         {StringRef(direct.body), StringRef(direct.twoStateBody)})
+      if (!body.empty())
+        byBody.try_emplace(body, &direct);
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
+    const NativeDirectFragment *fragment = byBody.lookup(function.getSymName());
+    if (!fragment)
+      return;
+    function.walk([&](sim::SimReturnOp exit) {
+      // At an Active handoff the process is suspended inside its body and
+      // waits for no signal (IEEE 1800-2023 4.5, 9.4.2).
+      bool asleep =
+          !schedule::has<schedule::Field::EvalHandoffContinuation>(exit);
+      OpBuilder b(exit);
+      Location at = exit.getLoc();
+      Value current = LLVM::LoadOp::create(
+          b, at, pointer,
+          LLVM::AddressOfOp::create(b, at, pointer, "__talos_current_context"));
+      createSleepNote(module, b, at, current, fragment->actorSlot,
+                      fragment->continuation, asleep);
+    });
+  });
+}
 
 LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
   // The eval scheduler is a closed generated call graph. Replace scalar

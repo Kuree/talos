@@ -6173,6 +6173,12 @@ talos_rt_status talos_rt_v1_context_configure_argv(talos_rt_context *context,
 // wait has exactly one deliverer and that none slept through its event. A
 // violation is printed and ends the simulation with an error.
 talos_rt_status talos_rt_v1_context_check_wakeups(talos_rt_context *context);
+// For that check: generated code has run the process of an actor slot. If
+// `asleep`, it waits at `continuation` again, else inside its body.
+void talos_rt_v1_context_note_generated_sleep(talos_rt_context *context,
+                                              uint32_t actor_slot,
+                                              uint32_t continuation,
+                                              uint32_t asleep);
 typedef uint32_t talos_rt_coverage_metric_v1;
 enum {
   TALOS_RT_COVERAGE_STATEMENT = 1,

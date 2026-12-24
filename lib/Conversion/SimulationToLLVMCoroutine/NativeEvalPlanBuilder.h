@@ -207,6 +207,9 @@ private:
   /// With clock kernels: rewrites the private eval bodies' runtime transition
   /// calls into direct ingress publications and their NBA staging into ordered
   /// records, whole-root banks and dynamic slots.
+  /// --debug-check-wakeups: each generated body reports where it leaves which
+  /// source processes asleep.
+  void emitSleepNotes();
   mlir::LogicalResult rewriteClockKernelTransitions();
   /// With ordered NBA roots and the runtime calendar, queues a record entry
   /// for each chunk of a site on an ordered root; with the runtime calendar,
