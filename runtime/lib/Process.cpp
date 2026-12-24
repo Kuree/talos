@@ -5012,7 +5012,8 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
     context->staticNBASlowRootsPresent = false;
   }
   refreshNativeStaticSpecializationFastUnlocked(context);
-  if (context->nativeFannedOutSubscriptionsStale)
+  if (context->nativeFannedOutSubscriptionsStale ||
+      context->nativeFannedOutSubscriptionsHeld)
     dropFannedOutSubscriptionsUnlocked(context);
   return TALOS_RT_OK;
 }
@@ -5609,6 +5610,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
     unparkSignalWait(context, scheduled);
   if (directSignalSuspend && scheduled.signalLatch)
     scheduled.signalLatch->armed = true;
+  if (directSignalSuspend)
+    noteHeldSubscriptionUnlocked(context, scheduled);
   if (terminationWait(scheduled.suspendKind))
     talos_rt_park_termination_wait_unlocked(context, scheduled);
   // IEEE 1800-2023 9.6.1, 16.4.2: without a live child, a wait fork does not

@@ -3247,6 +3247,11 @@ struct talos_rt_context {
   // Signal waits retain runtime subscriptions until a slot entry can hand
   // them back to static fanout (dropFannedOutSubscriptionsUnlocked).
   bool nativeFannedOutSubscriptionsStale = false;
+  // A process armed a runtime subscription for a wait that has a fanout row,
+  // while static fanout was not available or a scoped write was pending. The
+  // next settled slot entry, or the entry of a generated clock loop, takes the
+  // subscription back.
+  bool nativeFannedOutSubscriptionsHeld = false;
   // A static eval island may use exact fanout only after periodic preparation
   // has proved that no runtime Clause 31 primary is generated-writable.
   bool nativeStaticEvalIslandCertified = false;

@@ -277,6 +277,8 @@ bool designBytecodeReportsWritesUnlocked(const talos_rt_context *context);
 void verifyNativeUnknownSummaryUnlocked(const talos_rt_context *context);
 void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context);
 void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context);
+void noteHeldSubscriptionUnlocked(talos_rt_context *context,
+                                  const ScheduledProcess &process);
 void restoreFannedOutSubscriptionsUnlocked(talos_rt_context *context);
 bool storeNativeScheduleStateUnlocked(
     talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,

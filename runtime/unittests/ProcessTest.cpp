@@ -19579,6 +19579,62 @@ TEST(Scheduler, WakeupCheckAcceptsWaitsOfGeneratedCode) {
   EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
 }
 
+TEST(Scheduler, SlotEntryTakesBackHeldSubscription) {
+  // A process armed a subscription while fanout was not available. Fanout is
+  // back before the slot ends, so no publication restored all the others.
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  uint64_t token = 0;
+  {
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                       {0, 1, UINT32_MAX}};
+    ASSERT_EQ(
+        initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+        TALOS_RT_OK);
+    auto &owner = context->scheduledProcesses.front();
+    token = owner.token;
+    talos_rt_fragment_action_v1 action{};
+    action.kind = TALOS_RT_FRAGMENT_SUSPEND;
+    action.suspend_kind = owner.suspendKind;
+    action.continuation = owner.instance->continuation;
+    action.payload = owner.waitOffset;
+    action.auxiliary = owner.waitSize;
+    ASSERT_EQ(adoptScheduledSuspendUnlocked(context, owner, action),
+              TALOS_RT_OK);
+    EXPECT_FALSE(owner.signalSubscriptions.empty());
+    EXPECT_FALSE(context->nativeFannedOutSubscriptionsStale);
+    EXPECT_TRUE(context->nativeFannedOutSubscriptionsHeld);
+  }
+  // No other process can end or suspend the owner in between: control of a
+  // process of the plan is refused (IEEE 1800-2023 9.7).
+  for (auto kind :
+       {TALOS_RT_PROCESS_CONTROL_KILL, TALOS_RT_PROCESS_CONTROL_SUSPEND,
+        TALOS_RT_PROCESS_CONTROL_RESUME}) {
+    talos_rt_process_control_disposition disposition{};
+    EXPECT_EQ(talos_rt_v1_process_control(
+                  context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token, kind,
+                  &disposition),
+              TALOS_RT_TIER_UNAVAILABLE);
+  }
+  NativeAOTContextScope active(context);
+  NativeAOTMutexScope locked(context);
+  auto &owner = context->scheduledProcesses.front();
+  // Not while a write from outside is pending.
+  context->nativeScheduleExternalWritePending = true;
+  dropFannedOutSubscriptionsUnlocked(context);
+  EXPECT_FALSE(owner.signalSubscriptions.empty());
+  EXPECT_TRUE(context->nativeFannedOutSubscriptionsHeld);
+  context->nativeScheduleExternalWritePending = false;
+  dropFannedOutSubscriptionsUnlocked(context);
+  EXPECT_TRUE(owner.signalSubscriptions.empty());
+  EXPECT_FALSE(context->nativeFannedOutSubscriptionsHeld);
+  EXPECT_TRUE(talos_rt_generated_wait_unlocked(context, owner));
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+}
+
 TEST(Scheduler, SignalPublicationRestoresWaitAfterFanoutLoss) {
   for (bool computed : {false, true}) {
     SCOPED_TRACE(computed ? "computed observer" : "conditional waiter");
