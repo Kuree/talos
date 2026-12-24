@@ -2435,6 +2435,7 @@ LogicalResult NativePipelineAnalysis::materialize() {
       })))
     return failure();
   if (useAOT && evalScheduler) {
+    std::optional<detail::NativeEvalDecline> decline;
     FailureOr<bool> evalPlan = makeNativeEvalPlan(
         module, dataLayout, aotEligibility.getActorSlots().size(),
         executableNodes, *resolvedEval, *stateLayout, staticNBAPlan,
@@ -2443,7 +2444,7 @@ LogicalResult NativePipelineAnalysis::materialize() {
         periodicAliases, directStaticState, staticNBA, staticControl,
         staticFanout, cleanSuperstep,
         aotEligibility.isFullyEligible() && !staticEvalIsland, staticEvalIsland,
-        rootSlotZero, constantDPIQueryExports, vpi);
+        rootSlotZero, constantDPIQueryExports, vpi, decline);
     if (failed(evalPlan))
       return failure();
     if (!*evalPlan) {
@@ -2460,15 +2461,25 @@ LogicalResult NativePipelineAnalysis::materialize() {
       // The legacy hybrid cannot claim the framed continuations of a partial
       // plan, and nothing lowered here can be undone. As for a partial plan
       // that loses its ownership earlier (see planOwnership), the driver
-      // compiles the design again with the generic scheduler.
+      // compiles the design again with the generic scheduler, unless the
+      // eval scheduler was asked for by name.
       if (!aotEligibility.isFullyEligible()) {
+        Location where = decline ? decline->location : module.getLoc();
+        std::string reason =
+            decline ? decline->reason : "the eval plan was declined";
+        if (!::talos::schedule::has<
+                ::talos::schedule::Field::EvalClosureRetryAllowed>(module)) {
+          emitError(where) << "the design cannot run on the eval scheduler: "
+                           << reason
+                           << "; use --native-scheduler=auto or generic";
+          return failure();
+        }
         native::reportFallback(module, {"aot-disabled",
                                         "generic-scheduler-retry",
                                         {},
-                                        module.getLoc(),
+                                        where,
                                         std::nullopt,
-                                        "partial eval plan declined after "
-                                        "native lowering"});
+                                        reason});
         ::talos::schedule::set<::talos::schedule::Field::EvalOwnershipRejected>(
             module, UnitAttr::get(context));
         return failure();

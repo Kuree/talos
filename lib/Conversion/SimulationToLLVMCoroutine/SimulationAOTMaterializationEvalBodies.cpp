@@ -855,6 +855,8 @@ FailureOr<bool> NativeEvalPlanBuilder::normalizeClockKernelEvalBodies() {
     if (unownedTransitionNeedsActiveSelfCheck) {
       if (native::has<native::DebugTiming>(module))
         llvm::errs() << "eval LLVM rejection: unowned active-self transition\n";
+      decline = {module.getLoc(), "a subroutine changes a signal that the "
+                                  "process calling it can wait for"};
       return false;
     }
     SmallVector<sim::SimFuncOp> evalClosure =
@@ -1057,6 +1059,10 @@ FailureOr<bool> NativeEvalPlanBuilder::normalizeClockKernelEvalBodies() {
           // the runtime scheduler until an interprocedural path/count proof
           // and a private Eval clone both exist.
           needsRuntimeFallback = true;
+          if (!decline)
+            decline = {stage.getLoc(),
+                       "a nonblocking assignment in a subroutine that several "
+                       "calls can reach"};
           if (native::has<native::DebugTiming>(module))
             llvm::errs() << "eval LLVM rejection: NBA helper "
                          << function.getSymName() << '\n';
@@ -1070,6 +1076,10 @@ FailureOr<bool> NativeEvalPlanBuilder::normalizeClockKernelEvalBodies() {
           return;
         }
         if (!proof->eligible) {
+          if (!decline)
+            decline = {stage.getLoc(), "a nonblocking assignment to an element "
+                                       "selected at run time that can execute "
+                                       "more than once in a time slot"};
           stage.emitRemark("dynamic NBA is ineligible for generated eval")
               << " (commit-region=" << proof->commitRegion
               << ", periodic-entry=" << static_cast<bool>(proof->periodicRecord)

@@ -701,6 +701,18 @@ LogicalResult NativePipelineAnalysis::planActors() {
                    cause.reason});
     }
   }
+  if (nativeScheduler == schedule::NativeSchedulerMode::Eval && metadataDesign)
+    for (sim::SimFuncOp actor :
+         analysis::collectInWalkOrder<sim::SimFuncOp>(metadataDesign)) {
+      if (!aotEligibility.getRuntimeCheckpointActors().contains(actor))
+        continue;
+      auto cause = aotEligibility.getRuntimeCheckpointCauses().lookup(actor);
+      firstCheckpoint = FirstCheckpoint{actor.getLoc(),
+                                        cause.blocker ? cause.blocker->getLoc()
+                                                      : actor.getLoc(),
+                                        cause.reason};
+      break;
+    }
   // SimFunc operations may be rebuilt by two-state specialization and packed
   // lowering. Preserve the analysis actor identity as a stable code-unit join
   // instead of retaining Operation pointers across those rewrite boundaries.
@@ -2967,20 +2979,24 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
   // the latter cannot claim a partially admitted actor's framed continuation.
   // Only the eval coordinator gives a runtime checkpoint actor's bytecode the
   // generated stores. The legacy hybrid would run that bytecode on the
-  // runtime's own state copy, so forced eval without eval falls back the same
-  // way.
-  bool evalCheckpointActors =
-      nativeScheduler == schedule::NativeSchedulerMode::Eval &&
-      !aotEligibility.getRuntimeCheckpointActors().empty();
-  if ((nativeScheduler == schedule::NativeSchedulerMode::Auto ||
-       evalCheckpointActors) &&
+  // runtime's own state copy, so an eval scheduler asked for by name is
+  // refused with the first such process.
+  if (firstCheckpoint && !evalScheduler && !aotEligibility.isFullyEligible()) {
+    InFlightDiagnostic error =
+        emitError(firstCheckpoint->process,
+                  "the design cannot run on the eval scheduler: this process "
+                  "needs the runtime, and the design keeps no generated eval "
+                  "body; use --native-scheduler=auto or generic");
+    error.attachNote(firstCheckpoint->cause)
+        << "needs the runtime here: " << firstCheckpoint->reason;
+    return failure();
+  }
+  if (nativeScheduler == schedule::NativeSchedulerMode::Auto &&
       !aotEligibility.isFullyEligible() && !evalScheduler) {
     if (staticNBA) {
       // The static NBA lowering cannot be undone here. When the driver can
-      // compile the design again with the generic scheduler, ask for that,
-      // as for forced eval that turned itself off.
-      if (evalCheckpointActors ||
-          ::talos::schedule::has<
+      // compile the design again with the generic scheduler, ask for that.
+      if (::talos::schedule::has<
               ::talos::schedule::Field::EvalClosureRetryAllowed>(module)) {
         native::reportFallback(module,
                                {"aot-disabled",

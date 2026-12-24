@@ -21,6 +21,8 @@
 #include "llvm/ADT/StringRef.h"
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <tuple>
 
 namespace talos::detail {
@@ -625,6 +627,12 @@ mlir::LogicalResult makeNativeAOTPlanLegacy(
     bool enableDirectState, bool enableStaticNBA, bool enableStaticControl,
     bool enableStaticFanout, bool enableCleanSuperstep, bool fullyStatic,
     bool rootSlotZero, const analysis::SimulationVPIAnalysis &vpi);
+/// Why the LLVM-level proof declines generated eval, in the user's words.
+struct NativeEvalDecline {
+  mlir::Location location;
+  std::string reason;
+};
+/// Sets `decline` when it returns false.
 mlir::FailureOr<bool> makeNativeEvalPlan(
     mlir::ModuleOp module, const llvm::DataLayout &dataLayout,
     uint32_t actorCount,
@@ -642,7 +650,8 @@ mlir::FailureOr<bool> makeNativeEvalPlan(
     bool enableStaticNBA, bool enableStaticControl, bool enableStaticFanout,
     bool enableCleanSuperstep, bool fullyStatic, bool staticEvalIsland,
     bool rootSlotZero, bool constantDPIQueryExports,
-    const analysis::SimulationVPIAnalysis &vpi);
+    const analysis::SimulationVPIAnalysis &vpi,
+    std::optional<NativeEvalDecline> &decline);
 
 } // namespace talos::detail
 

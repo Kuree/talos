@@ -1,4 +1,5 @@
 // RUN: not talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' --mlir-print-ir-after-failure --mlir-print-op-generic=false 2>&1 | FileCheck %s
+// RUN: not talos-opt %s --pass-pipeline='builtin.module(test-talos-edit-attributes{op=builtin.module remove=schedule.eval.closure_retry_allowed set={schedule.native_scheduler = 3 : i32}},simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' 2>&1 | FileCheck %s --check-prefix=FORCED
 
 // IEEE 1800-2023 4.3: every process reads what the others wrote. The initial
 // procedure keeps this design's eval plan partial, and the helper that stages
@@ -9,6 +10,10 @@
 
 // CHECK: module attributes {{{.*}}schedule.eval.ownership_rejected
 // CHECK-NOT: @__talos_aot_schedule_plan_v1
+
+// An eval scheduler that the user asked for by name is not replaced: the
+// compile ends with the reason.
+// FORCED: error: the design cannot run on the eval scheduler: a nonblocking assignment in a subroutine that several calls can reach; use --native-scheduler=auto or generic
 
 !bits3 = !simulation.packed_array<2 : 0 x !simulation.logic<1>>
 !bits7 = !simulation.packed_array<6 : 0 x !simulation.logic<1>>

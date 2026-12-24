@@ -430,7 +430,7 @@ public:
     }
     SmallVector<Operation *> matched;
     module.walk([&](Operation *operation) {
-      if (operation == module)
+      if (operation == module && opName != "builtin.module")
         return;
       if (!opName.empty() && operation->getName().getStringRef() != opName)
         return;

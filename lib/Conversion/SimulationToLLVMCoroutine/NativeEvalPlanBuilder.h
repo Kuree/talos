@@ -160,6 +160,9 @@ public:
   /// declines generated eval, failure() on an error.
   mlir::FailureOr<bool> build();
 
+  /// The first reason of a proof that declined.
+  std::optional<NativeEvalDecline> decline;
+
 private:
   // The phases of build(), in the order it calls them.
 

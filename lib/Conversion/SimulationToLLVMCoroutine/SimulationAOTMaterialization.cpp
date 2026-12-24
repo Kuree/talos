@@ -872,16 +872,18 @@ FailureOr<bool> makeNativeEvalPlan(
     bool enableStaticNBA, bool enableStaticControl, bool enableStaticFanout,
     bool enableCleanSuperstep, bool fullyStatic, bool staticEvalIsland,
     bool rootSlotZero, bool constantDPIQueryExports,
-    const analysis::SimulationVPIAnalysis &vpi) {
-  return NativeEvalPlanBuilder(
-             module, dataLayout, actorCount, executableNodes, resolvedPlan,
-             stateLayout, staticNBAPlan, staticFanoutPlan, actorRoots,
-             writableVPIUnscopedActors, directFragments, computeGraph,
-             periodicClocks, periodicAliases, enableDirectState,
-             enableStaticNBA, enableStaticControl, enableStaticFanout,
-             enableCleanSuperstep, fullyStatic, staticEvalIsland, rootSlotZero,
-             constantDPIQueryExports, vpi)
-      .build();
+    const analysis::SimulationVPIAnalysis &vpi,
+    std::optional<NativeEvalDecline> &decline) {
+  NativeEvalPlanBuilder builder(
+      module, dataLayout, actorCount, executableNodes, resolvedPlan,
+      stateLayout, staticNBAPlan, staticFanoutPlan, actorRoots,
+      writableVPIUnscopedActors, directFragments, computeGraph, periodicClocks,
+      periodicAliases, enableDirectState, enableStaticNBA, enableStaticControl,
+      enableStaticFanout, enableCleanSuperstep, fullyStatic, staticEvalIsland,
+      rootSlotZero, constantDPIQueryExports, vpi);
+  FailureOr<bool> made = builder.build();
+  decline = std::move(builder.decline);
+  return made;
 }
 
 } // namespace talos::detail

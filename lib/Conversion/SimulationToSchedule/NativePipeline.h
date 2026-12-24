@@ -105,6 +105,13 @@ struct NativePipelineAnalysis {
       aotBytecodeContinuations;
   llvm::DenseSet<std::pair<uint64_t, uint32_t>> runtimeCheckpointContinuations;
   llvm::DenseSet<uint64_t> checkpointOnlyActors;
+  /// The first process that needs a runtime checkpoint and why, for the error
+  /// of an eval scheduler that was asked for by name.
+  struct FirstCheckpoint {
+    mlir::Location process, cause;
+    std::string reason;
+  };
+  std::optional<FirstCheckpoint> firstCheckpoint;
   // Readable actors with a direct evaluator and a bytecode implementation
   // for their ordinary time-zero activation and any observation handoff.
   llvm::DenseSet<mlir::Operation *> bytecodeFallbackOwners;
