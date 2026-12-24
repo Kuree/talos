@@ -449,8 +449,11 @@ private:
   selectBoundaryWindow(const CapturedLValue &selection,
                        const PartSelectBounds &bounds, unsigned width,
                        ::mlir::Location location);
-  /// Write a dynamic part-select. Inside of its base this is a store to the
-  /// selected bits alone. The size of the code does not depend on the width.
+  /// Read or write a dynamic part-select. Inside of its base this is an access
+  /// to the selected bits alone. The size of the code does not depend on the
+  /// width.
+  ::llvm::FailureOr<::mlir::Value>
+  loadPartSelect(const CapturedLValue &selection, ::mlir::Location location);
   ::llvm::LogicalResult storePartSelect(const CapturedLValue &selection,
                                         ::mlir::Value value,
                                         ::mlir::Value scalar,

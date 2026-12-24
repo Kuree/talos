@@ -989,6 +989,65 @@ UnitLowering::selectBoundaryWindow(const CapturedLValue &selection,
   return {reference, offset};
 }
 
+FailureOr<Value> UnitLowering::loadPartSelect(const CapturedLValue &selection,
+                                              Location location) {
+  std::optional<unsigned> width = sim::getPackedWidth(selection.type);
+  Type scalarType = sim::getPackedScalarType(selection.type);
+  if (!width || !scalarType)
+    return failure();
+  Block *boundary = addBlock();
+  PartSelectBounds bounds =
+      testPartSelect(selection, *width, boundary, location);
+  Block *inside = addBlock();
+  Block *resume = addBlock();
+  resume->addArgument(selection.type, location);
+  cf::CondBranchOp::create(builder, location, bounds.inside, inside,
+                           ValueRange{}, boundary, ValueRange{});
+
+  setCurrent(inside);
+  Value reference = sim::SimRefDynExtractOp::create(
+      builder, location,
+      sim::RefType::get(function.getContext(), selection.type),
+      selection.reference, bounds.low);
+  FailureOr<Value> loaded = loadReference(reference, location);
+  if (failed(loaded))
+    return failure();
+  cf::BranchOp::create(builder, location, resume, ValueRange{*loaded});
+
+  // The extraction gives the bits outside of the value, and every bit for an
+  // unknown index, as X or 0.
+  setCurrent(boundary);
+  auto [window, offset] =
+      selectBoundaryWindow(selection, bounds, *width, location);
+  FailureOr<Value> bits = loadReference(window, location);
+  if (failed(bits))
+    return failure();
+  Type extracted = (*bits).getType();
+  if (auto indexType = dyn_cast<sim::LogicType>(selection.index.getType())) {
+    // An index with X or Z minus a known number is unknown.
+    Value start =
+        arith::SubIOp::create(builder, location, bounds.low, offset);
+    Value knownStart = sim::SimLogicFromBitsOp::create(builder, location,
+                                                       indexType, start);
+    offset = sim::SimLogicBinaryOp::create(builder, location, indexType,
+                                           sim::BinaryKind::Sub,
+                                           selection.index, knownStart);
+  }
+  Value clipped =
+      isa<sim::LogicType>(extracted)
+          ? Value(sim::SimLogicDynExtractOp::create(builder, location,
+                                                    extracted, *bits, offset))
+          : Value(sim::SimBitsDynExtractOp::create(builder, location, extracted,
+                                                   *bits, offset));
+  FailureOr<Value> converted =
+      convert(clipped, selection.type, false, location);
+  if (failed(converted))
+    return failure();
+  cf::BranchOp::create(builder, location, resume, ValueRange{*converted});
+  setCurrent(resume);
+  return Value(resume->getArgument(0));
+}
+
 /// The index of a part-select where it is a constant without X or Z.
 static std::optional<int64_t> getConstantIndex(Value index) {
   APInt value;
@@ -1135,12 +1194,8 @@ UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
   }
   case CapturedLValue::Kind::Reference:
     return loadReference(destination.reference, location);
-  case CapturedLValue::Kind::PackedDynamicSlice: {
-    Type selected = sim::RefType::get(function.getContext(), destination.type);
-    Value reference = sim::SimRefDynExtractOp::create(
-        builder, location, selected, destination.reference, destination.index);
-    return loadReference(reference, location);
-  }
+  case CapturedLValue::Kind::PackedDynamicSlice:
+    return loadPartSelect(destination, location);
   case CapturedLValue::Kind::PackedValueSlice: {
     if (destination.children.size() != 1)
       return failure();
