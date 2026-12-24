@@ -211,7 +211,7 @@ public:
                                    NativeRuntimeEntry::ProcessStatus),
             ValueRange{context, adaptor.getProcess().front(), outState})
             .getResult();
-    reportRuntimeControlStatus(rewriter, location, context, status);
+    reportManagedStatus(rewriter, location, context, status);
     rewriter.replaceOpWithNewOp<LLVM::LoadOp>(operation, i32, outState, 4);
     return success();
   }
@@ -280,7 +280,7 @@ public:
                                    NativeRuntimeEntry::ProcessRandomGet),
             ValueRange{context, adaptor.getProcess().front(), outState})
             .getResult();
-    reportRuntimeControlStatus(rewriter, location, context, status);
+    reportManagedStatus(rewriter, location, context, status);
     Value state = LLVM::LoadOp::create(rewriter, location, i64, outState, 8);
     Value increment =
         LLVM::LoadOp::create(rewriter, location, i64, incrementAddress, 8);
@@ -317,7 +317,7 @@ public:
                                    NativeRuntimeEntry::ProcessRandomSet),
             ValueRange{context, adaptor.getProcess().front(), state})
             .getResult();
-    reportRuntimeControlStatus(rewriter, location, context, status);
+    reportManagedStatus(rewriter, location, context, status);
     rewriter.eraseOp(operation);
     return success();
   }

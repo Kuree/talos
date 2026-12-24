@@ -62,8 +62,13 @@ module attributes {
 // NATIVE-DAG: llvm.mlir.constant(0 : i64)
 // NATIVE-DAG: llvm.call @talos_rt_v1_process_current
 // NATIVE-DAG: llvm.icmp "eq"
-// NATIVE-DAG: llvm.call @talos_rt_v1_process_status
-// NATIVE-DAG: llvm.call @talos_rt_v1_scheduler_fail
+// A null handle ends the process before the status is read (8.4).
+// NATIVE: %[[STATUS:.*]] = llvm.call @talos_rt_v1_process_status
+// NATIVE-NEXT: %[[OK:.*]] = llvm.mlir.constant(0 : i32)
+// NATIVE-NEXT: %[[VALID:.*]] = llvm.icmp "eq" %[[STATUS]], %[[OK]]
+// NATIVE-NEXT: llvm.cond_br %[[VALID]], ^[[READ:bb[0-9]+]], ^bb
+// NATIVE-NEXT: ^[[READ]]:
+// NATIVE-NEXT: llvm.load
 // NATIVE-LABEL: llvm.func @child.__talos_spawn
 // NATIVE: llvm.call @talos_rt_v1_process_spawn
 

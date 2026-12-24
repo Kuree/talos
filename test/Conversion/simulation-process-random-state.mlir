@@ -46,13 +46,20 @@ module attributes {
 // NATIVE-LABEL: llvm.func @parent
 // NATIVE: ^{{.*}}(%[[PROCESS:.*]]: i64):
 // NATIVE: %[[GET_STATUS:.*]] = llvm.call @talos_rt_v1_process_random_get({{.*}}, %[[PROCESS]], {{.*}}) : (!llvm.ptr, i64, !llvm.ptr) -> i32
-// NATIVE: llvm.call @talos_rt_v1_scheduler_fail({{.*}}, %[[GET_STATUS]])
+// The process ends at once where the handle is null, as in the bytecode, and
+// doesn't run on with a random state of 0 (IEEE 1800-2023 8.4).
+// NATIVE-NEXT: %[[OK:.*]] = llvm.mlir.constant(0 : i32)
+// NATIVE-NEXT: %[[GOT:.*]] = llvm.icmp "eq" %[[GET_STATUS]], %[[OK]]
+// NATIVE-NEXT: llvm.cond_br %[[GOT]], ^[[READ:bb[0-9]+]], ^bb
+// NATIVE-NEXT: ^[[READ]]:
 // NATIVE: %[[STATE:.*]] = llvm.load {{.*}} : !llvm.ptr -> i64
 // NATIVE: %[[INCREMENT:.*]] = llvm.load {{.*}} : !llvm.ptr -> i64
 // NATIVE: llvm.store %[[STATE]], {{.*}} : i64, !llvm.ptr
 // NATIVE: llvm.store %[[INCREMENT]], {{.*}} : i64, !llvm.ptr
 // NATIVE: %[[SET_STATUS:.*]] = llvm.call @talos_rt_v1_process_random_set({{.*}}, %[[PROCESS]], {{.*}}) : (!llvm.ptr, i64, !llvm.ptr) -> i32
-// NATIVE: llvm.call @talos_rt_v1_scheduler_fail({{.*}}, %[[SET_STATUS]])
+// NATIVE-NEXT: %[[OK2:.*]] = llvm.mlir.constant(0 : i32)
+// NATIVE-NEXT: %[[SET:.*]] = llvm.icmp "eq" %[[SET_STATUS]], %[[OK2]]
+// NATIVE-NEXT: llvm.cond_br %[[SET]], ^bb
 
 // The append-only process RNG intrinsic IDs are 0x1022e and 0x1022f.
 // Their serialized signatures pin the typed two-state ABI:
