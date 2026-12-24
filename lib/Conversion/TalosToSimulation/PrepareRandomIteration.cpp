@@ -2561,21 +2561,36 @@ LogicalResult resolveConstraintQueries(Operation *root, Builder &builder) {
       call.setArgumentCount(1);
       call.setDefaultedArguments(ArrayRef<int64_t>{0});
     }
-    bool last = name != "$size";
-    call.setCalleeName("size");
-    call.setIsBuiltinMethod(true);
-    if (last)
-      replace(create(
+    // The method returns an int, the system function an integer (20.7).
+    NamedAttribute resultType =
+        builder.getNamedAttr("semantic_type", call->getAttr("semantic_type"));
+    NamedAttribute resultSign =
+        builder.getNamedAttr("is_signed", call->getAttr("is_signed"));
+    Operation *method = call->clone();
+    auto size = cast<semantic::SVCallExpressionOp>(method);
+    size.setCalleeName("size");
+    size.setIsBuiltinMethod(true);
+    size->setAttr("semantic_type",
+                  TypeAttr::get(semantic::IntegralType::get(
+                      builder.getContext(), 32, true, false, 31, 0,
+                      semantic::SVIntegralFlavor::Int)));
+    Operation *result =
+        create(semantic::SVConversionExpressionOp::getOperationName(),
+               call.getLoc(), call->getAttr("node_id"),
+               {resultType, resultSign,
+                builder.getNamedAttr("is_implicit", builder.getBoolAttr(true))},
+               {method});
+    if (name != "$size")
+      result = create(
           semantic::SVBinaryExpressionOp::getOperationName(), call.getLoc(),
           call->getAttr("node_id"),
-          {builder.getNamedAttr("semantic_type",
-                                call->getAttr("semantic_type")),
-           builder.getNamedAttr("is_signed", call->getAttr("is_signed")),
+          {resultType, resultSign,
            builder.getNamedAttr("operator_kind",
                                 semantic::SVBinaryOperatorAttr::get(
                                     builder.getContext(),
                                     semantic::SVBinaryOperator::Subtract))},
-          {call->clone(), literal("1")}));
+          {result, literal("1")});
+    replace(result);
   }
   return success();
 }
