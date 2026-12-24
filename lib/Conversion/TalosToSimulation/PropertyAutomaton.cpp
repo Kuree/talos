@@ -93,6 +93,8 @@ enum class FK {
   Or,
   // a: left. b: right. Only where vacuity counts.
   Implies,
+  // a, b: operands. Only where vacuity counts.
+  Iff,
   Not,
   // a: formula with its result, but always vacuous. Only where vacuity counts.
   Vacuous,
@@ -539,6 +541,8 @@ private:
     case FK::Or:
       return llvm::any_of(f.operands,
                           [&](int operand) { return isNonvacuous(operand); });
+    case FK::Iff:
+      return isNonvacuous(f.a) || isNonvacuous(f.b);
     case FK::Not:
       return isNonvacuous(f.a);
     case FK::Abort:
@@ -575,6 +579,8 @@ private:
     case FK::Or:
       return llvm::any_of(
           f.operands, [&](int operand) { return staysNonvacuous(operand); });
+    case FK::Iff:
+      return staysNonvacuous(f.a) || staysNonvacuous(f.b);
     case FK::Not:
       return staysNonvacuous(f.a);
     default:
@@ -598,6 +604,8 @@ private:
           operands.push_back(dropMarks(operand));
       return f.kind == FK::And ? fAnd(operands) : fOr(operands);
     }
+    case FK::Iff:
+      return fIff(dropMarks(f.a), dropMarks(f.b));
     case FK::Not:
       return fNot(dropMarks(f.a));
     case FK::Abort:
@@ -767,6 +775,23 @@ private:
     return intern(std::move(formula));
   }
 
+  /// 16.14.8 aa: an iff is nonvacuous when either operand is. An operand can
+  /// still become vacuous until its own result is there, which an abort decides
+  /// (16.14.8 ab to ae), so nothing is recorded of it before.
+  int fIff(int left, int right) {
+    if (!classifyVacuity)
+      return fOr({fAnd({left, right}), fAnd({fNot(left), fNot(right)})});
+    auto isDecided = [&](int part) { return isFalse(part) || holds(part); };
+    if (!isDecided(left))
+      std::swap(left, right);
+    if (!isDecided(left)) {
+      auto [first, second] = std::minmax(left, right);
+      return intern({FK::Iff, first, second});
+    }
+    int rest = isFalse(left) ? fNot(right) : right;
+    return isNonvacuous(left) ? fAnd({rest, pass}) : rest;
+  }
+
   /// The operator that `rest` is from the next tick on, after the operands in
   /// `links` (a Link and a formula by turns) at the ticks so far.
   int fChain(std::vector<int> links, int rest) {
@@ -871,6 +896,9 @@ private:
       break;
     case FK::Implies:
       result = holds(f.b);
+      break;
+    case FK::Iff:
+      result = holds(f.a) && holds(f.b);
       break;
     case FK::If:
       result = holds(f.b) && holds(f.c);
@@ -1016,6 +1044,8 @@ private:
     }
     case FK::Implies:
       return fImplies(step(f.a, letter), step(f.b, letter));
+    case FK::Iff:
+      return fIff(step(f.a, letter), step(f.b, letter));
     case FK::Not:
       return fNot(step(f.a, letter));
     case FK::Vacuous:
@@ -1074,6 +1104,8 @@ private:
     }
     case FK::Implies:
       return fImplies(fire(f.a, letter), fire(f.b, letter));
+    case FK::Iff:
+      return fIff(fire(f.a, letter), fire(f.b, letter));
     case FK::Not:
       return fNot(fire(f.a, letter));
     case FK::Vacuous:
@@ -1100,6 +1132,7 @@ private:
         collectActiveAbortAtoms(operand, seen, active);
       break;
     case FK::Implies:
+    case FK::Iff:
       collectActiveAbortAtoms(state.a, seen, active);
       collectActiveAbortAtoms(state.b, seen, active);
       break;
@@ -1158,6 +1191,8 @@ private:
     }
     case FK::Implies:
       return fImplies(decideAtEnd(f.a), decideAtEnd(f.b));
+    case FK::Iff:
+      return fIff(decideAtEnd(f.a), decideAtEnd(f.b));
     case FK::Not:
       return fNot(decideAtEnd(f.a));
     case FK::Vacuous:
@@ -1245,6 +1280,7 @@ private:
       collectAtoms(f.a, seen, visited, result);
       return;
     case FK::Implies:
+    case FK::Iff:
     case FK::Until:
       collectAtoms(f.a, seen, visited, result);
       collectAtoms(f.b, seen, visited, result);
@@ -1702,7 +1738,7 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
     case SVAssertionBinaryOperator::Implies:
       return fImplies(*left, *right);
     case SVAssertionBinaryOperator::Iff:
-      return fOr({fAnd({*left, *right}), fAnd({fNot(*left), fNot(*right)})});
+      return fIff(*left, *right);
     case SVAssertionBinaryOperator::Until:
       return fUntil(*left, *right, 0);
     case SVAssertionBinaryOperator::SUntil:
