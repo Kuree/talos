@@ -6,6 +6,7 @@
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Analysis/PeriodicClock.h"
+#include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -244,7 +245,7 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
   SmallVector<Transfer> transfers;
   DenseMap<uint32_t, SmallVector<Writer>> writers;
   DenseMap<uint32_t, SmallVector<std::pair<uint64_t, uint64_t>>> exportWriters;
-  bool unknownExportWriter = false;
+  bool unknownWriter = false;
   DenseMap<ClockBit, ClockFact> initialConstants;
   DenseSet<ClockBit> startingClocks;
   for (const auto &bound : layout.bounds)
@@ -267,6 +268,7 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
     // conservative writer coverage below.
     llvm::SmallPtrSet<Operation *, 16> outlinedBodies;
     SymbolTable symbols(design);
+    ReferenceWriteAnalysis referenceWrites(symbols);
     ClassDispatchAnalysis dispatch(design);
     for (sim::SimFuncOp actor : design.getOps<sim::SimFuncOp>()) {
       if (auto body = schedule::get<schedule::Field::EvalBody>(actor))
@@ -307,7 +309,7 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
                                                     width);
       }
     } else {
-      unknownExportWriter = true;
+      unknownWriter = true;
     }
     for (sim::SimFuncOp function : design.getOps<sim::SimFuncOp>()) {
       if (function.getEntryKind() == sim::EntryKind::RootInitializer)
@@ -344,6 +346,19 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
       }
       return reached;
     };
+    forEachWriteWithoutReference(
+        design, [&](Operation *owner, schedule::ComputeResourceKind resource,
+                    uint64_t descriptor) {
+          const auto &offsets = resource == schedule::ComputeResourceKind::Net
+                                    ? layout.netOffsets
+                                    : layout.storageOffsets;
+          auto offset = offsets.find(descriptor);
+          if (offset == offsets.end())
+            unknownWriter = true;
+          else if (const auto *bound = boundAt(boundsByOffset, offset->second))
+            writers[bound->handleID].push_back(
+                {owner, bound->offset, bound->width});
+        });
     auto initialization = closure(std::move(initialEntries));
     auto runtime = closure(std::move(runtimeEntries));
     // Handle facts are read-only per-function solves. Compute them
@@ -375,6 +390,17 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
           return std::nullopt;
         return Writer{function.getOperation(), r->first, r->second};
       };
+      // The state that holds a variable or net, whatever part is accessed.
+      auto stateOf = [&](const HandleFact &fact) -> const Bound * {
+        const auto &offsets =
+            fact.resource == schedule::ComputeResourceKind::Net
+                ? layout.netOffsets
+                : layout.storageOffsets;
+        auto offset = offsets.find(*fact.descriptor);
+        return offset == offsets.end()
+                   ? nullptr
+                   : boundAt(boundsByOffset, offset->second);
+      };
       auto bit = [&, &provenance = provenance](
                      Value reference) -> std::optional<ClockBit> {
         auto p = provenance.find(reference);
@@ -383,11 +409,31 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
       auto recordWriter = [&](Value reference, bool sameSlot = false) {
         if (initializer)
           return;
-        if (auto r = range(reference))
+        if (auto r = range(reference)) {
           if (const auto *bound = boundAt(boundsByOffset, r->low)) {
             r->sameSlot = sameSlot;
             writers[bound->handleID].push_back(*r);
           }
+          return;
+        }
+        // A formal, a block argument and a value derived from another
+        // reference are writes of the reference they come from, which records
+        // them below. Local storage and the options of a covergroup are no
+        // state of the design. A write whose target remains unknown can change
+        // any bit.
+        auto found = provenance.find(reference);
+        if (found != provenance.end() && found->second.descriptor) {
+          if (const auto *bound = stateOf(found->second))
+            writers[bound->handleID].push_back(
+                {function.getOperation(), bound->offset, bound->width});
+          return;
+        }
+        Operation *origin = reference.getDefiningOp();
+        unknownWriter |=
+            origin &&
+            !isa<sim::SimRefAllocOp, sim::SimArgumentRefFromManagedOp,
+                 sim::SimCovergroupOptionReferenceOp>(origin) &&
+            llvm::none_of(origin->getOperandTypes(), isReferenceType);
       };
       Value input, output;
       std::optional<bool> inverted;
@@ -489,59 +535,29 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
                         sim::SimLogicFromBitsOp, sim::SimLogicUnaryOp,
                         arith::XOrIOp, arith::ConstantOp, cf::BranchOp>(op))
           pure = false;
-        // Include other physical writes (copy, overrides, inertial stores,
-        // net writes, etc.) in coverage even though they have no clock transfer
-        // rule. An unsupported write in this process cannot establish cadence.
-        if (auto effects = dyn_cast<MemoryEffectOpInterface>(op)) {
-          SmallVector<MemoryEffects::EffectInstance> instances;
-          effects.getEffects(instances);
-          for (const auto &effect : instances)
-            if (isa<MemoryEffects::Write>(effect.getEffect()))
-              if (Value reference = effect.getValue();
-                  reference && reference != destination)
-                if (range(reference)) {
-                  recordWriter(reference);
-                  unsupportedWrite = true;
-                }
-        }
-        // Project formal writes through each actual reference. Outlining does
-        // not make a subroutine that can write a clock into a separate domain.
-        if (auto call = dyn_cast<sim::SimCallOp>(op)) {
-          auto callee = dyn_cast_or_null<sim::SimFuncOp>(
-              symbols.lookup(call.getCallee()));
-          ArrayAttr summary =
-              callee ? callee.getEffectSummaryAttr() : ArrayAttr{};
-          for (auto [index, argument] : llvm::enumerate(call.getOperands())) {
-            if (!range(argument))
-              continue;
-            bool mayWrite =
-                !summary ||
-                llvm::any_of(summary, [&, &index = index](Attribute attr) {
-                  auto effect = cast<schedule::ComputeEffectAttr>(attr);
-                  return (effect.getEffect() ==
-                              schedule::ComputeEffectKind::Write ||
-                          effect.getEffect() ==
-                              schedule::ComputeEffectKind::NBA ||
-                          effect.getEffect() ==
-                              schedule::ComputeEffectKind::Drive) &&
-                         (effect.getTarget() ==
-                              schedule::ComputeTargetKind::Unknown ||
-                          (effect.getTarget() ==
-                               schedule::ComputeTargetKind::Formal &&
-                           effect.getFormal() == index));
-                });
-            if (mayWrite) {
-              recordWriter(argument);
-              unsupportedWrite = true;
-            }
+        // Every other use of a reference counts as a write unless it is known
+        // not to write. That includes other physical writes (copy, overrides,
+        // inertial stores, net writes), which have no clock transfer rule, so
+        // that they cannot establish cadence. A reference that leaves the
+        // values with a known range, as the argument of a subroutine does, is
+        // a write if anything may be written through it there
+        // (lrm-2023.txt:22566-22567).
+        for (OpOperand &use : op->getOpOperands()) {
+          Value reference = use.get();
+          if (reference == destination || !isReferenceType(reference.getType()))
+            continue;
+          bool escapes = false;
+          if (referenceWrites.visitUse(
+                  use,
+                  [&](Value next) {
+                    escapes |= !ReferenceWriteAnalysis::isBoundFormal(next) &&
+                               !range(next) && referenceWrites.mayWrite(next);
+                  }) ||
+              escapes) {
+            recordWriter(reference);
+            unsupportedWrite = true;
           }
         }
-        if (isa<sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp>(op))
-          for (Value argument : op->getOperands())
-            if (range(argument)) {
-              recordWriter(argument);
-              unsupportedWrite = true;
-            }
       });
       if (initializer || function.getEntryKind() == sim::EntryKind::Function)
         continue;
@@ -610,19 +626,19 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
   };
   auto mayWriteThroughDPI = [&](ClockBit bit) {
     auto found = exportWriters.find(bit.first);
-    return unknownExportWriter ||
-           (found != exportWriters.end() &&
-            llvm::any_of(found->second, [&](auto range) {
-              return bit.second >= range.first &&
-                     bit.second - range.first < range.second;
-            }));
+    return unknownWriter || (found != exportWriters.end() &&
+                             llvm::any_of(found->second, [&](auto range) {
+                               return bit.second >= range.first &&
+                                      bit.second - range.first < range.second;
+                             }));
   };
   // A nonsuspending initial procedure runs once (lrm-2023.txt:14011-14013).
   // Its stores and same-slot NBAs settle in the initial drain. A delayed
   // update can outlive the procedure (3534-3538).
   auto startupStore = [](const Writer &writer) {
-    auto actor = cast<sim::SimFuncOp>(writer.owner);
-    return writer.sameSlot && actor.getEntryKind() == sim::EntryKind::Initial &&
+    auto actor = dyn_cast<sim::SimFuncOp>(writer.owner);
+    return writer.sameSlot && actor &&
+           actor.getEntryKind() == sim::EntryKind::Initial &&
            hasFiniteControlFlow(actor.getBody());
   };
   auto exclusive = [&](ClockBit bit, Operation *owner,
@@ -639,7 +655,9 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
         if (overlaps(seed.bit, writer) && writer.owner != seed.writer)
           llvm::errs() << "talos clock writer conflict: state="
                        << seed.bit.first << " owner="
-                       << cast<sim::SimFuncOp>(writer.owner).getSymName()
+                       << (isa<sim::SimFuncOp>(writer.owner)
+                               ? cast<sim::SimFuncOp>(writer.owner).getSymName()
+                               : writer.owner->getName().getStringRef())
                        << '\n';
   auto &facts = result.waveforms;
   DenseMap<ClockBit, SmallVector<unsigned>> dependents;
