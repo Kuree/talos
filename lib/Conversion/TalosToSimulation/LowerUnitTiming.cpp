@@ -699,6 +699,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     Block *waitBlock = current;
     Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
     bool reportedWhereMade = false;
+    SharedSelections selections(*this);
     for (Value dependency : observed) {
       if (!dependency.getDefiningOp<sim::SimManagedWatchOp>())
         continue;
@@ -2418,6 +2419,7 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     llvm::SaveAndRestore facts(waitFacts);
     waitFacts.emplace(function, waitBlock);
     SmallVector<sim::SimManagedWatchOp> selectable;
+    SharedSelections selections(*this);
     for (Value dependency : dependencies) {
       // An argument reference has no handle a wait can watch directly.
       if (isa<sim::ArgumentRefType>(dependency.getType()))
@@ -2467,8 +2469,6 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
     if (!selectable.empty()) {
       sim::SimObserverReadsBeginOp::create(
           builder, location, function.getBody().front().getArgument(0));
-      llvm::SaveAndRestore shares(sharesSelections, true);
-      selectedValues.clear();
       reportedSelections.clear();
       for (sim::SimManagedWatchOp watch : selectable)
         if (failed(reportSelectableWatches(watch, activationLocals)))
@@ -2600,6 +2600,7 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   Block *waitBlock = current;
   Operation *waitStart = waitBlock->empty() ? nullptr : &waitBlock->back();
   bool reportedWhereMade = false;
+  SharedSelections selections(*this);
   for (Value dependency : dependencies) {
     FailureOr<Value> stable = rematerializeManagedWatch(dependency);
     if (failed(stable) && dependency.getDefiningOp<sim::SimManagedWatchOp>()) {

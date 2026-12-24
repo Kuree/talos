@@ -1834,6 +1834,8 @@ FailureOr<Value> UnitLowering::rematerializeManagedInput(Value value) {
   if (!sharesSelections || !value.getDefiningOp<sim::SimManagedLoadOp>())
     return makeManagedInput(value);
   SelectionKey key = getSelectionKey(value);
+  // What finds elements again can make values that the other mode refuses.
+  key.push_back(selectsElementsAgain ? this : nullptr);
   if (auto made = selectedValues.find(key); made != selectedValues.end())
     return made->second;
   FailureOr<Value> made = makeManagedInput(value);
@@ -9688,6 +9690,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     waitFacts.emplace(function, waitBlock);
   Operation *waitStart = current->empty() ? nullptr : &current->back();
   bool waitsForReports = false;
+  SharedSelections selections(*this);
   for (Value dependency : implicitProcessDependencies) {
     auto managed = dependency.getDefiningOp<sim::SimManagedWatchOp>();
     if (!managed || writtenWhole(managed) || writtenProperty(managed))

@@ -23,6 +23,7 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/SaveAndRestore.h"
 
 #include <array>
 #include <functional>
@@ -1302,12 +1303,21 @@ private:
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> availableAtWait;
   ::llvm::DenseMap<::mlir::Value, ::mlir::Value> selectedSources;
   /// Names a value of the statement with the choices made for all that it is
-  /// computed from. Reports for one wait share the loads and leave out the
-  /// watches that have the same name.
+  /// computed from. The watches of one wait share the loads that have the same
+  /// name, and its reports leave out such watches.
   using SelectionKey = std::vector<const void *>;
   SelectionKey getSelectionKey(::mlir::Value selected);
   bool sharesSelections = false;
   std::map<SelectionKey, ::mlir::Value> selectedValues;
+  /// Lets what is selected again for one wait share the loads, so that a path
+  /// of handles is followed once and not once for each of its watches.
+  struct SharedSelections {
+    explicit SharedSelections(UnitLowering &lowering)
+        : shares(lowering.sharesSelections, true),
+          values(lowering.selectedValues, {}) {}
+    ::llvm::SaveAndRestore<bool> shares;
+    ::llvm::SaveAndRestore<std::map<SelectionKey, ::mlir::Value>> values;
+  };
   std::set<std::pair<sim::ManagedWatchKind, SelectionKey>> reportedSelections;
   /// Whether a wait finds the object that the process reads `watched` through
   /// by selecting it again: no loop selects it, and nothing that selects it is
