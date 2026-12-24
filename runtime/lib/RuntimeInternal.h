@@ -3203,9 +3203,6 @@ struct talos_rt_context {
       nativeScheduleActorNodes;
   talos::runtime::CursorReadySet nativeScheduleReadyNodes;
   std::vector<uint32_t> nativeScheduleFanoutNodes;
-  // A representative row for a fully indexed wait. Its route distinguishes
-  // generated ingress from a wake of the ranked process frame.
-  std::vector<uint64_t> nativeScheduleNodeIngress;
   std::vector<std::pair<uint64_t, uint64_t>> nativeScheduleFanoutRanges;
   // The waits that static fanout owns while the plan is installed: the sorted
   // continuations of actor slot s are [starts[s], starts[s + 1]).
@@ -3282,8 +3279,8 @@ struct talos_rt_context {
   std::vector<uint32_t> nativePeriodicAliasSlots;
   uint64_t nativePeriodicPublicationHandle = 0;
   // The signal range that generated code is publishing after it has arranged
-  // the wakes of every direct static reader itself. A subscription that the
-  // runtime restored for such a reader must not wake it a second time.
+  // the wakes of every direct static reader itself, so that the runtime does
+  // not wake them for the same change again.
   uint64_t nativeGeneratedWakeHandle = 0;
   // Derived solely from immutable installed-plan tables. Live subscriptions
   // and external overrides are still checked at every periodic re-entry.

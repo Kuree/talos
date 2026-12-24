@@ -1465,21 +1465,15 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       if (!matches(*subscription))
         continue;
       if (subscription->target == SignalSubscription::NativeDirectWait &&
-          subscription->latch && !subscription->latch->triggered &&
-          context->nativeSchedulePlan &&
-          ((!subscription->outsideStaticFanout &&
-            (StaticFanoutPublished || generatedWakes)) ||
-           ((context->nativeSchedulePlan->flags &
-             TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
-            canUseStaticAOTFanout(context)))) {
-        // IEEE 1800-2023 9.4.2 (build/lrm-2023.txt:14750): a restored
-        // direct wait whose static fanout has published uses that same
-        // ingress bit. The walker still delivers independent subscriptions,
-        // including any VPI observers of the edge.
+          !subscription->outsideStaticFanout && subscription->latch &&
+          !subscription->latch->triggered && context->nativeSchedulePlan &&
+          (StaticFanoutPublished || generatedWakes)) {
+        // A wait that static fanout wakes has no subscription, so this one is
+        // delivered here, unless the prepared clock loop runs its process
+        // itself for this edge (IEEE 1800-2023 9.4.2).
         ScheduledProcess *scheduled =
             findScheduledProcess(context, subscription->waiterToken);
-        if (!subscription->outsideStaticFanout &&
-            context->nativePeriodicPublicationHandle == stableID && scheduled &&
+        if (context->nativePeriodicPublicationHandle == stableID && scheduled &&
             scheduled->instance &&
             scheduled->aotActorSlot <
                 context->nativePeriodicAliasContinuations.size() &&
@@ -1487,38 +1481,10 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
                                                           ->aotActorSlot] ==
                 scheduled->instance->continuation)
           continue;
-        uint32_t node =
-            scheduled && scheduled->instance
-                ? findNativeAOTNodeUnlocked(context, scheduled->aotActorSlot,
-                                            scheduled->instance->continuation)
-                : UINT32_MAX;
-        if (node < context->nativeScheduleNodeIngress.size()) {
-          uint64_t index = context->nativeScheduleNodeIngress[node];
-          if (index < context->nativeScheduleFanoutEntryCount &&
-              (context->nativeScheduleFanoutEntries[index].reserved &
-               TALOS_RT_FANOUT_ROUTE_MASK) == TALOS_RT_FANOUT_DIRECT) {
-            const auto &entry = context->nativeScheduleFanoutEntries[index];
-            const auto &kernel =
-                context->nativeSchedulePlan->clock_kernels[entry.kernel];
-            if (context->saif)
-              talos_rt_saif_wake_actor_unlocked(context, entry.actor_slot);
-            // Generated code has woken this reader, or will when the NBA
-            // region's updates are complete. One change of a signal runs a
-            // waiting process once, so the restored wait adds no request.
-            if (!generatedWakes || subscription->outsideStaticFanout)
-              talos::runtime::publishClockKernelReady(kernel, entry.merged_bit);
-            context->nativeScheduleClockIngressPending = true;
-            continue;
-          }
-          // No ready bit joins the two deliveries: the latch runs the waiter.
-          // A process without a node is not generated, so no fanout wakes it.
-          if (context->wakeupCheck) [[unlikely]] {
-            if (!subscription->outsideStaticFanout &&
-                (StaticFanoutPublished || generatedWakes))
-              talos_rt_check_runtime_wake_unlocked(context, *scheduled);
-            if (context->schedulerStatus != TALOS_RT_OK)
-              return false;
-          }
+        if (context->wakeupCheck && scheduled) [[unlikely]] {
+          talos_rt_check_runtime_wake_unlocked(context, *scheduled);
+          if (context->schedulerStatus != TALOS_RT_OK)
+            return false;
         }
       }
       if (subscription->target == SignalSubscription::NativeDirectWait ||
@@ -4228,8 +4194,8 @@ static bool publishPeriodicDirectWaits(talos_rt_context *context,
     return false;
   uint64_t handle = context->nativePeriodicPublicationHandle;
   if (context->vpiState) {
-    // The loop owns direct wakes, including restored waits. Only this
-    // signal's subscriptions can make its publication observable.
+    // The loop wakes the waits that static fanout owns. Only this signal's
+    // subscriptions can make its publication observable.
     for (const auto &page : *pages)
       for (const auto &entry : *page.bucket)
         if (!entry.subscription ||

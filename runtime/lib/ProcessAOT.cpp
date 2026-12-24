@@ -1340,7 +1340,6 @@ initializeNativeAOTNodesUnlocked(talos_rt_context *context,
   }
   std::vector<uint32_t> fanoutNodes(context->nativeScheduleFanoutEntryCount,
                                     UINT32_MAX);
-  std::vector<uint64_t> nodeIngress(nodeCount, UINT64_MAX);
   for (uint64_t index = 0; index != context->nativeScheduleFanoutEntryCount;
        ++index) {
     const talos_rt_static_fanout_entry &entry =
@@ -1353,16 +1352,11 @@ initializeNativeAOTNodesUnlocked(talos_rt_context *context,
         node.continuation != entry.continuation)
       return TALOS_RT_INVALID_CONTINUATION;
     fanoutNodes[index] = entry.compute_node;
-    if (fanoutRoute(entry) == TALOS_RT_FANOUT_DIRECT ||
-        ((entry.reserved & TALOS_RT_FANOUT_RANKED_WAIT) &&
-         nodeIngress[entry.compute_node] == UINT64_MAX))
-      nodeIngress[entry.compute_node] = index;
   }
   context->nativeScheduleNodes = std::move(installedNodes);
   context->nativeScheduleNodeSource = nodes;
   context->nativeScheduleActorNodes = std::move(actorNodes);
   context->nativeScheduleFanoutNodes = std::move(fanoutNodes);
-  context->nativeScheduleNodeIngress = std::move(nodeIngress);
   context->nativeScheduleReadyNodes.resize(nodeCount);
   for (uint32_t slot = 0; slot != context->nativeScheduleActors.size();
        ++slot) {
@@ -1388,7 +1382,6 @@ initializeNativeAOTNodesUnlocked(talos_rt_context *context,
   context->nativeScheduleNodeSource = nullptr;
   context->nativeScheduleActorNodes.clear();
   context->nativeScheduleFanoutNodes.clear();
-  context->nativeScheduleNodeIngress.clear();
   context->nativeScheduleReadyNodes.resize(0);
   context->nativeScheduleDeadlineHeap.clear();
   std::fill(context->nativeScheduleDeadlines.begin(),
@@ -1938,14 +1931,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         // region directly; a generated single-node caller needs a boundary.
         requestFallback = !sharedDriver && wait->payload == 0;
       } else {
-        // IEEE 1800-2017 31.9.1 requires every source occurrence to update
-        // the implicit delayed terminal. Before a hybrid eval island has
-        // completed its periodic handoff, static fanout is deliberately
-        // unavailable; a checkpointed writer must therefore retain its
-        // ordinary runtime subscription through the finite bootstrap prefix.
-        // Remove a duplicate subscription only when this exact continuation
-        // has generated ingress. A partial island's table omits runtime-owned
-        // writers even while static fanout is active for unrelated actors.
+        // Static fanout wakes a wait that it owns, whoever publishes the
+        // change. Every other wait, such as that of a writer which the
+        // runtime owns, needs its subscription (IEEE 1800-2023 9.4.2).
         if (ownsStaticSignalWait(action.continuation)) {
           if (!scheduled.signalSubscriptions.empty() ||
               scheduled.computedObserverWaitRegistered ||
@@ -4693,7 +4681,6 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   context->nativeScheduleNodeSource = nullptr;
   context->nativeScheduleActorNodes.clear();
   context->nativeScheduleFanoutNodes.clear();
-  context->nativeScheduleNodeIngress.clear();
   context->nativeScheduleFanoutRanges.clear();
   context->nativeScheduleOwnedWaitStarts.clear();
   context->nativeScheduleOwnedWaits.clear();

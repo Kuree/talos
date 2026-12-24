@@ -3445,9 +3445,10 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
         range.second = index + 1;
       }
       installNativeRangeSyncUnlocked(context, plan);
-      // IEEE 1800-2023 38.34 and 10.6.2: restore exact source waits before
-      // publishing a deposit/force. Only write-capable compiler plans carry
-      // the complete actor inventory needed for this inverse dependency map.
+      // IEEE 1800-2023 38.34 and 10.6.2: a deposit or a force on a source
+      // changes what its readers may assume. Only write-capable compiler plans
+      // carry the complete actor inventory needed for this inverse dependency
+      // map.
       context->nativeScopedWrite.reset();
       if (scopedActorCount == plan->actor_capacity &&
           (plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
@@ -3494,7 +3495,6 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
       context->nativeScheduleNodeSource = nullptr;
       context->nativeScheduleActorNodes.clear();
       context->nativeScheduleFanoutNodes.clear();
-      context->nativeScheduleNodeIngress.clear();
       context->nativeScheduleFanoutRanges.clear();
       context->nativeFanoutWindows.clear();
       context->scalarNBAFanoutMasks.clear();

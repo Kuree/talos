@@ -9183,14 +9183,6 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
   } watch{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, 0, 1, 0, 0},
           {talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 3),
            TALOS_RT_WAIT_EDGE_POSEDGE, 1}};
-  // A direct subscription and the generated mask share one wake.
-  context->nativeScheduleActorNodes = {{{1, 0}}};
-  context->nativeScheduleNodeIngress = {0};
-  auto &direct = context->scheduledProcesses[0];
-  direct.aotActorSlot = 0;
-  ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
-      context, &watch.wait, direct.signalSubscriptions, direct.signalLatch,
-      direct.token, false));
   ScheduledProcess subscriber;
   ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
       context, &watch.wait, subscriber.signalSubscriptions,
@@ -9204,7 +9196,6 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
     talos_rt_v1_scheduler_periodic_transition(context, 1, 3, 0, 1);
     EXPECT_EQ(context->signalDiagnostics.aotFanoutEntries, 2u);
     EXPECT_EQ(ready, 0u);
-    EXPECT_FALSE(direct.signalLatch->triggered);
     EXPECT_EQ(context->nativeScheduleReadyNodes.findFirst(), 1u);
     EXPECT_TRUE(context->scheduledProcesses[1].signalTriggered);
     EXPECT_TRUE(subscriber.signalLatch->triggered);
@@ -9220,13 +9211,12 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
     EXPECT_EQ(ready, 0u);
     EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
 
-    // With static fanout unavailable the restored wait still belongs to
-    // this edge. The independent subscriber must see it through fallback.
+    // With static fanout unavailable the independent subscriber must still
+    // see the edge, and generated code wakes its own row.
     context->nativeScheduleDeoptimized = true;
     subscriber.signalLatch->triggered = false;
     value[0] = 8;
     talos_rt_v1_scheduler_periodic_transition(context, 1, 3, 0, 1);
-    EXPECT_FALSE(direct.signalLatch->triggered);
     EXPECT_TRUE(subscriber.signalLatch->triggered);
     EXPECT_EQ(ready, 0u);
     EXPECT_EQ(context->nativeGeneratedWakeHandle, 0u);
@@ -9248,8 +9238,6 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
   }
   talos_rt_unregister_signal_wait_unlocked(
       context, subscriber.signalSubscriptions, 3, false);
-  talos_rt_unregister_signal_wait_unlocked(context, direct.signalSubscriptions,
-                                           direct.token, false);
   context->scheduledProcesses.clear();
   context->nativeSchedulePlan = nullptr;
   talos_rt_v1_vpi_shutdown(context);
@@ -19807,11 +19795,8 @@ TEST(Scheduler, FanoutKeepsAChangeTheRunningProcessMakesItself) {
 
 TEST(Scheduler, WakeupCheckReportsSecondWakeForOneChange) {
   // A subscription must not run the process in addition to generated fanout.
-  // With a row of its own, the wait has one ready bit in which the two meet.
-  for (auto [generated, row] :
-       {std::pair(false, false), {true, true}, {true, false}}) {
-    SCOPED_TRACE(testing::Message() << generated << row);
-    const bool twice = generated && !row;
+  for (bool generated : {false, true}) {
+    SCOPED_TRACE(testing::Message() << generated);
     YieldTestDesign design(/*timeZero=*/false);
     ASSERT_EQ(design.status, TALOS_RT_OK);
     auto *context = design.context;
@@ -19825,20 +19810,17 @@ TEST(Scheduler, WakeupCheckReportsSecondWakeForOneChange) {
     context->wakeupCheck.reset(new WakeupCheck);
     ASSERT_TRUE(
         subscribeDirectWait(context, context->scheduledProcesses.front()));
-    if (!row)
-      for (uint64_t &ingress : context->nativeScheduleNodeIngress)
-        ingress = UINT64_MAX;
     const uint64_t handle = talos_rt_v1_native_state_static_handle(1);
     context->nativeGeneratedWakeHandle = generated ? handle : 0;
     testing::internal::CaptureStderr();
     EXPECT_EQ(talos_rt_publish_signal_occurrence_unlocked(
                   context, handle, 1, TALOS_RT_SIGNAL_CHANGE),
-              !twice);
+              !generated);
     EXPECT_EQ(testing::internal::GetCapturedStderr().find("woken twice") !=
                   std::string::npos,
-              twice);
+              generated);
     EXPECT_EQ(context->schedulerStatus,
-              twice ? TALOS_RT_INVALID_LIFECYCLE : TALOS_RT_OK);
+              generated ? TALOS_RT_INVALID_LIFECYCLE : TALOS_RT_OK);
   }
 }
 
