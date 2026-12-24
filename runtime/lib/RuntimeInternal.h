@@ -4014,6 +4014,11 @@ struct talos_rt_context {
     uint64_t firstBucket = 0;
     unsigned shift = 0;
     std::vector<std::pair<uint64_t, uint64_t>> bounds;
+    // Only where a row spans many buckets, and so holds back the first row of
+    // each: the highest end of every block of kFanoutBlock rows, then of every
+    // block of these, and so on. The walk skips a block that ends below the
+    // change.
+    std::vector<std::vector<uint64_t>> blockEnds;
   };
   std::vector<NativeFanoutWindow> nativeFanoutWindows;
   // Full-root change waits sharing one kernel ingress word in a generic NBA

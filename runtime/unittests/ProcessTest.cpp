@@ -9232,56 +9232,105 @@ TEST(Scheduler, IndexedFanoutWindowsKeepLongOverlapsAndUnsortedPlans) {
 }
 
 TEST(Scheduler, RuntimeFanoutVisitsTheRowsOfTheChangedBits) {
-  // One process waits for each element of an array. While the runtime
-  // publishes the changes, one of an element visits the rows of that element,
-  // and one of the whole array visits each row once (IEEE 1800-2023 9.4.2).
-  constexpr uint64_t elements = 4096, width = 8;
+  // Processes wait for elements of unequal width, one of them for the whole
+  // object. While the runtime publishes the changes, one of an element wakes
+  // the waits on that element and on the object and visits few others
+  // (IEEE 1800-2023 9.4.2).
+  constexpr uint32_t elements = 2000;
+  std::vector<talos_rt_static_fanout_entry> rows;
+  uint64_t width = 0;
+  auto add = [&](uint64_t low, uint64_t bits) {
+    talos_rt_static_fanout_entry row{};
+    row.static_state = 1;
+    row.actor_slot = static_cast<uint32_t>(rows.size());
+    row.continuation = 1;
+    row.edge = TALOS_RT_WAIT_EDGE_CHANGE;
+    row.compute_node = row.actor_slot;
+    row.low_bit = low;
+    row.bit_width = bits;
+    rows.push_back(row);
+  };
+  // The rows are in the order of their bits, the narrower one first.
+  constexpr uint32_t whole = 1;
+  for (uint32_t index = 0; index != elements; ++index) {
+    uint64_t bits = index % 7 == 3 ? 40 : 1 + index % 5;
+    if (index == whole)
+      add(0, 0);
+    add(width, bits);
+    width += bits;
+  }
+  rows[whole].bit_width = width;
+
+  std::vector<talos_rt_process_instance_v1 *> bound(rows.size());
+  AOTTestState state;
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, rows.size());
+  plan.mutable_state = bound.data();
+  plan.mutable_state_size = bound.size() * sizeof(bound[0]);
+  plan.bind = [](void *opaque, talos_rt_context *, uint32_t slot,
+                 talos_rt_process_instance_v1 *instance) -> talos_rt_status {
+    static_cast<talos_rt_process_instance_v1 **>(opaque)[slot] = instance;
+    return TALOS_RT_OK;
+  };
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  plan.fanout_entries = rows.data();
+  plan.fanout_entry_count = rows.size();
+
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;
-  execution.state_bit_count = (elements + 1) * width;
+  execution.state_bit_count = width + 8;
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0,
                                                      execution.state_bit_count),
             TALOS_RT_OK);
-  std::vector<talos_rt_static_fanout_entry> rows(elements);
-  for (uint64_t index = 0; index != elements; ++index) {
-    rows[index].static_state = 1;
-    rows[index].low_bit = index * width;
-    rows[index].bit_width = width;
-    rows[index].edge = TALOS_RT_WAIT_EDGE_CHANGE;
-    rows[index].actor_slot = static_cast<uint32_t>(index);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  ASSERT_EQ(context->nativeScheduleActors.size(), rows.size());
+  std::vector<talos_rt_process_instance_v1> instances(rows.size());
+  for (size_t slot = 0; slot != rows.size(); ++slot) {
+    instances[slot].continuation = 1;
+    auto &process = context->scheduledProcesses.emplace_back();
+    process.instance = &instances[slot];
+    process.started = true;
+    process.token = slot + 1;
+    process.aotActorSlot = static_cast<uint32_t>(slot);
+    process.suspendKind = TALOS_RT_SUSPEND_CHANGE;
+    context->scheduledProcessIndices[process.token] = slot;
+    context->nativeScheduleActors[slot] = &instances[slot];
+    context->nativeScheduleActorIndices[slot] = slot;
   }
-  talos_rt_native_schedule_plan plan{};
-  plan.flags = TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
-  context->nativeSchedulePlan = &plan;
-  context->nativeScheduleFanoutEntries = rows.data();
-  context->nativeScheduleFanoutEntryCount = rows.size();
-  context->nativeScheduleFanoutRanges = {{0, 0}, {0, elements}};
-  context->nativeScheduleActors.resize(elements);
-  context->nativeScheduleActorIndices.resize(elements);
-  indexNativeFanoutWindows(*context, rows.data());
 
-  uint64_t &visited = context->signalDiagnostics.runtimeFanoutRows;
-  auto publish = [&](uint64_t low, uint32_t bits) {
-    visited = 0;
+  auto publish = [&](uint64_t low, uint64_t bits) {
+    context->signalDiagnostics.runtimeFanoutRows = 0;
     talos_rt_v1_scheduler_signal(
         context,
         talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1,
                                       static_cast<int64_t>(low)),
         bits, TALOS_RT_SIGNAL_CHANGE);
-    return visited;
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+    size_t expected = 0;
+    for (size_t slot = 0; slot != rows.size(); ++slot) {
+      bool hit = low < rows[slot].low_bit + rows[slot].bit_width &&
+                 rows[slot].low_bit < low + bits;
+      expected += hit;
+      EXPECT_EQ(std::exchange(context->scheduledProcesses[slot].signalTriggered,
+                              false),
+                hit)
+          << "row " << slot << ", bits " << low << "+" << bits;
+    }
+    // Neighbours that share a bucket of the index are visited too.
+    EXPECT_LE(context->signalDiagnostics.runtimeFanoutRows, expected + 16)
+        << "bits " << low << "+" << bits;
   };
-  for (uint64_t index : {uint64_t{0}, uint64_t{1000}, elements - 1})
-    EXPECT_EQ(publish(index * width, width), 1u) << index;
-  EXPECT_EQ(publish(8 * width, 4 * width), 4u);
-  // A write of the whole array is one pass over its rows.
-  EXPECT_EQ(publish(0, elements * width), elements);
-  EXPECT_EQ(publish(elements * width, width), 0u);
-  context->nativeSchedulePlan = nullptr;
-  context->nativeScheduleFanoutEntries = nullptr;
-  context->nativeScheduleFanoutEntryCount = 0;
+  for (uint32_t row : {0u, 2u, 4u, 9u, 64u, 65u, 1000u, elements})
+    for (uint64_t bit : {uint64_t{0}, rows[row].bit_width - 1})
+      publish(rows[row].low_bit + bit, 1);
+  publish(rows[500].low_bit, rows[520].low_bit - rows[500].low_bit);
+  publish(0, width);
+  publish(width, 8);
+
+  context->scheduledProcesses.clear();
+  context->scheduledProcessIndices.clear();
   talos_rt_v1_context_destroy(context);
 }
 

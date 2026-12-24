@@ -1268,7 +1268,12 @@ static bool hasFanoutWindow(const talos_rt_context *context,
          !context->nativeFanoutWindows[staticID].bounds.empty();
 }
 
-// The rows of an indexed object that bits [low, high) can overlap.
+constexpr uint64_t kFanoutBlock = 8;
+// A row that spans more buckets than this gets its object the block index.
+constexpr uint64_t kFanoutWideRow = 8;
+
+// The rows of an indexed object that bits [low, high) can overlap. If the
+// object has a block index, the walk asks nextFanoutRow for each of them.
 static std::pair<uint64_t, uint64_t>
 fanoutWindowRows(const talos_rt_context *context, uint32_t staticID,
                  uint64_t low, uint64_t high) {
@@ -1287,6 +1292,32 @@ fanoutWindowRows(const talos_rt_context *context, uint32_t staticID,
               .bounds[std::min<uint64_t>(lastBucket - source.firstBucket,
                                          source.bounds.size() - 1)]
               .second};
+}
+
+// The first row from `row` on that ends above bit `low`, or `last`.
+static uint64_t
+nextFanoutRow(const talos_rt_context *context,
+              const talos_rt_context::NativeFanoutWindow &source,
+              uint32_t staticID, uint64_t row, uint64_t last, uint64_t low) {
+  const uint64_t first = context->nativeScheduleFanoutRanges[staticID].first;
+  while (row < last) {
+    uint64_t index = row - first, skip = 0, block = kFanoutBlock;
+    for (const std::vector<uint64_t> &ends : source.blockEnds) {
+      if (index % block || ends[index / block] > low)
+        break;
+      skip = block;
+      block *= kFanoutBlock;
+    }
+    if (skip) {
+      row += skip;
+      continue;
+    }
+    const auto &entry = context->nativeScheduleFanoutEntries[row];
+    if (entry.low_bit + entry.bit_width > low)
+      return row;
+    ++row;
+  }
+  return last;
 }
 
 // Wake the waits of the installed plan that a change of `stableID` matches,
@@ -1312,16 +1343,23 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
   const __int128 high = static_cast<__int128>(low) + bitWidth;
   if (first == last || !bitWidth || high <= 0)
     return true;
-  if (hasFanoutWindow(context, id) && high <= UINT64_MAX)
+  const talos_rt_context::NativeFanoutWindow *blocks = nullptr;
+  if (hasFanoutWindow(context, id) && high <= UINT64_MAX) {
     std::tie(first, last) = fanoutWindowRows(
         context, id, std::max<int64_t>(low, 0), static_cast<uint64_t>(high));
+    if (!context->nativeFanoutWindows[id].blockEnds.empty())
+      blocks = &context->nativeFanoutWindows[id];
+  }
   if (first == last)
     return true;
-  context->signalDiagnostics.runtimeFanoutRows += last - first;
   const bool generated =
       (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
       canUseStaticAOTFanout(context);
   for (uint64_t index = first; index != last; ++index) {
+    if (blocks && (index = nextFanoutRow(context, *blocks, id, index, last,
+                                         std::max<int64_t>(low, 0))) == last)
+      break;
+    ++context->signalDiagnostics.runtimeFanoutRows;
     const auto &entry = entries[index];
     const bool direct =
         (entry.reserved & TALOS_RT_FANOUT_ROUTE_MASK) == TALOS_RT_FANOUT_DIRECT;
@@ -2101,6 +2139,22 @@ void indexNativeFanoutWindows(talos_rt_context &context,
     source.firstBucket = low >> shift;
     uint64_t finalBucket = (high - 1) >> shift;
     source.bounds.reserve(finalBucket - source.firstBucket + 1);
+    bool wide = false;
+    std::vector<uint64_t> ends(last - first);
+    for (uint64_t i = first; i < last; ++i) {
+      ends[i - first] = entries[i].low_bit + entries[i].bit_width;
+      wide |=
+          ((ends[i - first] - 1) >> shift) - (entries[i].low_bit >> shift) >=
+          kFanoutWideRow;
+    }
+    while (wide && ends.size() > 1) {
+      std::vector<uint64_t> blocks((ends.size() + kFanoutBlock - 1) /
+                                   kFanoutBlock);
+      for (size_t i = 0; i != ends.size(); ++i)
+        blocks[i / kFanoutBlock] = std::max(blocks[i / kFanoutBlock], ends[i]);
+      source.blockEnds.push_back(blocks);
+      ends = std::move(blocks);
+    }
     uint64_t left = first, right = first;
     for (uint64_t bucket = source.firstBucket;; ++bucket) {
       uint64_t start = bucket << shift;
@@ -2169,7 +2223,8 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
     return true;
   const talos_rt_static_fanout_entry *begin =
       context->nativeScheduleFanoutEntries;
-  uint64_t lo = 0, hi = 0;
+  uint64_t lo = 0, hi = 0, blockLow = 0;
+  const talos_rt_context::NativeFanoutWindow *blocks = nullptr;
   if constexpr (ProjectedClock || ProjectedSignal) {
     // The generated edge already scheduled its direct readers and updated
     // the complete forwarding tree. Only the remaining static runtime waits
@@ -2189,6 +2244,10 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
         return true;
       std::tie(lo, hi) = fanoutWindowRows(context, staticID, publishedLow + low,
                                           publishedLow + high);
+      if (!context->nativeFanoutWindows[staticID].blockEnds.empty()) {
+        blocks = &context->nativeFanoutWindows[staticID];
+        blockLow = publishedLow + low;
+      }
     }
   }
   if (lo == hi)
@@ -2227,6 +2286,10 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
                        context->nativePeriodicPublicationHandle == stableID;
   bool published = false;
   for (uint64_t position = lo; position != hi; ++position) {
+    if constexpr (!ProjectedClock && !ProjectedSignal)
+      if (blocks && (position = nextFanoutRow(context, *blocks, staticID,
+                                              position, hi, blockLow)) == hi)
+        break;
     const auto *entry =
         begin + ((ProjectedClock || ProjectedSignal)
                      ? context->nativeScheduleRuntimeFanoutIndices[position]
