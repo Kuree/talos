@@ -899,6 +899,15 @@ void UnitLowering::setCurrent(Block *block) {
   builder.setInsertionPointToEnd(block);
 }
 
+void UnitLowering::beginSampledTick(Block *block) {
+  // Not emplace(): with MSVC's library a nested struct with member
+  // initializers is not default constructible inside its class.
+  SampledTick tick;
+  tick.begin = block;
+  sampledTick = std::move(tick);
+  setCurrent(block);
+}
+
 Type UnitLowering::getReferenceElementType(Value reference) const {
   if (auto type = dyn_cast<sim::RefType>(reference.getType()))
     return type.getElementType();

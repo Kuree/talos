@@ -2881,7 +2881,7 @@ UnitLowering::lowerSequenceEndpointMonitor(ArrayRef<Operation *> roots) {
       block.back().setAttr("resume_region",
                            sim::EventRegionAttr::get(function.getContext(),
                                                      monitorResumeRegion));
-  setCurrent(sample);
+  beginSampledTick(sample);
 
   bool savedSampleAssertionValues = sampleAssertionValues;
   sampleAssertionValues = true;
@@ -2890,6 +2890,7 @@ UnitLowering::lowerSequenceEndpointMonitor(ArrayRef<Operation *> roots) {
   llvm::scope_exit restoreSampling([&] {
     sampleAssertionValues = savedSampleAssertionValues;
     activeSampledClock = savedSampledClock;
+    sampledTick.reset();
   });
 
   llvm::DenseMap<Operation *, Value> predicateCache;
@@ -4032,7 +4033,7 @@ LogicalResult ConcurrentAssertionLowering::lowerGlobalFutureCalls() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
 
@@ -5656,12 +5657,11 @@ LogicalResult UnitLowering::lowerConcurrentAssertionImpl(
     semantic::SVConcurrentAssertionStatementOp op, bool useAutomaton,
     bool *automatonTooLarge) {
   ConcurrentAssertionLowering lowering(*this, op, useAutomaton);
+  llvm::scope_exit leaveTick([&] { sampledTick.reset(); });
   LogicalResult lowered = lowering.run();
   if (automatonTooLarge)
     *automatonTooLarge = lowering.isAutomatonTooLarge();
-  if (failed(lowered))
-    return failure();
-  return lowering.advanceDisabledTickHistories();
+  return lowered;
 }
 
 } // namespace talos::simlowering

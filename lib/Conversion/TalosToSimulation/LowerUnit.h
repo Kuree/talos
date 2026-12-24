@@ -1624,6 +1624,12 @@ private:
                                 ::mlir::Location location);
   ::mlir::Block *addBlock();
   void setCurrent(::mlir::Block *block);
+  /// Continues in `block`, which each tick of an assertion clock enters.
+  void beginSampledTick(::mlir::Block *block);
+  /// The result of a sampled value function that has its history advanced at
+  /// the start of the tick.
+  ::mlir::FailureOr<::mlir::Value>
+  lowerAtSampledTick(semantic::SVCallExpressionOp call);
   // Whether `block` runs inside an occurrence of the clocking event given by
   // `clock` and `edge`: nullopt when it does not, a null Value when every path
   // into it does, and a predicate when only some do. A plain event control on
@@ -2095,6 +2101,18 @@ private:
   /// The expressions being lowered run only on some ticks of the assertion
   /// clock.
   bool conditionalAssertionEvaluation = false;
+  /// The tick of its clock that an assertion monitor evaluates. Every tick
+  /// advances the histories of the sampled value functions (IEEE 1800-2023
+  /// 16.9.3), also one that `disable iff` cancels or where an operator does not
+  /// evaluate the operand with the call. They are thus lowered in the blocks
+  /// from `begin` to `end`, ahead of all else in the tick.
+  struct SampledTick {
+    ::mlir::Block *begin = nullptr;
+    ::mlir::Block *end = nullptr;
+    bool advancing = false;
+    ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> results;
+  };
+  std::optional<SampledTick> sampledTick;
   bool sampleAssertionDefaults = false;
   /// IEEE 1800-2023 17.5: the statement controlled by a checker always_ff
   /// reads sampled values, except for the variables its event control names.

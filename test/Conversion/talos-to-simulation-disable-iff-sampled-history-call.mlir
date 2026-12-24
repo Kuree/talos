@@ -18,15 +18,13 @@
 //   endmodule
 
 // CHECK-LABEL: simulation.func private @unit_6(
-// CHECK: cf.cond_br %{{.+}}, ^[[DISABLED:bb[0-9]+]](
-// CHECK: ^[[DISABLED]](
 // CHECK: %[[SAMPLE:.+]] = simulation.assert.sampled_read
 // CHECK-NEXT: %[[CALL:.+]] = simulation.call @[[F:unit_[0-9]+]](%arg0, %[[SAMPLE]])
-// CHECK-NEXT: %[[GATE:.+]] = arith.constant
-// CHECK-NEXT: simulation.assert.sampled_history %arg0 from %[[CALL]] gate %[[GATE]] id [[ID:[0-9]+]] depth 1
-// CHECK: cf.br
-// CHECK: simulation.call @[[F]](
-// CHECK: simulation.assert.sampled_history {{.*}} id [[ID]] depth 1
+// CHECK: %[[GATE:.+]] = arith.constant {{.*}}true
+// CHECK-NEXT: simulation.assert.sampled_history %arg0 from %[[CALL]] gate %[[GATE]] id {{[0-9]+}} depth 1
+// CHECK: %[[DIS:.+]] = simulation.ref.load
+// CHECK: cf.cond_br %[[DIS]]
+// CHECK-NOT: simulation.assert.sampled_history
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.t <{definition_kind = 0 : i32, hierarchical_name = "t", name = "t", node_id = 0 : i64, original_source_range = !talos.source_range<"../claude-review-b121/p/c2.sv", 1, 1, "../claude-review-b121/p/c2.sv", 12, 10, "">, source_end_column = 10 : i64, source_end_line = 12 : i64, source_file = "../claude-review-b121/p/c2.sv", source_range = !talos.source_range<"../claude-review-b121/p/c2.sv", 1, 1, "../claude-review-b121/p/c2.sv", 12, 10, "">}> attributes {simulation.vpi_def_net_type = 1 : i32, simulation.vpi_unconn_drive = 1 : i32} {

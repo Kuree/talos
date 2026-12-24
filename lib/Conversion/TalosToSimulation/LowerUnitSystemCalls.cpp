@@ -743,6 +743,61 @@ UnitLowering::lowerUserSystemTask(semantic::SVCallExpressionOp op) {
       .getResult();
 }
 
+/// The function `name` without the global clock, if it reads a past value.
+static StringRef getHistoryFunction(StringRef name) {
+  name.consume_back("_gclk");
+  return llvm::StringSwitch<StringRef>(name)
+      .Cases({"$past", "$rose", "$fell", "$stable", "$changed"}, name)
+      .Default({});
+}
+
+FailureOr<Value>
+UnitLowering::lowerAtSampledTick(semantic::SVCallExpressionOp call) {
+  // The history of a call in an operand advances at each tick too, whether or
+  // not the operand evaluates the call.
+  SmallVector<semantic::SVCallExpressionOp> calls;
+  call->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+    if (isa<semantic::SVClockingEventExpressionOp>(nested))
+      return WalkResult::skip();
+    if (auto inner = dyn_cast<semantic::SVCallExpressionOp>(nested);
+        inner && inner.getIsSystemCall() &&
+        !getHistoryFunction(inner.getCalleeName()).empty())
+      calls.push_back(inner);
+    return WalkResult::advance();
+  });
+
+  Block *begin = sampledTick->begin;
+  if (!sampledTick->end) {
+    Block *rest = begin->splitBlock(begin->begin());
+    if (current == begin)
+      current = rest;
+    OpBuilder beginBuilder = OpBuilder::atBlockEnd(begin);
+    cf::BranchOp::create(beginBuilder, call.getLoc(), rest);
+    sampledTick->end = begin;
+  }
+  Block *resume = current;
+  llvm::scope_exit restore([&] {
+    sampledTick->advancing = false;
+    setCurrent(resume);
+  });
+  sampledTick->advancing = true;
+  for (semantic::SVCallExpressionOp nested : llvm::reverse(calls)) {
+    if (sampledTick->results.contains(nested))
+      continue;
+    auto exit = cast<cf::BranchOp>(sampledTick->end->getTerminator());
+    Block *rest = exit.getDest();
+    exit.erase();
+    setCurrent(sampledTick->end);
+    FailureOr<Value> result = lowerSystemCallBody(nested);
+    if (failed(result))
+      return failure();
+    sampledTick->end = current;
+    cf::BranchOp::create(builder, nested.getLoc(), rest);
+    sampledTick->results[nested] = *result;
+  }
+  return sampledTick->results.lookup(call);
+}
+
 FailureOr<Value>
 UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
   Location location = getSemanticLocation(op);
@@ -1675,17 +1730,8 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
   }
 
   bool globalPastFunction = isGlobalPastSampledFunction(name);
-  StringRef historyName = llvm::StringSwitch<StringRef>(name)
-                              .Case("$past_gclk", "$past")
-                              .Case("$rose_gclk", "$rose")
-                              .Case("$fell_gclk", "$fell")
-                              .Case("$stable_gclk", "$stable")
-                              .Case("$changed_gclk", "$changed")
-                              .Default(name);
-  bool historyFunction = historyName == "$past" || historyName == "$rose" ||
-                         historyName == "$fell" || historyName == "$stable" ||
-                         historyName == "$changed";
-  if (historyFunction) {
+  StringRef historyName = getHistoryFunction(name);
+  if (!historyName.empty()) {
     size_t maximum = globalPastFunction ? 1 : historyName == "$past" ? 4 : 2;
     if (children.empty() || children.size() > maximum) {
       emitError(location) << name << " requires "
@@ -1703,6 +1749,13 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       }
       return convertResult(
           constant(builder.getI1Type(), historyName == "$stable"));
+    }
+    if (sampledTick && sampleAssertionValues &&
+        !conditionalAssertionEvaluation) {
+      if (Value result = sampledTick->results.lookup(op))
+        return result;
+      if (!sampledTick->advancing)
+        return lowerAtSampledTick(op);
     }
     Operation *clockArgument = nullptr;
     semantic::SVSignalEventControlOp explicitEvent;

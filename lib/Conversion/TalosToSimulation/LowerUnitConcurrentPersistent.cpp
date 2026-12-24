@@ -121,7 +121,7 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentDelay() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
 
@@ -423,7 +423,7 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentUnary() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
 
@@ -633,7 +633,7 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentUntil() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
 
@@ -997,7 +997,7 @@ LogicalResult ConcurrentAssertionLowering::lowerPersistentRepetition() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
 

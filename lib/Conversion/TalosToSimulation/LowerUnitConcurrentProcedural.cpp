@@ -682,6 +682,8 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
     sampleAssertionValues = savedSampleAssertionValues;
     activeSampledClock = savedSampledClock;
   });
+  // The ticks before the statement count for a sampled value function too.
+  llvm::SaveAndRestore<bool> conditional(conditionalAssertionEvaluation, true);
   auto markExpectStarted = [&] {
     Value started = arith::ConstantOp::create(
         builder, location, builder.getI1Type(), builder.getBoolAttr(true));

@@ -213,11 +213,6 @@ public:
 
   mlir::LogicalResult run();
 
-  /// Advances, on each tick that `disable iff` cancels, the sampled value
-  /// histories that an enabled tick advances. Call once run() has built the
-  /// monitor.
-  mlir::LogicalResult advanceDisabledTickHistories();
-
 private:
   // The phases of run(), in the order it calls them.
 
@@ -494,15 +489,6 @@ private:
   mlir::LogicalResult
   cancelDisabledSample(mlir::Block *wait,
                        mlir::ArrayRef<mlir::Value> stateStorages);
-  /// A tick of the assertion clock that cancelDisabledSample split: `cancel`
-  /// runs when `disable iff` holds, `evaluate` otherwise, and both return to
-  /// `wait` for the next tick.
-  struct DisabledTick {
-    mlir::Block *cancel;
-    mlir::Block *evaluate;
-    mlir::Block *wait;
-  };
-  mlir::SmallVector<DisabledTick, 1> disabledTicks;
   mlir::LogicalResult
   cancelKilledSample(mlir::ArrayRef<mlir::Value> stateStorages,
                      mlir::ArrayRef<mlir::Value> queues = {});

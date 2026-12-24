@@ -2,8 +2,8 @@
 
 // A clock tick whose attempt `disable iff` cancels is still a tick of the
 // assertion clock: $stable at the next tick compares with the value sampled
-// at it (IEEE 1800-2023 16.5.1, 16.9.3). The disabled path advances the same
-// sampled value history as the enabled one.
+// at it (IEEE 1800-2023 16.5.1, 16.9.3). The history advances ahead of the
+// branch on the condition.
 //
 //   module top;
 //     bit clk, d;
@@ -15,14 +15,12 @@
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: simulation.suspend.edge both
-// CHECK: cf.cond_br %{{.+}}, ^[[DISABLED:bb[0-9]+]](
-// CHECK: ^[[DISABLED]](
-// CHECK: simulation.ref.store
 // CHECK: %[[SAMPLE:.+]] = simulation.assert.sampled_read
 // CHECK-NEXT: %[[GATE:.+]] = arith.constant
-// CHECK-NEXT: simulation.assert.sampled_history %arg0 from %[[SAMPLE]] gate %[[GATE]] id [[ID:[0-9]+]] depth 1
-// CHECK-NEXT: cf.br
-// CHECK: simulation.assert.sampled_history {{.*}} id [[ID]] depth 1
+// CHECK-NEXT: simulation.assert.sampled_history %arg0 from %[[SAMPLE]] gate %[[GATE]] id {{[0-9]+}} depth 1
+// CHECK: %[[CLK:.+]] = simulation.ref.load
+// CHECK: cf.cond_br %[[CLK]]
+// CHECK-NOT: simulation.assert.sampled_history
 
 module attributes {coverage.language_version = 2023 : i32} {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64, original_source_range = !talos.source_range<"r30.sv", 1, 1, "r30.sv", 7, 10, "">, source_end_column = 10 : i64, source_end_line = 7 : i64, source_file = "r30.sv", source_range = !talos.source_range<"r30.sv", 1, 1, "r30.sv", 7, 10, "">}> attributes {simulation.vpi_def_net_type = 1 : i32, simulation.vpi_unconn_drive = 1 : i32} {

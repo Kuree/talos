@@ -575,7 +575,7 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingAntecedent() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
 
@@ -1347,7 +1347,7 @@ LogicalResult ConcurrentAssertionLowering::lowerBranchingSequence() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
 

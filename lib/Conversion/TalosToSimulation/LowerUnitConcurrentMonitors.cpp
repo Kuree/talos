@@ -48,7 +48,7 @@ LogicalResult ConcurrentAssertionLowering::lowerWindowSequence() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value enabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(enabled);
   if (failed(cancelDisabledSample(wait, fixedStateStorages)) ||
@@ -625,7 +625,7 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
   Value actionState = queryActionState();
@@ -2061,7 +2061,7 @@ LogicalResult ConcurrentAssertionLowering::lowerLocalMonitor() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
   localActionState = queryActionState();
@@ -2316,7 +2316,7 @@ LogicalResult ConcurrentAssertionLowering::lowerSingleClockMonitor() {
   wait->getTerminator()->setAttr(
       "resume_region",
       sim::EventRegionAttr::get(function.getContext(), monitorResumeRegion));
-  unit.setCurrent(sample);
+  unit.beginSampledTick(sample);
   Value attemptEnabled = queryAttemptEnabledForCoverage();
   emitEvaluationCoverageHit(attemptEnabled);
   Value state = zero;
