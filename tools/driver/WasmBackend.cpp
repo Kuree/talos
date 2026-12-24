@@ -134,6 +134,8 @@ LogicalResult linkWasmModule(StringRef modulePath, StringRef outputPath,
   owned.push_back("wasm-ld");
   owned.push_back("--gc-sections");
   owned.push_back("--no-entry");
+  owned.push_back("-mllvm");
+  owned.push_back(("-" + kNoSelectToBranchOption).str());
   owned.push_back("--export=main");
   // The browser host invokes this no-entry module directly rather than
   // through a C runtime start routine. Export the allocator so it can marshal

@@ -32,6 +32,34 @@ class ModuleOp;
 
 namespace talos::driver {
 
+/// Workaround for a bug in LLVM (seen in 22.1.6 to 23.1.6): CodeGenPrepare's
+/// sinkSelectOperand moves a load past a write to the same memory. Check again
+/// at each LLVM update: when stock LLVM is right,
+/// test/LLVM/codegenprepare-select-load-bug.ll fails; then remove
+///   - this option, disableSelectToBranch in TargetBackend.cpp and the uses of
+///     both, one in each of the four backends;
+///   - the notes in cmake/LLVMVersion.cmake and at -emit-llvm in Options.td;
+///   - that test, and what only it needs: the feature aarch64-registered-target
+///     in test/lit.cfg.py and config.llvm_targets in test/lit.site.cfg.py.in.
+/// wide-load-before-write.sv and wide-load-thinlto.sv in test/Driver check
+/// values and can stay, but their comments name that test and this option.
+/// The runtime library is linked as bitcode with -flto: check it as well.
+///
+/// CodeGenPrepare turns a select with an expensive operand into a branch and
+/// moves the operand into it. When the operand is a load and memory is written
+/// between the load and the select, the load then reads the new value. Which
+/// loads are expensive depends on the processor: on Cortex-X925 and several
+/// Neoverse processors, integers of more than 128 bits and long vectors such as
+/// <8 x i64>, but not on a generic AArch64 processor.
+///
+/// This option turns these branches off, for our own code generation and in
+/// every link, as LLD compiles bitcode: with -flto the design and the runtime,
+/// and always bitcode that the user names. To protect single loads is not
+/// enough: a select that is an operand itself moves first and its load after
+/// it, and the optimizer in a link rewrites what protects a load.
+inline constexpr llvm::StringLiteral kNoSelectToBranchOption =
+    "disable-cgp-select2branch";
+
 enum class NativeOutputKind { Object, LLVMIR, Executable };
 
 /// Which code-generation target the driver is producing.

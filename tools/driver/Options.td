@@ -40,7 +40,9 @@ def emit_schedule : Flag<["-"], "emit-schedule">, Group<Action_Group>,
 def c : Flag<["-"], "c">, Group<Action_Group>,
   HelpText<"Emit a relocatable object for the selected target">;
 def emit_llvm : Flag<["-"], "emit-llvm">, Group<Action_Group>,
-  HelpText<"Emit textual LLVM IR for the selected target">;
+  HelpText<"Emit textual LLVM IR for the selected target. An LLVM bug can move "
+           "wide loads past writes in it on AArch64: compile it with "
+           "-mllvm -disable-cgp-select2branch">;
 def emit_dpi_header : Flag<["--"], "emit-dpi-header">, Group<Action_Group>,
   HelpText<"Emit exact C prototypes for DPI imports and exports">;
 def print_resource_dir : Flag<["--"], "print-resource-dir">, Group<Action_Group>,

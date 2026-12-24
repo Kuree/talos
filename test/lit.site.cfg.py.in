@@ -17,6 +17,7 @@ config.talos_opt_dir = "@PROJECT_BINARY_DIR@/tools/talos-opt"
 config.talos_translate_dir = "@PROJECT_BINARY_DIR@/tools/talos-translate"
 config.talos_cov_dir = "@PROJECT_BINARY_DIR@/tools/talos-cov"
 config.llvm_tools_dir = "@TALOS_LLVM_TOOLS_DIR@"
+config.llvm_targets = "@LLVM_TARGETS_TO_BUILD@".split(";")
 config.talos_target_triple = "@TALOS_TARGET_TRIPLE@"
 config.talos_macos_sysroot = r"@TALOS_MACOS_SYSROOT@"
 config.talos_macos_cxx_headers = r"@TALOS_MACOS_CXX_HEADERS@"

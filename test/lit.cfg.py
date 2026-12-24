@@ -49,6 +49,8 @@ elif sys.platform == "darwin":
     config.available_features.add("native-macho")
 if sys.platform != "win32":
     config.available_features.add("llvm-pass-plugin")
+if "AArch64" in config.llvm_targets:
+    config.available_features.add("aarch64-registered-target")
 if sys.platform.startswith("linux"):
     host_gcc = shutil.which("gcc", path=config.environment["PATH"])
     if host_gcc:

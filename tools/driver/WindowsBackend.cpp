@@ -311,6 +311,7 @@ LogicalResult linkCOFFExecutable(ArrayRef<std::string> modulePaths,
       "/stack:8388608", "/opt:ref", "/opt:noicf",
       (Twine("/threads:") + Twine(options.compileThreads)).str(),
       (Twine("/opt:lldlto=") + Twine(options.optLevel)).str(),
+      (Twine("/mllvm:-") + kNoSelectToBranchOption).str(),
       // A fixed count keeps codegen boundaries independent of the worker budget
       // while the runtime linked into a full-LTO image compiles in parallel.
       "/opt:lldltopartitions=8"};

@@ -90,7 +90,9 @@ LogicalResult linkMachOExecutable(ArrayRef<std::string> modulePaths,
       temporary.str().str(),
       (Twine("--threads=") + Twine(std::max(options.compileThreads, 1u))).str(),
       (Twine("--lto-O") + Twine(options.optLevel)).str(),
-      (Twine("--lto-CGO") + Twine(options.optLevel)).str()};
+      (Twine("--lto-CGO") + Twine(options.optLevel)).str(),
+      "-mllvm",
+      ("-" + kNoSelectToBranchOption).str()};
   SmallString<256> weakImportsPath(supportRoot);
   sys::path::append(weakImportsPath, "weak-imports.txt");
   auto weakImports = MemoryBuffer::getFile(weakImportsPath);

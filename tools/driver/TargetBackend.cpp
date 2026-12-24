@@ -80,6 +80,8 @@
 #include "llvm/PassInfo.h"
 #include "llvm/PassRegistry.h"
 #include "llvm/Passes/PassBuilder.h"
+#include "llvm/Support/CommandLine.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/FileSystem.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -1468,6 +1470,18 @@ private:
 
 } // namespace
 
+/// Turns off, for the whole process, the branches that kNoSelectToBranchOption
+/// describes. LLD resets the options of LLVM, so do this for each compilation.
+static void disableSelectToBranch() {
+  llvm::cl::Option *option =
+      llvm::cl::getRegisteredOptions().lookup(kNoSelectToBranchOption);
+  if (!option)
+    llvm::report_fatal_error(Twine("LLVM has no option ") +
+                             kNoSelectToBranchOption);
+  if (option->getNumOccurrences() == 0)
+    option->addOccurrence(/*pos=*/0, option->ArgStr, "true");
+}
+
 LogicalResult writeObject(llvm::Module &module, TargetMachine &targetMachine,
                           StringRef path, StringRef description) {
   std::error_code error;
@@ -1569,6 +1583,7 @@ LogicalResult emitTargetOutput(ModuleOp module,
   // fallback copies dominates large library builds without changing bytecode
   // execution, so keep the host shell deliberately cheap.
   uint32_t hostOptLevel = useBytecode ? 0 : options.optLevel;
+  disableSelectToBranch();
   std::unique_ptr<TargetMachine> targetMachine =
       backend->createTargetMachine(targetError, hostOptLevel);
   if (!targetMachine) {

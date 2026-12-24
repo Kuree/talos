@@ -186,6 +186,8 @@ linkELFExecutable(ArrayRef<std::string> modulePaths, StringRef outputPath,
   owned.push_back("--no-dependent-libraries");
   owned.push_back("--gc-sections");
   owned.push_back("-pie");
+  owned.push_back("-mllvm");
+  owned.push_back(("-" + kNoSelectToBranchOption).str());
   if (dpi)
     owned.push_back("--export-dynamic-symbol=sv*");
   if (vpiEnabled) {
