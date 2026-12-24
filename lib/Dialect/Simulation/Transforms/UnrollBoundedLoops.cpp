@@ -440,8 +440,10 @@ LogicalResult simplifyCandidate(sim::SimFuncOp function,
   // roots from scheduling and undoing the purpose of exposing static indices.
   GreedyRewriteConfig config;
   config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
-  if (failed(applyReachablePatternsGreedily(function, patterns, config)))
-    return failure();
+  // Dead values threaded through a long replicated chain can need more rounds
+  // than the driver allows. As for the canonicalizer, that only leaves a less
+  // simplified and so more expensive body.
+  (void)applyReachablePatternsGreedily(function, patterns, config);
   OpBuilder builder(function.getContext());
   SmallVector<DestructurableAllocationOpInterface> aggregates;
   function.walk([&](DestructurableAllocationOpInterface op) {
@@ -453,8 +455,7 @@ LogicalResult simplifyCandidate(sim::SimFuncOp function,
       [&](PromotableAllocationOpInterface op) { slots.push_back(op); });
   DominanceInfo dominance(function);
   (void)tryToPromoteMemorySlots(slots, builder, layout, dominance);
-  if (failed(applyReachablePatternsGreedily(function, patterns, config)))
-    return failure();
+  (void)applyReachablePatternsGreedily(function, patterns, config);
   IRRewriter rewriter(function.getContext());
   dominance.invalidate();
   eliminateCommonSubExpressions(rewriter, dominance, function);
