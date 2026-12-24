@@ -2,6 +2,7 @@
 //-----===//
 
 #include "NativeStateAccess.h"
+#include "NativeUnknownWrites.h"
 #include "SimulationAOTPlanning.h"
 #include "SimulationEvalReadySet.h"
 #include "SimulationNativeInlineCost.h"
@@ -146,6 +147,8 @@ planNativeRankedGroups(ModuleOp module, const NativeEvalCoordinatorPlan &plan,
   SmallVector<NativeRankedEvalNode> members;
   uint64_t cost = 0;
   bool invalidRange = false;
+  NativeUnknownWrites unknownWrites(module);
+  unsigned sharedProofCuts = 0;
   auto appendChunk = [&](ArrayRef<NativeRankedEvalNode> nodes) {
     NativeRankedGroupChunk chunk;
     llvm::append_range(chunk.members, nodes);
@@ -244,6 +247,39 @@ planNativeRankedGroups(ModuleOp module, const NativeEvalCoordinatorPlan &plan,
         begin = end;
         priorSingleton = singleton;
       }
+    }
+    // One test at the entry of a chunk admits all its two-state bodies. A
+    // member that may write X or Z to bits another member relies on ends that:
+    // the other member starts a chunk, whose test sees what was written. This
+    // assumes no order among the members, so it holds as well for a cycle that
+    // runs again, for the children of a refined group and where a member is
+    // skipped.
+    if (!ends.empty()) {
+      SmallVector<unsigned> cuts;
+      unsigned begin = 0;
+      auto conflict = [&](const NativeRankedEvalNode &a,
+                          const NativeRankedEvalNode &b) {
+        auto disturbs = [&](const auto &writer, const auto &reader) {
+          return reader.owner >= ranges.size() ||
+                 unknownWrites.of(writer.twoStateBody)
+                     .meets(ranges[reader.owner]);
+        };
+        return disturbs(a, b) || disturbs(b, a);
+      };
+      for (unsigned end : ends) {
+        for (unsigned i = begin + 1; i < end; ++i)
+          if (llvm::any_of(ArrayRef(members).slice(begin, i - begin),
+                           [&](const NativeRankedEvalNode &earlier) {
+                             return conflict(earlier, members[i]);
+                           })) {
+            cuts.push_back(i);
+            begin = i;
+            ++sharedProofCuts;
+          }
+        cuts.push_back(end);
+        begin = end;
+      }
+      ends = std::move(cuts);
     }
     if (ends.size() < 2) {
       appendChunk(members);
@@ -382,6 +418,8 @@ planNativeRankedGroups(ModuleOp module, const NativeEvalCoordinatorPlan &plan,
   if (invalidRange)
     return module.emitError("ranked group proof exceeds native state"),
            failure();
+  if (sharedProofCuts && native::has<native::DebugTiming>(module))
+    llvm::errs() << "talos group proof cuts: " << sharedProofCuts << '\n';
   if (!result.domains.empty() && native::has<native::DebugTiming>(module)) {
     uint64_t rangeCount = 0, bits = 0;
     for (auto domain : result.domains) {

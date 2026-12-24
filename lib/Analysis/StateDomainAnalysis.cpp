@@ -1784,10 +1784,11 @@ StateDomainAnalysis::computeGuarded(sim::SimDesignOp design,
       covered.insert(access.operation);
   // The second half of the invariant of GuardedCover, for every access alike.
   // One guard admits a copy and everything it calls, so an X/Z that one of
-  // them may write ends the cover of that state for all of them. The guards of
-  // other copies test it again. NBAs take effect after the activation. The
-  // predicate of a path follows the writes of that path, but it tests neither
-  // the values they write nor the reads of them.
+  // them may write ends the cover of that state for all of them. Another copy
+  // tests it again, or shares no guard with this one (NativeUnknownWrites).
+  // NBAs take effect after the activation. The predicate of a path follows the
+  // writes of that path, but it tests neither the values they write nor the
+  // reads of them.
   auto findUnknownWrites = [&](const DenseMap<Value, StateDomainFact> &facts) {
     SmallVector<std::set<RootKey>> unknown(count);
     for (unsigned index : reached) {

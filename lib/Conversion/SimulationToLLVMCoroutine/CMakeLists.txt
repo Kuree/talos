@@ -8,6 +8,7 @@ add_mlir_library(TalosSimulationToLLVMCoroutine
   NativeStateAccess.cpp
   NativeStateAccessLowering.cpp
   NativeStateBases.cpp
+  NativeUnknownWrites.cpp
   NativeWriteFootprints.cpp
   NativeScalarFolding.cpp
   NativeWordRegionLowering.cpp
