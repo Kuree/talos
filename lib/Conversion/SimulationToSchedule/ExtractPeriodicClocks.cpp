@@ -1,6 +1,7 @@
 //===- ExtractPeriodicClocks.cpp - Normalize uniform delay processes
 //-------===//
 
+#include "talos/Analysis/ActivationControlFlow.h"
 #include "talos/Analysis/ClockInferenceAnalysis.h"
 #include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/ThreadObservationAnalysis.h"
@@ -294,6 +295,7 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
   SmallVector<Source> sources;
   SmallVector<std::pair<sim::SimFuncOp, analysis::ClockWave>> waves;
   size_t growth = 0;
+  std::optional<analysis::ControlActivationAnalysis> controls;
   for (sim::SimFuncOp function : functions) {
     if (function.isExternal() ||
         (function.getEntryKind() != sim::EntryKind::Initial &&
@@ -317,6 +319,14 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
     auto scope = scopes.find(function.getCodeUnitId().value_or(0));
     if (scope == scopes.end())
       continue;
+    // In a testbench, a clock often stands in a named block. The block only
+    // matters to a statement that disables it (IEEE 1800-2023 9.6.2).
+    if (vpi == "off" &&
+        !function.getBody().getOps<sim::SimControlEnterOp>().empty()) {
+      if (!controls)
+        controls.emplace(design);
+      analysis::eraseUnobservableActivations(function, *controls);
+    }
     // A source in the form of the generated loop stays as it is.
     if (analysis::matchPeriodicClock(function))
       continue;

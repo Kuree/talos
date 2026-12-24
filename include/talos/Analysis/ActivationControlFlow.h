@@ -38,6 +38,11 @@ private:
       enters;
 };
 
+/// Erases the named block activations of `function` that `controls`, computed
+/// for the same revision, proves unobservable.
+void eraseUnobservableActivations(sim::SimFuncOp function,
+                                  const ControlActivationAnalysis &controls);
+
 /// Thread proved constant edges through pure dispatch blocks in a disposable
 /// activation CFG. Dense must-predicate facts meet at joins; sparse folding
 /// translates the dispatch condition through each predecessor's SSA operands.

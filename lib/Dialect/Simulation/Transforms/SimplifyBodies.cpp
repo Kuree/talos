@@ -482,13 +482,7 @@ void promotePrivateReductions(sim::SimDesignOp design) {
 void removeUnusedControlActivations(sim::SimDesignOp design) {
   analysis::ControlActivationAnalysis controls(design);
   for (auto function : design.getBody().front().getOps<sim::SimFuncOp>())
-    for (Operation *op : controls.getUnobservableEnters(function)) {
-      auto enter = cast<sim::SimControlEnterOp>(op);
-      for (Operation *leave :
-           llvm::make_early_inc_range(enter.getControl().getUsers()))
-        leave->erase();
-      enter.erase();
-    }
+    analysis::eraseUnobservableActivations(function, controls);
 }
 void promotePrivateAggregates(sim::SimDesignOp design) {
   analysis::PrivateStorageAnalysis storage(design);

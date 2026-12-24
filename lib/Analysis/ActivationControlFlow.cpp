@@ -200,6 +200,15 @@ ArrayRef<Operation *> ControlActivationAnalysis::getUnobservableEnters(
                                : ArrayRef<Operation *>(found->second);
 }
 
+void eraseUnobservableActivations(sim::SimFuncOp function,
+                                  const ControlActivationAnalysis &controls) {
+  for (Operation *enter : controls.getUnobservableEnters(function)) {
+    for (Operation *leave : llvm::make_early_inc_range(enter->getUsers()))
+      leave->erase();
+    enter->erase();
+  }
+}
+
 namespace {
 using Predicates = DenseMap<Value, bool>;
 void forgetDefinitions(Predicates &facts, ValueRange definitions) {
