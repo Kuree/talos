@@ -2642,20 +2642,6 @@ static talos_rt_status preparePeriodicClock(
       }
       return false;
     };
-    // A shared coordinator preserves runtime publications and drains their
-    // subscribers in every slot; persistent consumers no longer need to
-    // disappear during bootstrap (LRM 4.5, 9.4.2).
-    while (!sharedCalendar && hasTier3PeriodicWork()) {
-      if (periodicBootstrapSteps++ == maxPeriodicBootstrapSteps) {
-        if (context->signalDiagnosticsEnabled)
-          std::fprintf(stderr, "talos-periodic-reject=tier3-bootstrap\n");
-        return TALOS_RT_TIER_UNAVAILABLE;
-      }
-      status = advanceBootstrap();
-      if (status != TALOS_RT_OK)
-        return status;
-    }
-
     auto periodicFanoutMatches =
         [&](const talos_rt_static_fanout_entry &entry,
             const talos_rt_native_periodic_clock_v2 &clock) {
@@ -2724,7 +2710,28 @@ static talos_rt_status preparePeriodicClock(
       }
       return false;
     };
-    while (!sharedCalendar && missingPeriodicFanoutActive()) {
+    // A shared coordinator preserves runtime publications and drains their
+    // subscribers in every slot; persistent consumers no longer need to
+    // disappear during bootstrap (LRM 4.5, 9.4.2).
+    std::vector<size_t> hiddenClocks;
+    while (!sharedCalendar) {
+      // The edges taken below publish no clock event. A process that waits
+      // for the clock only through a subscription can come back to its wait
+      // in any slot of the bootstrap, as after a task call that takes time
+      // (9.4.2, 13.3), so ask before each edge.
+      if (hasTier3PeriodicWork()) {
+        if (periodicBootstrapSteps++ == maxPeriodicBootstrapSteps) {
+          if (context->signalDiagnosticsEnabled)
+            std::fprintf(stderr, "talos-periodic-reject=tier3-bootstrap\n");
+          return TALOS_RT_TIER_UNAVAILABLE;
+        }
+        status = advanceBootstrap();
+        if (status != TALOS_RT_OK)
+          return status;
+        continue;
+      }
+      if (!missingPeriodicFanoutActive())
+        break;
       // A runtime slot or the preceding edge can install a clock watch or
       // override. Leave the deadlines with the source processes in that case.
       if (context->vpiState && !nativeAOTTransientBoundaryClean(context))
@@ -2751,14 +2758,38 @@ static talos_rt_status preparePeriodicClock(
       talos_rt_dump_slot_unlocked(context);
       // IEEE 1800-2023 4.4, 4.5: time advances to the next nonempty time slot.
       // Runtime work due before the next edge, such as another process's
-      // delay, runs in its own slot with every clock unchanged. No clock's
-      // own deadline is earlier: the query skips a stale delay entry, and a
-      // current one is at least nextTime.
+      // delay, runs in its own slot with every clock unchanged. The query must
+      // not see the clocks' own deadlines, so take them out for its duration.
+      hiddenClocks.clear();
+      auto indexClocks = [&](uint64_t wakeTime) {
+        for (size_t process : hiddenClocks) {
+          context->scheduledProcesses[process].wakeTime = wakeTime;
+          indexScheduledProcessDelayUnlocked(
+              context, context->scheduledProcesses[process]);
+        }
+      };
+      for (uint32_t index = 0; index != clockCount; ++index) {
+        size_t process =
+            context->nativeScheduleActorIndices[clocks[index].actor_slot];
+        if (context->scheduledProcesses[process].wakeTime == nextTime)
+          hiddenClocks.push_back(process);
+      }
+      indexClocks(UINT64_MAX);
       uint64_t runtimeDeadline = nextPeriodicRuntimeDeadlineUnlocked(context);
+      indexClocks(nextTime);
       if (context->schedulerStatus != TALOS_RT_OK)
         return context->schedulerStatus;
-      // A timer coincident with the edge runs before its Active toggle,
-      // just as in the shared loop (lrm-2023.txt:4026, 74378-74380).
+      // A process whose delay ends in the slot of the edge can wait there for
+      // the clock or for a variable that the slot's NBAs change. The edge
+      // below and the generated commits publish no event to such a wait
+      // (9.4.2), so the ordinary scheduler runs this slot, clocks included.
+      if (runtimeDeadline == nextTime) {
+        ++periodicBootstrapSteps;
+        status = advanceBootstrap();
+        if (status != TALOS_RT_OK)
+          return status;
+        continue;
+      }
       status = talos_rt_v1_scheduler_enter_periodic_aot(
           context, std::min(nextTime, runtimeDeadline));
       if (status != TALOS_RT_OK)
