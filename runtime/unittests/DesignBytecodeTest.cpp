@@ -9046,7 +9046,43 @@ TEST(DesignBytecode, DirectWireRejectsSecondDriverOnLastBit) {
   talos_rt_v1_context_destroy(context);
 }
 
-TEST(DesignBytecode, DirectWireKeepsSwitchAndAliasResolution) {
+// IEEE 1800-2023 23.3.3.7: a drive of a net merged through a port writes every
+// member, also from the slot of a mirror driver.
+TEST(DesignBytecode, DirectWireMirrorPublishesEveryAlias) {
+  using namespace talos::designbytecode;
+  Fixture fixture;
+  fixture.bytecode = makeConnectedDriverBytecode();
+  auto &bytes = fixture.bytecode;
+  put32(bytes, get64(bytes, 168) + 64 + 4,
+        driverFlags(6, 6) | TALOS_RT_DB_DRIVER_MIRRORS_NET);
+  put64(bytes, 32, imageChecksum(bytes));
+  fixture.execution.bytecode = bytes.data();
+  fixture.execution.bytecode_size = bytes.size();
+  fixture.execution.checksum = imageChecksum(bytes);
+  fixture.execution.state_bit_count = 260;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+            TALOS_RT_OK);
+  Image image;
+  ASSERT_TRUE(loadValidatedImage(fixture.entry, context, image));
+  // Slot bits 130 and 131 drive bits 65 and 66, merged with bits 0 and 1.
+  context->stateValue[0] = context->stateValue[1] = 0;
+  context->stateUnknown[0] = context->stateUnknown[1] = 0;
+  context->stateValue[2] = 4;
+  context->stateUnknown[2] = 8;
+  bool changed = false;
+  ASSERT_TRUE(resolveBytecodeDriverStore(image, context, 130, 132, changed));
+  EXPECT_TRUE(changed);
+  EXPECT_EQ(getNetAliasCache(image, context)->drivers[0].directWire,
+            DirectWire::FourState);
+  EXPECT_EQ(context->stateValue[0], 1u);
+  EXPECT_EQ(context->stateUnknown[0], 2u);
+  EXPECT_EQ(context->stateValue[1], 2u);
+  EXPECT_EQ(context->stateUnknown[1], 4u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode, DirectWireKeepsSwitchResolution) {
   using namespace talos::designbytecode;
   constexpr unsigned pass = 8;
   constexpr unsigned controlled = 32;
@@ -9054,18 +9090,16 @@ TEST(DesignBytecode, DirectWireKeepsSwitchAndAliasResolution) {
   constexpr unsigned directed = 2;
   constexpr unsigned reverse = 4;
   constexpr unsigned delayedMos = pass | controlled | delayed | directed;
-  for (unsigned flags : {0u, pass, delayedMos, delayedMos | reverse}) {
+  for (unsigned flags : {pass, delayedMos, delayedMos | reverse}) {
     SCOPED_TRACE(flags);
     Fixture fixture;
     fixture.bytecode = makeConnectedDriverBytecode();
     auto &bytes = fixture.bytecode;
     put32(bytes, get64(bytes, 168) + 64 + 4,
           driverFlags(6, 6) | TALOS_RT_DB_DRIVER_MIRRORS_NET);
-    if (flags) {
-      size_t connection = get64(bytes, 184);
-      bytes[connection + 26] = flags;
-      put32(bytes, connection + 28, 1);
-    }
+    size_t connection = get64(bytes, 184);
+    bytes[connection + 26] = flags;
+    put32(bytes, connection + 28, 1);
     put64(bytes, 32, imageChecksum(bytes));
     fixture.execution.bytecode = bytes.data();
     fixture.execution.bytecode_size = bytes.size();

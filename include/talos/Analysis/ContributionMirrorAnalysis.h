@@ -62,9 +62,11 @@ StaticDriveTarget getStaticDriveTarget(mlir::Operation *drive,
 /// to its own value on a wire.
 ///
 /// A driver qualifies when its net is an isolated plain wire whose strong
-/// drivers do not overlap (IsolatedWireDriverTopology), it is no
-/// strength-pair bank (28.6) or user-net driver (6.6.7), and every use of it
-/// in the design is a `driver.drive`/`driver.drive_changed` of a constant
+/// drivers do not overlap (IsolatedWireDriverTopology), or when no other
+/// driver reaches the bits it drives on any of the nets merged with its net
+/// through ports (23.3.3.7). It is no strength-pair bank (28.6) or user-net
+/// driver (6.6.7), and every use of it in the design is a
+/// `driver.drive`/`driver.drive_changed` of a constant
 /// slice inside its driven range that resolves immediately (no deferred
 /// resolution, no raw user-net drive), or a call argument or branch operand
 /// forwarding it. Any other use (`driver.read`, the watched handle of a
@@ -72,7 +74,8 @@ StaticDriveTarget getStaticDriveTarget(mlir::Operation *drive,
 /// disqualifies the driver it names; one whose driver cannot be identified
 /// disqualifies every driver. A drive without a constant slice resolves its
 /// whole net from every driver's slot, and `net.write` replaces a net's value
-/// without its drivers: no driver of such a net qualifies.
+/// without its drivers: no driver of such a net, or of a net merged with it,
+/// qualifies.
 ///
 /// A design with a force, procedural assign or release (10.6.2) has no
 /// mirrors: release must restore the value of the drivers, which only the

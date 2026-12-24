@@ -298,10 +298,13 @@ DenseSet<uint64_t> computeContributionMirrorDrivers(sim::SimDesignOp design) {
     uint64_t net = driver.getNetId();
     // Every driver of these nets is a strong contribution that overlaps no
     // other one (28.11), on a plain wire (6.6.1; not 6.6.2-6.6.6) with no
-    // net delay (28.16), collapsed port alias (23.3.3.7), user-defined
-    // nettype (6.6.7) or pass switch (28.8).
-    if (!topology->partitionedDriverNets.contains(net) &&
-        !topology->sparseDriverRanges.contains(net))
+    // net delay (28.16), user-defined nettype (6.6.7) or pass switch (28.8).
+    // On nets merged through ports (23.3.3.7) the same holds for the bits
+    // whose whole component has one contribution.
+    bool isolated = topology->partitionedDriverNets.contains(net) ||
+                    topology->sparseDriverRanges.contains(net);
+    auto merged = topology->connectedExclusiveRanges.find(net);
+    if (!isolated && merged == topology->connectedExclusiveRanges.end())
       continue;
     // A conditional gate's polarity banks (28.6) combine at the second drive
     // (28.12); a user net driver feeds a resolution function (6.6.7).
@@ -314,6 +317,11 @@ DenseSet<uint64_t> computeContributionMirrorDrivers(sim::SimDesignOp design) {
       continue;
     auto range = topology->driverRanges.find(driver.getId());
     if (range == topology->driverRanges.end())
+      continue;
+    auto [low, high] = range->second;
+    if (!isolated && llvm::none_of(merged->second, [&](auto exclusive) {
+          return exclusive.first <= low && high <= exclusive.second;
+        }))
       continue;
     candidates[driver.getId()] = range->second;
   }
@@ -411,9 +419,19 @@ DenseSet<uint64_t> computeContributionMirrorDrivers(sim::SimDesignOp design) {
   });
   if (walked.wasInterrupted())
     return mirrors;
+  // A net's bits are also those of the nets merged with it.
+  auto isExcluded = [&](uint64_t net) {
+    if (excludedNets.contains(net))
+      return true;
+    auto aliases = topology->connectedExclusiveAliases.find(net);
+    return aliases != topology->connectedExclusiveAliases.end() &&
+           llvm::any_of(aliases->second, [&](const auto &run) {
+             return excludedNets.contains(run.member);
+           });
+  };
   for (const auto &[id, range] : candidates)
     if (!disqualified.contains(id) &&
-        !excludedNets.contains(topology->driverNets.lookup(id)))
+        !isExcluded(topology->driverNets.lookup(id)))
       mirrors.insert(id);
   return mirrors;
 }

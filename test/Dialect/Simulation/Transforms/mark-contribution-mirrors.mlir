@@ -196,3 +196,88 @@ module {
     }
   }
 }
+
+// -----
+
+// IEEE 1800-2023 23.3.3.7: nets merged through a port are one simulated net,
+// so the lone strong contribution of every member is the value of each. Driver
+// 0 mirrors net 0 although net 1 is merged with it. Drivers 1 and 2 meet on
+// the low half of nets 2 and 3 (6.6.1 resolves them together), so neither
+// mirrors. Only the high halves of nets 4 and 5 are merged: driver 3 drives
+// bits of net 4 that no other driver reaches and driver 4 the rest of net 5.
+// The run-time indexed drive of driver 6 resolves all of net 7, whose bits are
+// those of net 6, from the slots, and the direct write of net 9 replaces the
+// value of net 8: drivers 5 and 7 keep their slots.
+// CHECK-LABEL: simulation.design @merged
+// CHECK:      simulation.driver.decl 0 in 0 drives 0 : !simulation.logic<8> design {simulation.contribution_mirrors_net}
+// CHECK-NEXT: simulation.driver.decl 1 in 0 drives 2 : !simulation.logic<8> design{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 2 in 0 drives 3 : !simulation.logic<8> design <{driven_low = 0 : i64, driven_width = 4 : i64}>{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 3 in 0 drives 4 : !simulation.logic<8> design {simulation.contribution_mirrors_net}
+// CHECK-NEXT: simulation.driver.decl 4 in 0 drives 5 : !simulation.logic<8> design <{driven_low = 0 : i64, driven_width = 4 : i64}> {simulation.contribution_mirrors_net}
+// CHECK-NEXT: simulation.driver.decl 5 in 0 drives 6 : !simulation.logic<8> design <{driven_low = 0 : i64, driven_width = 4 : i64}>{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 6 in 0 drives 7 : !simulation.logic<8> design <{driven_low = 4 : i64, driven_width = 4 : i64}>{{ *$}}
+// CHECK-NEXT: simulation.driver.decl 7 in 0 drives 8 : !simulation.logic<8> design{{ *$}}
+
+!c = !simulation.context
+!l4 = !simulation.logic<4>
+!l8 = !simulation.logic<8>
+!d4 = !simulation.driver<!l4>
+!d8 = !simulation.driver<!l8>
+module {
+  simulation.design @merged {
+    simulation.scope.decl 0
+    simulation.net.decl 0 in 0 : !l8 design
+    simulation.net.decl 1 in 0 : !l8 design
+    simulation.net.decl 2 in 0 : !l8 design
+    simulation.net.decl 3 in 0 : !l8 design
+    simulation.net.decl 4 in 0 : !l8 design
+    simulation.net.decl 5 in 0 : !l8 design
+    simulation.net.decl 6 in 0 : !l8 design
+    simulation.net.decl 7 in 0 : !l8 design
+    simulation.net.decl 8 in 0 : !l8 design
+    simulation.net.decl 9 in 0 : !l8 design
+    simulation.net.connect.decl 0 in 0 0[0] to 1[0] width 8 reversed = false
+    simulation.net.connect.decl 1 in 0 2[0] to 3[0] width 8 reversed = false
+    simulation.net.connect.decl 2 in 0 4[4] to 5[4] width 4 reversed = false
+    simulation.net.connect.decl 3 in 0 6[0] to 7[0] width 8 reversed = false
+    simulation.net.connect.decl 4 in 0 8[0] to 9[0] width 8 reversed = false
+    simulation.driver.decl 0 in 0 drives 0 : !l8 design
+    simulation.driver.decl 1 in 0 drives 2 : !l8 design
+    simulation.driver.decl 2 in 0 drives 3 : !l8 design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+    simulation.driver.decl 3 in 0 drives 4 : !l8 design
+    simulation.driver.decl 4 in 0 drives 5 : !l8 design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+    simulation.driver.decl 5 in 0 drives 6 : !l8 design <{driven_low = 0 : i64, driven_width = 4 : i64}>
+    simulation.driver.decl 6 in 0 drives 7 : !l8 design <{driven_low = 4 : i64, driven_width = 4 : i64}>
+    simulation.driver.decl 7 in 0 drives 8 : !l8 design
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.f"
+    simulation.func @drive(%ctx: !c {simulation.capture_kind = 0 : i32},
+                           %v8: !l8 {simulation.capture_kind = 2 : i32},
+                           %v4: !l4 {simulation.capture_kind = 2 : i32},
+                           %i: i32 {simulation.capture_kind = 2 : i32})
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> {
+      %d0 = simulation.context.driver %ctx[0] : !d8
+      simulation.driver.drive %d0 = %v8 : !d8, !l8
+      %d1 = simulation.context.driver %ctx[1] : !d8
+      simulation.driver.drive %d1 = %v8 : !d8, !l8
+      %d2 = simulation.context.driver %ctx[2] : !d8
+      %d2lo = simulation.driver.extract %d2 from 0 : !d8 -> !d4
+      simulation.driver.drive %d2lo = %v4 : !d4, !l4
+      %d3 = simulation.context.driver %ctx[3] : !d8
+      simulation.driver.drive %d3 = %v8 : !d8, !l8
+      %d4 = simulation.context.driver %ctx[4] : !d8
+      %d4lo = simulation.driver.extract %d4 from 0 : !d8 -> !d4
+      simulation.driver.drive %d4lo = %v4 : !d4, !l4
+      %d5 = simulation.context.driver %ctx[5] : !d8
+      %d5lo = simulation.driver.extract %d5 from 0 : !d8 -> !d4
+      simulation.driver.drive %d5lo = %v4 : !d4, !l4
+      %d6 = simulation.context.driver %ctx[6] : !d8
+      %d6i = simulation.driver.dyn_extract %d6 from %i : (!d8, i32) -> !d4
+      simulation.driver.drive %d6i = %v4 : !d4, !l4
+      %d7 = simulation.context.driver %ctx[7] : !d8
+      simulation.driver.drive %d7 = %v8 : !d8, !l8
+      %n9 = simulation.context.net %ctx[9] : !simulation.net<!l8>
+      simulation.net.write %n9 = %v8 : !simulation.net<!l8>, !l8
+      simulation.return
+    }
+  }
+}

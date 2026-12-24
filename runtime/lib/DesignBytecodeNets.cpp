@@ -1775,8 +1775,7 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
 }
 
 // IEEE 1800-2023 Table 6-2 (L5352-5367). A lone strong wire contribution
-// resolves to itself, including X and Z. Mirrors require an isolated target.
-// For an ordinary slot, prove the same property for every logical alias.
+// resolves to itself, including X and Z, in every logical alias.
 // No slot may overlap net storage: that would seed additional roots.
 static DirectWire classifyDirectWire(const NetAliasCache &cache,
                                      const NetAliasRange &driver) {
@@ -1791,24 +1790,20 @@ static DirectWire classifyDirectWire(const NetAliasCache &cache,
     uint64_t root = cache.rootByBit.at(driver.targetOffset + bit);
     auto members = cache.members.at(root);
     auto drivers = cache.driverBits.at(root);
-    if ((driver.mirrorsNet && members.size() != 1) || drivers.size() != 1 ||
-        cache.passComponentByRoot.count(root) ||
+    if (drivers.size() != 1 || cache.passComponentByRoot.count(root) ||
         cache.delayedMosBySource.count(root) ||
         cache.delayedMosByDestination.count(root))
       return DirectWire::General;
-    // Image validation already checks mirror strength and resolution.
-    if (!driver.mirrorsNet) {
-      constexpr uint8_t strong = 6;
-      constexpr uint8_t lastWireResolution = 1;
-      if (cache.resolutionByRoot.at(root) > lastWireResolution ||
-          drivers.front().strength0 != strong ||
-          drivers.front().strength1 != strong)
+    constexpr uint8_t strong = 6;
+    constexpr uint8_t lastWireResolution = 1;
+    if (cache.resolutionByRoot.at(root) > lastWireResolution ||
+        drivers.front().strength0 != strong ||
+        drivers.front().strength1 != strong)
+      return DirectWire::General;
+    for (uint64_t member : members) {
+      const auto *alias = cache.netContaining(member);
+      if (!alias || !alias->propagationDelays.empty())
         return DirectWire::General;
-      for (uint64_t member : members) {
-        const auto *alias = cache.netContaining(member);
-        if (!alias || !alias->propagationDelays.empty())
-          return DirectWire::General;
-      }
     }
   }
   return net->fourState ? DirectWire::FourState : DirectWire::TwoState;
@@ -1852,14 +1847,10 @@ bool resolveBytecodeDriverStore(const Image &image, talos_rt_context *context,
                               value && (fourState || !unknown),
                               fourState && unknown});
     };
-    if (driver->mirrorsNet) {
-      append(dest);
-    } else {
-      // A second bit of this slot in the same root would have counted as
-      // another driver. Each member is therefore committed just once.
-      for (uint64_t member : cache->members.at(cache->rootByBit.at(dest)))
-        append(member);
-    }
+    // A second bit of this slot in the same root would have counted as
+    // another driver. Each member is therefore committed just once.
+    for (uint64_t member : cache->members.at(cache->rootByBit.at(dest)))
+      append(member);
   }
   return publishNetBits(context, *cache, publications, changed);
 }
