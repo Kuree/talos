@@ -2382,23 +2382,23 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
   // ordinal lookups.
   for (const auto &[sourceOwner, fragments] : staticFanoutPlan.fragments) {
     uint32_t sourceGroup = UINT32_MAX;
+    // An owner has a group only when that group covers every fragment of it.
     // A partially covered owner shares one fragment with a fused body while
-    // keeping the rest outside it. The group belongs to that fragment, not to
-    // the owner, and claiming it would contradict the owner's body
-    // certificate.
-    bool coversEveryFragment = true;
+    // keeping the rest outside it, or in a second group: one always block can
+    // have loops that fuse with different neighbors. The group then belongs to
+    // the fragment, not to the owner, and claiming it would contradict the
+    // owner's body certificate. The owner's own body still runs its wait.
+    bool coveredByOneGroup = true;
     for (uint32_t fragment : fragments) {
       auto group = fragmentFusionGroups.find(fragment);
-      if (group == fragmentFusionGroups.end()) {
-        coversEveryFragment = false;
-        continue;
+      if (group == fragmentFusionGroups.end() ||
+          (sourceGroup != UINT32_MAX && sourceGroup != group->second)) {
+        coveredByOneGroup = false;
+        break;
       }
-      if (sourceGroup != UINT32_MAX && sourceGroup != group->second)
-        return module.emitError(
-            "one physical fanout owner crosses multiple fusion groups");
       sourceGroup = group->second;
     }
-    if (sourceGroup != UINT32_MAX && coversEveryFragment) {
+    if (sourceGroup != UINT32_MAX && coveredByOneGroup) {
       auto [entry, inserted] =
           aotFusionGroups.try_emplace(sourceOwner, sourceGroup);
       if (!inserted && entry->second != sourceGroup)
