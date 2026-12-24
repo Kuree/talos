@@ -4501,7 +4501,12 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
         status != TALOS_RT_OK)
       return status;
   }
-  if ((!generated || !hasGeneratedNBAStages(*generated)) &&
+  // The barrier of another region leaves what generated code has staged: a
+  // delayed drive takes effect in Active, before the NBAs that a process has
+  // already issued in the same time step (IEEE 1800-2023 4.4.2, 10.3.3).
+  const bool staged = generated && hasGeneratedNBAStages(*generated) &&
+                      generated->exec_region == barrierRegion;
+  if (!staged &&
       (!accumulator.valid || accumulator.execRegion != barrierRegion))
     return TALOS_RT_OK;
   if (allowGeneratedFast) {
@@ -4516,10 +4521,11 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
       return status;
   }
   bool trackTransitions = staticNBARootNeedsTransitions(context, rootIndex);
-  if (talos_rt_status status = materializeGeneratedNBAAccumulatorUnlocked(
-          context, rootIndex, barrierRegion);
-      status != TALOS_RT_OK)
-    return status;
+  if (staged)
+    if (talos_rt_status status = materializeGeneratedNBAAccumulatorUnlocked(
+            context, rootIndex, barrierRegion);
+        status != TALOS_RT_OK)
+      return status;
   if (!accumulator.valid || accumulator.execRegion != barrierRegion)
     return TALOS_RT_OK;
   // A round trip leaves old == new, so only per-bit publication reports it.

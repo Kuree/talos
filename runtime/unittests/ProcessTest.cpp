@@ -13067,6 +13067,15 @@ TEST(Scheduler, GeneratedNBAScalarCommitsValueUnknownAndPartMaskDirectly) {
   generated.write_mask[0] = 0x0f;
   generated.valid = 1;
   generated.exec_region = TALOS_RT_REGION_NBA;
+  // The barrier of a delayed drive, which takes effect in Active, leaves the
+  // assignment for the NBA region (IEEE 1800-2023 4.4.2, 10.3.3).
+  uint32_t changed = 0;
+  ASSERT_EQ(talos_rt_v1_static_nba_commit_roots(
+                context, 1, TALOS_RT_REGION_ACTIVE, &changed),
+            TALOS_RT_OK);
+  EXPECT_EQ(changed, 0u);
+  EXPECT_EQ(valuePlane, 0xc0);
+  EXPECT_EQ(generated.valid, 1u);
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_EQ(valuePlane, 0xca);
   EXPECT_EQ(unknownPlane, 0xf5);
