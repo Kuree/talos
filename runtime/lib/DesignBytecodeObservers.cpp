@@ -155,6 +155,7 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   context->observerControlBaseDepth = context->observerDepth;
   std::vector<uint64_t> *producerManagedReads = context->observerManagedReads;
   context->observerManagedReads = managedReads;
+  ObserverPublications publications(context);
   {
     ContextCallbackUnlock unlock(context);
     status = talos_rt_execute_design_observer(
@@ -183,6 +184,8 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
     if (status == TALOS_RT_OK && releaseStatus != TALOS_RT_OK)
       status = releaseStatus;
   }
+  if (!publications.deliver())
+    return false;
   if (status == TALOS_RT_PROCESS_KILLED_CURRENT && outKilled) {
     *outKilled = true;
     return false;

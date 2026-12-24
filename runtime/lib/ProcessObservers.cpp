@@ -149,6 +149,7 @@ bool evaluateNativeBoundObserver(
   context->observerManagedReads = managedReads;
   if (context->nativeStateSpecializationFast)
     *context->nativeStateSpecializationFast = 0;
+  ObserverPublications publications(context);
   {
     ContextCallbackUnlock unlock(context);
     TALOS_RT_TRY {
@@ -209,6 +210,8 @@ bool evaluateNativeBoundObserver(
     if (status == TALOS_RT_OK && destroyStatus != TALOS_RT_OK)
       status = destroyStatus;
   }
+  if (!publications.deliver())
+    return false;
   if (status == TALOS_RT_PROCESS_KILLED_CURRENT && outKilled) {
     *outKilled = true;
     return false;
@@ -1369,11 +1372,30 @@ bool talos_rt_index_native_observer_wait_unlocked(
   return false;
 }
 
+bool talos_rt_evaluate_computed_waiters_unlocked(talos_rt_context *context,
+                                                 uint32_t dependencyKind,
+                                                 uint64_t publishedHandle,
+                                                 uint64_t publishedWidth) {
+  if (context->observerRunning) {
+    TALOS_RT_TRY {
+      context->observerPublications.push_back(
+          {dependencyKind, publishedHandle, publishedWidth});
+      return true;
+    }
+    TALOS_RT_CATCH(const std::bad_alloc &) {
+      context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+    }
+    return false;
+  }
+  return evaluateNativeComputedWaiters(context, dependencyKind, publishedHandle,
+                                       publishedWidth) &&
+         talos_rt_evaluate_design_observers_unlocked(
+             context, dependencyKind, publishedHandle, publishedWidth);
+}
+
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
                                              uint64_t stableID) {
-  if (!evaluateNativeComputedWaiters(
-          context, TALOS_RT_OBSERVER_DEPENDENCY_EVENT, stableID, 1) ||
-      !talos_rt_evaluate_design_observers_unlocked(
+  if (!talos_rt_evaluate_computed_waiters_unlocked(
           context, TALOS_RT_OBSERVER_DEPENDENCY_EVENT, stableID, 1))
     return false;
   if (context->eventWatchTokens.empty())
@@ -1387,17 +1409,13 @@ bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
 bool talos_rt_notify_observer_signal_unlocked(talos_rt_context *context,
                                               uint64_t stableID,
                                               uint64_t width) {
-  return evaluateNativeComputedWaiters(
-             context, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, stableID, width) &&
-         talos_rt_evaluate_design_observers_unlocked(
-             context, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, stableID, width);
+  return talos_rt_evaluate_computed_waiters_unlocked(
+      context, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, stableID, width);
 }
 
 bool talos_rt_notify_observer_managed_unlocked(talos_rt_context *context,
                                                uint64_t token) {
-  return evaluateNativeComputedWaiters(
-             context, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, token, 1) &&
-         talos_rt_evaluate_design_observers_unlocked(
+  return talos_rt_evaluate_computed_waiters_unlocked(
              context, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, token, 1) &&
          talos_rt_evaluate_covergroup_managed_clock_events_unlocked(context,
                                                                     token);

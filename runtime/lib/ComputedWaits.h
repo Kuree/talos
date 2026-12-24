@@ -110,6 +110,50 @@ private:
   bool entered = false;
 };
 
+// Holds the changes that an observer makes back from the other computed waiters
+// until it is done. Their observers can write the same static variables, as two
+// calls of one function do, and must not run in the middle of it: which value
+// it then read would depend on how it was compiled. They run while the waiter
+// still counts as being evaluated (EvaluatingComputedClause).
+class ObserverPublications {
+public:
+  explicit ObserverPublications(talos_rt_context *context)
+      : context(context), outerRunning(context->observerRunning) {
+    outer.swap(context->observerPublications);
+    context->observerRunning = true;
+  }
+  ObserverPublications(const ObserverPublications &) = delete;
+  ObserverPublications &operator=(const ObserverPublications &) = delete;
+  ~ObserverPublications() {
+    if (!delivered)
+      leave();
+  }
+  // The observer is done: its changes reach the other waiters.
+  bool deliver() {
+    const std::vector<ObserverPublication> made = leave();
+    // These evaluations nest in this one: a long chain of them is refused.
+    ++context->observerDepth;
+    bool evaluated = true;
+    for (size_t index = 0; evaluated && index != made.size(); ++index)
+      evaluated = talos_rt_evaluate_computed_waiters_unlocked(
+          context, made[index].kind, made[index].handle, made[index].width);
+    --context->observerDepth;
+    return evaluated;
+  }
+
+private:
+  std::vector<ObserverPublication> leave() {
+    delivered = true;
+    context->observerRunning = outerRunning;
+    outer.swap(context->observerPublications);
+    return std::move(outer);
+  }
+  talos_rt_context *context;
+  std::vector<ObserverPublication> outer;
+  bool outerRunning;
+  bool delivered = false;
+};
+
 inline bool
 observerControlsProcesses(const talos_rt_execution_descriptor_v1 *execution,
                           uint64_t codeUnitID) {

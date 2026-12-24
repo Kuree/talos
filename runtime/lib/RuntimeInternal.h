@@ -708,6 +708,14 @@ struct EvaluatingComputedWait {
   uint32_t clause = 0;
 };
 
+// A change that computed waiters may wait for: the kind of dependency
+// (TALOS_RT_OBSERVER_DEPENDENCY_*) and what changed.
+struct ObserverPublication {
+  uint32_t kind = 0;
+  uint64_t handle = 0;
+  uint64_t width = 0;
+};
+
 // Orders a final procedure after all other work of the final phase: assertion
 // reports and what an earlier final procedure scheduled, such as a $strobe. No
 // scheduled event may remain once the final procedures have run (IEEE
@@ -3742,6 +3750,10 @@ struct talos_rt_context {
   // of stale marks their writes ever made (ComputedWaits.h).
   std::vector<EvaluatingComputedWait> evaluatingComputedWaits;
   uint64_t computedStaleMarks = 0;
+  // An observer runs, and the changes it made so far, which reach the other
+  // computed waiters after it (ObserverPublications).
+  bool observerRunning = false;
+  std::vector<ObserverPublication> observerPublications;
   bool observerForcesCanonicalPlane = false;
   // The execution has an observer that may control a process
   // (TALOS_RT_OBSERVER_CONTROLS_PROCESSES), or a process waited in a wait
@@ -5713,6 +5725,12 @@ void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
 void talos_rt_notify_managed_slice(talos_rt_object_v1 *object, uint64_t field,
                                    uint64_t offset, uint64_t size,
                                    uint64_t unknownDistance);
+// Evaluates the computed waiters of both tiers that a change reaches, or
+// leaves that to the running observer that made it (ObserverPublications).
+bool talos_rt_evaluate_computed_waiters_unlocked(talos_rt_context *context,
+                                                 uint32_t dependencyKind,
+                                                 uint64_t publishedHandle,
+                                                 uint64_t publishedWidth);
 bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
                                                  uint32_t dependencyKind,
                                                  uint64_t publishedHandle,
