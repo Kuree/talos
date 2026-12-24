@@ -161,6 +161,14 @@ void emitNBAHeldWakeMerge(mlir::OpBuilder &builder, mlir::Location loc,
                           mlir::ModuleOp module, mlir::Block *merged,
                           mlir::ValueRange mergedOperands, mlir::Block *none,
                           mlir::ValueRange noneOperands);
+/// Calls the runtime for the observers that a publishing NBA barrier serves:
+/// after an ordered record, or, with `last`, after the whole barrier. Returns
+/// the status. Only a design with `toVPI` links the VPI capture. `next` is the
+/// index of the queue record that commits next, null where none does.
+mlir::Value emitNBACommitCapture(mlir::OpBuilder &builder, mlir::Location loc,
+                                 mlir::ModuleOp module,
+                                 mlir::Value runtimeContext, bool toVPI,
+                                 bool last, mlir::Value next = {});
 /// Merge held wakes before every return of `function`, a generated entry the
 /// runtime calls. The held set is then empty whenever the runtime runs, so its
 /// own NBA regions and region checks see every wake.

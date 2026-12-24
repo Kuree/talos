@@ -2069,7 +2069,8 @@ static talos_rt_status captureNBAHandoffUnlocked(talos_rt_context *context,
 }
 
 extern "C" talos_rt_status
-talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last) {
+talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last,
+                                   uint32_t next) {
   if (!context)
     return TALOS_RT_INVALID_ARGUMENT;
   ContextMutexLock lock(context);
@@ -2093,8 +2094,13 @@ talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context, uint32_t last) {
   // writes. Generated stores ignore override masks and could overwrite a
   // callback's force before release (10.6.2, lrm-2023.txt:16472-16473).
   const auto *execution = context->execution;
+  // The publication to the waits can already run callbacks.
   const bool terminating = talos_rt_v1_scheduler_termination_requested(context);
-  talos_rt_status status = captureNBAHandoffUnlocked(
+  talos_rt_status status =
+      talos_rt_v1_scheduler_publish_nba_commit(context, next);
+  if (status != TALOS_RT_OK)
+    return status;
+  status = captureNBAHandoffUnlocked(
       context, last != 0,
       execution && !(execution->flags & TALOS_RT_EXECUTION_VPI_WRITE));
   // A callback that ended the simulation (vpi_control(vpiFinish) or

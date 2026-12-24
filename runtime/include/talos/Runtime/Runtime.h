@@ -3943,6 +3943,9 @@ talos_rt_status talos_rt_v1_vpi_frame_unwind(talos_rt_context *context,
 // HDL writers publish assertion inputs in copy or constant activations. This
 // permits shared backing until a VPI mutation or a live observation lease.
 #define TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS UINT32_C(131072)
+// The coordinator has a publishing NBA barrier: its NBA cut takes the answer
+// TALOS_RT_RUNTIME_WORK_PUBLISH. Requires runtime_yield.
+#define TALOS_RT_NATIVE_SCHEDULE_PUBLISHING_NBA UINT32_C(262144)
 
 typedef struct talos_rt_aot_deopt_actor {
   uint32_t slot;
@@ -4368,7 +4371,8 @@ void talos_rt_v1_native_promotion_publish_window(
 #define TALOS_RT_RUNTIME_YIELD_DEFERRED UINT32_C(4)
 // Answer of talos_rt_v1_scheduler_runtime_work_pending at an NBA cut: no
 // runtime work precedes it, and the coordinator commits its staging through
-// its publishing barrier, which calls talos_rt_v1_vpi_capture_nba_commit.
+// its publishing barrier, which calls talos_rt_v1_vpi_capture_nba_commit or,
+// in a design without VPI, talos_rt_v1_scheduler_publish_nba_commit.
 #define TALOS_RT_RUNTIME_WORK_PUBLISH UINT32_C(2)
 
 typedef struct talos_rt_native_schedule_plan {
@@ -4582,8 +4586,20 @@ uint32_t talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
 // earlier staged updates commit here, for the watches registered now (IEEE
 // 1800-2023 38.36.1, 10.4.2). An error sets the scheduler status and is
 // returned; the barrier then stops, as for a failed record commit.
+// It first does what talos_rt_v1_scheduler_publish_nba_commit does.
 talos_rt_status talos_rt_v1_vpi_capture_nba_commit(talos_rt_context *context,
-                                                   uint32_t last);
+                                                   uint32_t last,
+                                                   uint32_t next);
+// Called at the same points. Publishes, to the waits the runtime owns, each
+// change that a generated NBA commit made to a root on which such a wait began
+// after the update was staged (IEEE 1800-2023 9.4.2, 10.4.2). Generated code
+// has woken its own readers of the change. `next` is the index of the record
+// of the generated queue that commits next: since the previous call only the
+// records before it were committed. UINT32_MAX where the barrier commits no
+// queue record next.
+talos_rt_status
+talos_rt_v1_scheduler_publish_nba_commit(talos_rt_context *context,
+                                         uint32_t next);
 // Publish one exact cold continuation after the generated coordinator
 // returns. The callback is invoked outside the hot Tier-1/Tier-2 call graph;
 // its generated thunk resumes the same slot's ready-mask/NBA transaction.

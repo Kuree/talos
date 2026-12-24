@@ -2938,8 +2938,10 @@ nbaCaptureCutAnswerUnlocked(talos_rt_context *context, uint32_t region,
   }
   if (work)
     return 1;
-  return region == TALOS_RT_REGION_OBSERVED ? TALOS_RT_RUNTIME_WORK_PUBLISH
-                                            : 0;
+  if (region != TALOS_RT_REGION_OBSERVED)
+    return 0;
+  snapshotNBAWaitRootsUnlocked(context);
+  return TALOS_RT_RUNTIME_WORK_PUBLISH;
 }
 
 extern "C" uint32_t
@@ -3138,6 +3140,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                        TALOS_RT_NATIVE_SCHEDULE_CONSTANT_QUERY_EXPORTS |
                        TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS |
                        TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS |
+                       TALOS_RT_NATIVE_SCHEDULE_PUBLISHING_NBA |
                        TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS)) != 0 ||
       !plan->bind || !plan->run || !plan->fallback_snapshot) {
     if (context->signalDiagnosticsEnabled)
@@ -5628,11 +5631,12 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
   if (fanoutOwnsWait) {
     scheduled.signalLatch.reset();
   } else if (directSignalSuspend) {
-    if (sameSignalWait)
+    if (sameSignalWait) {
       unparkSignalWait(context, scheduled);
-    else if (!talos_rt_register_signal_wait_unlocked(
-                 context, wait, scheduled.signalSubscriptions,
-                 scheduled.signalLatch, scheduled.token, false))
+      talos_rt_signal_wait_begins_unlocked(context, wait);
+    } else if (!talos_rt_register_signal_wait_unlocked(
+                   context, wait, scheduled.signalSubscriptions,
+                   scheduled.signalLatch, scheduled.token, false))
       return context->schedulerStatus;
     if (scheduled.signalLatch)
       scheduled.signalLatch->armed = true;

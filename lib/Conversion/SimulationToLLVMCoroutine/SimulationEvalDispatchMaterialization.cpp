@@ -281,6 +281,21 @@ getOrCreateNBAHeldWakeMerge(ModuleOp module, ArrayRef<int32_t> words,
   return function;
 }
 
+Value emitNBACommitCapture(OpBuilder &builder, Location loc, ModuleOp module,
+                           Value runtimeContext, bool toVPI, bool last,
+                           Value next) {
+  LLVM::LLVMFuncOp capture = declareNativeRuntime(
+      module, toVPI ? NativeRuntimeEntry::VpiCaptureNbaCommit
+                    : NativeRuntimeEntry::SchedulerPublishNbaCommit);
+  SmallVector<Value> arguments{runtimeContext};
+  if (toVPI)
+    arguments.push_back(llvmConstant(builder, loc, builder.getI32Type(), last));
+  if (!next)
+    next = llvmConstant(builder, loc, builder.getI32Type(), UINT32_MAX);
+  arguments.push_back(next);
+  return LLVM::CallOp::create(builder, loc, capture, arguments).getResult();
+}
+
 void emitNBAHeldWakeMerge(OpBuilder &builder, Location loc, ModuleOp module,
                           Block *merged, ValueRange mergedOperands, Block *none,
                           ValueRange noneOperands) {
@@ -2549,7 +2564,8 @@ materializeNativeEvalDispatch(ModuleOp module,
   // watched root, receives each change those updates make when they commit.
   // The runtime then answers the NBA cut with TALOS_RT_RUNTIME_WORK_PUBLISH,
   // and the staging commits through the publishing barrier, which captures
-  // after each assignment. HDL fanout is that of the four-state barrier.
+  // after each assignment. So does a wait of the runtime that began there
+  // (9.4.2). HDL fanout is that of the four-state barrier.
   // Placed after the blocks of the commit, which runs in every slot.
   Block *publishCommit = plan.publishingNBACommit ? new Block : nullptr;
   {
@@ -2634,15 +2650,15 @@ materializeNativeEvalDispatch(ModuleOp module,
                             4);
       // The four-state barrier is exact for every staging; its copy adds
       // only the captures.
-      Value status =
-          LLVM::CallOp::create(
-              builder, location, TypeRange{i32},
-              barrierVariant(staticNBACommitPublishingName, i32),
-              ValueRange{fastEntry->getArgument(0), fastEntry->getArgument(1),
-                         llvmConstant(builder, location, i32,
-                                      TALOS_RT_REGION_NBA),
-                         changed})
-              .getResult();
+      FlatSymbolRefAttr publishing =
+          barrierVariant(staticNBACommitPublishingName, i32);
+      Value region =
+          llvmConstant(builder, location, i32, TALOS_RT_REGION_NBA);
+      Value status = LLVM::CallOp::create(
+                         builder, location, TypeRange{i32}, publishing,
+                         ValueRange{fastEntry->getArgument(0),
+                                    fastEntry->getArgument(1), region, changed})
+                         .getResult();
       // Fixed roots commit without record boundaries: capture once more
       // after a complete barrier, and fail the commit as it would.
       auto *captureLast = new Block;
@@ -2655,23 +2671,18 @@ materializeNativeEvalDispatch(ModuleOp module,
                                              TALOS_RT_OK)),
           captureLast, ValueRange{}, commitJoin, ValueRange{status});
       builder.setInsertionPointToStart(captureLast);
-      Value captured =
-          LLVM::CallOp::create(
-              builder, location,
-              declareNativeRuntime(module,
-                                   NativeRuntimeEntry::VpiCaptureNbaCommit),
-              ValueRange{fastEntry->getArgument(1),
-                         llvmConstant(builder, location, i32, 1)})
-              .getResult();
+      Value captured = emitNBACommitCapture(
+          builder, location, module, fastEntry->getArgument(1),
+          plan.publishesToVPI, /*last=*/true);
       cf::BranchOp::create(builder, location, commitJoin, ValueRange{captured});
     }
     auto tryStaticPublication = [&](StringRef variant) {
+      FlatSymbolRefAttr callee = barrierVariant(variant, builder.getI1Type());
+      Value region = llvmConstant(builder, location, i32, TALOS_RT_REGION_NBA);
       auto attempt = LLVM::CallOp::create(
-          builder, location, TypeRange{builder.getI1Type()},
-          barrierVariant(variant, builder.getI1Type()),
+          builder, location, TypeRange{builder.getI1Type()}, callee,
           ValueRange{fastEntry->getArgument(0), fastEntry->getArgument(1),
-                     llvmConstant(builder, location, i32, TALOS_RT_REGION_NBA),
-                     changed});
+                     region, changed});
       auto *fallback = new Block;
       fastCoordinator.getBody().push_back(fallback);
       cf::CondBranchOp::create(

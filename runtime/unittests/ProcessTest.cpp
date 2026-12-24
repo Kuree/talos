@@ -19808,6 +19808,147 @@ TEST(Scheduler, CoordinatorCommitsAtOnceWithoutRuntimeWork) {
   EXPECT_FALSE(context->nativeScheduleCoordinatorYielded);
 }
 
+// IEEE 1800-2023 9.4.2, 10.4.2: a wait that begins after generated code staged
+// an update of its signal still sees the change. The coordinator's NBA cuts
+// then select the publishing barrier until the slot ends, and the publication
+// after each commit wakes the waiter, once per change and with its edge.
+TEST(Scheduler, GeneratedNBACommitReachesWaitThatBeganAfterTheStaging) {
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  talos_rt_context *context = design.context;
+  talos_rt_static_nba_root root{};
+  root.static_state = 2;
+  root.bit_width = 1;
+  design.plan.flags |= TALOS_RT_NATIVE_SCHEDULE_PUBLISHING_NBA;
+  design.plan.nba_roots = &root;
+  design.plan.nba_root_count = 1;
+  uint8_t value[8]{}, unknown[8]{};
+  design.plan.state_bit_count = 2;
+  design.plan.state_value = value;
+  design.plan.state_unknown = unknown;
+  context->nativeScheduleNBARoots = &root;
+  context->nativeScheduleNBARootCount = 1;
+  ASSERT_EQ(context->nativeSchedulePlan, &design.plan);
+
+  struct {
+    talos_rt_wait_record_v1 wait;
+    talos_rt_wait_entry_v1 entry;
+  } record{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, 0, 1, 0, 0},
+           {talos_rt_v1_native_state_static_handle(2),
+            TALOS_RT_WAIT_EDGE_POSEDGE, 1}};
+  std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
+  std::unique_ptr<SignalWaitLatch> latch;
+  auto wait = [&] {
+    ContextMutexLock lock(context);
+    ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+        context, &record.wait, subscriptions, latch, 77, true));
+  };
+  auto cut = [&] {
+    context->designPollCandidates.clear();
+    return talos_rt_v1_scheduler_runtime_work_pending(
+        context, TALOS_RT_REGION_OBSERVED);
+  };
+  // State 2 is bit 1 of the generated planes.
+  auto commit = [&](bool bit) {
+    value[0] = bit ? 2 : 0;
+    EXPECT_EQ(talos_rt_v1_scheduler_publish_nba_commit(context, UINT32_MAX),
+              TALOS_RT_OK);
+  };
+
+  // Outside a generated slot there is no staging to miss.
+  wait();
+  EXPECT_EQ(cut(), 0u);
+  EXPECT_EQ(design.yield, uint32_t{TALOS_RT_RUNTIME_YIELD_COMMIT});
+
+  context->nativeScheduleCoordinatorYielded = true;
+  wait();
+  // A call that would pass its cuts unasked asks at them instead.
+  EXPECT_EQ(design.yield, uint32_t{TALOS_RT_RUNTIME_YIELD_ALLOWED});
+  EXPECT_EQ(talos_rt_v1_scheduler_runtime_work_pending(
+                context, TALOS_RT_REGION_INACTIVE),
+            0u);
+  ASSERT_EQ(cut(), uint32_t{TALOS_RT_RUNTIME_WORK_PUBLISH});
+  commit(false);
+  EXPECT_FALSE(latch->triggered);
+  commit(true);
+  EXPECT_TRUE(latch->triggered);
+  latch->triggered = false;
+  commit(true);
+  EXPECT_FALSE(latch->triggered);
+  // A later NBA round of the slot. The change since the last barrier was
+  // published where it was made, and is not part of this one.
+  value[0] = 0;
+  ASSERT_EQ(cut(), uint32_t{TALOS_RT_RUNTIME_WORK_PUBLISH});
+  commit(false);
+  EXPECT_FALSE(latch->triggered);
+  commit(true);
+  EXPECT_TRUE(latch->triggered);
+
+  // Merged updates that end at the old value still changed it (4.6, 9.4.2):
+  // the wait learns of both changes once they have committed.
+  latch->triggered = false;
+  value[0] = 0;
+  talos_rt_generated_nba_accumulator_256 staged{};
+  staged.transient[0] = 1;
+  root.generated_accumulator = &staged;
+  ASSERT_EQ(cut(), uint32_t{TALOS_RT_RUNTIME_WORK_PUBLISH});
+  commit(false);
+  EXPECT_FALSE(latch->triggered);
+  staged.transient[0] = 0;
+  commit(false);
+  EXPECT_TRUE(latch->triggered);
+  latch->triggered = false;
+  commit(false);
+  EXPECT_FALSE(latch->triggered);
+  root.generated_accumulator = nullptr;
+
+  // Between two records of the generated queue only the bits that the first
+  // one wrote are compared, so that a late wait costs nothing per record of a
+  // large memory (4.6).
+  talos_rt_static_nba_site site{};
+  site.site = 7;
+  context->nativeScheduleNBASites = &site;
+  context->nativeScheduleNBASiteCount = 1;
+  talos::runtime::EvalNBARecord records[] = {{7, 5, 1, 0}, {7, 0, 1, 0}};
+  talos::runtime::EvalNBAQueue queue;
+  queue.data = records;
+  queue.size = queue.capacity = 2;
+  context->nativeEvalNBAQueues.push_back(&queue);
+  latch->triggered = false;
+  value[0] = 0;
+  ASSERT_EQ(cut(), uint32_t{TALOS_RT_RUNTIME_WORK_PUBLISH});
+  value[0] = 2;
+  EXPECT_EQ(talos_rt_v1_scheduler_publish_nba_commit(context, 1), TALOS_RT_OK);
+  EXPECT_FALSE(latch->triggered);
+  EXPECT_EQ(talos_rt_v1_scheduler_publish_nba_commit(context, 2), TALOS_RT_OK);
+  EXPECT_TRUE(latch->triggered);
+  context->nativeEvalNBAQueues.clear();
+  context->nativeScheduleNBASites = nullptr;
+  context->nativeScheduleNBASiteCount = 0;
+
+  // The next slot commits as usual, unasked.
+  latch->triggered = false;
+  ++context->schedulerTime;
+  EXPECT_EQ(cut(), 0u);
+  EXPECT_EQ(design.yield, uint32_t{TALOS_RT_RUNTIME_YIELD_COMMIT});
+  commit(false);
+  commit(true);
+  EXPECT_FALSE(latch->triggered);
+
+  {
+    ContextMutexLock lock(context);
+    talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 77, true);
+  }
+  context->designPollCandidates.clear();
+  context->nativeScheduleCoordinatorYielded = false;
+  context->nativeScheduleNBARoots = nullptr;
+  context->nativeScheduleNBARootCount = 0;
+  design.plan.nba_roots = nullptr;
+  design.plan.nba_root_count = 0;
+  design.plan.state_bit_count = 0;
+  design.plan.state_value = design.plan.state_unknown = nullptr;
+}
+
 // Runtime work that follows the NBA region (a Reactive program process) makes
 // the coordinator yield too, since the query cannot tell regions apart. The
 // runtime then finds its Active and Inactive regions empty, has run nothing

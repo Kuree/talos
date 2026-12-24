@@ -129,6 +129,17 @@ uint64_t NativeEvalPlanBuilder::atomicOrderedWidth(uint32_t root,
   return observed ? width : 0;
 }
 
+bool NativeEvalPlanBuilder::needsPublishingNBACommit() {
+  if (vpi.allowsRead())
+    return true;
+  // The barrier of a shared calendar is the runtime's, which publishes.
+  return !schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
+         llvm::any_of(nbaRoots, [&](const talos_rt_static_nba_root &root) {
+           return staticFanoutPlan.runtimeTransitionStates.contains(
+               root.static_state);
+         });
+}
+
 void NativeEvalPlanBuilder::adoptResolvedPlan() {
   nbaRoots = staticNBAPlan.roots;
   nbaSites = staticNBAPlan.sites;
@@ -553,6 +564,10 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
                          ::talos::schedule::Field::EvalPostponedObservers>(
                          module)
                          ? TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS
+                         : 0) |
+                    (needsPublishingNBACommit() &&
+                             module.lookupSymbol(evalRuntimeYieldName)
+                         ? TALOS_RT_NATIVE_SCHEDULE_PUBLISHING_NBA
                          : 0) |
                     TALOS_RT_NATIVE_SCHEDULE_EVAL),
             NativeSchedulePlanField::Flags);

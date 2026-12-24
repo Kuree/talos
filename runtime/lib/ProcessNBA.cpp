@@ -841,6 +841,9 @@ bool vpiNBACaptureHasStagingUnlocked(const talos_rt_context *context) {
 
 void clearVPINBACaptureUnlocked(talos_rt_context *context) {
   releaseNBAsHeldBehindGeneratedStagingUnlocked(context);
+  if (nbaWaitRootsCurrent(context))
+    return;
+  context->nbaWaitRoots.clear();
   // A call armed from COMMIT passes its remaining cuts as before.
   const auto *plan = context->nativeSchedulePlan;
   if ((context->vpiNBACapture & kVPINBACaptureNoYield) && plan &&
@@ -862,6 +865,257 @@ void armCaptureYieldWordUnlocked(talos_rt_context *context) {
   else
     return;
   word = TALOS_RT_RUNTIME_YIELD_ALLOWED;
+}
+
+/// Whoever commits a staged update publishes it to every wait that began after
+/// the staging (IEEE 1800-2023 9.4.2, 10.4.2). The runtime's commits do. A
+/// coordinator with its own calendar runs only while no wait of the runtime
+/// reads what it writes, so that only a wait that begins in the middle of its
+/// slot can miss one of its commits.
+void talos_rt_await_nba_root_unlocked(talos_rt_context *context,
+                                      uint64_t handle, uint64_t width) {
+  uint32_t state = 0;
+  int64_t offset = 0;
+  if (!decodeNativeStatic(handle, state, offset))
+    return;
+  const uint32_t root = StaticNBARootLookup{context, state}.find();
+  if (root == UINT32_MAX)
+    return;
+  auto &roots = context->nbaWaitRoots;
+  if (context->nbaWaitTime != context->schedulerTime) {
+    roots.clear();
+    context->nbaWaitTime = context->schedulerTime;
+  }
+  const uint64_t size = context->nativeScheduleNBARoots[root].bit_width;
+  const uint64_t low = offset < 0 ? 0 : std::min<uint64_t>(offset, size);
+  const uint64_t high = offset < 0 ? size : low + std::min(width, size - low);
+  if (low == high)
+    return;
+  TALOS_RT_TRY { roots.push_back({root, low, high, {}, {}}); }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+    return;
+  }
+  context->vpiNBACapture |= kVPINBACapturePending;
+  context->vpiNBACaptureTime = context->schedulerTime;
+  armCaptureYieldWordUnlocked(context);
+}
+
+/// The words of the bits [low, high) of `root` in the generated planes: their
+/// value, then their X/Z bits.
+static bool readNBARootWords(const talos_rt_context *context, uint32_t root,
+                             uint64_t low, uint64_t high, uint64_t *out) {
+  const auto *plan = context->nativeSchedulePlan;
+  const auto &entry = context->nativeScheduleNBARoots[root];
+  const auto *state = findNativeStaticState(context, entry.static_state);
+  if (!state || state->bitWidth != entry.bit_width ||
+      state->bitOffset > plan->state_bit_count ||
+      entry.bit_width > plan->state_bit_count - state->bitOffset ||
+      high > entry.bit_width)
+    return false;
+  const uint64_t words = (high - low + 63) / 64;
+  for (uint64_t word = 0; word != words; ++word) {
+    const uint64_t from = low + word * 64;
+    const uint64_t width = std::min<uint64_t>(64, high - from);
+    const uint64_t at = state->bitOffset + from;
+    out[word] = loadPackedBytes(plan->state_value, at, width);
+    out[words + word] =
+        plan->state_unknown ? loadPackedBytes(plan->state_unknown, at, width)
+                            : 0;
+  }
+  return true;
+}
+
+/// The bits of `root` that merged staged updates changed and changed back, or
+/// null if there are none. The commit clears them.
+static const uint64_t *stagedNBAFlips(const talos_rt_context *context,
+                                      const talos_rt_static_nba_root &root) {
+  if (const talos_rt_generated_nba_slot *bank = wholeChangeBank(root))
+    return *bank->valid == TALOS_RT_NBA_WHOLE_REWRITTEN ? bank->transition
+                                                        : nullptr;
+  if (!root.generated_accumulator ||
+      root.bit_width > TALOS_RT_GENERATED_NBA_MAX_BITS)
+    return nullptr;
+  const uint64_t *flips =
+      GeneratedNBAStorage(root.generated_accumulator, context->twoState())
+          .transient;
+  const bool any = std::any_of(flips, flips + (root.bit_width + 63) / 64,
+                               [](uint64_t word) { return word != 0; });
+  return any ? flips : nullptr;
+}
+
+void snapshotNBAWaitRootsUnlocked(talos_rt_context *context) {
+  if (!nbaWaitRootsCurrent(context))
+    return;
+  TALOS_RT_TRY {
+    auto &ranges = context->nbaWaitRoots;
+    for (auto &range : ranges)
+      range.low &= ~uint64_t{63};
+    std::sort(ranges.begin(), ranges.end(), [](const auto &a, const auto &b) {
+      return std::tie(a.root, a.low) < std::tie(b.root, b.low);
+    });
+    auto last = ranges.begin();
+    for (auto range = last + 1; range != ranges.end(); ++range) {
+      if (range->root == last->root && range->low <= last->high)
+        last->high = std::max(last->high, range->high);
+      else if (++last != range)
+        *last = std::move(*range);
+    }
+    ranges.erase(last + 1, ranges.end());
+    for (auto &range : ranges) {
+      const auto &root = context->nativeScheduleNBARoots[range.root];
+      const uint64_t words = (range.high - range.low + 63) / 64;
+      range.before.resize(2 * words);
+      range.flipped.assign(words, 0);
+      if (const uint64_t *flips = stagedNBAFlips(context, root))
+        std::copy_n(flips + range.low / 64, words, range.flipped.begin());
+      if (!readNBARootWords(context, range.root, range.low, range.high,
+                            range.before.data()))
+        context->schedulerStatus = TALOS_RT_LAYOUT_MISMATCH;
+    }
+    context->nbaWaitRecord = 0;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+  }
+}
+
+/// Publishes the changes of the words [first, last) of `range` since the last
+/// publication.
+static talos_rt_status
+publishNBAWaitWordsUnlocked(talos_rt_context *context,
+                            talos_rt_context::NBAWaitRange &range,
+                            uint64_t first, uint64_t last) {
+  const auto &root = context->nativeScheduleNBARoots[range.root];
+  const uint64_t rangeWords = range.before.size() / 2, words = last - first;
+  const uint64_t low = range.low + first * 64;
+  const uint64_t high = std::min(range.high, range.low + last * 64);
+  std::vector<uint64_t> after(2 * words), before(2 * words);
+  if (!readNBARootWords(context, range.root, low, high, after.data()))
+    return TALOS_RT_LAYOUT_MISMATCH;
+  std::copy_n(range.before.begin() + first, words, before.begin());
+  std::copy_n(range.before.begin() + rangeWords + first, words,
+              before.begin() + words);
+  // Where the merged updates have committed, a bit that is as before but
+  // changed in between is published as both of its changes (4.6, 9.4.2).
+  std::vector<uint64_t> between = before;
+  if (!stagedNBAFlips(context, root))
+    for (size_t word = 0; word != words; ++word)
+      between[word] ^= std::exchange(range.flipped[first + word], 0) &
+                       ~((after[word] ^ before[word]) |
+                         (after[words + word] ^ before[words + word]));
+  if (after == before && between == before)
+    return TALOS_RT_OK;
+  // A runtime copy of the planes takes the update before a computed wait
+  // reads it.
+  const auto *plan = context->nativeSchedulePlan;
+  const uint64_t at =
+      findNativeStaticState(context, root.static_state)->bitOffset + low;
+  if (context->execution &&
+      at + (high - low) <= context->execution->state_bit_count)
+    refreshCleanStateRangeUnlocked(context, plan->state_value,
+                                   plan->state_unknown, at, high - low);
+  auto publish = [&](const std::vector<uint64_t> &from,
+                     const std::vector<uint64_t> &to) {
+    auto bytes = [](const uint64_t *data) {
+      return reinterpret_cast<const uint8_t *>(data);
+    };
+    if (from != to && context->schedulerStatus == TALOS_RT_OK)
+      talos_rt_v1_scheduler_wide_transition_projected(
+          context, UINT32_MAX,
+          talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC,
+                                        root.static_state,
+                                        static_cast<int64_t>(low)),
+          high - low, bytes(from.data()), bytes(from.data() + words),
+          bytes(to.data()), bytes(to.data() + words));
+  };
+  publish(before, between);
+  publish(between, after);
+  std::copy_n(after.begin(), words, range.before.begin() + first);
+  std::copy_n(after.begin() + words, words,
+              range.before.begin() + rangeWords + first);
+  return context->schedulerStatus;
+}
+
+/// The NBA root of a record of the generated queue, UINT32_MAX if unknown.
+static uint32_t findNBARecordRoot(const talos_rt_context *context,
+                                  uint64_t recordSite) {
+  const uint64_t site = recordSite & ((uint64_t{1} << 48) - 1);
+  const auto *begin = context->nativeScheduleNBASites;
+  const auto *end = begin + context->nativeScheduleNBASiteCount;
+  const auto *found =
+      std::lower_bound(begin, end, site, [](const auto &entry, uint64_t id) {
+        return entry.site < id;
+      });
+  return found != end && found->site == site &&
+                 found->root < context->nativeScheduleNBARootCount
+             ? found->root
+             : UINT32_MAX;
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_scheduler_publish_nba_commit(talos_rt_context *context,
+                                         uint32_t next) {
+  if (!context)
+    return TALOS_RT_INVALID_ARGUMENT;
+  ContextMutexLock lock(context);
+  if (!nbaWaitRootsCurrent(context))
+    return context->schedulerStatus;
+  TALOS_RT_TRY {
+    // A publication latches wakes and runs no process, so no wait begins here.
+    auto &ranges = context->nbaWaitRoots;
+    const uint32_t record =
+        std::exchange(context->nbaWaitRecord,
+                      next == UINT32_MAX ? context->nbaWaitRecord : next);
+    // Within the queue only the assignment of the records [record, next) can
+    // have changed a value: compare its destination, or an upper bound of it
+    // where the record does not tell the width (a packed wide payload).
+    if (next != UINT32_MAX && record < next &&
+        context->nativeEvalNBAQueues.size() == 1 &&
+        next <= context->nativeEvalNBAQueues.front()->capacity) {
+      const auto &staged = context->nativeEvalNBAQueues.front()->data[record];
+      const uint32_t root = findNBARecordRoot(context, staged.site);
+      if (root != UINT32_MAX) {
+        const uint64_t size = context->nativeScheduleNBARoots[root].bit_width;
+        const int64_t offset = static_cast<int64_t>(staged.offset);
+        uint64_t words = next - record;
+        if (talos::runtime::isPackedWideNBASite(staged.site))
+          words = 2 * words - 1;
+        if (offset >= static_cast<int64_t>(size) ||
+            offset <= -static_cast<int64_t>(words * 64))
+          return context->schedulerStatus;
+        const uint64_t low = std::max<int64_t>(offset, 0);
+        const uint64_t high = std::min<uint64_t>(offset + words * 64, size);
+        auto range =
+            std::lower_bound(ranges.begin(), ranges.end(), std::pair{root, low},
+                             [](const auto &range, const auto &begin) {
+                               return std::tie(range.root, range.high) <=
+                                      std::tie(begin.first, begin.second);
+                             });
+        for (;
+             range != ranges.end() && range->root == root && range->low < high;
+             ++range) {
+          if (range->before.empty())
+            continue;
+          const uint64_t from = std::max(low, range->low) - range->low;
+          const uint64_t to = std::min(high, range->high) - range->low;
+          if (talos_rt_status status = publishNBAWaitWordsUnlocked(
+                  context, *range, from / 64, (to + 63) / 64);
+              status != TALOS_RT_OK)
+            return status;
+        }
+        return context->schedulerStatus;
+      }
+    }
+    for (auto &range : ranges)
+      if (!range.before.empty())
+        if (talos_rt_status status = publishNBAWaitWordsUnlocked(
+                context, range, 0, range.before.size() / 2);
+            status != TALOS_RT_OK)
+          return status;
+    return context->schedulerStatus;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
 }
 
 void talos_rt_context::indexGenericNBAEnqueue() {

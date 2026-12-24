@@ -1763,6 +1763,8 @@ ABI_FUNCTION(talos_rt_v1_scheduler_handoff_pending,
 ABI_FUNCTION(talos_rt_v1_scheduler_runtime_work_pending,
              uint32_t (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_vpi_capture_nba_commit,
+             talos_rt_status (*)(talos_rt_context *, uint32_t, uint32_t));
+ABI_FUNCTION(talos_rt_v1_scheduler_publish_nba_commit,
              talos_rt_status (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_queue_aot_checkpoint,
              talos_rt_status (*)(talos_rt_context *, uint32_t, uint32_t,

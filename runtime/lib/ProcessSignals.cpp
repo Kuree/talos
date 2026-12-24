@@ -1719,6 +1719,17 @@ void talos_rt_unpark_signal_wait_unlocked(
   }
 }
 
+void talos_rt_signal_wait_begins_unlocked(talos_rt_context *context,
+                                          const talos_rt_wait_record_v1 *wait) {
+  if (!waitMayMissGeneratedNBA(context)) [[likely]]
+    return;
+  const talos_rt_wait_entry_v1 *entries = waitEntries(wait);
+  for (uint32_t index = 0; index != wait->count; ++index)
+    if (entries[index].reserved != TALOS_RT_WAIT_WIDTH_MANAGED)
+      talos_rt_await_nba_root_unlocked(context, entries[index].stable_id,
+                                       entries[index].reserved);
+}
+
 bool talos_rt_register_signal_wait_unlocked(
     talos_rt_context *context, const talos_rt_wait_record_v1 *wait,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,
@@ -1740,6 +1751,7 @@ bool talos_rt_register_signal_wait_unlocked(
   if (wait->kind != TALOS_RT_SUSPEND_CHANGE &&
       wait->kind != TALOS_RT_SUSPEND_EDGE)
     return true;
+  talos_rt_signal_wait_begins_unlocked(context, wait);
   uint32_t behaviorFlags =
       wait->flags &
       ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
@@ -2157,6 +2169,9 @@ bool talos_rt_register_computed_signal_wait_unlocked(
         context->preponedSlotHooks |= kPreponedObserverSlotHook;
       if (dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL)
         continue;
+      if (waitMayMissGeneratedNBA(context)) [[unlikely]]
+        talos_rt_await_nba_root_unlocked(context, dependency.stable_id,
+                                         dependency.width);
       if (!appendSignalSubscriptionUnlocked(
               context, dependency.stable_id, dependency.width,
               TALOS_RT_WAIT_EDGE_NONE,

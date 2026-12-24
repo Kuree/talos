@@ -2332,7 +2332,8 @@ LogicalResult NativeEvalPlanBuilder::planCoordinatorAndEmitDispatch() {
       hasDynamicNBASlots,    hasOrderedNBA};
   coordinatorPlan.firstDeferredBit = firstDeferredBit;
   coordinatorPlan.handoffPredecessorMasks = handoffPredecessorMasks;
-  coordinatorPlan.publishingNBACommit = vpi.allowsRead();
+  coordinatorPlan.publishingNBACommit = needsPublishingNBACommit();
+  coordinatorPlan.publishesToVPI = vpi.allowsRead();
   SmallVector<SmallVector<uint32_t>> ownerGuardInputs;
   SmallVector<APInt> ownerFineIngress;
   SmallVector<talos_rt_native_owner_root> ownerRoots;

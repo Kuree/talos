@@ -9406,6 +9406,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                 context, wait, task.signalSubscriptions, task.signalLatch,
                 task.id, true))
           finalizeStatus = context->schedulerStatus;
+        if (sameSignalWait)
+          talos_rt_signal_wait_begins_unlocked(context, wait);
         if (signalWait && task.signalLatch)
           task.signalLatch->armed = true;
         // Without a live child, a wait fork does not suspend the process

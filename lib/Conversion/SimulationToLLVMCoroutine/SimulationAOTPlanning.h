@@ -440,9 +440,12 @@ struct NativeEvalCoordinatorPlan {
   // independent. These exact source actor dependencies and clock ingress bits
   // retain the original fine activations when a whole owner is fractured.
   bool writableVPI = false;
-  /// A VPI value-change watch can begin mid-slot (--vpi=read or full): the NBA
-  /// cut can select the publishing barrier (staticNBACommitPublishingName).
+  /// A VPI value-change watch (--vpi=read or full) or a wait of the runtime
+  /// can begin mid-slot: the NBA cut can select the publishing barrier
+  /// (staticNBACommitPublishingName).
   bool publishingNBACommit = false;
+  /// That barrier also captures for VPI value-change watches.
+  bool publishesToVPI = false;
   bool guardSubscriberActors = false;
   bool cacheReadOwnerGuard = false;
   mlir::ArrayRef<llvm::SmallVector<uint32_t>> ownerGuardInputs{};

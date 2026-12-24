@@ -126,7 +126,8 @@ module attributes {
 // READ-NEXT: llvm.cond_br %[[DONE]], ^[[FINAL:bb[0-9]+]], ^[[JOIN:bb[0-9]+]](%[[STATUS]] : i32)
 // READ: ^[[FINAL]]:
 // READ-NEXT: %[[LAST:.*]] = llvm.mlir.constant(1 : i32) : i32
-// READ-NEXT: %[[CAPTURED:.*]] = llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[LAST]]) : (!llvm.ptr, i32) -> i32
+// READ-NEXT: %[[NONEXT:.*]] = llvm.mlir.constant(-1 : i32) : i32
+// READ-NEXT: %[[CAPTURED:.*]] = llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[LAST]], %[[NONEXT]]) : (!llvm.ptr, i32, i32) -> i32
 // READ-NEXT: llvm.br ^[[JOIN]](%[[CAPTURED]] : i32)
 
 // The barrier itself captures nothing.
@@ -140,7 +141,7 @@ module attributes {
 // READ-SAME: passthrough = ["noinline", "cold"]
 // READ: %[[SIZE:.*]] = llvm.getelementptr %{{.*}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i32, i32, i32)>
 // READ-NEXT: %[[BEFORE:.*]] = llvm.mlir.constant(0 : i32) : i32
-// READ-NEXT: %[[CAPTURE:.*]] = llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[BEFORE]]) : (!llvm.ptr, i32) -> i32
+// READ-NEXT: %[[CAPTURE:.*]] = llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[BEFORE]], %{{.*}}) : (!llvm.ptr, i32, i32) -> i32
 // READ-NEXT: %[[CLEAN:.*]] = llvm.mlir.constant(0 : i32) : i32
 // READ-NEXT: %[[KEEP:.*]] = llvm.icmp "eq" %[[CAPTURE]], %[[CLEAN]] : i32
 // READ-NEXT: llvm.cond_br %[[KEEP]], ^[[LOAD:bb[0-9]+]], ^[[STOP:bb[0-9]+]]

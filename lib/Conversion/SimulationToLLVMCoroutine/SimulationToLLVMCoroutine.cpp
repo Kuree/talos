@@ -4607,7 +4607,8 @@ static Block *guardNBAChunkBoundary(OpBuilder &builder, LLVM::LoadOp size,
 }
 
 /// Only the publishing copy captures changes between assignments (38.36.1,
-/// lrm-2023.txt:74042-74048). Remove the markers before cloning other variants.
+/// lrm-2023.txt:74042-74048; 4.6(b), 9.4.2). Remove the markers before cloning
+/// other variants.
 static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
   auto source =
       module.lookupSymbol<LLVM::LLVMFuncOp>(detail::staticNBACommitName);
@@ -4624,8 +4625,9 @@ static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
     publishing->setAttr("passthrough",
                         builder.getArrayAttr({builder.getStringAttr("noinline"),
                                               builder.getStringAttr("cold")}));
-    LLVM::LLVMFuncOp capture = declareNativeRuntime(
-        module, NativeRuntimeEntry::VpiCaptureNbaCommit);
+    // The coordinator's capture after the barrier has declared its entry.
+    bool toVPI = bool(module.lookupSymbol(getNativeRuntimeSymbol(
+        NativeRuntimeEntry::VpiCaptureNbaCommit)));
     Value context = publishing.getBody().front().getArgument(1);
     SmallVector<LLVM::LoadOp> boundaries;
     publishing.walk([&](LLVM::LoadOp load) {
@@ -4639,6 +4641,12 @@ static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
     for (LLVM::LoadOp boundary : boundaries) {
       Location location = boundary->getLoc();
       Block *before = boundary->getBlock();
+      // The head of the queue's loop carries the index of the next record. A
+      // fixed latch has none.
+      Value next;
+      if (!before->isEntryBlock() && before->getNumArguments() == 1 &&
+          before->getArgument(0).getType() == i32)
+        next = before->getArgument(0);
       bool chunked = bool(
           schedule::remove<schedule::Field::EvalNbaChunkBoundary>(boundary));
       Block *rest = before->splitBlock(chunked ? boundary->getNextNode()
@@ -4648,12 +4656,8 @@ static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
       auto *failed = new Block;
       publishing.getBody().getBlocks().insert(Region::iterator(rest), failed);
       builder.setInsertionPointToEnd(before);
-      Value status =
-          LLVM::CallOp::create(
-              builder, location, capture,
-              ValueRange{context,
-                         detail::llvmConstant(builder, location, i32, 0)})
-              .getResult();
+      Value status = detail::emitNBACommitCapture(
+          builder, location, module, context, toVPI, /*last=*/false, next);
       Value ok = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, status,
           detail::llvmConstant(builder, location, i32, TALOS_RT_OK));

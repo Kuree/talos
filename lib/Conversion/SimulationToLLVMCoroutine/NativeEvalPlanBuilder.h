@@ -356,6 +356,13 @@ private:
   llvm::ArrayRef<uint32_t> fanoutIndicesOf(uint64_t state);
   uint64_t atomicOrderedWidth(uint32_t root, uint64_t width);
 
+  // Whether an observer of the runtime can begin to watch an NBA root in the
+  // middle of a slot, after the coordinator's owners staged updates of it: a
+  // VPI value-change watch, or, where the coordinator commits its staging
+  // itself, a wait that the runtime owns. The coordinator then also has the
+  // publishing barrier (staticNBACommitPublishingName).
+  bool needsPublishingNBACommit();
+
   // The ordered NBA roots with their change banks and FIFO words, and the
   // startup roots.
   llvm::SmallDenseSet<uint32_t, 8> orderedNBARoots;

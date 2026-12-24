@@ -201,7 +201,7 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
     LLVM::ReturnOp::create(builder, location, error);
     builder.setInsertionPointToStart(head);
     Value count = evalNBAQueueSize(builder, location);
-    if (vpi.allowsRead()) {
+    if (needsPublishingNBACommit()) {
       bool chunked = llvm::any_of(dynamicEvalNBAs, [](const auto &entry) {
         return entry.queued && !entry.atomicWidth &&
                (entry.site & evalNBAChunkTag);
@@ -344,6 +344,7 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
 
 LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
   llvm::SmallPtrSet<Block *, 32> emittedCommitCases;
+  const bool publishes = needsPublishingNBACommit();
   for (const DynamicEvalNBA &entry : dynamicEvalNBAs) {
     if (entry.atomicWidth)
       continue;
@@ -411,7 +412,7 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
       // The latches of a wide site are consecutive and share one valid
       // condition. Only its first latch starts an assignment (4.9.4,
       // lrm-2023.txt:3924-3929).
-      if (vpi.allowsRead() && !(entry.site & evalNBAChunkMask))
+      if (publishes && !(entry.site & evalNBAChunkMask))
         ::talos::schedule::set<::talos::schedule::Field::EvalNbaRecordBoundary>(
             valid, builder.getUnitAttr());
       active =

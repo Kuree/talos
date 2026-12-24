@@ -4123,6 +4123,25 @@ struct talos_rt_context {
   // Whether a static root belongs to a root of that capture. Set by VPI when
   // it arms one, so the scheduler links no VPI code for it.
   bool (*vpiNBAHandoffRoot)(const talos_rt_context *, uint32_t) = nullptr;
+  // The bits [low, high) of NBA roots for which a wait of the runtime began in
+  // time slot nbaWaitTime while generated code could hold staged updates of
+  // them. The commit in generated code wakes only generated readers, so that
+  // these updates also select the publishing barrier: it compares the bits with
+  // `before`, their value and unknown words at the NBA cut, and publishes the
+  // difference (talos_rt_v1_scheduler_publish_nba_commit).
+  // Merged updates of a root keep in `flipped` the bits that changed and
+  // changed back. From the cut on, `low` is a multiple of 64 and the ranges are
+  // sorted and disjoint.
+  struct NBAWaitRange {
+    uint32_t root = 0;
+    uint64_t low = 0, high = 0;
+    std::vector<uint64_t> before;
+    std::vector<uint64_t> flipped;
+  };
+  std::vector<NBAWaitRange> nbaWaitRoots;
+  // The first record of the generated queue not published yet.
+  uint32_t nbaWaitRecord = 0;
+  uint64_t nbaWaitTime = 0;
   // The generated --vpi=full gate site, function and exposure tables
   // (talos_rt_v1_vpi_bind_gate_sites), owned by the generated module, and
   // the delays VPI gave those gates and the code moved to bytecode (null
@@ -6093,8 +6112,35 @@ inline bool nbaHeldBehindGeneratedStaging(const talos_rt_context *context,
 bool vpiNBACaptureHasStagingUnlocked(const talos_rt_context *context);
 // Ends the hold: the coordinator's staging committed, or it holds none.
 void releaseNBAsHeldBehindGeneratedStagingUnlocked(talos_rt_context *context);
+// Whether a wait of the runtime that begins now can miss an update which
+// generated code has staged and will commit itself.
+inline bool waitMayMissGeneratedNBA(const talos_rt_context *context) {
+  return context->nativeSchedulePlan &&
+         (context->nativeSchedulePlan->flags &
+          TALOS_RT_NATIVE_SCHEDULE_PUBLISHING_NBA) &&
+         (context->nativeScheduleRunActive ||
+          context->nativeScheduleCoordinatorRunning ||
+          context->nativeScheduleCoordinatorYielded);
+}
+// Makes the commits of the `width` bits at `handle`, if they are in a static
+// NBA root, publish to the runtime's waits until the end of the time slot.
+void talos_rt_await_nba_root_unlocked(talos_rt_context *context,
+                                      uint64_t handle, uint64_t width);
+// A process suspends on the direct signal wait `wait`, whether it registers
+// the wait or finds it registered.
+void talos_rt_signal_wait_begins_unlocked(talos_rt_context *context,
+                                          const talos_rt_wait_record_v1 *wait);
+// Whether a wait of the runtime needs the publishing barrier in this slot.
+inline bool nbaWaitRootsCurrent(const talos_rt_context *context) {
+  return !context->nbaWaitRoots.empty() &&
+         context->nbaWaitTime == context->schedulerTime;
+}
+// Reads the planes of the waited roots (talos_rt_context::nbaWaitRoots) before
+// a publishing barrier commits. A failure sets the scheduler status.
+void snapshotNBAWaitRootsUnlocked(talos_rt_context *context);
 // Ends the capture of a time slot (talos_rt_context::vpiNBACapture), with any
-// hold.
+// hold. Waits of the runtime in the current slot keep the capture: a later NBA
+// round of the slot can still hold updates for them.
 void clearVPINBACaptureUnlocked(talos_rt_context *context);
 talos_rt_status talos_rt_vpi_enter_time_slot_unlocked(talos_rt_context *);
 // talos_rt_context::postponedSlotHooks: something is selected for a value

@@ -1963,8 +1963,10 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
                 scheduled.signalLatch, scheduled.token, false)) {
           return context->schedulerStatus;
         }
-        if (sameSignalWait)
+        if (sameSignalWait) {
           unparkSignalWait(context, scheduled);
+          talos_rt_signal_wait_begins_unlocked(context, wait);
+        }
         // Registration storage may be reused, but encountering the event
         // control arms a new wait. The latch was disarmed while this body ran.
         if (scheduled.signalLatch)
