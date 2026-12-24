@@ -180,7 +180,9 @@ private:
   llvm::DenseMap<std::pair<Operation *, unsigned>, int> atomIds;
   SmallVector<int> asyncAtoms;
   std::vector<int> callBodies;
-  llvm::DenseMap<int, bool> matchableRegexes, intersections, holding;
+  llvm::DenseMap<int, bool> matchableRegexes, intersections;
+  // Per value of isDecided.
+  llvm::DenseMap<int, bool> decidedFalse, decidedTrue;
   llvm::DenseMap<int, int> satisfiedDerivatives;
   unsigned matchSearch = kMaxMatchSearch;
   unsigned work = kMaxWork;
@@ -867,63 +869,108 @@ private:
   }
 
   /// F.5.3.2: whether `formula` holds strongly, whatever letters follow.
-  bool holds(int formula) {
-    if (isTrue(formula))
-      return true;
-    auto known = holding.find(formula);
-    if (known != holding.end())
+  bool holds(int formula) { return isDecided(formula, true); }
+  /// F.5.3.2: whether `formula` fails, whatever letters follow.
+  bool fails(int formula) { return isDecided(formula, false); }
+
+  /// Whether `formula` has the result `value` whatever letters follow: true if
+  /// it holds over letters that satisfy no Boolean expression, and false if it
+  /// does not hold over letters that satisfy each one.
+  bool isDecided(int formula, bool value) {
+    if (isTrue(formula) || isFalse(formula))
+      return isTrue(formula) == value;
+    // The recursion can grow the map.
+    auto &decided = value ? decidedTrue : decidedFalse;
+    auto known = decided.find(formula);
+    if (known != decided.end())
       return known->second;
     const Formula &f = formulas[formula];
-    auto operandHolds = [&](int operand) { return holds(operand); };
+    auto both = [&](int left, int right) {
+      return isDecided(left, value) && isDecided(right, value);
+    };
+    auto either = [&](int left, int right) {
+      return isDecided(left, value) || isDecided(right, value);
+    };
+    auto operandDecided = [&](int operand) {
+      return isDecided(operand, value);
+    };
     bool result = false;
     switch (f.kind) {
-    case FK::Trigger:
     case FK::Abort:
-      result = holds(f.b);
+      result = isDecided(f.b, value);
+      break;
+    case FK::Trigger:
+      // Its antecedent may never match.
+      result = value && holds(f.b);
       break;
     case FK::Next:
     case FK::Await:
     case FK::Always:
     case FK::SEventually:
     case FK::Vacuous:
-      result = holds(f.a);
+      result = isDecided(f.a, value);
+      break;
+    case FK::Not:
+      result = isDecided(f.a, !value);
       break;
     case FK::And:
-      result = llvm::all_of(f.operands, operandHolds);
+      result = value ? llvm::all_of(f.operands, operandDecided)
+                     : llvm::any_of(f.operands, operandDecided);
       break;
     case FK::Or:
-      result = llvm::any_of(f.operands, operandHolds);
+      result = value ? llvm::any_of(f.operands, operandDecided)
+                     : llvm::all_of(f.operands, operandDecided);
       break;
     case FK::Implies:
-      result = holds(f.b);
+      result = value ? fails(f.a) || holds(f.b) : holds(f.a) && fails(f.b);
       break;
     case FK::Iff:
-      result = holds(f.a) && holds(f.b);
+      result = value ? (holds(f.a) && holds(f.b)) || (fails(f.a) && fails(f.b))
+                     : (holds(f.a) && fails(f.b)) || (fails(f.a) && holds(f.b));
       break;
     case FK::If:
-      result = holds(f.b) && holds(f.c);
+      result = value && both(f.b, f.c);
       break;
     case FK::Until: {
+      // With an endless word of one letter, until_with needs both operands
+      // once and a weak operator can hold by its left operand alone.
       bool strong = (f.c & 1) != 0, with = (f.c & 2) != 0;
-      result = with ? holds(f.a) && (!strong || holds(f.b))
-                    : holds(f.b) || (!strong && holds(f.a));
+      if (!strong)
+        result = with    ? isDecided(f.a, value)
+                 : value ? either(f.a, f.b)
+                         : both(f.a, f.b);
+      else if (with)
+        result = value ? both(f.a, f.b) : either(f.a, f.b);
+      else
+        result = isDecided(f.b, value);
       break;
     }
     case FK::Chain: {
-      result = holds(f.a);
+      result = isDecided(f.a, value);
       for (size_t i = f.operands.size(); i != 0; i -= 2) {
-        if (f.operands[i - 2] == LinkAnd)
-          result = result && holds(f.operands[i - 1]);
-        else if (f.operands[i - 2] == LinkOr)
-          result = result || holds(f.operands[i - 1]);
+        int link = f.operands[i - 2], operand = f.operands[i - 1];
+        if (link == LinkCount)
+          continue;
+        result = (link == LinkAnd) == value
+                     ? result && isDecided(operand, value)
+                     : result || isDecided(operand, value);
       }
       break;
     }
     default:
       break;
     }
-    holding[formula] = result;
+    decided[formula] = result;
     return result;
+  }
+
+  /// The result of an abort property whose condition holds (16.12.14). By
+  /// F.5.3.1, the abort takes the letters from here on for ones that satisfy
+  /// each Boolean expression for an accept and none for a reject, so an operand
+  /// that is decided whatever they are keeps its result.
+  int abortResult(int part, int flags) {
+    bool accept = (flags & 1) != 0;
+    return (accept ? !fails(part) : holds(part)) ? vacuous : vacuousFail;
   }
 
   /// F.5.3.1: an attempt that holds strongly has passed, so that no abort or
@@ -1074,7 +1121,7 @@ private:
     case FK::Abort: {
       // 16.12.14: the abort condition decides the property as soon as it holds.
       if (letter[f.a])
-        return (f.c & 1) != 0 ? vacuous : vacuousFail;
+        return abortResult(f.b, f.c);
       return fAbort(f.a, step(f.b, letter), f.c);
     }
     case FK::Call:
@@ -1112,7 +1159,7 @@ private:
       return fVacuous(fire(f.a, letter));
     case FK::Abort: {
       if ((f.c & 2) != 0 && letter[f.a])
-        return (f.c & 1) != 0 ? vacuous : vacuousFail;
+        return abortResult(f.b, f.c);
       return fAbort(f.a, fire(f.b, letter), f.c);
     }
     case FK::Chain:
