@@ -714,9 +714,9 @@ LogicalResult lowerPackedSimulationOperations(
         // inferred from a partially converted operation (LRM 11.5.1).
         std::unique_ptr<analysis::NativeWordRangeAnalysis> sliceRanges;
         function.walk([&](sim::SimNBAEnqueueOp enqueue) {
-          auto view =
-              enqueue.getDestination().getDefiningOp<sim::SimRefDynExtractOp>();
-          if (!view)
+          Operation *view = enqueue.getDestination().getDefiningOp();
+          if (!isa_and_present<sim::SimRefDynExtractOp,
+                               sim::SimDriverDynExtractOp>(view))
             return;
           if (!sliceRanges)
             sliceRanges =

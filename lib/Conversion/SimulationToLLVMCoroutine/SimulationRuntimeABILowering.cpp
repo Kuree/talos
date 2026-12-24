@@ -88,6 +88,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::SchedulerGenericNbaPending,
                                  Entry::SchedulerNbaIfChanged,
                                  Entry::SchedulerPackedSliceNba,
+                                 Entry::SchedulerDriverPackedSliceNba,
                                  Entry::SchedulerDriverNba,
                                  Entry::SchedulerInertialDriver,
                                  Entry::SchedulerInertialPathDriver,

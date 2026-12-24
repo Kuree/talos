@@ -6161,6 +6161,63 @@ TEST(Scheduler, SynchronousDrivesKeepOnlyTheLastValue) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, DriverPackedSliceClearsUnknownBitsOfKnownValue) {
+  // IEEE 1800-2023 11.5.1, 14.16: a synchronous drive of a part-select of a
+  // net writes the bits inside of the element. The driver starts at z, so a
+  // value without an unknown plane has to clear these bits in that plane.
+  constexpr uint64_t planeWidth = 96, elementOffset = 8, elementWidth = 80;
+  for (int64_t low : {-2, 0, 3, 77})
+    for (uint64_t sourceWidth : {4, 70, 90})
+      for (bool withUnknown : {false, true}) {
+        talos_rt_execution_descriptor_v1 execution{};
+        execution.version = TALOS_RT_VERSION;
+        execution.state_bit_count = planeWidth;
+        talos_rt_context *context = nullptr;
+        ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+                  TALOS_RT_OK);
+        ASSERT_EQ(talos_rt_v1_native_state_register_static(
+                      context, 1, elementOffset, elementWidth),
+                  TALOS_RT_OK);
+        std::array<uint8_t, planeWidth / 8> value, unknown;
+        value.fill(0xff);
+        unknown.fill(0xff);
+        auto expectedValue = value, expectedUnknown = unknown;
+        std::array<uint8_t, 12> source, sourceUnknown;
+        source.fill(0xa5);
+        sourceUnknown.fill(0x3c);
+        for (uint64_t bit = 0; bit != sourceWidth; ++bit) {
+          int64_t target = low + static_cast<int64_t>(bit);
+          if (target < 0 || target >= static_cast<int64_t>(elementWidth))
+            continue;
+          uint64_t index = elementOffset + target;
+          auto copy = [&](auto &plane, uint8_t byte) {
+            uint8_t mask = uint8_t(1u << (index % 8));
+            bool set = (byte >> (bit % 8)) & 1;
+            plane[index / 8] = (plane[index / 8] & ~mask) | (set ? mask : 0);
+          };
+          copy(expectedValue, 0xa5);
+          copy(expectedUnknown, withUnknown ? 0x3c : 0);
+        }
+        auto drive = [&](uint8_t *unknownPlane) {
+          return talos_rt_v1_scheduler_driver_packed_slice_nba(
+              context, value.data(), unknownPlane, planeWidth,
+              talos_rt_v1_native_state_static_handle(1), elementWidth, low, 1,
+              sourceWidth, 0, UINT64_MAX, 7, source.data(),
+              withUnknown ? sourceUnknown.data() : nullptr);
+        };
+        // Without the unknown plane of the state the bits would stay z.
+        EXPECT_EQ(drive(nullptr), TALOS_RT_INVALID_ARGUMENT);
+        ASSERT_EQ(drive(unknown.data()), TALOS_RT_OK);
+        ASSERT_EQ(context->scheduledNBAs.size(), 1u);
+        // This context has no net that the driver resolves to.
+        context->scheduledNBAs.front().deferDriverResolution = true;
+        ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+        EXPECT_EQ(value, expectedValue);
+        EXPECT_EQ(unknown, expectedUnknown);
+        talos_rt_v1_context_destroy(context);
+      }
+}
+
 TEST(Scheduler, SharedDriverReactivatesPlanAfterEachSameSlotNBA) {
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;

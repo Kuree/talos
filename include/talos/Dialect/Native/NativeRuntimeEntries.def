@@ -238,6 +238,11 @@ TALOS_NATIVE_RUNTIME(SchedulerPackedSliceNba,
                      SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I32, I64, I64,
                          I64, I64, Ptr, Ptr),
                      None)
+TALOS_NATIVE_RUNTIME(SchedulerDriverPackedSliceNba,
+                     talos_rt_v1_scheduler_driver_packed_slice_nba,
+                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I32, I64, I64,
+                         I64, I64, Ptr, Ptr),
+                     None)
 // Stable-handle arithmetic; it touches no queue.
 TALOS_NATIVE_RUNTIME(NativeHandleOffset, talos_rt_v1_native_handle_offset,
                      SIG(I64, I64, I64), QueueStable | QueueCaptureOnly)

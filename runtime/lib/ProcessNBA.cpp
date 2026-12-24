@@ -1483,12 +1483,12 @@ talos_rt_v1_power_nba(talos_rt_context *context, uint8_t *valuePlane,
                                      value, unknown, guard);
 }
 
-extern "C" talos_rt_status talos_rt_v1_scheduler_packed_slice_nba(
-    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
-    uint64_t planeBitCount, uint64_t baseHandle, uint64_t baseBitWidth,
-    int64_t lowBit, uint32_t lowBitValid, uint64_t sourceBitWidth,
-    uint64_t delay, uint64_t staticSite, uint64_t clockingOutput,
-    const uint8_t *value, const uint8_t *unknown) {
+static talos_rt_status packedSliceNBA(
+    talos_rt_context *context, bool driver, uint8_t *valuePlane,
+    uint8_t *unknownPlane, uint64_t planeBitCount, uint64_t baseHandle,
+    uint64_t baseBitWidth, int64_t lowBit, uint32_t lowBitValid,
+    uint64_t sourceBitWidth, uint64_t delay, uint64_t staticSite,
+    uint64_t clockingOutput, const uint8_t *value, const uint8_t *unknown) {
   if (!context)
     return TALOS_RT_INVALID_ARGUMENT;
   if (!lowBitValid || baseHandle == UINT64_MAX)
@@ -1515,8 +1515,42 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_packed_slice_nba(
     return TALOS_RT_INVALID_HANDLE;
   return schedulerNBA(context, valuePlane, unknownPlane, planeBitCount,
                       destination, selectedWidth, delay, value, unknown,
-                      NBAPayload::Packed, staticSite, false, clockingOutput,
+                      NBAPayload::Packed, staticSite, driver, clockingOutput,
                       sourceOffset);
+}
+
+extern "C" talos_rt_status talos_rt_v1_scheduler_packed_slice_nba(
+    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
+    uint64_t planeBitCount, uint64_t baseHandle, uint64_t baseBitWidth,
+    int64_t lowBit, uint32_t lowBitValid, uint64_t sourceBitWidth,
+    uint64_t delay, uint64_t staticSite, uint64_t clockingOutput,
+    const uint8_t *value, const uint8_t *unknown) {
+  return packedSliceNBA(context, /*driver=*/false, valuePlane, unknownPlane,
+                        planeBitCount, baseHandle, baseBitWidth, lowBit,
+                        lowBitValid, sourceBitWidth, delay, staticSite,
+                        clockingOutput, value, unknown);
+}
+
+extern "C" talos_rt_status talos_rt_v1_scheduler_driver_packed_slice_nba(
+    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
+    uint64_t planeBitCount, uint64_t baseHandle, uint64_t baseBitWidth,
+    int64_t lowBit, uint32_t lowBitValid, uint64_t sourceBitWidth,
+    uint64_t delay, uint64_t staticSite, uint64_t clockingOutput,
+    const uint8_t *value, const uint8_t *unknown) {
+  if (!context || (!unknownPlane && !context->twoState()))
+    return TALOS_RT_INVALID_ARGUMENT;
+  std::vector<uint8_t> known;
+  if (!unknown) {
+    if (sourceBitWidth > UINT64_MAX - 7)
+      return TALOS_RT_INVALID_ARGUMENT;
+    TALOS_RT_TRY { known.resize((sourceBitWidth + 7) / 8); }
+    TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
+    unknown = known.data();
+  }
+  return packedSliceNBA(context, /*driver=*/true, valuePlane, unknownPlane,
+                        planeBitCount, baseHandle, baseBitWidth, lowBit,
+                        lowBitValid, sourceBitWidth, delay, staticSite,
+                        clockingOutput, value, unknown);
 }
 
 extern "C" talos_rt_status talos_rt_v1_scheduler_driver_nba(

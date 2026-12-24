@@ -4937,6 +4937,15 @@ talos_rt_status talos_rt_v1_scheduler_packed_slice_nba(
     int64_t low_bit, uint32_t low_bit_valid, uint64_t source_bit_width,
     uint64_t delay, uint64_t static_site, uint64_t clocking_output,
     const uint8_t *value, const uint8_t *unknown);
+// The same for a view of a net driver's contribution (IEEE 1800-2023 14.16).
+// That contribution starts at z, so a four-state design has to pass the unknown
+// plane of its state. A null unknown stands for a value without X and Z bits.
+talos_rt_status talos_rt_v1_scheduler_driver_packed_slice_nba(
+    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
+    uint64_t plane_bit_count, uint64_t base_handle, uint64_t base_bit_width,
+    int64_t low_bit, uint32_t low_bit_valid, uint64_t source_bit_width,
+    uint64_t delay, uint64_t static_site, uint64_t clocking_output,
+    const uint8_t *value, const uint8_t *unknown);
 // Queue an update to a net driver's contribution. The scheduler commits it in
 // the same NBA/Re-NBA region as a variable NBA and then resolves affected nets.
 talos_rt_status talos_rt_v1_scheduler_driver_nba(

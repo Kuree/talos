@@ -1866,6 +1866,11 @@ ABI_FUNCTION(talos_rt_v1_event_snapshot_mask,
              talos_rt_status (*)(talos_rt_context *, uint64_t *));
 ABI_FUNCTION(talos_rt_v1_event_snapshot_flush,
              talos_rt_status (*)(talos_rt_context *));
+ABI_FUNCTION(talos_rt_v1_scheduler_driver_packed_slice_nba,
+             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
+                                 uint64_t, uint64_t, uint64_t, int64_t,
+                                 uint32_t, uint64_t, uint64_t, uint64_t,
+                                 uint64_t, const uint8_t *, const uint8_t *));
 ABI_FUNCTION(talos_rt_v1_scheduler_driver_nba,
              talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
                                  uint64_t, uint64_t, uint64_t, uint64_t,

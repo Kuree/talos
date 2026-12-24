@@ -365,6 +365,24 @@ static Value spillUnknown(OpBuilder &builder, Location loc, ValueRange planes) {
   return spillPlane(builder, loc, unknown);
 }
 
+/// The address of an update's X/Z bits and that of the state they go to, null
+/// where the update has none. A net driver starts at z in the unknown plane,
+/// so a two-state value has to clear it there (IEEE 1800-2023 6.7.1).
+static std::pair<Value, Value>
+getUnknownPlanes(OpBuilder &builder, Location loc, ValueRange planes,
+                 bool driver, llvm::function_ref<Value(Value)> savePlane) {
+  if (planes.size() != 2 && !driver) {
+    Value none = LLVM::ZeroOp::create(
+        builder, loc, LLVM::LLVMPointerType::get(builder.getContext()));
+    return {none, none};
+  }
+  Value unknown = planes.size() == 2 ? savePlane(planes[1])
+                                     : spillUnknown(builder, loc, planes);
+  Value state = detail::createStatePlaneAddress(builder, loc,
+                                                schedule::StatePlane::Unknown);
+  return {unknown, state};
+}
+
 class ContinuousUpdateConversion final
     : public OpConversionPattern<sim::SimContinuousUpdateOp> {
 public:
@@ -921,27 +939,39 @@ public:
       rewriter.eraseOp(op);
       return success();
     }
-    auto view = op.getDestination().getDefiningOp<sim::SimRefDynExtractOp>();
-    if (!view || adaptor.getValue().empty() ||
+    // A clocking output that is a net selects from its driver (14.16).
+    Value viewed, viewLow;
+    Type baseType;
+    if (auto view =
+            op.getDestination().getDefiningOp<sim::SimRefDynExtractOp>()) {
+      viewed = view.getInput();
+      viewLow = view.getLowBit();
+      baseType = view.getInput().getType().getElementType();
+    } else if (auto view = op.getDestination()
+                               .getDefiningOp<sim::SimDriverDynExtractOp>()) {
+      viewed = view.getInput();
+      viewLow = view.getLowBit();
+      baseType = view.getInput().getType().getElementType();
+    }
+    if (!viewed || adaptor.getValue().empty() ||
         adaptor.getDestination().size() != 1)
       return failure();
+    bool driverDestination = isa<sim::DriverType>(viewed.getType());
     // IEEE 1800-2023 11.5.1: the source range proof excludes partial overlap
     // with this packed view. Ordinary NBA lowering retains X/Z and enclosing
     // array guards (7.4.5), captures the target and value now (4.9.4, 10.4.2),
     // and stages the complete payload in the AOT queue.
     if (completePackedSliceNBAs.contains(op))
       return failure();
-    std::optional<unsigned> baseWidth =
-        sim::getPackedWidth(view.getInput().getType().getElementType());
+    std::optional<unsigned> baseWidth = sim::getPackedWidth(baseType);
     std::optional<unsigned> sourceWidth =
         nativeStateWidth(op.getValue().getType());
     if (!baseWidth || !sourceWidth || *baseWidth == 0 || *sourceWidth == 0)
       return failure();
 
-    Value base = rewriter.getRemappedValue(view.getInput());
+    Value base = rewriter.getRemappedValue(viewed);
     SmallVector<Value> lowPlanes;
-    if (!base ||
-        failed(rewriter.getRemappedValues(view.getLowBit(), lowPlanes)) ||
+    if (!base || failed(rewriter.getRemappedValues(viewLow, lowPlanes)) ||
         lowPlanes.empty() || lowPlanes.size() > 2)
       return failure();
 
@@ -986,8 +1016,9 @@ public:
     uint32_t plannedRoot =
         mappedSite ? staticPlan->siteRoots.lookup(site.getId()) : UINT32_MAX;
     bool staticallyStaged =
-        !op.getClockingOutputAttr() && staticSitesEnabled && staticPlan &&
-        mappedSite && staticPlan->mergeSafeRoots[plannedRoot] &&
+        !driverDestination && !op.getClockingOutputAttr() &&
+        staticSitesEnabled && staticPlan && mappedSite &&
+        staticPlan->mergeSafeRoots[plannedRoot] &&
         adaptor.getDelay().empty() && !site.getTiming() &&
         site.getStorage() != schedule::ComputeNBAStorageKind::DynamicFrontier;
 
@@ -1065,7 +1096,7 @@ public:
     // that IR is both wasted compile time and unsafe during dialect conversion.
     std::optional<uint64_t> viewOffset;
     if (staticallyStaged && rootIndex != UINT32_MAX)
-      viewOffset = resolveViewOffset(view.getInput());
+      viewOffset = resolveViewOffset(viewed);
     StringRef generatedAccumulator =
         staticPlan && rootIndex < staticPlan->generatedAccumulators.size()
             ? staticPlan->generatedAccumulators[rootIndex]
@@ -1304,13 +1335,9 @@ public:
       return address;
     };
     Value value = savePlane(adaptor.getValue().front());
-    Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
-    Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
-    if (adaptor.getValue().size() == 2) {
-      unknown = savePlane(adaptor.getValue()[1]);
-      unknownPlane = detail::createStatePlaneAddress(
-          rewriter, location, schedule::StatePlane::Unknown);
-    }
+    auto [unknown, unknownPlane] =
+        getUnknownPlanes(rewriter, location, adaptor.getValue(),
+                         driverDestination, savePlane);
     Value contextAddress = LLVM::AddressOfOp::create(
         rewriter, location, pointer, "__talos_current_context");
     Value runtimeContext =
@@ -1328,8 +1355,11 @@ public:
     Value status =
         LLVM::CallOp::create(
             rewriter, location, TypeRange{i32},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::SchedulerPackedSliceNba),
+            getNativeRuntimeCallee(
+                rewriter.getContext(),
+                driverDestination
+                    ? NativeRuntimeEntry::SchedulerDriverPackedSliceNba
+                    : NativeRuntimeEntry::SchedulerPackedSliceNba),
             ValueRange{runtimeContext,
                        detail::createStatePlaneAddress(
                            rewriter, location, schedule::StatePlane::Value),
@@ -1954,15 +1984,9 @@ public:
                              1);
     };
     Value value = savePlane(adaptor.getValue().front());
-    Value unknown = LLVM::ZeroOp::create(rewriter, location, pointer);
-    Value unknownPlane = LLVM::ZeroOp::create(rewriter, location, pointer);
-    if (driverDestination || adaptor.getValue().size() == 2) {
-      unknown = adaptor.getValue().size() == 2
-                    ? savePlane(adaptor.getValue()[1])
-                    : spillUnknown(rewriter, location, adaptor.getValue());
-      unknownPlane = detail::createStatePlaneAddress(
-          rewriter, location, schedule::StatePlane::Unknown);
-    }
+    auto [unknown, unknownPlane] =
+        getUnknownPlanes(rewriter, location, adaptor.getValue(),
+                         driverDestination, savePlane);
     Value valuePlane = detail::createStatePlaneAddress(
         rewriter, location, schedule::StatePlane::Value);
     Value delay = adaptor.getDelay().empty()

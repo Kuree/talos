@@ -53,10 +53,11 @@ public:
   std::optional<mlir::ConstantIntRanges> getRange(mlir::Operation *op,
                                                   mlir::Value value);
   /// Every known selector addresses the complete packed slice within its
-  /// immediate parent view. Unknown selectors still require the ordinary
+  /// immediate parent view. `view` is a dynamic packed extraction from a
+  /// reference or a driver. Unknown selectors still require the ordinary
   /// invalid-reference guard; this does not prove an enclosing array valid
   /// (IEEE 1800-2023 7.4.5, 11.5.1).
-  bool containsPackedSlice(sim::SimRefDynExtractOp view);
+  bool containsPackedSlice(mlir::Operation *view);
 
 private:
   struct Impl;

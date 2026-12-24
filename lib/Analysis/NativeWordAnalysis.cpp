@@ -542,16 +542,23 @@ NativeWordRangeAnalysis::getRange(Operation *op, Value value) {
                                    : std::nullopt;
 }
 
-bool NativeWordRangeAnalysis::containsPackedSlice(
-    sim::SimRefDynExtractOp view) {
+bool NativeWordRangeAnalysis::containsPackedSlice(Operation *view) {
   // IEEE 1800-2023 11.5.1: a partial out-of-range write updates only the
   // in-range bits. Prove containment in the immediate view, not its wider
   // storage root, before omitting that clipping mask.
-  auto parent = sim::getPackedWidth(view.getInput().getType().getElementType());
-  auto width = sim::getPackedWidth(view.getType().getElementType());
+  auto extraction = [](auto view) {
+    return std::tuple(
+        sim::getPackedWidth(view.getInput().getType().getElementType()),
+        sim::getPackedWidth(view.getType().getElementType()),
+        Value(view.getLowBit()));
+  };
+  auto reference = dyn_cast<sim::SimRefDynExtractOp>(view);
+  auto [parent, width, low] =
+      reference ? extraction(reference)
+                : extraction(cast<sim::SimDriverDynExtractOp>(view));
   if (!parent || !width || *width > *parent)
     return false;
-  auto range = getRange(view, view.getLowBit());
+  auto range = getRange(view, low);
   if (!range || range->smin().isNegative())
     return false;
   // Compare without truncating a parent bound to a narrow selector type.
