@@ -213,6 +213,7 @@ def TalosSimulationDialect : Dialect {
     // markers that record it, deferred and procedural assertions, and
     // sampled-value defaults.
     "::mlir::UnitAttr":$assertion_action_controlled,
+    "::mlir::UnitAttr":$assertion_vacuity_controlled,
     "::mlir::IntegerAttr":$assertion_control_action,
     "::mlir::IntegerAttr":$assertion_control_action_argument,
     "::mlir::DenseI64ArrayAttr":$assertion_control_assertion_types,

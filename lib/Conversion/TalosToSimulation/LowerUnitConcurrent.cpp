@@ -3535,18 +3535,56 @@ LogicalResult ConcurrentAssertionLowering::classifyStatement() {
       if (!assertionClock)
         return op.emitError("concurrent assertion has no resolved clock"),
                failure();
-      FailureOr<PropertyAutomaton> compiled = compilePropertyAutomaton(
-          children[propertyIndex],
-          op.getAssertionKind() != semantic::SVAssertionKind::Assert &&
-              op.getAssertionKind() != semantic::SVAssertionKind::Assume,
-          sim::has<sim::metadata::AssertionActionControlled>(op),
-          [&](Operation *nestedClock) {
-            return nestedClock == assertionClock ||
-                   areEquivalentDirectClocks(nestedClock, assertionClock);
-          },
-          automatonTooLarge);
-      if (failed(compiled))
+      SmallVector<std::pair<Location, std::string>> errors;
+      auto compile = [&](PropertyVacuity vacuity) {
+        CapturedDiagnostics captured(op.getContext());
+        automatonTooLarge = false;
+        FailureOr<PropertyAutomaton> compiled = compilePropertyAutomaton(
+            children[propertyIndex],
+            op.getAssertionKind() != semantic::SVAssertionKind::Assert &&
+                op.getAssertionKind() != semantic::SVAssertionKind::Assume,
+            vacuity,
+            [&](Operation *nestedClock) {
+              return nestedClock == assertionClock ||
+                     areEquivalentDirectClocks(nestedClock, assertionClock);
+            },
+            automatonTooLarge);
+        if (failed(compiled) && errors.empty())
+          errors = std::move(captured.errors);
+        return compiled;
+      };
+      auto compileWithoutVacuity = [&] {
+        FailureOr<PropertyAutomaton> compiled =
+            compile(PropertyVacuity::Ignore);
+        if (failed(compiled) && automatonTooLarge)
+          compiled = compile(PropertyVacuity::KeepOperators);
+        return compiled;
+      };
+      // Only the pass action tells a vacuous pass from another one, where a
+      // control can turn it off for vacuous passes alone.
+      bool observesVacuity =
+          op.getHasPassAction() &&
+          !isa<semantic::SVEmptyStatementOp>(children[propertyIndex + 1]) &&
+          sim::has<sim::metadata::AssertionVacuityControlled>(op);
+      FailureOr<PropertyAutomaton> compiled =
+          observesVacuity ? compile(PropertyVacuity::Classify)
+                          : compileWithoutVacuity();
+      if (failed(compiled)) {
+        if (observesVacuity && automatonTooLarge) {
+          bool isVacuityTooLarge = succeeded(compileWithoutVacuity());
+          automatonTooLarge = true;
+          if (isVacuityTooLarge)
+            return emitError(errors.front().first)
+                       << "this property is too large to execute with its "
+                          "vacuous passes told apart, which it needs as it has "
+                          "a pass action and $assertvacuousoff, "
+                          "$assertnonvacuouson or $assertcontrol selects it",
+                   failure();
+        }
+        for (const auto &[at, message] : errors)
+          emitError(at) << message;
         return failure();
+      }
       automaton = std::move(*compiled);
 
       MLIRContext *semanticContext = op.getContext();

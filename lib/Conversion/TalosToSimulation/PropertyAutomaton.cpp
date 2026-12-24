@@ -140,9 +140,11 @@ struct Formula {
 
 class Compiler {
 public:
-  Compiler(bool strongSequences, bool classifyVacuity,
+  Compiler(bool strongSequences, PropertyVacuity vacuity,
            llvm::function_ref<bool(Operation *)> sameClock)
-      : strongSequences(strongSequences), classifyVacuity(classifyVacuity),
+      : strongSequences(strongSequences),
+        classifyVacuity(vacuity != PropertyVacuity::Ignore),
+        reportVacuity(vacuity == PropertyVacuity::Classify),
         sameClock(sameClock) {
     failRegex = internRegex({RK::Fail});
     emptyRegex = internRegex({RK::Empty});
@@ -166,7 +168,9 @@ public:
   }
 
 private:
-  bool strongSequences, classifyVacuity;
+  bool strongSequences;
+  /// Whether formulas tell vacuous results, and whether outcomes do.
+  bool classifyVacuity, reportVacuity;
   llvm::function_ref<bool(Operation *)> sameClock;
   bool invalid = false, tooLarge = false;
 
@@ -768,6 +772,10 @@ private:
     if (left == pass)
       return right;
     Formula formula{FK::Implies, left, right};
+    // Its left operand still decides the vacuity, which counts when the
+    // enclosing operator has its result.
+    if (reportVacuity && right == pass && !holds(left))
+      return intern(std::move(formula));
     if (isTrue(right) || (holds(left) && isFalse(right))) {
       bool nonvacuous = isTrue(decideAtEnd(left)) && isNonvacuous(left) &&
                         isNonvacuous(right);
@@ -978,6 +986,10 @@ private:
   /// consequent always holds has then not seen its antecedent match, which
   /// makes the pass vacuous (16.14.8).
   int settle(int formula) {
+    // Where outcomes tell vacuity, an operand that always fails can stay as it
+    // is to tell its own, so the constructors do not see that it fails.
+    if (reportVacuity && fails(formula))
+      return isNonvacuous(formula) ? fail : vacuousFail;
     if (!holds(formula))
       return formula;
     return isNonvacuous(formula) ? pass : vacuous;
@@ -987,8 +999,12 @@ private:
   // same letters that decide the operand at a later tick decide it here
   // (F.5.3).
   int fNext(int part, bool strong) {
-    if (isFalse(part) || isTrue(part))
-      return part;
+    // The result is there before the next clock event, which is what would make
+    // it nonvacuous (16.14.8).
+    if (isFalse(part))
+      return reportVacuity ? vacuousFail : part;
+    if (isTrue(part))
+      return reportVacuity ? vacuous : part;
     return intern({FK::Next, part, strong ? 1 : 0});
   }
   int fAlways(int part) {
@@ -1018,9 +1034,16 @@ private:
       int always = fAlways(left);
       return classifyVacuity && right == fail ? fAnd({always, pass}) : always;
     }
-    if (isTrue(right))
-      return with ? fAnd({left, right}) : right;
-    if (isTrue(left) && !strong)
+    if (with && isTrue(right))
+      return fAnd({left, right});
+    // The other operand can still make the operator nonvacuous (16.14.8 v, w).
+    auto decides = [&](int operand) {
+      return operand == pass ||
+             (operand == vacuous && (with || !reportVacuity));
+    };
+    if (decides(right))
+      return right;
+    if (decides(left) && !strong)
       return left;
     return intern({FK::Until, left, right, flags});
   }
@@ -1054,7 +1077,11 @@ private:
   int step(int formula, const Valuation &letter) {
     if (!spend())
       return fail;
-    return settle(computeStep(formula, letter));
+    int next = computeStep(formula, letter);
+    // An implies that waits for its left operand (see fImplies).
+    if (formulas[next].kind == FK::Implies && formulas[next].b == pass)
+      return next;
+    return settle(next);
   }
 
   int computeStep(int formula, const Valuation &letter) {
@@ -1739,11 +1766,15 @@ FailureOr<int> Compiler::buildProperty(Operation *operation) {
     int atom = atomOf(children.front());
     if (!abort.getIsSynchronous() && !llvm::is_contained(asyncAtoms, atom))
       asyncAtoms.push_back(atom);
-    return fAbort(atom, *operand,
-                  (abort.getAction() == semantic::SVAssertionAbortAction::Accept
-                       ? 1
-                       : 0) |
-                      (abort.getIsSynchronous() ? 0 : 2));
+    int flags =
+        (abort.getAction() == semantic::SVAssertionAbortAction::Accept ? 1
+                                                                       : 0) |
+        (abort.getIsSynchronous() ? 0 : 2);
+    // The condition can hold at the first letter, which makes the result of any
+    // operand vacuous (16.14.8 ab to ae).
+    if (reportVacuity && (*operand == pass || *operand == fail))
+      return intern({FK::Abort, atom, *operand, flags});
+    return fAbort(atom, *operand, flags);
   }
   if (auto binary = dyn_cast<semantic::SVBinaryAssertionExprOp>(operation)) {
     SmallVector<Operation *> operands = getChildren(binary);
@@ -1888,8 +1919,8 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
     if (formula == pass)
       return PropertyAutomaton::kPass;
     if (formula == vacuous)
-      return classifyVacuity ? PropertyAutomaton::kVacuousPass
-                             : PropertyAutomaton::kPass;
+      return reportVacuity ? PropertyAutomaton::kVacuousPass
+                           : PropertyAutomaton::kPass;
     if (isFalse(formula))
       return PropertyAutomaton::kFail;
     auto [found, inserted] = stateIds.try_emplace(formula, stateIds.size());
@@ -1950,7 +1981,7 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
           return expand(expand, 0);
         };
     int root = buildDecisions(stateAtoms, [&](const Valuation &letter) {
-      return step(formula, letter);
+      return settle(step(formula, letter));
     });
     SmallVector<int> activeAborts;
     seen.clear();
@@ -1959,7 +1990,7 @@ FailureOr<PropertyAutomaton> Compiler::compile(Operation *property) {
     int abortRoot = -1;
     if (!activeAborts.empty())
       abortRoot = buildDecisions(activeAborts, [&](const Valuation &letter) {
-        return fire(formula, letter);
+        return settle(fire(formula, letter));
       });
     result.states.push_back({root, abortRoot, targetOf(decideAtEnd(formula))});
     if (invalid)
@@ -1988,7 +2019,7 @@ bool hasImpossibleSequence(Operation *property) {
         bool impossible =
             (kind == SVAssertionBinaryOperator::Intersect ||
              kind == SVAssertionBinaryOperator::Within) &&
-            Compiler(/*strongSequences=*/false, /*classifyVacuity=*/false,
+            Compiler(/*strongSequences=*/false, PropertyVacuity::Ignore,
                      [](Operation *) { return true; })
                 .isImpossible(binary);
         return impossible ? WalkResult::interrupt() : WalkResult::advance();
@@ -1997,9 +2028,9 @@ bool hasImpossibleSequence(Operation *property) {
 }
 
 FailureOr<PropertyAutomaton> compilePropertyAutomaton(
-    Operation *property, bool strongSequences, bool classifyVacuity,
+    Operation *property, bool strongSequences, PropertyVacuity vacuity,
     llvm::function_ref<bool(Operation *)> sameClock, bool &tooLarge) {
-  Compiler compiler(strongSequences, classifyVacuity, sameClock);
+  Compiler compiler(strongSequences, vacuity, sameClock);
   FailureOr<PropertyAutomaton> automaton = compiler.compile(property);
   tooLarge = compiler.isTooLarge();
   return automaton;

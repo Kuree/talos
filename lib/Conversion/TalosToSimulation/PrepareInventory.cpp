@@ -2344,6 +2344,9 @@ void SemanticInventory::run() {
         sim::mark<sim::metadata::AssertionKillControlled>(target);
       if (dynamicAction || (action >= 6 && action <= 11))
         sim::mark<sim::metadata::AssertionActionControlled>(target);
+      // The other actions treat vacuous and nonvacuous passes alike.
+      if (dynamicAction || action == 10 || action == 11)
+        sim::mark<sim::metadata::AssertionVacuityControlled>(target);
     }
   });
 

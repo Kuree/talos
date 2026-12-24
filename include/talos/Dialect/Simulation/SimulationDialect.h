@@ -205,6 +205,9 @@ using StaticRandomModeStorage =
     TalosSimulationDialect::StaticRandomModeStorageAttrHelper;
 using AssertionActionControlled =
     TalosSimulationDialect::AssertionActionControlledAttrHelper;
+/// Pass actions of this assertion can be off for vacuous passes only (20.11).
+using AssertionVacuityControlled =
+    TalosSimulationDialect::AssertionVacuityControlledAttrHelper;
 using AssertionControlAction =
     TalosSimulationDialect::AssertionControlActionAttrHelper;
 using AssertionControlActionArgument =

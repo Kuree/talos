@@ -60,14 +60,24 @@ struct PropertyAutomaton {
 /// which waits for every operand, would tell (IEEE 1800-2023 F.5.3.2).
 bool hasImpossibleSequence(mlir::Operation *property);
 
+/// What an automaton tells of vacuous results (IEEE 1800-2023 16.14.8).
+enum class PropertyVacuity {
+  /// A vacuous pass is a pass.
+  Ignore,
+  /// The same, but the operators keep the form that tells vacuity. That can
+  /// take fewer states or more.
+  KeepOperators,
+  /// A vacuous pass is an outcome of its own.
+  Classify,
+};
+
 /// Compile `property`. Sequences used directly as properties are strong when
-/// `strongSequences`, per IEEE 1800-2023 16.12.2. A vacuous pass is an outcome
-/// of its own only with `classifyVacuity`. `sameClock` tells whether a nested
-/// clocking event is the clock of the assertion.
+/// `strongSequences`, per IEEE 1800-2023 16.12.2. `sameClock` tells whether a
+/// nested clocking event is the clock of the assertion.
 /// On failure, `tooLarge` tells whether only the size of `property` is in the
 /// way.
 mlir::FailureOr<PropertyAutomaton> compilePropertyAutomaton(
-    mlir::Operation *property, bool strongSequences, bool classifyVacuity,
+    mlir::Operation *property, bool strongSequences, PropertyVacuity vacuity,
     llvm::function_ref<bool(mlir::Operation *)> sameClock, bool &tooLarge);
 
 } // namespace talos::simlowering
