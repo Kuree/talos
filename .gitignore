@@ -32,3 +32,7 @@
 # Fetched external test-suite checkouts for the conformance benchmark.
 /benchmark/cache/
 __pycache__/
+
+# Notes for contributors and coding agents that stay on the local disk.
+/AGENTS.md
+/docs/internal/
