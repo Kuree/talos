@@ -772,10 +772,10 @@ Value checkedFieldAddress(ConversionPatternRewriter &rewriter, Location loc,
       rewriter, loc, LLVM::ICmpPredicate::eq, object,
       LLVM::ZeroOp::create(rewriter, loc, object.getType()));
   Type i32 = rewriter.getI32Type();
-  Value status = LLVM::SelectOp::create(
-      rewriter, loc, missing,
-      llvmConstant(rewriter, loc, i32, TALOS_RT_NULL_HANDLE),
-      llvmConstant(rewriter, loc, i32, TALOS_RT_OK));
+  Value nullHandle = llvmConstant(rewriter, loc, i32, TALOS_RT_NULL_HANDLE);
+  Value ok = llvmConstant(rewriter, loc, i32, TALOS_RT_OK);
+  Value status =
+      LLVM::SelectOp::create(rewriter, loc, missing, nullHandle, ok);
   reportManagedStatus(rewriter, loc, Value{}, status);
   return createAddressAt(rewriter, loc, object, byteOffset, 0);
 }
