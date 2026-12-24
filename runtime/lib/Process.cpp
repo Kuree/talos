@@ -6925,19 +6925,22 @@ talos_rt_status runScheduler(talos_rt_context *context,
         if (context->schedulerFinalsAborted)
           return context->schedulerFinishStatus;
       }
-      if (options.nativePlan) {
-        // Retain the existing boundary materialization until native and
-        // descriptor accesses share one authoritative plane. Executor choice
-        // does not give the adapter a separate queue or region cursor.
+      if (const auto *plan = context->nativeSchedulePlan;
+          plan && plan->state_bit_count != 0 &&
+          !context->nativeScheduleDeoptimized) {
+        // Generated bodies store in the plan's planes, whoever calls them: the
+        // plan's own nodes, or, for a plan that cannot run its actors itself,
+        // this loop through their descriptors. Bytecode and the runtime read
+        // the canonical planes, so each step brings those up to date first
+        // (IEEE 1800-2023 4.3, 4.5). Deoptimization revokes direct access to
+        // the planes, after which the canonical ones are authoritative.
         // The first step that finds the planes apart suspends the writers
         // waiting beneath the run, then imports (SchedulerRunHold).
-        const auto *plan = context->nativeSchedulePlan;
-        if (plan->state_bit_count != 0 &&
-            (!reconcileNativeDirtyRootsToPlanesUnlocked(context, plan) ||
-             (!importNativeStatePlanesBeneathRunUnlocked(
-                  context, plan->state_value, plan->state_unknown,
-                  plan->state_bit_count) &&
-              !runHold.importSuspendingWriters(context))))
+        if (!reconcileNativeDirtyRootsToPlanesUnlocked(context, plan) ||
+            (!importNativeStatePlanesBeneathRunUnlocked(
+                 context, plan->state_value, plan->state_unknown,
+                 plan->state_bit_count) &&
+             !runHold.importSuspendingWriters(context)))
           return TALOS_RT_LAYOUT_MISMATCH;
       }
       if ((context->nativeScheduleClockIngressPending ||

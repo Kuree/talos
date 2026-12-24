@@ -2457,6 +2457,22 @@ LogicalResult NativePipelineAnalysis::materialize() {
       ::talos::schedule::set<evalRuntimeNBAFallbackAttr>(
           module, UnitAttr::get(context));
       evalScheduler = false;
+      // The legacy hybrid cannot claim the framed continuations of a partial
+      // plan, and nothing lowered here can be undone. As for a partial plan
+      // that loses its ownership earlier (see planOwnership), the driver
+      // compiles the design again with the generic scheduler.
+      if (!aotEligibility.isFullyEligible()) {
+        native::reportFallback(module, {"aot-disabled",
+                                        "generic-scheduler-retry",
+                                        {},
+                                        module.getLoc(),
+                                        std::nullopt,
+                                        "partial eval plan declined after "
+                                        "native lowering"});
+        ::talos::schedule::set<::talos::schedule::Field::EvalOwnershipRejected>(
+            module, UnitAttr::get(context));
+        return failure();
+      }
     }
   }
   // A static NBA stage, handle-addressed state access or transition, or a

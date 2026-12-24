@@ -10113,6 +10113,74 @@ TEST(Scheduler, AOTNestedTaskReturnsOrFinishesWithoutRebindingInnerFrames) {
   }
 }
 
+uint64_t hybridPlanPlane = 0;
+uint64_t hybridPlanObserved = 0;
+talos_rt_context *hybridPlanContext = nullptr;
+
+talos_rt_status hybridPlanStoreExecute(talos_rt_process_instance_v1 *instance) {
+  if (!instance || !instance->action)
+    return TALOS_RT_INVALID_ARGUMENT;
+  instance->native_handle = instance;
+  hybridPlanPlane = 0x5a;
+  *instance->action = {
+      TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+  return TALOS_RT_OK;
+}
+
+talos_rt_status hybridPlanLoadExecute(talos_rt_process_instance_v1 *instance) {
+  if (!instance || !instance->action)
+    return TALOS_RT_INVALID_ARGUMENT;
+  instance->native_handle = instance;
+  hybridPlanObserved = hybridPlanContext->stateValue.data()[0];
+  *instance->action = {
+      TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+  return TALOS_RT_OK;
+}
+
+TEST(Scheduler, AOTHybridPlanShowsGeneratedStoresToTheRuntime) {
+  // IEEE 1800-2023 4.3: a plan that is not fully static runs its actors in the
+  // generic loop, through their descriptors. What a generated body stores in
+  // the plan's planes is still the value that the next process reads from the
+  // canonical planes, as bytecode does.
+  AOTTestState state;
+  uint64_t unknown = 0;
+  hybridPlanPlane = 0;
+  hybridPlanObserved = 0;
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state);
+  plan.state_value = reinterpret_cast<uint8_t *>(&hybridPlanPlane);
+  plan.state_unknown = reinterpret_cast<uint8_t *>(&unknown);
+  plan.state_bit_count = 8;
+  plan.run = [](void *, talos_rt_context *context) {
+    return talos_rt_v1_scheduler_run(context);
+  };
+  talos_rt_context *context = nullptr;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 8;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  hybridPlanContext = context;
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 8),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  SchedulerFixture writer(1);
+  SchedulerFixture reader(2);
+  writer.descriptor.native_execute = hybridPlanStoreExecute;
+  reader.descriptor.native_execute = hybridPlanLoadExecute;
+  ASSERT_EQ(talos_rt_v1_scheduler_add_aot(context,
+                                          makeSchedulerInstance(writer), 0, 0,
+                                          0, nullptr, nullptr, 0, nullptr, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_add_aot(context,
+                                          makeSchedulerInstance(reader), 0, 1,
+                                          1, nullptr, nullptr, 0, nullptr, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+  EXPECT_EQ(hybridPlanObserved, 0x5au);
+  talos_rt_v1_context_destroy(context);
+  hybridPlanContext = nullptr;
+}
+
 TEST(Scheduler, AOTExternalWriteUsesNativeFineSchedulerUntilCleanBoundary) {
   AOTTestState state;
   talos_rt_native_schedule_plan plan = makeAOTPlan(state);
