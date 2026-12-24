@@ -66,6 +66,17 @@ bool isCovergroupClockingSamplerActor(sim::SimFuncOp function);
 /// runtime process, which the runtime retires when it finishes.
 bool isUnguardedFinishingWaiter(sim::SimFuncOp function);
 
+/// How a wait of an initial procedure belongs to its finite bootstrap prefix
+/// (IEEE 1800-2023 9.2.1: an initial procedure executes once).
+enum class InitialBootstrap {
+  None,
+  /// The wait heads a loop carrying repeat state.
+  Loop,
+  /// No control-flow cycle reaches the wait again.
+  Once,
+};
+InitialBootstrap classifyInitialBootstrapWait(mlir::Operation *wait);
+
 /// IEEE 1800-2023 4.4.2.2, 4.4.2.3: generated evaluation executes an
 /// activation in the Active region, or in Inactive for a deferred one. Whether
 /// `wait` resumes its process there. A wait that resumes in a later region

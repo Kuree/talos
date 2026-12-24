@@ -241,34 +241,8 @@ bool hasRuntimeRegionWait(sim::SimFuncOp actor, uint32_t continuation) {
           (late && actor.getHomeRegion() == sim::EventRegion::Active));
 }
 
-/// How a wait of an initial procedure belongs to its finite bootstrap prefix
-/// (IEEE 1800-2023 9.2.1: an initial procedure executes once).
-enum class InitialBootstrap {
-  None,
-  /// The wait heads a loop carrying repeat state.
-  Loop,
-  /// No control-flow cycle reaches the wait again.
-  Once,
-};
-
-InitialBootstrap classifyInitialBootstrapWait(Operation *wait) {
-  if (!wait || wait->getNumSuccessors() != 1)
-    return InitialBootstrap::None;
-  if (wait->getSuccessor(0)->getNumArguments() != 0)
-    return InitialBootstrap::Loop;
-  Block *start = wait->getBlock();
-  SmallVector<Block *> pending(start->getSuccessors().begin(),
-                               start->getSuccessors().end());
-  llvm::SmallPtrSet<Block *, 16> seen;
-  while (!pending.empty()) {
-    Block *block = pending.pop_back_val();
-    if (block == start)
-      return InitialBootstrap::None;
-    if (seen.insert(block).second)
-      llvm::append_range(pending, block->getSuccessors());
-  }
-  return InitialBootstrap::Once;
-}
+using analysis::classifyInitialBootstrapWait;
+using analysis::InitialBootstrap;
 
 /// The bootstrap class of every suspension of `actor` that resumes at
 /// `continuation`. Several suspensions, of any kind, may share a site: all

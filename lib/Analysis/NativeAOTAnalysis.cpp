@@ -895,6 +895,61 @@ bool isNegativeTimingDelayMonitor(sim::SimFuncOp function) {
   return spawn && isNegativeTimingDelayMonitorSpawn(spawn, target);
 }
 
+namespace {
+/// The signals that may be a free-running clock: those that such a source
+/// writes, and those that a process writes that reads nothing but one of them,
+/// as the port of a module does.
+class ClockSignals {
+  using Signal = std::pair<schedule::ComputeResourceKind, uint64_t>;
+
+public:
+  explicit ClockSignals(ArrayRef<sim::SimFuncOp> functions) {
+    SmallVector<std::pair<Signal, Signal>> copies;
+    for (sim::SimFuncOp function : functions) {
+      ArrayAttr effects = function.getEffectSummaryAttr();
+      if (!effects)
+        continue;
+      llvm::SmallSetVector<Signal, 2> reads, writes;
+      for (auto effect : effects.getAsRange<schedule::ComputeEffectAttr>()) {
+        if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor)
+          continue;
+        Signal signal{effect.getResource(), effect.getDescriptor()};
+        if (effect.getEffect() == schedule::ComputeEffectKind::Read)
+          reads.insert(signal);
+        else if (effect.getEffect() != schedule::ComputeEffectKind::Watch)
+          writes.insert(signal);
+      }
+      if (matchPeriodicClock(function))
+        signals.insert(writes.begin(), writes.end());
+      else if (reads.size() == 1 && writes.size() == 1)
+        copies.emplace_back(reads.front(), writes.front());
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto [source, copy] : copies)
+        changed |= signals.contains(source) && signals.insert(copy).second;
+    }
+  }
+  /// Whether nothing but these signals ends the wait. Any other one that it
+  /// lists needs an owner beside the preparation of the periodic loop.
+  bool coverWaitOf(schedule::ComputeFragmentAttr fragment) const {
+    bool watches = false;
+    for (auto effect :
+         fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
+      if (effect.getEffect() != schedule::ComputeEffectKind::Watch)
+        continue;
+      watches = true;
+      if (!signals.contains({effect.getResource(), effect.getDescriptor()}))
+        return false;
+    }
+    return watches;
+  }
+
+private:
+  llvm::SmallDenseSet<Signal, 8> signals;
+};
+} // namespace
+
 bool isUnguardedFinishingWaiter(sim::SimFuncOp function) {
   if (!function || function.isExternal() ||
       function.getEntryKind() != sim::EntryKind::Initial ||
@@ -916,6 +971,25 @@ bool isUnguardedFinishingWaiter(sim::SimFuncOp function) {
     finishes |= isa<sim::SimReturnOp>(operation);
   });
   return finishes && suspensions == 1 && signalWaits == 1;
+}
+
+InitialBootstrap classifyInitialBootstrapWait(Operation *wait) {
+  if (!wait || wait->getNumSuccessors() != 1)
+    return InitialBootstrap::None;
+  if (wait->getSuccessor(0)->getNumArguments() != 0)
+    return InitialBootstrap::Loop;
+  Block *start = wait->getBlock();
+  SmallVector<Block *> pending(start->getSuccessors().begin(),
+                               start->getSuccessors().end());
+  llvm::SmallPtrSet<Block *, 16> seen;
+  while (!pending.empty()) {
+    Block *block = pending.pop_back_val();
+    if (block == start)
+      return InitialBootstrap::None;
+    if (seen.insert(block).second)
+      llvm::append_range(pending, block->getSuccessors());
+  }
+  return InitialBootstrap::Once;
 }
 
 bool resumesInEvalRegion(Operation *wait) {
@@ -2407,6 +2481,67 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       noteReason(actorReasons[function.getOperation()], internReason(reason));
       onlyConcurrentColdBoundaries = false;
     }
+  // IEEE 1800-2023 9.2.1, 9.4.2: an eval body starts from the one suspension
+  // of its process. An initial procedure with more of them has none, and a
+  // signal wait of it that is not part of a finite bootstrap prefix has no
+  // generated owner: the runtime keeps the process, as one that computes its
+  // conditions, and generated writers publish what it watches. In a design
+  // without other runtime processes the common AOT loop runs it.
+  if (!result.reasons.empty() && mayBecomeEvalPlan(module)) {
+    std::optional<ClockSignals> clocks;
+    // A static superstep has made the choice, on waits that a later pass may
+    // have given other block arguments.
+    std::optional<llvm::SmallDenseSet<StringRef>> planned;
+    if (auto superstep =
+            schedule::get<schedule::metadata::staticSuperstep>(design)) {
+      planned.emplace();
+      for (auto actor : superstep.getActors().getAsRange<FlatSymbolRefAttr>())
+        planned->insert(actor.getValue());
+    }
+    for (sim::SimFuncOp function : functions) {
+      if (planned && planned->contains(function.getSymName()))
+        continue;
+      if (function.getEntryKind() != sim::EntryKind::Initial ||
+          bytecodeActors.contains(function.getOperation()) ||
+          schedule::has<schedule::Field::InitialLiveSlot>(function) ||
+          schedule::has<schedule::Field::ClockedControl>(function) ||
+          schedule::has<schedule::Field::ArmingCopy>(function))
+        continue;
+      unsigned suspensions = 0;
+      bool unowned = false;
+      for (Block &block : function.getBody()) {
+        Operation *wait = block.getTerminator();
+        if (!sim::isTypedSuspensionOp(wait))
+          continue;
+        ++suspensions;
+        if (!isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+                 sim::SimSuspendAnyOp>(wait))
+          continue;
+        InitialBootstrap prefix = classifyInitialBootstrapWait(wait);
+        if (!planned && prefix == InitialBootstrap::Loop)
+          continue;
+        if (!planned && prefix == InitialBootstrap::Once) {
+          // The periodic loop's preparation runs up to a wait for a clock.
+          if (!clocks)
+            clocks.emplace(functions);
+          auto fragment = fragmentsByBlock.find(&block);
+          if (fragment == fragmentsByBlock.end() ||
+              clocks->coverWaitOf(fragment->second))
+            continue;
+        }
+        unowned = true;
+      }
+      if (!unowned || suspensions < 2)
+        continue;
+      constexpr StringLiteral reason =
+          "initial procedure waits for signals in more than one place";
+      result.runtimeOwnedFanoutActors.insert(function.getOperation());
+      bytecodeActors.insert(function.getOperation());
+      result.reasons.emplace_back(reason);
+      noteReason(actorReasons[function.getOperation()], internReason(reason));
+      onlyConcurrentColdBoundaries = false;
+    }
+  }
   uint32_t slot = 0;
   if (!dynamicActors.contains(root.getOperation()) &&
       !bytecodeActors.contains(root.getOperation()))
