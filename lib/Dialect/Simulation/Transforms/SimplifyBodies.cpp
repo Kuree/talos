@@ -370,6 +370,16 @@ void removeDeadPrivateStores(sim::SimDesignOp design, bool vpiReadable) {
     if (candidates.contains(root))
       store.erase();
 }
+/// Whether a value of `type` can hold an object, as an array of class handles
+/// does.
+static bool holdsManagedHandle(Type type) {
+  return type
+      .walk([](Type part) {
+        return sim::isManagedHandleType(part) ? WalkResult::interrupt()
+                                              : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
 void promotePrivateReductions(sim::SimDesignOp design) {
   // A dump reads settled canonical state with no load in the IR, so no root is
   // write-only or private when one exists.
@@ -391,11 +401,19 @@ void promotePrivateReductions(sim::SimDesignOp design) {
   DenseMap<Operation *,
            SmallVector<const analysis::PrivateStorageAnalysis::Accesses *>>
       owners;
+  // IEEE 1800-2023 8.29, 8.30: a variable that nothing reads still holds its
+  // object, which a weak reference can observe.
+  const bool weakReferences =
+      design.walk([](sim::SimWeakCreateOp) { return WalkResult::interrupt(); })
+          .wasInterrupted();
   for (const auto &[id, access] : storage.getRoots()) {
     // The closed access inventory also proves source-authored write-only
     // state dead when VPI/foreign observation is excluded. Keep declarations
     // and identities, but let canonicalization remove the unused producers.
     if (access.owner && access.loads.empty()) {
+      auto declaration = access.declaration;
+      if (weakReferences && holdsManagedHandle(declaration.getType()))
+        continue;
       for (auto store : access.stores)
         store.erase();
     } else if (access.owner && access.stores.size() > 1)
