@@ -663,12 +663,16 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     }
     return watches;
   };
-  // The value an observer compares with: a real as a number, anything else as
-  // its bits.
+  // The value an observer compares with: a real as a number, a class handle as
+  // the number of its object, anything else as its bits.
   auto getObservedScalar = [&](Value value,
                                Location valueLocation) -> FailureOr<Value> {
     if (isa<FloatType>(value.getType()))
       return value;
+    if (isa<sim::ClassHandleType>(value.getType()))
+      return sim::SimClassIdOp::create(builder, valueLocation,
+                                       builder.getI64Type(), value)
+          .getResult();
     return toPackedScalar(value, valueLocation);
   };
   // Where the process starts evaluating the event expressions.
