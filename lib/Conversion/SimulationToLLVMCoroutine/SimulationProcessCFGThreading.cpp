@@ -645,10 +645,12 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
       continue;
     for (auto [successorIndex, successor] :
          llvm::enumerate(predecessor.getSuccessors())) {
-      SuccessorOperands operands = branch.getSuccessorOperands(successorIndex);
-      for (auto [argumentIndex, argument] :
-           llvm::enumerate(successor->getArguments())) {
+      // Reconstruction below can append arguments to this very successor.
+      SmallVector<BlockArgument> arguments(successor->getArguments());
+      for (auto [argumentIndex, argument] : llvm::enumerate(arguments)) {
         Value root = threadedRoots.lookup(argument);
+        SuccessorOperands operands =
+            branch.getSuccessorOperands(successorIndex);
         if (!root || !controlRoots.contains(root) ||
             argumentIndex >= operands.size() ||
             operands.isOperandProduced(argumentIndex))
@@ -657,7 +659,11 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
         if (failed(incoming))
           return predecessor.getTerminator()->emitError(
               "cannot normalize threaded control-resume state");
-        operands.slice(argumentIndex, 1).assign(*incoming);
+        // It can also append operands to another successor of this branch, which
+        // moves the operands of this one.
+        branch.getSuccessorOperands(successorIndex)
+            .slice(argumentIndex, 1)
+            .assign(*incoming);
       }
     }
   }
