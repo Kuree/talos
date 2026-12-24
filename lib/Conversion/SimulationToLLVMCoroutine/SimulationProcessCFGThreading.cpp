@@ -154,9 +154,6 @@ private:
 };
 } // namespace
 
-/// The lanes of a block: the block argument that restores each value there.
-using RestoredValues = DenseMap<Block *, DenseMap<Value, BlockArgument>>;
-
 /// The value that a chain of lanes restores in the end.
 static Value getRoot(const DenseMap<Value, Value> &roots, Value value) {
   while (Value root = roots.lookup(value))
@@ -164,9 +161,10 @@ static Value getRoot(const DenseMap<Value, Value> &roots, Value value) {
   return value;
 }
 
-/// Check that every edge into a lane passes the value that the lane stands
-/// for, or a pure expression recomputed from the same values.
-static LogicalResult checkRestoredValues(const RestoredValues &restored,
+/// Check that every edge into a lane, a block argument with an entry in
+/// `roots`, passes the value that the lane stands for, or a pure expression
+/// recomputed from the same values.
+static LogicalResult checkRestoredValues(sim::SimFuncOp function,
                                          const DenseMap<Value, Value> &roots) {
   // Remember the equal pairs, as the expressions share operands.
   DenseSet<std::pair<Value, Value>> equalValues;
@@ -189,9 +187,12 @@ static LogicalResult checkRestoredValues(const RestoredValues &restored,
       equalValues.insert({left, right});
     return success(equal);
   };
-  for (const auto &[block, lanes] : restored)
-    for (const auto &[root, argument] : lanes)
-      for (auto edge = block->pred_begin(); edge != block->pred_end(); ++edge) {
+  for (Block &block : llvm::drop_begin(function.getBody()))
+    for (BlockArgument argument : block.getArguments()) {
+      Value root = getRoot(roots, argument);
+      if (root == argument)
+        continue;
+      for (auto edge = block.pred_begin(); edge != block.pred_end(); ++edge) {
         Operation *terminator = (*edge)->getTerminator();
         auto branch = dyn_cast<BranchOpInterface>(terminator);
         if (!branch)
@@ -199,7 +200,7 @@ static LogicalResult checkRestoredValues(const RestoredValues &restored,
         SuccessorOperands operands =
             branch.getSuccessorOperands(edge.getSuccessorIndex());
         unsigned lane = argument.getArgNumber();
-        if (operands.size() != block->getNumArguments() ||
+        if (operands.size() != block.getNumArguments() ||
             (!operands.isOperandProduced(lane) &&
              failed(isSameValue(operands[lane], root)))) {
           InFlightDiagnostic error =
@@ -209,13 +210,13 @@ static LogicalResult checkRestoredValues(const RestoredValues &restored,
           return error;
         }
       }
+    }
   return success();
 }
 
-/// The same check for a function whose lanes are not known: take each block
-/// argument as the lane of the first value that a branch passes to it.
-static LogicalResult checkSingleValuedArguments(sim::SimFuncOp function) {
-  RestoredValues restored;
+/// Take each block argument as the lane of the first value that a branch passes
+/// to it.
+static DenseMap<Value, Value> getFirstPassedValues(sim::SimFuncOp function) {
   DenseMap<Value, Value> roots;
   for (Block &block : llvm::drop_begin(function.getBody()))
     for (BlockArgument argument : block.getArguments())
@@ -233,10 +234,9 @@ static LogicalResult checkSingleValuedArguments(sim::SimFuncOp function) {
         if (root == argument)
           continue;
         roots.try_emplace(argument, root);
-        restored[&block].try_emplace(root, argument);
         break;
       }
-  return checkRestoredValues(restored, roots);
+  return roots;
 }
 
 /// Check that each activation defines every value that it uses, or restores
@@ -265,7 +265,8 @@ checkActivationUses(sim::SimFuncOp function,
   return success();
 }
 
-LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
+LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function,
+                                           bool singleValuedArguments) {
   if (function.getBody().empty())
     return success();
   // Zero-time callable and observer entries never leave their interpreter or
@@ -401,9 +402,13 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
   // not acquire a second continuation argument when it is also live through a
   // later ordinary CFG edge.
   analysis::SemanticValueRootAnalysis semanticRoots(function);
+  DenseMap<Value, Value> assumedRoots;
+  if (singleValuedArguments)
+    assumedRoots = getFirstPassedValues(function);
   for (Block &block : llvm::drop_begin(function.getBody()))
     for (BlockArgument argument : block.getArguments()) {
-      Value root = semanticRoots.lookup(argument);
+      Value root = singleValuedArguments ? getRoot(assumedRoots, argument)
+                                         : semanticRoots.lookup(argument);
       if (root != argument) {
         threadedRoots.try_emplace(argument, root);
         threadedValues[&block].try_emplace(root, argument);
@@ -1153,7 +1158,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
   } while (changed);
 
   // Check the result, as a wrong lane is a wrong value without a message.
-  if (failed(checkRestoredValues(threadedValues, threadedRoots)))
+  if (failed(checkRestoredValues(function, threadedRoots)))
     return failure();
   return checkActivationUses(function, activations);
 }
@@ -1176,11 +1181,13 @@ public:
               function, detail::ActivationDominance(function))))
         return signalPassFailure();
       if (!function.isExternal() && singleValuedArguments &&
-          failed(detail::checkSingleValuedArguments(function)))
+          failed(detail::checkRestoredValues(
+              function, detail::getFirstPassedValues(function))))
         signalPassFailure();
       return;
     }
-    if (failed(detail::threadProcessStateThroughCFG(function)))
+    if (failed(detail::threadProcessStateThroughCFG(function,
+                                                    singleValuedArguments)))
       signalPassFailure();
   }
 };

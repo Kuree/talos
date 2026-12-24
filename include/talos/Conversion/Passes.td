@@ -164,8 +164,8 @@ def TalosSimThreadProcessCFGPass
            "Change nothing and only check that each activation defines or "
            "restores the values that it uses">,
     Option<"singleValuedArguments", "single-valued-arguments", "bool", "false",
-           "With check-only: also check each block argument as one that "
-           "restores the first value that a branch passes to it">
+           "Take each block argument as one that restores the first value that "
+           "a branch passes to it, for tests of the check">
   ];
 }
 
@@ -781,12 +781,24 @@ def ConvertPreparedSimProcessesToLLVMCoroutinesPass
 
 def TalosSimExtractPeriodicClocksPass
     : Pass<"talos-sim-extract-periodic-clocks", "talos::sim::SimDesignOp"> {
-  let summary = "Extract private toggle clocks from uniform periodic processes";
+  let summary = "Normalize clock processes and extract private toggle clocks";
   let description = [{
-    Replaces equal positive constant delays in a singleton, nonterminating
-    process with waits on a private periodic clock. All original assignments,
-    including NBA publication and initialization, remain in the source process.
-    Runs before suspension threading and persistent compute-graph construction.
+    Does two rewrites, before suspension threading and the construction of the
+    persistent compute graph.
+
+    A process that drives a clock gets the one form that the generated clock
+    loop executes. It qualifies by what it does: every branch and delay folds
+    to a constant, and from some assignment on it does nothing but alternate
+    one bit with fixed times, whether it is written with forever, repeat or
+    while, with equal or unequal times, or with other assignments in front.
+    These run in a copy of the operations executed up to that point. The copy
+    adds at most 128 operations to a process and 4096 to the design; a process
+    beyond that stays as it is. Only with --vpi=off the activation of a named
+    block, which nothing can observe or disable then, is removed first.
+
+    In any other process that never ends, equal positive constant delays
+    become waits on a private periodic clock. All its assignments, including
+    the publication of NBAs and the initialization, stay in the process.
   }];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",

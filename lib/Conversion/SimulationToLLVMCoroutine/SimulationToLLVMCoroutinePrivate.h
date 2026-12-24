@@ -596,7 +596,8 @@ lowerNativeFunctionBody(mlir::Operation *root,
                         NativeReturnLowering returnLowering,
                         NativeCallResultLowering callResultLowering);
 mlir::LogicalResult
-threadProcessStateThroughCFG(talos::sim::SimFuncOp function);
+threadProcessStateThroughCFG(talos::sim::SimFuncOp function,
+                             bool singleValuedArguments = false);
 mlir::LogicalResult threadRuntimeStatuses(mlir::ModuleOp module,
                                           mlir::AnalysisManager manager);
 void populateNativeManagedRootToLLVMConversionPatterns(
