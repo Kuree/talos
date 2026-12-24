@@ -2,11 +2,14 @@
 
 #include "talos/Analysis/StateDomainAnalysis.h"
 #include "talos/Analysis/ClassDispatchAnalysis.h"
+#include "talos/Analysis/GuardedCover.h"
 #include "talos/Analysis/LogicBitAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SymbolUses.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -20,6 +23,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -30,6 +34,7 @@
 #include <deque>
 #include <limits>
 #include <optional>
+#include <set>
 #include <tuple>
 
 #include <deque>
@@ -46,6 +51,13 @@ RootKey getRootKey(schedule::ComputeResourceKind resource,
                    uint64_t descriptor) {
   return {static_cast<unsigned>(resource), descriptor};
 }
+
+/// The reads that a solve may take as known: all of some roots, or the listed
+/// operations alone.
+struct KnownReads {
+  RootSet roots;
+  DenseSet<Operation *> operations;
+};
 
 bool isGuardableRoot(Type type) {
   std::optional<uint64_t> width = sim::getProvenanceSpan(type);
@@ -199,7 +211,7 @@ StateDomainFact transferOperation(
     Operation *op, const DenseMap<Value, StateDomainFact> &facts,
     const analysis::HandleFacts &provenance,
     const DenseMap<Value, analysis::HandleCertificate> &certificates,
-    const RootSet &assumedKnownRoots) {
+    const KnownReads &knownReads) {
   auto operandFact = [&](Value operand) {
     auto found = facts.find(operand);
     return found == facts.end()
@@ -227,6 +239,8 @@ StateDomainFact transferOperation(
       return bottomFact();
   }
   auto isKnownRead = [&](Operation *read) {
+    if (knownReads.operations.contains(read))
+      return selection == StateDomain::TwoState;
     Value handle;
     if (auto load = dyn_cast<sim::SimRefLoadOp>(read))
       handle = load.getReference();
@@ -236,7 +250,7 @@ StateDomainFact transferOperation(
     if (root == provenance.end() || !root->second.descriptor ||
         selection != StateDomain::TwoState)
       return false;
-    return assumedKnownRoots.contains(
+    return knownReads.roots.contains(
         getRootKey(root->second.resource, *root->second.descriptor));
   };
   return transferStateDomain(op, operandFact, isKnownRead,
@@ -812,7 +826,7 @@ void propagateFunction(const FunctionSummary &summary,
                        ArrayRef<StateDomainFact> formalBoundaries,
                        ArrayRef<SmallVector<StateDomainFact>> resultBoundaries,
                        const DenseMap<Operation *, unsigned> &calleeIndex,
-                       const RootSet &assumedKnownRoots, LocalFacts &local) {
+                       const KnownReads &knownReads, LocalFacts &local) {
   sim::SimFuncOp function = summary.function;
   if (function.getBody().empty())
     return;
@@ -917,7 +931,7 @@ void propagateFunction(const FunctionSummary &summary,
       }
       StateDomainFact transferred =
           transferOperation(operation, local.values, summary.provenance,
-                            summary.certificates, assumedKnownRoots);
+                            summary.certificates, knownReads);
       if (transferred.domain != StateDomain::TwoState &&
           operation->getNumResults() == 1)
         if (auto bits = bitAnalysis.get(operation->getResult(0));
@@ -1191,6 +1205,13 @@ ValueFactProgram::ValueFactProgram(sim::SimDesignOp design)
       if (direct && indexed != calleeIndex.end() && indexed->second == index &&
           countSymbolReferences(user, reference) == 1)
         continue;
+      // A four-state helper names its two-state copy only to pair the two. The
+      // copy has no entry but the calls counted above.
+      if (!schedule::has<schedule::Field::EvalRawCaptures>(function) &&
+          schedule::has<schedule::Field::EvalFourStateSource>(function) &&
+          schedule::get<schedule::metadata::evalTwoStateVariant>(user) ==
+              reference)
+        continue;
       nonCallUses[position].push_back(index);
     }
   });
@@ -1213,13 +1234,13 @@ ValueFactProgram::ValueFactProgram(sim::SimDesignOp design)
 }
 
 /// The boundary and per-function fixed point of the value facts under a set
-/// of roots assumed known. Dropping assumed roots only raises facts, so
+/// of reads assumed known. Dropping assumed roots only raises facts, so
 /// resuming from the previous fixed point reaches the one a solve from bottom
 /// would; only the functions the dropped roots reach are solved again.
 class ValueFactSolver {
 public:
-  ValueFactSolver(const ValueFactProgram &program, RootSet assumedKnownRoots)
-      : program(program), assumedKnownRoots(std::move(assumedKnownRoots)),
+  ValueFactSolver(const ValueFactProgram &program, KnownReads knownReads)
+      : program(program), knownReads(std::move(knownReads)),
         formalBoundaries(program.formalBoundaries),
         resultBoundaries(program.resultBoundaries) {}
 
@@ -1284,7 +1305,7 @@ public:
       indexReaders();
     SmallVector<unsigned> start;
     for (RootKey root : rejected) {
-      assumedKnownRoots.erase(root);
+      knownReads.roots.erase(root);
       auto found = readers.find(root);
       if (found != readers.end())
         llvm::append_range(start, found->second);
@@ -1332,7 +1353,7 @@ private:
                     propagateFunction(summaries[function],
                                       formalBoundaries[function],
                                       resultBoundaries, program.calleeIndex,
-                                      assumedKnownRoots, locals[function]);
+                                      knownReads, locals[function]);
                   });
       for (unsigned function : round)
         publishBoundaries(function);
@@ -1396,7 +1417,7 @@ private:
       LocalFacts &local = finalLocals[index];
       local = initializeLocalFacts(program.summaries[index]);
       propagateFunction(program.summaries[index], resolvedFormals[index],
-                        resolvedResults, program.calleeIndex, assumedKnownRoots,
+                        resolvedResults, program.calleeIndex, knownReads,
                         local);
       for (auto &[value, fact] : local.values) {
         if (!local.reachable.empty() &&
@@ -1432,7 +1453,7 @@ private:
   }
 
   const ValueFactProgram &program;
-  RootSet assumedKnownRoots;
+  KnownReads knownReads;
   SmallVector<SmallVector<StateDomainFact>> formalBoundaries;
   SmallVector<SmallVector<StateDomainFact>> resultBoundaries;
   SmallVector<LocalFacts> locals, finalLocals;
@@ -1445,7 +1466,7 @@ private:
 FailureOr<DenseMap<Value, StateDomainFact>>
 computeValueFacts(const ValueFactProgram &program,
                   const RootSet &assumedKnownRoots) {
-  ValueFactSolver solver(program, assumedKnownRoots);
+  ValueFactSolver solver(program, KnownReads{assumedKnownRoots, {}});
   solver.solve();
   return solver.takeFacts();
 }
@@ -1477,6 +1498,364 @@ StateDomainFact getValueFact(const DenseMap<Value, StateDomainFact> &facts,
   return hasUnknownPlane(value.getType())
              ? mayFourState(StateDomainReason::UnsupportedProducer)
              : twoState(StateDomainReason::NonLogic);
+}
+
+namespace {
+
+/// One effect on canonical state. A null value may be X/Z.
+struct RootWrite {
+  Value destination;
+  Value value;
+  std::optional<RootKey> copiedRoot{};
+  bool copyKnown = false;
+  std::optional<RootKey> root{};
+  schedule::ComputeResourceKind resource =
+      schedule::ComputeResourceKind::Unknown;
+  unsigned function = 0;
+  /// Takes effect after the activation that stages it (IEEE 1800-2023 10.4.2).
+  bool staged = false;
+  /// The copy between two references that makes this write.
+  Operation *copy = nullptr;
+};
+
+/// Every write of function `index`, with the kinds of state that writes
+/// without a destination value may reach.
+void inventoryWrites(const ValueFactProgram &program, unsigned index,
+                     SmallVectorImpl<RootWrite> &writes,
+                     llvm::SmallDenseSet<unsigned, 8> &opaqueWriteResources) {
+  const FunctionSummary &summary = program.summaries[index];
+  DenseSet<Operation *> closedInvocations, opaqueInvocations;
+  for (const InvocationSummary &invocation : summary.invocations) {
+    sim::SimFuncOp callee = invocation.callee
+                                ? program.functions[*invocation.callee]
+                                : sim::SimFuncOp{};
+    if (callee && !callee.isExternal())
+      closedInvocations.insert(invocation.operation);
+    else
+      opaqueInvocations.insert(invocation.operation);
+  }
+  sim::SimFuncOp function = summary.function;
+  function.walk([&](Operation *operation) {
+    if (auto registration =
+            dyn_cast<sim::SimEventSnapshotRegisterOp>(operation)) {
+      // A once-installed sampler remains a repeating writer (1801 6.50).
+      for (Value target : registration.getTargets())
+        writes.push_back({target, {}});
+      return;
+    }
+    if (isa<sim::SimEventSnapshotFlushOp>(operation))
+      return; // Its complete write inventory is retained by registrations.
+    if (auto copy = dyn_cast<sim::SimRefCopyOp>(operation)) {
+      writes.push_back(
+          {copy.getDestination(),
+           {},
+           getConcreteRoot(copy.getSource(), summary.provenance),
+           !hasUnknownPlane(copy.getSource().getType().getElementType())});
+      writes.back().copy = operation;
+      return;
+    }
+    if (auto pair = dyn_cast<sim::SimDriverDriveInertialPathStrengthPairOp>(
+            operation)) {
+      writes.push_back({pair.getLowDriver(), pair.getLowValue()});
+      writes.push_back({pair.getHighDriver(), pair.getHighValue()});
+      return;
+    }
+    if (auto pair =
+            dyn_cast<sim::SimDriverDriveInertialStrengthPairOp>(operation)) {
+      writes.push_back({pair.getLowDriver(), pair.getLowValue()});
+      writes.push_back({pair.getHighDriver(), pair.getHighValue()});
+      return;
+    }
+    if (auto update = dyn_cast<sim::SimContinuousUpdateOp>(operation)) {
+      for (auto [target, value] :
+           llvm::zip_equal(update.getTargets(), update.getValues()))
+        writes.push_back({target, value});
+      return;
+    }
+    if (auto pair = dyn_cast<sim::SimPowerNBAOp>(operation)) {
+      writes.push_back({pair.getBacking(), pair.getValue()});
+      writes.push_back({pair.getVisible(), pair.getValue()});
+      return;
+    }
+    if (auto view = dyn_cast<sim::SimPowerNBAViewOp>(operation)) {
+      // The clipped update may introduce X/Z anywhere in this root. A
+      // known payload preserves an already-known root, but does not prove
+      // that a previously unknown root is fully initialized.
+      writes.push_back({view.getRoot(), view.getValue()});
+      return;
+    }
+    Value destination, value;
+    if (auto store = dyn_cast<sim::SimRefStoreOp>(operation)) {
+      destination = store.getReference();
+      value = store.getValue();
+    } else if (auto nba = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
+      destination = nba.getDestination();
+      value = nba.getValue();
+    } else if (auto store =
+                   dyn_cast<sim::SimRefStoreInertialPathOp>(operation)) {
+      destination = store.getReference();
+      value = store.getValue();
+    } else if (auto write = dyn_cast<sim::SimNetWriteOp>(operation)) {
+      destination = write.getNet();
+      value = write.getValue();
+    } else if (auto force = dyn_cast<sim::SimOverrideOp>(operation)) {
+      destination = force.getTarget();
+      value = force.getValue();
+    } else if (auto force = dyn_cast<sim::SimDynamicOverrideOp>(operation)) {
+      destination = force.getTarget();
+      value = force.getValue();
+    } else if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation)) {
+      destination = drive.getDriver();
+      value = drive.getValue();
+    } else if (auto drive =
+                   dyn_cast<sim::SimDriverDriveInertialOp>(operation)) {
+      destination = drive.getDriver();
+      value = drive.getValue();
+    } else if (auto drive =
+                   dyn_cast<sim::SimDriverDriveInertialPathOp>(operation)) {
+      destination = drive.getDriver();
+      value = drive.getValue();
+    } else if (auto drive =
+                   dyn_cast<sim::SimDriverDriveDelayedNetOp>(operation)) {
+      destination = drive.getDriver();
+      value = drive.getValue();
+    } else if (auto drive = dyn_cast<sim::SimDriverDriveChangedOp>(operation)) {
+      destination = drive.getDriver();
+      value = drive.getValue();
+    }
+    if (destination) {
+      writes.push_back({destination, value});
+      writes.back().staged = isa<sim::SimNBAEnqueueOp>(operation);
+      return;
+    }
+    // Closed-world callees are inventoried separately. Unknown invocations
+    // and unrecognized writers must not silently certify persistent state.
+    if (closedInvocations.contains(operation) &&
+        !opaqueInvocations.contains(operation))
+      return;
+    auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
+    if (!effects)
+      return;
+    SmallVector<MemoryEffects::EffectInstance> instances;
+    effects.getEffects(instances);
+    for (const auto &effect : instances) {
+      if (!isa<MemoryEffects::Write>(effect.getEffect()))
+        continue;
+      auto resource = schedule::ComputeResourceKind::Unknown;
+      if (isa<sim::StorageResource>(effect.getResource()))
+        resource = schedule::ComputeResourceKind::Storage;
+      else if (isa<sim::NetResource>(effect.getResource()))
+        resource = schedule::ComputeResourceKind::Net;
+      else
+        continue;
+      if (Value target = effect.getValue())
+        writes.push_back({target, {}});
+      else
+        opaqueWriteResources.insert(static_cast<unsigned>(resource));
+    }
+  });
+  for (RootWrite &write : writes) {
+    write.function = static_cast<unsigned>(index);
+    write.root = getConcreteRoot(write.destination, summary.provenance);
+    auto found = summary.provenance.find(write.destination);
+    if (found != summary.provenance.end())
+      write.resource = found->second.resource;
+  }
+}
+
+/// An access of a two-state copy to state its guard covers.
+struct CoveredAccess {
+  Operation *operation;
+  RootKey root;
+};
+
+/// Reads and immediate stores whose whole reach a cover of their function
+/// holds. That is the first half of the invariant of GuardedCover alone.
+void collectCoveredAccesses(const FunctionSummary &summary,
+                            SmallVectorImpl<CoveredAccess> &accesses) {
+  sim::SimFuncOp function = summary.function;
+  if (!schedule::has<schedule::Field::EvalInductiveTwoState>(function))
+    return;
+  auto known = analysis::GuardedCover::getState(function);
+  auto taken = analysis::GuardedCover::getPathState(function);
+  if (known.empty() && taken.empty())
+    return;
+  analysis::HandleDataflowResult handles;
+  handles.facts = summary.provenance;
+  handles.certificates = summary.certificates;
+  // Only a hull that is not covered needs the finer footprint.
+  std::optional<analysis::AccessFootprintAnalysis> footprints;
+  auto covers = [&](const analysis::GuardedCover &cover, Operation *access,
+                    Value reference) {
+    if (cover.empty())
+      return false;
+    if (cover.contains(access, reference, handles, nullptr))
+      return true;
+    if (!footprints)
+      footprints.emplace(function, handles);
+    return cover.contains(access, reference, handles, &*footprints);
+  };
+  function.walk([&](Operation *operation) {
+    Value reference;
+    if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
+      reference = load.getReference();
+    } else if (auto load = dyn_cast<sim::SimNetReadOp>(operation)) {
+      reference = load.getNet();
+    } else if (auto copy = dyn_cast<sim::SimRefCopyOp>(operation)) {
+      reference = copy.getSource();
+    } else if (auto store = dyn_cast<sim::SimRefStoreOp>(operation)) {
+      reference = store.getReference();
+    } else if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation)) {
+      reference = drive.getDriver();
+    } else if (auto drive = dyn_cast<sim::SimDriverDriveChangedOp>(operation)) {
+      reference = drive.getDriver();
+    } else {
+      return;
+    }
+    if (covers(known, operation, reference) ||
+        covers(taken, operation, reference))
+      if (auto root = getConcreteRoot(reference, summary.provenance))
+        accesses.push_back({operation, *root});
+  });
+}
+
+} // namespace
+
+FailureOr<StateDomainAnalysis>
+StateDomainAnalysis::computeGuarded(sim::SimDesignOp design,
+                                    bool proveInductiveRoots) {
+  if (!isTwoStateSpecializationEnabled(design))
+    return StateDomainAnalysis();
+  if (design.getBody().empty()) {
+    design.emitOpError("cannot analyze a design with no body");
+    return failure();
+  }
+  ValueFactProgram program(design);
+  size_t count = program.functions.size();
+  SmallVector<SmallVector<CoveredAccess, 0>> accesses(count);
+  SmallVector<SmallVector<RootWrite, 0>> writes(count);
+  SmallVector<llvm::SmallDenseSet<unsigned, 8>> opaque(count);
+  // The copies and everything they call.
+  SmallVector<unsigned> reached;
+  SmallVector<bool> isReached(count, false);
+  SmallVector<SmallVector<unsigned, 2>> callees(count);
+  for (size_t index = 0; index != count; ++index)
+    if (schedule::has<schedule::Field::EvalInductiveTwoState>(
+            program.functions[index])) {
+      isReached[index] = true;
+      reached.push_back(index);
+    }
+  for (size_t next = 0; next != reached.size(); ++next)
+    for (const InvocationSummary &invocation :
+         program.summaries[reached[next]].invocations) {
+      if (!invocation.callee)
+        continue;
+      callees[reached[next]].push_back(*invocation.callee);
+      if (!isReached[*invocation.callee]) {
+        isReached[*invocation.callee] = true;
+        reached.push_back(*invocation.callee);
+      }
+    }
+  parallelFor(design.getContext(), 0, reached.size(), [&](size_t position) {
+    unsigned index = reached[position];
+    collectCoveredAccesses(program.summaries[index], accesses[index]);
+    inventoryWrites(program, index, writes[index], opaque[index]);
+  });
+  // Connected nets share the values written to one of them.
+  llvm::EquivalenceClasses<uint64_t> connected;
+  for (auto connection :
+       design.getBody().front().getOps<sim::SimNetConnectDeclOp>())
+    connected.unionSets(connection.getLhsNetId(), connection.getRhsNetId());
+  constexpr uint64_t everyRoot = UINT64_MAX;
+  constexpr auto storage =
+      static_cast<unsigned>(schedule::ComputeResourceKind::Storage);
+  constexpr auto net =
+      static_cast<unsigned>(schedule::ComputeResourceKind::Net);
+  auto representative = [&](RootKey root) {
+    if (root.first == net)
+      if (auto found = connected.findLeader(root.second);
+          found != connected.member_end())
+        root.second = *found;
+    return root;
+  };
+  DenseSet<Operation *> covered;
+  for (unsigned index : reached)
+    for (const CoveredAccess &access : accesses[index])
+      covered.insert(access.operation);
+  // The second half of the invariant of GuardedCover, for every access alike.
+  // One guard admits a copy and everything it calls, so an X/Z that one of
+  // them may write ends the cover of that state for all of them. The guards of
+  // other copies test it again. NBAs take effect after the activation. The
+  // predicate of a path follows the writes of that path, but it tests neither
+  // the values they write nor the reads of them.
+  auto findUnknownWrites = [&](const DenseMap<Value, StateDomainFact> &facts) {
+    SmallVector<std::set<RootKey>> unknown(count);
+    for (unsigned index : reached) {
+      for (unsigned kind : opaque[index])
+        unknown[index].insert({kind, everyRoot});
+      for (const RootWrite &write : writes[index]) {
+        if (write.staged || write.copyKnown || covered.contains(write.copy) ||
+            (write.value &&
+             getValueFact(facts, write.value).domain == StateDomain::TwoState))
+          continue;
+        if (write.root)
+          unknown[index].insert(representative(*write.root));
+        else if (write.resource != schedule::ComputeResourceKind::Unknown)
+          unknown[index].insert(
+              {static_cast<unsigned>(write.resource), everyRoot});
+        else
+          unknown[index].insert({{storage, everyRoot}, {net, everyRoot}});
+      }
+    }
+    auto propagate = [&](bool toCallers) {
+      for (bool changed = true; changed;) {
+        changed = false;
+        for (unsigned caller : reached)
+          for (unsigned callee : callees[caller]) {
+            auto &target = unknown[toCallers ? caller : callee];
+            const auto &source = unknown[toCallers ? callee : caller];
+            if (&target == &source)
+              continue;
+            size_t before = target.size();
+            target.insert(source.begin(), source.end());
+            changed |= target.size() != before;
+          }
+      }
+    };
+    propagate(/*toCallers=*/true);
+    propagate(/*toCallers=*/false);
+    return unknown;
+  };
+  DenseMap<Value, StateDomainFact> facts;
+  // Facts only rise and covers only shrink, so this ends.
+  while (true) {
+    KnownReads reads;
+    reads.operations = covered;
+    ValueFactSolver solver(program, std::move(reads));
+    solver.solve();
+    facts = solver.takeFacts();
+    if (covered.empty())
+      break;
+    auto unknown = findUnknownWrites(facts);
+    bool ended = false;
+    for (unsigned index : reached)
+      for (const CoveredAccess &access : accesses[index])
+        if (unknown[index].count({access.root.first, everyRoot}) ||
+            unknown[index].count(representative(access.root)))
+          ended |= covered.erase(access.operation);
+    if (!ended)
+      break;
+  }
+  StateDomainAnalysis result;
+  if (proveInductiveRoots) {
+    FailureOr<StateDomainAnalysis> inductive = computeInductiveOnly(program);
+    if (failed(inductive))
+      return failure();
+    result = std::move(*inductive);
+  }
+  result.facts = std::move(facts);
+  result.coveredAccesses = std::move(covered);
+  return result;
 }
 
 FailureOr<StateDomainAnalysis>
@@ -1618,16 +1997,6 @@ StateDomainAnalysis::computeInductiveOnly(const ValueFactProgram &program) {
       candidates.erase(getRootKey(schedule::ComputeResourceKind::Net, member));
   }
 
-  struct RootWrite {
-    Value destination;
-    Value value;
-    std::optional<RootKey> copiedRoot{};
-    bool copyKnown = false;
-    std::optional<RootKey> root{};
-    schedule::ComputeResourceKind resource =
-        schedule::ComputeResourceKind::Unknown;
-    unsigned function = 0;
-  };
   // Writes and provenance do not change during root rejection. Inventory
   // them once, including effects without an SSA payload, instead of walking
   // every function again for each wave of the guarded fixed point. Each
@@ -1636,150 +2005,11 @@ StateDomainAnalysis::computeInductiveOnly(const ValueFactProgram &program) {
       program.summaries.size());
   SmallVector<llvm::SmallDenseSet<unsigned, 8>> opaqueByFunction(
       program.summaries.size());
-  auto inventoryWrites = [&](size_t index) {
-    const FunctionSummary &summary = program.summaries[index];
-    SmallVector<RootWrite, 0> &writes = writesByFunction[index];
-    llvm::SmallDenseSet<unsigned, 8> &opaqueWriteResources =
-        opaqueByFunction[index];
-    DenseSet<Operation *> closedInvocations, opaqueInvocations;
-    for (const InvocationSummary &invocation : summary.invocations) {
-      sim::SimFuncOp callee = invocation.callee
-                                  ? program.functions[*invocation.callee]
-                                  : sim::SimFuncOp{};
-      if (callee && !callee.isExternal())
-        closedInvocations.insert(invocation.operation);
-      else
-        opaqueInvocations.insert(invocation.operation);
-    }
-    sim::SimFuncOp function = summary.function;
-    function.walk([&](Operation *operation) {
-      if (auto registration =
-              dyn_cast<sim::SimEventSnapshotRegisterOp>(operation)) {
-        // A once-installed sampler remains a repeating writer (1801 6.50).
-        for (Value target : registration.getTargets())
-          writes.push_back({target, {}});
-        return;
-      }
-      if (isa<sim::SimEventSnapshotFlushOp>(operation))
-        return; // Its complete write inventory is retained by registrations.
-      if (auto copy = dyn_cast<sim::SimRefCopyOp>(operation)) {
-        writes.push_back(
-            {copy.getDestination(),
-             {},
-             getConcreteRoot(copy.getSource(), summary.provenance),
-             !hasUnknownPlane(copy.getSource().getType().getElementType())});
-        return;
-      }
-      if (auto pair = dyn_cast<sim::SimDriverDriveInertialPathStrengthPairOp>(
-              operation)) {
-        writes.push_back({pair.getLowDriver(), pair.getLowValue()});
-        writes.push_back({pair.getHighDriver(), pair.getHighValue()});
-        return;
-      }
-      if (auto pair =
-              dyn_cast<sim::SimDriverDriveInertialStrengthPairOp>(operation)) {
-        writes.push_back({pair.getLowDriver(), pair.getLowValue()});
-        writes.push_back({pair.getHighDriver(), pair.getHighValue()});
-        return;
-      }
-      if (auto update = dyn_cast<sim::SimContinuousUpdateOp>(operation)) {
-        for (auto [target, value] :
-             llvm::zip_equal(update.getTargets(), update.getValues()))
-          writes.push_back({target, value});
-        return;
-      }
-      if (auto pair = dyn_cast<sim::SimPowerNBAOp>(operation)) {
-        writes.push_back({pair.getBacking(), pair.getValue()});
-        writes.push_back({pair.getVisible(), pair.getValue()});
-        return;
-      }
-      if (auto view = dyn_cast<sim::SimPowerNBAViewOp>(operation)) {
-        // The clipped update may introduce X/Z anywhere in this root. A
-        // known payload preserves an already-known root, but does not prove
-        // that a previously unknown root is fully initialized.
-        writes.push_back({view.getRoot(), view.getValue()});
-        return;
-      }
-      Value destination, value;
-      if (auto store = dyn_cast<sim::SimRefStoreOp>(operation)) {
-        destination = store.getReference();
-        value = store.getValue();
-      } else if (auto nba = dyn_cast<sim::SimNBAEnqueueOp>(operation)) {
-        destination = nba.getDestination();
-        value = nba.getValue();
-      } else if (auto store =
-                     dyn_cast<sim::SimRefStoreInertialPathOp>(operation)) {
-        destination = store.getReference();
-        value = store.getValue();
-      } else if (auto write = dyn_cast<sim::SimNetWriteOp>(operation)) {
-        destination = write.getNet();
-        value = write.getValue();
-      } else if (auto force = dyn_cast<sim::SimOverrideOp>(operation)) {
-        destination = force.getTarget();
-        value = force.getValue();
-      } else if (auto force = dyn_cast<sim::SimDynamicOverrideOp>(operation)) {
-        destination = force.getTarget();
-        value = force.getValue();
-      } else if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation)) {
-        destination = drive.getDriver();
-        value = drive.getValue();
-      } else if (auto drive =
-                     dyn_cast<sim::SimDriverDriveInertialOp>(operation)) {
-        destination = drive.getDriver();
-        value = drive.getValue();
-      } else if (auto drive =
-                     dyn_cast<sim::SimDriverDriveInertialPathOp>(operation)) {
-        destination = drive.getDriver();
-        value = drive.getValue();
-      } else if (auto drive =
-                     dyn_cast<sim::SimDriverDriveDelayedNetOp>(operation)) {
-        destination = drive.getDriver();
-        value = drive.getValue();
-      } else if (auto drive =
-                     dyn_cast<sim::SimDriverDriveChangedOp>(operation)) {
-        destination = drive.getDriver();
-        value = drive.getValue();
-      }
-      if (destination) {
-        writes.push_back({destination, value});
-        return;
-      }
-      // Closed-world callees are inventoried separately. Unknown invocations
-      // and unrecognized writers must not silently certify persistent state.
-      if (closedInvocations.contains(operation) &&
-          !opaqueInvocations.contains(operation))
-        return;
-      auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
-      if (!effects)
-        return;
-      SmallVector<MemoryEffects::EffectInstance> instances;
-      effects.getEffects(instances);
-      for (const auto &effect : instances) {
-        if (!isa<MemoryEffects::Write>(effect.getEffect()))
-          continue;
-        auto resource = schedule::ComputeResourceKind::Unknown;
-        if (isa<sim::StorageResource>(effect.getResource()))
-          resource = schedule::ComputeResourceKind::Storage;
-        else if (isa<sim::NetResource>(effect.getResource()))
-          resource = schedule::ComputeResourceKind::Net;
-        else
-          continue;
-        if (Value target = effect.getValue())
-          writes.push_back({target, {}});
-        else
-          opaqueWriteResources.insert(static_cast<unsigned>(resource));
-      }
-    });
-    for (RootWrite &write : writes) {
-      write.function = static_cast<unsigned>(index);
-      write.root = getConcreteRoot(write.destination, summary.provenance);
-      auto found = summary.provenance.find(write.destination);
-      if (found != summary.provenance.end())
-        write.resource = found->second.resource;
-    }
-  };
   parallelFor(design.getContext(), 0, program.summaries.size(),
-              inventoryWrites);
+              [&](size_t index) {
+                inventoryWrites(program, index, writesByFunction[index],
+                                opaqueByFunction[index]);
+              });
   SmallVector<RootWrite> writes;
   llvm::SmallDenseSet<unsigned, 8> opaqueWriteResources;
   for (auto [functionWrites, opaque] :
@@ -1800,7 +2030,7 @@ StateDomainAnalysis::computeInductiveOnly(const ValueFactProgram &program) {
   }
   SmallVector<unsigned> pendingWrites(writes.size());
   std::iota(pendingWrites.begin(), pendingWrites.end(), 0u);
-  ValueFactSolver solver(program, candidates);
+  ValueFactSolver solver(program, KnownReads{candidates, {}});
   solver.solve();
   while (true) {
     const DenseMap<Value, StateDomainFact> &facts = solver.getFacts();
@@ -1958,6 +2188,10 @@ StateDomainFact StateDomainAnalysis::getWithInductiveRoots(Value value) const {
 
 bool StateDomainAnalysis::isTwoStateWithInductiveRoots(Value value) const {
   return getWithInductiveRoots(value).domain == StateDomain::TwoState;
+}
+
+bool StateDomainAnalysis::isCoveredAccess(Operation *access) const {
+  return coveredAccesses.contains(access);
 }
 
 bool StateDomainAnalysis::isInductivelyTwoState(

@@ -42,15 +42,13 @@ using namespace mlir;
 namespace talos::detail {
 
 /// Whether the guard of the two-state body `function` proves that `width` state
-/// bits at `offset` are known. It checks each range that a conditionally
-/// two-state body reads, but only the promotion ranges of any other body.
+/// bits at `offset` are known: it tests the promotion ranges and nothing else
+/// (analysis::GuardedCover).
 static bool isKnownOnEntry(sim::SimFuncOp function, uint64_t offset,
                            uint64_t width) {
   if (!function ||
       !schedule::has<schedule::Field::EvalSelectedTwoState>(function))
     return false;
-  if (schedule::has<schedule::Field::EvalConditionallyTwoState>(function))
-    return true;
   auto ranges =
       schedule::get<schedule::Field::EvalLocalPromotionRanges>(function);
   if (!ranges)

@@ -59,7 +59,9 @@ public:
     });
     for (talos::sim::SimDesignOp design : designs) {
       FailureOr<talos::StateDomainAnalysis> analysis = failure();
-      if (shared) {
+      if (guarded) {
+        analysis = talos::StateDomainAnalysis::computeGuarded(design);
+      } else if (shared) {
         auto proofs =
             talos::StateDomainAnalysis::computeForSpecialization(design);
         if (succeeded(proofs))
@@ -78,6 +80,9 @@ public:
 
   Option<bool> shared{*this, "shared", llvm::cl::init(false),
                       llvm::cl::desc("share specialization proof indexes")};
+  Option<bool> guarded{
+      *this, "guarded", llvm::cl::init(false),
+      llvm::cl::desc("use the state that the guards of two-state copies test")};
 
 private:
   static void printDesign(talos::sim::SimDesignOp design,

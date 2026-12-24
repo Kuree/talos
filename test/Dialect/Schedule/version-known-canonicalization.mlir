@@ -84,7 +84,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: simulation.logic.binary
     // CHECK: simulation.return
     simulation.func @fully_known(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> !simulation.logic<8>
-        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> attributes {schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 4 : i64}> attributes {schedule.eval.inductive_two_state, schedule.eval.known_state = array<i64: 1, 0, 0, 8>} {
       %r = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<8>>
       %x = simulation.ref.load %r : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>
       %p0 = simulation.logic.binary mul %x, %x : !simulation.logic<8>

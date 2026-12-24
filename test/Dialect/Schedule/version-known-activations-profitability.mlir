@@ -35,7 +35,7 @@ module attributes {native.optimization_level = 3 : i32, native.debug_timing} {
     // CHECK: simulation.ref.store %{{.*}} to %{{.*}} {schedule.native.known_store}
     // COST: talos nested activation cost: profitable segment=0 residual={{[0-9]+}} check={{[0-9]+}} unchanged=2 accepted=1
     simulation.func @profitable(%ctx: !c {simulation.capture_kind = 0 : i32}, %i: i64 {simulation.capture_kind = 2 : i32})
-        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state, schedule.eval.known_state = array<i64: 1, 1, 0, 8>} {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %x = simulation.ref.load %a : !r8 -> !l8
@@ -97,7 +97,7 @@ module attributes {native.optimization_level = 3 : i32, native.debug_timing} {
     // CHECK: simulation.return
     // COST: talos nested activation cost: bloated segment=0 residual={{[0-9]+}} check={{[0-9]+}} unchanged=81 accepted=0
     simulation.func @bloated(%ctx: !c {simulation.capture_kind = 0 : i32}, %i: i64 {simulation.capture_kind = 2 : i32})
-        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state, schedule.eval.known_state = array<i64: 1, 1, 0, 8, 1, 2, 0, 64, 1, 3, 0, 8>} {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %x = simulation.ref.load %a : !r8 -> !l8
@@ -185,7 +185,7 @@ module attributes {native.optimization_level = 3 : i32, native.debug_timing} {
     // CHECK: simulation.logic.to_bits
     // COST: talos nested activation cost: unchanged_work segment=0 residual=82 check=7 unchanged=63 accepted=1
     simulation.func @unchanged_work(%ctx: !c {simulation.capture_kind = 0 : i32}, %i: i64 {simulation.capture_kind = 2 : i32})
-        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state, schedule.eval.known_state = array<i64: 1, 1, 0, 8, 1, 2, 0, 64, 1, 3, 0, 8>} {
       %a = simulation.context.storage %ctx[0] : !r8
       %b = simulation.context.storage %ctx[1] : !r8
       %x = simulation.ref.load %a : !r8 -> !l8
@@ -247,7 +247,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK-NOT: schedule.known.roots
     // CHECK: simulation.return
     simulation.func @proven_store(%ctx: !c {simulation.capture_kind = 0 : i32})
-        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state, schedule.eval.known_state = array<i64: 1, 0, 0, 4096>} {
       %a = simulation.context.storage %ctx[0] : !r
       %zero = simulation.logic.constant 0 : i4096, 0 : i4096 : !l
       simulation.ref.store %zero to %a : !l, !r
@@ -308,7 +308,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // DYNAMIC-NOT: schedule.known.value
     // DYNAMIC: simulation.return
     simulation.func @bounded_dynamic(%ctx: !c {simulation.capture_kind = 0 : i32}, %selector: i2 {simulation.capture_kind = 2 : i32})
-        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state, schedule.eval.known_state = array<i64: 1, 0, 0, 64>} {
       %mem = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %i = arith.extui %selector : i2 to i64
       %slot = simulation.ref.array_element %mem[%i] : (!simulation.ref<!memory>, i64) -> !r8
@@ -362,7 +362,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // DYNAMIC-NEXT: %{{.*}} = schedule.known.value %[[READ]]
     // DYNAMIC-NEXT: cf.cond_br
     simulation.func @invalid_dynamic(%ctx: !c {simulation.capture_kind = 0 : i32}, %selector: i3 {simulation.capture_kind = 2 : i32}) -> !l8
-        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state, schedule.eval.known_state = array<i64: 1, 0, 0, 64>} {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!memory>
       %i = arith.extui %selector : i3 to i64
       %slot = simulation.ref.array_element %root[%i] : (!simulation.ref<!memory>, i64) -> !r8
@@ -415,7 +415,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // DYNAMIC-NEXT: %{{.*}} = schedule.known.value %[[READ]]
     // DYNAMIC-NEXT: cf.cond_br
     simulation.func @clipped_dynamic(%ctx: !c {simulation.capture_kind = 0 : i32}, %selector: i4 {simulation.capture_kind = 2 : i32}) -> !l8
-        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state} {
+        <{entry_kind = 8 : i32, code_unit_id = 1 : i64}> attributes {schedule.eval.inductive_two_state, schedule.eval.known_state = array<i64: 1, 0, 0, 16>} {
       %root = simulation.context.storage %ctx[0] : !simulation.ref<!simulation.logic<16>>
       %i = arith.extui %selector : i4 to i64
       %slot = simulation.ref.dyn_extract %root from %i : (!simulation.ref<!simulation.logic<16>>, i64) -> !r8

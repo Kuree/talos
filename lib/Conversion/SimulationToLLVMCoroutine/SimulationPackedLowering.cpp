@@ -5,6 +5,8 @@
 #include "SimulationLocalStorageLowering.h"
 #include "SimulationPrivateQueues.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Analysis/AccessFootprintAnalysis.h"
+#include "talos/Analysis/GuardedCover.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Analysis/NativeWordAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
@@ -60,8 +62,43 @@ constexpr auto inductiveTwoStateAccessAttr =
     ::talos::schedule::Field::EvalInductiveTwoStateAccess;
 constexpr auto inductiveTwoStateAttr =
     ::talos::schedule::Field::EvalInductiveTwoState;
-constexpr auto conditionalTwoStateAttr =
-    ::talos::schedule::Field::EvalConditionallyTwoState;
+
+/// Every read that `domains` takes as known in a two-state copy must lie in the
+/// state that the guard of the copy tested, and no write that may be X/Z may
+/// come between (GuardedCover).
+LogicalResult verifyGuardedReads(sim::SimFuncOp function,
+                                 const analysis::HandleDataflowResult &handles,
+                                 const StateDomainAnalysis &domains) {
+  auto state = analysis::GuardedCover::getState(function);
+  auto path = analysis::GuardedCover::getPathState(function);
+  std::optional<analysis::AccessFootprintAnalysis> footprints;
+  WalkResult walked = function.walk([&](Operation *operation) {
+    if (!isa<sim::SimRefLoadOp, sim::SimNetReadOp>(operation) ||
+        !hasUnknownPlane(operation->getResult(0).getType()))
+      return WalkResult::advance();
+    StateDomainFact fact = domains.get(operation->getResult(0));
+    if (fact.domain != StateDomain::TwoState ||
+        fact.reason == StateDomainReason::InfeasibleCFG)
+      return WalkResult::advance();
+    Value reference = operation->getOperand(0);
+    if (domains.isCoveredAccess(operation)) {
+      if (state.contains(operation, reference, handles, nullptr) ||
+          path.contains(operation, reference, handles, nullptr))
+        return WalkResult::advance();
+      if (!footprints)
+        footprints.emplace(function, handles);
+      if (state.contains(operation, reference, handles, &*footprints) ||
+          path.contains(operation, reference, handles, &*footprints))
+        return WalkResult::advance();
+    }
+    operation->emitError("internal error of the compiler: a two-state copy "
+                         "takes this value as free of X and Z, but its guard "
+                         "does not test all of the state read here, or a write "
+                         "after the guard may store X or Z in it");
+    return WalkResult::interrupt();
+  });
+  return failure(walked.wasInterrupted());
+}
 
 LogicalResult convertNativeAggregateType(Type type,
                                          SmallVectorImpl<Type> &results) {
@@ -927,20 +964,15 @@ LogicalResult lowerPackedSimulationOperations(
           design.emitOpError("cannot analyze a design with no body");
           return WalkResult::interrupt();
         }
-        bool needsInductiveFacts = false;
-        bool needsKnownStateFacts = false;
+        bool hasGuardedCopies = false;
         uint64_t functionCount = 0;
         for (sim::SimFuncOp function :
              design.getBody().front().getOps<sim::SimFuncOp>()) {
           if (function.isExternal())
             continue;
           ++functionCount;
-          bool guarded =
+          hasGuardedCopies |=
               ::talos::schedule::has<inductiveTwoStateAttr>(function);
-          bool conditional =
-              ::talos::schedule::has<conditionalTwoStateAttr>(function);
-          needsInductiveFacts |= guarded && !conditional;
-          needsKnownStateFacts |= conditional;
         }
         // Whole-design state-domain propagation is an optional
         // code-size/runtime optimization. On very large library-heavy O3
@@ -948,59 +980,37 @@ LogicalResult lowerPackedSimulationOperations(
         // unbounded cold-compile budget proving local unknown planes dead.
         // Guarded native variants still require their proof and are never
         // skipped.
-        if (!needsInductiveFacts && !needsKnownStateFacts &&
-            functionCount > *stateDomainFunctionLimit)
+        if (!hasGuardedCopies && functionCount > *stateDomainFunctionLimit)
           return WalkResult::advance();
-        FailureOr<StateDomainAnalysis> stateDomains = failure();
-        std::optional<StateDomainAnalysis> knownStateDomains;
-        if (needsKnownStateFacts) {
-          auto computed = StateDomainAnalysis::computeForSpecialization(
-              design, needsInductiveFacts);
-          if (failed(computed))
-            return WalkResult::interrupt();
-          stateDomains = std::move(computed->first);
-          knownStateDomains.emplace(std::move(computed->second));
-        } else {
-          stateDomains =
-              StateDomainAnalysis::compute(design, needsInductiveFacts);
-          if (failed(stateDomains))
-            return WalkResult::interrupt();
-        }
+        FailureOr<StateDomainAnalysis> stateDomains =
+            StateDomainAnalysis::computeGuarded(design);
+        if (failed(stateDomains))
+          return WalkResult::interrupt();
         for (sim::SimFuncOp function :
              design.getBody().front().getOps<sim::SimFuncOp>()) {
           if (function.isExternal())
             continue;
           bool guardedTwoState =
               ::talos::schedule::has<inductiveTwoStateAttr>(function);
-          bool conditionalTwoState =
-              ::talos::schedule::has<conditionalTwoStateAttr>(function);
-          const StateDomainAnalysis &guardedDomains =
-              conditionalTwoState ? *knownStateDomains : *stateDomains;
           auto isTwoState = [&](Value value) {
-            return experimentalTwoState ||
-                   (guardedTwoState
-                        ? guardedDomains.isTwoStateWithInductiveRoots(value)
-                        : stateDomains->isTwoState(value));
+            return experimentalTwoState || stateDomains->isTwoState(value);
           };
           const auto &handles = handleProofs[proofIndices.lookup(function)];
           const auto &provenance = handles.facts;
           auto isValidSelection = [&](Value handle) {
             auto root = provenance.find(handle);
             auto proof = handles.certificates.find(handle);
-            return root != provenance.end() &&
+            return root != provenance.end() && root->second.descriptor &&
                    (!root->second.dynamic ||
                     (proof != handles.certificates.end() &&
                      proof->second.inBounds && !proof->second.clipped));
           };
-          auto isPromotableAccess = [&](Value handle, Value result) {
-            if (!guardedDomains.isTwoStateWithInductiveRoots(result))
-              return false;
-            auto root = provenance.find(handle);
-            return root != provenance.end() && root->second.descriptor &&
-                   isValidSelection(handle) && root->second.width != 0 &&
-                   guardedDomains.isInductivelyTwoState(
-                       root->second.resource, *root->second.descriptor);
-          };
+          // Without a listed root a copy has nothing known to read (see
+          // GuardedCover). Check that against the list itself, apart from the
+          // solve that decides: a wrong fact must not become a wrong value.
+          if (guardedTwoState && !experimentalTwoState &&
+              failed(verifyGuardedReads(function, handles, *stateDomains)))
+            return WalkResult::interrupt();
           for (Block &block : function.getBody()) {
             for (BlockArgument argument : block.getArguments())
               if (isa<sim::LogicType>(argument.getType()) &&
@@ -1020,13 +1030,17 @@ LogicalResult lowerPackedSimulationOperations(
               if (!guardedTwoState)
                 continue;
               if (auto load = dyn_cast<sim::SimRefLoadOp>(operation)) {
-                if (isPromotableAccess(load.getReference(), load.getResult()))
+                if (stateDomains->isCoveredAccess(load) &&
+                    stateDomains->isTwoState(load.getResult()) &&
+                    isValidSelection(load.getReference()))
                   schedule::set<inductiveTwoStateAccessAttr>(
                       &operation, UnitAttr::get(context));
                 continue;
               }
               if (auto read = dyn_cast<sim::SimNetReadOp>(operation)) {
-                if (isPromotableAccess(read.getNet(), read.getResult()))
+                if (stateDomains->isCoveredAccess(read) &&
+                    stateDomains->isTwoState(read.getResult()) &&
+                    isValidSelection(read.getNet()))
                   schedule::set<inductiveTwoStateAccessAttr>(
                       &operation, UnitAttr::get(context));
                 continue;
@@ -1052,14 +1066,14 @@ LogicalResult lowerPackedSimulationOperations(
                 destination = drive.getDriver();
                 stored = drive.getValue();
               }
-              if (!destination ||
-                  !guardedDomains.isTwoStateWithInductiveRoots(stored))
+              if (!destination || !stateDomains->isTwoState(stored) ||
+                  !isValidSelection(destination))
                 continue;
-              auto root = provenance.find(destination);
-              if (root == provenance.end() || !root->second.descriptor ||
-                  !isValidSelection(destination) ||
-                  !guardedDomains.isInductivelyTwoState(
-                      root->second.resource, *root->second.descriptor))
+              // A store that omits the unknown plane needs a destination that
+              // holds no X/Z. An NBA stages its value apart from what the
+              // destination holds, and its commit tests that destination.
+              if (!isa<sim::SimNBAEnqueueOp>(operation) &&
+                  !stateDomains->isCoveredAccess(&operation))
                 continue;
               schedule::set<inductiveTwoStateAccessAttr>(
                   &operation, UnitAttr::get(context));

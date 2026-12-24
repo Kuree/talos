@@ -148,6 +148,15 @@ def EvalInstanceCoordinator : ScheduleField<"EvalInstanceCoordinator", "schedule
     "::mlir::UnitAttr">;
 def EvalKernelProofDependencies : ScheduleField<"EvalKernelProofDependencies", "schedule.eval.kernel_proof_dependencies",
     "::mlir::ArrayAttr">;
+// The state whose unknown planes the guard of a two-state copy tested, as
+// (resource, descriptor, low, width) of its roots. Only values read from it may
+// be taken as known; a copy without this list covers nothing (GuardedCover).
+def EvalKnownState : ScheduleField<"EvalKnownState", "schedule.eval.known_state",
+    "::mlir::DenseI64ArrayAttr">;
+// The same for state that a path predicate tested only where the taken path
+// reads or stores it.
+def EvalKnownPathState : ScheduleField<"EvalKnownPathState", "schedule.eval.known_path_state",
+    "::mlir::DenseI64ArrayAttr">;
 def EvalLocalPromotionRanges : ScheduleField<"EvalLocalPromotionRanges", "schedule.eval.local_promotion_ranges",
     "::mlir::DenseI64ArrayAttr">;
 // Activation-local, read-only proof for conditionally unobserved ranges.

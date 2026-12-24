@@ -484,15 +484,9 @@ private:
   llvm::DenseMap<Value, Value> merged;
 };
 
-/// The design's state-domain facts: unconditional and inductive, and the
-/// all-roots-known facts of conditional variants when the design has one.
-/// Immutable while function workers run; each worker queries only its own
-/// values.
-struct DesignFacts {
-  StateDomainAnalysis inductive;
-  std::optional<StateDomainAnalysis> conditional;
-};
-
+/// The design's facts are immutable while function workers run; each worker
+/// queries only its own values.
+///
 /// Versions one function. Each worker reads and rewrites only its own body.
 class VersionKnownRegionsFunctionPass final
     : public PassWrapper<VersionKnownRegionsFunctionPass,
@@ -500,7 +494,7 @@ class VersionKnownRegionsFunctionPass final
 public:
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(VersionKnownRegionsFunctionPass)
   VersionKnownRegionsFunctionPass(
-      std::shared_ptr<const DesignFacts> facts, bool diagnostics,
+      std::shared_ptr<const StateDomainAnalysis> facts, bool diagnostics,
       std::shared_ptr<const FrozenRewritePatternSet> valuePatterns)
       : facts(std::move(facts)), diagnostics(diagnostics),
         valuePatterns(std::move(valuePatterns)) {}
@@ -523,21 +517,12 @@ public:
         schedule::has<schedule::Field::EvalPathKnownPredicate>(function))
       return markAllAnalysesPreserved();
     // Values packed lowering already proves two-state need no check and
-    // offer no work to remove: the whole-design facts, and for a guarded
-    // two-state variant also the facts its inductive roots establish.
-    const StateDomainAnalysis &inductive = facts->inductive;
+    // offer no work to remove: the whole-design facts, and in a guarded
+    // two-state variant also those that follow from the state its guard
+    // covers.
     std::function<bool(Value)> provenKnown = [&](Value value) {
-      return inductive.isTwoState(value);
+      return facts->isTwoState(value);
     };
-    if (schedule::has<schedule::Field::EvalInductiveTwoState>(function)) {
-      const StateDomainAnalysis &guarded =
-          schedule::has<schedule::Field::EvalConditionallyTwoState>(function)
-              ? *facts->conditional
-              : inductive;
-      provenKnown = [&guarded](Value value) {
-        return guarded.isTwoStateWithInductiveRoots(value);
-      };
-    }
     if (schedule::has<schedule::Field::NativeKnownActivation>(function) ||
         schedule::has<schedule::metadata::evalTwoStateVariant>(function)) {
       detail::exposeKnownScalars(function, provenKnown);
@@ -548,7 +533,7 @@ public:
     // In steady state the design's inductively two-state roots are known; a
     // value four-state even then is expected to carry X/Z at run time.
     auto expectedKnown = [&](Value value) {
-      return inductive.isTwoStateWithInductiveRoots(value);
+      return facts->isTwoStateWithInductiveRoots(value);
     };
     KnownVersioningAnalysis analysis(function, provenKnown, expectedKnown);
     if (analysis.getRegions().empty()) {
@@ -618,7 +603,7 @@ public:
   }
 
 private:
-  std::shared_ptr<const DesignFacts> facts;
+  std::shared_ptr<const StateDomainAnalysis> facts;
   bool diagnostics;
   std::shared_ptr<const FrozenRewritePatternSet> valuePatterns;
 };
@@ -650,32 +635,21 @@ public:
       if (design.getBody().empty())
         continue;
       uint64_t functions = 0;
-      bool guarded = false, conditional = false;
+      bool guarded = false;
       for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
         if (function.isExternal())
           continue;
         ++functions;
         guarded |=
             schedule::has<schedule::Field::EvalInductiveTwoState>(function);
-        conditional |=
-            schedule::has<schedule::Field::EvalConditionallyTwoState>(function);
       }
-      if (!guarded && !conditional && functions > *limit)
+      if (!guarded && functions > *limit)
         continue;
-      std::shared_ptr<DesignFacts> facts;
-      if (conditional) {
-        auto proofs = StateDomainAnalysis::computeForSpecialization(design);
-        if (failed(proofs))
-          return signalPassFailure();
-        facts = std::make_shared<DesignFacts>(
-            DesignFacts{std::move(proofs->first), std::move(proofs->second)});
-      } else {
-        auto inductive = StateDomainAnalysis::compute(design);
-        if (failed(inductive))
-          return signalPassFailure();
-        facts = std::make_shared<DesignFacts>(
-            DesignFacts{std::move(*inductive), std::nullopt});
-      }
+      auto solved = StateDomainAnalysis::computeGuarded(
+          design, /*proveInductiveRoots=*/true);
+      if (failed(solved))
+        return signalPassFailure();
+      auto facts = std::make_shared<StateDomainAnalysis>(std::move(*solved));
       OpPassManager designs(sim::SimDesignOp::getOperationName());
       designs.addNestedPass<sim::SimFuncOp>(
           std::make_unique<VersionKnownRegionsFunctionPass>(facts, diagnostics,

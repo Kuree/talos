@@ -18,6 +18,7 @@
 #include "llvm/ADT/APInt.h"
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -194,12 +195,25 @@ public:
   computeForSpecialization(sim::SimDesignOp design,
                            bool proveInductiveRoots = true);
 
+  /// Compute the facts that hold in every function as it stands, two-state
+  /// copies included: a copy reads known values only from state its guard
+  /// covers (GuardedCover), and only until it writes X/Z there. get() then
+  /// needs no further assumption. This is the only proof by which a client may
+  /// omit an unknown plane in a copy; the inductive facts, solved when
+  /// requested, merely predict which values become known.
+  static mlir::FailureOr<StateDomainAnalysis>
+  computeGuarded(sim::SimDesignOp design, bool proveInductiveRoots = false);
+
   StateDomainFact get(mlir::Value value) const;
   bool isTwoState(mlir::Value value) const;
   /// Query the guarded fact used by a versioned native kernel after it has
   /// established that every root in its inductive closure is known.
   StateDomainFact getWithInductiveRoots(mlir::Value value) const;
   bool isTwoStateWithInductiveRoots(mlir::Value value) const;
+  /// Whether every bit this read, store or drive can reach holds no X/Z when
+  /// it executes, so that a known value stored there leaves the unknown plane
+  /// zero. Only computeGuarded() collects these accesses.
+  bool isCoveredAccess(mlir::Operation *access) const;
   bool isInductivelyTwoState(schedule::ComputeResourceKind resource,
                              uint64_t descriptor) const;
   mlir::ArrayRef<InductiveStateRoot> getInductiveRoots() const {
@@ -220,6 +234,7 @@ private:
   llvm::DenseMap<mlir::Value, StateDomainFact> facts;
   llvm::DenseMap<mlir::Value, StateDomainFact> guardedFacts;
   llvm::SmallVector<InductiveStateRoot> inductiveRoots;
+  llvm::DenseSet<mlir::Operation *> coveredAccesses;
 };
 
 } // namespace talos

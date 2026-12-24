@@ -134,7 +134,7 @@ struct DesignInputs {
     for (auto net : design.getBody().front().getOps<sim::SimNetDeclOp>())
       netTypes[net.getId()] = net.getType();
     // A guarded two-state variant already loads only the value planes of
-    // its inductively two-state reads; those need no check.
+    // the state its guard covers; those reads need no check.
     if (variants &&
         llvm::any_of(
             design.getBody().front().getOps<sim::SimFuncOp>(),
@@ -142,7 +142,7 @@ struct DesignInputs {
               return schedule::has<schedule::Field::EvalInductiveTwoState>(
                   function);
             })) {
-      auto proofs = StateDomainAnalysis::computeForSpecialization(design);
+      auto proofs = StateDomainAnalysis::computeGuarded(design);
       if (succeeded(proofs))
         domains.emplace(std::move(*proofs));
     }
@@ -154,10 +154,6 @@ struct DesignInputs {
     if (!domains ||
         !schedule::has<schedule::Field::EvalInductiveTwoState>(function))
       return false;
-    const StateDomainAnalysis &guarded =
-        schedule::has<schedule::Field::EvalConditionallyTwoState>(function)
-            ? domains->second
-            : domains->first;
     Value reference = read->getOperand(0);
     auto fact = handles.facts.find(reference);
     if (fact == handles.facts.end() || !fact->second.descriptor ||
@@ -172,9 +168,8 @@ struct DesignInputs {
           proof->second.clipped)
         return false;
     }
-    return guarded.isTwoStateWithInductiveRoots(read->getResult(0)) &&
-           guarded.isInductivelyTwoState(fact->second.resource,
-                                         *fact->second.descriptor);
+    return domains->isTwoState(read->getResult(0)) &&
+           domains->isCoveredAccess(read);
   }
   /// Packed lowering already omits this store's unknown-plane work under
   /// the outer certificate. Match its valid-selection and root/value proof
@@ -185,10 +180,6 @@ struct DesignInputs {
     if (!domains ||
         !schedule::has<schedule::Field::EvalInductiveTwoState>(function))
       return false;
-    const StateDomainAnalysis &guarded =
-        schedule::has<schedule::Field::EvalConditionallyTwoState>(function)
-            ? domains->second
-            : domains->first;
     Value reference, value;
     if (auto ref = dyn_cast<sim::SimRefStoreOp>(store)) {
       reference = ref.getReference();
@@ -209,9 +200,7 @@ struct DesignInputs {
           proof->second.clipped)
         return false;
     }
-    return guarded.isTwoStateWithInductiveRoots(value) &&
-           guarded.isInductivelyTwoState(fact->second.resource,
-                                         *fact->second.descriptor);
+    return domains->isTwoState(value) && domains->isCoveredAccess(store);
   }
   /// Whether bits [low, high) of root `descriptor` include bits of its
   /// steady pattern.
@@ -230,7 +219,7 @@ struct DesignInputs {
   LocalUnknownAnalysis::CalleeSummaries callees;
   DenseMap<uint64_t, Type> storageTypes, netTypes;
   DenseMap<uint64_t, DenseI64ArrayAttr> steadyUnknown;
-  std::optional<std::pair<StateDomainAnalysis, StateDomainAnalysis>> domains;
+  std::optional<StateDomainAnalysis> domains;
 };
 
 /// The segments of a body. `begins[k]` is segment k's first operation; a

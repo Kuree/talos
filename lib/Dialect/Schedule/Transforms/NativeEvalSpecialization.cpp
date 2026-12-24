@@ -13,6 +13,7 @@
 #include "mlir/Transforms/Mem2Reg.h"
 #include "mlir/Transforms/RegionUtils.h"
 #include "talos/Analysis/AccessFootprintAnalysis.h"
+#include "talos/Analysis/GuardedCover.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
@@ -93,6 +94,124 @@ OptionalPromotion estimateOptionalPromotion(sim::SimFuncOp source,
       result.benefit += getUnknownPlaneWork(op);
   });
   return result;
+}
+
+/// Gives each two-state copy the list of the state its guard tests.
+///
+/// A copy with its own guard gets the ranges of that guard, or, where a path
+/// predicate admits it, every range it reads or stores: the predicate tests
+/// each of these accesses that the taken path executes. A copy that others
+/// call without a new test gets only what the guard of every caller covers.
+void recordGuardedCovers(ArrayRef<sim::SimFuncOp> variants,
+                         SymbolTable &symbols,
+                         const detail::NativeStateLayout &layout,
+                         const analysis::HandleDataflowAnalysis &handles) {
+  using analysis::GuardedCover;
+  // Guards name physical bits. The bounds of different roots are disjoint.
+  struct Root {
+    uint64_t offset, width;
+    schedule::ComputeResourceKind resource;
+    uint64_t descriptor;
+  };
+  SmallVector<Root> roots;
+  auto addRoots = [&](const DenseMap<uint64_t, uint64_t> &descriptors,
+                      schedule::ComputeResourceKind resource) {
+    for (auto [descriptor, handle] : descriptors) {
+      talos_rt_stable_handle_v1 decoded{};
+      if (!talos_rt_stable_handle_decode(handle, &decoded))
+        continue;
+      if (const auto *bound = layout.findBound(decoded.id);
+          bound && bound->fourState)
+        roots.push_back({bound->offset, bound->width, resource, descriptor});
+    }
+  };
+  addRoots(layout.storage, schedule::ComputeResourceKind::Storage);
+  addRoots(layout.nets, schedule::ComputeResourceKind::Net);
+  llvm::sort(roots, [](const Root &lhs, const Root &rhs) {
+    return lhs.offset < rhs.offset;
+  });
+  auto getTested = [&](sim::SimFuncOp source) {
+    SmallVector<GuardedCover::Range> tested;
+    auto ranges =
+        schedule::get<schedule::Field::EvalLocalPromotionRanges>(source);
+    for (int64_t index = 0; ranges && index + 1 < ranges.size(); index += 2) {
+      uint64_t low = ranges[index], end = low + uint64_t(ranges[index + 1]);
+      const Root *root = llvm::partition_point(roots, [&](const Root &root) {
+        return root.offset + root.width <= low;
+      });
+      for (; root != roots.end() && root->offset < end; ++root) {
+        uint64_t first = std::max(low, root->offset);
+        uint64_t last = std::min(end, root->offset + root->width);
+        tested.push_back({root->resource, root->descriptor,
+                          first - root->offset, last - first});
+      }
+    }
+    return GuardedCover(tested);
+  };
+  auto getAccessed = [&](sim::SimFuncOp function) {
+    SmallVector<GuardedCover::Range> accessed;
+    auto facts = handles.analyze(function).facts;
+    function.walk([&](Operation *operation) {
+      Value reference;
+      if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
+        reference = load.getReference();
+      else if (auto read = dyn_cast<sim::SimNetReadOp>(operation))
+        reference = read.getNet();
+      else if (auto store = dyn_cast<sim::SimRefStoreOp>(operation))
+        reference = store.getReference();
+      else
+        return;
+      auto fact = facts.find(reference);
+      if (fact != facts.end() && fact->second.descriptor)
+        accessed.push_back(
+            {fact->second.resource, *fact->second.descriptor, fact->second.low,
+             fact->second.width ? fact->second.width : fact->second.rootWidth});
+    });
+    return GuardedCover(accessed);
+  };
+
+  DenseMap<Operation *, std::optional<GuardedCover>> covers;
+  DenseMap<Operation *, SmallVector<sim::SimFuncOp>> callees;
+  SmallVector<sim::SimFuncOp> pending;
+  for (sim::SimFuncOp variant : variants) {
+    variant.walk([&](sim::SimCallOp call) {
+      if (auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee());
+          callee &&
+          schedule::has<schedule::Field::EvalInductiveTwoState>(callee))
+        callees[variant].push_back(callee);
+    });
+    auto &cover = covers[variant];
+    auto source = symbols.lookup<sim::SimFuncOp>(
+        schedule::get<schedule::Field::EvalFourStateSource>(variant)
+            .getValue());
+    if (schedule::has<schedule::Field::EvalPathKnownProbe>(variant)) {
+      cover.emplace();
+      GuardedCover::setPathState(variant, getAccessed(source));
+    } else if (schedule::has<schedule::Field::EvalRawCaptures>(variant)) {
+      cover = getTested(source);
+    }
+    if (cover)
+      pending.push_back(variant);
+  }
+  // An unvisited callee is unconstrained; each caller can only narrow it.
+  while (!pending.empty()) {
+    sim::SimFuncOp caller = pending.pop_back_val();
+    GuardedCover known = *covers[caller];
+    for (sim::SimFuncOp callee : callees.lookup(caller)) {
+      if (schedule::has<schedule::Field::EvalPathKnownProbe>(callee))
+        continue;
+      auto &cover = covers[callee];
+      GuardedCover next = cover ? *cover : known;
+      next.intersect(known);
+      if (cover && *cover == next)
+        continue;
+      cover = std::move(next);
+      pending.push_back(callee);
+    }
+  }
+  for (sim::SimFuncOp variant : variants)
+    if (auto &cover = covers[variant])
+      GuardedCover::setState(variant, *cover);
 }
 
 void limitOptionalPromotions(ModuleOp module,
@@ -2195,6 +2314,8 @@ LogicalResult materializeEvalTwoStateVariants(
         retargetPrivateCall(call, FlatSymbolRefAttr::get(module.getContext(),
                                                          replacement->second));
     });
+
+  recordGuardedCovers(variants, variantSymbols, stateLayout, designHandles);
 
   // Four-state Eval bodies and ordinary coroutines initially share value
   // helpers. Later transition materialization replaces runtime publication
