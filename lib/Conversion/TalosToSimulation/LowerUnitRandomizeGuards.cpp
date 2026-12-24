@@ -541,25 +541,26 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     Value yesEnabled = guardNot(*falseGuard);
     Value noEnabled = guardNot(*trueGuard);
     bool realData = static_cast<bool>(getRandomRealElementType(*resultType));
+    // Each operand in a statement of its own: the order in which a call
+    // evaluates its arguments, and so that of the operations, is unspecified.
+    Value yes = guardOr(*falseGuard, safeValues[1].valid);
+    Value no = guardOr(*trueGuard, safeValues[2].valid);
     valid = guardAnd(realData ? safeValues[0].errors : safeValues[0].valid,
-                     guardAnd(guardOr(*falseGuard, safeValues[1].valid),
-                              guardOr(*trueGuard, safeValues[2].valid)));
-    errors = guardAnd(safeValues[0].errors,
-                      guardAnd(guardOr(*falseGuard, safeValues[1].errors),
-                               guardOr(*trueGuard, safeValues[2].errors)));
-    random = guardAnd(
-        valid, guardOr(safeValues[0].random,
-                       guardOr(guardAnd(yesEnabled, safeValues[1].random),
-                               guardAnd(noEnabled, safeValues[2].random))));
-    guardInputs = unionGuardInputs(
-        safeValues[0].inputs,
-        unionGuardInputs(selectGuardInputs(yesEnabled, safeValues[1].inputs),
-                         selectGuardInputs(noEnabled, safeValues[2].inputs)));
-    guardArguments = unionGuardInputs(
-        safeValues[0].arguments,
-        unionGuardInputs(
-            selectGuardInputs(yesEnabled, safeValues[1].arguments),
-            selectGuardInputs(noEnabled, safeValues[2].arguments)));
+                     guardAnd(yes, no));
+    yes = guardOr(*falseGuard, safeValues[1].errors);
+    no = guardOr(*trueGuard, safeValues[2].errors);
+    errors = guardAnd(safeValues[0].errors, guardAnd(yes, no));
+    yes = guardAnd(yesEnabled, safeValues[1].random);
+    no = guardAnd(noEnabled, safeValues[2].random);
+    random = guardAnd(valid, guardOr(safeValues[0].random, guardOr(yes, no)));
+    yes = selectGuardInputs(yesEnabled, safeValues[1].inputs);
+    no = selectGuardInputs(noEnabled, safeValues[2].inputs);
+    guardInputs =
+        unionGuardInputs(safeValues[0].inputs, unionGuardInputs(yes, no));
+    yes = selectGuardInputs(yesEnabled, safeValues[1].arguments);
+    no = selectGuardInputs(noEnabled, safeValues[2].arguments);
+    guardArguments =
+        unionGuardInputs(safeValues[0].arguments, unionGuardInputs(yes, no));
     dynamicInputs = true;
   }
 
@@ -596,10 +597,10 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     };
     Value payload = arith::BitcastOp::create(builder, location, integer,
                                              safeValues.front().value);
-    Value exponent = arith::AndIOp::create(
-        builder, location,
-        arith::ShRUIOp::create(builder, location, payload, constant(fraction)),
-        constant(exponentMask));
+    Value shifted =
+        arith::ShRUIOp::create(builder, location, payload, constant(fraction));
+    Value exponent = arith::AndIOp::create(builder, location, shifted,
+                                           constant(exponentMask));
     result = arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                    exponent, constant(exponentMask));
     valid = errors;
@@ -629,14 +630,15 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
     Value absorbs = guardOr(*lhsAbsorbs, *rhsAbsorbs);
     valid = guardOr(absorbs, valid);
     errors = guardOr(absorbs, errors);
-    random = guardAnd(
-        guardNot(absorbs),
-        guardAnd(valid, guardOr(safeValues[0].random, safeValues[1].random)));
+    Value decides = guardNot(absorbs);
+    random = guardAnd(decides, guardAnd(valid, guardOr(safeValues[0].random,
+                                                       safeValues[1].random)));
+    decides = guardNot(absorbs);
     guardInputs = selectGuardInputs(
-        guardNot(absorbs),
-        unionGuardInputs(safeValues[0].inputs, safeValues[1].inputs));
+        decides, unionGuardInputs(safeValues[0].inputs, safeValues[1].inputs));
+    decides = guardNot(absorbs);
     guardArguments = selectGuardInputs(
-        guardNot(absorbs),
+        decides,
         unionGuardInputs(safeValues[0].arguments, safeValues[1].arguments));
     Value first = implication ? guardNot(*lhs) : *lhs;
     Value predicate =
@@ -844,11 +846,11 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                                             *lower, *upper);
         Value max = arith::SelectOp::create(builder, location, ascending,
                                             *upper, *lower);
-        Value inRange = guardAnd(
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
-                                  *index, min),
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
-                                  *index, max));
+        Value aboveMin = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::sge, *index, min);
+        Value belowMax = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::sle, *index, max);
+        Value inRange = guardAnd(aboveMin, belowMax);
         if (isa<sim::DynamicArrayType, sim::QueueType>(baseType))
           inRange =
               guardAnd(inRange, arith::CmpIOp::create(builder, location,
@@ -887,11 +889,13 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                   type,
                   APInt(type.getWidth(), static_cast<uint64_t>(value), true)));
         };
-        Value inRange = guardAnd(
+        Value aboveFirst =
             arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sge,
-                                  *index, boundary(first)),
+                                  *index, boundary(first));
+        Value belowLast =
             arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
-                                  *index, boundary(last)));
+                                  *index, boundary(last));
+        Value inRange = guardAnd(aboveFirst, belowLast);
         requireSafeAddress(safeValues[operand], guardAnd(known, inRange));
         return success();
       };
@@ -952,13 +956,13 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                     sim::CompareKind::CaseEq, low, restored);
                 low = bits;
               }
-              Value inRange = guardAnd(
-                  arith::CmpIOp::create(builder, location,
-                                        arith::CmpIPredicate::sge, low,
-                                        constantLike(low, 0)),
-                  arith::CmpIOp::create(
-                      builder, location, arith::CmpIPredicate::sle, low,
-                      constantLike(low, *sourceWidth - *selectedWidth)));
+              Value aboveFirst = arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::sge, low,
+                  constantLike(low, 0));
+              Value belowLast = arith::CmpIOp::create(
+                  builder, location, arith::CmpIPredicate::sle, low,
+                  constantLike(low, *sourceWidth - *selectedWidth));
+              Value inRange = guardAnd(aboveFirst, belowLast);
               requireSafeAddress(ArrayRef(safeValues).drop_front(),
                                  guardAnd(known, inRange));
             }
@@ -998,9 +1002,9 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
           builder, location, arith::CmpIPredicate::slt, *signedExponent,
           arith::ConstantOp::create(builder, location, signedType,
                                     builder.getIntegerAttr(signedType, 0)));
-      valid = guardAnd(
-          valid, guardOr(guardOr(safeValues[0].random, safeValues[1].random),
-                         guardOr(*baseNonzero, guardNot(negative))));
+      Value chosen = guardOr(safeValues[0].random, safeValues[1].random);
+      Value defined = guardOr(*baseNonzero, guardNot(negative));
+      valid = guardAnd(valid, guardOr(chosen, defined));
     }
     SmallVector<std::pair<Operation *, Value>> previous;
     auto captureOperands = graphNode ? getChildren(expression) : inputs;
@@ -1965,8 +1969,8 @@ FailureOr<Value> RandomizeLowering::stateGuard(const SafeConstraintValue &value,
   FailureOr<Value> predicate = unit.truthValue(value.value, location);
   if (failed(predicate))
     return failure();
-  return guardAnd(guardAnd(value.valid, guardNot(value.random)),
-                  positive ? *predicate : guardNot(*predicate));
+  Value fixed = guardAnd(value.valid, guardNot(value.random));
+  return guardAnd(fixed, positive ? *predicate : guardNot(*predicate));
 }
 
 FailureOr<size_t> RandomizeLowering::guardEntryPrefix(Operation *source) {
@@ -2263,10 +2267,10 @@ FailureOr<Value> RandomizeLowering::liveArgumentInputs(Operation *source) {
     auto trueGuard = stateGuard(*condition, true);
     if (failed(falseGuard) || failed(trueGuard))
       return failure();
-    mask = unionGuardInputs(
-        condition->inputs,
-        unionGuardInputs(selectGuardInputs(guardNot(*falseGuard), *yes),
-                         selectGuardInputs(guardNot(*trueGuard), *no)));
+    Value whenTrue = selectGuardInputs(guardNot(*falseGuard), *yes);
+    Value whenFalse = selectGuardInputs(guardNot(*trueGuard), *no);
+    mask = unionGuardInputs(condition->inputs,
+                            unionGuardInputs(whenTrue, whenFalse));
   } else if (sim::has<sim::metadata::RandomVariable>(source) ||
              sim::has<sim::metadata::RandomVariableBitOffset>(source)) {
     mask = constantAssignment(sourceReferences(source));
