@@ -43,7 +43,7 @@ uint32_t suspensionKind(Operation *operation) {
   return TypeSwitch<Operation *, uint32_t>(operation)
       .Case<schedule::NativeSuspendDelayOp>(
           [](auto) { return TALOS_RT_SUSPEND_DELAY; })
-      .Case<schedule::NativeSuspendChangeOp, schedule::NativeSuspendLevelOp>(
+      .Case<schedule::NativeSuspendChangeOp>(
           [](auto) { return TALOS_RT_SUSPEND_CHANGE; })
       .Case<schedule::NativeSuspendEdgeOp, schedule::NativeSuspendEdgeIffOp,
             schedule::NativeSuspendAnyOp, schedule::NativeSuspendClockSetOp>(

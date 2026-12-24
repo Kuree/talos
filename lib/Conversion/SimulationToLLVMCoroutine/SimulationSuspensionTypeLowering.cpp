@@ -26,10 +26,6 @@ SmallVector<int32_t> suspensionWaitWidths(Operation *operation) {
         watched.push_back(op.getWatched());
         scalarEdge.push_back(false);
       })
-      .Case<sim::SimSuspendLevelOp>([&](auto op) {
-        watched.push_back(op.getWatched());
-        scalarEdge.push_back(false);
-      })
       .Case<sim::SimSuspendEdgeOp>([&](auto op) {
         watched.push_back(op.getWatched());
         scalarEdge.push_back(op.getEdge() != sim::EdgeKind::Change);
@@ -363,8 +359,6 @@ void populateSuspensionTypeConversionPatterns(
                                         schedule::NativeSuspendEdgeOp>,
                SimSuspendTypeConversion<sim::SimSuspendEdgeIffOp,
                                         schedule::NativeSuspendEdgeIffOp>,
-               SimSuspendTypeConversion<sim::SimSuspendLevelOp,
-                                        schedule::NativeSuspendLevelOp>,
                SimSuspendTypeConversion<sim::SimSuspendAnyOp,
                                         schedule::NativeSuspendAnyOp>,
                SimSuspendTypeConversion<sim::SimSuspendClockSetOp,

@@ -458,9 +458,7 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
     valid = wait->flags == 0 && wait->count == 0 && wait->auxiliary == 0;
     break;
   case TALOS_RT_SUSPEND_CHANGE:
-    valid = (behaviorFlags == 0 || behaviorFlags == TALOS_RT_WAIT_LEVEL_TRUE ||
-             behaviorFlags == TALOS_RT_WAIT_CONDITION) &&
-            (!suppressSelf || behaviorFlags != TALOS_RT_WAIT_LEVEL_TRUE) &&
+    valid = (behaviorFlags == 0 || behaviorFlags == TALOS_RT_WAIT_CONDITION) &&
             (wait->flags & ~(behaviorFlags | suppressSelf)) == 0 &&
             wait->count == 1 && wait->payload == 0 && wait->auxiliary == 0 &&
             entriesMatch(true, TALOS_RT_WAIT_EDGE_CHANGE, true);

@@ -2012,7 +2012,7 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   // module procedure woken on every path by the clocking event itself, such
   // as @(posedge clk), runs before that region: it waits for this time step's
   // clocking block event, for zero time, resuming after the region.
-  // Otherwise the runtime tells: after a task call or a level wait, in a
+  // Otherwise the runtime tells: after a task call or a wait statement, in a
   // task, which runs in its caller's region, or in a program, whose clock may
   // be a design signal that has passed the Observed region already or one
   // the program drives itself (24.3.1). Without the clocking event in this

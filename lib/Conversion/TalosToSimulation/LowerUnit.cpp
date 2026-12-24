@@ -836,7 +836,7 @@ std::optional<Value> UnitLowering::findClockingOccurrence(
       return false;
     for (Block *predecessor : predecessors) {
       // Resuming from a suspension other than a recorded occurrence, such as
-      // a level wait, a join or a task call, may be in a later time step or
+      // a join or a task call, may be in a later time step or
       // region. Only a control boundary continues without yielding.
       Operation *terminator = predecessor->getTerminator();
       if ((terminator && sim::isSuspensionOp(terminator) &&
@@ -7996,22 +7996,21 @@ LogicalResult UnitLowering::materializeProceduralAssertionFlushPoints() {
   function.walk([&](Operation *operation) {
     if (nonFlushingSuspensions.contains(operation))
       return;
-    bool procedural =
-        proceduralAssertionEpoch &&
-        isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
-            sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp,
-            sim::SimSuspendAnyOp, sim::SimSuspendEventOp,
-            sim::SimSuspendEventOrderOp, sim::SimSuspendObserveOp>(operation);
+    bool procedural = proceduralAssertionEpoch &&
+                      isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+                          sim::SimSuspendEdgeIffOp, sim::SimSuspendAnyOp,
+                          sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
+                          sim::SimSuspendObserveOp>(operation);
     // The same resumptions as the runtime's deferred report flush, including
     // a clocking event. A wait fork suspends only for a live child (9.6.1),
     // which the runtime alone knows; it schedules every such process and
     // flushes the reports itself.
-    bool deferred = deferredAssertionEpoch &&
-                    isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
-                        sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp,
-                        sim::SimSuspendAnyOp, sim::SimSuspendClockSetOp,
-                        sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
-                        sim::SimSuspendObserveOp>(operation);
+    bool deferred =
+        deferredAssertionEpoch &&
+        isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+            sim::SimSuspendEdgeIffOp, sim::SimSuspendAnyOp,
+            sim::SimSuspendClockSetOp, sim::SimSuspendEventOp,
+            sim::SimSuspendEventOrderOp, sim::SimSuspendObserveOp>(operation);
     if (procedural || deferred)
       resumptions.push_back({operation, procedural});
   });
@@ -9468,12 +9467,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       Operation &terminator = block->back();
       if (isa<sim::SimSuspendDelayOp, sim::SimSuspendChangeOp,
               sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
-              sim::SimSuspendLevelOp, sim::SimSuspendAnyOp,
-              sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
-              sim::SimSuspendMailboxOp, sim::SimSuspendSemaphoreOp,
-              sim::SimSuspendForeverOp, sim::SimSuspendAwaitOp,
-              sim::SimSuspendJoinOp, sim::SimSuspendChildrenOp,
-              sim::SimSuspendObserveOp, sim::SimTaskCallOp>(terminator)) {
+              sim::SimSuspendAnyOp, sim::SimSuspendEventOp,
+              sim::SimSuspendEventOrderOp, sim::SimSuspendMailboxOp,
+              sim::SimSuspendSemaphoreOp, sim::SimSuspendForeverOp,
+              sim::SimSuspendAwaitOp, sim::SimSuspendJoinOp,
+              sim::SimSuspendChildrenOp, sim::SimSuspendObserveOp,
+              sim::SimTaskCallOp>(terminator)) {
         suspends = true;
         break;
       }

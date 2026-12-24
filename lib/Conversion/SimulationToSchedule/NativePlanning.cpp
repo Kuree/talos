@@ -966,9 +966,9 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         function.walk([&](Operation *operation) {
           if (isa<sim::SimSuspendObserveOp>(operation) && postponedMonitor)
             return;
-          if (isa<sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp,
-                  sim::SimSuspendClockSetOp, sim::SimSuspendObserveOp,
-                  sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
+          if (isa<sim::SimSuspendEdgeIffOp, sim::SimSuspendClockSetOp,
+                  sim::SimSuspendObserveOp, sim::SimSuspendEventOp,
+                  sim::SimSuspendEventOrderOp,
                   sim::SimCovergroupClockEventRegisterOp,
                   sim::SimEventSnapshotRegisterOp>(operation))
             conditionalWait = conditionalWait ? conditionalWait : operation;

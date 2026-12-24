@@ -1882,7 +1882,7 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimObserverBindOp, sim::SimPackedFlattenOp,
         sim::SimPackedUnflattenOp, sim::SimSuspendDelayOp,
         sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
-        sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp, sim::SimSuspendAnyOp,
+        sim::SimSuspendEdgeIffOp, sim::SimSuspendAnyOp,
         sim::SimSuspendClockSetOp, sim::SimSuspendEventOp,
         sim::SimSuspendEventOrderOp, sim::SimSuspendMailboxOp,
         sim::SimSuspendSemaphoreOp, sim::SimSuspendForeverOp,
@@ -1901,14 +1901,14 @@ LogicalResult lowerPackedSimulationOperations(
         [&](cf::CondBranchOp branch) {
           return c.isLegal(branch) && !branchesOnKnownRoots(branch);
         });
-    target.addIllegalOp<
-        sim::SimSuspendDelayOp, sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
-        sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp, sim::SimSuspendAnyOp,
-        sim::SimSuspendClockSetOp, sim::SimSuspendEventOp,
-        sim::SimSuspendEventOrderOp, sim::SimSuspendMailboxOp,
-        sim::SimSuspendSemaphoreOp, sim::SimSuspendObserveOp,
-        sim::SimSuspendForeverOp, sim::SimSuspendAwaitOp, sim::SimSuspendJoinOp,
-        sim::SimSuspendChildrenOp, sim::SimSpawnOp>();
+    target.addIllegalOp<sim::SimSuspendDelayOp, sim::SimSuspendChangeOp,
+                        sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
+                        sim::SimSuspendAnyOp, sim::SimSuspendClockSetOp,
+                        sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
+                        sim::SimSuspendMailboxOp, sim::SimSuspendSemaphoreOp,
+                        sim::SimSuspendObserveOp, sim::SimSuspendForeverOp,
+                        sim::SimSuspendAwaitOp, sim::SimSuspendJoinOp,
+                        sim::SimSuspendChildrenOp, sim::SimSpawnOp>();
     target.addIllegalOp<sim::SimProcessControlOp, sim::SimControlBoundaryOp,
                         sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp>();
     target.addDynamicallyLegalOp<ModuleOp>(hasNoLogic);

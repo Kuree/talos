@@ -1829,9 +1829,7 @@ bool talos_rt_register_signal_wait_unlocked(
     return false;
   }
   if (behaviorFlags != TALOS_RT_WAIT_FLAGS_NONE) {
-    if ((behaviorFlags == TALOS_RT_WAIT_LEVEL_TRUE ||
-         behaviorFlags == TALOS_RT_WAIT_EDGE_IFF) &&
-        waiterToken != 0) {
+    if (behaviorFlags == TALOS_RT_WAIT_EDGE_IFF && waiterToken != 0) {
       TALOS_RT_TRY {
         if (designWaiter)
           context->designConditionalSignalWaiters.insert(waiterToken);
@@ -2249,8 +2247,8 @@ bool talos_rt_read_signal_bit_unlocked(const talos_rt_context *context,
   return true;
 }
 
-bool talos_rt_level_wait_entry_true_unlocked(
-    const talos_rt_context *context, const talos_rt_wait_entry_v1 &entry) {
+bool talos_rt_iff_condition_true_unlocked(const talos_rt_context *context,
+                                          const talos_rt_wait_entry_v1 &entry) {
   for (uint64_t index = 0; index != entry.reserved; ++index) {
     bool value = false;
     bool unknown = false;
@@ -2291,7 +2289,7 @@ bool latchConditionalSignalWaitersImpl(talos_rt_context *context,
       !talos_rt_conditional_event_relevant(context, bitOffset, 1))
     return true;
   auto levelTrue = [&](const talos_rt_wait_entry_v1 &entry) {
-    return talos_rt_level_wait_entry_true_unlocked(context, entry);
+    return talos_rt_iff_condition_true_unlocked(context, entry);
   };
   auto consider = [&](const talos_rt_wait_record_v1 *wait, uint32_t suspendKind,
                       uint64_t logicalToken, bool &latched) {
@@ -2302,12 +2300,6 @@ bool latchConditionalSignalWaitersImpl(talos_rt_context *context,
         context->activeLogicalProcessToken == logicalToken)
       return;
     const talos_rt_wait_entry_v1 *entries = waitEntries(wait);
-    if (wait->flags == TALOS_RT_WAIT_LEVEL_TRUE && wait->count == 1) {
-      if (rangesOverlap(entries[0].stable_id, entries[0].reserved, bitOffset,
-                        1))
-        latched = levelTrue(entries[0]);
-      return;
-    }
     uint32_t behaviorFlags = wait->flags & ~TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
     if (behaviorFlags != TALOS_RT_WAIT_EDGE_IFF || wait->count != 2 ||
         !rangesOverlap(entries[0].stable_id, entries[0].reserved, bitOffset,

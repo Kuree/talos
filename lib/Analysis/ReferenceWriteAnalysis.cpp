@@ -16,15 +16,14 @@ namespace talos::analysis {
 /// those that it passes to its continuation. A task call also suspends, but
 /// its callee can write; so can any operation that is not named here.
 static bool onlyWatches(Operation *op) {
-  return isa<
-      sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
-      sim::SimSuspendLevelOp, sim::SimSuspendAnyOp, sim::SimSuspendClockSetOp,
-      sim::SimSuspendEventOrderOp, sim::SimSuspendObserveOp,
-      schedule::NativeSuspendChangeOp, schedule::NativeSuspendEdgeOp,
-      schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendLevelOp,
-      schedule::NativeSuspendAnyOp, schedule::NativeSuspendClockSetOp,
-      schedule::NativeSuspendEventOrderOp, schedule::NativeSuspendObserveOp>(
-      op);
+  return isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+             sim::SimSuspendEdgeIffOp, sim::SimSuspendAnyOp,
+             sim::SimSuspendClockSetOp, sim::SimSuspendEventOrderOp,
+             sim::SimSuspendObserveOp, schedule::NativeSuspendChangeOp,
+             schedule::NativeSuspendEdgeOp, schedule::NativeSuspendEdgeIffOp,
+             schedule::NativeSuspendAnyOp, schedule::NativeSuspendClockSetOp,
+             schedule::NativeSuspendEventOrderOp,
+             schedule::NativeSuspendObserveOp>(op);
 }
 
 bool isReferenceType(Type type) {

@@ -2382,9 +2382,6 @@ typedef struct talos_rt_frame_layout_v1 {
 typedef uint32_t talos_rt_wait_flags;
 enum {
   TALOS_RT_WAIT_FLAGS_NONE = 0,
-  // A level wait has one CHANGE entry and latches an occurrence whenever the
-  // complete watched value is true immediately after an overlapping store.
-  TALOS_RT_WAIT_LEVEL_TRUE = UINT32_C(1) << 0,
   // An iff wait has one primary edge entry followed by an EDGE_NONE condition
   // entry. The condition is sampled only when the primary event occurs.
   TALOS_RT_WAIT_EDGE_IFF = UINT32_C(1) << 1,

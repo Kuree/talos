@@ -25,8 +25,6 @@ uint32_t runtimeWaitFlags(Operation *operation) {
   uint32_t waitFlags = 0;
   if (auto join = dyn_cast<schedule::NativeSuspendJoinOp>(operation))
     waitFlags = static_cast<uint32_t>(join.getKind());
-  else if (isa<schedule::NativeSuspendLevelOp>(operation))
-    waitFlags = TALOS_RT_WAIT_LEVEL_TRUE;
   else if (isa<schedule::NativeSuspendEventOp>(operation) &&
            ::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
                operation))
@@ -89,10 +87,6 @@ serializeRuntimeWait(Operation *operation, Value wait, uint32_t kind,
   SmallVector<uint32_t> watchedEdges;
   TypeSwitch<Operation *>(operation)
       .Case<schedule::NativeSuspendChangeOp>([&](auto op) {
-        watched.push_back(op.getWatched());
-        watchedEdges.push_back(static_cast<uint32_t>(sim::EdgeKind::Change));
-      })
-      .Case<schedule::NativeSuspendLevelOp>([&](auto op) {
         watched.push_back(op.getWatched());
         watchedEdges.push_back(static_cast<uint32_t>(sim::EdgeKind::Change));
       })

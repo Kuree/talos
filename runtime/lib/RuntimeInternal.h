@@ -3348,7 +3348,7 @@ struct talos_rt_context {
   std::unordered_set<uint64_t> nativeConditionalSignalWaiters;
   std::unordered_set<uint64_t> designConditionalSignalWaiters;
   // The event operand of each conditional waiter above (the first wait entry
-  // of an `iff` or level wait). A published bit outside all of them cannot
+  // of an `iff` wait). A published bit outside all of them cannot
   // latch any conditional waiter (two-tier B2 S6).
   struct ConditionalEventRange {
     uint64_t waiter = 0;
@@ -4583,7 +4583,7 @@ inline bool talos_rt_unstarted_actor_pending(talos_rt_context *context,
 }
 
 /// Whether a publication of [bitOffset, bitOffset + bitWidth) touches the
-/// event operand of some `iff` or level waiter; only then can it latch one
+/// event operand of some `iff` waiter; only then can it latch one
 /// (two-tier B2 S6). Each waiter's latch also tests this overlap itself.
 bool talos_rt_conditional_event_relevant(const talos_rt_context *context,
                                          uint64_t bitOffset, uint64_t bitWidth);
@@ -4597,7 +4597,7 @@ bool talos_rt_conditional_event_relevant(const talos_rt_context *context,
 bool talos_rt_transition_unconsumed_unlocked(const talos_rt_context *context,
                                              uint64_t stableID);
 
-/// Whether `waiter` holds a registered conditional (`iff` or level) wait. Such
+/// Whether `waiter` holds a registered conditional (`iff`) wait. Such
 /// a wait registers no signal subscription, so ending it must check this as
 /// well as the subscriptions, or the waiter stays registered for good.
 inline bool
@@ -4651,8 +4651,7 @@ talos_rt_design_signal_wait_blocked(const ScheduledDesignTask &task) {
       task.waitSize <= task.frame.size() - task.waitOffset) {
     const auto *wait = reinterpret_cast<const talos_rt_wait_record_v1 *>(
         task.frame.data() + task.waitOffset);
-    if (wait->flags == TALOS_RT_WAIT_LEVEL_TRUE ||
-        wait->flags == TALOS_RT_WAIT_EDGE_IFF ||
+    if (wait->flags == TALOS_RT_WAIT_EDGE_IFF ||
         talos_rt_is_clock_occurrence_wait_flags(wait->flags))
       return true;
   }
@@ -5261,10 +5260,10 @@ inline talos_rt_status talos_rt_end_programs_if_any(talos_rt_context *context) {
              : TALOS_RT_OK;
 }
 
-/// Whether every-bit-known truth holds for any watched bit of a level wait
-/// entry, reading through the current publication snapshot.
-bool talos_rt_level_wait_entry_true_unlocked(
-    const talos_rt_context *context, const talos_rt_wait_entry_v1 &entry);
+/// Whether every-bit-known truth holds for any bit of the condition of an
+/// `iff` wait, reading through the current publication snapshot.
+bool talos_rt_iff_condition_true_unlocked(const talos_rt_context *context,
+                                          const talos_rt_wait_entry_v1 &entry);
 /// Records that logical process `logical` waits for the clocking block event of
 /// a clocking event that has occurred.
 void talos_rt_note_block_event_waiter_unlocked(talos_rt_context *context,
@@ -5300,9 +5299,10 @@ void talos_rt_note_suspended_process_unlocked(talos_rt_context *context,
 void talos_rt_note_suspended_design_task_unlocked(talos_rt_context *context,
                                                   ScheduledDesignTask &task);
 /// Resensitizes a process resumed while WAITING (IEEE 1800-2023 9.7): events
-/// that occurred while it was suspended are forgotten, while a level wait is
-/// satisfied by its current value, a delay keeps its deadline, and a clocking
-/// block event that is still to come in this time step resumes it (14.10).
+/// that occurred while it was suspended are forgotten, while the process of a
+/// wait statement tests its condition, a delay keeps its deadline, and a
+/// clocking block event that is still to come in this time step resumes it
+/// (14.10).
 void talos_rt_resensitize_process_unlocked(talos_rt_context *context,
                                            ScheduledProcess &process);
 void talos_rt_resensitize_design_task_unlocked(talos_rt_context *context,

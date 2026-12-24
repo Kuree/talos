@@ -5,10 +5,11 @@
 // require the substitution to preserve observable value sequences.
 //
 // Net candidates are plain wires with complete, disjoint, strong, undelayed
-// copy drivers. Pulls, charge storage, strength queries, resolution, net delays,
-// VPI, waveform dumps, and toggle observers prevent forwarding. Variable
-// candidates need design lifetime, exclusive complete writers, and startup
-// assignment before any scheduled reader; initialization reads keep storage.
+// copy drivers. Pulls, charge storage, strength queries, resolution, net
+// delays, VPI, waveform dumps, and toggle observers prevent forwarding.
+// Variable candidates need design lifetime, exclusive complete writers, and
+// startup assignment before any scheduled reader; initialization reads keep
+// storage.
 //
 // Retargeting waits can expose transients or wake readers when an expression's
 // result is unchanged. Such readers must be quiet, including their downstream
@@ -18,7 +19,7 @@
 // writers once between proven positive delays. Unknown or nonzero NBA delays
 // cannot use that certificate.
 //
-// Level waits, iff qualifiers, clocking events, and Reactive readers that could
+// Iff qualifiers, clocking events, and Reactive readers that could
 // precede the copy retain it. Vector edge waits follow the source of bit zero.
 // State-domain conversions stay in the cloned RHS before reader selections.
 // Chains resolve over successive rounds, starting with leaves.
@@ -494,7 +495,7 @@ struct Summary {
   bool timing = false;  // a timing check, specify path or primitive
   bool unknown = false; // accesses a handle of no single known root
   /// Suspends other than at change, edge or `suspend.any` waits: a delay, a
-  /// level wait, a join, a task call, a return.
+  /// join, a task call, a return.
   bool otherSuspension = false;
   bool deferredReports = false;
   SmallVector<Root> captured;
@@ -503,8 +504,8 @@ struct Summary {
   SmallVector<Wait> waits;
   SmallVector<DisplayItem> displays;
   SmallVector<Access> displayReferences;
-  /// Any other operand naming a root: a level wait, the condition of an
-  /// `iff`, a clocking event, an unknown operation.
+  /// Any other operand naming a root: the condition of an `iff`, a clocking
+  /// event, an unknown operation.
   SmallVector<Access> uses;
   SmallVector<UnboundedAccess> unbounded;
   /// Nets named by a `*net_id` attribute of an operation in the body.
@@ -2103,7 +2104,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
   };
   DenseMap<uint64_t, SmallVector<Writer, 1>> writersOf;
   // Every operation that observes a root's update events: waits, and the
-  // other uses (level waits, `iff` conditions, clocking events).
+  // other uses (`iff` conditions, clocking events).
   struct Watcher {
     Operation *function;
     uint64_t low, width;

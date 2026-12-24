@@ -562,11 +562,10 @@ LogicalResult SimFuncOp::verify() {
     // time, so they stay representable and are handled by the schedule.
     WalkResult blocking = getBody().walk([&](Operation *op) {
       if (isa<SimSuspendDelayOp, SimSuspendChangeOp, SimSuspendEdgeOp,
-              SimSuspendEdgeIffOp, SimSuspendLevelOp, SimSuspendAnyOp,
-              SimSuspendClockSetOp, SimSuspendEventOp, SimSuspendEventOrderOp,
-              SimSuspendMailboxOp, SimSuspendSemaphoreOp, SimSuspendObserveOp,
-              SimSuspendForeverOp, SimSuspendAwaitOp, SimSuspendJoinOp,
-              SimSuspendChildrenOp>(op)) {
+              SimSuspendEdgeIffOp, SimSuspendAnyOp, SimSuspendClockSetOp,
+              SimSuspendEventOp, SimSuspendEventOrderOp, SimSuspendMailboxOp,
+              SimSuspendSemaphoreOp, SimSuspendObserveOp, SimSuspendForeverOp,
+              SimSuspendAwaitOp, SimSuspendJoinOp, SimSuspendChildrenOp>(op)) {
         op->emitOpError(getEntryKind() == EntryKind::Function
                             ? "is not permitted in a zero-time function entry"
                             : "is not permitted in a zero-time observer entry");

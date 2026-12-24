@@ -211,8 +211,8 @@ public:
 private:
   bool resetsWindow(Operation *op) const {
     // Event controls and delays always suspend (IEEE 1800-2023 9.4.1-2;
-    // #0 waits in the Inactive region). A level wait, task call, join or
-    // mailbox access may continue the same activation (9.4.3), so it keeps
+    // #0 waits in the Inactive region). A task call, join or mailbox
+    // access may continue the same activation (9.4.3), so it keeps
     // counting; native lowerings of these waits keep counting as well.
     if (window == ExecutionWindow::Activation)
       return isa<sim::SimSuspendDelayOp, sim::SimSuspendChangeOp,

@@ -62,9 +62,8 @@ bool isSuspensionOp(Operation *operation) {
          isa<SimTaskCallOp, SimClassVirtualTaskCallOp, SimProcessControlOp,
              SimControlBoundaryOp, schedule::NativeSuspendDelayOp,
              schedule::NativeSuspendChangeOp, schedule::NativeSuspendEdgeOp,
-             schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendLevelOp,
-             schedule::NativeSuspendAnyOp, schedule::NativeSuspendClockSetOp,
-             schedule::NativeSuspendEventOp,
+             schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendAnyOp,
+             schedule::NativeSuspendClockSetOp, schedule::NativeSuspendEventOp,
              schedule::NativeSuspendEventOrderOp,
              schedule::NativeSuspendMailboxOp,
              schedule::NativeSuspendSemaphoreOp,
@@ -113,12 +112,11 @@ bool isColdRuntimeCheckpoint(Operation *operation) {
 
 bool isInlineStringOperation(Operation *operation) {
   return isa<SimStringLiteralOp, SimStringFromPackedOp, SimStringScanSourceOp,
-             SimStringConcatOp,
-             SimStringRepeatOp, SimStringPutcOp, SimStringSubstrOp,
-             SimStringCaseConvertOp, SimStringFormatIntegerOp,
-             SimStringFormatRealOp, SimStringToPackedOp,
-             SimStringToPackedExactOp, SimStringLengthOp, SimStringGetcOp,
-             SimStringCompareOp>(operation);
+             SimStringConcatOp, SimStringRepeatOp, SimStringPutcOp,
+             SimStringSubstrOp, SimStringCaseConvertOp,
+             SimStringFormatIntegerOp, SimStringFormatRealOp,
+             SimStringToPackedOp, SimStringToPackedExactOp, SimStringLengthOp,
+             SimStringGetcOp, SimStringCompareOp>(operation);
 }
 
 bool isPrioritySignalResumeActor(SimFuncOp function) {
@@ -184,9 +182,9 @@ bool isVPIVisibleEntryKind(EntryKind kind) {
 
 uint32_t getWaitEntryCount(Operation *operation) {
   return TypeSwitch<Operation *, uint32_t>(operation)
-      .Case<SimSuspendChangeOp, SimSuspendLevelOp, SimSuspendEdgeOp,
-            SimSuspendEventOp, SimSuspendMailboxOp, SimSuspendSemaphoreOp,
-            SimSuspendAwaitOp>([](auto) { return 1; })
+      .Case<SimSuspendChangeOp, SimSuspendEdgeOp, SimSuspendEventOp,
+            SimSuspendMailboxOp, SimSuspendSemaphoreOp, SimSuspendAwaitOp>(
+          [](auto) { return 1; })
       .Case<SimSuspendEdgeIffOp>([](auto) { return 2; })
       .Case<SimSuspendAnyOp>(
           [](auto op) { return static_cast<uint32_t>(op.getWatched().size()); })
@@ -465,9 +463,8 @@ InlineLegality getInlineLegality(SimCallOp call, SimFuncOp callee,
           .walk([](Operation *operation) {
             if (isa<SimFuncOp>(operation))
               return WalkResult::skip();
-            return isa<SimProcessControlOp>(operation)
-                       ? WalkResult::interrupt()
-                       : WalkResult::advance();
+            return isa<SimProcessControlOp>(operation) ? WalkResult::interrupt()
+                                                       : WalkResult::advance();
           })
           .wasInterrupted())
     return InlineLegality::ObserverProcessControl;
@@ -1041,7 +1038,8 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
     auto type = storage ? dyn_cast<IntegerType>(storage.getType()) : nullptr;
     if (!type || !type.isSignless() ||
         cast<IntegerAttr>(value).getType() != type)
-      return error() << "requires a value of its 2-state integer storage's type";
+      return error()
+             << "requires a value of its 2-state integer storage's type";
   }
   if (name == VpiResolutionNet::getNameStr() &&
       (!isa<SimCallOp>(operation) ||

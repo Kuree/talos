@@ -18542,16 +18542,6 @@ TEST_P(BoundaryDepositTest, DirectWaitRequiresRuntimeCalendarWalk) {
   expectSplitAtEnqueue();
 }
 
-TEST_P(BoundaryDepositTest, LevelWaitNeedsPublicationValue) {
-  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
-  expectSharedAtEnqueue();
-  DepositWait wait{context, 1};
-  ASSERT_TRUE(wait.arm(
-      {talos_rt_v1_native_state_static_handle(1), TALOS_RT_WAIT_EDGE_CHANGE, 1},
-      {}, TALOS_RT_WAIT_LEVEL_TRUE));
-  expectSplitAtEnqueue();
-}
-
 TEST_P(BoundaryDepositTest, ConditionalWaitNeedsPublicationValue) {
   plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
   expectSharedAtEnqueue();

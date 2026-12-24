@@ -255,6 +255,7 @@ struct Fixture {
 };
 
 uint32_t schedulerWaitKind;
+uint32_t schedulerWaitFlags = 0;
 uint32_t schedulerWaitEdge;
 uint64_t schedulerWaitHandle;
 uint32_t schedulerWaitWidth;
@@ -658,7 +659,7 @@ talos_rt_status schedulerExecute(talos_rt_process_instance_v1 *instance) {
   if (schedulerWaitKind == TALOS_RT_SUSPEND_DELAY) {
     *wait = {TALOS_RT_VERSION, schedulerWaitKind, 0, 0, schedulerWaitDelay, 0};
   } else {
-    *wait = {TALOS_RT_VERSION, schedulerWaitKind, 0, 1, 0, 0};
+    *wait = {TALOS_RT_VERSION, schedulerWaitKind, schedulerWaitFlags, 1, 0, 0};
     *entry = {schedulerWaitHandle, schedulerWaitEdge,
               schedulerWaitKind == TALOS_RT_SUSPEND_CHANGE ||
                       schedulerWaitKind == TALOS_RT_SUSPEND_EDGE
@@ -5219,16 +5220,18 @@ TEST(Scheduler, RunHoldsItsManagedLaneAcrossActivations) {
   talos_rt_v1_context_destroy(context);
 }
 
-uint64_t levelWaitHandle = 0;
-bool levelWaiterRegisteredInDelay = false;
-unsigned levelWaitResumes = 0;
+uint64_t iffWaitHandle = 0;
+constexpr uint32_t kIffWaitSize =
+    sizeof(talos_rt_wait_record_v1) + 2 * sizeof(talos_rt_wait_entry_v1);
+bool iffWaiterRegisteredInDelay = false;
+unsigned iffWaitResumes = 0;
 
-// wait(level); #5; end
-talos_rt_status levelWaitExecute(talos_rt_process_instance_v1 *instance) {
+// @(posedge signal iff signal); #5; end
+talos_rt_status iffWaitExecute(talos_rt_process_instance_v1 *instance) {
   if (!instance || !instance->action)
     return TALOS_RT_INVALID_ARGUMENT;
   instance->native_handle = instance;
-  if (instance->continuation == 1 && levelWaitResumes++ == 0) {
+  if (instance->continuation == 1 && iffWaitResumes++ == 0) {
     auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(instance->frame);
     *wait = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, 5, 0};
     *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,
@@ -5236,11 +5239,11 @@ talos_rt_status levelWaitExecute(talos_rt_process_instance_v1 *instance) {
                          1,
                          TALOS_RT_ACTION_FRAME_WAIT_RECORD,
                          0,
-                         48};
+                         kIffWaitSize};
     return TALOS_RT_OK;
   }
   if (instance->continuation == 1) {
-    levelWaiterRegisteredInDelay =
+    iffWaiterRegisteredInDelay =
         !instance->context->nativeConditionalSignalWaiters.empty() ||
         !instance->context->conditionalEventRanges.empty();
     *instance->action = {
@@ -5249,19 +5252,16 @@ talos_rt_status levelWaitExecute(talos_rt_process_instance_v1 *instance) {
   }
   auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(instance->frame);
   auto *entry = reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1);
-  *wait = {TALOS_RT_VERSION,
-           TALOS_RT_SUSPEND_CHANGE,
-           TALOS_RT_WAIT_LEVEL_TRUE,
-           1,
-           0,
-           0};
-  *entry = {levelWaitHandle, TALOS_RT_WAIT_EDGE_CHANGE, 1};
+  *wait = {
+      TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, TALOS_RT_WAIT_EDGE_IFF, 2, 0, 0};
+  entry[0] = {iffWaitHandle, TALOS_RT_WAIT_EDGE_POSEDGE, 1};
+  entry[1] = {iffWaitHandle, TALOS_RT_WAIT_EDGE_NONE, 1};
   *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,
-                       TALOS_RT_SUSPEND_CHANGE,
+                       TALOS_RT_SUSPEND_EDGE,
                        1,
                        TALOS_RT_ACTION_FRAME_WAIT_RECORD,
                        0,
-                       48};
+                       kIffWaitSize};
   return TALOS_RT_OK;
 }
 
@@ -5322,9 +5322,14 @@ TEST(Scheduler, WakeupCheckComparesByEdge) {
   struct Kind {
     talos_rt_wait_edge_kind edge;
     bool lost[6];
+    uint32_t flags = 0;
   };
   constexpr Kind kinds[] = {
       {TALOS_RT_WAIT_EDGE_CHANGE, {true, true, true, true, true, true}},
+      // A wait statement tests its condition after each change (9.4.3).
+      {TALOS_RT_WAIT_EDGE_CHANGE,
+       {true, true, true, true, true, true},
+       TALOS_RT_WAIT_CONDITION},
       {TALOS_RT_WAIT_EDGE_BOTH, {true, true, true, true, true, true}},
       {TALOS_RT_WAIT_EDGE_POSEDGE, {true, false, true, true, false, false}},
       {TALOS_RT_WAIT_EDGE_NEGEDGE, {false, true, false, false, true, true}}};
@@ -5338,6 +5343,7 @@ TEST(Scheduler, WakeupCheckComparesByEdge) {
     schedulerWaitKind = kind.edge == TALOS_RT_WAIT_EDGE_CHANGE
                             ? TALOS_RT_SUSPEND_CHANGE
                             : TALOS_RT_SUSPEND_EDGE;
+    schedulerWaitFlags = kind.flags;
     schedulerWaitEdge = kind.edge;
     schedulerWaitHandle =
         talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
@@ -5347,6 +5353,7 @@ TEST(Scheduler, WakeupCheckComparesByEdge) {
         talos_rt_v1_scheduler_add(context, makeSchedulerInstance(fixture), 0),
         TALOS_RT_OK);
     ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    schedulerWaitFlags = 0;
     ScheduledProcess &process = context->scheduledProcesses.front();
     for (size_t index = 0; index != std::size(steps); ++index) {
       SCOPED_TRACE(testing::Message()
@@ -5369,50 +5376,26 @@ TEST(Scheduler, WakeupCheckComparesByEdge) {
   }
 }
 
-TEST(Scheduler, WakeupCheckReportsTrueLevelWait) {
-  // A level wait continues when its condition is true (IEEE 1800-2023 9.4.3).
-  levelWaitResumes = 0;
-  talos_rt_context *context = nullptr;
-  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
-  context->stateValue.assign(1, 0);
-  context->stateUnknown.assign(1, 0);
-  levelWaitHandle =
-      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
-  SchedulerFixture fixture(24);
-  fixture.descriptor.native_execute = levelWaitExecute;
-  ASSERT_EQ(
-      talos_rt_v1_scheduler_add(context, makeSchedulerInstance(fixture), 0),
-      TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  context->stateUnknown[0] = 1;
-  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  context->stateUnknown[0] = 0;
-  context->stateValue[0] = 1;
-  testing::internal::CaptureStderr();
-  EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
-  EXPECT_NE(testing::internal::GetCapturedStderr().find("condition is true"),
-            std::string::npos);
-  talos_rt_v1_context_destroy(context);
-}
-
 TEST(Scheduler, FinishedConditionalWaitersLeaveTheConditionalSet) {
-  // A level wait (IEEE 1800-2023 9.4.3) registers as a conditional waiter
+  // An `iff` wait (IEEE 1800-2023 9.4.2.3) registers as a conditional waiter
   // with no signal subscription. When the process resumes and waits on
   // something else (here a delay) or ends, the waiter and its event range
   // must go too; otherwise every later publication keeps paying the
   // conditional-waiter path.
-  levelWaiterRegisteredInDelay = true;
-  levelWaitResumes = 0;
+  iffWaiterRegisteredInDelay = true;
+  iffWaitResumes = 0;
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
   context->stateValue.assign(1, 0);
   context->stateUnknown.assign(1, 0);
-  levelWaitHandle =
+  iffWaitHandle =
       talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
   SchedulerFixture fixture(21);
-  fixture.descriptor.native_execute = levelWaitExecute;
+  fixture.fields[0].size = kIffWaitSize;
+  fixture.fields[1].offset = kIffWaitSize;
+  fixture.layout.frame_size = kIffWaitSize + fixture.fields[1].size;
+  fixture.layout.checksum = checksum(fixture.layout);
+  fixture.descriptor.native_execute = iffWaitExecute;
   ASSERT_EQ(
       talos_rt_v1_scheduler_add(context, makeSchedulerInstance(fixture), 0),
       TALOS_RT_OK);
@@ -5421,11 +5404,11 @@ TEST(Scheduler, FinishedConditionalWaitersLeaveTheConditionalSet) {
   EXPECT_EQ(context->conditionalEventRanges.size(), 1u);
 
   context->stateValue[0] = 1;
-  talos_rt_v1_scheduler_signal(context, levelWaitHandle, 1,
+  talos_rt_v1_scheduler_signal(context, iffWaitHandle, 1,
                                TALOS_RT_SIGNAL_CHANGE |
                                    TALOS_RT_SIGNAL_POSEDGE);
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_FALSE(levelWaiterRegisteredInDelay);
+  EXPECT_FALSE(iffWaiterRegisteredInDelay);
   EXPECT_TRUE(context->scheduledProcesses.empty() ||
               !context->scheduledProcesses.front().instance);
   EXPECT_TRUE(context->nativeConditionalSignalWaiters.empty());

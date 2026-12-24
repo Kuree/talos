@@ -936,7 +936,13 @@ module {
       simulation.suspend.delay %delay to ^body
     ^body:
       simulation.ref.store %zero to %out : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
-      simulation.suspend.level %sel to ^set : !simulation.ref<!simulation.logic<1>>
+      cf.br ^test
+    ^test:
+      %go = simulation.ref.load %sel : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
+      %true = simulation.logic.is_true %go : !simulation.logic<1>
+      cf.cond_br %true, ^set, ^sleep
+    ^sleep:
+      simulation.suspend.change %sel to ^test {schedule.condition_wait, schedule.procedural_event_wait} : !simulation.ref<!simulation.logic<1>>
     ^set:
       simulation.ref.store %five to %out : !simulation.logic<4>, !simulation.ref<!simulation.logic<4>>
       cf.br ^wait

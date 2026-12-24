@@ -707,9 +707,6 @@ SuccessorOperands SimSuspendEdgeOp::getSuccessorOperands(unsigned index) {
 SuccessorOperands SimSuspendEdgeIffOp::getSuccessorOperands(unsigned index) {
   return makeContinuationSuccessorOperands(*this, index);
 }
-SuccessorOperands SimSuspendLevelOp::getSuccessorOperands(unsigned index) {
-  return makeContinuationSuccessorOperands(*this, index);
-}
 SuccessorOperands SimSuspendAnyOp::getSuccessorOperands(unsigned index) {
   return makeContinuationSuccessorOperands(*this, index);
 }
@@ -788,12 +785,6 @@ LogicalResult SimSuspendEdgeIffOp::verify() {
     return emitOpError("watched value must be a ref or net handle");
   if (!isa<RefType, NetType>(getCondition().getType()))
     return emitOpError("condition must be a ref or net handle");
-  return verifyContinuation(*this, getContinuationOperands(),
-                            getContinuation());
-}
-LogicalResult SimSuspendLevelOp::verify() {
-  if (!isa<RefType, NetType>(getWatched().getType()))
-    return emitOpError("watched value must be a ref or net handle");
   return verifyContinuation(*this, getContinuationOperands(),
                             getContinuation());
 }

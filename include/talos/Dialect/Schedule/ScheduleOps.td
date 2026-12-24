@@ -668,19 +668,6 @@ def NativeSuspendEdgeIffOp : ScheduleNativeSuspendOp<"suspend.edge_iff", (ins
     prop-dict attr-dict `:` type($watched) `,` type($condition)}];
 }
 
-def NativeSuspendLevelOp : ScheduleNativeSuspendOp<"suspend.level", (ins I64:$watched)> {
-  let summary = "suspend until a directly watched packed value becomes true";
-  let description = [{
-    The scheduler evaluates the complete four-state value after every
-    overlapping store and latches the first true occurrence. This preserves a
-    transient true value even if a later store changes it again before the
-    waiting continuation executes.
-  }];
-  let assemblyFormat = [{$watched `to` $continuation
-    (`(` $continuation_operands^ `:` type($continuation_operands) `)`)?
-    prop-dict attr-dict `:` type($watched)}];
-}
-
 def NativeSuspendAnyOp : ScheduleNativeOp<"suspend.any", [
     Terminator,
     DeclareOpInterfaceMethods<BranchOpInterface>,

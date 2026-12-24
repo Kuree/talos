@@ -5322,12 +5322,6 @@ static void resensitizeWait(talos_rt_context *context, Scheduled &scheduled,
   switch (scheduled.suspendKind) {
   case TALOS_RT_SUSPEND_CHANGE:
   case TALOS_RT_SUSPEND_EDGE:
-    if ((wait->flags & TALOS_RT_WAIT_LEVEL_TRUE) != 0) {
-      scheduled.signalTriggered =
-          wait->count == 1 &&
-          talos_rt_level_wait_entry_true_unlocked(context, entries[0]);
-      return;
-    }
     // It tests the condition of its wait statement when it runs (9.4.3, 9.7).
     if ((wait->flags & TALOS_RT_WAIT_CONDITION) != 0) {
       scheduled.signalTriggered = true;

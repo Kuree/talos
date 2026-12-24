@@ -2019,8 +2019,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
                                 "clock cohort wait requires runtime ordering");
         excludeBytecodeActor(operation);
       }
-    } else if (isa<sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp,
-                   sim::SimSuspendObserveOp>(operation)) {
+    } else if (isa<sim::SimSuspendEdgeIffOp, sim::SimSuspendObserveOp>(
+                   operation)) {
       requireBytecodeFragment(operation, "computed or conditional wait");
       excludeBytecodeActor(operation);
     } else if (auto any = dyn_cast<sim::SimSuspendAnyOp>(operation)) {
@@ -2368,10 +2368,9 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
         }
       }
       function.walk([&](Operation *op) {
-        signalWait |=
-            isa<sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
-                sim::SimSuspendChangeOp, sim::SimSuspendAnyOp,
-                sim::SimSuspendClockSetOp, sim::SimSuspendLevelOp>(op);
+        signalWait |= isa<sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
+                          sim::SimSuspendChangeOp, sim::SimSuspendAnyOp,
+                          sim::SimSuspendClockSetOp>(op);
       });
       if (signalWait && readsState) {
         result.runtimeOwnedFanoutActors.insert(function.getOperation());

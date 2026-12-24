@@ -1395,19 +1395,6 @@ LogicalResult NativeSuspendEdgeIffOp::verify() {
         "continuation arguments must match their physical operand types");
   return success();
 }
-SuccessorOperands NativeSuspendLevelOp::getSuccessorOperands(unsigned index) {
-  assert(index == 0);
-  return SuccessorOperands(getContinuationOperandsMutable());
-}
-LogicalResult NativeSuspendLevelOp::verify() {
-  if (getContinuation()->getParent() != (*this)->getParentRegion())
-    return emitOpError("continuation must remain in the same native region");
-  if (getContinuationOperands().getTypes() !=
-      getContinuation()->getArgumentTypes())
-    return emitOpError(
-        "continuation arguments must match their physical operand types");
-  return success();
-}
 SuccessorOperands NativeSuspendAnyOp::getSuccessorOperands(unsigned index) {
   assert(index == 0);
   return SuccessorOperands(getContinuationOperandsMutable());
@@ -1993,10 +1980,9 @@ LogicalResult NativeObserverOp::verify() {
 namespace talos::schedule {
 uint32_t getNativeWaitEntryCount(Operation *operation) {
   return TypeSwitch<Operation *, uint32_t>(operation)
-      .Case<NativeSuspendChangeOp, NativeSuspendLevelOp, NativeSuspendEdgeOp,
-            NativeSuspendEventOp, NativeSuspendMailboxOp,
-            NativeSuspendSemaphoreOp, NativeSuspendAwaitOp>(
-          [](auto) { return 1; })
+      .Case<NativeSuspendChangeOp, NativeSuspendEdgeOp, NativeSuspendEventOp,
+            NativeSuspendMailboxOp, NativeSuspendSemaphoreOp,
+            NativeSuspendAwaitOp>([](auto) { return 1; })
       .Case<NativeSuspendEdgeIffOp>([](auto) { return 2; })
       .Case<NativeSuspendAnyOp>(
           [](auto op) { return static_cast<uint32_t>(op.getWatched().size()); })

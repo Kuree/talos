@@ -428,12 +428,12 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function,
     if (!isa<sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp,
              sim::SimProcessControlOp, sim::SimSuspendDelayOp,
              sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
-             sim::SimSuspendEdgeIffOp, sim::SimSuspendLevelOp,
-             sim::SimSuspendAnyOp, sim::SimSuspendClockSetOp,
-             sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
-             sim::SimSuspendMailboxOp, sim::SimSuspendSemaphoreOp,
-             sim::SimSuspendObserveOp, sim::SimSuspendAwaitOp,
-             sim::SimSuspendJoinOp, sim::SimSuspendChildrenOp>(terminator))
+             sim::SimSuspendEdgeIffOp, sim::SimSuspendAnyOp,
+             sim::SimSuspendClockSetOp, sim::SimSuspendEventOp,
+             sim::SimSuspendEventOrderOp, sim::SimSuspendMailboxOp,
+             sim::SimSuspendSemaphoreOp, sim::SimSuspendObserveOp,
+             sim::SimSuspendAwaitOp, sim::SimSuspendJoinOp,
+             sim::SimSuspendChildrenOp>(terminator))
       continue;
     auto branch = cast<BranchOpInterface>(terminator);
     for (auto [successorIndex, successor] :

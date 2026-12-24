@@ -524,8 +524,6 @@ void summarize(const ActivationPhaseAnalysis::Shared &shared,
         llvm::append_range(watched, any.getWatched());
       else if (auto edge = dyn_cast<sim::SimSuspendEdgeIffOp>(terminator))
         watched.push_back(edge.getWatched());
-      else if (auto level = dyn_cast<sim::SimSuspendLevelOp>(terminator))
-        watched.push_back(level.getWatched());
       summary.transfer = watched.empty() ? Transfer::Unknown : Transfer::Watch;
       for (Value value : watched) {
         std::optional<uint64_t> root = rootOf(value);

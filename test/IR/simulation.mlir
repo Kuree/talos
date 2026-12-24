@@ -95,10 +95,8 @@ module {
     ^bb2(%live2: !simulation.logic<8>):
       simulation.suspend.edge posedge %net to ^bb_iff(%live2 : !simulation.logic<8>) : !simulation.net<!simulation.logic<8>>
     ^bb_iff(%live_iff: !simulation.logic<8>):
-      simulation.suspend.edge_iff posedge %ref iff %net to ^bb_level(%live_iff : !simulation.logic<8>) : !simulation.ref<!simulation.logic<8>>, !simulation.net<!simulation.logic<8>>
-    ^bb_level(%live_level: !simulation.logic<8>):
-      simulation.suspend.level %ref to ^bb3(%live_level : !simulation.logic<8>) : !simulation.ref<!simulation.logic<8>>
-    ^bb3(%live3: !simulation.logic<8>):
+      simulation.suspend.edge_iff posedge %ref iff %net to ^bb_after_iff(%live_iff : !simulation.logic<8>) : !simulation.ref<!simulation.logic<8>>, !simulation.net<!simulation.logic<8>>
+    ^bb_after_iff(%live3: !simulation.logic<8>):
       simulation.suspend.any %ref, %net, %live3 edges [0, 1] to ^bb_any : !simulation.ref<!simulation.logic<8>>, !simulation.net<!simulation.logic<8>>, !simulation.logic<8>
     ^bb_any(%live_any: !simulation.logic<8>):
       simulation.suspend.observe %observer, %live_any, %live_any conditions 0 edges [0] indices [-1] to ^bb_observe : !simulation.observer<!simulation.logic<8>>, !simulation.logic<8>, !simulation.logic<8>
@@ -153,7 +151,6 @@ module {
 // CHECK: simulation.suspend.change
 // CHECK: simulation.suspend.edge posedge
 // CHECK: simulation.suspend.edge_iff posedge
-// CHECK: simulation.suspend.level
 // CHECK: simulation.suspend.any
 // CHECK: simulation.suspend.observe
 // CHECK: simulation.suspend.event

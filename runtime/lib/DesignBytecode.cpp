@@ -9195,29 +9195,25 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         bool eventOrderWait =
             action.suspend_kind == TALOS_RT_SUSPEND_EVENT_ORDER;
         bool validFlags =
-            mailboxWait
-                ? wait->flags <= TALOS_RT_WAIT_MAILBOX_PEEK
-                : (wait->flags &
-                   ~(TALOS_RT_WAIT_LEVEL_TRUE | TALOS_RT_WAIT_EDGE_IFF |
-                     TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
-                     TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
-                     TALOS_RT_WAIT_CLOCK_OCCURRENCE |
-                     TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
-                     TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS |
-                     TALOS_RT_WAIT_CONDITION)) == 0 &&
+            mailboxWait ? wait->flags <= TALOS_RT_WAIT_MAILBOX_PEEK
+            : action.suspend_kind == TALOS_RT_SUSPEND_JOIN
+                ? wait->flags <= 1
+                : (wait->flags & ~(TALOS_RT_WAIT_EDGE_IFF |
+                                   TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
+                                   TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
+                                   TALOS_RT_WAIT_CLOCK_OCCURRENCE |
+                                   TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
+                                   TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS |
+                                   TALOS_RT_WAIT_CONDITION)) == 0 &&
                       (!suppressSelf ||
                        (signalWait &&
                         (behaviorFlags == 0 ||
                          behaviorFlags == TALOS_RT_WAIT_CONDITION ||
                          action.suspend_kind == TALOS_RT_SUSPEND_EDGE))) &&
                       (behaviorFlags == TALOS_RT_WAIT_FLAGS_NONE ||
-                       (action.suspend_kind == TALOS_RT_SUSPEND_JOIN &&
-                        behaviorFlags <= 1) ||
                        ((action.suspend_kind == TALOS_RT_SUSPEND_EVENT ||
                          signalWait) &&
                         behaviorFlags == TALOS_RT_WAIT_CONDITION) ||
-                       (action.suspend_kind == TALOS_RT_SUSPEND_CHANGE &&
-                        behaviorFlags == TALOS_RT_WAIT_LEVEL_TRUE) ||
                        (action.suspend_kind == TALOS_RT_SUSPEND_EDGE &&
                         (behaviorFlags == TALOS_RT_WAIT_EDGE_IFF ||
                          behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE)));
@@ -9237,8 +9233,6 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
               (wait->auxiliary >> occurrencePrimaries) == 0));
         if (!validFlags || !validOccurrence ||
             (slotFinal && behaviorFlags != TALOS_RT_WAIT_CLOCK_OCCURRENCE) ||
-            (action.suspend_kind == TALOS_RT_SUSPEND_CHANGE &&
-             behaviorFlags == TALOS_RT_WAIT_LEVEL_TRUE && wait->count != 1) ||
             (action.suspend_kind == TALOS_RT_SUSPEND_EDGE &&
              behaviorFlags == TALOS_RT_WAIT_EDGE_IFF && wait->count != 2) ||
             (action.suspend_kind == TALOS_RT_SUSPEND_FOREVER &&

@@ -511,13 +511,6 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
           appendEffect(info, schedule::ComputeEffectKind::Read,
                        op.getCondition(), effects);
         })
-        .Case<sim::SimSuspendLevelOp>([&](auto op) {
-          appendEffect(info, schedule::ComputeEffectKind::Watch,
-                       op.getWatched(), effects,
-                       schedule::ComputeTriggerKind::Change);
-          appendEffect(info, schedule::ComputeEffectKind::Read, op.getWatched(),
-                       effects);
-        })
         .Case<sim::SimSuspendAnyOp>([&](auto op) {
           for (auto [watched, edge] : llvm::zip(op.getWatched(), op.getEdges()))
             appendEffect(info, schedule::ComputeEffectKind::Watch, watched,

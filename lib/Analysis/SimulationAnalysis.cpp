@@ -55,8 +55,7 @@ uint64_t getSimulationOperationCost(Operation &operation) {
   if (isa<sim::SimCallOp>(operation))
     return 5;
   if (isa<sim::SimSuspendDelayOp, sim::SimSuspendChangeOp,
-          sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
-          sim::SimSuspendLevelOp, sim::SimSuspendAnyOp,
+          sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp, sim::SimSuspendAnyOp,
           sim::SimSuspendClockSetOp, sim::SimSuspendEventOp,
           sim::SimSuspendEventOrderOp, sim::SimSuspendMailboxOp,
           sim::SimSuspendSemaphoreOp, sim::SimSuspendForeverOp,

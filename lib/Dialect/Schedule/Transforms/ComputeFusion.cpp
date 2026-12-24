@@ -2402,7 +2402,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
     }
     for (Block &block : function.getBody()) {
       Operation *wait = block.getTerminator();
-      if (isa<sim::SimSuspendLevelOp, sim::SimSuspendClockSetOp>(wait))
+      if (isa<sim::SimSuspendClockSetOp>(wait))
         return true;
       if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(wait)) {
         auto bound = [](Value operand) {
@@ -2441,8 +2441,7 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
         function
             .walk([](Operation *operation) {
               return isa<sim::SimSuspendEdgeIffOp, sim::SimSuspendClockSetOp,
-                         sim::SimSuspendLevelOp, sim::SimSuspendObserveOp>(
-                         operation)
+                         sim::SimSuspendObserveOp>(operation)
                          ? WalkResult::interrupt()
                          : WalkResult::advance();
             })

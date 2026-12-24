@@ -126,13 +126,6 @@ std::vector<WatchedBit> readEntry(talos_rt_context *context,
   return bits;
 }
 
-/// Whether a condition with these bits is true: some bit is a known one.
-bool holds(const std::vector<WatchedBit> &bits) {
-  return std::any_of(bits.begin(), bits.end(), [](const WatchedBit &bit) {
-    return bit.first && !bit.second;
-  });
-}
-
 /// Whether going from `before` to `after` needs an event of kind `edge`,
 /// whatever values came in between (9.4.2, Table 9-2).
 bool impliesEvent(talos_rt_wait_edge_kind edge,
@@ -283,10 +276,6 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
       watches |= waitEntries(wait)[index].stable_id != UINT64_MAX;
     if (!subscribed && !generated && watches)
       return fail(logical, "waits for a signal that nobody reports to it");
-    // A level wait asks for a true value, not for a change (9.4.3).
-    if (wait->flags == TALOS_RT_WAIT_LEVEL_TRUE && wait->count == 1 &&
-        holds(readEntry(context, waitEntries(wait)[0])))
-      return fail(logical, "sleeps although its condition is true");
     auto found = context->wakeupCheck->asleep.find(logical);
     if (!comparable(wait) || found == context->wakeupCheck->asleep.end() ||
         found->second.size() != wait->count)

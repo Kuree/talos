@@ -30,8 +30,6 @@ schedule::ComputeActionKind getFragmentActionKind(Operation *terminator) {
           [](auto) { return schedule::ComputeActionKind::SuspendEdge; })
       .Case<sim::SimSuspendEdgeIffOp>(
           [](auto) { return schedule::ComputeActionKind::SuspendEdge; })
-      .Case<sim::SimSuspendLevelOp>(
-          [](auto) { return schedule::ComputeActionKind::SuspendChange; })
       .Case<sim::SimSuspendAnyOp>(
           [](auto) { return schedule::ComputeActionKind::SuspendAny; })
       .Case<sim::SimSuspendEventOp>(
@@ -67,13 +65,13 @@ schedule::ContinuationSiteAttr getContinuationSite(Operation *operation) {
   llvm::TypeSwitch<Operation *>(operation)
       .Case<sim::SimSuspendDelayOp, sim::SimSuspendChangeOp,
             sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
-            sim::SimSuspendLevelOp, sim::SimSuspendAnyOp,
-            sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
-            sim::SimSuspendMailboxOp, sim::SimSuspendSemaphoreOp,
-            sim::SimSuspendObserveOp, sim::SimSuspendForeverOp,
-            sim::SimSuspendAwaitOp, sim::SimSuspendJoinOp,
-            sim::SimSuspendChildrenOp, sim::SimTaskCallOp,
-            sim::SimClassVirtualTaskCallOp, sim::SimProcessControlOp>(
+            sim::SimSuspendAnyOp, sim::SimSuspendEventOp,
+            sim::SimSuspendEventOrderOp, sim::SimSuspendMailboxOp,
+            sim::SimSuspendSemaphoreOp, sim::SimSuspendObserveOp,
+            sim::SimSuspendForeverOp, sim::SimSuspendAwaitOp,
+            sim::SimSuspendJoinOp, sim::SimSuspendChildrenOp,
+            sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp,
+            sim::SimProcessControlOp>(
           [&](auto op) { site = op.getSiteAttr(); });
   return site;
 }
@@ -83,14 +81,13 @@ void setContinuationSite(Operation *operation,
   llvm::TypeSwitch<Operation *>(operation)
       .Case<sim::SimSuspendDelayOp, sim::SimSuspendChangeOp,
             sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
-            sim::SimSuspendLevelOp, sim::SimSuspendAnyOp,
-            sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
-            sim::SimSuspendMailboxOp, sim::SimSuspendSemaphoreOp,
-            sim::SimSuspendObserveOp, sim::SimSuspendForeverOp,
-            sim::SimSuspendAwaitOp, sim::SimSuspendJoinOp,
-            sim::SimSuspendChildrenOp, sim::SimTaskCallOp,
-            sim::SimClassVirtualTaskCallOp, sim::SimProcessControlOp>(
-          [&](auto op) { op.setSiteAttr(site); });
+            sim::SimSuspendAnyOp, sim::SimSuspendEventOp,
+            sim::SimSuspendEventOrderOp, sim::SimSuspendMailboxOp,
+            sim::SimSuspendSemaphoreOp, sim::SimSuspendObserveOp,
+            sim::SimSuspendForeverOp, sim::SimSuspendAwaitOp,
+            sim::SimSuspendJoinOp, sim::SimSuspendChildrenOp,
+            sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp,
+            sim::SimProcessControlOp>([&](auto op) { op.setSiteAttr(site); });
 }
 
 ReexecutingBlockSet getReexecutingBlocks(sim::SimFuncOp function) {

@@ -120,13 +120,6 @@ Encoder::encodeSuspensionOperation(FunctionPlan &plan, Operation *operation) {
         TALOS_RT_SUSPEND_CHANGE, directSignalWaitFlags(suspend.getOperation()),
         ArrayRef<uint32_t>(&edge, 1), {suspend.getWatched()});
   }
-  if (auto suspend = dyn_cast<sim::SimSuspendLevelOp>(operation)) {
-    uint32_t edge = TALOS_RT_WAIT_EDGE_CHANGE;
-    return encodeWait(plan, suspend.getOperation(),
-                      suspend.getContinuationOperands(),
-                      TALOS_RT_SUSPEND_CHANGE, TALOS_RT_WAIT_LEVEL_TRUE,
-                      ArrayRef<uint32_t>(&edge, 1), {suspend.getWatched()});
-  }
   if (auto suspend = dyn_cast<sim::SimSuspendEdgeOp>(operation)) {
     uint32_t edge = static_cast<uint32_t>(suspend.getEdge());
     return encodeWait(plan, suspend.getOperation(),
