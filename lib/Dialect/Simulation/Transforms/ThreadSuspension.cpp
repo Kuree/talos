@@ -259,6 +259,46 @@ public:
     if (suspensions.empty())
       return;
 
+    // A dynamic part-select is clipped to the value it selects from (IEEE
+    // 1800-2023 11.5.1), which only its defining operation names: the handle
+    // that a continuation saves has the bounds of the whole variable. Select
+    // again in each block that uses one, so that the value and the index cross
+    // the wait.
+    auto isPartSelect = [](Operation *op) {
+      return isa_and_present<sim::SimRefDynExtractOp,
+                             sim::SimDriverDynExtractOp>(op);
+    };
+    llvm::SetVector<Operation *> partSelects;
+    function.walk([&](Operation *op) {
+      if (isPartSelect(op))
+        partSelects.insert(op);
+    });
+    SmallVector<Operation *> pendingSelects(partSelects.begin(),
+                                            partSelects.end());
+    while (!pendingSelects.empty()) {
+      Operation *select = pendingSelects.pop_back_val();
+      DenseMap<Block *, Operation *> sunk;
+      for (OpOperand &use : llvm::make_early_inc_range(select->getUses())) {
+        Operation *user = use.getOwner();
+        if (user->getBlock() == select->getBlock())
+          continue;
+        Operation *&clone = sunk[user->getBlock()];
+        if (!clone)
+          clone = OpBuilder(user).clone(*select);
+        else if (user->isBeforeInBlock(clone))
+          clone->moveBefore(user);
+        use.set(clone->getResult(0));
+      }
+      // The clone of a selection from a selection uses the inner one in its
+      // own block.
+      Operation *inner = select->getOperand(0).getDefiningOp();
+      if (!sunk.empty() && isPartSelect(inner))
+        pendingSelects.push_back(inner);
+    }
+    for (Operation *select : llvm::reverse(partSelects))
+      if (select->use_empty())
+        select->erase();
+
     bool timingCheckCoordinator =
         sim::has<sim::metadata::TimingCheckCoordinator>(function);
     if (timingCheckCoordinator) {
