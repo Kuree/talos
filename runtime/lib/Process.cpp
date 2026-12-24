@@ -3556,11 +3556,10 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
           }
         }
       }
-      if (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) {
-        indexNativeFanoutWindows(*context, fanoutEntries);
-        if (!nbaRootCount && clockKernelCount)
-          indexScalarNBAFanout(*context, fanoutEntries);
-      }
+      indexNativeFanoutWindows(*context, fanoutEntries);
+      if ((plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
+          !nbaRootCount && clockKernelCount)
+        indexScalarNBAFanout(*context, fanoutEntries);
       size_t dirtyWords =
           (context->nativeScheduleStaticStateIndex.size() + 63) / 64;
       size_t dirtySummaryWords = (dirtyWords + 63) / 64;

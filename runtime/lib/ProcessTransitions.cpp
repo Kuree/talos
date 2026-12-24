@@ -1243,6 +1243,52 @@ void wakeMonitorProcessUnlocked(talos_rt_context *context,
   }
 }
 
+// The fanout rows of a static object.
+static std::pair<uint64_t, uint64_t>
+staticFanoutRows(const talos_rt_context *context, uint32_t staticID) {
+  if (staticID < context->nativeScheduleFanoutRanges.size())
+    return context->nativeScheduleFanoutRanges[staticID];
+  const auto *begin = context->nativeScheduleFanoutEntries;
+  const auto *end = begin + context->nativeScheduleFanoutEntryCount;
+  const auto *first =
+      std::lower_bound(begin, end, staticID,
+                       [](const talos_rt_static_fanout_entry &entry,
+                          uint32_t id) { return entry.static_state < id; });
+  const auto *last = first;
+  while (last != end && last->static_state == staticID)
+    ++last;
+  return {first - begin, last - begin};
+}
+
+// Whether a static object has an index of its rows by bit position. Without
+// one a publication walks all of them.
+static bool hasFanoutWindow(const talos_rt_context *context,
+                            uint32_t staticID) {
+  return staticID < context->nativeFanoutWindows.size() &&
+         !context->nativeFanoutWindows[staticID].bounds.empty();
+}
+
+// The rows of an indexed object that bits [low, high) can overlap.
+static std::pair<uint64_t, uint64_t>
+fanoutWindowRows(const talos_rt_context *context, uint32_t staticID,
+                 uint64_t low, uint64_t high) {
+  const auto &source = context->nativeFanoutWindows[staticID];
+  uint64_t firstBucket = low >> source.shift;
+  uint64_t lastBucket = (high - 1) >> source.shift;
+  if (lastBucket < source.firstBucket ||
+      (firstBucket >= source.firstBucket &&
+       firstBucket - source.firstBucket >= source.bounds.size()))
+    return {0, 0};
+  return {source
+              .bounds[std::max(firstBucket, source.firstBucket) -
+                      source.firstBucket]
+              .first,
+          source
+              .bounds[std::min<uint64_t>(lastBucket - source.firstBucket,
+                                         source.bounds.size() - 1)]
+              .second};
+}
+
 // Wake the waits of the installed plan that a change of `stableID` matches,
 // while generated code does not publish it. Their fanout rows say which they
 // are for as long as the plan is installed, however the change is published
@@ -1261,22 +1307,17 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
       !decodeNativeStatic(stableID, id, low))
     return true;
   const auto *entries = context->nativeScheduleFanoutEntries;
-  uint64_t first = 0, last = 0;
-  if (id < context->nativeScheduleFanoutRanges.size()) {
-    std::tie(first, last) = context->nativeScheduleFanoutRanges[id];
-  } else {
-    first = std::lower_bound(
-                entries, entries + context->nativeScheduleFanoutEntryCount, id,
-                [](const talos_rt_static_fanout_entry &entry, uint32_t state) {
-                  return entry.static_state < state;
-                }) -
-            entries;
-    for (last = first; last != context->nativeScheduleFanoutEntryCount &&
-                       entries[last].static_state == id;)
-      ++last;
-  }
+  auto [first, last] = staticFanoutRows(context, id);
+  // A publication may reach below the object; no row does.
+  const __int128 high = static_cast<__int128>(low) + bitWidth;
+  if (first == last || !bitWidth || high <= 0)
+    return true;
+  if (hasFanoutWindow(context, id) && high <= UINT64_MAX)
+    std::tie(first, last) = fanoutWindowRows(
+        context, id, std::max<int64_t>(low, 0), static_cast<uint64_t>(high));
   if (first == last)
     return true;
+  context->signalDiagnostics.runtimeFanoutRows += last - first;
   const bool generated =
       (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
       canUseStaticAOTFanout(context);
@@ -1286,7 +1327,7 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
         (entry.reserved & TALOS_RT_FANOUT_ROUTE_MASK) == TALOS_RT_FANOUT_DIRECT;
     if ((direct && directWoken) ||
         static_cast<__int128>(entry.low_bit) + entry.bit_width <= low ||
-        static_cast<__int128>(low) + bitWidth <= entry.low_bit)
+        high <= entry.low_bit)
       continue;
     auto *actor = context->nativeScheduleActors[entry.actor_slot];
     size_t position = context->nativeScheduleActorIndices[entry.actor_slot];
@@ -2083,7 +2124,7 @@ void indexNativeFanoutWindows(talos_rt_context &context,
       continue;
     uint64_t low = entries[first].low_bit;
     unsigned shift = 0;
-    uint64_t budget = 2 * std::min<uint64_t>(512, last - first);
+    uint64_t budget = 2 * (last - first);
     while (((high - 1) >> shift) - (low >> shift) >= budget)
       ++shift;
     if (context.nativeFanoutWindows.empty())
@@ -2162,8 +2203,6 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
     return true;
   const talos_rt_static_fanout_entry *begin =
       context->nativeScheduleFanoutEntries;
-  const talos_rt_static_fanout_entry *end =
-      begin + context->nativeScheduleFanoutEntryCount;
   uint64_t lo = 0, hi = 0;
   if constexpr (ProjectedClock || ProjectedSignal) {
     // The generated edge already scheduled its direct readers and updated
@@ -2173,44 +2212,17 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
       return false;
     std::tie(lo, hi) = context->nativePeriodicRuntimeFanoutRanges[staticID];
   } else {
-    if (staticID < context->nativeScheduleFanoutRanges.size()) {
-      std::tie(lo, hi) = context->nativeScheduleFanoutRanges[staticID];
-    } else {
-      auto first =
-          std::lower_bound(begin, end, staticID,
-                           [](const talos_rt_static_fanout_entry &entry,
-                              uint32_t id) { return entry.static_state < id; });
-      auto last = first;
-      while (last != end && last->static_state == staticID)
-        ++last;
-      lo = first - begin;
-      hi = last - begin;
-    }
-    if (hi - lo >= 8 && staticID < context->nativeFanoutWindows.size() &&
-        bitWidth && bitWidth <= UINT64_MAX - publishedLow) {
-      const auto &source = context->nativeFanoutWindows[staticID];
-      if (!source.bounds.empty()) {
-        auto [low, high] =
-            bitWidth > 64
-                ? transitionEnvelope(bitWidth, changed, posedge, negedge)
-                : std::pair<uint64_t, uint64_t>{0, bitWidth};
-        if (low == high)
-          return true;
-        uint64_t firstBucket = (publishedLow + low) >> source.shift;
-        uint64_t lastBucket = (publishedLow + high - 1) >> source.shift;
-        if (lastBucket < source.firstBucket ||
-            (firstBucket >= source.firstBucket &&
-             firstBucket - source.firstBucket >= source.bounds.size()))
-          return true;
-        lo = source
-                 .bounds[std::max(firstBucket, source.firstBucket) -
-                         source.firstBucket]
-                 .first;
-        hi = source
-                 .bounds[std::min<uint64_t>(lastBucket - source.firstBucket,
-                                            source.bounds.size() - 1)]
-                 .second;
-      }
+    std::tie(lo, hi) = staticFanoutRows(context, staticID);
+    if (hi - lo >= 8 && hasFanoutWindow(context, staticID) && bitWidth &&
+        bitWidth <= UINT64_MAX - publishedLow) {
+      auto [low, high] =
+          bitWidth > 64
+              ? transitionEnvelope(bitWidth, changed, posedge, negedge)
+              : std::pair<uint64_t, uint64_t>{0, bitWidth};
+      if (low == high)
+        return true;
+      std::tie(lo, hi) = fanoutWindowRows(context, staticID, publishedLow + low,
+                                          publishedLow + high);
     }
   }
   if (lo == hi)

@@ -9064,6 +9064,60 @@ TEST(Scheduler, IndexedFanoutWindowsKeepLongOverlapsAndUnsortedPlans) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, RuntimeFanoutVisitsTheRowsOfTheChangedBits) {
+  // One process waits for each element of an array. While the runtime
+  // publishes the changes, one of an element visits the rows of that element,
+  // and one of the whole array visits each row once (IEEE 1800-2023 9.4.2).
+  constexpr uint64_t elements = 4096, width = 8;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = (elements + 1) * width;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0,
+                                                     execution.state_bit_count),
+            TALOS_RT_OK);
+  std::vector<talos_rt_static_fanout_entry> rows(elements);
+  for (uint64_t index = 0; index != elements; ++index) {
+    rows[index].static_state = 1;
+    rows[index].low_bit = index * width;
+    rows[index].bit_width = width;
+    rows[index].edge = TALOS_RT_WAIT_EDGE_CHANGE;
+    rows[index].actor_slot = static_cast<uint32_t>(index);
+  }
+  talos_rt_native_schedule_plan plan{};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  context->nativeSchedulePlan = &plan;
+  context->nativeScheduleFanoutEntries = rows.data();
+  context->nativeScheduleFanoutEntryCount = rows.size();
+  context->nativeScheduleFanoutRanges = {{0, 0}, {0, elements}};
+  context->nativeScheduleActors.resize(elements);
+  context->nativeScheduleActorIndices.resize(elements);
+  indexNativeFanoutWindows(*context, rows.data());
+
+  uint64_t &visited = context->signalDiagnostics.runtimeFanoutRows;
+  auto publish = [&](uint64_t low, uint32_t bits) {
+    visited = 0;
+    talos_rt_v1_scheduler_signal(
+        context,
+        talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1,
+                                      static_cast<int64_t>(low)),
+        bits, TALOS_RT_SIGNAL_CHANGE);
+    return visited;
+  };
+  for (uint64_t index : {uint64_t{0}, uint64_t{1000}, elements - 1})
+    EXPECT_EQ(publish(index * width, width), 1u) << index;
+  EXPECT_EQ(publish(8 * width, 4 * width), 4u);
+  // A write of the whole array is one pass over its rows.
+  EXPECT_EQ(publish(0, elements * width), elements);
+  EXPECT_EQ(publish(elements * width, width), 0u);
+  context->nativeSchedulePlan = nullptr;
+  context->nativeScheduleFanoutEntries = nullptr;
+  context->nativeScheduleFanoutEntryCount = 0;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;

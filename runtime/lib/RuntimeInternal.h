@@ -1922,6 +1922,8 @@ struct SignalSubscriptionDiagnostics {
   uint64_t aotActorExecutions[64] = {};
   uint64_t aotRegionPasses = 0;
   uint64_t aotFanoutEntries = 0;
+  // Fanout rows visited for changes that generated code did not publish.
+  uint64_t runtimeFanoutRows = 0;
   uint64_t aotNBAStages = 0;
   uint64_t aotNBACommits = 0;
   uint64_t aotNBABatches = 0;
