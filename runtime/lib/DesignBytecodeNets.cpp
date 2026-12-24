@@ -2786,6 +2786,31 @@ talos_rt_initialize_design_state(talos_rt_context *context) noexcept {
     if (context->twoState())
       for (const auto &pair : cache->strengthDriverPairs)
         fillPlane(context->stateValue, pair.lowOffset, pair.width, true);
+    // Two states have no Z for a contribution that nothing has driven yet,
+    // such as a clocking output's (IEEE 1800-2023 14.16.2). On a tri1 bit it
+    // starts at the value of the pull (6.6.5), so that a first drive of 0 is a
+    // change and the bits beside it keep the pull.
+    constexpr uint8_t tri1 = 6;
+    // A delayed driver starts at X and the high bank of a pair released at 0.
+    constexpr uint32_t otherStart =
+        TALOS_RT_DB_DRIVER_INITIAL_X | (uint32_t{1} << 11);
+    bool hasTri1 = false;
+    if (context->twoState())
+      for (const auto &[root, resolution] : cache->resolutionByRoot)
+        hasTri1 |= resolution == tri1;
+    for (uint64_t index = 0; hasTri1 && index != image.stateDescriptorCount;
+         ++index) {
+      CaptureRecord driver = captureAt(image, index);
+      if (driver.function != kDriverStateDescriptor ||
+          (driver.argument & otherStart) != 0)
+        continue;
+      for (uint64_t bit = 0; bit != driver.planeSize; ++bit) {
+        auto root = cache->rootByBit.find(driver.unknownOffset + bit);
+        if (root != cache->rootByBit.end() &&
+            cache->resolutionByRoot.at(root->second) == tri1)
+          setBit(context->stateValue, driver.valueOffset + bit, true);
+      }
+    }
     for (const auto &[root, resolution] : cache->resolutionByRoot) {
       if (resolution < 5)
         continue;

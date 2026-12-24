@@ -340,6 +340,40 @@ void materializeNativeStatePlanes(ModuleOp module,
       roots.emplace(offset, state);
   }
 
+  // Two states have no Z for a contribution that nothing has driven yet, such
+  // as a clocking output's (IEEE 1800-2023 14.16.2). On a tri1 bit it starts
+  // at the value of the pull (6.6.5), so that a first drive of 0 is a change
+  // and the bits beside it keep the pull.
+  if (native::get<native::TwoState>(module)) {
+    auto isTri1 = [](sim::NetResolutionKind resolution) {
+      return resolution == sim::NetResolutionKind::Tri1;
+    };
+    llvm::DenseMap<uint64_t, sim::NetResolutionKind> resolutions;
+    for (const auto &net : layout.netLayouts)
+      resolutions.try_emplace(net.id, net.resolution);
+    for (const auto &driver : layout.driverLayouts) {
+      auto net = resolutions.find(driver.netId);
+      if (driver.strengthBank || driver.initialX || net == resolutions.end())
+        continue;
+      roots.erase(driver.offset);
+      auto append = [&](uint64_t low, uint64_t high, bool value) {
+        if (low != high)
+          roots.emplace(driver.offset + low, Initial{high - low, value, 0});
+      };
+      uint64_t position = 0;
+      bool ordinary = isTri1(net->second);
+      if (auto bits = overrides.find(driver.netId); bits != overrides.end())
+        for (auto [bit, resolution] : bits->second) {
+          if (bit >= driver.width || isTri1(resolution) == ordinary)
+            continue;
+          append(position, bit, ordinary);
+          append(bit, bit + 1, !ordinary);
+          position = bit + 1;
+        }
+      append(position, driver.width, ordinary);
+    }
+  }
+
   SmallVector<uint64_t> fills;
   for (auto [offset, state] : roots) {
     if (native::get<native::TwoState>(module)) {

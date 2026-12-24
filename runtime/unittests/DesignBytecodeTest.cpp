@@ -9922,6 +9922,35 @@ TEST(DesignBytecode, IntegerPolarityBanks) {
   talos_rt_v1_context_destroy(context);
 }
 
+// IEEE 1800-2023 6.6.5: in two states, an ordinary contribution that nothing
+// has driven yet starts at the value of the pull of a tri1 net, and at 0 on
+// every other net. Polarity banks start released on each.
+TEST(DesignBytecode, TwoStateContributionStartsAtTri1Pull) {
+  constexpr uint64_t width = 65; // net, low bank, high bank, ordinary driver
+  for (uint8_t resolution : {0, 5, 6}) {
+    Fixture fixture;
+    fixture.bytecode = makeStrengthDriverBytecode(resolution);
+    fixture.execution.flags |= TALOS_RT_EXECUTION_TWO_STATE;
+    fixture.execution.bytecode = fixture.bytecode.data();
+    fixture.execution.bytecode_size = fixture.bytecode.size();
+    fixture.execution.state_bit_count = 4 * width;
+    fixture.execution.checksum = imageChecksum(fixture.bytecode);
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    auto value = [&](uint64_t bit) {
+      return (context->stateValue[bit / 64] >> (bit % 64) & 1) != 0;
+    };
+    for (uint64_t bit = 0; bit < width; ++bit) {
+      EXPECT_TRUE(value(width + bit));
+      EXPECT_FALSE(value(2 * width + bit));
+      EXPECT_EQ(value(3 * width + bit), resolution == 6);
+    }
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(DesignBytecode, PublishesSplitStrengthBanksAtomically) {
   Fixture fixture;
   fixture.bytecode = makeStrengthDriverBytecode();
