@@ -721,9 +721,6 @@ struct WakeupCheck {
   using Bit = std::pair<bool, bool>;
   std::unordered_map<uint64_t, std::vector<std::vector<Bit>>> asleep;
   bool reported = false;
-  // A slot has ended with kHeldSubscription set, though no write
-  // from outside was pending.
-  bool heldAtSlotEnd = false;
   // The copies of a clock that the periodic loop now writes with the clock,
   // in place of the processes that forward it.
   const talos_rt_native_periodic_alias_v1 *aliases = nullptr;
@@ -769,6 +766,10 @@ struct ScheduledProcess {
   // layout or continuation inventory. Park that binding until the outermost
   // task returns; unrelated AOT slots remain executable in the shared loop.
   uint32_t suspendedAOTActorSlot = UINT32_MAX;
+  // The running process has changed a signal of its wait at this continuation,
+  // which static fanout owns. If it suspends there again, that change is its
+  // next activation (wakeStaticFanoutUnlocked).
+  uint32_t selfWokenContinuation = UINT32_MAX;
   uint32_t suspendKind = TALOS_RT_SUSPEND_NONE;
   uint32_t phase = 0;
   uint32_t homeRegion = TALOS_RT_REGION_ACTIVE;
@@ -3204,6 +3205,10 @@ struct talos_rt_context {
   // generated ingress from a wake of the ranked process frame.
   std::vector<uint64_t> nativeScheduleNodeIngress;
   std::vector<std::pair<uint64_t, uint64_t>> nativeScheduleFanoutRanges;
+  // The waits that static fanout owns while the plan is installed: the sorted
+  // continuations of actor slot s are [starts[s], starts[s + 1]).
+  std::vector<uint32_t> nativeScheduleOwnedWaitStarts;
+  std::vector<uint32_t> nativeScheduleOwnedWaits;
   // Indices of the immutable fanout entries routed to the runtime. Periodic
   // handoff validation inspects only these instead of the whole table.
   std::vector<uint64_t> nativeScheduleRuntimeFanoutIndices;
@@ -3254,12 +3259,6 @@ struct talos_rt_context {
   // Static startup inspection leaves this false, so loading an otherwise
   // inert read-only VPI library does not perturb the Tier-1 hot path.
   bool vpiObservationDemand = false;
-  // Runtime subscriptions of waits that static fanout can wake
-  // (kRestoredSubscriptions, kHeldSubscription). The next settled slot entry,
-  // or the entry of a generated clock loop, takes them back
-  // (dropFannedOutSubscriptionsUnlocked). One byte, nearly always zero: every
-  // slot entry tests it.
-  uint8_t nativeFannedOutSubscriptions = 0;
   // A static eval island may use exact fanout only after periodic preparation
   // has proved that no runtime Clause 31 primary is generated-writable.
   bool nativeStaticEvalIslandCertified = false;
@@ -6062,12 +6061,6 @@ void releaseNBAsHeldBehindGeneratedStagingUnlocked(talos_rt_context *context);
 // hold.
 void clearVPINBACaptureUnlocked(talos_rt_context *context);
 talos_rt_status talos_rt_vpi_enter_time_slot_unlocked(talos_rt_context *);
-// talos_rt_context::nativeFannedOutSubscriptions: every signal wait has its
-// runtime subscription (restoreFannedOutSubscriptionsUnlocked).
-inline constexpr uint8_t kRestoredSubscriptions = 1;
-// A process armed one for a wait that has a fanout row, while static fanout
-// was not available or a scoped write was pending.
-inline constexpr uint8_t kHeldSubscription = 2;
 // talos_rt_context::postponedSlotHooks: something is selected for a value
 // change dump whose file is open.
 inline constexpr uint8_t kDumpSlotHook = 1;

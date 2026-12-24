@@ -9129,10 +9129,9 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
   } watch{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, 0, 1, 0, 0},
           {talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 3),
            TALOS_RT_WAIT_EDGE_POSEDGE, 1}};
-  // The restored direct subscription and the generated mask share one wake.
+  // A direct subscription and the generated mask share one wake.
   context->nativeScheduleActorNodes = {{{1, 0}}};
   context->nativeScheduleNodeIngress = {0};
-  context->nativeFannedOutSubscriptions |= kRestoredSubscriptions;
   auto &direct = context->scheduledProcesses[0];
   direct.aotActorSlot = 0;
   ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
@@ -19602,9 +19601,16 @@ TEST(Scheduler, RuntimeRoutedEntryStillWakesItsNode) {
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
 }
 
+// A runtime subscription of a wait, beside whatever else delivers it.
+static bool subscribeDirectWait(talos_rt_context *context,
+                                ScheduledProcess &process) {
+  return talos_rt_register_signal_wait_unlocked(
+      context, talos::process::currentWait(process),
+      process.signalSubscriptions, process.signalLatch, process.token, false);
+}
+
 TEST(Scheduler, WakeupCheckReportsTwoDeliverers) {
-  // Generated fanout owns the wait of this process. A runtime subscription
-  // may deliver it only while the fanout is recorded as handed over.
+  // Generated fanout owns the wait of this process.
   YieldTestDesign design(/*timeZero=*/false);
   ASSERT_EQ(design.status, TALOS_RT_OK);
   auto *context = design.context;
@@ -19616,22 +19622,12 @@ TEST(Scheduler, WakeupCheckReportsTwoDeliverers) {
             TALOS_RT_OK);
   context->wakeupCheck.reset(new WakeupCheck);
   auto &owner = context->scheduledProcesses.front();
-  ASSERT_TRUE(talos_rt_generated_wait_unlocked(context, owner));
+  ASSERT_TRUE(talos_rt_static_fanout_owns_wait_unlocked(context, owner));
   EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  restoreFannedOutSubscriptionsUnlocked(context);
-  ASSERT_FALSE(owner.signalSubscriptions.empty());
-  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  context->nativeFannedOutSubscriptions &= ~kRestoredSubscriptions;
-  context->wakeupCheck->heldAtSlotEnd = false;
-  EXPECT_TRUE(context->nativeFannedOutSubscriptions & kHeldSubscription);
-  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  // While a VPI write is pending, more slots can pass.
+  // Not even a pending VPI write gives it a second deliverer.
   context->nativeScheduleExternalWritePending = true;
   EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  context->nativeScheduleExternalWritePending = false;
-  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  // The next slot entry has not taken it back.
+  ASSERT_TRUE(subscribeDirectWait(context, owner));
   testing::internal::CaptureStderr();
   EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
   EXPECT_NE(testing::internal::GetCapturedStderr().find("two deliverers"),
@@ -19639,14 +19635,14 @@ TEST(Scheduler, WakeupCheckReportsTwoDeliverers) {
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_LIFECYCLE);
 }
 
-TEST(Scheduler, SlotEntryTakesBackHeldSubscription) {
-  // A process armed a subscription while fanout was not available. Fanout is
-  // back before the slot ends, so no publication restored all the others.
-  YieldTestDesign design(/*timeZero=*/false);
-  ASSERT_EQ(design.status, TALOS_RT_OK);
-  auto *context = design.context;
-  uint64_t token = 0;
-  {
+TEST(Scheduler, FanoutOwnsWaitWhileThePlanIsInstalled) {
+  // The runtime runs the process while generated code cannot publish. Its next
+  // wait has the same owner, whatever the reason.
+  for (int reason = 0; reason != 4; ++reason) {
+    SCOPED_TRACE(reason);
+    YieldTestDesign design(/*timeZero=*/false);
+    ASSERT_EQ(design.status, TALOS_RT_OK);
+    auto *context = design.context;
     NativeAOTContextScope active(context);
     NativeAOTMutexScope locked(context);
     constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
@@ -19654,8 +19650,15 @@ TEST(Scheduler, SlotEntryTakesBackHeldSubscription) {
     ASSERT_EQ(
         initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
         TALOS_RT_OK);
+    context->wakeupCheck.reset(new WakeupCheck);
+    if (reason == 1)
+      context->nativeConditionalSignalWaiters.insert(2);
+    else if (reason == 2)
+      context->activeComputedObserverWaiterCount = 1;
+    else if (reason == 3)
+      context->nativeDynamicSignalSubscriptions = 1;
+    ASSERT_EQ(canUseStaticAOTFanout(context), reason == 0);
     auto &owner = context->scheduledProcesses.front();
-    token = owner.token;
     talos_rt_fragment_action_v1 action{};
     action.kind = TALOS_RT_FRAGMENT_SUSPEND;
     action.suspend_kind = owner.suspendKind;
@@ -19664,42 +19667,93 @@ TEST(Scheduler, SlotEntryTakesBackHeldSubscription) {
     action.auxiliary = owner.waitSize;
     ASSERT_EQ(adoptScheduledSuspendUnlocked(context, owner, action),
               TALOS_RT_OK);
-    EXPECT_FALSE(owner.signalSubscriptions.empty());
-    EXPECT_FALSE(context->nativeFannedOutSubscriptions &
-                 kRestoredSubscriptions);
-    EXPECT_TRUE(context->nativeFannedOutSubscriptions & kHeldSubscription);
+    EXPECT_TRUE(owner.signalSubscriptions.empty());
+    EXPECT_TRUE(talos_rt_static_fanout_owns_wait_unlocked(context, owner));
+    EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+    // One change wakes it once, by the ready bit or by its node.
+    uint8_t changed = 1, noEdge = 0;
+    EXPECT_TRUE(talos_rt_publish_signal_transition_batch_unlocked(
+        context, talos_rt_v1_native_state_static_handle(1), 1, &changed,
+        &changed, &noEdge));
+    EXPECT_EQ(design.ingress != 0, reason == 0);
+    EXPECT_EQ(owner.signalTriggered, reason != 0);
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
   }
-  // No other process can end or suspend the owner in between: control of a
-  // process of the plan is refused (IEEE 1800-2023 9.7).
+}
+
+TEST(Scheduler, ProcessOfThePlanRefusesControl) {
+  // Static fanout wakes the waits of the plan's processes for as long as it is
+  // installed, so no other process may end or suspend one (IEEE 1800-2023
+  // 9.7).
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  uint64_t token = design.context->scheduledProcesses.front().token;
   for (auto kind :
        {TALOS_RT_PROCESS_CONTROL_KILL, TALOS_RT_PROCESS_CONTROL_SUSPEND,
         TALOS_RT_PROCESS_CONTROL_RESUME}) {
     talos_rt_process_control_disposition disposition{};
     EXPECT_EQ(talos_rt_v1_process_control(
-                  context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token, kind,
-                  &disposition),
+                  design.context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | token,
+                  kind, &disposition),
               TALOS_RT_TIER_UNAVAILABLE);
   }
-  NativeAOTContextScope active(context);
-  NativeAOTMutexScope locked(context);
-  auto &owner = context->scheduledProcesses.front();
-  // Not while a write from outside is pending.
-  context->nativeScheduleExternalWritePending = true;
-  dropFannedOutSubscriptionsUnlocked(context);
-  EXPECT_FALSE(owner.signalSubscriptions.empty());
-  EXPECT_TRUE(context->nativeFannedOutSubscriptions & kHeldSubscription);
-  context->nativeScheduleExternalWritePending = false;
-  dropFannedOutSubscriptionsUnlocked(context);
-  EXPECT_TRUE(owner.signalSubscriptions.empty());
-  EXPECT_FALSE(context->nativeFannedOutSubscriptions & kHeldSubscription);
-  EXPECT_TRUE(talos_rt_generated_wait_unlocked(context, owner));
-  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+}
+
+TEST(Scheduler, FanoutKeepsAChangeTheRunningProcessMakesItself) {
+  // A body of several fused processes writes a signal of its own wait. That is
+  // its next activation if it suspends on the same wait again, unless the wait
+  // ignores such changes.
+  // Giving up the plan before the process suspends does not lose the change.
+  struct {
+    bool suppressed, sameWait, givenUp;
+  } cases[] = {{false, true, false},
+               {false, false, false},
+               {true, true, false},
+               {false, true, true}};
+  for (auto [suppressed, sameWait, givenUp] : cases) {
+    SCOPED_TRACE(testing::Message() << suppressed << sameWait << givenUp);
+    YieldTestDesign design(/*timeZero=*/false);
+    ASSERT_EQ(design.status, TALOS_RT_OK);
+    auto *context = design.context;
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                       {0, 1, UINT32_MAX}};
+    ASSERT_EQ(
+        initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+        TALOS_RT_OK);
+    context->nativeConditionalSignalWaiters.insert(2);
+    ASSERT_FALSE(canUseStaticAOTFanout(context));
+    auto &owner = context->scheduledProcesses.front();
+    for (auto &entry : design.fanout)
+      if (suppressed)
+        entry.reserved |= TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF;
+    context->activeNativeProcess = owner.instance;
+    uint8_t changed = 1, noEdge = 0;
+    EXPECT_TRUE(talos_rt_publish_signal_transition_batch_unlocked(
+        context, talos_rt_v1_native_state_static_handle(1), 1, &changed,
+        &changed, &noEdge));
+    context->activeNativeProcess = nullptr;
+    if (!sameWait)
+      owner.selfWokenContinuation = owner.instance->continuation + 1;
+    context->nativeScheduleDeoptimized = givenUp;
+    talos_rt_fragment_action_v1 action{};
+    action.kind = TALOS_RT_FRAGMENT_SUSPEND;
+    action.suspend_kind = owner.suspendKind;
+    action.continuation = owner.instance->continuation;
+    action.payload = owner.waitOffset;
+    action.auxiliary = owner.waitSize;
+    ASSERT_EQ(adoptScheduledSuspendUnlocked(context, owner, action),
+              TALOS_RT_OK);
+    EXPECT_EQ(owner.signalTriggered, !suppressed && sameWait);
+    EXPECT_EQ(owner.signalSubscriptions.empty(), !givenUp);
+    EXPECT_EQ(owner.selfWokenContinuation, UINT32_MAX);
+  }
 }
 
 TEST(Scheduler, WakeupCheckReportsSecondWakeForOneChange) {
-  // The check tolerates a held subscription until the next slot entry, but
-  // not that it runs the process in addition to generated fanout. With a row
-  // of its own, the wait has one ready bit in which the two meet.
+  // A subscription must not run the process in addition to generated fanout.
+  // With a row of its own, the wait has one ready bit in which the two meet.
   for (auto [generated, row] :
        {std::pair(false, false), {true, true}, {true, false}}) {
     SCOPED_TRACE(testing::Message() << generated << row);
@@ -19715,9 +19769,8 @@ TEST(Scheduler, WakeupCheckReportsSecondWakeForOneChange) {
         initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
         TALOS_RT_OK);
     context->wakeupCheck.reset(new WakeupCheck);
-    restoreFannedOutSubscriptionsUnlocked(context);
-    context->nativeFannedOutSubscriptions &= ~kRestoredSubscriptions;
-    ASSERT_TRUE(talos_rt_check_wakeups_unlocked(context));
+    ASSERT_TRUE(
+        subscribeDirectWait(context, context->scheduledProcesses.front()));
     if (!row)
       for (uint64_t &ingress : context->nativeScheduleNodeIngress)
         ingress = UINT64_MAX;
@@ -19747,13 +19800,6 @@ TEST(Scheduler, WakeupCheckAcceptsWaitsOfGeneratedCode) {
             TALOS_RT_OK);
   context->wakeupCheck.reset(new WakeupCheck);
   auto &owner = context->scheduledProcesses.front();
-  // Fanout is not available, and no publication came since: the next one
-  // gives the wait its subscription.
-  context->nativeConditionalSignalWaiters.insert(2);
-  ASSERT_FALSE(talos_rt_generated_wait_unlocked(context, owner));
-  ASSERT_TRUE(owner.signalSubscriptions.empty());
-  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  context->nativeConditionalSignalWaiters.clear();
   // Generated code has run the process on the new value and says so.
   uint64_t logical = kNativeLogicalProcessTag | owner.token;
   auto &asleep = context->wakeupCheck->asleep;
@@ -19777,24 +19823,15 @@ TEST(Scheduler, WakeupCheckAcceptsWaitsOfGeneratedCode) {
   talos_rt_v1_context_note_generated_sleep(context, slot, continuation, 0);
   EXPECT_FALSE(asleep.count(logical));
   EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  // Without a note the process has slept through the change, whether fanout
-  // or a restored subscription should have delivered it.
-  for (bool restored : {false, true}) {
-    SCOPED_TRACE(restored);
-    if (restored)
-      restoreFannedOutSubscriptionsUnlocked(context);
-    EXPECT_EQ(owner.signalSubscriptions.empty(), !restored);
-    sleepOnOtherValue();
-    context->wakeupCheck->reported = false;
-    testing::internal::CaptureStderr();
-    EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
-    EXPECT_NE(testing::internal::GetCapturedStderr().find("sleeps through"),
-              std::string::npos);
-    context->schedulerStatus = TALOS_RT_OK;
-  }
+  // Without a note the process has slept through the change.
+  sleepOnOtherValue();
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("sleeps through"),
+            std::string::npos);
 }
 
-TEST(Scheduler, SignalPublicationRestoresWaitAfterFanoutLoss) {
+TEST(Scheduler, RuntimePublicationWalksFanoutRows) {
   for (bool computed : {false, true}) {
     SCOPED_TRACE(computed ? "computed observer" : "conditional waiter");
     YieldTestDesign design(/*timeZero=*/false);
@@ -19827,18 +19864,15 @@ TEST(Scheduler, SignalPublicationRestoresWaitAfterFanoutLoss) {
       context->nativeConditionalSignalWaiters.insert(2);
     ASSERT_FALSE(canUseStaticAOTFanout(context));
     ASSERT_TRUE(latch());
-    ASSERT_TRUE(owner.signalLatch);
-    EXPECT_TRUE(owner.signalLatch->triggered);
-    EXPECT_FALSE(owner.signalSubscriptions.empty());
+    EXPECT_TRUE(owner.signalTriggered);
+    EXPECT_TRUE(owner.signalSubscriptions.empty());
     EXPECT_EQ(design.ingress, 0u);
     EXPECT_TRUE(context->nativeScheduleReadyNodes.test(1));
 
     ASSERT_EQ(runScheduler(context, {true, true}), TALOS_RT_OK);
     EXPECT_EQ(startedOwnerContinuations, (std::vector<uint32_t>{0, 1}));
-    EXPECT_FALSE(owner.signalSubscriptions.empty());
     context->activeComputedObserverWaiterCount = 0;
     context->nativeConditionalSignalWaiters.clear();
-    dropFannedOutSubscriptionsUnlocked(context);
     EXPECT_TRUE(owner.signalSubscriptions.empty());
     uint8_t changed = 1, noEdge = 0;
     EXPECT_TRUE(talos_rt_publish_signal_transition_batch_unlocked(

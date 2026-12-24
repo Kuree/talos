@@ -3518,6 +3518,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
         for (const auto &[id, state] : context->nativeStaticStates)
           context->nativeScheduleStaticStateIndex[id] = state;
       }
+      indexFanoutOwnedWaitsUnlocked(context, plan, fanoutEntries,
+                                    fanoutEntryCount);
       context->nativeScheduleStaticStateFanoutEdges.assign(
           context->nativeScheduleStaticStateIndex.size(), 0);
       context->nativeScheduleFanoutRanges.assign(
@@ -5016,8 +5018,6 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
     context->staticNBASlowRootsPresent = false;
   }
   refreshNativeStaticSpecializationFastUnlocked(context);
-  if (context->nativeFannedOutSubscriptions)
-    dropFannedOutSubscriptionsUnlocked(context);
   return TALOS_RT_OK;
 }
 
@@ -5560,12 +5560,16 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
     noteNativeSlotFinalWait(context, wait);
   bool directSignalSuspend = action.suspend_kind == TALOS_RT_SUSPEND_CHANGE ||
                              action.suspend_kind == TALOS_RT_SUSPEND_EDGE;
+  const bool fanoutOwnsWait =
+      directSignalSuspend &&
+      talos_rt_static_fanout_owns_wait_unlocked(context, scheduled);
   if (action.suspend_kind == TALOS_RT_SUSPEND_DELAY)
     releaseSignalWaitForDelay(context, scheduled);
   else if (scheduled.computedObserverWaitRegistered ||
-           (!directSignalSuspend && (!scheduled.signalSubscriptions.empty() ||
-                                     talos_rt_conditional_waiter_registered(
-                                         context, scheduled.token, false))))
+           ((!directSignalSuspend || fanoutOwnsWait) &&
+            (!scheduled.signalSubscriptions.empty() ||
+             talos_rt_conditional_waiter_registered(context, scheduled.token,
+                                                    false))))
     talos_rt_unregister_signal_wait_unlocked(
         context, scheduled.signalSubscriptions, scheduled.token, false);
   uint64_t delayPayload =
@@ -5612,17 +5616,23 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
           ? talos_rt_same_clock_occurrence_wait_unlocked(context, wait,
                                                          scheduled.token, false)
           : hasSameDirectSignalWait(scheduled, wait);
-  if (directSignalSuspend && !sameSignalWait &&
-      !talos_rt_register_signal_wait_unlocked(
-          context, wait, scheduled.signalSubscriptions, scheduled.signalLatch,
-          scheduled.token, false))
-    return context->schedulerStatus;
-  if (directSignalSuspend && sameSignalWait)
-    unparkSignalWait(context, scheduled);
-  if (directSignalSuspend && scheduled.signalLatch)
-    scheduled.signalLatch->armed = true;
+  // Also when the plan has been given up since the change.
   if (directSignalSuspend)
-    noteHeldSubscriptionUnlocked(context, scheduled);
+    scheduled.signalTriggered =
+        scheduled.selfWokenContinuation == scheduled.instance->continuation;
+  if (fanoutOwnsWait) {
+    scheduled.signalLatch.reset();
+  } else if (directSignalSuspend) {
+    if (sameSignalWait)
+      unparkSignalWait(context, scheduled);
+    else if (!talos_rt_register_signal_wait_unlocked(
+                 context, wait, scheduled.signalSubscriptions,
+                 scheduled.signalLatch, scheduled.token, false))
+      return context->schedulerStatus;
+    if (scheduled.signalLatch)
+      scheduled.signalLatch->armed = true;
+  }
+  scheduled.selfWokenContinuation = UINT32_MAX;
   if (terminationWait(scheduled.suspendKind))
     talos_rt_park_termination_wait_unlocked(context, scheduled);
   // IEEE 1800-2023 9.6.1, 16.4.2: without a live child, a wait fork does not
@@ -6363,6 +6373,7 @@ static bool consumeDescriptorWaitUnlocked(talos_rt_context *context,
     candidate.signalLatch->armed = !candidate.signalLatch->disarmWhileRunning;
   }
   candidate.signalTriggered = false;
+  candidate.selfWokenContinuation = UINT32_MAX;
   context->nativePollCandidates.erase(candidate.token);
   if (!candidate.started)
     talos_rt_unregister_unstarted_actor(

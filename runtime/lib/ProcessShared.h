@@ -276,17 +276,14 @@ void markNativeUnknownAllUnlocked(const talos_rt_context *context);
 bool designBytecodeReportsWritesUnlocked(const talos_rt_context *context);
 void verifyNativeUnknownSummaryUnlocked(const talos_rt_context *context);
 void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context);
-void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context);
-void noteHeldActorSubscriptionUnlocked(talos_rt_context *context,
-                                       const ScheduledProcess &process);
-// Inline, since most callers arm a wait of a process outside the plan.
-inline void noteHeldSubscriptionUnlocked(talos_rt_context *context,
-                                         const ScheduledProcess &process) {
-  if (process.aotActorSlot != UINT32_MAX &&
-      !(context->nativeFannedOutSubscriptions & kHeldSubscription))
-    noteHeldActorSubscriptionUnlocked(context, process);
-}
-void restoreFannedOutSubscriptionsUnlocked(talos_rt_context *context);
+// Decide once, as the plan is installed, which waits its static fanout owns.
+void indexFanoutOwnedWaitsUnlocked(talos_rt_context *context,
+                                   const talos_rt_native_schedule_plan *plan,
+                                   const talos_rt_static_fanout_entry *entries,
+                                   uint64_t count);
+// Whether static fanout of the installed plan wakes the process's signal wait.
+bool talos_rt_static_fanout_owns_wait_unlocked(const talos_rt_context *context,
+                                               const ScheduledProcess &process);
 bool storeNativeScheduleStateUnlocked(
     talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,
     uint64_t value, uint64_t unknown,

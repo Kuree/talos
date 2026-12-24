@@ -9,13 +9,13 @@
 // RUN: cat %t/short.diag %t/long.diag %t/toggle1.diag %t/toggle2.diag | FileCheck %s --check-prefix=DIAG
 
 // While a VPI client observes the running design (here a cbNBASynch,
-// IEEE 1800-2023 38.36.2), every suspended process also waits through a
-// runtime subscription. Once the client is gone, the next time slot drops
-// those that the generated code's static fanout wakes again. A zero-delay
-// put from a cbAfterDelay observes nothing (38.34): it lands at its slot's
-// Pre-NBA point, which the runtime reaches without a lease
-// (vpi-put-pre-active-clock.sv). The always @(inc) process, woken by the
-// put at 33 after the subscriptions are gone, still runs: w follows the put.
+// IEEE 1800-2023 38.36.2), the runtime publishes each change. It wakes the
+// waits that static fanout owns by the same rows as generated code, so no
+// process gets another subscription, now or once the client is gone. A
+// zero-delay put from a cbAfterDelay observes nothing (38.34): it lands at its
+// slot's Pre-NBA point, which the runtime reaches without a lease
+// (vpi-put-pre-active-clock.sv). The always @(inc) process, woken by the put
+// at 33, still runs: w follows the put.
 // SHORT: nba t=15 q=1 r=1
 // SHORT-NEXT: final q=17 inc=2 r=17 s=18 w=6 acc=5.0
 // LONG: nba t=15 q=1 r=1
@@ -25,15 +25,12 @@
 // TOGGLE1: final q=30 inc=2 r=28 s=29 w=6 acc=10.0
 // TOGGLE2: final q=45 inc=2 r=43 s=44 w=6 acc=15.0
 
-// After the last release, the 200 ns from 102 to 302 examine 40 subscribers,
-// as a run with no callbacks does; kept subscriptions would add their own.
-// Taken and released every 10 ns, each lease adds the waits it restores to
-// the one clock edge it covers, so the count grows by the same 40 per
-// 100 ns without accumulating subscriptions.
-// DIAG: subscribers_examined=[[#EXAMINED:]] readiness_calls=
-// DIAG: subscribers_examined=[[#EXAMINED+40]] readiness_calls=
-// DIAG: subscriptions_high_water=4 subscribers_examined=[[#TOGGLED:]] readiness_calls=
-// DIAG: subscriptions_high_water=4 subscribers_examined=[[#TOGGLED+40]] readiness_calls=
+// Only the process that adds to a real has no row. Its subscription is
+// examined 20 times in 100 ns, whether a lease was taken once or every 10 ns.
+// DIAG: subscriptions_high_water=1 subscribers_examined=[[#EXAMINED:]] readiness_calls=
+// DIAG: subscriptions_high_water=1 subscribers_examined=[[#EXAMINED+40]] readiness_calls=
+// DIAG: subscriptions_high_water=1 subscribers_examined=[[#TOGGLED:]] readiness_calls=
+// DIAG: subscriptions_high_water=1 subscribers_examined=[[#TOGGLED+20]] readiness_calls=
 
 //--- design.sv
 module top;

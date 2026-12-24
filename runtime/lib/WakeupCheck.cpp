@@ -221,7 +221,7 @@ void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
 void talos_rt_check_runtime_wake_unlocked(talos_rt_context *context,
                                           const ScheduledProcess &process) {
   if (context->wakeupCheck->reported ||
-      !talos_rt_generated_wait_unlocked(context, process))
+      !talos_rt_static_fanout_owns_wait_unlocked(context, process))
     return;
   std::fprintf(stderr,
                "talos: internal error: at time %" PRIu64 " process %" PRIu64
@@ -239,18 +239,6 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
   if (context->nativeScheduleCheckpointCallback)
     return true;
   bool sound = true;
-  // A subscription that a slot leaves behind is taken back at the next slot
-  // entry, or once no force, assign or VPI write holds a variable any more.
-  // Until then a change that both see sets one ready bit;
-  // talos_rt_check_runtime_wake_unlocked reports the opposite.
-  bool written = context->nativeScheduleDirtyRootsPresent ||
-                 context->nativeScheduleExternalWritePending ||
-                 context->vpiObservationDemand;
-  bool &survived = context->wakeupCheck->heldAtSlotEnd;
-  bool held = (context->nativeFannedOutSubscriptions & kHeldSubscription) &&
-              (written || !survived);
-  survived =
-      (context->nativeFannedOutSubscriptions & kHeldSubscription) && !written;
   auto fail = [&](uint64_t logical, const char *what) {
     sound = false;
     std::fprintf(stderr,
@@ -280,19 +268,17 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
       return;
     bool design = !(logical & kNativeLogicalProcessTag);
     bool generated =
-        process && talos_rt_generated_wait_unlocked(context, *process);
-    bool restorable =
-        process && talos_rt_restores_wait_unlocked(context, *process);
+        process && talos_rt_static_fanout_owns_wait_unlocked(context, *process);
     bool subscribed = !scheduled.signalSubscriptions.empty() ||
                       talos_rt_conditional_waiter_registered(
                           context, logical & ~kNativeLogicalProcessTag, design);
-    if (subscribed && generated && !held)
+    if (subscribed && generated)
       return fail(logical, "has two deliverers for one wait");
     // A null virtual interface or handle selects nothing to wait for.
     bool watches = false;
     for (uint32_t index = 0; index != wait->count; ++index)
       watches |= waitEntries(wait)[index].stable_id != UINT64_MAX;
-    if (!subscribed && !generated && !restorable && watches)
+    if (!subscribed && !generated && watches)
       return fail(logical, "waits for a signal that nobody reports to it");
     // A level wait asks for a true value, not for a change (9.4.3).
     if (wait->flags == TALOS_RT_WAIT_LEVEL_TRUE && wait->count == 1 &&

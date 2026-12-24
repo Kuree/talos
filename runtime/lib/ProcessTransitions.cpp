@@ -1243,6 +1243,104 @@ void wakeMonitorProcessUnlocked(talos_rt_context *context,
   }
 }
 
+// Wake the waits of the installed plan that a change of `stableID` matches,
+// while generated code does not publish it. Their fanout rows say which they
+// are for as long as the plan is installed, however the change is published
+// (IEEE 1800-2023 9.4.2). `directWoken`: generated code sets the ready bits of
+// the direct rows for this change itself.
+template <typename Matches>
+static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
+                                     uint64_t stableID, uint64_t bitWidth,
+                                     bool directWoken, Matches &&matches) {
+  const auto *plan = context->nativeSchedulePlan;
+  uint32_t id = 0;
+  int64_t low = 0;
+  if (!plan || context->nativeScheduleDeoptimized ||
+      !(plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+                       TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT)) ||
+      !decodeNativeStatic(stableID, id, low))
+    return true;
+  const auto *entries = context->nativeScheduleFanoutEntries;
+  uint64_t first = 0, last = 0;
+  if (id < context->nativeScheduleFanoutRanges.size()) {
+    std::tie(first, last) = context->nativeScheduleFanoutRanges[id];
+  } else {
+    first = std::lower_bound(
+                entries, entries + context->nativeScheduleFanoutEntryCount, id,
+                [](const talos_rt_static_fanout_entry &entry, uint32_t state) {
+                  return entry.static_state < state;
+                }) -
+            entries;
+    for (last = first; last != context->nativeScheduleFanoutEntryCount &&
+                       entries[last].static_state == id;)
+      ++last;
+  }
+  if (first == last)
+    return true;
+  const bool generated =
+      (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
+      canUseStaticAOTFanout(context);
+  for (uint64_t index = first; index != last; ++index) {
+    const auto &entry = entries[index];
+    const bool direct =
+        (entry.reserved & TALOS_RT_FANOUT_ROUTE_MASK) == TALOS_RT_FANOUT_DIRECT;
+    if ((direct && directWoken) ||
+        static_cast<__int128>(entry.low_bit) + entry.bit_width <= low ||
+        static_cast<__int128>(low) + bitWidth <= entry.low_bit)
+      continue;
+    auto *actor = context->nativeScheduleActors[entry.actor_slot];
+    size_t position = context->nativeScheduleActorIndices[entry.actor_slot];
+    if (!actor || position >= context->scheduledProcesses.size())
+      continue;
+    ScheduledProcess &process = context->scheduledProcesses[position];
+    // The wait says whether it ignores what its process changes while it runs.
+    // Without that flag (a body of several fused processes has none) the change
+    // is the next activation of a process that suspends on the same wait again.
+    const bool running = actor == context->activeNativeProcess ||
+                         context->activeLogicalProcessToken ==
+                             (kNativeLogicalProcessTag | process.token);
+    if (process.instance != actor || !process.started ||
+        actor->continuation != entry.continuation ||
+        (running ? (entry.reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0
+                 : signalWaitWoken(process)) ||
+        (process.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+         process.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
+        !talos_rt_static_fanout_owns_wait_unlocked(context, process))
+      continue;
+    SignalSubscription wait;
+    wait.stableID = talos_rt_stable_handle_encode(
+        TALOS_RT_STABLE_HANDLE_STATIC, id, static_cast<int64_t>(entry.low_bit));
+    wait.bitWidth = entry.bit_width;
+    wait.edge = entry.edge;
+    if (!matches(wait))
+      continue;
+    if (generated && direct) {
+      if (context->nativePeriodicPublicationHandle == stableID &&
+          entry.actor_slot < context->nativePeriodicAliasContinuations.size() &&
+          context->nativePeriodicAliasContinuations[entry.actor_slot] ==
+              entry.continuation)
+        continue;
+      if (context->saif)
+        talos_rt_saif_wake_actor_unlocked(context, entry.actor_slot);
+      talos::runtime::publishClockKernelReady(plan->clock_kernels[entry.kernel],
+                                              entry.merged_bit);
+      context->nativeScheduleClockIngressPending = true;
+      continue;
+    }
+    if (context->saif)
+      talos_rt_saif_wake_unlocked(context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG |
+                                               process.token);
+    if (running)
+      process.selfWokenContinuation = entry.continuation;
+    process.signalTriggered = true;
+    if (!markNativeAOTActorReadyUnlocked(context, entry.actor_slot)) {
+      context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
+      return false;
+    }
+  }
+  return true;
+}
+
 template <bool StaticFanoutPublished, typename Matches, typename ClockMatches>
 static bool
 publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
@@ -1254,20 +1352,11 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
   // static readers itself, not one that an observer makes in response to it.
   const bool generatedWakes =
       std::exchange(context->nativeGeneratedWakeHandle, 0) == stableID;
-  // A change or edge must wake every process suspended on it (IEEE 1800-2023
-  // 9.4.2, build/lrm-2023.txt:14750-14760,14778-14784). Before the runtime
-  // walks its subscribers, restore waits whose static fanout became
-  // unavailable. The current update must schedule its evaluations in this
-  // slot (4.4-4.5, lines 3771-3799), even if the loss and the update occurred
-  // in the same activation.
   if constexpr (!StaticFanoutPublished)
     if (context->nativeSchedulePlan &&
-        !(context->nativeFannedOutSubscriptions & kRestoredSubscriptions) &&
-        !canUseStaticAOTFanout(context)) {
-      restoreFannedOutSubscriptionsUnlocked(context);
-      if (context->schedulerStatus != TALOS_RT_OK)
-        return false;
-    }
+        !wakeStaticFanoutUnlocked(context, stableID, bitWidth, generatedWakes,
+                                  matches))
+      return false;
   if (context->nextSchedulerSequence == 0) {
     context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
     return false;
@@ -2383,15 +2472,9 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
     if (publishStaticAOTSignalTransitionUnlocked(context, stableID, bitWidth,
                                                  changed, posedge, negedge,
                                                  &sequence, false)) {
-      // Generated waits may omit generic subscriptions altogether. Publish
-      // their exact fanout first, then retain the runtime subscriber walk for
-      // consumers outside that table (IEEE 1800-2023 9.4.2). The walk routes
-      // any already-armed native subscription to the same idempotent ingress
-      // bit, never to a duplicate framed activation. Clock observers still
-      // need that walk, but must not suppress the generated fanout.
-      // Static fanout already delivered the generated consumers. A calendar
-      // plan needs the generic walk only if this object has a live runtime
-      // subscription. Registration and removal update the index under the
+      // Static fanout has woken the waits that it owns. A wait without a row
+      // has a runtime subscription (IEEE 1800-2023 9.4.2): walk those if this
+      // object has any. Registration and removal update the index under the
       // same lock.
       // Keep independent clock/covergroup occurrence streams below (9.4.2,
       // 19.5, 31.5). No occurrence sequence is needed for an unwatched object.
@@ -2400,12 +2483,8 @@ bool talos_rt_publish_signal_transition_batch_unlocked(
       bool runtimeWatched =
           !decodeNativeStatic(stableID, staticID, staticOffset) ||
           staticSignalObjectWatched(context, staticID);
-      if ((runtimeWatched &&
-           ((context->nativeSchedulePlan->flags &
-             TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) ||
-            (context->observedWriters &&
-             context->observedWriters->rootUsers.count(staticID)))) ||
-          (feature && !feature->waits.empty()) || context->exactEvents)
+      if (runtimeWatched || (feature && !feature->waits.empty()) ||
+          context->exactEvents)
         return publishSignalTransitionBatchImpl<true>(
             context, stableID, bitWidth, changed, posedge, negedge,
             edgeBitOffset, outSequence, oldValue, oldUnknown, newValue,
