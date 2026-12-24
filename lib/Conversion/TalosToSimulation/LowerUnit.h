@@ -428,6 +428,34 @@ private:
   /// Reads whether a system call has stored into `copy`; null when it always
   /// has.
   ::mlir::Value emitWasStored(::mlir::Value copy);
+  /// The index of a part-select of packed storage and where it lies.
+  struct PartSelectBounds {
+    /// The two-state value of the index.
+    ::mlir::Value low;
+    /// The whole selection lies inside of its base.
+    ::mlir::Value inside;
+    /// The highest index of a selection inside of the base.
+    int64_t last = 0;
+  };
+  /// Continue only for a known index; an index with X or Z goes to `unknown`.
+  PartSelectBounds testPartSelect(const CapturedLValue &selection,
+                                  unsigned width, ::mlir::Block *unknown,
+                                  ::mlir::Location location);
+  ::mlir::Value createPartSelectIndex(const PartSelectBounds &bounds,
+                                      int64_t index, ::mlir::Location location);
+  /// For a selection that reaches over one end of its base: a reference to the
+  /// first or last `width` bits there, and the index of the selection in them.
+  std::pair<::mlir::Value, ::mlir::Value>
+  selectBoundaryWindow(const CapturedLValue &selection,
+                       const PartSelectBounds &bounds, unsigned width,
+                       ::mlir::Location location);
+  /// Write a dynamic part-select. Inside of its base this is a store to the
+  /// selected bits alone. The size of the code does not depend on the width.
+  ::llvm::LogicalResult storePartSelect(const CapturedLValue &selection,
+                                        ::mlir::Value value,
+                                        ::mlir::Value scalar,
+                                        ::mlir::Location location,
+                                        ::mlir::Value delay);
   ::mlir::FailureOr<::mlir::Value>
   loadCapturedLValue(const CapturedLValue &destination,
                      ::mlir::Location location);

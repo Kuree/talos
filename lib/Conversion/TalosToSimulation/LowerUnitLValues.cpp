@@ -927,6 +927,197 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
   return captured;
 }
 
+UnitLowering::PartSelectBounds
+UnitLowering::testPartSelect(const CapturedLValue &selection, unsigned width,
+                             Block *unknown, Location location) {
+  // A dynamic packed reference cannot by itself carry its declaration
+  // boundary when its stable handle is global, so an access through it needs
+  // the whole selection inside of the value it selects from (IEEE 1800-2023
+  // 11.5.1).
+  unsigned baseWidth = *sim::getPackedWidth(
+      cast<sim::RefType>(selection.reference.getType()).getElementType());
+  assert(width != 0 && width <= baseWidth);
+  PartSelectBounds bounds;
+  bounds.last = baseWidth - width;
+  Value known;
+  std::tie(bounds.low, known) = splitKnownBits(selection.index, location);
+  if (isa<sim::LogicType>(selection.index.getType())) {
+    Block *dispatch = addBlock();
+    cf::CondBranchOp::create(builder, location, known, dispatch, ValueRange{},
+                             unknown, ValueRange{});
+    setCurrent(dispatch);
+  }
+  Value nonnegative = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::sge, bounds.low,
+      createPartSelectIndex(bounds, 0, location));
+  Value atMostLast = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::sle, bounds.low,
+      createPartSelectIndex(bounds, bounds.last, location));
+  bounds.inside =
+      arith::AndIOp::create(builder, location, nonnegative, atMostLast);
+  return bounds;
+}
+
+Value UnitLowering::createPartSelectIndex(const PartSelectBounds &bounds,
+                                          int64_t index, Location location) {
+  auto type = cast<IntegerType>(bounds.low.getType());
+  return arith::ConstantOp::create(
+      builder, location, type,
+      builder.getIntegerAttr(type, APInt(type.getWidth(),
+                                         static_cast<uint64_t>(index),
+                                         /*isSigned=*/true)));
+}
+
+std::pair<Value, Value>
+UnitLowering::selectBoundaryWindow(const CapturedLValue &selection,
+                                   const PartSelectBounds &bounds,
+                                   unsigned width, Location location) {
+  Type base = sim::getPackedScalarType(
+      cast<sim::RefType>(selection.reference.getType()).getElementType());
+  Type window = isa<sim::LogicType>(base)
+                    ? Type(sim::LogicType::get(function.getContext(), width))
+                    : Type(builder.getIntegerType(width));
+  Value first = createPartSelectIndex(bounds, 0, location);
+  Value last = createPartSelectIndex(bounds, bounds.last, location);
+  Value below = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::slt, bounds.low, first);
+  Value start = arith::SelectOp::create(builder, location, below, first, last);
+  Value reference = sim::SimRefDynExtractOp::create(
+      builder, location, sim::RefType::get(function.getContext(), window),
+      selection.reference, start);
+  Value offset = arith::SubIOp::create(builder, location, bounds.low, start);
+  return {reference, offset};
+}
+
+/// The index of a part-select where it is a constant without X or Z.
+static std::optional<int64_t> getConstantIndex(Value index) {
+  APInt value;
+  if (auto constant = index.getDefiningOp<sim::SimLogicConstantOp>()) {
+    if (!constant.getUnknown().isZero())
+      return std::nullopt;
+    value = constant.getValue();
+  } else if (!matchPattern(index, m_ConstantInt(&value))) {
+    return std::nullopt;
+  }
+  if (value.getSignificantBits() > 32)
+    return std::nullopt;
+  return value.getSExtValue();
+}
+
+LogicalResult UnitLowering::storePartSelect(const CapturedLValue &selection,
+                                            Value value, Value scalar,
+                                            Location location, Value delay) {
+  unsigned width = *sim::getPackedWidth(selection.type);
+  if (std::optional<int64_t> low = getConstantIndex(selection.index)) {
+    // The bits inside are known: write them alone, without a load of others.
+    int64_t baseWidth = *sim::getPackedWidth(
+        cast<sim::RefType>(selection.reference.getType()).getElementType());
+    int64_t first = std::max<int64_t>(*low, 0);
+    int64_t end = std::min<int64_t>(*low + int64_t(width), baseWidth);
+    if (first >= end)
+      return success();
+    Type partType;
+    Value part;
+    if (isa<sim::LogicType>(scalar.getType())) {
+      partType = sim::LogicType::get(function.getContext(), end - first);
+      part = sim::SimLogicExtractOp::create(
+          builder, location, partType, scalar,
+          builder.getI64IntegerAttr(first - *low));
+    } else {
+      auto type = cast<IntegerType>(scalar.getType());
+      partType = builder.getIntegerType(end - first);
+      part = scalar;
+      if (first != *low) {
+        Value amount = arith::ConstantOp::create(
+            builder, location, type,
+            builder.getIntegerAttr(type, first - *low));
+        part = arith::ShRUIOp::create(builder, location, part, amount);
+      }
+      if (partType != type)
+        part = arith::TruncIOp::create(builder, location, partType, part);
+    }
+    CapturedLValue target;
+    target.semanticNode = selection.semanticNode;
+    target.type = partType;
+    target.reference = sim::SimRefExtractOp::create(
+        builder, location, sim::RefType::get(function.getContext(), partType),
+        selection.reference, builder.getI64IntegerAttr(first));
+    return writeCapturedLValue(target, part, /*sourceSigned=*/false,
+                               /*nonblocking=*/false, location, delay);
+  }
+  Block *resume = addBlock();
+  PartSelectBounds bounds = testPartSelect(selection, width, resume, location);
+  Block *inside = addBlock();
+  Block *outside = addBlock();
+  cf::CondBranchOp::create(builder, location, bounds.inside, inside,
+                           ValueRange{}, outside, ValueRange{});
+  auto store = [&](Type type, Value reference, Value stored) {
+    CapturedLValue target;
+    target.semanticNode = selection.semanticNode;
+    target.type = type;
+    target.reference = reference;
+    if (failed(writeCapturedLValue(target, stored, /*sourceSigned=*/false,
+                                   /*nonblocking=*/false, location, delay)))
+      return failure();
+    emitBranch(resume);
+    return success();
+  };
+
+  setCurrent(inside);
+  // Here the index has no X/Z bits, so its two-state value selects the same
+  // bits. Selecting by it lets integer range analysis see the test above and
+  // prove the reference contained.
+  Value reference = sim::SimRefDynExtractOp::create(
+      builder, location,
+      sim::RefType::get(function.getContext(), selection.type),
+      selection.reference, bounds.low);
+  if (failed(store(selection.type, reference, value)))
+    return failure();
+
+  setCurrent(outside);
+  if (width == 1) {
+    emitBranch(resume);
+    setCurrent(resume);
+    return success();
+  }
+  // A selection that reaches over one end of the value replaces a part of the
+  // first or last `width` bits. The other bits of these keep their value in
+  // one store, so nothing that watches them sees a change.
+  Value aboveFirst = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::sgt, bounds.low,
+      createPartSelectIndex(bounds, -int64_t(width), location));
+  Value belowLast = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::slt, bounds.low,
+      createPartSelectIndex(bounds, int64_t(bounds.last) + width, location));
+  Value overlaps =
+      arith::AndIOp::create(builder, location, aboveFirst, belowLast);
+  Block *boundary = addBlock();
+  cf::CondBranchOp::create(builder, location, overlaps, boundary, ValueRange{},
+                           resume, ValueRange{});
+  setCurrent(boundary);
+  auto [window, offset] =
+      selectBoundaryWindow(selection, bounds, width, location);
+  FailureOr<Value> bits = loadReference(window, location);
+  if (failed(bits))
+    return failure();
+  Type windowType = (*bits).getType();
+  Value updated;
+  if (isa<sim::LogicType>(windowType)) {
+    if (isa<IntegerType>(scalar.getType()))
+      scalar = sim::SimLogicFromBitsOp::create(builder, location, windowType,
+                                               scalar);
+    updated = sim::SimLogicDynInsertOp::create(builder, location, windowType,
+                                               *bits, scalar, offset);
+  } else {
+    updated = sim::SimBitsDynInsertOp::create(builder, location, windowType,
+                                              *bits, scalar, offset);
+  }
+  if (failed(store(windowType, window, updated)))
+    return failure();
+  setCurrent(resume);
+  return success();
+}
+
 FailureOr<Value>
 UnitLowering::loadCapturedLValue(const CapturedLValue &destination,
                                  Location location) {
@@ -3103,137 +3294,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                  delay);
     }
 
-    // A dynamic packed reference cannot by itself carry its declaration
-    // boundary when its stable handle is global. Split partial overlaps into
-    // clipped, in-range references. The surviving lvalue is rebased to the
-    // low bits of the replacement, matching indexed part-select assignment
-    // behavior at either declaration boundary. Sliced NBAs remain narrow and
-    // therefore compose with other sliced NBAs.
-    auto [low, known] = splitKnownBits(destination.index, location);
-    auto lowType = dyn_cast<IntegerType>(low.getType());
-    if (!lowType)
-      return failure();
-
-    auto constant = [&](int64_t value) -> Value {
-      return arith::ConstantOp::create(
-          builder, location, lowType,
-          builder.getIntegerAttr(
-              lowType,
-              APInt(lowType.getWidth(), static_cast<uint64_t>(value), true)));
-    };
-    auto branchToResume = [&](Block *resume) {
-      if (current->empty() ||
-          !current->back().hasTrait<OpTrait::IsTerminator>())
-        cf::BranchOp::create(builder, location, resume);
-    };
-    // `sourceLow` is the bit of the assigned value that lands on `baseLow`.
-    // A selection clipped at the low end starts partway into the value, so
-    // taking its lowest bits would shift the whole assignment down.
-    auto writePart = [&](unsigned baseLow, unsigned sourceLow,
-                         unsigned width) -> LogicalResult {
-      Value replacement;
-      Type replacementType;
-      if (auto logic = dyn_cast<sim::LogicType>((*scalar).getType())) {
-        replacementType = sim::LogicType::get(function.getContext(), width);
-        replacement = sim::SimLogicExtractOp::create(
-            builder, location, replacementType, *scalar,
-            builder.getI64IntegerAttr(sourceLow));
-      } else if (auto integer = dyn_cast<IntegerType>((*scalar).getType())) {
-        replacementType = builder.getIntegerType(width);
-        Value shifted = *scalar;
-        if (sourceLow != 0)
-          shifted = arith::ShRUIOp::create(
-              builder, location, shifted,
-              arith::ConstantOp::create(
-                  builder, location, integer,
-                  builder.getIntegerAttr(integer, sourceLow)));
-        replacement = replacementType == integer
-                          ? shifted
-                          : Value(arith::TruncIOp::create(
-                                builder, location, replacementType, shifted));
-      } else {
-        return failure();
-      }
-      Type referenceType =
-          sim::RefType::get(function.getContext(), replacementType);
-      Value reference = sim::SimRefExtractOp::create(
-          builder, location, referenceType, destination.reference,
-          builder.getI64IntegerAttr(baseLow));
-      CapturedLValue part;
-      part.semanticNode = destination.semanticNode;
-      part.type = replacementType;
-      part.reference = reference;
-      return writeCapturedLValue(part, replacement, false, nonblocking,
-                                 location, delay);
-    };
-
-    Block *dispatch = addBlock();
-    Block *resume = addBlock();
-    cf::CondBranchOp::create(builder, location, known, dispatch, ValueRange{},
-                             resume, ValueRange{});
-    setCurrent(dispatch);
-    Value nonnegative = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::sge, low, constant(0));
-    Value atMostFull = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::sle, low,
-        constant(static_cast<int64_t>(baseBitWidth - selectedBitWidth)));
-    Value fullyInRange =
-        arith::AndIOp::create(builder, location, nonnegative, atMostFull);
-    Block *full = addBlock();
-    Block *partial = addBlock();
-    cf::CondBranchOp::create(builder, location, fullyInRange, full,
-                             ValueRange{}, partial, ValueRange{});
-
-    setCurrent(full);
-    Type selectedType =
-        sim::RefType::get(function.getContext(), destination.type);
-    CapturedLValue selected;
-    selected.semanticNode = destination.semanticNode;
-    selected.type = destination.type;
-    // Here the index has no X/Z bits, so its two-state value selects the same
-    // bits (IEEE 1800-2023 11.5.1). Selecting by it lets integer range
-    // analysis see the in-range test above and prove the reference contained.
-    selected.reference = sim::SimRefDynExtractOp::create(
-        builder, location, selectedType, destination.reference, low);
-    if (failed(writeCapturedLValue(selected, *converted, false, nonblocking,
-                                   location, delay)))
-      return failure();
-    branchToResume(resume);
-
-    setCurrent(partial);
-    for (unsigned clipped = 1; clipped < selectedBitWidth; ++clipped) {
-      Value matches =
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                low, constant(-static_cast<int64_t>(clipped)));
-      Block *write = addBlock();
-      Block *next = addBlock();
-      cf::CondBranchOp::create(builder, location, matches, write, ValueRange{},
-                               next, ValueRange{});
-      setCurrent(write);
-      if (failed(writePart(/*baseLow=*/0, /*sourceLow=*/clipped,
-                           selectedBitWidth - clipped)))
-        return failure();
-      branchToResume(resume);
-      setCurrent(next);
-    }
-    for (unsigned overlap = 1; overlap < selectedBitWidth; ++overlap) {
-      unsigned selectedLow = baseBitWidth - overlap;
-      Value matches = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, low,
-          constant(static_cast<int64_t>(selectedLow)));
-      Block *write = addBlock();
-      Block *next = addBlock();
-      cf::CondBranchOp::create(builder, location, matches, write, ValueRange{},
-                               next, ValueRange{});
-      setCurrent(write);
-      if (failed(writePart(selectedLow, /*sourceLow=*/0, overlap)))
-        return failure();
-      branchToResume(resume);
-      setCurrent(next);
-    }
-    branchToResume(resume);
-    setCurrent(resume);
-    return success();
+    return storePartSelect(destination, *converted, *scalar, location, delay);
   }
   case CapturedLValue::Kind::PackedValueSlice: {
     if (destination.children.size() != 1)

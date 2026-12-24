@@ -35,19 +35,22 @@ module {
   }
 }
 
+// CHECK: %[[LOW:.*]] = simulation.logic.to_bits
 // CHECK: simulation.logic.compare case_eq
-// CHECK: arith.cmpi sge
-// CHECK: arith.cmpi sle
-// CHECK: simulation.ref.dyn_extract
+// CHECK: arith.cmpi sge, %[[LOW]],
+// CHECK: arith.cmpi sle, %[[LOW]],
+// CHECK: %[[WHOLE:.*]] = simulation.ref.dyn_extract %[[VALUE:.*]] from %[[LOW]]
+// CHECK-NEXT: simulation.ref.store %{{.*}} to %[[WHOLE]]
 
 // IEEE 1800-2023 11.5.1: only the bits in range are written. A slice hanging
-// off the low end loses the replacement's low bits, so the surviving bits come
-// from further up the replacement the further the slice hangs off.
-// CHECK: simulation.logic.extract {{%.*}} from 1 : !simulation.logic<4> -> !simulation.logic<3>
-// CHECK: simulation.ref.extract {{%.*}} from 0 : {{.*}} -> !simulation.ref<!simulation.logic<3>>
-// CHECK: simulation.ref.store {{%.*}} to {{%.*}} : !simulation.logic<3>, !simulation.ref<!simulation.logic<3>>
-
-// A slice hanging off the high end instead keeps the replacement's low bits.
-// CHECK: simulation.logic.extract {{%.*}} from 0 : !simulation.logic<4> -> !simulation.logic<1>
-// CHECK: simulation.ref.extract {{%.*}} from 7 : {{.*}} -> !simulation.ref<!simulation.logic<1>>
+// off either end replaces a part of the first or last four bits. Its offset
+// from them is negative at the low end, where it loses the replacement's low
+// bits, and positive at the high end, where it keeps them.
+// CHECK: %[[BELOW:.*]] = arith.cmpi slt, %[[LOW]], %{{c0_.*}} :
+// CHECK: %[[START:.*]] = arith.select %[[BELOW]], %{{c0_.*}}, %{{c4_.*}} :
+// CHECK-NEXT: %[[WINDOW:.*]] = simulation.ref.dyn_extract %[[VALUE]] from %[[START]]
+// CHECK-NEXT: %[[OFFSET:.*]] = arith.subi %[[LOW]], %[[START]]
+// CHECK-NEXT: %[[OLD:.*]] = simulation.ref.load %[[WINDOW]]
+// CHECK-NEXT: %[[NEW:.*]] = simulation.logic.dyn_insert %{{.*}} into %[[OLD]] at %[[OFFSET]]
+// CHECK-NEXT: simulation.ref.store %[[NEW]] to %[[WINDOW]]
 // CHECK-NOT: talos.sv.
