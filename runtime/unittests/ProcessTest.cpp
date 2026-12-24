@@ -14456,6 +14456,66 @@ TEST(Scheduler, WatchAcquiresAndReleasesNBAFanout) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, StaticNBACommitWakesARuntimeWaitWithoutFanout) {
+  AOTTestState state;
+  const talos_rt_static_nba_root roots[] = {{17, 1, 70, nullptr, nullptr, 0}};
+  const talos_rt_static_nba_site sites[] = {
+      {5, 0, TALOS_RT_STATIC_NBA_ROOT_ACCUMULATOR}};
+  std::array<uint8_t, 9> valuePlane{}, unknownPlane{};
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  plan.state_value = valuePlane.data();
+  plan.state_unknown = unknownPlane.data();
+  plan.state_bit_count = 70;
+  plan.nba_roots = roots;
+  plan.nba_root_count = std::size(roots);
+  plan.nba_sites = sites;
+  plan.nba_site_count = std::size(sites);
+
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 70;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  context->stateUnknown.assign(2, 0);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 70),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+
+  // The plan has no row for the wait of a delayed continuous assignment,
+  // which the runtime owns. It still sees the part-select assignment of its
+  // operand (IEEE 1800-2023 9.4.2, 10.3.3).
+  const uint64_t handle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0);
+  struct {
+    talos_rt_wait_record_v1 wait;
+    talos_rt_wait_entry_v1 entry;
+  } record{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 1, 0, 0},
+           {handle, TALOS_RT_WAIT_EDGE_CHANGE, 1}};
+  std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
+  std::unique_ptr<SignalWaitLatch> latch;
+  ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+      context, &record.wait, subscriptions, latch, /*waiterToken=*/0,
+      /*designWaiter=*/true));
+  uint8_t one = 1, known = 0;
+  ASSERT_EQ(talos_rt_v1_scheduler_packed_slice_nba(
+                context, valuePlane.data(), unknownPlane.data(), 70, handle, 70,
+                0, 1, 3, 0, 5, UINT64_MAX, &one, &known),
+            TALOS_RT_OK);
+  uint32_t changed = 0;
+  ASSERT_EQ(talos_rt_v1_static_nba_commit_roots(context, 1, TALOS_RT_REGION_NBA,
+                                                &changed),
+            TALOS_RT_OK);
+  EXPECT_EQ(changed, 1u);
+  EXPECT_EQ(valuePlane[0], 1u);
+  ASSERT_TRUE(latch);
+  EXPECT_TRUE(latch->triggered);
+  talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 0, true);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, GeneratedNBA256BatchRejectsRootsThatNeedTransitions) {
   AOTTestState state;
   talos_rt_generated_nba_accumulator_256 generated{};

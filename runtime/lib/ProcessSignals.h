@@ -15,6 +15,9 @@ bool signalSubscriptionBucketRange(uint64_t stableID, uint64_t bitWidth,
                                    uint32_t &kind, uint32_t &id,
                                    int64_t &firstPage, int64_t &lastPage);
 
+// Whether a wait or callback of the runtime can be woken by this static state.
+bool staticSignalObjectWatched(const talos_rt_context *context, uint32_t state);
+
 // Independent consumers outside the ordinary per-object signal buckets.
 // Both static-only publication and shared deposits must exclude them.
 static inline __attribute__((always_inline)) bool

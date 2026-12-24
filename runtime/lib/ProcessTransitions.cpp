@@ -2013,8 +2013,8 @@ bool recordStaticClockingOutputOccurrencesUnlocked(
   return true;
 }
 
-static bool staticSignalObjectWatched(const talos_rt_context *context,
-                                      uint32_t state) {
+bool staticSignalObjectWatched(const talos_rt_context *context,
+                               uint32_t state) {
   constexpr auto kind = TALOS_RT_STABLE_HANDLE_STATIC;
   if (!context
            ->signalSubscriptionObjectFilter[signalSubscriptionObjectFilterIndex(

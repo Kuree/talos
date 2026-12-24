@@ -252,6 +252,11 @@ bool staticNBARootNeedsTransitions(const talos_rt_context *context,
          rootIndex >= context->staticNBARootHasFanout.size() ||
          context->staticNBARootHasFanout[rootIndex] != 0 ||
          rootIndex >= context->nativeScheduleNBARootCount ||
+         // The plan's fanout has no row for a wait that the runtime owns
+         // (IEEE 1800-2023 9.4.2).
+         staticSignalObjectWatched(
+             context,
+             context->nativeScheduleNBARoots[rootIndex].static_state) ||
          talos_rt_coverage_tracks_static_state_unlocked(
              context,
              context->nativeScheduleNBARoots[rootIndex].static_state) ||
