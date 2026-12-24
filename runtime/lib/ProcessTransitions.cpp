@@ -1262,7 +1262,7 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
   // in the same activation.
   if constexpr (!StaticFanoutPublished)
     if (context->nativeSchedulePlan &&
-        !context->nativeFannedOutSubscriptionsStale &&
+        !(context->nativeFannedOutSubscriptions & kRestoredSubscriptions) &&
         !canUseStaticAOTFanout(context)) {
       restoreFannedOutSubscriptionsUnlocked(context);
       if (context->schedulerStatus != TALOS_RT_OK)
@@ -1380,15 +1380,15 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
             context->nativeScheduleClockIngressPending = true;
             continue;
           }
-        }
-        // No ready bit joins the two deliveries: the latch runs the waiter.
-        if (context->wakeupCheck) [[unlikely]] {
-          if (scheduled && scheduled->instance &&
-              !subscription->outsideStaticFanout &&
-              (StaticFanoutPublished || generatedWakes))
-            talos_rt_check_runtime_wake_unlocked(context, *scheduled);
-          if (context->schedulerStatus != TALOS_RT_OK)
-            return false;
+          // No ready bit joins the two deliveries: the latch runs the waiter.
+          // A process without a node is not generated, so no fanout wakes it.
+          if (context->wakeupCheck) [[unlikely]] {
+            if (!subscription->outsideStaticFanout &&
+                (StaticFanoutPublished || generatedWakes))
+              talos_rt_check_runtime_wake_unlocked(context, *scheduled);
+            if (context->schedulerStatus != TALOS_RT_OK)
+              return false;
+          }
         }
       }
       if (subscription->target == SignalSubscription::NativeDirectWait ||

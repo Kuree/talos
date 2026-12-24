@@ -700,20 +700,21 @@ static bool hasStaticFanoutUnlocked(const talos_rt_context *context,
              context->nativeScheduleFanoutEntryCount;
 }
 
-void noteHeldSubscriptionUnlocked(talos_rt_context *context,
-                                  const ScheduledProcess &process) {
-  if (!context->nativeFannedOutSubscriptionsHeld &&
-      process.aotActorSlot != UINT32_MAX && process.instance &&
+void noteHeldActorSubscriptionUnlocked(talos_rt_context *context,
+                                       const ScheduledProcess &process) {
+  if (process.instance &&
       hasStaticFanoutUnlocked(context, process.aotActorSlot,
                               process.instance->continuation))
-    context->nativeFannedOutSubscriptionsHeld = true;
+    context->nativeFannedOutSubscriptions |= kHeldSubscription;
 }
 
 // Whether static fanout wakes the wait an actor holds at `continuation`, so
-// that the wait needs no runtime subscription.
+// that the wait needs no runtime subscription. `held` tells a wait that has a
+// row, but not now, from one without a row.
 static bool staticFanoutOwnsWaitUnlocked(const talos_rt_context *context,
                                          uint32_t actorSlot,
-                                         uint32_t continuation) {
+                                         uint32_t continuation,
+                                         bool *held = nullptr) {
   const auto *plan = context->nativeSchedulePlan;
   if (!plan)
     return false;
@@ -726,7 +727,12 @@ static bool staticFanoutOwnsWaitUnlocked(const talos_rt_context *context,
             context->nativeScheduleFanoutEntryCount)
       return false;
   }
-  return canUseStaticAOTFanout(context);
+  bool owned = canUseStaticAOTFanout(context);
+  if (held)
+    *held = !owned && !context->nativeScheduleDeoptimized &&
+            (plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+                            TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT));
+  return owned;
 }
 
 bool talos_rt_generated_wait_unlocked(const talos_rt_context *context,
@@ -734,7 +740,7 @@ bool talos_rt_generated_wait_unlocked(const talos_rt_context *context,
   // The subscriptions restored for a slot with foreign writes deliver until
   // the next slot entry.
   return process.aotActorSlot != UINT32_MAX &&
-         !context->nativeFannedOutSubscriptionsStale &&
+         !(context->nativeFannedOutSubscriptions & kRestoredSubscriptions) &&
          staticFanoutOwnsWaitUnlocked(context, process.aotActorSlot,
                                       process.instance->continuation);
 }
@@ -744,7 +750,7 @@ bool talos_rt_restores_wait_unlocked(const talos_rt_context *context,
   const auto *plan = context->nativeSchedulePlan;
   return process.aotActorSlot != UINT32_MAX && plan &&
          !context->nativeScheduleDeoptimized &&
-         !context->nativeFannedOutSubscriptionsStale &&
+         !(context->nativeFannedOutSubscriptions & kRestoredSubscriptions) &&
          (plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
                          TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT));
 }
@@ -759,8 +765,7 @@ void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
   if (!plan || context->nativeScheduleDeoptimized ||
       !(plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
                        TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT))) {
-    context->nativeFannedOutSubscriptionsStale = false;
-    context->nativeFannedOutSubscriptionsHeld = false;
+    context->nativeFannedOutSubscriptions = 0;
     return;
   }
   // An intervening write or dirty root restores subscriptions for its own
@@ -770,8 +775,7 @@ void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
       context->nativeScheduleDirtyRootsPresent ||
       !canUseStaticAOTFanout(context))
     return;
-  context->nativeFannedOutSubscriptionsStale = false;
-  context->nativeFannedOutSubscriptionsHeld = false;
+  context->nativeFannedOutSubscriptions = 0;
   if (context->wakeupCheck) [[unlikely]]
     context->wakeupCheck->heldAtSlotEnd = false;
   for (ScheduledProcess &scheduled : context->scheduledProcesses)
@@ -1139,8 +1143,9 @@ talos_rt_status armStartedNativeAOTActorsUnlocked(talos_rt_context *context) {
     // Arm the wait exactly as the first activation's suspension would have:
     // static fanout when it owns this continuation, otherwise an ordinary
     // runtime subscription (executeAOTNode's suspend path).
-    bool ownsStaticWait = !context->nativeFannedOutSubscriptionsStale &&
-                          canUseStaticAOTFanout(context);
+    bool ownsStaticWait =
+        !(context->nativeFannedOutSubscriptions & kRestoredSubscriptions) &&
+        canUseStaticAOTFanout(context);
     if (ownsStaticWait &&
         (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL)) {
       uint32_t node = findNativeAOTNodeUnlocked(context, slot,
@@ -1658,9 +1663,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
   SAIFExecutionScope activity(context, context->activeLogicalProcessToken,
                               &action);
   talos_rt_status status = TALOS_RT_OK;
-  auto ownsStaticSignalWait = [&](uint32_t continuation) {
-    return !context->nativeFannedOutSubscriptionsStale &&
-           staticFanoutOwnsWaitUnlocked(context, actorSlot, continuation);
+  auto ownsStaticSignalWait = [&](uint32_t continuation, bool *held = nullptr) {
+    return !(context->nativeFannedOutSubscriptions & kRestoredSubscriptions) &&
+           staticFanoutOwnsWaitUnlocked(context, actorSlot, continuation, held);
   };
   generatedActions &= tier == TALOS_RT_TIER_NATIVE;
   if (tier == TALOS_RT_TIER_BYTECODE) {
@@ -2021,6 +2026,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         // region directly; a generated single-node caller needs a boundary.
         requestFallback = !sharedDriver && wait->payload == 0;
       } else {
+        bool held = false;
         // IEEE 1800-2017 31.9.1 requires every source occurrence to update
         // the implicit delayed terminal. Before a hybrid eval island has
         // completed its periodic handoff, static fanout is deliberately
@@ -2029,7 +2035,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         // Remove a duplicate subscription only when this exact continuation
         // has generated ingress. A partial island's table omits runtime-owned
         // writers even while static fanout is active for unrelated actors.
-        if (ownsStaticSignalWait(action.continuation)) {
+        if (ownsStaticSignalWait(action.continuation, &held)) {
           if (!scheduled.signalSubscriptions.empty() ||
               scheduled.computedObserverWaitRegistered ||
               talos_rt_conditional_waiter_registered(context, scheduled.token,
@@ -2053,7 +2059,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
                 scheduled.signalLatch, scheduled.token, false)) {
           return context->schedulerStatus;
         }
-        noteHeldSubscriptionUnlocked(context, scheduled);
+        // Restored subscriptions are taken back together, without a mark.
+        if (held)
+          context->nativeFannedOutSubscriptions |= kHeldSubscription;
         if (sameSignalWait)
           unparkSignalWait(context, scheduled);
         // Registration storage may be reused, but encountering the event
@@ -3334,8 +3342,7 @@ static talos_rt_status preparePeriodicClock(
     if (staticEvalIsland)
       context->nativeStaticEvalIslandCertified = !sharedCalendar;
     // The loop runs its time slots without the runtime's slot entry.
-    if (context->nativeFannedOutSubscriptionsStale ||
-        context->nativeFannedOutSubscriptionsHeld)
+    if (context->nativeFannedOutSubscriptions)
       dropFannedOutSubscriptionsUnlocked(context);
     return TALOS_RT_OK;
   }
@@ -3620,18 +3627,21 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_drain_periodic_aot(
         TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS)) {
     if (talos_rt_dump_active_unlocked(context))
       return TALOS_RT_TIER_UNAVAILABLE;
-  } else if (context->postponedSlotHooks & kDumpSlotHook) {
+  } else if (context->postponedSlotHooks) {
     // As at every runtime slot end, a waveform the dump cannot write (an
     // untraceable selection) is reported once and never ends the run. This
     // loop rereads the byte, so a disarm needs no handoff.
     TALOS_RT_TRY {
-      (void)talos_rt_dump_slot_unlocked(context);
-      context->postponedHooksDisarmed = false;
+      if (context->postponedSlotHooks & kDumpSlotHook) {
+        (void)talos_rt_dump_slot_unlocked(context);
+        context->postponedHooksDisarmed = false;
+      }
     }
     TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+    // The compiler gives a plan with --debug-check-wakeups these hooks.
+    if (context->wakeupCheck && !talos_rt_check_wakeups_unlocked(context))
+      return context->schedulerStatus;
   }
-  if (context->wakeupCheck && !talos_rt_check_wakeups_unlocked(context))
-    return context->schedulerStatus;
   control->next_runtime_deadline = nextPeriodicRuntimeDeadlineUnlocked(context);
   context->nativePeriodicRuntimeDeadline = control->next_runtime_deadline;
   return context->schedulerStatus;
@@ -4861,7 +4871,7 @@ static void restoreNativeSubscriptionUnlocked(talos_rt_context *context,
 void restoreFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
   const auto *plan = context->nativeSchedulePlan;
   if (!plan || context->nativeScheduleDeoptimized ||
-      context->nativeFannedOutSubscriptionsStale ||
+      (context->nativeFannedOutSubscriptions & kRestoredSubscriptions) ||
       !(plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
                        TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT)))
     return;
@@ -4889,7 +4899,7 @@ void restoreFannedOutSubscriptionsUnlocked(talos_rt_context *context) {
   }
   // Retain these subscriptions, including on rearm, until slot entry can
   // safely hand ownership back to static fanout.
-  context->nativeFannedOutSubscriptionsStale = true;
+  context->nativeFannedOutSubscriptions |= kRestoredSubscriptions;
 }
 
 static void restoreNativeActorSubscriptionUnlocked(talos_rt_context *context,
@@ -5090,9 +5100,10 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
       // Static fanout goes on waking the writers whose waits it owns. During a
       // write from outside they need the runtime as well (IEEE
       // 1800-2023 9.4.2).
-      bool settled = !context->nativeScheduleExternalWritePending &&
-                     !context->nativeScheduleDirtyRootsPresent &&
-                     !context->nativeFannedOutSubscriptionsStale;
+      bool settled =
+          !context->nativeScheduleExternalWritePending &&
+          !context->nativeScheduleDirtyRootsPresent &&
+          !(context->nativeFannedOutSubscriptions & kRestoredSubscriptions);
       for (uint32_t slot : actors) {
         const auto *writer = context->nativeScheduleActors[slot];
         if (!settled || !writer ||

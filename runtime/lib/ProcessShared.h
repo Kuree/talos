@@ -277,8 +277,15 @@ bool designBytecodeReportsWritesUnlocked(const talos_rt_context *context);
 void verifyNativeUnknownSummaryUnlocked(const talos_rt_context *context);
 void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context);
 void dropFannedOutSubscriptionsUnlocked(talos_rt_context *context);
-void noteHeldSubscriptionUnlocked(talos_rt_context *context,
-                                  const ScheduledProcess &process);
+void noteHeldActorSubscriptionUnlocked(talos_rt_context *context,
+                                       const ScheduledProcess &process);
+// Inline, since most callers arm a wait of a process outside the plan.
+inline void noteHeldSubscriptionUnlocked(talos_rt_context *context,
+                                         const ScheduledProcess &process) {
+  if (process.aotActorSlot != UINT32_MAX &&
+      !(context->nativeFannedOutSubscriptions & kHeldSubscription))
+    noteHeldActorSubscriptionUnlocked(context, process);
+}
 void restoreFannedOutSubscriptionsUnlocked(talos_rt_context *context);
 bool storeNativeScheduleStateUnlocked(
     talos_rt_context *context, uint64_t bitOffset, uint64_t bitWidth,

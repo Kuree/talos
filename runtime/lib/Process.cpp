@@ -5016,8 +5016,7 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
     context->staticNBASlowRootsPresent = false;
   }
   refreshNativeStaticSpecializationFastUnlocked(context);
-  if (context->nativeFannedOutSubscriptionsStale ||
-      context->nativeFannedOutSubscriptionsHeld)
+  if (context->nativeFannedOutSubscriptions)
     dropFannedOutSubscriptionsUnlocked(context);
   return TALOS_RT_OK;
 }

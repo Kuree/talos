@@ -9132,7 +9132,7 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
   // The restored direct subscription and the generated mask share one wake.
   context->nativeScheduleActorNodes = {{{1, 0}}};
   context->nativeScheduleNodeIngress = {0};
-  context->nativeFannedOutSubscriptionsStale = true;
+  context->nativeFannedOutSubscriptions |= kRestoredSubscriptions;
   auto &direct = context->scheduledProcesses[0];
   direct.aotActorSlot = 0;
   ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
@@ -19621,9 +19621,9 @@ TEST(Scheduler, WakeupCheckReportsTwoDeliverers) {
   restoreFannedOutSubscriptionsUnlocked(context);
   ASSERT_FALSE(owner.signalSubscriptions.empty());
   EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
-  context->nativeFannedOutSubscriptionsStale = false;
+  context->nativeFannedOutSubscriptions &= ~kRestoredSubscriptions;
   context->wakeupCheck->heldAtSlotEnd = false;
-  EXPECT_TRUE(context->nativeFannedOutSubscriptionsHeld);
+  EXPECT_TRUE(context->nativeFannedOutSubscriptions & kHeldSubscription);
   EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
   // While a VPI write is pending, more slots can pass.
   context->nativeScheduleExternalWritePending = true;
@@ -19665,8 +19665,9 @@ TEST(Scheduler, SlotEntryTakesBackHeldSubscription) {
     ASSERT_EQ(adoptScheduledSuspendUnlocked(context, owner, action),
               TALOS_RT_OK);
     EXPECT_FALSE(owner.signalSubscriptions.empty());
-    EXPECT_FALSE(context->nativeFannedOutSubscriptionsStale);
-    EXPECT_TRUE(context->nativeFannedOutSubscriptionsHeld);
+    EXPECT_FALSE(context->nativeFannedOutSubscriptions &
+                 kRestoredSubscriptions);
+    EXPECT_TRUE(context->nativeFannedOutSubscriptions & kHeldSubscription);
   }
   // No other process can end or suspend the owner in between: control of a
   // process of the plan is refused (IEEE 1800-2023 9.7).
@@ -19686,11 +19687,11 @@ TEST(Scheduler, SlotEntryTakesBackHeldSubscription) {
   context->nativeScheduleExternalWritePending = true;
   dropFannedOutSubscriptionsUnlocked(context);
   EXPECT_FALSE(owner.signalSubscriptions.empty());
-  EXPECT_TRUE(context->nativeFannedOutSubscriptionsHeld);
+  EXPECT_TRUE(context->nativeFannedOutSubscriptions & kHeldSubscription);
   context->nativeScheduleExternalWritePending = false;
   dropFannedOutSubscriptionsUnlocked(context);
   EXPECT_TRUE(owner.signalSubscriptions.empty());
-  EXPECT_FALSE(context->nativeFannedOutSubscriptionsHeld);
+  EXPECT_FALSE(context->nativeFannedOutSubscriptions & kHeldSubscription);
   EXPECT_TRUE(talos_rt_generated_wait_unlocked(context, owner));
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
 }
@@ -19715,10 +19716,11 @@ TEST(Scheduler, WakeupCheckReportsSecondWakeForOneChange) {
         TALOS_RT_OK);
     context->wakeupCheck.reset(new WakeupCheck);
     restoreFannedOutSubscriptionsUnlocked(context);
-    context->nativeFannedOutSubscriptionsStale = false;
+    context->nativeFannedOutSubscriptions &= ~kRestoredSubscriptions;
     ASSERT_TRUE(talos_rt_check_wakeups_unlocked(context));
     if (!row)
-      context->nativeScheduleNodeIngress.clear();
+      for (uint64_t &ingress : context->nativeScheduleNodeIngress)
+        ingress = UINT64_MAX;
     const uint64_t handle = talos_rt_v1_native_state_static_handle(1);
     context->nativeGeneratedWakeHandle = generated ? handle : 0;
     testing::internal::CaptureStderr();

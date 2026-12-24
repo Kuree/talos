@@ -247,9 +247,10 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
                  context->nativeScheduleExternalWritePending ||
                  context->vpiObservationDemand;
   bool &survived = context->wakeupCheck->heldAtSlotEnd;
-  bool held =
-      context->nativeFannedOutSubscriptionsHeld && (written || !survived);
-  survived = context->nativeFannedOutSubscriptionsHeld && !written;
+  bool held = (context->nativeFannedOutSubscriptions & kHeldSubscription) &&
+              (written || !survived);
+  survived =
+      (context->nativeFannedOutSubscriptions & kHeldSubscription) && !written;
   auto fail = [&](uint64_t logical, const char *what) {
     sound = false;
     std::fprintf(stderr,
