@@ -14,6 +14,8 @@
 // - a wait for an expression that an evaluator computes, and a wait for a named
 //   event with a condition or an order, are not checked;
 // - a lost wake-up between two processes merged into one generated body;
+// - a process that generated code runs although nothing woke it: one whose
+//   ready bit is never cleared runs forever and the time slot does not end;
 // - a change back to the old value within a slot, and between 0 and the sign
 //   bit alone of 32 or 64 bits, which can be the two zeros of a real.
 //
