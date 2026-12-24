@@ -4302,11 +4302,23 @@ bool UnitLowering::hasReference(Operation *destination) {
       return true;
     if (isa<sim::StringType>(*source))
       return false;
-    if (sim::getPackedWidth(*source))
+    if (sim::getPackedWidth(*source)) {
       selectsBits = true;
-    else if (selectsBits &&
-             isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,
-                 sim::ClassHandleType>(*source))
+      // A reference to a part-select that can reach outside of the value it
+      // selects from has the bounds of the whole variable, so a store through
+      // it would write the bits next to that value (11.5.1).
+      if (isa<semantic::SVRangeSelectExpressionOp>(node)) {
+        FailureOr<Type> selected = queryNormalizedSemanticType(node);
+        if (failed(selected))
+          return true;
+        FailureOr<PackedSelectionAddress> address = lowerPackedSelectionAddress(
+            node, *source, *selected, /*constantOnly=*/true);
+        if (failed(address) || !address->constant)
+          return false;
+      }
+    } else if (selectsBits &&
+               isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,
+                   sim::ClassHandleType>(*source))
       return false;
     node = children.front();
   }
