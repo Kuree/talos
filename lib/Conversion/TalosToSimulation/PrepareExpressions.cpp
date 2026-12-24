@@ -5391,7 +5391,8 @@ void rewriteTriggeredLocalOutputs(semantic::SVRootSymbolOp root,
         supported = false;
       if (!supported || !matched)
         continue;
-      for (Operation *item : ArrayRef(getChildren(matched)).drop_front()) {
+      SmallVector<Operation *> children = getChildren(matched);
+      for (Operation *item : llvm::drop_begin(children)) {
         auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(item);
         SmallVector<Operation *> sides =
             assignment ? getChildren(assignment) : SmallVector<Operation *>{};

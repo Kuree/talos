@@ -4646,10 +4646,12 @@ UnitLowering::captureSelectOperands(Operation *op,
   if (isa<semantic::SVMemberAccessExpressionOp>(base) &&
       failed(capture(getChildren(base).front())))
     return failure();
-  for (Operation *select : llvm::reverse(chain))
-    for (Operation *operand : ArrayRef(getChildren(select)).drop_front())
+  for (Operation *select : llvm::reverse(chain)) {
+    SmallVector<Operation *> children = getChildren(select);
+    for (Operation *operand : llvm::drop_begin(children))
       if (failed(capture(operand)))
         return failure();
+  }
   return success();
 }
 

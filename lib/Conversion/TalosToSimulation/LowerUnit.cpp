@@ -2219,7 +2219,9 @@ UnitLowering::reportSelectableWatches(sim::SimManagedWatchOp watch,
   }
 
   if (assigned) {
-    for (Value source : *getStatementValues(assigned, locals)) {
+    // The range would not keep the optional itself alive.
+    auto statementValues = getStatementValues(assigned, locals);
+    for (Value source : *statementValues) {
       if (isa_and_nonnull<sim::SimManagedNullOp, sim::SimClassNullOp>(
               source.getDefiningOp()))
         continue;
