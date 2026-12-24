@@ -60,6 +60,15 @@
 // UNLIMITED: llvm.mlir.global internal constant @__talos_aot_static_fanout_v1(
 // UNLIMITED-SAME: [2 : i32, {{[0-9]+}} : i32, {{[0-9]+}} : i32, 0 : i32, {{[0-9]+}} : i32, 1 : i32, 0, 4,
 
+// --debug-check-wakeups compares what each process watches. The rows that cover
+// only live lanes are marked (16), and those of a whole source wait are not.
+// RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{native.check_wakeups}"},simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s --check-prefix=CHECKED
+// CHECKED: llvm.mlir.global internal constant @__talos_aot_static_fanout_v1(
+// CHECKED-SAME: [2 : i32, {{[0-9]+}} : i32, {{[0-9]+}} : i32, 0 : i32, {{[0-9]+}} : i32, 17 : i32, 0, 4,
+// CHECKED-SAME: [6 : i32, {{[0-9]+}} : i32, {{[0-9]+}} : i32, 0 : i32, {{[0-9]+}} : i32, 17 : i32, 0, 8,
+// CHECKED-NOT: [7 : i32,
+// CHECKED-SAME: [13 : i32, {{[0-9]+}} : i32, {{[0-9]+}} : i32, 0 : i32, {{[0-9]+}} : i32, 1 : i32, 0, 8,
+
 !vref = !simulation.ref<i8>
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu", schedule.native_scheduler = 3 : i32, native.debug_timing} {
   simulation.design @live_lanes {

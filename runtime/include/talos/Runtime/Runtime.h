@@ -4150,6 +4150,9 @@ typedef struct talos_rt_native_ordered_nba_bridge {
 // All arms of this ranked Active wait have static publication rows. Its
 // canonical process and continuation still run through region arbitration.
 #define TALOS_RT_FANOUT_RANKED_WAIT (UINT32_C(1) << 3)
+// The wait also watches bits that its process never reads, which have no row.
+// Only a plan for --debug-check-wakeups says so.
+#define TALOS_RT_FANOUT_LIVE_INPUTS (UINT32_C(1) << 4)
 
 typedef struct talos_rt_static_fanout_entry {
   uint32_t static_state;

@@ -1297,6 +1297,9 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
             slot->second = std::max(slot->second, high);
         }
         narrowedFlags = flags;
+        // The check of the waits compares what a process watches.
+        if (native::has<native::CheckWakeups>(module))
+          narrowedFlags |= TALOS_RT_FANOUT_LIVE_INPUTS;
         continue;
       }
       plan.entries.push_back({decoded.id, actor->second, site.getId(), edge,

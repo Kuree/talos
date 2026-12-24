@@ -19627,7 +19627,7 @@ talos_rt_status yieldTestReaderExecute(talos_rt_process_instance_v1 *instance) {
 
 // A clean-superstep eval plan (not a static eval island) whose one generated
 // owner waits for any change of state 1 at continuation 1, created already
-// waiting there.
+// waiting there. State 1 has `watchedBits` bits.
 struct YieldTestDesign {
   AOTTestState state;
   uint64_t ingress = 0;
@@ -19652,7 +19652,8 @@ struct YieldTestDesign {
   talos_rt_process_spawn_plan_v1 spawn;
   talos_rt_status status = TALOS_RT_INVALID_LIFECYCLE;
 
-  explicit YieldTestDesign(bool timeZero, bool rankedMetadata = false)
+  explicit YieldTestDesign(bool timeZero, bool rankedMetadata = false,
+                           uint32_t watchedBits = 1)
       : plan(makeAOTPlan(state, 1)) {
     if (rankedMetadata) {
       merged[0].execute = nullptr;
@@ -19676,7 +19677,7 @@ struct YieldTestDesign {
                  TALOS_RT_NATIVE_SCHEDULE_GENERATED_ACTIONS |
                  TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
     execution.version = TALOS_RT_VERSION;
-    execution.state_bit_count = 2;
+    execution.state_bit_count = watchedBits + 1;
     clockCoordinatorIngress = &ingress;
     clockCoordinatorWords = 1;
     clockCoordinatorCalls = 0;
@@ -19691,10 +19692,10 @@ struct YieldTestDesign {
     owner.descriptor.execution = &execution;
     if ((status = talos_rt_v1_context_create_for_design(
              &execution, &context)) != TALOS_RT_OK ||
-        (status = talos_rt_v1_native_state_register_static(context, 1, 0, 1)) !=
-            TALOS_RT_OK ||
-        (status = talos_rt_v1_native_state_register_static(context, 2, 1, 1)) !=
-            TALOS_RT_OK ||
+        (status = talos_rt_v1_native_state_register_static(
+             context, 1, 0, watchedBits)) != TALOS_RT_OK ||
+        (status = talos_rt_v1_native_state_register_static(
+             context, 2, watchedBits, 1)) != TALOS_RT_OK ||
         (status = talos_rt_v1_scheduler_install_aot(context, &plan)) !=
             TALOS_RT_OK)
       return;
@@ -20452,6 +20453,52 @@ TEST(Scheduler, WakeupCheckAcceptsWaitsOfGeneratedCode) {
             std::string::npos);
 }
 
+TEST(Scheduler, WakeupCheckComparesWhatAProcessReads) {
+  // The owner watches states 1 and 2 and reads only state 1, for which alone
+  // the plan has a row. Nothing it does depends on state 2.
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  auto &owner = context->scheduledProcesses.front();
+  auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(
+      static_cast<uint8_t *>(owner.instance->frame) + owner.waitOffset);
+  wait->count = 2;
+  reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1)[1] = {
+      talos_rt_v1_native_state_static_handle(2), TALOS_RT_WAIT_EDGE_CHANGE, 1};
+  owner.waitSize = sizeof(*wait) + 2 * sizeof(talos_rt_wait_entry_v1);
+  design.owner.fields[0].size = owner.waitSize;
+  design.owner.fields[1] = {TALOS_RT_FRAME_WAIT,
+                            TALOS_RT_FRAME_FIELD_FLAGS_NONE,
+                            owner.waitSize,
+                            sizeof(*wait),
+                            8,
+                            0};
+  design.fanout[1].continuation = 2;
+  uint64_t logical = kNativeLogicalProcessTag | owner.token;
+  for (bool marked : {false, true})
+    for (size_t changed : {0, 1}) {
+      SCOPED_TRACE(testing::Message() << marked << changed);
+      if (marked)
+        design.fanout[0].reserved |= TALOS_RT_FANOUT_LIVE_INPUTS;
+      context->wakeupCheck.reset(new WakeupCheck);
+      auto &asleep = context->wakeupCheck->asleep;
+      talos_rt_note_sleep_unlocked(context, logical, owner.suspendKind,
+                                   talos::process::currentWait(owner));
+      ASSERT_EQ(asleep[logical].size(), 2u);
+      ASSERT_EQ(asleep[logical][changed].size(), 1u);
+      auto &bit = asleep[logical][changed][0];
+      bit.first = !bit.first;
+      // Losing the change of what it reads stays an error.
+      const bool sound = marked && changed == 1;
+      testing::internal::CaptureStderr();
+      EXPECT_EQ(talos_rt_check_wakeups_unlocked(context), sound);
+      std::string text = testing::internal::GetCapturedStderr();
+      EXPECT_EQ(text.find("sleeps through a change") == std::string::npos,
+                sound);
+      context->schedulerStatus = TALOS_RT_OK;
+    }
+}
+
 TEST(Scheduler, WakeupCheckAcceptsForcedCopyOfAClock) {
   // The generated loop writes a copy of its clock in place of the process that
   // forwards it. A copy that is forced or assigned keeps its value (IEEE
@@ -20514,6 +20561,80 @@ TEST(Scheduler, WakeupCheckForgetsARejectedClockTable) {
                 /*aliases=*/nullptr, /*aliasCount=*/1, &nextEdge, &control),
             TALOS_RT_INVALID_ARGUMENT);
   EXPECT_EQ(context->wakeupCheck->aliasCount, 0u);
+}
+
+TEST(Scheduler, WakeupCheckComparesTheBitsThatAProcessReads) {
+  // The owner watches the 32 bits of state 1 and reads the last one, for which
+  // alone the plan has a row. That bit alone is also a zero of a shortreal, but
+  // a value with more bits is none, whether the process reads them or not.
+  YieldTestDesign design(/*timeZero=*/false, /*rankedMetadata=*/false,
+                         /*watchedBits=*/32);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  auto &owner = context->scheduledProcesses.front();
+  auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(
+      static_cast<uint8_t *>(owner.instance->frame) + owner.waitOffset);
+  reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1)->reserved = 32;
+  struct {
+    uint32_t before, after;
+    bool readsAll, sound;
+  } cases[] = {{0x80000000, 0x80000001, false, true},
+               {0x80000001, 0x80000000, false, true},
+               {0x80000001, 0x00000001, false, false},
+               {0x80000000, 0x80000001, true, false},
+               {0x00000000, 0x80000001, false, false},
+               {0x80000000, 0x00000000, true, true}};
+  for (auto [before, after, readsAll, sound] : cases) {
+    SCOPED_TRACE(testing::Message() << before << " " << after << readsAll);
+    design.fanout[0].reserved |= TALOS_RT_FANOUT_LIVE_INPUTS;
+    design.fanout[0].low_bit = readsAll ? 0 : 31;
+    design.fanout[0].bit_width = readsAll ? 32 : 1;
+    context->wakeupCheck.reset(new WakeupCheck);
+    context->schedulerStatus = TALOS_RT_OK;
+    context->stateUnknown[0] = 0;
+    context->stateValue[0] = before;
+    talos_rt_note_sleep_unlocked(
+        context, kNativeLogicalProcessTag | owner.token, owner.suspendKind,
+        talos::process::currentWait(owner));
+    context->stateValue[0] = after;
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(talos_rt_check_wakeups_unlocked(context), sound);
+    (void)testing::internal::GetCapturedStderr();
+  }
+}
+
+TEST(Scheduler, WakeupCheckKnowsTheEdgesBetweenXAndZ) {
+  // A change from z to x, or back, is no edge (IEEE 1800-2023 Table 9-2).
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  auto &owner = context->scheduledProcesses.front();
+  auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(
+      static_cast<uint8_t *>(owner.instance->frame) + owner.waitOffset);
+  reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1)->edge =
+      TALOS_RT_WAIT_EDGE_BOTH;
+  struct {
+    bool value, unknown;
+  } levels[] = {{false, false}, {true, false}, {false, true}, {true, true}};
+  for (auto before : levels)
+    for (auto after : levels) {
+      SCOPED_TRACE(testing::Message() << before.value << before.unknown << " "
+                                      << after.value << after.unknown);
+      context->wakeupCheck.reset(new WakeupCheck);
+      context->schedulerStatus = TALOS_RT_OK;
+      context->stateValue[0] = before.value;
+      context->stateUnknown[0] = before.unknown;
+      talos_rt_note_sleep_unlocked(
+          context, kNativeLogicalProcessTag | owner.token, owner.suspendKind,
+          talos::process::currentWait(owner));
+      context->stateValue[0] = after.value;
+      context->stateUnknown[0] = after.unknown;
+      bool edge = before.unknown != after.unknown ||
+                  (!before.unknown && before.value != after.value);
+      testing::internal::CaptureStderr();
+      EXPECT_EQ(talos_rt_check_wakeups_unlocked(context), !edge);
+      (void)testing::internal::GetCapturedStderr();
+    }
 }
 
 TEST(Scheduler, RuntimePublicationWalksFanoutRows) {

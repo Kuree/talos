@@ -16,6 +16,9 @@
 // - a lost wake-up between two processes merged into one generated body;
 // - a process that generated code runs although nothing woke it: one whose
 //   ready bit is never cleared runs forever and the time slot does not end;
+// - a change of bits that a process watches but does not read, as in
+//   `assign d = 0 ? a : b`: generated code runs it for the others only, and the
+//   plan says which these are;
 // - a change back to the old value within a slot, and between 0 and the sign
 //   bit alone of 32 or 64 bits, which can be the two zeros of a real.
 //
@@ -86,18 +89,12 @@ bool readBit(const talos_rt_context *context, uint64_t handle, uint64_t index,
 }
 
 /// The wait record has no type. Bits that are the word of a string of this heap
-/// stand for its contents, as another string with equal contents is no change,
-/// and bits that are a real zero for the positive one.
+/// stand for its contents, as another string with equal contents is no change.
 void normalizeValue(talos_rt_context *context, std::vector<WatchedBit> &bits) {
   uint64_t word = 0;
   for (size_t bit = 0; bit != bits.size(); ++bit)
     word |= uint64_t{bits[bit].first} << bit;
-  if (word == uint64_t{1} << (bits.size() - 1)) {
-    bits.back().first = false;
-    return;
-  }
-  if (bits.size() != 64 || word == 0 ||
-      talos_rt_validate_string(context, word) != TALOS_RT_OK)
+  if (word == 0 || talos_rt_validate_string(context, word) != TALOS_RT_OK)
     return;
   // One bit more than the characters have tells contents from a number.
   bits.assign(1, {true, false});
@@ -120,11 +117,63 @@ std::vector<WatchedBit> readEntry(talos_rt_context *context,
   for (uint32_t bit = 0; bit != width; ++bit)
     if (!readBit(context, entry.stable_id, bit, bits[bit]))
       return {};
-  if (entry.edge == TALOS_RT_WAIT_EDGE_CHANGE && (width == 32 || width == 64) &&
+  if (entry.edge == TALOS_RT_WAIT_EDGE_CHANGE && width == 64 &&
       std::none_of(bits.begin(), bits.end(),
                    [](const WatchedBit &bit) { return bit.second; }))
     normalizeValue(context, bits);
   return bits;
+}
+
+/// The rows for the bits that the process of a wait reads, if it watches more.
+const std::vector<const talos_rt_static_fanout_entry *> *
+liveInputs(talos_rt_context *context, const ScheduledProcess &process) {
+  WakeupCheck &state = *context->wakeupCheck;
+  const auto *rows = context->nativeScheduleFanoutEntries;
+  if (state.liveInputsOf != rows) {
+    state.liveInputs.clear();
+    for (uint64_t at = 0; at != context->nativeScheduleFanoutEntryCount; ++at)
+      if (rows[at].reserved & TALOS_RT_FANOUT_LIVE_INPUTS)
+        state.liveInputs[{rows[at].actor_slot, rows[at].continuation}]
+            .push_back(&rows[at]);
+    state.liveInputsOf = rows;
+  }
+  auto found = state.liveInputs.find(
+      {process.aotActorSlot, process.instance->continuation});
+  return found == state.liveInputs.end() ? nullptr : &found->second;
+}
+
+/// Take the bits that no row covers from `before`: their change wakes nobody.
+void ignoreUnreadBits(
+    const std::vector<const talos_rt_static_fanout_entry *> &rows,
+    const talos_rt_wait_entry_v1 &entry, const std::vector<WatchedBit> &before,
+    std::vector<WatchedBit> &after) {
+  talos_rt_stable_handle_v1 decoded;
+  if (!talos_rt_stable_handle_decode(entry.stable_id, &decoded) ||
+      decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC)
+    return;
+  auto isRead = [&](uint64_t low, uint64_t width) {
+    return std::any_of(rows.begin(), rows.end(), [&](const auto *row) {
+      return row->static_state == decoded.id && row->low_bit < low + width &&
+             low < row->low_bit + row->bit_width;
+    });
+  };
+  uint64_t low = static_cast<uint64_t>(decoded.offset);
+  if (!isRead(low, entry.reserved))
+    after = before;
+  // The contents of a string are no longer bits of the signal.
+  if (before.size() != entry.reserved || after.size() != entry.reserved)
+    return;
+  for (size_t bit = 0; bit != after.size(); ++bit)
+    if (!isRead(low + bit, 1))
+      after[bit] = before[bit];
+}
+
+/// Whether the bits can be one of the two zeros of a real.
+bool isRealZero(const std::vector<WatchedBit> &bits) {
+  return (bits.size() == 32 || bits.size() == 64) && !bits.back().second &&
+         std::none_of(bits.begin(), bits.end() - 1, [](const WatchedBit &bit) {
+           return bit.first || bit.second;
+         });
 }
 
 /// Whether going from `before` to `after` needs an event of kind `edge`,
@@ -134,7 +183,7 @@ bool impliesEvent(talos_rt_wait_edge_kind edge,
                   const std::vector<WatchedBit> &after) {
   if (before.empty() || after.empty() || before == after)
     return false;
-  if (edge == TALOS_RT_WAIT_EDGE_CHANGE || edge == TALOS_RT_WAIT_EDGE_BOTH)
+  if (edge == TALOS_RT_WAIT_EDGE_CHANGE)
     return true;
   auto level = [](WatchedBit bit) {
     return bit.second ? 1 : bit.first ? 2 : 0;
@@ -142,6 +191,7 @@ bool impliesEvent(talos_rt_wait_edge_kind edge,
   int from = level(before[0]), to = level(after[0]);
   return edge == TALOS_RT_WAIT_EDGE_POSEDGE   ? to > from
          : edge == TALOS_RT_WAIT_EDGE_NEGEDGE ? to < from
+         : edge == TALOS_RT_WAIT_EDGE_BOTH    ? to != from
                                               : false;
 }
 
@@ -344,13 +394,22 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
                                    wait);
       return;
     }
+    const auto *inputs = generated ? liveInputs(context, *process) : nullptr;
     // It rightly sleeps on after any other change, which is where the next one
     // starts: a wait for a falling edge sleeps through the rising one.
     for (uint32_t index = 0; index != wait->count; ++index) {
       std::vector<WatchedBit> now =
           readEntry(context, waitEntries(wait)[index]);
-      if (impliesEvent(waitEntries(wait)[index].edge, found->second[index],
-                       now))
+      std::vector<WatchedBit> read = now;
+      if (inputs)
+        ignoreUnreadBits(*inputs, waitEntries(wait)[index],
+                         found->second[index], read);
+      const auto edge = waitEntries(wait)[index].edge;
+      // The two zeros of a real are equal. All bits decide here: a value that
+      // differs from zero in a bit that nothing reads is no zero.
+      const bool sameZero = edge == TALOS_RT_WAIT_EDGE_CHANGE &&
+                            isRealZero(found->second[index]) && isRealZero(now);
+      if (!sameZero && impliesEvent(edge, found->second[index], read))
         return fail(logical, "sleeps through a change it waits for");
       found->second[index] = std::move(now);
     }

@@ -739,6 +739,13 @@ struct WakeupCheck {
   uint64_t aliasCount = 0;
   // Their readers use the clock itself, so the copies may be old.
   bool aliasViews = false;
+  // Of each wait, by actor slot and continuation, whose process does not read
+  // all that it watches: the rows of the installed plan, which cover what it
+  // reads (TALOS_RT_FANOUT_LIVE_INPUTS).
+  std::map<std::pair<uint32_t, uint32_t>,
+           std::vector<const talos_rt_static_fanout_entry *>>
+      liveInputs;
+  const talos_rt_static_fanout_entry *liveInputsOf = nullptr;
 };
 
 struct ScheduledProcess {

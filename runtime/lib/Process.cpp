@@ -3222,7 +3222,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
     uint32_t unknownFlags =
         entry.reserved &
         ~(TALOS_RT_FANOUT_ROUTE_MASK | TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF |
-          TALOS_RT_FANOUT_RANKED_WAIT);
+          TALOS_RT_FANOUT_RANKED_WAIT | TALOS_RT_FANOUT_LIVE_INPUTS);
     if (entry.static_state == 0 || entry.actor_slot >= plan->actor_capacity ||
         entry.continuation == 0 || entry.bit_width == 0 ||
         entry.compute_node == UINT32_MAX || unknownFlags != 0 ||
