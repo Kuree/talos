@@ -16,6 +16,8 @@
 #include "mlir/IR/Visitors.h"
 #include "llvm/ADT/STLExtras.h"
 
+#include <optional>
+#include <string>
 #include <type_traits>
 
 namespace talos::sim {
@@ -58,6 +60,17 @@ ResultT forEachDesignOp(mlir::Operation *root, FnT &&callback) {
   else
     visit(visit, root);
 }
+
+/// A process as the user knows it: its kind and the scope it is declared in,
+/// e.g. "initial process in top.u".
+std::string describeProcess(SimFuncOp process);
+
+/// Emits a native::FallbackRecord about `process` (which may be null) when
+/// `module` asks for them.
+void reportProcessFallback(mlir::ModuleOp module, llvm::StringRef kind,
+                           llvm::StringRef reason, SimFuncOp process,
+                           std::optional<mlir::Location> location,
+                           std::string detail);
 
 } // namespace talos::sim
 

@@ -34,6 +34,9 @@ def NativeDialect : Dialect {
     // Report every executor, cohort or design-wide mode that leaves the
     // tier-1 path, one structured record per decision (FallbackReport.h).
     "::mlir::UnitAttr":$fallback_report,
+    // Tell the user in plain words what keeps the generated clock scheduler
+    // off for the whole design.
+    "::mlir::UnitAttr":$explain_scheduler,
     // Module: native processes are materialized as functions, so LLVM
     // function preparation may begin; native LLVM finalization removes it.
     "::mlir::UnitAttr":$processes_materialized,

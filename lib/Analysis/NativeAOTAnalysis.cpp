@@ -1,4 +1,5 @@
 #include "talos/Analysis/GraphAlgorithms.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 //===- NativeAOTAnalysis.cpp - Native scheduler eligibility --------------===//
 
@@ -665,10 +666,11 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
                 function) &&
             function.getEntryKind() == sim::EntryKind::Observer);
   };
-  auto rejectPlan = [&](StringRef reason) {
+  auto rejectPlan = [&](StringRef reason, Operation *operation = nullptr) {
     invalidPlan = true;
     onlyConcurrentColdBoundaries = false;
     result.reasons.emplace_back(reason);
+    result.designBlockers.push_back({reason.str(), operation});
   };
   // Bytecode blocks that are not exact cold boundaries.
   DenseSet<Block *> uncertifiedBlocks;
@@ -1499,23 +1501,28 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       // including one enqueued earlier in the same Active region. Generated
       // NBA accumulators do not yet expose cancellation, so retain the shared
       // runtime calendar for this design before assigning any NBA ownership.
-      rejectPlan("power-loss NBA cancellation requires generic ordering");
+      rejectPlan("power-loss NBA cancellation requires generic ordering",
+                 operation);
     } else if (isa<sim::SimEventSnapshotRegisterOp, sim::SimEventSnapshotMaskOp,
                    sim::SimEventSnapshotFlushOp>(operation)) {
-      rejectPlan("event snapshots require runtime publication boundaries");
+      rejectPlan("event snapshots require runtime publication boundaries",
+                 operation);
     } else if (isa<sim::SimPowerNBAOp, sim::SimPowerNBAViewOp>(operation)) {
-      rejectPlan("retention NBA guards require runtime commit ordering");
+      rejectPlan("retention NBA guards require runtime commit ordering",
+                 operation);
     } else if (isa<sim::SimProcessEventPendingOp>(operation) &&
                !isConcurrentColdActor(operation)) {
       // A concurrent disable revoker queries its runtime-owned canceller
       // from the same feature-local runtime island (IEEE 1800-2023 16.12).
-      rejectPlan("pending signal events require runtime calendar ordering");
+      rejectPlan("pending signal events require runtime calendar ordering",
+                 operation);
     } else if (isa<sim::SimSchedulerCohortOp>(operation)) {
       // IEEE 1801-2018 6.50/9.7 needs actual region boundaries. The closed
       // generated clock loop can advance time and commit NBAs without
       // entering that runtime protocol. Keep native coroutines until a
       // cohort-aware shared-calendar proof admits such a plan.
-      rejectPlan("scheduler cohort requires runtime calendar ordering");
+      rejectPlan("scheduler cohort requires runtime calendar ordering",
+                 operation);
     } else if (auto call = dyn_cast<sim::SimDPICallOp>(operation)) {
       // An import whose exports cannot reach design state (IEEE 1800-2023
       // 35.5.1.3, 35.5.3; see DPIEffectAnalysis) neither suspends (35.5.1.5)
@@ -1534,7 +1541,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       // resolved nets directly. Keep the scheduler runtime-owned until
       // force/release is reworked (two-tier V7); scoping it to the evaluator
       // alone would not protect a dynamically forced net (two-tier P1e).
-      rejectPlan("dynamic override ownership requires generic ordering");
+      rejectPlan("dynamic override ownership requires generic ordering",
+                 operation);
     } else if (isa<sim::SimRefStoreInertialPathOp>(operation)) {
       hasRuntimePathPublication = true;
       // This operation may either publish storage immediately or insert a
@@ -1597,7 +1605,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       // scheduler. Keep only the feature coordinator in hybrid bytecode; all
       // ordinary assertion and procedural actors remain statically eligible.
       if (!isRuntimeClockActor(findContainingFunction(operation))) {
-        rejectPlan("clock cohort wait lacks exact coordinator provenance");
+        rejectPlan("clock cohort wait lacks exact coordinator provenance",
+                   operation);
       } else {
         requireBytecodeFragment(operation,
                                 "clock cohort wait requires runtime ordering");
@@ -2203,21 +2212,34 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       result.nativeGraphCost >= 1024 &&
       result.nativeGraphCost >
           result.totalGraphCost - result.totalGraphCost / 4;
+  // A cold process may stay with the runtime beside a generated plan.
+  auto keepsPlan = [&](Operation *actor) {
+    auto function = cast<sim::SimFuncOp>(actor);
+    return function.getEntryKind() == sim::EntryKind::Initial ||
+           (isConcurrentColdActor(function) &&
+            sim::isPrioritySignalResumeActor(function) &&
+            schedule::has<schedule::Field::ConcurrentCancel>(function));
+  };
   result.aotCostEffective =
       result.eligible && result.nativeGraphCost > result.totalGraphCost / 2 &&
       (result.fullyEligible ||
        ((result.periodicClockCandidate || largeClocklessIsland) &&
-        llvm::all_of(result.runtimeOwnedFanoutActors,
-                     [&](Operation *actor) {
-                       auto function = cast<sim::SimFuncOp>(actor);
-                       return function.getEntryKind() ==
-                                  sim::EntryKind::Initial ||
-                              (isConcurrentColdActor(function) &&
-                               sim::isPrioritySignalResumeActor(function) &&
-                               schedule::has<schedule::Field::ConcurrentCancel>(
-                                   function));
-                     }) &&
+        llvm::all_of(result.runtimeOwnedFanoutActors, keepsPlan) &&
         !hasRuntimePathPublication));
+  if (!result.aotCostEffective && !result.fullyEligible &&
+      native::isFallbackReportEnabled(module)) {
+    // Functions in walk order, so the report is deterministic.
+    for (sim::SimFuncOp function : functions)
+      if (result.runtimeOwnedFanoutActors.contains(function) &&
+          !keepsPlan(function))
+        result.designBlockers.push_back({"runtime-owned-process", function});
+    if (hasRuntimePathPublication)
+      result.designBlockers.push_back({"path-delay-publication", nullptr});
+    if (!result.periodicClockCandidate && !largeClocklessIsland)
+      result.designBlockers.push_back({"no-clock-process", nullptr});
+    if (result.nativeGraphCost <= result.totalGraphCost / 2)
+      result.designBlockers.push_back({"mostly-runtime-design", nullptr});
+  }
   return result;
 }
 

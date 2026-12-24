@@ -73,6 +73,9 @@ def dump_ir_path_EQ : Joined<["--"], "dump-ir-path=">,
 def fallback_report_EQ : Joined<["--"], "fallback-report=">,
   Group<Diagnostic_Group>, Flags<[HelpHidden]>, MetaVarName<"<file>">,
   HelpText<"Write one JSON line to <file> for each executor or cohort that leaves the tier-1 path, and why">;
+def explain_scheduler : Flag<["--"], "explain-scheduler">,
+  Group<Diagnostic_Group>,
+  HelpText<"Print what turns off the generated clock scheduler for the whole design: each process and the reason">;
 def debug_native_execution_counts : Flag<["--"], "debug-native-execution-counts">,
   Group<Diagnostic_Group>, Flags<[HelpHidden]>,
   HelpText<"Instrument generated native function entries and print counts at exit">;

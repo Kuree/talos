@@ -2,24 +2,16 @@
 
 #include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/JSON.h"
 #include <mutex>
 
 using namespace mlir;
 
 namespace talos::native {
-namespace {
-/// Never destroyed: the driver detaches its report file from a static
-/// destructor, and destruction order across translation units is unspecified
-/// (on macOS, locking a destroyed mutex throws).
-std::mutex &getReportMutex() {
-  static std::mutex *mutex = new std::mutex;
-  return *mutex;
-}
-llvm::raw_ostream *reportStream = nullptr;
-
-/// The first file position a location names, as "file:line:column".
-std::string formatLocation(Location location) {
+std::string formatFileLocation(Location location) {
   std::string result;
   location->walk([&](Location nested) {
     if (auto file = dyn_cast<FileLineColLoc>(nested)) {
@@ -32,25 +24,141 @@ std::string formatLocation(Location location) {
   });
   return result;
 }
+
+namespace {
+/// Never destroyed: the driver detaches its report file from a static
+/// destructor, and destruction order across translation units is unspecified
+/// (on macOS, locking a destroyed mutex throws).
+std::mutex &getReportMutex() {
+  static std::mutex *mutex = new std::mutex;
+  return *mutex;
+}
+llvm::raw_ostream *reportStream = nullptr;
+
+/// Whether a record concerns the scheduling of the whole design rather than
+/// one executor or cohort.
+bool isDesignWide(const FallbackRecord &record) {
+  return llvm::StringSwitch<bool>(record.kind)
+      .Cases({"eval-disabled", "aot-disabled", "fanout-disabled",
+              "clock-loop-disabled", "clock-loop-unshared"},
+             true)
+      .Default(false);
+}
+
+/// The reason in the user's words, or an empty string for one that has none
+/// yet.
+llvm::StringRef describeReason(llvm::StringRef reason) {
+  return llvm::StringSwitch<llvm::StringRef>(reason)
+      .Case("conditional-wait",
+            "waits for a condition, a named event or an event with iff")
+      .Case("dynamic-wait",
+            "waits for a signal that is only known during the simulation")
+      .Case("runtime-process-wait",
+            "is started during the simulation and waits for a signal")
+      .Case("unsupported-wait", "waits in a way that has no generated code")
+      .Case("covergroup-clock",
+            "samples a covergroup at an event that is only known during the "
+            "simulation")
+      .Cases({"fanout-owner-without-direct-body", "bytecode-fanout-owner",
+              "runtime-owned-process"},
+             "waits for signals but has no generated code for the clock loop")
+      .Case("active-handoff-part",
+            "continues after #0 or an event in code that is not generated")
+      .Case("transition-observers",
+            "toggle coverage or an activity file records every change")
+      .Case("no-clock-process", "no process of the design is a clock with "
+                                "delays that are known when it is compiled")
+      .Case("path-delay-publication",
+            "a specify path delays a variable that a process assigns")
+      .Case("mostly-runtime-design",
+            "less than half of the design has generated code")
+      .Cases({"no-generated-executor", "no-executors"},
+             "no process of the design has code that the clock loop can run")
+      .Case("zero-or-computed-delay",
+            "waits for #0 or for a delay that is computed")
+      .Case("wait-on-an-expression", "a process waits for this expression")
+      .Case("exported-dpi-subroutine",
+            "C code can call an exported subroutine at any time")
+      .Case("coverage", "the design collects coverage")
+      .Case("event snapshots require runtime publication boundaries",
+            "samples an event expression at every change of its operands")
+      .Case("dynamic override ownership requires generic ordering",
+            "uses force or a procedural continuous assignment on a signal "
+            "that is only known during the simulation")
+      .Default({});
+}
+
+/// The remark --explain-scheduler prints for a design-wide record.
+void explain(llvm::raw_ostream &os, const FallbackRecord &record) {
+  if (record.location)
+    if (std::string location = formatFileLocation(*record.location);
+        !location.empty())
+      os << location << ": ";
+  os << "remark: "
+     << llvm::StringSwitch<llvm::StringRef>(record.kind)
+            .Case("clock-loop-disabled", "no fast clock loop: ")
+            .Case("clock-loop-unshared",
+                  "the fast clock loop stops while other processes wait: ")
+            .Default("no fast clock loop for the whole design: ");
+  if (!record.process.empty())
+    os << record.process << ": ";
+  if (llvm::StringRef words = describeReason(record.reason); !words.empty()) {
+    os << words << '\n';
+    return;
+  }
+  std::string reason = record.reason.str();
+  llvm::replace(reason, '-', ' ');
+  os << reason;
+  if (!record.detail.empty())
+    os << " (" << record.detail << ')';
+  os << '\n';
+}
+
+/// Whether a record only repeats, without a process or a cause of its own,
+/// that an earlier one turned the schedule off.
+bool isConsequence(const FallbackRecord &record) {
+  return record.kind == "aot-disabled" &&
+         (record.reason == "partial-auto-fallback" ||
+          record.reason == "partial-eval-disabled");
+}
 } // namespace
 
 bool isFallbackReportEnabled(ModuleOp module) {
-  return module && has<FallbackReport>(module);
+  return module &&
+         (has<FallbackReport>(module) || has<ExplainScheduler>(module));
 }
 
 void reportFallback(ModuleOp module, const FallbackRecord &record) {
   if (!isFallbackReportEnabled(module))
+    return;
+  if (has<ExplainScheduler>(module) && isDesignWide(record)) {
+    std::string remark;
+    llvm::raw_string_ostream os(remark);
+    explain(os, record);
+    std::lock_guard<std::mutex> lock(getReportMutex());
+    // Two analyses can come to the same finding.
+    static llvm::StringSet<> *printed = new llvm::StringSet<>;
+    static bool explained = false;
+    bool repeats = isConsequence(record) && explained;
+    explained |= record.kind != "clock-loop-disabled" &&
+                 record.kind != "clock-loop-unshared";
+    if (!repeats && printed->insert(remark).second) {
+      llvm::errs() << remark;
+      llvm::errs().flush();
+    }
+  }
+  if (!has<FallbackReport>(module))
     return;
   llvm::json::Object object{{"kind", record.kind},
                             {"reason", record.reason}};
   if (!record.owner.empty())
     object["owner"] = record.owner;
   if (record.location)
-    if (std::string location = formatLocation(*record.location);
+    if (std::string location = formatFileLocation(*record.location);
         !location.empty())
       object["loc"] = std::move(location);
   if (record.blocker)
-    if (std::string blocker = formatLocation(*record.blocker);
+    if (std::string blocker = formatFileLocation(*record.blocker);
         !blocker.empty())
       object["blocker"] = std::move(blocker);
   if (!record.detail.empty())

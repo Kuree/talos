@@ -1707,6 +1707,8 @@ static int executeCompilation(const InputArgList &args,
       }
       talos::native::mark<talos::native::FallbackReport>(*module);
     }
+    if (args.hasArg(OPT_explain_scheduler))
+      talos::native::mark<talos::native::ExplainScheduler>(*module);
     if (args.hasArg(OPT_mlir_timing)) {
       passManager.enableTiming();
       // Cohort fusion runs here, long before native lowering sets the same

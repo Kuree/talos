@@ -928,6 +928,13 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // physical writers. Compute their proofs once, before either alias plan.
     stateLayout->clockFacts = buildNativeClockInferencePlan(
         module, *stateLayout, aotEligibility.getActorSlots(), periodicClocks);
+    if (periodicClocks.empty())
+      native::reportFallback(module, {"clock-loop-disabled",
+                                      "no-clock-process",
+                                      {},
+                                      std::nullopt,
+                                      std::nullopt,
+                                      {}});
   }
   // State, NBA, and fanout are independent capabilities. Direct access is
   // selected per operation by resolveDirectStaticStateRange; a wide or
@@ -956,6 +963,10 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     }
     bool hasObserver = false;
     bool assertionObservers = true;
+    // The first process that keeps the clock loop from sharing its slots with
+    // the runtime, for the fallback report.
+    sim::SimFuncOp unsharedObserver;
+    sim::SimSuspendDelayOp unsharedDelay;
     DenseSet<uint64_t> assertionStorageInputs, assertionNetInputs;
     bool hasStartupDelay = false;
     bool hasInactiveDelay = false;
@@ -1006,6 +1017,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                          staticFanoutPlan.runtimeTransitionStates.contains(
                              decoded.id);
                 });
+        if (!assertionObservers && !unsharedObserver)
+          unsharedObserver = function;
         if (detailedTiming && explainedObservers++ < 3)
           llvm::errs() << "talos eval runtime-calendar observer: actor="
                        << function.getSymName()
@@ -1060,6 +1073,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         hasStartupDelay |= startupDelay;
         hasInactiveDelay |=
             !ranked && !runtimeFrameDelay && !lateResume && !startupDelay;
+        if (hasInactiveDelay && !unsharedDelay)
+          unsharedDelay = delay;
         if (detailedTiming && explainedDelays++ < 3)
           llvm::errs() << "talos eval runtime-calendar delay: actor="
                        << delay->getParentOfType<sim::SimFuncOp>().getSymName()
@@ -1086,6 +1101,27 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         !hasInactiveDelay && (!hasDPIExports || constantDPIQueryExports) &&
         !runtime::bitEnumContainsAny(flags,
                                      runtime::ExecutionFlags::CoverageSchema);
+    if (!canShare && staticFanoutPlan.exact && !periodicClocks.empty()) {
+      auto report = [&](StringRef reason, sim::SimFuncOp process = {},
+                        std::optional<Location> location = std::nullopt) {
+        sim::reportProcessFallback(module, "clock-loop-unshared", reason,
+                                   process, location, {});
+      };
+      if (hasInactiveDelay)
+        report("zero-or-computed-delay",
+               unsharedDelay->getParentOfType<sim::SimFuncOp>(),
+               unsharedDelay.getLoc());
+      if (!assertionObservers)
+        report("wait-on-an-expression", unsharedObserver,
+               unsharedObserver.getLoc());
+      if (hasDPIExports && !constantDPIQueryExports)
+        report("exported-dpi-subroutine");
+      if (runtime::bitEnumContainsAny(flags,
+                                      runtime::ExecutionFlags::CoverageSchema))
+        report("coverage");
+      if (!cleanSuperstep)
+        report("no-static-superstep");
+    }
     bool runtimeCalendar = canShare && staticEvalIsland && !hasStartupDelay;
     if (canShare && !runtimeCalendar && !periodicClocks.empty()) {
       // An AOT frame need not have a generated eval body. Both dynamic
@@ -2189,10 +2225,10 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                        << " continuation=" << entry.continuation
                        << " function=" << actor.getSymName()
                        << " source=" << actor.getLoc() << '\n';
-        native::reportFallback(
-            module, {"eval-disabled", "fanout-owner-without-direct-body",
-                     actor.getSymName(), actor.getLoc(), std::nullopt,
-                     ("continuation=" + Twine(entry.continuation)).str()});
+        sim::reportProcessFallback(
+            module, "eval-disabled", "fanout-owner-without-direct-body", actor,
+            actor.getLoc(),
+            ("continuation=" + Twine(entry.continuation)).str());
         // The decision needs one owner; the report lists every one.
         if (native::isFallbackReportEnabled(module))
           continue;
@@ -2211,10 +2247,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         llvm::errs() << "partial eval disabled: bytecode fanout owner actor="
                      << entry.actor_slot
                      << " continuation=" << entry.continuation << '\n';
-      native::reportFallback(
-          module, {"eval-disabled", "bytecode-fanout-owner",
-                   actor.getSymName(), actor.getLoc(), std::nullopt,
-                   ("continuation=" + Twine(entry.continuation)).str()});
+      sim::reportProcessFallback(
+          module, "eval-disabled", "bytecode-fanout-owner", actor,
+          actor.getLoc(), ("continuation=" + Twine(entry.continuation)).str());
       if (native::isFallbackReportEnabled(module))
         continue;
       break;
@@ -2559,8 +2594,6 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
     if (!unsupportedCheckpointOwner.empty()) {
       if (nativeScheduler != schedule::NativeSchedulerMode::Auto)
         return emitError(unsupportedLoc, unsupportedCheckpointOwner), failure();
-      emitRemark(unsupportedLoc, "generated eval disabled: ")
-          << unsupportedCheckpointOwner;
       if (detailedTiming)
         llvm::errs() << "generated eval disabled: "
                      << unsupportedCheckpointOwner << '\n';
@@ -2765,8 +2798,6 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
         error.attachNote() << invalidConvergenceOwnership;
         return failure();
       }
-      emitRemark(module.getLoc(), "generated eval disabled: ")
-          << invalidConvergenceOwnership;
       if (detailedTiming)
         llvm::errs() << "generated eval disabled: "
                      << invalidConvergenceOwnership << '\n';

@@ -137,9 +137,8 @@ LogicalResult NativePipelineAnalysis::specializeEval() {
         llvm::errs() << "partial eval disabled: an Active handoff of "
                      << broken.getSymName()
                      << " has a part outside the generated evaluator\n";
-      native::reportFallback(module, {"eval-disabled", "active-handoff-part",
-                                      broken.getSymName(), broken.getLoc(),
-                                      std::nullopt, {}});
+      sim::reportProcessFallback(module, "eval-disabled", "active-handoff-part",
+                                 broken, broken.getLoc(), {});
       useAOT = false;
       evalScheduler = false;
       stateLayout->transitionHandlesExact = false;

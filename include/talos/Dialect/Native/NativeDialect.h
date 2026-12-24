@@ -28,6 +28,7 @@ using TwoState = NativeDialect::TwoStateAttrHelper;
 using SampledPlacement = NativeDialect::SampledPlacementAttrHelper;
 using DebugTiming = NativeDialect::DebugTimingAttrHelper;
 using FallbackReport = NativeDialect::FallbackReportAttrHelper;
+using ExplainScheduler = NativeDialect::ExplainSchedulerAttrHelper;
 using ProcessesMaterialized = NativeDialect::ProcessesMaterializedAttrHelper;
 using ClosedExecutable = NativeDialect::ClosedExecutableAttrHelper;
 using RuntimeEntry = NativeDialect::RuntimeEntryAttrHelper;

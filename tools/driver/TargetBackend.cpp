@@ -1671,6 +1671,19 @@ LogicalResult emitTargetOutput(ModuleOp module,
         talos::schedule::remove<
             talos::schedule::Field::NativeSchedulerEvalDeclined>(module);
         *nativeScheduler = talos::schedule::NativeSchedulerMode::Generic;
+        for (const auto &blocker : aot.getDesignBlockers()) {
+          auto owner = blocker.operation
+                           ? dyn_cast<sim::SimFuncOp>(blocker.operation)
+                           : sim::SimFuncOp{};
+          if (blocker.operation && !owner)
+            owner = blocker.operation->getParentOfType<sim::SimFuncOp>();
+          sim::reportProcessFallback(
+              module, "aot-disabled", blocker.reason, owner,
+              blocker.operation
+                  ? std::optional<Location>(blocker.operation->getLoc())
+                  : std::nullopt,
+              {});
+        }
       } else if (failed(replanSupersteps())) {
         return failure();
       }

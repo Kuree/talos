@@ -63,6 +63,11 @@ struct NativeBackendTestPipelineOptions
       llvm::cl::desc("print one record per tier-1 fallback, as "
                      "--fallback-report does"),
       llvm::cl::init(false)};
+  Option<bool> explainScheduler{
+      *this, "explain-scheduler",
+      llvm::cl::desc("print what keeps generated scheduling off for the whole "
+                     "design, as --explain-scheduler does"),
+      llvm::cl::init(false)};
   Option<std::string> vpi{
       *this, "vpi",
       llvm::cl::desc("VPI mode the design is lowered and encoded for: off, "
@@ -175,6 +180,8 @@ void buildNativeBackendTestPipeline(
     backendAttributes += ", native.debug_timing";
   if (options.fallbackReport)
     backendAttributes += ", native.fallback_report";
+  if (options.explainScheduler)
+    backendAttributes += ", native.explain_scheduler";
   // By default lowering keeps one actor per process (no fusion or clocked
   // kernels) under the generic scheduler; the backend then clones evaluators
   // itself, so the input stays independent of the simulation optimization

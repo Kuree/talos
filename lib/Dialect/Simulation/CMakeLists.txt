@@ -11,6 +11,7 @@ add_mlir_library(TalosSimulationIR
   SimulationDesignVerifierTypes.cpp
   SimulationDialect.cpp
   SimulationProcessOps.cpp
+  SimulationProcessReport.cpp
   SimulationTimingOps.cpp
   SimulationTypes.cpp
   SimulationVPI.cpp

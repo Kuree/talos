@@ -2,6 +2,7 @@
 
 #include "../SimulationToLLVMCoroutine/SimulationAOTPlanning.h"
 #include "../SimulationToLLVMCoroutine/SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -938,13 +939,13 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     else if (edge.getKind() == schedule::ComputeEdgeKind::ProcessOrder)
       processSuccessors[edge.getSource()].push_back(edge.getTarget());
   }
-  auto disableExactFanout = [&](StringRef reason,
-                                sim::SimFuncOp function = {}) {
+  auto disableExactFanout = [&](StringRef reason, sim::SimFuncOp function,
+                                Operation *wait, StringRef id) {
+    sim::reportProcessFallback(module, "fanout-disabled", id, function,
+                               wait->getLoc(), reason.str());
     if (native::has<native::DebugTiming>(module)) {
-      llvm::errs() << "static fanout disabled: " << reason;
-      if (function)
-        llvm::errs() << " in " << function.getSymName();
-      llvm::errs() << '\n';
+      llvm::errs() << "static fanout disabled: " << reason << " in "
+                   << function.getSymName() << '\n';
     }
     plan.entries.clear();
     plan.fragments.clear();
@@ -1016,7 +1017,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           sim::has<sim::metadata::PersistentMonitor>(function) &&
           ::talos::schedule::has<
               ::talos::schedule::Field::EvalPostponedObservers>(module);
-      bool hasConditionalWait = false;
+      Operation *conditionalWait = nullptr;
       if (!runtimeOwnedFanoutActors.contains(function.getOperation()))
         function.walk([&](Operation *operation) {
           if (isa<sim::SimSuspendObserveOp>(operation) && postponedMonitor)
@@ -1026,11 +1027,11 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
                   sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
                   sim::SimCovergroupClockEventRegisterOp,
                   sim::SimEventSnapshotRegisterOp>(operation))
-            hasConditionalWait = true;
+            conditionalWait = conditionalWait ? conditionalWait : operation;
         });
-      if (hasConditionalWait) {
+      if (conditionalWait) {
         disableExactFanout("runtime watch needs conditional scheduling",
-                           function);
+                           function, conditionalWait, "conditional-wait");
         continue;
       }
       if (runtimeOwnedFanoutActors.contains(function.getOperation()) &&
@@ -1049,7 +1050,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
             llvm::find_if(registrations, [](auto) { return true; });
         if (registration == registrations.end()) {
           disableExactFanout("covergroup clock actor has no registration",
-                             function);
+                             function, block->getTerminator(),
+                             "covergroup-clock");
           continue;
         }
         sim::SimCovergroupClockEventRegisterOp registrationOp = *registration;
@@ -1112,7 +1114,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         if (!valid)
           disableExactFanout(
               "covergroup clock observer dependency is not statically bound",
-              function);
+              function, block->getTerminator(), "covergroup-clock");
         continue;
       }
       // Every runtime-owned input still requires publication, including
@@ -1126,7 +1128,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
             (effect.getResource() != schedule::ComputeResourceKind::Storage &&
              effect.getResource() != schedule::ComputeResourceKind::Net) ||
             effect.getWidth() == 0) {
-          disableExactFanout("runtime watch is not statically bound", function);
+          disableExactFanout("runtime watch is not statically bound", function,
+                             block->getTerminator(), "dynamic-wait");
           continue;
         }
         const auto &handles =
@@ -1185,7 +1188,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         continue;
     }
     if (actor == actorSlots.end()) {
-      disableExactFanout("watched actor has no static slot", function);
+      disableExactFanout("watched actor has no static slot", function,
+                         block->getTerminator(), "runtime-process-wait");
       continue;
     }
     Operation *terminator = block->getTerminator();
@@ -1202,7 +1206,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       // a compiled condition read must not become a fanout dependency.
       site = suspend.getSiteAttr();
     } else {
-      disableExactFanout("watch is not owned by a fixed suspension", function);
+      disableExactFanout("watch is not owned by a fixed suspension", function,
+                         block->getTerminator(), "unsupported-wait");
       continue;
     }
     if (!site || site.getId() == 0)
@@ -1254,7 +1259,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           effect.getDynamic() || effect.getDeferred() ||
           (effect.getResource() != schedule::ComputeResourceKind::Storage &&
            effect.getResource() != schedule::ComputeResourceKind::Net)) {
-        disableExactFanout("watch has dynamic descriptor provenance", function);
+        disableExactFanout("watch has dynamic descriptor provenance", function,
+                           block->getTerminator(), "dynamic-wait");
         continue;
       }
       const auto &handles =
@@ -1298,7 +1304,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         edge = TALOS_RT_WAIT_EDGE_BOTH;
         break;
       default:
-        disableExactFanout("watch has unsupported trigger", function);
+        disableExactFanout("watch has unsupported trigger", function,
+                           block->getTerminator(), "unsupported-wait");
         continue;
       }
       bool suppressActiveSelf =

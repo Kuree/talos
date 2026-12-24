@@ -7,6 +7,9 @@
 // file as JSON lines; otherwise each goes to stderr as "talos fallback: "
 // followed by the JSON object.
 //
+// The module marker `explain_scheduler` prints the records that concern the
+// whole design as remarks for the user instead, one per process and reason.
+//
 //===----------------------------------------------------------------------===//
 
 #ifndef TALOS_DIALECT_NATIVE_FALLBACKREPORT_H
@@ -24,7 +27,8 @@ namespace talos::native {
 /// One decision that keeps code off the tier-1 path.
 struct FallbackRecord {
   /// What was demoted: "checkpoint", "tier2", "eval-disabled",
-  /// "aot-disabled" or "cohort-rejected".
+  /// "aot-disabled", "fanout-disabled", "clock-loop-disabled",
+  /// "clock-loop-unshared" or "cohort-rejected".
   llvm::StringRef kind;
   /// Stable, machine-readable reason, e.g. "runtime-state-access".
   llvm::StringRef reason;
@@ -36,9 +40,16 @@ struct FallbackRecord {
   std::optional<mlir::Location> blocker;
   /// Free-form context (operation name, member count, ...).
   std::string detail;
+  /// The demoted process in the user's words, e.g. "initial process in top.u"
+  /// (sim::describeProcess).
+  std::string process = {};
 };
 
-/// Whether `module` asks for fallback records.
+/// The first file position a location names, as "file:line:column", or an empty
+/// string.
+std::string formatFileLocation(mlir::Location location);
+
+/// Whether `module` asks for fallback records, in either form.
 bool isFallbackReportEnabled(mlir::ModuleOp module);
 
 /// Emit `record` when `module` asks for fallback records. Thread-safe.

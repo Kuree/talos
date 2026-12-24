@@ -62,18 +62,19 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
   if (failed(discardable::verify<
              OptimizationLevel, MaxStateDomainFunctions,
              DisableTwoStateSpecialization, TwoState, SampledPlacement,
-             DebugTiming, FallbackReport, ProcessesMaterialized,
-             ClosedExecutable, StartupStateSync, StartupResolveInitialDrivers,
-             StartupVpi, ReadableEvalState, NoVPIApplication, RuntimeEntry,
-             Partition, PartitionManifest, PartitionManifests, ElementDefaults,
-             PhysicalPartitionManifest, Frame, FrameInputs, FrameCheckpoint,
-             EntryKind, ScratchSize, ObserverWidth, ObserverFourState,
-             SpawnCaptureOffsets, SpawnCaptureSize, VirtualOwner,
-             InitializationScope, MethodArgumentSizes, MethodArgumentRoots,
-             MethodVtablePath, SynchronousTaskBody, SynchronousTaskCall,
-             TableWait, Unmanaged, SharedCallback, RuntimePublicationCertified,
-             RankedSignalWriter, OwnerReleaseInstrumented, BytecodeOwnerRelease,
-             DriverId, DriverLow, NetId, ExactDriverRange, WholeDriver,
+             DebugTiming, FallbackReport, ExplainScheduler,
+             ProcessesMaterialized, ClosedExecutable, StartupStateSync,
+             StartupResolveInitialDrivers, StartupVpi, ReadableEvalState,
+             NoVPIApplication, RuntimeEntry, Partition, PartitionManifest,
+             PartitionManifests, ElementDefaults, PhysicalPartitionManifest,
+             Frame, FrameInputs, FrameCheckpoint, EntryKind, ScratchSize,
+             ObserverWidth, ObserverFourState, SpawnCaptureOffsets,
+             SpawnCaptureSize, VirtualOwner, InitializationScope,
+             MethodArgumentSizes, MethodArgumentRoots, MethodVtablePath,
+             SynchronousTaskBody, SynchronousTaskCall, TableWait, Unmanaged,
+             SharedCallback, RuntimePublicationCertified, RankedSignalWriter,
+             OwnerReleaseInstrumented, BytecodeOwnerRelease, DriverId,
+             DriverLow, NetId, ExactDriverRange, WholeDriver,
              MirrorContribution, GuardedBulkDrive, CleanBulkDrive,
              BulkCopySourceAssumeClean, GuardedRefStore, StateBasesPerIteration,
              PrivateClassField, PrivateQueue, ManagedRootActivationPrologue,
@@ -96,6 +97,7 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
                       name == TwoState::getNameStr() ||
                       name == DebugTiming::getNameStr() ||
                       name == FallbackReport::getNameStr() ||
+                      name == ExplainScheduler::getNameStr() ||
                       name == ProcessesMaterialized::getNameStr() ||
                       name == ClosedExecutable::getNameStr() ||
                       name == StartupStateSync::getNameStr() ||

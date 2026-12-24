@@ -129,6 +129,16 @@ public:
     return boundaryCosts;
   }
 
+  /// One finding that alone keeps the whole design off a generated plan.
+  struct DesignBlocker {
+    std::string reason;
+    /// Where the finding comes from: a process or one of its operations.
+    mlir::Operation *operation = nullptr;
+  };
+  mlir::ArrayRef<DesignBlocker> getDesignBlockers() const {
+    return designBlockers;
+  }
+
   const llvm::DenseMap<mlir::Operation *, uint32_t> &getActorSlots() const {
     return actorSlots;
   }
@@ -172,6 +182,7 @@ private:
   uint64_t excludedBlockCost = 0;
   mlir::SmallVector<std::string> reasons;
   mlir::SmallVector<NativeAOTBoundaryCost> boundaryCosts;
+  mlir::SmallVector<DesignBlocker> designBlockers;
   llvm::DenseMap<mlir::Operation *, uint32_t> actorSlots;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<mlir::Block *>>
       bytecodeFragments;
