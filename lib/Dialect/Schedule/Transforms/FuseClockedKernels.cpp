@@ -839,6 +839,10 @@ ClockedKernelFusion::classSlotChanges(uint64_t classRoot) {
             effects.hasEffect<MemoryEffects::Free>())
           return "writer effect";
       }
+      // An activation that runs only at time zero may change the class more
+      // than once: its stores have cleared quietAtZero.
+      if (phases->getPhases(&block).later == 0)
+        continue;
       if (stores > 1)
         return "two stores";
       if (stores)

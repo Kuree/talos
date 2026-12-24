@@ -14,7 +14,9 @@ namespace talos::analysis {
 struct PeriodicClock {
   sim::SimSuspendDelayOp delay;
   sim::SimRefStoreOp store;
-  /// The store of the bit in the first activation, if one precedes all delays.
+  /// The first store of the bit in the first activation, if one precedes all
+  /// delays. The bit can then change at time zero, also more than once; in each
+  /// later time slot it changes at most once.
   sim::SimRefStoreOp startupStore;
   /// How long the bit stays at one and at zero.
   uint64_t highTime = 0;

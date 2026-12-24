@@ -373,9 +373,12 @@ std::optional<PeriodicClock> matchPeriodicClock(sim::SimFuncOp function) {
   } else {
     return std::nullopt;
   }
-  // At most one store of the bit in a time slot preserves the proof that it
-  // changes once there. The first inversion can fall into the last slot of the
-  // startup.
+  // At most one store of the bit in a later time slot preserves the proof that
+  // it changes once there. At time zero it may change more often, as in
+  // `clk = 0; forever begin clk = ~clk; #5; end`: the first activation runs in
+  // the source frame and publishes each change, and the clients of
+  // `startupStore` claim nothing about that slot. The first inversion can fall
+  // into the last slot of the startup.
   if (startsWithInversion)
     startup.back().push_back(clock.store);
   std::optional<HandleFacts> facts;
@@ -397,7 +400,7 @@ std::optional<PeriodicClock> matchPeriodicClock(sim::SimFuncOp function) {
   };
   for (auto [slot, stores] : llvm::enumerate(startup)) {
     llvm::erase_if(stores, [&](auto store) { return !writesClock(store); });
-    if (stores.size() > 1)
+    if (slot != 0 && stores.size() > 1)
       return std::nullopt;
     if (slot == 0 && !stores.empty())
       clock.startupStore = stores.front();

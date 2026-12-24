@@ -137,11 +137,13 @@ module {
 
 // -----
 
-// The bit is set and at once inverted at time zero: it changes twice there, so
-// a private timer drives the process.
+// The bit is set and at once inverted at time zero. The first activation runs
+// from the source and publishes both changes; the process is the clock.
 // CHECK-LABEL: simulation.design @two_changes_at_start
 // CHECK: simulation.func private @clock
-// CHECK: simulation.suspend.edge both
+// CHECK-NOT: simulation.suspend.edge
+// CHECK: simulation.suspend.delay
+// CHECK-NOT: simulation.suspend.edge
 module {
   simulation.design @two_changes_at_start {
     simulation.scope.decl 0
@@ -160,6 +162,46 @@ module {
       %a = simulation.time.constant 3
       %b = simulation.time.constant 7
       %true = arith.constant true
+      simulation.ref.store %true to %clock : i1, !simulation.ref<i1>
+      cf.br ^wait
+    ^wait:
+      %old = simulation.ref.load %clock : !simulation.ref<i1> -> i1
+      %new = arith.xori %old, %true : i1
+      simulation.ref.store %new to %clock : i1, !simulation.ref<i1>
+      simulation.suspend.delay %a to ^again
+    ^again:
+      cf.br ^wait
+    }
+  }
+}
+
+// -----
+
+// The same in a later time slot breaks the proof that the bit changes once
+// there, so a private timer drives the process.
+// CHECK-LABEL: simulation.design @two_changes_later
+// CHECK: simulation.func private @clock
+// CHECK: simulation.suspend.edge both
+module {
+  simulation.design @two_changes_later {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 initial hierarchy "clock"
+    simulation.storage.decl 0 in 0 : i1 design
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
+      %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
+      simulation.return
+    }
+    simulation.func private @clock(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
+        <{entry_kind = 1 : i32, code_unit_id = 2 : i64}> {
+      %a = simulation.time.constant 3
+      %b = simulation.time.constant 7
+      %true = arith.constant true
+      simulation.suspend.delay %a to ^set
+    ^set:
       simulation.ref.store %true to %clock : i1, !simulation.ref<i1>
       cf.br ^wait
     ^wait:
