@@ -23,6 +23,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 
@@ -108,6 +109,61 @@ Block *makeCoroutineReturnBlock(Region &region, Location location,
                           unwind, none);
   LLVM::ReturnOp::create(builder, location, ValueRange{});
   return block;
+}
+
+/// Move the managed-root prologue of `block`, which ends at `end`, to the end
+/// of `shim`. Type conversion puts the conversions of the block's arguments
+/// before the prologue. They stay, as every edge into the block needs them.
+LogicalResult moveManagedRootPrologue(Block *block, Operation *end,
+                                      Block *shim) {
+  SmallVector<Operation *> prefix;
+  for (Operation &operation : *block) {
+    prefix.push_back(&operation);
+    if (&operation == end)
+      break;
+  }
+  // The prologue is the writes that do not use an argument of the block, and
+  // what they compute from.
+  DenseSet<Operation *> usesArgument, prologue;
+  for (Operation *operation : prefix)
+    if (llvm::any_of(operation->getOperands(), [&](Value value) {
+          if (auto argument = dyn_cast<BlockArgument>(value))
+            return argument.getOwner() == block;
+          return usesArgument.contains(value.getDefiningOp());
+        }))
+      usesArgument.insert(operation);
+  for (Operation *operation : llvm::reverse(prefix)) {
+    bool writes = operation == end ||
+                  (operation->use_empty() && !isMemoryEffectFree(operation) &&
+                   !usesArgument.contains(operation));
+    if (writes || llvm::any_of(operation->getUsers(), [&](Operation *user) {
+          return prologue.contains(user);
+        }))
+      prologue.insert(operation);
+  }
+  OpBuilder builder(shim, shim->end());
+  IRMapping mapping;
+  for (Operation *operation : prefix) {
+    if (!prologue.contains(operation))
+      continue;
+    if (usesArgument.contains(operation))
+      return operation->emitError(
+          "managed-root prologue depends on a resumed value");
+    bool shared = llvm::any_of(operation->getUsers(), [&](Operation *user) {
+      return !prologue.contains(user);
+    });
+    if (shared && !isMemoryEffectFree(operation))
+      return operation->emitError(
+          "managed-root prologue has a result used after it");
+    if (shared) {
+      builder.clone(*operation, mapping);
+      continue;
+    }
+    operation->moveBefore(shim, shim->end());
+    for (OpOperand &operand : operation->getOpOperands())
+      operand.set(mapping.lookupOrDefault(operand.get()));
+  }
+  return success();
 }
 
 LogicalResult storeFrameValue(OpBuilder &builder, Location location,
@@ -1124,7 +1180,7 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
     // implicit wait).  Leaving the prologue in the semantic block would then
     // push the same activation record once on entry and again without an
     // intervening suspension, or reset a record registered earlier in the
-    // activation.  Move the marked prefix into this resume-only shim so it
+    // activation.  Move the marked prologue into this resume-only shim so it
     // executes for scheduler dispatch but not for ordinary edges.
     Operation *prologueEnd = nullptr;
     for (Operation &operation : *continuation) {
@@ -1133,17 +1189,9 @@ lowerPreparedSuspendableProcess(PreparedSuspendableProcess &process) {
         break;
       }
     }
-    if (prologueEnd) {
-      Operation *operation = &continuation->front();
-      while (operation) {
-        Operation *next = operation->getNextNode();
-        bool last = operation == prologueEnd;
-        operation->moveBefore(shim, shim->end());
-        if (last)
-          break;
-        operation = next;
-      }
-    }
+    if (prologueEnd &&
+        failed(moveManagedRootPrologue(continuation, prologueEnd, shim)))
+      return failure();
     cf::BranchOp::create(builder, location, continuation, loaded);
   }
 
