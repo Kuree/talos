@@ -242,6 +242,19 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
     return arith::CmpIOp::create(atBuilder, at, arith::CmpIPredicate::ne,
                                  combined, empty);
   };
+  // The counts at the end of the run leave out an attempt whose action is off
+  // for that outcome, but an abort can still give it the other one.
+  auto hasCountedAttempts =
+      [&](OpBuilder &atBuilder, Location at,
+          llvm::function_ref<Value(size_t)> countOf) -> Value {
+    Value combined = noAttempts(atBuilder, at);
+    for (size_t state = 0; state != automaton->states.size(); ++state)
+      if (Value count = countOf(state))
+        combined = arith::OrIOp::create(atBuilder, at, combined, count);
+    Value empty = noAttempts(atBuilder, at);
+    return arith::CmpIOp::create(atBuilder, at, arith::CmpIPredicate::ne,
+                                 combined, empty);
+  };
   // Evaluate all asynchronous conditions against the same Preponed sample
   // before changing any live attempt (LRM 29708–29710, 29746–29764).
   if (!automaton->asyncAtoms.empty()) {
@@ -383,6 +396,12 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
       return block;
     };
     auto actorHasLiveAttempts = [&]() -> Value {
+      if (actionControlled)
+        return hasCountedAttempts(actorBuilder, at, [&](size_t state) -> Value {
+          return sim::SimRefLoadOp::create(
+              actorBuilder, at, counterType,
+              entry.getArgument(countIndices[state]));
+        });
       Value pendingPasses = sim::SimRefLoadOp::create(
           actorBuilder, at, stateType, entry.getArgument(passAtEndIndex));
       Value pendingFails = sim::SimRefLoadOp::create(
@@ -657,6 +676,11 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
       arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                 builder.getBoolAttr(true)),
       attemptEnabled);
+  Value wasLive;
+  if (abortActivation && actionControlled)
+    wasLive = hasCountedAttempts(builder, location, [&](size_t state) {
+      return load(automatonCounts[state]);
+    });
   // An action-control change leaves an executing attempt unaffected (20.11), so
   // each attempt takes the action state of the tick it starts on.
   Value started = noAttempts(builder, location);
@@ -855,11 +879,15 @@ LogicalResult ConcurrentAssertionLowering::lowerAutomaton() {
       builder, location, [&](size_t state) { return nextCount(state); });
   Value wakeAbort;
   if (abortActivation) {
-    Value previousPass = load(automatonPassesAtEnd);
-    Value previousFail = load(automatonFailsAtEnd);
-    Value wasLive =
-        hasLiveAttempts(builder, location, previousPass, previousFail);
-    Value live = hasLiveAttempts(builder, location, atEndPass, atEndFail);
+    Value live;
+    if (actionControlled) {
+      live = hasCountedAttempts(builder, location, nextCount);
+    } else {
+      Value previousPass = load(automatonPassesAtEnd);
+      Value previousFail = load(automatonFailsAtEnd);
+      wasLive = hasLiveAttempts(builder, location, previousPass, previousFail);
+      live = hasLiveAttempts(builder, location, atEndPass, atEndFail);
+    }
     Value trueValue = arith::ConstantIntOp::create(builder, location, 1, 1);
     Value wasIdle =
         arith::XOrIOp::create(builder, location, wasLive, trueValue);
