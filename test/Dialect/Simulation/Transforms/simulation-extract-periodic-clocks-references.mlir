@@ -66,6 +66,67 @@ module {
 
 // -----
 
+// The callee of a task call in its native form can write as well.
+// CHECK-LABEL: simulation.design @native_task_call
+// CHECK: simulation.func private @clock
+// CHECK-NOT: arith.xori
+// CHECK: simulation.func private @other
+module {
+  simulation.design @native_task_call {
+    simulation.scope.decl 0
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 always hierarchy "clock"
+    simulation.code_unit.decl 3 in 0 initial hierarchy "other"
+    simulation.code_unit.decl 4 in 0 task hierarchy "set"
+    simulation.storage.decl 0 in 0 : i1 design
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %ref = simulation.context.storage %ctx[0] : !simulation.ref<i1>
+      %p = simulation.spawn @clock(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
+      %q = simulation.spawn @other(%ctx, %ref) : !simulation.context, !simulation.ref<i1> -> !simulation.process
+      simulation.return
+    }
+    simulation.func private @clock(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
+      cf.br ^low
+    ^low:
+      %a = simulation.time.constant 5
+      simulation.suspend.delay %a to ^rise
+    ^rise:
+      %one = arith.constant true
+      simulation.ref.store %one to %clock : i1, !simulation.ref<i1>
+      %b = simulation.time.constant 5
+      simulation.suspend.delay %b to ^fall
+    ^fall:
+      %zero = arith.constant false
+      simulation.ref.store %zero to %clock : i1, !simulation.ref<i1>
+      cf.br ^low
+    }
+    simulation.func private @other(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %clock: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
+        <{entry_kind = 1 : i32, code_unit_id = 3 : i64}> {
+      %t = simulation.time.constant 13
+      simulation.suspend.delay %t to ^go
+    ^go:
+      schedule.task.call @set(%ctx, %clock) arguments 2 to ^done : !simulation.context, !simulation.ref<i1>
+    ^done:
+      simulation.return
+    }
+    simulation.func private @set(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %x: !simulation.ref<i1> {simulation.capture_kind = 1 : i32})
+        <{entry_kind = 12 : i32, code_unit_id = 4 : i64}> {
+      %one = arith.constant true
+      simulation.ref.store %one to %x : i1, !simulation.ref<i1>
+      simulation.return
+    }
+  }
+}
+
+// -----
+
 // A function gets the reference in the form that is independent of its origin.
 // CHECK-LABEL: simulation.design @function_call
 // CHECK: simulation.func private @clock

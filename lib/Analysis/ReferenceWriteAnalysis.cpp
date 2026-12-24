@@ -1,6 +1,7 @@
 //===- ReferenceWriteAnalysis.cpp - Writes behind a reference -------------===//
 
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
+#include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
@@ -10,6 +11,21 @@
 using namespace mlir;
 
 namespace talos::analysis {
+
+/// Whether an operation is a wait that only watches its operands, apart from
+/// those that it passes to its continuation. A task call also suspends, but
+/// its callee can write; so can any operation that is not named here.
+static bool onlyWatches(Operation *op) {
+  return isa<
+      sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp, sim::SimSuspendEdgeIffOp,
+      sim::SimSuspendLevelOp, sim::SimSuspendAnyOp, sim::SimSuspendClockSetOp,
+      sim::SimSuspendEventOrderOp, sim::SimSuspendObserveOp,
+      schedule::NativeSuspendChangeOp, schedule::NativeSuspendEdgeOp,
+      schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendLevelOp,
+      schedule::NativeSuspendAnyOp, schedule::NativeSuspendClockSetOp,
+      schedule::NativeSuspendEventOrderOp, schedule::NativeSuspendObserveOp>(
+      op);
+}
 
 bool isReferenceType(Type type) {
   return isa<sim::RefType, sim::NetType, sim::DriverType, sim::ArgumentRefType,
@@ -61,9 +77,7 @@ bool ReferenceWriteAnalysis::visitUse(
       follow(*argument);
       return false;
     }
-  // Any other operand of a wait is watched.
-  if (sim::isSuspensionOp(op) &&
-      !isa<sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp>(op))
+  if (onlyWatches(op))
     return false;
   // Output formats a net's strength by its handle, and a frame that holds a
   // formal only keeps its storage alive.
