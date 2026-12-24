@@ -812,30 +812,17 @@ FailureOr<InlinedCall> inlineLLVMCall(OpBuilder &builder, LLVM::CallOp call,
 
   Region &caller = *source->getParent();
   IRMapping mapping;
-  for (Block &block : callee.getBody()) {
-    Block *clone = new Block;
-    caller.push_back(clone);
-    mapping.map(&block, clone);
-    if (&block == &callee.getBody().front()) {
-      for (auto [argument, operand] :
-           llvm::zip_equal(block.getArguments(), call.getOperands()))
-        mapping.map(argument, operand);
-    } else {
-      for (BlockArgument argument : block.getArguments())
-        mapping.map(argument,
-                    clone->addArgument(argument.getType(), argument.getLoc()));
-    }
-  }
+  for (auto [argument, operand] :
+       llvm::zip_equal(callee.getBody().getArguments(), call.getOperands()))
+    mapping.map(argument, operand);
+  // A block can be listed before the block that defines its operands, so the
+  // operands are remapped only once every operation has its clone.
+  callee.getBody().cloneInto(&caller, mapping);
   SmallVector<LLVM::ReturnOp> returns;
-  for (Block &block : callee.getBody()) {
-    Block *clone = mapping.lookup(&block);
-    builder.setInsertionPointToEnd(clone);
-    for (Operation &operation : block) {
-      Operation *copy = builder.clone(operation, mapping);
-      if (auto ret = dyn_cast<LLVM::ReturnOp>(copy))
-        returns.push_back(ret);
-    }
-  }
+  for (Block &block : callee.getBody())
+    if (auto ret =
+            dyn_cast<LLVM::ReturnOp>(mapping.lookup(&block)->getTerminator()))
+      returns.push_back(ret);
   if (returns.size() != returnCount)
     return call.emitError("failed to clone every DPI export return"), failure();
   if (returnCount == 1) {
