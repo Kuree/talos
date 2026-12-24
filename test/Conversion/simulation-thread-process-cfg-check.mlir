@@ -27,11 +27,12 @@ module {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 task hierarchy "top.t"
     simulation.func private @missing(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 1 : i64}> {
+      // expected-note @+1 {{the value is}}
       %square = arith.muli %a, %a : i32
       %delay = simulation.time.constant 1
       simulation.suspend.delay %delay to ^resume
     ^resume:
-      // expected-error @+1 {{after a suspension that does not restore it}}
+      // expected-error @+1 {{internal error: a value is used after a suspension that does not restore it}}
       %sum = arith.addi %square, %a : i32
       simulation.return
     }
@@ -47,6 +48,7 @@ module {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 task hierarchy "top.t"
     simulation.func private @boundary(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: i32 {simulation.capture_kind = 1 : i32}) <{entry_kind = 12 : i32, code_unit_id = 1 : i64}> {
+      // expected-note @+1 {{the value is}}
       %square = arith.muli %a, %a : i32
       %activation = simulation.control.enter 1
       simulation.control.boundary %activation resume ^resume body ^body
@@ -54,7 +56,7 @@ module {
       %inside = arith.addi %square, %a : i32
       simulation.return
     ^resume:
-      // expected-error @+1 {{after a suspension that does not restore it}}
+      // expected-error @+1 {{internal error: a value is used after a suspension that does not restore it}}
       %after = arith.addi %square, %a : i32
       simulation.return
     }

@@ -168,9 +168,13 @@ checkActivationUses(sim::SimFuncOp function,
         Block *definition = value.getParentBlock();
         bool capture = isa<BlockArgument>(value) && definition == entry;
         if (definition != &block && !capture &&
-            !activations.dominates(definition, &block))
-          return operation.emitError("uses ")
-                 << value << " after a suspension that does not restore it";
+            !activations.dominates(definition, &block)) {
+          InFlightDiagnostic error =
+              operation.emitError("internal error: a value is used after a "
+                                  "suspension that does not restore it");
+          error.attachNote(value.getLoc()) << "the value is " << value;
+          return error;
+        }
       }
   }
   return success();
@@ -1103,9 +1107,13 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
         unsigned lane = argument.getArgNumber();
         if (operands.size() != block->getNumArguments() ||
             (!operands.isOperandProduced(lane) &&
-             failed(isSameValue(operands[lane], root))))
-          return terminator->emitError("passes another value than ")
-                 << root << " to the block argument that restores it";
+             failed(isSameValue(operands[lane], root)))) {
+          InFlightDiagnostic error =
+              terminator->emitError("internal error: a value is restored from "
+                                    "another one after a suspension");
+          error.attachNote(root.getLoc()) << "the value is " << root;
+          return error;
+        }
       }
   return checkActivationUses(function, activations);
 }
