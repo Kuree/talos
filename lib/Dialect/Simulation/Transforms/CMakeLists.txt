@@ -6,6 +6,7 @@ add_mlir_dialect_library(TalosSimulationTransforms
   CompileRandomPlans.cpp
   CopyRefArguments.cpp
   DevirtualizeClassCalls.cpp
+  FoldSelectionTests.cpp
   FoldSmallDomains.cpp
   ForwardCopyProcesses.cpp
   EliminateDeadBoundaries.cpp

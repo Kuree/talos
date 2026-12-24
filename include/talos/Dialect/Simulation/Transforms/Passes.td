@@ -209,6 +209,18 @@ def TalosSimSCCPPass
   ];
 }
 
+def TalosSimFoldSelectionTestsPass
+    : Pass<"talos-sim-fold-selection-tests", "talos::sim::SimFuncOp"> {
+  let summary = "Fold bounds tests of part-selects that index ranges decide";
+  let description = [{
+    Folds a comparison of the index of a dynamic part-select with a constant
+    where the integer range of the index at that point, from loop bounds and
+    dominating branches, gives one result. IEEE 1800-2023 11.5.1 is unchanged:
+    a test that the ranges do not decide stays.
+  }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
+}
+
 def TalosSimFoldSmallDomainsPass
     : Pass<"talos-sim-fold-small-domains", "talos::sim::SimFuncOp"> {
   let summary = "Decide two-state conditions over every value of a small input domain";

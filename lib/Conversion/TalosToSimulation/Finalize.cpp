@@ -1134,6 +1134,10 @@ static void buildTalosToSimulationPipelineImpl(
     designManager.addPass(createTalosSimEliminateDeadCapturesPass());
   {
     OpPassManager &functionManager = designManager.nest<sim::SimFuncOp>();
+    // A bounds test that a loop decides would make a process look like one
+    // that reads its own output to the port aliasing below.
+    if (optLevel > 0)
+      functionManager.addPass(createTalosSimFoldSelectionTestsPass());
     functionManager.addPass(createTalosCanonicalizePass());
     functionManager.addPass(createCSEPass());
   }
