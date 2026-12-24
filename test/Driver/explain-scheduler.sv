@@ -1,10 +1,12 @@
-// RUN: %talos -O2 --vpi=off %s -o %t.plain 2>&1 | FileCheck %s --allow-empty --check-prefix=PLAIN
-// RUN: %talos -O2 --vpi=off --explain-scheduler %s -o %t.explained 2>&1 | FileCheck %s
-// RUN: cmp %t.plain %t.explained
+// RUN: rm -rf %t.plain %t.explained && mkdir %t.plain %t.explained
+// RUN: %talos -O2 --vpi=off %s -o %t.plain/sim 2>&1 | FileCheck %s --allow-empty --check-prefix=PLAIN
+// RUN: %talos -O2 --vpi=off --explain-scheduler %s -o %t.explained/sim 2>&1 | FileCheck %s
+// RUN: cmp %t.plain/sim %t.explained/sim
 
 // --explain-scheduler names each process that keeps the generated clock loop
 // off for the whole design, and why, in the user's words. Nothing is printed
-// without it, and the executable is the same byte for byte.
+// without it, and the executable is the same byte for byte. Both have the same
+// file name, because the signature of a macOS executable contains it.
 // PLAIN-NOT: remark:
 // PLAIN-NOT: clock loop
 // CHECK: explain-scheduler.sv:[[#@LINE+6]]:{{[0-9]+}}: remark: no fast clock loop for the whole design: initial process in explain_scheduler.dut: waits for a condition, a named event or an event with iff
