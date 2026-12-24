@@ -465,7 +465,9 @@ LogicalResult NativePipelineAnalysis::planState() {
   // A dump file is opened (IEEE 1800-2023 21.7, 21.7.3) and a $monitor started
   // (21.2.3) only by these tasks, so a generated periodic loop needs
   // end-of-slot postponed hooks only in a design that contains one.
-  // --debug-check-wakeups looks at every waiter there.
+  // --debug-check-wakeups looks at every waiter there. The checked loop thus
+  // differs from the normal one: it ends each slot in the runtime and takes
+  // the edges that wake nobody one by one.
   if (hasPostponedObservers || native::has<native::CheckWakeups>(module) ||
       (vpi.requiresPublicationGuards() && !vpi.allowsWrite()))
     ::talos::schedule::set<::talos::schedule::Field::EvalPostponedObservers>(

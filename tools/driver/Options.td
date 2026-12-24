@@ -80,7 +80,7 @@ def explain_scheduler : Flag<["--"], "explain-scheduler">,
   HelpText<"Print what turns off the generated clock scheduler for the whole design: each process and the reason">;
 def debug_check_wakeups : Flag<["--"], "debug-check-wakeups">,
   Group<Diagnostic_Group>, Flags<[HelpHidden]>,
-  HelpText<"Verify at the end of each time slot that every signal wait has exactly one deliverer and that none lost its wake-up">;
+  HelpText<"Verify at the end of each time slot that every signal wait has exactly one deliverer and that none lost its wake-up; the generated clock loop then ends each slot in the runtime, so a fault of the loop built without this option can stay hidden">;
 def debug_native_execution_counts : Flag<["--"], "debug-native-execution-counts">,
   Group<Diagnostic_Group>, Flags<[HelpHidden]>,
   HelpText<"Instrument generated native function entries and print counts at exit">;

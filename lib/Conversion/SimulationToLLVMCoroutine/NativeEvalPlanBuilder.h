@@ -204,12 +204,12 @@ private:
   /// Emits the node table, the NBA dirty-word and summary globals, the NBA site
   /// and fanout tables, and the model and kernel ingress globals.
   mlir::LogicalResult emitNodeTablesAndIngressGlobals();
-  /// With clock kernels: rewrites the private eval bodies' runtime transition
-  /// calls into direct ingress publications and their NBA staging into ordered
-  /// records, whole-root banks and dynamic slots.
   /// --debug-check-wakeups: each generated body reports where it leaves which
   /// source processes asleep.
   void emitSleepNotes();
+  /// With clock kernels: rewrites the private eval bodies' runtime transition
+  /// calls into direct ingress publications and their NBA staging into ordered
+  /// records, whole-root banks and dynamic slots.
   mlir::LogicalResult rewriteClockKernelTransitions();
   /// With ordered NBA roots and the runtime calendar, queues a record entry
   /// for each chunk of a site on an ordered root; with the runtime calendar,
