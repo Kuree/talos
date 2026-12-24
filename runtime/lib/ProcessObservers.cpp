@@ -1409,6 +1409,10 @@ bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
 bool talos_rt_notify_observer_signal_unlocked(talos_rt_context *context,
                                               uint64_t stableID,
                                               uint64_t width) {
+  // The publication has queued the waiters it reaches. Most reach none.
+  if (context->pendingNativeComputedWaiters.empty() &&
+      context->pendingDesignComputedWaiters.empty())
+    return true;
   return talos_rt_evaluate_computed_waiters_unlocked(
       context, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL, stableID, width);
 }
