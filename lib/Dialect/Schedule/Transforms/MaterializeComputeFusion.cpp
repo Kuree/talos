@@ -2687,7 +2687,9 @@ void finalizeDormantTier1Stores(sim::SimDesignOp design) {
 /// Share branch conditions whose complete expression trees are structurally
 /// identical and read only storage roots that this fused activation cannot
 /// update immediately. NBA enqueues do not modify canonical state until the
-/// barrier, so they do not invalidate such a condition.
+/// barrier, so they do not invalidate such a condition. The shared value is
+/// computed at the start of `bodyEntry`: a value that only exists later, such
+/// as the counter of a loop in the body, makes a condition unstable.
 uint64_t shareStableBranchConditions(sim::SimFuncOp function,
                                      Block *bodyEntry) {
   // A remaining call can mutate a captured root even when the fused body has
@@ -2706,15 +2708,18 @@ uint64_t shareStableBranchConditions(sim::SimFuncOp function,
 
   llvm::DenseMap<Value, bool> stableCache;
   std::function<bool(Value)> isStable = [&](Value value) {
-    if (isa<BlockArgument>(value))
-      return true;
+    if (auto argument = dyn_cast<BlockArgument>(value))
+      return argument.getOwner() == bodyEntry ||
+             argument.getOwner() == &function.getBody().front();
     if (auto cached = stableCache.find(value); cached != stableCache.end())
       return cached->second;
     Operation *definition = value.getDefiningOp();
     bool stable = false;
     if (auto load = dyn_cast_or_null<sim::SimRefLoadOp>(definition)) {
       std::optional<uint64_t> root = resolveStorageRoot(load.getReference());
-      stable = root && !writtenRoots.contains(*root);
+      // The reference may select an element by an index of its own.
+      stable = root && !writtenRoots.contains(*root) &&
+               isStable(load.getReference());
     } else if (definition && definition->getNumRegions() == 0 &&
                definition->getNumResults() == 1 &&
                isMemoryEffectFree(definition) && isSpeculatable(definition)) {
