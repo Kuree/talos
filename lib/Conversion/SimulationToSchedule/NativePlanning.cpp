@@ -885,6 +885,10 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     else if (edge.getKind() == schedule::ComputeEdgeKind::ProcessOrder)
       processSuccessors[edge.getSource()].push_back(edge.getTarget());
   }
+  // What each wait that the fanout owns watches, by slot and continuation.
+  std::map<std::pair<uint32_t, uint32_t>,
+           SmallVector<schedule::ComputeEffectAttr>>
+      ownedWatches;
   auto disableExactFanout = [&](StringRef reason, sim::SimFuncOp function,
                                 Operation *wait, StringRef id) {
     sim::reportProcessFallback(module, "fanout-disabled", id, function,
@@ -1167,6 +1171,19 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       return terminator->emitError(
                  "static fanout suspension has no continuation metadata"),
              failure();
+    // Waits that resume in one block share its continuation, by which alone a
+    // row finds the process asleep: the rows of one arm of a branch would also
+    // end the wait of the other.
+    auto [owned, first] =
+        ownedWatches.try_emplace({actor->second, site.getId()}, watches);
+    if (!first && (owned->second.size() != watches.size() ||
+                   !llvm::all_of(watches, [&](schedule::ComputeEffectAttr w) {
+                     return llvm::is_contained(owned->second, w);
+                   }))) {
+      disableExactFanout("waits that differ resume at one place", function,
+                         terminator, "unsupported-wait");
+      continue;
+    }
     auto &fragments = plan.fragments[{actor->second, site.getId()}];
     uint32_t graphIndex = static_cast<uint32_t>(fragmentIndex);
     // Keep the suspension itself as the stable physical ownership anchor.
