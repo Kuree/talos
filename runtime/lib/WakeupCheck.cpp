@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cinttypes>
 #include <cstdio>
+#include <utility>
 
 using talos::process::currentWait;
 using talos::process::kPlainSignalWaitFlags;
@@ -212,6 +213,33 @@ void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
   for (uint32_t index = 0; index != wait->count; ++index)
     values.push_back(readEntry(context, waitEntries(wait)[index]));
   asleep[logical] = std::move(values);
+}
+
+void talos_rt_end_clock_copies_unlocked(talos_rt_context *context) {
+  WakeupCheck &state = *context->wakeupCheck;
+  const auto *plan = context->nativeSchedulePlan;
+  // The table belongs to the caller, which returns whatever happens here.
+  const uint32_t count = std::exchange(state.aliasCount, 0);
+  for (uint32_t index = 0; plan && index != count; ++index) {
+    const auto &alias = state.aliases[index];
+    if (state.aliasViews ||
+        alias.forwarding_actor_slot >=
+            context->nativeScheduleActorTokens.size() ||
+        alias.source_bit_offset >= plan->state_bit_count ||
+        alias.target_bit_offset >= plan->state_bit_count ||
+        byteBit(plan->state_value, alias.source_bit_offset) !=
+            byteBit(plan->state_value, alias.target_bit_offset))
+      continue;
+    const ScheduledProcess *process = findScheduledProcess(
+        context,
+        context->nativeScheduleActorTokens[alias.forwarding_actor_slot]);
+    if (process && process->instance &&
+        process->instance->continuation == alias.forwarding_continuation &&
+        !signalWaitWoken(*process))
+      talos_rt_note_sleep_unlocked(context,
+                                   kNativeLogicalProcessTag | process->token,
+                                   process->suspendKind, currentWait(*process));
+  }
 }
 
 void talos_rt_check_runtime_wake_unlocked(talos_rt_context *context,

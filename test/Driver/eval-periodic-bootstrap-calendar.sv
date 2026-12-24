@@ -2,6 +2,8 @@
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t > %t.out 2> %t.err
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.err
+// RUN: talos -O1 --vpi=off --native-scheduler=eval --debug-check-wakeups %s -o %t.checked
+// RUN: %t.checked | FileCheck %s
 
 // The intervening #0 at time 7 requires Inactive arbitration. This keeps
 // the test on the exclusive bootstrap path. The companion test
@@ -14,6 +16,8 @@
 // nonempty time slot (4.4, 4.5): the delay due at 7 runs at 7, between the
 // edges at 5 and 10. After its step limit the runtime scheduler takes the
 // calendar back and must keep waking the clock: 5001 rising edges by 50007.
+// --debug-check-wakeups checks those edges, too, and accepts that the process
+// that forwards the clock to the port slept while the runtime wrote its copy.
 // DIAG: talos-periodic-bootstrap=fanout
 // DIAG: talos-periodic-reject=fanout-bootstrap
 // DIAG: $finish: {{.*}} simulation time 50007

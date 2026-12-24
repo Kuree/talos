@@ -20173,6 +20173,33 @@ TEST(Scheduler, WakeupCheckReportsTwoDeliverers) {
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_LIFECYCLE);
 }
 
+TEST(Scheduler, WakeupCheckRunsBeforeAClockLoopAdvancesTime) {
+  // The loop that prepares a generated clock takes its edges without another
+  // end of slot than this one.
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  NativeAOTContextScope active(context);
+  NativeAOTMutexScope locked(context);
+  constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                     {0, 1, UINT32_MAX}};
+  ASSERT_EQ(initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+            TALOS_RT_OK);
+  context->wakeupCheck.reset(new WakeupCheck);
+  EXPECT_EQ(talos_rt_v1_scheduler_enter_periodic_aot(
+                context, context->schedulerTime + 1),
+            TALOS_RT_OK);
+  ASSERT_TRUE(
+      subscribeDirectWait(context, context->scheduledProcesses.front()));
+  const uint64_t time = context->schedulerTime;
+  testing::internal::CaptureStderr();
+  EXPECT_EQ(talos_rt_v1_scheduler_enter_periodic_aot(context, time + 1),
+            TALOS_RT_INVALID_LIFECYCLE);
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("two deliverers"),
+            std::string::npos);
+  EXPECT_EQ(context->schedulerTime, time);
+}
+
 TEST(Scheduler, FanoutOwnsWaitWhileThePlanIsInstalled) {
   // The runtime runs the process while generated code cannot publish. Its next
   // wait has the same owner, whatever the reason.
@@ -20407,6 +20434,25 @@ TEST(Scheduler, WakeupCheckAcceptsForcedCopyOfAClock) {
     design.plan.state_value = nullptr;
     design.plan.state_unknown = nullptr;
   }
+}
+
+TEST(Scheduler, WakeupCheckForgetsARejectedClockTable) {
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  NativeAOTContextScope active(context);
+  NativeAOTMutexScope locked(context);
+  constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                     {0, 1, UINT32_MAX}};
+  context->wakeupCheck.reset(new WakeupCheck);
+  talos_rt_native_periodic_clock_v2 clock{};
+  talos_rt_native_periodic_control_v1 control{};
+  uint64_t nextEdge = 0;
+  EXPECT_EQ(talos_rt_v2_scheduler_prepare_periodic_aot(
+                context, nodes, std::size(nodes), &clock, 1,
+                /*aliases=*/nullptr, /*aliasCount=*/1, &nextEdge, &control),
+            TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(context->wakeupCheck->aliasCount, 0u);
 }
 
 TEST(Scheduler, RuntimePublicationWalksFanoutRows) {

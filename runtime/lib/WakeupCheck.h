@@ -19,6 +19,10 @@ void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
 // every lost wake-up, set the scheduler status and return false on any.
 bool talos_rt_check_wakeups_unlocked(talos_rt_context *context);
 
+// A clock loop no longer writes the copies of its clocks. The processes that
+// forward a clock sleep on from the value that their copy has.
+void talos_rt_end_clock_copies_unlocked(talos_rt_context *context);
+
 // A write that wakes nobody on purpose (vpiPropagateOff, 38.35): while this
 // lives, what the write changes counts as seen by the processes that wait.
 class WakeupCheckSilentWrite {

@@ -3271,15 +3271,42 @@ static talos_rt_status preparePeriodicClock(
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
+/// Preparation can take clock edges of its own, for which the check has to know
+/// the copies of the clock, too.
+static talos_rt_status preparePeriodicClockChecked(
+    talos_rt_context *context, const talos_rt_native_schedule_node *nodes,
+    uint32_t nodeCount, const talos_rt_native_periodic_clock_v2 *clocks,
+    uint32_t clockCount, const talos_rt_native_periodic_alias_v1 *aliases,
+    uint32_t aliasCount, uint64_t *nextEdges,
+    talos_rt_native_periodic_control_v1 *outControl, uint32_t *useViews) {
+  WakeupCheck *check = context ? context->wakeupCheck.get() : nullptr;
+  if (check) [[unlikely]] {
+    check->aliases = aliases;
+    check->aliasCount = aliasCount;
+    check->aliasViews = useViews;
+  }
+  talos_rt_status status = preparePeriodicClock(
+      context, nodes, nodeCount, clocks, clockCount, aliases, aliasCount,
+      nextEdges, outControl, useViews);
+  if (check && status == TALOS_RT_INVALID_ARGUMENT) [[unlikely]] {
+    // The table itself can be what is not valid.
+    check->aliasCount = 0;
+  } else if (check && status != TALOS_RT_OK) [[unlikely]] {
+    TALOS_RT_TRY { talos_rt_end_clock_copies_unlocked(context); }
+    TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  }
+  return status;
+}
+
 extern "C" talos_rt_status talos_rt_v2_scheduler_prepare_periodic_aot(
     talos_rt_context *context, const talos_rt_native_schedule_node *nodes,
     uint32_t nodeCount, const talos_rt_native_periodic_clock_v2 *clocks,
     uint32_t clockCount, const talos_rt_native_periodic_alias_v1 *aliases,
     uint32_t aliasCount, uint64_t *nextEdges,
     talos_rt_native_periodic_control_v1 *outControl) {
-  return preparePeriodicClock(context, nodes, nodeCount, clocks, clockCount,
-                              aliases, aliasCount, nextEdges, outControl,
-                              nullptr);
+  return preparePeriodicClockChecked(context, nodes, nodeCount, clocks,
+                                     clockCount, aliases, aliasCount, nextEdges,
+                                     outControl, nullptr);
 }
 
 extern "C" talos_rt_status talos_rt_v2_prepare_read_periodic(
@@ -3290,9 +3317,9 @@ extern "C" talos_rt_status talos_rt_v2_prepare_read_periodic(
     talos_rt_native_periodic_control_v1 *outControl, uint32_t *useViews) {
   if (!useViews)
     return TALOS_RT_INVALID_ARGUMENT;
-  return preparePeriodicClock(context, nodes, nodeCount, clocks, clockCount,
-                              aliases, aliasCount, nextEdges, outControl,
-                              useViews);
+  return preparePeriodicClockChecked(context, nodes, nodeCount, clocks,
+                                     clockCount, aliases, aliasCount, nextEdges,
+                                     outControl, useViews);
 }
 
 extern "C" talos_rt_status
@@ -3344,6 +3371,11 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_enter_sampled_periodic_aot(
   if (!context || activeNativeAOTContext != context ||
       lockedNativeAOTContext != context || time < context->schedulerTime)
     return TALOS_RT_INVALID_LIFECYCLE;
+  // Every generated clock loop, and the one that prepares it, leaves a time
+  // slot here or through its postponed hook.
+  if (context->wakeupCheck && time > context->schedulerTime &&
+      !talos_rt_check_wakeups_unlocked(context)) [[unlikely]]
+    return context->schedulerStatus;
   context->schedulerTime = time;
   talos_rt_status status = enterSchedulerTimeSlotUnlocked(
       context, execution && execution == context->execution ? copy : nullptr);
