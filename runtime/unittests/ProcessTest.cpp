@@ -20147,6 +20147,51 @@ TEST(Scheduler, WakeupCheckAcceptsWaitsOfGeneratedCode) {
             std::string::npos);
 }
 
+TEST(Scheduler, WakeupCheckAcceptsForcedCopyOfAClock) {
+  // The generated loop writes a copy of its clock in place of the process that
+  // forwards it. A copy that is forced or assigned keeps its value (IEEE
+  // 1800-2023 10.6); any other one has to follow.
+  enum class Hold { None, Force, Assign };
+  for (Hold hold : {Hold::None, Hold::Force, Hold::Assign}) {
+    SCOPED_TRACE(int(hold));
+    YieldTestDesign design(/*timeZero=*/false);
+    ASSERT_EQ(design.status, TALOS_RT_OK);
+    auto *context = design.context;
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                       {0, 1, UINT32_MAX}};
+    ASSERT_EQ(
+        initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+        TALOS_RT_OK);
+    const auto &owner = context->scheduledProcesses.front();
+    alignas(uint64_t) uint8_t value[8]{1}, unknown[8]{};
+    ASSERT_EQ(context->nativeSchedulePlan, &design.plan);
+    design.plan.state_value = value;
+    design.plan.state_unknown = unknown;
+    const talos_rt_native_periodic_alias_v1 copy{
+        1, owner.aotActorSlot, owner.instance->continuation, 2, 0, 1, 1};
+    context->wakeupCheck.reset(new WakeupCheck);
+    context->wakeupCheck->aliases = &copy;
+    context->wakeupCheck->aliasCount = 1;
+    talos_rt_note_sleep_unlocked(
+        context, kNativeLogicalProcessTag | owner.token, owner.suspendKind,
+        talos::process::currentWait(owner));
+    auto &mask =
+        hold == Hold::Assign ? context->assignMask : context->forceMask;
+    if (hold != Hold::None)
+      mask.assign(1, uint64_t{1} << copy.target_bit_offset);
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(talos_rt_check_wakeups_unlocked(context), hold != Hold::None);
+    EXPECT_EQ(testing::internal::GetCapturedStderr().find("copy") !=
+                  std::string::npos,
+              hold == Hold::None);
+    mask.clear();
+    design.plan.state_value = nullptr;
+    design.plan.state_unknown = nullptr;
+  }
+}
+
 TEST(Scheduler, RuntimePublicationWalksFanoutRows) {
   for (bool computed : {false, true}) {
     SCOPED_TRACE(computed ? "computed observer" : "conditional waiter");

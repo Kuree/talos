@@ -300,8 +300,19 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
                           plan->state_unknown &&
                               byteBit(plan->state_unknown, bit)};
       };
-      if (!state.aliasViews &&
-          read(alias->source_bit_offset) != read(alias->target_bit_offset))
+      // A copy that is forced, assigned or held at a VPI put does not follow
+      // (IEEE 1800-2023 10.6.1, 10.6.2, 38.34).
+      const uint64_t target = alias->target_bit_offset;
+      auto masked = [&](const std::vector<uint64_t> &mask) {
+        return target / 64 < mask.size() &&
+               (mask[target / 64] >> (target % 64) & 1);
+      };
+      const bool overridden = masked(context->forceMask) ||
+                              masked(context->assignMask) ||
+                              (!context->netDepositHolds.empty() &&
+                               masked(context->netDepositWatchMask));
+      if (!state.aliasViews && !overridden &&
+          read(alias->source_bit_offset) != read(target))
         return fail(logical, "is replaced by a copy that is not up to date");
       talos_rt_note_sleep_unlocked(context, logical, scheduled.suspendKind,
                                    wait);
