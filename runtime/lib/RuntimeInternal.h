@@ -4633,10 +4633,22 @@ talos_rt_keeps_signal_snapshots(const talos_rt_context *context) {
          context->clockOccurrences->conditionalWaitCount != 0;
 }
 
-/// Whether some wait reads the value of a condition when its event happens.
+/// Whether generated code may write the condition of a waiting `iff` without
+/// telling the runtime. A plan with static fanout publishes every such write
+/// (buildNativeStaticFanoutPlan).
+inline __attribute__((always_inline)) bool
+talos_rt_iff_reads_generated_state(const talos_rt_context *context) {
+  const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
+  return context->conditionalSignalSubscriptions != 0 &&
+         !(plan && (plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+                                   TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT)));
+}
+
+/// Whether some wait reads the value of a condition when its event happens,
+/// beyond what the plan accounts for.
 inline __attribute__((always_inline)) bool
 talos_rt_has_conditional_signal_waiters(const talos_rt_context *context) {
-  return context && (context->conditionalSignalSubscriptions != 0 ||
+  return context && (talos_rt_iff_reads_generated_state(context) ||
                      talos_rt_keeps_signal_snapshots(context));
 }
 

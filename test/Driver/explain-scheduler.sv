@@ -9,13 +9,15 @@
 // file name, because the signature of a macOS executable contains it.
 // PLAIN-NOT: remark:
 // PLAIN-NOT: clock loop
-// CHECK: explain-scheduler.sv:[[#@LINE+6]]:{{[0-9]+}}: remark: no fast clock loop for the whole design: initial process in explain_scheduler.dut: waits for a condition, a named event or an event with iff
+// CHECK: explain-scheduler.sv:[[#@LINE+8]]:{{[0-9]+}}: remark: no fast clock loop for the whole design: initial process in explain_scheduler.dut: waits for a condition, a named event or an event with iff
 // CHECK-NOT: remark:
 module waiting(input bit clk, input bit go);
   int seen = 0;
   always @(posedge clk) seen <= seen + 1;
+  event started;
+  always @(posedge go) -> started;
   initial begin
-    @(posedge clk iff go);
+    @started;
     $display("go at %0d", seen);
   end
 endmodule

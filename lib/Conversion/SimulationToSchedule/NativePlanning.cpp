@@ -921,6 +921,38 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     llvm::sort(result);
     return result;
   };
+  // Keeps the storage or net that the runtime reads through `value` on the
+  // transition bridge. False if no fixed range of it is known.
+  auto bindRuntimeRead = [&](const analysis::HandleFacts &provenance,
+                             Value value) {
+    auto found = provenance.find(value);
+    if (found == provenance.end() || !found->second.descriptor ||
+        found->second.dynamic ||
+        (found->second.resource != schedule::ComputeResourceKind::Storage &&
+         found->second.resource != schedule::ComputeResourceKind::Net))
+      return false;
+    const auto &fact = found->second;
+    uint64_t width = fact.width != 0 ? fact.width : fact.rootWidth;
+    if (width == 0 || fact.low > fact.rootWidth ||
+        width > fact.rootWidth - fact.low)
+      return false;
+    const auto &handles =
+        fact.resource == schedule::ComputeResourceKind::Storage
+            ? stateLayout.storage
+            : stateLayout.nets;
+    auto handle = handles.find(*fact.descriptor);
+    talos_rt_stable_handle_v1 decoded{};
+    if (handle == handles.end() ||
+        !talos_rt_stable_handle_decode(handle->second, &decoded) ||
+        decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC || decoded.offset != 0)
+      return false;
+    const auto *bound = stateLayout.findBound(decoded.id);
+    if (!bound || fact.low > bound->width || width > bound->width - fact.low)
+      return false;
+    plan.runtimeTransitionStates.insert(decoded.id);
+    plan.runtimeWatches[decoded.id].push_back({fact.low, width, false});
+    return true;
+  };
   analysis::ComputeGraphBlockIndex graphBlocks;
   for (auto [fragmentIndex, node] : llvm::enumerate(graph.getNodes())) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
@@ -968,9 +1000,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         function.walk([&](Operation *operation) {
           if (isa<sim::SimSuspendObserveOp>(operation) && postponedMonitor)
             return;
-          if (isa<sim::SimSuspendEdgeIffOp, sim::SimSuspendClockSetOp,
-                  sim::SimSuspendObserveOp, sim::SimSuspendEventOp,
-                  sim::SimSuspendEventOrderOp,
+          if (isa<sim::SimSuspendClockSetOp, sim::SimSuspendObserveOp,
+                  sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
                   sim::SimCovergroupClockEventRegisterOp,
                   sim::SimEventSnapshotRegisterOp>(operation))
             conditionalWait = conditionalWait ? conditionalWait : operation;
@@ -1014,45 +1045,10 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
             break;
           }
           for (Value dependency : binding.getDependencies()) {
-            auto found = provenance.find(dependency);
-            if (found == provenance.end() || !found->second.descriptor ||
-                found->second.dynamic ||
-                (found->second.resource !=
-                     schedule::ComputeResourceKind::Storage &&
-                 found->second.resource !=
-                     schedule::ComputeResourceKind::Net)) {
+            if (!bindRuntimeRead(provenance, dependency)) {
               valid = false;
               break;
             }
-            uint64_t width = found->second.width != 0 ? found->second.width
-                                                      : found->second.rootWidth;
-            if (width == 0 || found->second.low > found->second.rootWidth ||
-                width > found->second.rootWidth - found->second.low) {
-              valid = false;
-              break;
-            }
-            const auto &handles =
-                found->second.resource == schedule::ComputeResourceKind::Storage
-                    ? stateLayout.storage
-                    : stateLayout.nets;
-            auto handle = handles.find(*found->second.descriptor);
-            talos_rt_stable_handle_v1 decoded{};
-            if (handle == handles.end() ||
-                !talos_rt_stable_handle_decode(handle->second, &decoded) ||
-                decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC ||
-                decoded.offset != 0) {
-              valid = false;
-              break;
-            }
-            const auto *bound = stateLayout.findBound(decoded.id);
-            if (!bound || found->second.low > bound->width ||
-                width > bound->width - found->second.low) {
-              valid = false;
-              break;
-            }
-            plan.runtimeTransitionStates.insert(decoded.id);
-            plan.runtimeWatches[decoded.id].push_back(
-                {found->second.low, width, false});
           }
           if (!valid)
             break;
@@ -1061,6 +1057,17 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           disableExactFanout(
               "covergroup clock observer dependency is not statically bound",
               function, block->getTerminator(), "covergroup-clock");
+        continue;
+      }
+      // IEEE 1800-2023 9.4.2.3: the runtime tests the condition of an `iff`
+      // when the event happens, so a write of the condition has to reach it
+      // before a later event does.
+      if (auto wait =
+              dyn_cast<sim::SimSuspendEdgeIffOp>(block->getTerminator());
+          wait && !bindRuntimeRead(analysis::deriveHandleFacts(function),
+                                   wait.getCondition())) {
+        disableExactFanout("condition of an iff is not statically bound",
+                           function, wait, "dynamic-wait");
         continue;
       }
       // Every runtime-owned input still requires publication, including

@@ -610,8 +610,8 @@ bool canShareDepositTransitionUnlocked(const talos_rt_context *context,
           !sub->outsideStaticFanout)
         continue;
       if (!sub || sub->target != SignalSubscription::NativeDirectWait ||
-          !sub->waiterToken || !sub->latch || sub->outsideStaticFanout ||
-          sub->edge > TALOS_RT_WAIT_EDGE_BOTH)
+          !sub->waiterToken || !sub->latch || sub->conditional() ||
+          sub->outsideStaticFanout || sub->edge > TALOS_RT_WAIT_EDGE_BOTH)
         return false;
     }
   return true;

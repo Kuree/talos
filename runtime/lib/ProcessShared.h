@@ -122,7 +122,7 @@ inline bool cleanCalendarOwnsFanout(const talos_rt_context *context) {
         !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS) ||
         context->vpiObservationDemand || context->exactEvents ||
         context->overridesActive() ||
-        context->conditionalSignalSubscriptions != 0)
+        talos_rt_iff_reads_generated_state(context))
       return false;
   }
   return !context->nativeScheduleStopAtCleanBoundary &&

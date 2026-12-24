@@ -61,7 +61,7 @@ static uint32_t fanoutRoute(const talos_rt_static_fanout_entry &entry) {
 bool nativeStaticSpecializationEnvironmentClean(
     const talos_rt_context *context) {
   if (!context || !context->scheduledDesignTasks.empty() ||
-      context->conditionalSignalSubscriptions != 0)
+      talos_rt_iff_reads_generated_state(context))
     return false;
   if (!context->activeComputedObserverWaiterCount &&
       !context->nativeDynamicSignalSubscriptions)
@@ -93,7 +93,7 @@ static bool nativeFanoutEnvironmentClean(const talos_rt_context *context) {
          context->scheduledDesignTasks.empty() &&
          context->nativeDynamicSignalSubscriptions ==
              context->nativeComputedSignalSubscriptions &&
-         context->conditionalSignalSubscriptions == 0;
+         !talos_rt_iff_reads_generated_state(context);
 }
 
 bool nativeAOTUpdatesReconciled(const talos_rt_context *context) {
@@ -115,7 +115,7 @@ bool nativeAOTTransientBoundaryClean(const talos_rt_context *context) {
 bool nativePeriodicAOTEnvironmentClean(const talos_rt_context *context) {
   if (!nativeAOTTransientBoundaryClean(context) ||
       context->programFinishPending ||
-      context->conditionalSignalSubscriptions != 0)
+      talos_rt_iff_reads_generated_state(context))
     return false;
   if (!context->activeComputedObserverWaiterCount)
     return true;

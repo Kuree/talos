@@ -20189,13 +20189,14 @@ TEST(Scheduler, FanoutOwnsWaitWhileThePlanIsInstalled) {
         initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
         TALOS_RT_OK);
     context->wakeupCheck.reset(new WakeupCheck);
+    // The plan publishes what the condition of an `iff` reads.
     if (reason == 1)
       context->conditionalSignalSubscriptions = 1;
     else if (reason == 2)
       context->activeComputedObserverWaiterCount = 1;
     else if (reason == 3)
       context->nativeDynamicSignalSubscriptions = 1;
-    ASSERT_EQ(canUseStaticAOTFanout(context), reason == 0);
+    ASSERT_EQ(canUseStaticAOTFanout(context), reason <= 1);
     auto &owner = context->scheduledProcesses.front();
     talos_rt_fragment_action_v1 action{};
     action.kind = TALOS_RT_FRAGMENT_SUSPEND;
@@ -20213,8 +20214,8 @@ TEST(Scheduler, FanoutOwnsWaitWhileThePlanIsInstalled) {
     EXPECT_TRUE(talos_rt_publish_signal_transition_batch_unlocked(
         context, talos_rt_v1_native_state_static_handle(1), 1, &changed,
         &changed, &noEdge));
-    EXPECT_EQ(design.ingress != 0, reason == 0);
-    EXPECT_EQ(owner.signalTriggered, reason != 0);
+    EXPECT_EQ(design.ingress != 0, reason <= 1);
+    EXPECT_EQ(owner.signalTriggered, reason > 1);
     EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
   }
 }
@@ -20260,7 +20261,7 @@ TEST(Scheduler, FanoutKeepsAChangeTheRunningProcessMakesItself) {
     ASSERT_EQ(
         initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
         TALOS_RT_OK);
-    context->conditionalSignalSubscriptions = 1;
+    context->nativeDynamicSignalSubscriptions = 1;
     ASSERT_FALSE(canUseStaticAOTFanout(context));
     auto &owner = context->scheduledProcesses.front();
     for (auto &entry : design.fanout)
@@ -20438,7 +20439,7 @@ TEST(Scheduler, RuntimePublicationWalksFanoutRows) {
     if (computed)
       context->activeComputedObserverWaiterCount = 1;
     else
-      context->conditionalSignalSubscriptions = 1;
+      context->nativeDynamicSignalSubscriptions = 1;
     ASSERT_FALSE(canUseStaticAOTFanout(context));
     ASSERT_TRUE(latch());
     EXPECT_TRUE(owner.signalTriggered);
@@ -20449,7 +20450,7 @@ TEST(Scheduler, RuntimePublicationWalksFanoutRows) {
     ASSERT_EQ(runScheduler(context, {true, true}), TALOS_RT_OK);
     EXPECT_EQ(startedOwnerContinuations, (std::vector<uint32_t>{0, 1}));
     context->activeComputedObserverWaiterCount = 0;
-    context->conditionalSignalSubscriptions = 0;
+    context->nativeDynamicSignalSubscriptions = 0;
     EXPECT_TRUE(owner.signalSubscriptions.empty());
     uint8_t changed = 1, noEdge = 0;
     EXPECT_TRUE(talos_rt_publish_signal_transition_batch_unlocked(
