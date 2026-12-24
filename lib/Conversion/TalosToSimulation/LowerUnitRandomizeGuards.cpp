@@ -698,6 +698,15 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       valid = guardAnd(valid, condition);
       errors = guardAnd(errors, condition);
     };
+    // An address that this call still chooses is a relation for the solver.
+    // Its value from before the call says nothing about the one it gets.
+    auto requireSafeAddress = [&](ArrayRef<SafeConstraintValue> address,
+                                  Value inRange) {
+      Value chosenLater = guardConstant(false);
+      for (const SafeConstraintValue &part : address)
+        chosenLater = guardOr(chosenLater, part.random);
+      requireSafeRead(guardOr(chosenLater, inRange));
+    };
     if (sim::has<sim::metadata::RandomEvaluationError>(expression)) {
       valid = guardConstant(false);
       errors = guardConstant(false);
@@ -845,7 +854,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
               guardAnd(inRange, arith::CmpIOp::create(builder, location,
                                                       arith::CmpIPredicate::sge,
                                                       right, constant64(0)));
-        requireSafeRead(guardAnd(known, inRange));
+        requireSafeAddress(safeValues[1], guardAnd(known, inRange));
       }
     }
     if (isa<semantic::SVRangeSelectExpressionOp>(expression) &&
@@ -883,7 +892,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                                   *index, boundary(first)),
             arith::CmpIOp::create(builder, location, arith::CmpIPredicate::sle,
                                   *index, boundary(last)));
-        requireSafeRead(guardAnd(known, inRange));
+        requireSafeAddress(safeValues[operand], guardAnd(known, inRange));
         return success();
       };
       if (auto window = getRandomSelectionWindow(expression)) {
@@ -950,7 +959,8 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                   arith::CmpIOp::create(
                       builder, location, arith::CmpIPredicate::sle, low,
                       constantLike(low, *sourceWidth - *selectedWidth)));
-              requireSafeRead(guardAnd(known, inRange));
+              requireSafeAddress(ArrayRef(safeValues).drop_front(),
+                                 guardAnd(known, inRange));
             }
           }
         }
