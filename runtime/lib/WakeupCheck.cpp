@@ -265,9 +265,7 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
     bool design = !(logical & kNativeLogicalProcessTag);
     bool generated =
         process && talos_rt_static_fanout_owns_wait_unlocked(context, *process);
-    bool subscribed = !scheduled.signalSubscriptions.empty() ||
-                      talos_rt_conditional_waiter_registered(
-                          context, logical & ~kNativeLogicalProcessTag, design);
+    bool subscribed = !scheduled.signalSubscriptions.empty();
     if (subscribed && generated)
       return fail(logical, "has two deliverers for one wait");
     // A null virtual interface or handle selects nothing to wait for.

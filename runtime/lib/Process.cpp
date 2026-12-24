@@ -5165,32 +5165,6 @@ suspendNativeAOTTaskCallerUnlocked(talos_rt_context *context,
   return TALOS_RT_OK;
 }
 
-bool hasSameDirectSignalWait(const ScheduledProcess &scheduled,
-                             const talos_rt_wait_record_v1 *wait) {
-  if (!wait || !scheduled.signalLatch ||
-      scheduled.signalSubscriptions.size() != wait->count)
-    return false;
-  const talos_rt_wait_entry_v1 *entries = waitEntries(wait);
-  bool suppressActiveSelf =
-      (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
-  for (uint32_t index = 0; index != wait->count; ++index) {
-    const SignalSubscription *subscription =
-        scheduled.signalSubscriptions[index].get();
-    if (entries[index].stable_id == UINT64_MAX) {
-      if (subscription)
-        return false;
-      continue;
-    }
-    if (!subscription || subscription->stableID != entries[index].stable_id ||
-        subscription->bitWidth != entries[index].reserved ||
-        subscription->edge != entries[index].edge ||
-        subscription->suppressActiveSelf != suppressActiveSelf ||
-        subscription->target != SignalSubscription::NativeDirectWait)
-      return false;
-  }
-  return true;
-}
-
 void releaseSignalWaitForDelay(talos_rt_context *context,
                                ScheduledProcess &scheduled) {
   // A source event control waits only while its process is suspended at it
@@ -5211,14 +5185,13 @@ void releaseSignalWaitForDelay(talos_rt_context *context,
       !scheduled.postponedObserverWait && !context->clockOccurrences &&
       !context->noChangeChecks &&
       std::all_of(scheduled.signalSubscriptions.begin(),
-                  scheduled.signalSubscriptions.end(),
-                  [](const auto &owned) {
+                  scheduled.signalSubscriptions.end(), [](const auto &owned) {
                     return !owned ||
-                           (owned->target ==
+                           (!owned->conditional() &&
+                            owned->target ==
                                 SignalSubscription::NativeDirectWait &&
                             !owned->outsideStaticFanout);
-                  }) &&
-      !talos_rt_conditional_waiter_registered(context, scheduled.token, false);
+                  });
   if (parkable) {
     scheduled.signalLatch->armed = false;
     scheduled.signalLatch->triggered = false;
@@ -5228,8 +5201,7 @@ void releaseSignalWaitForDelay(talos_rt_context *context,
     return;
   }
   if (!scheduled.signalSubscriptions.empty() ||
-      scheduled.computedObserverWaitRegistered ||
-      talos_rt_conditional_waiter_registered(context, scheduled.token, false))
+      scheduled.computedObserverWaitRegistered)
     talos_rt_unregister_signal_wait_unlocked(
         context, scheduled.signalSubscriptions, scheduled.token, false);
 }
@@ -5575,9 +5547,7 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
     releaseSignalWaitForDelay(context, scheduled);
   else if (scheduled.computedObserverWaitRegistered ||
            ((!directSignalSuspend || fanoutOwnsWait) &&
-            (!scheduled.signalSubscriptions.empty() ||
-             talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                    false))))
+            !scheduled.signalSubscriptions.empty()))
     talos_rt_unregister_signal_wait_unlocked(
         context, scheduled.signalSubscriptions, scheduled.token, false);
   uint64_t delayPayload =
@@ -6005,9 +5975,6 @@ static void publishRealChange(talos_rt_context *context,
     return;
   talos_rt_invalidate_signal_snapshots_unlocked(context, update.bitOffset,
                                                 update.bitWidth);
-  if (!talos_rt_latch_conditional_signal_range_unlocked(
-          context, update.bitOffset, update.bitWidth, TALOS_RT_SIGNAL_CHANGE))
-    return;
   if (!talos_rt_notify_observer_signal_unlocked(context, update.bitOffset,
                                                 update.bitWidth))
     return;
@@ -8274,9 +8241,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 return;
               talos_rt_invalidate_signal_snapshots_unlocked(
                   context, update.bitOffset, 64);
-              if (!talos_rt_latch_conditional_signal_range_unlocked(
-                      context, update.bitOffset, 64, TALOS_RT_SIGNAL_CHANGE))
-                return;
               if (!talos_rt_notify_observer_signal_unlocked(
                       context, update.bitOffset, 64))
                 return;
@@ -8664,7 +8628,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
               return;
             talos_rt_invalidate_signal_snapshots_unlocked(
                 context, update.bitOffset, update.bitWidth);
-            if (talos_rt_has_conditional_signal_waiters(context)) {
+            if (talos_rt_keeps_signal_snapshots(context)) {
               for (uint64_t bit = 0; bit != update.bitWidth; ++bit) {
                 if (!byteBit(transitions.changed(), bit) ||
                     bit > static_cast<uint64_t>(INT64_MAX))
@@ -8684,23 +8648,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
                               byteBit(update.unknown.data(), bit);
                 context->signalValueSnapshots[eventHandle] = {
                     sequence, finalValue, finalUnknown};
-              }
-              for (uint64_t bit = 0; bit != update.bitWidth; ++bit) {
-                if (!byteBit(transitions.changed(), bit) ||
-                    bit > static_cast<uint64_t>(INT64_MAX))
-                  continue;
-                uint64_t eventHandle = nativeHandleOffset(
-                    update.bitOffset, static_cast<int64_t>(bit));
-                if (eventHandle == UINT64_MAX)
-                  continue;
-                uint32_t edges = TALOS_RT_SIGNAL_CHANGE;
-                if (byteBit(transitions.posedge(), bit))
-                  edges |= TALOS_RT_SIGNAL_POSEDGE;
-                if (byteBit(transitions.negedge(), bit))
-                  edges |= TALOS_RT_SIGNAL_NEGEDGE;
-                if (!talos_rt_latch_conditional_signal_waiters_unlocked(
-                        context, eventHandle, edges))
-                  return;
               }
             }
             if (!talos_rt_notify_observer_signal_unlocked(
@@ -8887,7 +8834,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
               return false;
             talos_rt_invalidate_signal_snapshots_unlocked(
                 context, publicationBegin, publicationWidth);
-            if (talos_rt_has_conditional_signal_waiters(context)) {
+            if (talos_rt_keeps_signal_snapshots(context)) {
               for (uint64_t bit = 0; bit != publicationWidth; ++bit) {
                 uint64_t sourceBit = edgeBitOffset + bit;
                 if (!byteBit(transitions.changed(), sourceBit))
@@ -8898,19 +8845,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
                     sequence,
                     (context->stateValue[destination / 64] & mask) != 0,
                     (context->stateUnknown[destination / 64] & mask) != 0};
-              }
-              for (uint64_t bit = 0; bit != publicationWidth; ++bit) {
-                uint64_t sourceBit = edgeBitOffset + bit;
-                if (!byteBit(transitions.changed(), sourceBit))
-                  continue;
-                uint32_t edges = TALOS_RT_SIGNAL_CHANGE;
-                if (byteBit(transitions.posedge(), sourceBit))
-                  edges |= TALOS_RT_SIGNAL_POSEDGE;
-                if (byteBit(transitions.negedge(), sourceBit))
-                  edges |= TALOS_RT_SIGNAL_NEGEDGE;
-                if (!talos_rt_latch_conditional_signal_waiters_unlocked(
-                        context, publicationBegin + bit, edges))
-                  return false;
               }
             }
             if (!talos_rt_notify_observer_signal_unlocked(
@@ -9712,9 +9646,7 @@ static talos_rt_status executeSelectedDescriptor(
     ScheduledProcess &scheduled = context->scheduledProcesses[selectedIndex];
     if (action.kind == TALOS_RT_FRAGMENT_TERMINATE) {
       if (!scheduled.signalSubscriptions.empty() ||
-          scheduled.computedObserverWaitRegistered ||
-          talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                 false))
+          scheduled.computedObserverWaitRegistered)
         talos_rt_unregister_signal_wait_unlocked(
             context, scheduled.signalSubscriptions, scheduled.token, false);
       if (!scheduled.callers.empty() &&
@@ -9788,9 +9720,7 @@ static talos_rt_status executeSelectedDescriptor(
         return status;
     } else if (action.kind == TALOS_RT_FRAGMENT_PROCESS_SUSPEND) {
       if (!scheduled.signalSubscriptions.empty() ||
-          scheduled.computedObserverWaitRegistered ||
-          talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                 false))
+          scheduled.computedObserverWaitRegistered)
         talos_rt_unregister_signal_wait_unlocked(
             context, scheduled.signalSubscriptions, scheduled.token, false);
       scheduled.suspendKind = TALOS_RT_SUSPEND_NONE;
@@ -9817,9 +9747,7 @@ static talos_rt_status executeSelectedDescriptor(
       scheduled.callers.reserve(scheduled.callers.size() + 1);
       scheduled.callerDepths.reserve(scheduled.callerDepths.size() + 1);
       if (!scheduled.signalSubscriptions.empty() ||
-          scheduled.computedObserverWaitRegistered ||
-          talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                 false))
+          scheduled.computedObserverWaitRegistered)
         talos_rt_unregister_signal_wait_unlocked(
             context, scheduled.signalSubscriptions, scheduled.token, false);
       status = suspendNativeAOTTaskCallerUnlocked(context, scheduled);
@@ -9839,9 +9767,7 @@ static talos_rt_status executeSelectedDescriptor(
       pendingCallee.release();
     } else {
       if (!scheduled.signalSubscriptions.empty() ||
-          scheduled.computedObserverWaitRegistered ||
-          talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                 false))
+          scheduled.computedObserverWaitRegistered)
         talos_rt_unregister_signal_wait_unlocked(
             context, scheduled.signalSubscriptions, scheduled.token, false);
       scheduled.suspendKind = TALOS_RT_SUSPEND_NONE;

@@ -56,11 +56,19 @@ bool hasSameDirectSignalWait(const ScheduledDesignTask &task,
   if (!wait || !task.signalLatch ||
       task.signalSubscriptions.size() != wait->count)
     return false;
+  const bool conditional = (wait->flags & TALOS_RT_WAIT_EDGE_IFF) != 0;
   const auto *entries =
       reinterpret_cast<const talos_rt_wait_entry_v1 *>(wait + 1);
   bool suppressActiveSelf =
       (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
-  for (uint32_t index = 0; index != wait->count; ++index) {
+  if (conditional != (task.signalLatch->conditionWidth != 0))
+    return false;
+  // The second entry of an `iff` wait is its condition.
+  if (conditional && (task.signalLatch->conditionID != entries[1].stable_id ||
+                      task.signalLatch->conditionWidth != entries[1].reserved))
+    return false;
+  const uint32_t events = conditional ? 1 : wait->count;
+  for (uint32_t index = 0; index != events; ++index) {
     const SignalSubscription *subscription =
         task.signalSubscriptions[index].get();
     if (!subscription || subscription->stableID != entries[index].stable_id ||
@@ -4471,9 +4479,6 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             return context->schedulerStatus;
           talos_rt_invalidate_signal_snapshots_unlocked(context, changedHandle,
                                                         64);
-          if (!talos_rt_latch_conditional_signal_range_unlocked(
-                  context, changedHandle, 64, TALOS_RT_SIGNAL_CHANGE))
-            return context->schedulerStatus;
           if (!talos_rt_notify_observer_signal_unlocked(context, changedHandle,
                                                         64))
             return context->schedulerStatus;
@@ -5008,9 +5013,6 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               return context->schedulerStatus;
             talos_rt_invalidate_signal_snapshots_unlocked(context, realHandle,
                                                           value.width);
-            if (!talos_rt_latch_conditional_signal_range_unlocked(
-                    context, realHandle, value.width, TALOS_RT_SIGNAL_CHANGE))
-              return context->schedulerStatus;
             if (!talos_rt_notify_observer_signal_unlocked(context, realHandle,
                                                           value.width))
               return context->schedulerStatus;
@@ -5064,22 +5066,13 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               return context->schedulerStatus;
             talos_rt_invalidate_signal_snapshots_unlocked(
                 context, transitions.front().handle, publicationWidth);
-            if (talos_rt_has_conditional_signal_waiters(context)) {
+            if (talos_rt_keeps_signal_snapshots(context)) {
               for (const PendingTransition &transition : transitions) {
                 if (transition.oldValue == transition.newValue &&
                     transition.oldUnknown == transition.newUnknown)
                   continue;
                 context->signalValueSnapshots[transition.handle] = {
                     sequence, transition.newValue, transition.newUnknown};
-              }
-              for (const PendingTransition &transition : transitions) {
-                uint32_t edges =
-                    transitionEdges(transition.oldValue, transition.oldUnknown,
-                                    transition.newValue, transition.newUnknown);
-                if (edges != 0 &&
-                    !talos_rt_latch_conditional_signal_waiters_unlocked(
-                        context, transition.handle, edges))
-                  return context->schedulerStatus;
               }
             }
             if (!talos_rt_notify_observer_signal_unlocked(
@@ -5305,18 +5298,10 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             return context->schedulerStatus;
           talos_rt_invalidate_signal_snapshots_unlocked(context,
                                                         publishedHandle, width);
-          if (talos_rt_has_conditional_signal_waiters(context)) {
+          if (talos_rt_keeps_signal_snapshots(context)) {
             for (const PendingTransition &transition : transitions)
               context->signalValueSnapshots[transition.handle] = {
                   sequence, transition.newValue, transition.newUnknown};
-            for (const PendingTransition &transition : transitions) {
-              uint32_t edges =
-                  transitionEdges(transition.oldValue, transition.oldUnknown,
-                                  transition.newValue, transition.newUnknown);
-              if (!talos_rt_latch_conditional_signal_waiters_unlocked(
-                      context, transition.handle, edges))
-                return context->schedulerStatus;
-            }
           }
           if (!talos_rt_notify_observer_signal_unlocked(context,
                                                         publishedHandle, width))
@@ -9160,8 +9145,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       switch (action.kind) {
       case TALOS_RT_FRAGMENT_CONTINUE:
         if (!task.signalSubscriptions.empty() ||
-            task.computedObserverWaitRegistered ||
-            talos_rt_conditional_waiter_registered(context, task.id, true))
+            task.computedObserverWaitRegistered)
           talos_rt_unregister_signal_wait_unlocked(
               context, task.signalSubscriptions, task.id, true);
         task.suspendKind = TALOS_RT_SUSPEND_NONE;
@@ -9206,8 +9190,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           if (task.postObserved())
             context->postObservedResumptions.push_back(task.id);
           if (!task.signalSubscriptions.empty() ||
-              task.computedObserverWaitRegistered ||
-              talos_rt_conditional_waiter_registered(context, task.id, true))
+              task.computedObserverWaitRegistered)
             talos_rt_unregister_signal_wait_unlocked(
                 context, task.signalSubscriptions, task.id, true);
           if (!talos_rt_register_computed_signal_wait_unlocked(
@@ -9397,10 +9380,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                                ? talos_rt_same_clock_occurrence_wait_unlocked(
                                      context, wait, task.id, true)
                                : sameDirect);
-        if (!signalWait &&
-            (!task.signalSubscriptions.empty() ||
-             task.computedObserverWaitRegistered ||
-             talos_rt_conditional_waiter_registered(context, task.id, true)))
+        if (!signalWait && (!task.signalSubscriptions.empty() ||
+                            task.computedObserverWaitRegistered))
           talos_rt_unregister_signal_wait_unlocked(
               context, task.signalSubscriptions, task.id, true);
         task.suspendKind = action.suspend_kind;
@@ -9481,8 +9462,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       }
       case TALOS_RT_FRAGMENT_PROCESS_SUSPEND:
         if (!task.signalSubscriptions.empty() ||
-            task.computedObserverWaitRegistered ||
-            talos_rt_conditional_waiter_registered(context, task.id, true))
+            task.computedObserverWaitRegistered)
           talos_rt_unregister_signal_wait_unlocked(
               context, task.signalSubscriptions, task.id, true);
         task.suspendKind = TALOS_RT_SUSPEND_NONE;
@@ -9508,8 +9488,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         }
         task.callers.reserve(checkedSizeSum(task.callers.size(), 1));
         if (!task.signalSubscriptions.empty() ||
-            task.computedObserverWaitRegistered ||
-            talos_rt_conditional_waiter_registered(context, task.id, true))
+            task.computedObserverWaitRegistered)
           talos_rt_unregister_signal_wait_unlocked(
               context, task.signalSubscriptions, task.id, true);
         task.callers.push_back(
@@ -9537,8 +9516,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       }
       case TALOS_RT_FRAGMENT_TERMINATE:
         if (!task.signalSubscriptions.empty() ||
-            task.computedObserverWaitRegistered ||
-            talos_rt_conditional_waiter_registered(context, task.id, true))
+            task.computedObserverWaitRegistered)
           talos_rt_unregister_signal_wait_unlocked(
               context, task.signalSubscriptions, task.id, true);
         if (!task.callers.empty()) {

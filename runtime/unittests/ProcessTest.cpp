@@ -2513,7 +2513,9 @@ TEST(RuntimeInternals, SignalSubscriptionsAreRangeIndexedStableAndBounded) {
   talos_rt_unregister_signal_wait_unlocked(context, objectSubscriptions);
 
   context->scheduledProcesses.back().instance = nullptr;
-  context->nativeConditionalSignalWaiters.insert(UINT64_C(0xdeadbeef));
+  context->clockOccurrences =
+      std::make_unique<ClockOccurrenceFeatureState>();
+  context->clockOccurrences->conditionalWaitCount = 1;
   ASSERT_TRUE(talos_rt_append_signal_event_unlocked(context, 16, false, false,
                                                     true, false, false));
   ASSERT_TRUE(talos_rt_append_signal_event_unlocked(context, 4096, false, false,
@@ -2524,6 +2526,7 @@ TEST(RuntimeInternals, SignalSubscriptionsAreRangeIndexedStableAndBounded) {
   EXPECT_EQ(context->signalValueSnapshots.count(4096), 1u);
   talos_rt_invalidate_signal_snapshots_unlocked(context, 0, 8192);
   EXPECT_TRUE(context->signalValueSnapshots.empty());
+  context->clockOccurrences.reset();
 
   for (unsigned iteration = 0; iteration != 1000; ++iteration) {
     ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
@@ -3127,7 +3130,7 @@ TEST(RuntimeInternals,
   EXPECT_TRUE(context->signalSubscriptionBuckets.empty());
   EXPECT_EQ(context->nativeDynamicSignalSubscriptions, 0u);
   EXPECT_TRUE(context->pendingNativeComputedWaiters.empty());
-  EXPECT_TRUE(context->nativeConditionalSignalWaiters.empty());
+  EXPECT_EQ(context->conditionalSignalSubscriptions, 0u);
   EXPECT_EQ(context->activeComputedObserverWaiterCount, 0u);
   EXPECT_TRUE(talos_rt_same_clock_occurrence_wait_unlocked(
       context, &record.wait, 19, false));
@@ -3481,37 +3484,46 @@ TEST(RuntimeInternals, ConditionalWakeUpdatesSchedulerSelectionGeneration) {
   entries[1] = {condition, TALOS_RT_WAIT_EDGE_NONE, 1};
   // Register the wait as the scheduler does when the task suspends: that
   // records the waiter and its event operand's range.
-  std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
-  std::unique_ptr<SignalWaitLatch> latch;
-  ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
-      context, wait, subscriptions, latch, 11, /*designWaiter=*/true));
   context->scheduledDesignTasks.push_back(std::move(task));
   context->scheduledDesignTaskIndices[11] = 0;
-  EXPECT_EQ(context->designConditionalSignalWaiters.count(11), 1u);
+  const ScheduledDesignTask &waiter = context->scheduledDesignTasks.front();
+  auto &subscriptions =
+      context->scheduledDesignTasks.front().signalSubscriptions;
+  auto &latch = context->scheduledDesignTasks.front().signalLatch;
+  ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+      context, wait, subscriptions, latch, 11, /*designWaiter=*/true));
+  EXPECT_EQ(context->conditionalSignalSubscriptions, 1u);
+  ASSERT_EQ(subscriptions.size(), 2u);
+  EXPECT_FALSE(subscriptions[1]);
+  auto publish = [&](uint64_t handle) {
+    return talos_rt_publish_signal_occurrence_unlocked(
+        context, handle, 1, TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE);
+  };
+  uint8_t &value = context->nativeAutomaticStates.at(automaticID).value[0];
 
-  // Two-tier B2 S6: a publication outside every conditional waiter's event
-  // operand latches nothing (here the `iff` operand itself).
-  EXPECT_TRUE(talos_rt_conditional_event_relevant(context, watched, 1));
-  EXPECT_FALSE(talos_rt_conditional_event_relevant(context, condition, 1));
-  EXPECT_TRUE(talos_rt_conditional_event_relevant(context, condition - 1, 2));
+  // A change of the condition is no event, and the event counts only while the
+  // condition is true (IEEE 1800-2023 9.4.2.3).
   uint64_t selectionGeneration = context->schedulerSelectionGeneration;
-  ASSERT_TRUE(talos_rt_latch_conditional_signal_waiters_unlocked(
-      context, condition, TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE));
-  EXPECT_FALSE(context->scheduledDesignTasks.front().signalTriggered);
+  ASSERT_TRUE(publish(condition));
+  value = 0b01;
+  ASSERT_TRUE(publish(watched));
+  EXPECT_FALSE(latch->triggered);
+  EXPECT_TRUE(talos_rt_design_signal_wait_blocked(waiter));
+  EXPECT_TRUE(context->designPollCandidates.empty());
   EXPECT_EQ(context->schedulerSelectionGeneration, selectionGeneration);
 
-  ASSERT_TRUE(talos_rt_latch_conditional_signal_waiters_unlocked(
-      context, watched, TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE));
-  EXPECT_TRUE(context->scheduledDesignTasks.front().signalTriggered);
+  value = 0b11;
+  ASSERT_TRUE(publish(watched));
+  EXPECT_TRUE(latch->triggered);
+  // When the end of another task compacts the tables, the candidates are made
+  // again from the tasks: the one that is due stays among them.
+  EXPECT_FALSE(talos_rt_design_signal_wait_blocked(waiter));
   EXPECT_EQ(context->designPollCandidates.count(11), 1u);
   EXPECT_NE(context->schedulerSelectionGeneration, selectionGeneration);
 
-  // Unregistering the wait drops its event range with it.
   talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 11,
                                            /*designWaiter=*/true);
-  EXPECT_EQ(context->designConditionalSignalWaiters.count(11), 0u);
-  EXPECT_FALSE(talos_rt_conditional_event_relevant(context, watched, 1));
-  EXPECT_TRUE(context->conditionalEventRanges.empty());
+  EXPECT_EQ(context->conditionalSignalSubscriptions, 0u);
 
   talos_rt_v1_context_destroy(context);
 }
@@ -5244,8 +5256,7 @@ talos_rt_status iffWaitExecute(talos_rt_process_instance_v1 *instance) {
   }
   if (instance->continuation == 1) {
     iffWaiterRegisteredInDelay =
-        !instance->context->nativeConditionalSignalWaiters.empty() ||
-        !instance->context->conditionalEventRanges.empty();
+        instance->context->conditionalSignalSubscriptions != 0;
     *instance->action = {
         TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
     return TALOS_RT_OK;
@@ -5377,11 +5388,9 @@ TEST(Scheduler, WakeupCheckComparesByEdge) {
 }
 
 TEST(Scheduler, FinishedConditionalWaitersLeaveTheConditionalSet) {
-  // An `iff` wait (IEEE 1800-2023 9.4.2.3) registers as a conditional waiter
-  // with no signal subscription. When the process resumes and waits on
-  // something else (here a delay) or ends, the waiter and its event range
-  // must go too; otherwise every later publication keeps paying the
-  // conditional-waiter path.
+  // When a process that waited with an `iff` (IEEE 1800-2023 9.4.2.3) resumes
+  // and waits on something else (here a delay) or ends, its subscription must
+  // go too; otherwise generated code would hand over every later publication.
   iffWaiterRegisteredInDelay = true;
   iffWaitResumes = 0;
   talos_rt_context *context = nullptr;
@@ -5400,8 +5409,7 @@ TEST(Scheduler, FinishedConditionalWaitersLeaveTheConditionalSet) {
       talos_rt_v1_scheduler_add(context, makeSchedulerInstance(fixture), 0),
       TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(context->nativeConditionalSignalWaiters.size(), 1u);
-  EXPECT_EQ(context->conditionalEventRanges.size(), 1u);
+  EXPECT_EQ(context->conditionalSignalSubscriptions, 1u);
 
   context->stateValue[0] = 1;
   talos_rt_v1_scheduler_signal(context, iffWaitHandle, 1,
@@ -5411,8 +5419,6 @@ TEST(Scheduler, FinishedConditionalWaitersLeaveTheConditionalSet) {
   EXPECT_FALSE(iffWaiterRegisteredInDelay);
   EXPECT_TRUE(context->scheduledProcesses.empty() ||
               !context->scheduledProcesses.front().instance);
-  EXPECT_TRUE(context->nativeConditionalSignalWaiters.empty());
-  EXPECT_TRUE(context->conditionalEventRanges.empty());
   EXPECT_FALSE(talos_rt_has_conditional_signal_waiters(context));
   talos_rt_v1_context_destroy(context);
 }
@@ -20184,7 +20190,7 @@ TEST(Scheduler, FanoutOwnsWaitWhileThePlanIsInstalled) {
         TALOS_RT_OK);
     context->wakeupCheck.reset(new WakeupCheck);
     if (reason == 1)
-      context->nativeConditionalSignalWaiters.insert(2);
+      context->conditionalSignalSubscriptions = 1;
     else if (reason == 2)
       context->activeComputedObserverWaiterCount = 1;
     else if (reason == 3)
@@ -20254,7 +20260,7 @@ TEST(Scheduler, FanoutKeepsAChangeTheRunningProcessMakesItself) {
     ASSERT_EQ(
         initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
         TALOS_RT_OK);
-    context->nativeConditionalSignalWaiters.insert(2);
+    context->conditionalSignalSubscriptions = 1;
     ASSERT_FALSE(canUseStaticAOTFanout(context));
     auto &owner = context->scheduledProcesses.front();
     for (auto &entry : design.fanout)
@@ -20432,7 +20438,7 @@ TEST(Scheduler, RuntimePublicationWalksFanoutRows) {
     if (computed)
       context->activeComputedObserverWaiterCount = 1;
     else
-      context->nativeConditionalSignalWaiters.insert(2);
+      context->conditionalSignalSubscriptions = 1;
     ASSERT_FALSE(canUseStaticAOTFanout(context));
     ASSERT_TRUE(latch());
     EXPECT_TRUE(owner.signalTriggered);
@@ -20443,7 +20449,7 @@ TEST(Scheduler, RuntimePublicationWalksFanoutRows) {
     ASSERT_EQ(runScheduler(context, {true, true}), TALOS_RT_OK);
     EXPECT_EQ(startedOwnerContinuations, (std::vector<uint32_t>{0, 1}));
     context->activeComputedObserverWaiterCount = 0;
-    context->nativeConditionalSignalWaiters.clear();
+    context->conditionalSignalSubscriptions = 0;
     EXPECT_TRUE(owner.signalSubscriptions.empty());
     uint8_t changed = 1, noEdge = 0;
     EXPECT_TRUE(talos_rt_publish_signal_transition_batch_unlocked(

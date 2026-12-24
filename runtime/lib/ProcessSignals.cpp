@@ -1507,20 +1507,6 @@ void talos_rt_unregister_signal_wait_unlocked(
     return;
   }
   if (waiterToken != 0) {
-    size_t conditional =
-        designWaiter
-            ? context->designConditionalSignalWaiters.erase(waiterToken)
-            : context->nativeConditionalSignalWaiters.erase(waiterToken);
-    // A waiter's event range is recorded only while it is in the set.
-    auto &ranges = context->conditionalEventRanges;
-    for (size_t index = 0; conditional != 0 && index != ranges.size();)
-      if (ranges[index].waiter == waiterToken &&
-          ranges[index].designWaiter == designWaiter) {
-        ranges[index] = ranges.back();
-        ranges.pop_back();
-      } else {
-        ++index;
-      }
     bool *computedRegistered = nullptr;
     if (designWaiter) {
       // Generic computed waits may depend only on events or managed objects.
@@ -1617,6 +1603,8 @@ void talos_rt_unregister_signal_wait_unlocked(
       --context->nativeDynamicSignalSubscriptions;
     if (subscription.target == SignalSubscription::NativeComputedWait)
       --context->nativeComputedSignalSubscriptions;
+    if (subscription.conditional())
+      --context->conditionalSignalSubscriptions;
     for (const SignalSubscriptionBucketSlot &slot : subscription.bucketSlots) {
       auto bucket = context->signalSubscriptionBuckets.find(slot.key);
       if (bucket == context->signalSubscriptionBuckets.end())
@@ -1747,6 +1735,7 @@ bool talos_rt_register_signal_wait_unlocked(
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
     latch->suppressOwnUpdates = false;
     latch->parked = false;
+    latch->conditionWidth = 0;
   }
   if (wait->kind != TALOS_RT_SUSPEND_CHANGE &&
       wait->kind != TALOS_RT_SUSPEND_EDGE)
@@ -1840,26 +1829,9 @@ bool talos_rt_register_signal_wait_unlocked(
                                              waiterToken, designWaiter);
     return false;
   }
-  if (behaviorFlags != TALOS_RT_WAIT_FLAGS_NONE) {
-    if (behaviorFlags == TALOS_RT_WAIT_EDGE_IFF && waiterToken != 0) {
-      TALOS_RT_TRY {
-        if (designWaiter)
-          context->designConditionalSignalWaiters.insert(waiterToken);
-        else
-          context->nativeConditionalSignalWaiters.insert(waiterToken);
-        if (wait->count != 0) {
-          const talos_rt_wait_entry_v1 &event = waitEntries(wait)[0];
-          context->conditionalEventRanges.push_back(
-              {waiterToken, designWaiter, event.stable_id, event.reserved});
-        }
-      }
-      TALOS_RT_CATCH(const std::bad_alloc &) {
-        context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
-        return false;
-      }
-    }
+  const bool conditional = behaviorFlags == TALOS_RT_WAIT_EDGE_IFF;
+  if (behaviorFlags != TALOS_RT_WAIT_FLAGS_NONE && !conditional)
     return true;
-  }
   bool suppressActiveSelf =
       (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
   TALOS_RT_TRY {
@@ -1874,9 +1846,16 @@ bool talos_rt_register_signal_wait_unlocked(
   latch->suppressOwnUpdates =
       (wait->flags & TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES) != 0;
   const talos_rt_wait_entry_v1 *entries = waitEntries(wait);
+  if (conditional && (wait->count != 2 || entries[1].reserved == 0)) {
+    context->schedulerStatus = TALOS_RT_INVALID_FRAME;
+    return false;
+  }
+  // The condition of an `iff` is no event: a change of it wakes nobody (IEEE
+  // 1800-2023 9.4.2.3).
+  const uint32_t events = conditional ? 1 : wait->count;
   TALOS_RT_TRY {
     subscriptions.reserve(wait->count);
-    for (uint32_t index = 0; index != wait->count; ++index) {
+    for (uint32_t index = 0; index != events; ++index) {
       if (entries[index].reserved == TALOS_RT_WAIT_WIDTH_MANAGED) {
         if (entries[index].edge != TALOS_RT_WAIT_EDGE_CHANGE ||
             !appendManagedSubscriptionUnlocked(
@@ -1908,6 +1887,15 @@ bool talos_rt_register_signal_wait_unlocked(
                                                  waiterToken, designWaiter);
         return false;
       }
+    }
+    if (conditional) {
+      // The subscriptions become conditional with their latch, so a wait that
+      // is given up above has none to take back.
+      for (const auto &subscription : subscriptions)
+        context->conditionalSignalSubscriptions += subscription != nullptr;
+      latch->conditionID = entries[1].stable_id;
+      latch->conditionWidth = entries[1].reserved;
+      subscriptions.emplace_back(nullptr);
     }
     return true;
   }
@@ -2037,6 +2025,9 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
            context->updatingLogicalProcessToken == logicalToken))
         continue;
     }
+    if (subscription->conditional() &&
+        !talos_rt_iff_condition_true_unlocked(context, *subscription->latch))
+      continue;
     subscription->latch->triggered = true;
     TALOS_RT_TRY {
       auto &candidates =
@@ -2157,6 +2148,7 @@ bool talos_rt_register_computed_signal_wait_unlocked(
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
     latch->suppressOwnUpdates = false;
     latch->parked = false;
+    latch->conditionWidth = 0;
     const auto *dependencies =
         reinterpret_cast<const talos_rt_computed_dependency_v1 *>(
             reinterpret_cast<const uint8_t *>(wait) +
@@ -2263,141 +2255,17 @@ bool talos_rt_read_signal_bit_unlocked(const talos_rt_context *context,
 }
 
 bool talos_rt_iff_condition_true_unlocked(const talos_rt_context *context,
-                                          const talos_rt_wait_entry_v1 &entry) {
-  for (uint64_t index = 0; index != entry.reserved; ++index) {
+                                          const SignalWaitLatch &latch) {
+  for (uint64_t index = 0; index != latch.conditionWidth; ++index) {
     bool value = false;
     bool unknown = false;
-    uint64_t indexed = index <= uint64_t{INT64_MAX}
-                           ? talos_rt_stable_handle_offset(
-                                 entry.stable_id, static_cast<int64_t>(index))
-                           : UINT64_MAX;
-    auto snapshot = indexed == UINT64_MAX
-                        ? context->signalValueSnapshots.end()
-                        : context->signalValueSnapshots.find(indexed);
-    if (snapshot != context->signalValueSnapshots.end()) {
-      value = snapshot->second.value;
-      unknown = snapshot->second.unknown;
-    } else if (!talos_rt_read_signal_bit_unlocked(context, entry.stable_id,
-                                                  index, value, unknown)) {
+    if (!talos_rt_read_signal_bit_unlocked(context, latch.conditionID, index,
+                                           value, unknown))
       return false;
-    }
     if (value && !unknown)
       return true;
   }
   return false;
-}
-
-bool talos_rt_conditional_event_relevant(const talos_rt_context *context,
-                                         uint64_t bitOffset,
-                                         uint64_t bitWidth) {
-  for (const auto &range : context->conditionalEventRanges)
-    if (rangesOverlap(range.stableID, range.width, bitOffset, bitWidth))
-      return true;
-  return false;
-}
-
-namespace {
-
-bool latchConditionalSignalWaitersImpl(talos_rt_context *context,
-                                       uint64_t bitOffset, uint32_t edges) {
-  if (!talos_rt_has_conditional_signal_waiters(context) ||
-      !talos_rt_conditional_event_relevant(context, bitOffset, 1))
-    return true;
-  auto levelTrue = [&](const talos_rt_wait_entry_v1 &entry) {
-    return talos_rt_iff_condition_true_unlocked(context, entry);
-  };
-  auto consider = [&](const talos_rt_wait_record_v1 *wait, uint32_t suspendKind,
-                      uint64_t logicalToken, bool &latched) {
-    if (!wait || latched || wait->version != TALOS_RT_VERSION ||
-        wait->kind != suspendKind)
-      return;
-    if ((wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0 &&
-        context->activeLogicalProcessToken == logicalToken)
-      return;
-    const talos_rt_wait_entry_v1 *entries = waitEntries(wait);
-    uint32_t behaviorFlags = wait->flags & ~TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
-    if (behaviorFlags != TALOS_RT_WAIT_EDGE_IFF || wait->count != 2 ||
-        !rangesOverlap(entries[0].stable_id, entries[0].reserved, bitOffset,
-                       1) ||
-        !signalEdgeMatches(entries[0].edge, edges))
-      return;
-    latched = levelTrue(entries[1]);
-  };
-
-  for (uint64_t token : context->nativeConditionalSignalWaiters) {
-    auto indexed = context->scheduledProcessIndices.find(token);
-    if (indexed == context->scheduledProcessIndices.end() ||
-        indexed->second >= context->scheduledProcesses.size())
-      continue;
-    ScheduledProcess &process = context->scheduledProcesses[indexed->second];
-    if (process.token == token && process.instance && process.started) {
-      bool wasTriggered = process.signalTriggered;
-      consider(currentWait(process), process.suspendKind,
-               kNativeLogicalProcessTag | token, process.signalTriggered);
-      if (!wasTriggered && process.signalTriggered) {
-        TALOS_RT_TRY { context->nativePollCandidates.insert(token); }
-        TALOS_RT_CATCH(const std::bad_alloc &) {
-          context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
-          return false;
-        }
-        if (++context->schedulerSelectionGeneration == 0)
-          context->schedulerSelectionGeneration = 1;
-      }
-    }
-  }
-  for (uint64_t id : context->designConditionalSignalWaiters) {
-    auto indexed = context->scheduledDesignTaskIndices.find(id);
-    if (indexed == context->scheduledDesignTaskIndices.end() ||
-        indexed->second >= context->scheduledDesignTasks.size())
-      continue;
-    ScheduledDesignTask &task = context->scheduledDesignTasks[indexed->second];
-    const talos_rt_wait_record_v1 *wait = nullptr;
-    if (task.id == id && task.started && !task.terminated &&
-        task.waitSize >= sizeof(talos_rt_wait_record_v1) &&
-        task.waitOffset <= task.frame.size() &&
-        task.waitSize <= task.frame.size() - task.waitOffset)
-      wait = reinterpret_cast<const talos_rt_wait_record_v1 *>(
-          task.frame.data() + task.waitOffset);
-    bool wasTriggered = task.signalTriggered;
-    consider(wait, task.suspendKind, id, task.signalTriggered);
-    if (!wasTriggered && task.signalTriggered) {
-      TALOS_RT_TRY { context->designPollCandidates.insert(id); }
-      TALOS_RT_CATCH(const std::bad_alloc &) {
-        context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
-        return false;
-      }
-      if (++context->schedulerSelectionGeneration == 0)
-        context->schedulerSelectionGeneration = 1;
-    }
-  }
-  return true;
-}
-
-} // namespace
-
-bool talos_rt_latch_conditional_signal_waiters_unlocked(
-    talos_rt_context *context, uint64_t stableID, uint32_t edges) {
-  return context && latchConditionalSignalWaitersImpl(context, stableID, edges);
-}
-
-bool talos_rt_latch_conditional_signal_range_unlocked(talos_rt_context *context,
-                                                      uint64_t stableID,
-                                                      uint64_t bitWidth,
-                                                      uint32_t edges) {
-  if (!context)
-    return false;
-  if (!talos_rt_has_conditional_signal_waiters(context))
-    return true;
-  for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-    if (bit > static_cast<uint64_t>(INT64_MAX))
-      break;
-    uint64_t handle =
-        talos_rt_stable_handle_offset(stableID, static_cast<int64_t>(bit));
-    if (handle != UINT64_MAX &&
-        !latchConditionalSignalWaitersImpl(context, handle, edges))
-      return false;
-  }
-  return true;
 }
 
 bool talos_rt_append_signal_event_unlocked(talos_rt_context *context,
@@ -2448,11 +2316,8 @@ bool talos_rt_append_signal_event_unlocked(talos_rt_context *context,
                                                      edges, &sequence))
       return false;
   }
-  if (talos_rt_has_conditional_signal_waiters(context))
+  if (talos_rt_keeps_signal_snapshots(context))
     context->signalValueSnapshots[bitOffset] = {sequence, newValue, newUnknown};
-  if (!talos_rt_latch_conditional_signal_waiters_unlocked(context, bitOffset,
-                                                          edges))
-    return false;
   if (evaluateComputedObservers &&
       !talos_rt_notify_observer_signal_unlocked(context, bitOffset, 1))
     return false;

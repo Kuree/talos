@@ -13,6 +13,7 @@
 #include "GeneratedNBAStorage.h"
 #include "NativeWriterScope.h"
 #include "ProcessContext.h"
+#include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 
 #include <algorithm>
@@ -121,8 +122,7 @@ inline bool cleanCalendarOwnsFanout(const talos_rt_context *context) {
         !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS) ||
         context->vpiObservationDemand || context->exactEvents ||
         context->overridesActive() ||
-        !context->nativeConditionalSignalWaiters.empty() ||
-        !context->designConditionalSignalWaiters.empty())
+        context->conditionalSignalSubscriptions != 0)
       return false;
   }
   return !context->nativeScheduleStopAtCleanBoundary &&
@@ -483,8 +483,40 @@ talos_rt_status admitSchedulerRegionUnlocked(talos_rt_context *context,
                                              uint32_t region, bool &retry);
 talos_rt_status nextSchedulerCohortUnlocked(talos_rt_context *context,
                                             uint32_t region);
-bool hasSameDirectSignalWait(const ScheduledProcess &scheduled,
-                             const talos_rt_wait_record_v1 *wait);
+inline __attribute__((always_inline)) bool
+hasSameDirectSignalWait(const ScheduledProcess &scheduled,
+                        const talos_rt_wait_record_v1 *wait) {
+  if (!wait || !scheduled.signalLatch ||
+      scheduled.signalSubscriptions.size() != wait->count)
+    return false;
+  const bool conditional = (wait->flags & TALOS_RT_WAIT_EDGE_IFF) != 0;
+  const talos_rt_wait_entry_v1 *entries = talos::process::waitEntries(wait);
+  bool suppressActiveSelf =
+      (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
+  // The second entry of an `iff` wait is its condition.
+  if (scheduled.signalLatch->conditionWidth !=
+          (conditional ? entries[1].reserved : 0) ||
+      (conditional &&
+       scheduled.signalLatch->conditionID != entries[1].stable_id))
+    return false;
+  const uint32_t events = conditional ? 1 : wait->count;
+  for (uint32_t index = 0; index != events; ++index) {
+    const SignalSubscription *subscription =
+        scheduled.signalSubscriptions[index].get();
+    if (entries[index].stable_id == UINT64_MAX) {
+      if (subscription)
+        return false;
+      continue;
+    }
+    if (!subscription || subscription->stableID != entries[index].stable_id ||
+        subscription->bitWidth != entries[index].reserved ||
+        subscription->edge != entries[index].edge ||
+        subscription->suppressActiveSelf != suppressActiveSelf ||
+        subscription->target != SignalSubscription::NativeDirectWait)
+      return false;
+  }
+  return true;
+}
 /// Ends a process's signal wait as it suspends on a delay. Plain source event
 /// control subscriptions stay registered but disarmed for the next identical
 /// event control to re-arm; any other registration is removed.

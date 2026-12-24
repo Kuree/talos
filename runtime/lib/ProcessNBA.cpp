@@ -4932,7 +4932,7 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
         return context->schedulerStatus;
       talos_rt_invalidate_signal_snapshots_unlocked(context, rootHandle,
                                                     root.bit_width);
-      if (talos_rt_has_conditional_signal_waiters(context)) {
+      if (talos_rt_keeps_signal_snapshots(context)) {
         for (uint64_t bit = 0; bit != root.bit_width; ++bit) {
           uint64_t mask = uint64_t{1} << (bit % 64);
           if ((accumulator.changed[bit / 64] & mask) == 0)
@@ -4942,14 +4942,6 @@ talos_rt_status commitStaticNBARootUnlocked(talos_rt_context *context,
           context->signalValueSnapshots[eventHandle] = {
               sequence, (accumulator.value[bit / 64] & mask) != 0,
               (accumulator.unknown[bit / 64] & mask) != 0};
-          uint32_t edges = TALOS_RT_SIGNAL_CHANGE;
-          if ((accumulator.posedge[bit / 64] & mask) != 0)
-            edges |= TALOS_RT_SIGNAL_POSEDGE;
-          if ((accumulator.negedge[bit / 64] & mask) != 0)
-            edges |= TALOS_RT_SIGNAL_NEGEDGE;
-          if (!talos_rt_latch_conditional_signal_waiters_unlocked(
-                  context, eventHandle, edges))
-            return context->schedulerStatus;
         }
       }
       if (!talos_rt_notify_observer_signal_unlocked(context, rootHandle,

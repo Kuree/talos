@@ -169,6 +169,10 @@ struct SignalWaitLatch {
   // Its subscriptions are parked through a delay of the process
   // (talos_rt_park_signal_wait_unlocked) until an identical wait re-arms them.
   bool parked = false;
+  // The value that an `iff` wait tests when its event happens. Width zero: the
+  // wait has no condition.
+  uint64_t conditionID = UINT64_MAX;
+  uint64_t conditionWidth = 0;
 };
 
 struct SignalSubscription;
@@ -1599,6 +1603,9 @@ struct SignalSubscription {
   bool parked = false;
   SignalWaitLatch *latch = nullptr;
   std::vector<SignalSubscriptionBucketSlot> bucketSlots;
+
+  // Of an `iff` wait: the event counts only while the latch's condition holds.
+  bool conditional() const { return latch && latch->conditionWidth != 0; }
 };
 
 static_assert(sizeof(void *) != 8 || sizeof(SignalSubscription) == 72,
@@ -3353,17 +3360,8 @@ struct talos_rt_context {
   uint64_t activeComputedObserverWaiterCount = 0;
   std::vector<uint64_t> pendingNativeComputedWaiters;
   std::vector<uint64_t> pendingDesignComputedWaiters;
-  std::unordered_set<uint64_t> nativeConditionalSignalWaiters;
-  std::unordered_set<uint64_t> designConditionalSignalWaiters;
-  // The event operand of each conditional waiter above (the first wait entry
-  // of an `iff` wait). A published bit outside all of them cannot
-  // latch any conditional waiter (two-tier B2 S6).
-  struct ConditionalEventRange {
-    uint64_t waiter = 0;
-    bool designWaiter = false;
-    uint64_t stableID = 0, width = 0;
-  };
-  std::vector<ConditionalEventRange> conditionalEventRanges;
+  // Subscriptions of `iff` waits (SignalSubscription::conditional()).
+  uint64_t conditionalSignalSubscriptions = 0;
   uint64_t schedulerSelectionGeneration = 1;
   bool signalDiagnosticsEnabled = false;
   // Present only under --debug-check-wakeups.
@@ -4618,11 +4616,6 @@ inline bool talos_rt_unstarted_actor_pending(talos_rt_context *context,
          talos_rt_unstarted_actor_region(context, phase) != UINT32_MAX;
 }
 
-/// Whether a publication of [bitOffset, bitOffset + bitWidth) touches the
-/// event operand of some `iff` waiter; only then can it latch one
-/// (two-tier B2 S6). Each waiter's latch also tests this overlap itself.
-bool talos_rt_conditional_event_relevant(const talos_rt_context *context,
-                                         uint64_t bitOffset, uint64_t bitWidth);
 /// Whether no runtime consumer can observe a value change of the static
 /// object `stableID` names: nothing subscribes to it (the counting filter has
 /// false positives, never false negatives) and no publication-time side
@@ -4633,23 +4626,18 @@ bool talos_rt_conditional_event_relevant(const talos_rt_context *context,
 bool talos_rt_transition_unconsumed_unlocked(const talos_rt_context *context,
                                              uint64_t stableID);
 
-/// Whether `waiter` holds a registered conditional (`iff`) wait. Such
-/// a wait registers no signal subscription, so ending it must check this as
-/// well as the subscriptions, or the waiter stays registered for good.
-inline bool
-talos_rt_conditional_waiter_registered(const talos_rt_context *context,
-                                       uint64_t waiter, bool designWaiter) {
-  const auto &waiters = designWaiter ? context->designConditionalSignalWaiters
-                                     : context->nativeConditionalSignalWaiters;
-  return !waiters.empty() && waiters.count(waiter) != 0;
+/// Whether a clock set with a condition reads values as they were published.
+inline __attribute__((always_inline)) bool
+talos_rt_keeps_signal_snapshots(const talos_rt_context *context) {
+  return context->clockOccurrences &&
+         context->clockOccurrences->conditionalWaitCount != 0;
 }
 
-inline bool
+/// Whether some wait reads the value of a condition when its event happens.
+inline __attribute__((always_inline)) bool
 talos_rt_has_conditional_signal_waiters(const talos_rt_context *context) {
-  return context && (!context->nativeConditionalSignalWaiters.empty() ||
-                     !context->designConditionalSignalWaiters.empty() ||
-                     (context->clockOccurrences &&
-                      context->clockOccurrences->conditionalWaitCount != 0));
+  return context && (context->conditionalSignalSubscriptions != 0 ||
+                     talos_rt_keeps_signal_snapshots(context));
 }
 
 inline bool talos_rt_is_clock_occurrence_wait_flags(uint32_t flags) {
@@ -4687,8 +4675,7 @@ talos_rt_design_signal_wait_blocked(const ScheduledDesignTask &task) {
       task.waitSize <= task.frame.size() - task.waitOffset) {
     const auto *wait = reinterpret_cast<const talos_rt_wait_record_v1 *>(
         task.frame.data() + task.waitOffset);
-    if (wait->flags == TALOS_RT_WAIT_EDGE_IFF ||
-        talos_rt_is_clock_occurrence_wait_flags(wait->flags))
+    if (talos_rt_is_clock_occurrence_wait_flags(wait->flags))
       return true;
   }
   return !task.signalSubscriptions.empty() && task.signalLatch &&
@@ -5296,10 +5283,9 @@ inline talos_rt_status talos_rt_end_programs_if_any(talos_rt_context *context) {
              : TALOS_RT_OK;
 }
 
-/// Whether every-bit-known truth holds for any bit of the condition of an
-/// `iff` wait, reading through the current publication snapshot.
+/// Whether some bit of the condition of an `iff` wait is a known one now.
 bool talos_rt_iff_condition_true_unlocked(const talos_rt_context *context,
-                                          const talos_rt_wait_entry_v1 &entry);
+                                          const SignalWaitLatch &latch);
 /// Records that logical process `logical` waits for the clocking block event of
 /// a clocking event that has occurred.
 void talos_rt_note_block_event_waiter_unlocked(talos_rt_context *context,
@@ -5677,12 +5663,6 @@ bool talos_rt_publish_native_signal_transition_unlocked(
 bool talos_rt_read_clock_condition_publication_bit_unlocked(
     const talos_rt_context *context, uint64_t stableID, uint64_t bit,
     bool &value, bool &unknown);
-bool talos_rt_latch_conditional_signal_waiters_unlocked(
-    talos_rt_context *context, uint64_t stableID, uint32_t edges);
-bool talos_rt_latch_conditional_signal_range_unlocked(talos_rt_context *context,
-                                                      uint64_t stableID,
-                                                      uint64_t bitWidth,
-                                                      uint32_t edges);
 bool talos_rt_register_signal_wait_unlocked(
     talos_rt_context *context, const talos_rt_wait_record_v1 *wait,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions,

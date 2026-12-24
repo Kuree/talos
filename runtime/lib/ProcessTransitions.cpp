@@ -1527,6 +1527,11 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       }
       if (!matches(*subscription))
         continue;
+      // IEEE 1800-2023 9.4.2.3: the condition of an `iff` is evaluated when
+      // the event happens. The publisher has stored the change already.
+      if (subscription->conditional() &&
+          !talos_rt_iff_condition_true_unlocked(context, *subscription->latch))
+        continue;
       if (subscription->target == SignalSubscription::NativeDirectWait &&
           !subscription->outsideStaticFanout && subscription->latch &&
           !subscription->latch->triggered && context->nativeSchedulePlan &&
@@ -2634,9 +2639,6 @@ extern "C" void talos_rt_v1_scheduler_signal(talos_rt_context *context,
     if (!talos_rt_publish_signal_occurrence_unlocked(context, bitOffset,
                                                      bitWidth, edges))
       return;
-    if (!talos_rt_latch_conditional_signal_range_unlocked(context, bitOffset,
-                                                          bitWidth, edges))
-      return;
     if (++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;
   }
@@ -3347,7 +3349,7 @@ bool publishCommittedSignalTransitionUnlocked(
           oldValue, oldUnknown, newValue, newUnknown))
     return false;
   talos_rt_invalidate_signal_snapshots_unlocked(context, bitOffset, bitWidth);
-  if (talos_rt_has_conditional_signal_waiters(context)) {
+  if (talos_rt_keeps_signal_snapshots(context)) {
     for (uint64_t bit = 0; bit != bitWidth; ++bit) {
       if (!byteBit(changed, bit) || bit > static_cast<uint64_t>(INT64_MAX))
         continue;
@@ -3358,24 +3360,6 @@ bool publishCommittedSignalTransitionUnlocked(
       context->signalValueSnapshots[eventHandle] = {
           sequence, byteBit(newValue, bit),
           newUnknown && byteBit(newUnknown, bit)};
-    }
-    bool latchable =
-        talos_rt_conditional_event_relevant(context, bitOffset, bitWidth);
-    for (uint64_t bit = 0; latchable && bit != bitWidth; ++bit) {
-      if (!byteBit(changed, bit) || bit > static_cast<uint64_t>(INT64_MAX))
-        continue;
-      uint64_t eventHandle =
-          nativeHandleOffset(bitOffset, static_cast<int64_t>(bit));
-      if (eventHandle == UINT64_MAX)
-        continue;
-      uint32_t edges = TALOS_RT_SIGNAL_CHANGE;
-      if (byteBit(posedge, bit))
-        edges |= TALOS_RT_SIGNAL_POSEDGE;
-      if (byteBit(negedge, bit))
-        edges |= TALOS_RT_SIGNAL_NEGEDGE;
-      if (!talos_rt_latch_conditional_signal_waiters_unlocked(
-              context, eventHandle, edges))
-        return false;
     }
   }
   bool previousCanonicalPlane = context->observerForcesCanonicalPlane;
@@ -4315,8 +4299,8 @@ static bool publishPeriodicDirectWaits(talos_rt_context *context,
   for (size_t index = 0; index < bucket.size(); ++index) {
     const auto *sub = bucket[index].subscription;
     if (!sub || sub->target != SignalSubscription::NativeDirectWait ||
-        !sub->latch || sub->stableID != handle || sub->bitWidth != 1 ||
-        sub->edge > TALOS_RT_WAIT_EDGE_BOTH)
+        !sub->latch || sub->conditional() || sub->stableID != handle ||
+        sub->bitWidth != 1 || sub->edge > TALOS_RT_WAIT_EDGE_BOTH)
       return false;
     if (!sub->latch->armed || sub->latch->triggered ||
         (sub->edge == TALOS_RT_WAIT_EDGE_POSEDGE && !newValue) ||
@@ -4984,9 +4968,6 @@ extern "C" void talos_rt_v1_scheduler_real_transition(talos_rt_context *context,
             context, bitOffset, bitWidth, TALOS_RT_SIGNAL_CHANGE))
       return;
     talos_rt_invalidate_signal_snapshots_unlocked(context, bitOffset, bitWidth);
-    if (!talos_rt_latch_conditional_signal_range_unlocked(
-            context, bitOffset, bitWidth, TALOS_RT_SIGNAL_CHANGE))
-      return;
     if (!talos_rt_notify_observer_signal_unlocked(context, bitOffset, bitWidth))
       return;
     if (++context->schedulerEpoch == 0)

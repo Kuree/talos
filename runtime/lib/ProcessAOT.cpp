@@ -61,8 +61,7 @@ static uint32_t fanoutRoute(const talos_rt_static_fanout_entry &entry) {
 bool nativeStaticSpecializationEnvironmentClean(
     const talos_rt_context *context) {
   if (!context || !context->scheduledDesignTasks.empty() ||
-      !context->nativeConditionalSignalWaiters.empty() ||
-      !context->designConditionalSignalWaiters.empty())
+      context->conditionalSignalSubscriptions != 0)
     return false;
   if (!context->activeComputedObserverWaiterCount &&
       !context->nativeDynamicSignalSubscriptions)
@@ -94,8 +93,7 @@ static bool nativeFanoutEnvironmentClean(const talos_rt_context *context) {
          context->scheduledDesignTasks.empty() &&
          context->nativeDynamicSignalSubscriptions ==
              context->nativeComputedSignalSubscriptions &&
-         context->nativeConditionalSignalWaiters.empty() &&
-         context->designConditionalSignalWaiters.empty();
+         context->conditionalSignalSubscriptions == 0;
 }
 
 bool nativeAOTUpdatesReconciled(const talos_rt_context *context) {
@@ -117,8 +115,7 @@ bool nativeAOTTransientBoundaryClean(const talos_rt_context *context) {
 bool nativePeriodicAOTEnvironmentClean(const talos_rt_context *context) {
   if (!nativeAOTTransientBoundaryClean(context) ||
       context->programFinishPending ||
-      !context->nativeConditionalSignalWaiters.empty() ||
-      !context->designConditionalSignalWaiters.empty())
+      context->conditionalSignalSubscriptions != 0)
     return false;
   if (!context->activeComputedObserverWaiterCount)
     return true;
@@ -1818,9 +1815,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         scheduled.callers.pop_back();
         scheduled.callerDepths.pop_back();
         if (!scheduled.signalSubscriptions.empty() ||
-            scheduled.computedObserverWaitRegistered ||
-            talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                   false))
+            scheduled.computedObserverWaitRegistered)
           talos_rt_unregister_signal_wait_unlocked(
               context, scheduled.signalSubscriptions, scheduled.token, false);
         updateScheduledProcessInstance(context, scheduled, caller);
@@ -1941,9 +1936,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         // runtime owns, needs its subscription (IEEE 1800-2023 9.4.2).
         if (ownsStaticSignalWait(action.continuation)) {
           if (!scheduled.signalSubscriptions.empty() ||
-              scheduled.computedObserverWaitRegistered ||
-              talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                     false))
+              scheduled.computedObserverWaitRegistered)
             talos_rt_unregister_signal_wait_unlocked(
                 context, scheduled.signalSubscriptions, scheduled.token, false);
           scheduled.signalLatch.reset();
@@ -1976,9 +1969,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
     }
     case TALOS_RT_FRAGMENT_CONTINUE:
       if (!scheduled.signalSubscriptions.empty() ||
-          scheduled.computedObserverWaitRegistered ||
-          talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                 false))
+          scheduled.computedObserverWaitRegistered)
         talos_rt_unregister_signal_wait_unlocked(
             context, scheduled.signalSubscriptions, scheduled.token, false);
       scheduled.suspendKind = TALOS_RT_SUSPEND_NONE;
@@ -1991,9 +1982,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
       break;
     case TALOS_RT_FRAGMENT_PROCESS_SUSPEND:
       if (!scheduled.signalSubscriptions.empty() ||
-          scheduled.computedObserverWaitRegistered ||
-          talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                 false))
+          scheduled.computedObserverWaitRegistered)
         talos_rt_unregister_signal_wait_unlocked(
             context, scheduled.signalSubscriptions, scheduled.token, false);
       scheduled.suspendKind = TALOS_RT_SUSPEND_NONE;
@@ -2022,9 +2011,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
       scheduled.callers.reserve(scheduled.callers.size() + 1);
       scheduled.callerDepths.reserve(scheduled.callerDepths.size() + 1);
       if (!scheduled.signalSubscriptions.empty() ||
-          scheduled.computedObserverWaitRegistered ||
-          talos_rt_conditional_waiter_registered(context, scheduled.token,
-                                                 false))
+          scheduled.computedObserverWaitRegistered)
         talos_rt_unregister_signal_wait_unlocked(
             context, scheduled.signalSubscriptions, scheduled.token, false);
       status = suspendNativeAOTTaskCallerUnlocked(context, scheduled);
