@@ -1005,7 +1005,6 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           if (isa<sim::SimSuspendObserveOp>(operation) && postponedMonitor)
             return;
           if (isa<sim::SimSuspendClockSetOp, sim::SimSuspendObserveOp,
-                  sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp,
                   sim::SimCovergroupClockEventRegisterOp,
                   sim::SimEventSnapshotRegisterOp>(operation))
             conditionalWait = conditionalWait ? conditionalWait : operation;
@@ -1077,8 +1076,10 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       // Every runtime-owned input still requires publication, including
       // inputs of actors with no slot in the generated plan.
       for (schedule::ComputeEffectAttr effect : watches) {
-        // The runtime wakes the process itself where an object changes.
-        if (effect.getResource() == schedule::ComputeResourceKind::Object)
+        // The runtime wakes the process itself where an object changes or a
+        // named event is triggered, which generated code asks it to do, too.
+        if (effect.getResource() == schedule::ComputeResourceKind::Object ||
+            effect.getTrigger() == schedule::ComputeTriggerKind::Event)
           continue;
         if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
             effect.getDynamic() || effect.getDeferred() ||

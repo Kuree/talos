@@ -49,8 +49,8 @@ bool isDesignWide(const FallbackRecord &record) {
 /// yet.
 llvm::StringRef describeReason(llvm::StringRef reason) {
   return llvm::StringSwitch<llvm::StringRef>(reason)
-      .Case("conditional-wait",
-            "waits for a condition, a named event or an event with iff")
+      .Case("conditional-wait", "waits for a condition, an event with iff or a "
+                                "list with a named event and a signal")
       .Case("dynamic-wait",
             "waits for a signal that is only known during the simulation")
       .Case("runtime-process-wait",
