@@ -1271,9 +1271,12 @@ static bool hasFanoutWindow(const talos_rt_context *context,
 constexpr uint64_t kFanoutBlock = 8;
 // A row that spans more buckets than this gets its object the block index.
 constexpr uint64_t kFanoutWideRow = 8;
+// So few rows are tested one by one also if the object has a block index.
+constexpr uint64_t kFanoutShortWalk = 2 * kFanoutBlock;
 
 // The rows of an indexed object that bits [low, high) can overlap. If the
-// object has a block index, the walk asks nextFanoutRow for each of them.
+// object has a block index, a long walk leaves out the rows below the change
+// with nextFanoutRow.
 static std::pair<uint64_t, uint64_t>
 fanoutWindowRows(const talos_rt_context *context, uint32_t staticID,
                  uint64_t low, uint64_t high) {
@@ -1335,8 +1338,9 @@ static bool loopRunsCopy(const talos_rt_context *context, bool ownEdge,
 // are visited, before any observer runs.
 static bool isPreparedClockEdge(const talos_rt_context *context,
                                 uint64_t stableID, uint64_t wakeHandle) {
-  return stableID != UINT64_MAX && wakeHandle == stableID &&
-         context->nativePeriodicPublicationHandle == stableID;
+  // The first test fails for nearly every publication.
+  return context->nativePeriodicPublicationHandle == stableID &&
+         wakeHandle == stableID && stableID != UINT64_MAX;
 }
 
 // Wake the waits of the installed plan that a change of `stableID` matches,
@@ -1366,7 +1370,8 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
   if (hasFanoutWindow(context, id) && high <= UINT64_MAX) {
     std::tie(first, last) = fanoutWindowRows(
         context, id, std::max<int64_t>(low, 0), static_cast<uint64_t>(high));
-    if (!context->nativeFanoutWindows[id].blockEnds.empty())
+    if (last - first > kFanoutShortWalk &&
+        !context->nativeFanoutWindows[id].blockEnds.empty())
       blocks = &context->nativeFanoutWindows[id];
   }
   if (first == last)
@@ -1377,17 +1382,18 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
   const bool ownEdge =
       isPreparedClockEdge(context, stableID, directWoken ? stableID : 0);
   for (uint64_t index = first; index != last; ++index) {
-    if (blocks && (index = nextFanoutRow(context, *blocks, id, index, last,
-                                         std::max<int64_t>(low, 0))) == last)
-      break;
     ++context->signalDiagnostics.runtimeFanoutRows;
     const auto &entry = entries[index];
     const bool direct =
         (entry.reserved & TALOS_RT_FANOUT_ROUTE_MASK) == TALOS_RT_FANOUT_DIRECT;
     if ((direct && directWoken) ||
-        static_cast<__int128>(entry.low_bit) + entry.bit_width <= low ||
         high <= entry.low_bit)
       continue;
+    if (static_cast<__int128>(entry.low_bit) + entry.bit_width <= low) {
+      if (blocks)
+        index = nextFanoutRow(context, *blocks, id, index + 1, last, low) - 1;
+      continue;
+    }
     auto *actor = context->nativeScheduleActors[entry.actor_slot];
     size_t position = context->nativeScheduleActorIndices[entry.actor_slot];
     if (!actor || position >= context->scheduledProcesses.size())
@@ -2260,7 +2266,8 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
         return true;
       std::tie(lo, hi) = fanoutWindowRows(context, staticID, publishedLow + low,
                                           publishedLow + high);
-      if (!context->nativeFanoutWindows[staticID].blockEnds.empty()) {
+      if (hi - lo > kFanoutShortWalk &&
+          !context->nativeFanoutWindows[staticID].blockEnds.empty()) {
         blocks = &context->nativeFanoutWindows[staticID];
         blockLow = publishedLow + low;
       }
@@ -2302,10 +2309,6 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
                                            context->nativeGeneratedWakeHandle);
   bool published = false;
   for (uint64_t position = lo; position != hi; ++position) {
-    if constexpr (!ProjectedClock && !ProjectedSignal)
-      if (blocks && (position = nextFanoutRow(context, *blocks, staticID,
-                                              position, hi, blockLow)) == hi)
-        break;
     const auto *entry =
         begin + ((ProjectedClock || ProjectedSignal)
                      ? context->nativeScheduleRuntimeFanoutIndices[position]
@@ -2313,8 +2316,14 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
     uint64_t overlapLow = std::max(publishedLow, entry->low_bit);
     uint64_t overlapHigh =
         std::min(publishedEnd, entry->low_bit + entry->bit_width);
-    if (overlapLow >= overlapHigh)
+    if (overlapLow >= overlapHigh) {
+      if constexpr (!ProjectedClock && !ProjectedSignal)
+        if (blocks)
+          position = nextFanoutRow(context, *blocks, staticID, position + 1, hi,
+                                   blockLow) -
+                     1;
       continue;
+    }
     ++context->signalDiagnostics.aotFanoutEntries;
     if constexpr (ProjectedClock)
       if (!(projectedEdges & (1u << entry->edge)))
