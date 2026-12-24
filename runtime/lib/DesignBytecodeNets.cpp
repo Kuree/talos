@@ -1612,13 +1612,14 @@ static bool resolveNetRootsFromDrivers(
           net->propagationDelays.empty()
               ? noDelay
               : net->propagationDelays[destination - net->valueOffset];
-      // Release reveals the driver immediately (LRM 16495-16497). Remote
-      // switch nodes and charge decay still have their own delays. The root
-      // initializer sets the values that nets start with.
-      if (delays && !rootInitializing &&
-          !(releasedRoots && resolution != 9 &&
-            std::binary_search(releasedRoots->begin(), releasedRoots->end(),
-                               root))) {
+      // Release reveals the drivers immediately (IEEE 1800-2023 10.6.2), also
+      // of a trireg that one drives. Remote switch nodes and charge decay still
+      // have their own delays. The root initializer sets the values that nets
+      // start with.
+      bool revealed = releasedRoots && !(resolution == 9 && resolvedZ) &&
+                      std::binary_search(releasedRoots->begin(),
+                                         releasedRoots->end(), root);
+      if (delays && !rootInitializing && !revealed) {
         const auto *dynamic = cache.dynamicDelays.get();
         const auto *evaluator = dynamic ? dynamic->forRoot(root) : nullptr;
         if (resolution == 9 && resolvedZ) {
