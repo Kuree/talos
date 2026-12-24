@@ -4689,10 +4689,17 @@ deoptimizeNativeSchedule:
            actor.action.suspend_kind == TALOS_RT_SUSPEND_EDGE);
       if (!actor.ready && directSignalWait &&
           scheduled.signalSubscriptions.empty()) {
+        // The process keeps its wait, and so the place where it resumes, which
+        // the action does not say: `@(edge) #0` in the Inactive region, or
+        // after Observed, where it is already listed (IEEE 1800-2023 4.4.2).
+        const uint32_t region = scheduled.queuedRegion;
+        const ObservedResumption observed = scheduled.observedResumption;
         status =
             adoptScheduledSuspendUnlocked(context, scheduled, actor.action);
         if (status != TALOS_RT_OK)
           return status;
+        scheduled.queuedRegion = region;
+        scheduled.observedResumption = observed;
       }
     }
     context->nativeScheduleDeoptRequested.store(false,

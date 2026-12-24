@@ -20453,6 +20453,45 @@ TEST(Scheduler, WakeupCheckAcceptsWaitsOfGeneratedCode) {
             std::string::npos);
 }
 
+TEST(Scheduler, LeavingThePlanKeepsWhereAWaitResumes) {
+  // The owner waits as `@(edge) #0` does, which resumes in the Inactive region,
+  // after all Active work of the slot, or as a wait for a clocking block, which
+  // resumes after the Observed region (IEEE 1800-2023 4.4.2.3, 14.13). It has
+  // no subscription while the plan wakes it, and gets one when the plan ends.
+  for (bool postObserved : {false, true}) {
+    SCOPED_TRACE(postObserved);
+    YieldTestDesign design(/*timeZero=*/false);
+    ASSERT_EQ(design.status, TALOS_RT_OK);
+    auto *context = design.context;
+    auto owner = [&]() -> ScheduledProcess & {
+      return context->scheduledProcesses.front();
+    };
+    ASSERT_TRUE(owner().signalSubscriptions.empty());
+    const uint32_t region =
+        postObserved ? TALOS_RT_REGION_OBSERVED : TALOS_RT_REGION_INACTIVE;
+    const auto resumption =
+        postObserved ? ObservedResumption::Post : ObservedResumption::Ordinary;
+    owner().queuedRegion = region;
+    owner().observedResumption = resumption;
+    if (postObserved)
+      context->postObservedResumptions.push_back(kNativeLogicalProcessTag |
+                                                 owner().token);
+    context->nativeScheduleDeoptRequested = true;
+    ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+    EXPECT_TRUE(context->nativeScheduleDeoptimized);
+    EXPECT_FALSE(owner().signalSubscriptions.empty());
+    EXPECT_EQ(owner().queuedRegion, region);
+    EXPECT_EQ(owner().observedResumption, resumption);
+    // The next change resumes it, once: the first execution replays its entry.
+    ASSERT_TRUE(startedOwnerContinuations.empty());
+    uint8_t before = 0, after = 1;
+    talos_rt_v1_scheduler_signal_transition(context, yieldTestHandle, 1,
+                                            &before, nullptr, &after, nullptr);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_EQ(startedOwnerContinuations, (std::vector<uint32_t>{0, 1}));
+  }
+}
+
 TEST(Scheduler, WakeupCheckComparesWhatAProcessReads) {
   // The owner watches states 1 and 2 and reads only state 1, for which alone
   // the plan has a row. Nothing it does depends on state 2.
