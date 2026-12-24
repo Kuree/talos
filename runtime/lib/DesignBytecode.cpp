@@ -5145,6 +5145,30 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       bool releaseAssign = instruction.flags == TALOS_RT_DB_OVERRIDE_ASSIGN;
       std::vector<uint64_t> retiredOverrideOwners;
 
+      if (descriptorKind == TALOS_RT_DESCRIPTOR_NET) {
+        {
+          std::lock_guard<TalosContextMutex> lock(context->mutex);
+          for (uint64_t offset = 0; offset != width; ++offset)
+            talos_rt_release_override_range_unlocked(
+                context,
+                talos_rt_canonical_net_bit_unlocked(context,
+                                                    storageBegin + offset),
+                1, /*assign=*/false, retiredOverrideOwners);
+        }
+        // This clears the force bits. It has to see them, as only a net that
+        // was forced takes the value of its drivers without the net's delay
+        // (IEEE 1800-2023 10.6.2).
+        talos_rt_status status =
+            talos_rt_release_design_nets(context, storageBegin, width);
+        if (status != TALOS_RT_OK)
+          return status;
+        status = talos_rt_retire_override_owners(
+            context, std::move(retiredOverrideOwners));
+        if (status != TALOS_RT_OK)
+          return status;
+        break;
+      }
+
       struct PendingTransition {
         uint64_t bitIndex;
         uint64_t handle;
@@ -5158,18 +5182,9 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
           std::min<uint64_t>(width, std::numeric_limits<size_t>::max())));
       {
         std::lock_guard<TalosContextMutex> lock(context->mutex);
-        if (descriptorKind == TALOS_RT_DESCRIPTOR_NET) {
-          for (uint64_t offset = 0; offset != width; ++offset)
-            talos_rt_release_override_range_unlocked(
-                context,
-                talos_rt_canonical_net_bit_unlocked(context,
-                                                    storageBegin + offset),
-                1, releaseAssign, retiredOverrideOwners);
-        } else {
-          talos_rt_release_override_range_unlocked(context, storageBegin, width,
-                                                   releaseAssign,
-                                                   retiredOverrideOwners);
-        }
+        talos_rt_release_override_range_unlocked(context, storageBegin, width,
+                                                 releaseAssign,
+                                                 retiredOverrideOwners);
         for (uint64_t bitIndex = 0; bitIndex != width; ++bitIndex) {
           uint64_t storageBit = storageBegin + bitIndex;
           uint64_t mask = uint64_t{1} << (storageBit % 64);
@@ -5191,8 +5206,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                           (context->assignMask[limb] & mask) != 0;
           bool retained = limb < context->continuousMask.size() &&
                           (context->continuousMask[limb] & mask) != 0;
-          if (descriptorKind == TALOS_RT_DESCRIPTOR_STORAGE && !forced &&
-              (assigned || retained)) {
+          if (!forced && (assigned || retained)) {
             if (assigned) {
               newValue = bit(context->assignValue, storageBit);
               newUnknown = bit(context->assignUnknown, storageBit);
@@ -5216,11 +5230,8 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         // assign or retained continuous value. Report the range to the bound
         // native planes, the generated unknown summary and promotion
         // certificates, as talos_rt_v1_design_release does (two-tier B1).
-        if (descriptorKind == TALOS_RT_DESCRIPTOR_STORAGE) {
-          talos_rt_sync_native_state_range_unlocked(context, storageBegin,
-                                                    width);
-          talos_rt_aot_release_range_unlocked(context, storageBegin, width);
-        }
+        talos_rt_sync_native_state_range_unlocked(context, storageBegin, width);
+        talos_rt_aot_release_range_unlocked(context, storageBegin, width);
         if (!transitions.empty()) {
           PackedSignalTransitionBuffer packed(width);
           for (const PendingTransition &transition : transitions)
@@ -5255,17 +5266,6 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                                                         publishedHandle, width))
             return context->schedulerStatus;
         }
-      }
-      if (!releaseAssign && descriptorKind == TALOS_RT_DESCRIPTOR_NET) {
-        talos_rt_status status =
-            talos_rt_release_design_nets(context, storageBegin, width);
-        if (status != TALOS_RT_OK)
-          return status;
-        status = talos_rt_retire_override_owners(
-            context, std::move(retiredOverrideOwners));
-        if (status != TALOS_RT_OK)
-          return status;
-        break;
       }
       if (!transitions.empty() && ++context->schedulerEpoch == 0)
         context->schedulerEpoch = 1;
