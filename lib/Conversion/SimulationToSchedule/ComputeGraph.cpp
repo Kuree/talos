@@ -365,10 +365,13 @@ void appendEffect(
     SmallVectorImpl<ComputeEffect> &effects,
     schedule::ComputeTriggerKind trigger = schedule::ComputeTriggerKind::None,
     bool deferred = false) {
-  auto provenance = info.provenance.find(handle);
+  // An effect of an opaque operation, such as a class method call, names no
+  // handle. Its target is unknown.
+  auto provenance =
+      handle ? info.provenance.find(handle) : info.provenance.end();
   if (provenance == info.provenance.end()) {
     HandleFact target;
-    if (isa<sim::ManagedWatchType>(handle.getType()))
+    if (handle && isa<sim::ManagedWatchType>(handle.getType()))
       target.resource = schedule::ComputeResourceKind::Object;
     effects.push_back({kind, target, trigger, deferred});
     return;
