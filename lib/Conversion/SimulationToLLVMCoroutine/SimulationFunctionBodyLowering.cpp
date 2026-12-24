@@ -319,10 +319,22 @@ lowerNativeFunctionBody(Operation *root, NativeReturnLowering returnLowering,
   FrozenRewritePatternSet frozenPatterns(std::move(patterns));
   if (::talos::schedule::has<::talos::schedule::Field::EvalPathKnownPredicate>(
           root)) {
+    walkAndApplyPatterns(root, frozenPatterns);
+    // Identical blocks do not merge in a body with lifetime markers: that would
+    // turn per-block scratch addresses into block arguments, and a marker must
+    // name its allocation.
+    bool hasLifetimeMarkers = root->walk([](LLVM::LifetimeStartOp) {
+                                    return WalkResult::interrupt();
+                                  })
+                                  .wasInterrupted();
+    GreedyRewriteConfig config;
+    config.setRegionSimplificationLevel(
+        hasLifetimeMarkers ? GreedySimplifyRegionLevel::Normal
+                           : GreedySimplifyRegionLevel::Aggressive);
     // Region simplification of a long chain of case-item tests can need more
     // rounds than the driver allows. That only leaves a less simplified
     // predicate; the rewrites above are what lowering requires.
-    (void)applyPatternsGreedily(root, frozenPatterns);
+    (void)applyPatternsGreedily(root, frozenPatterns, config);
     WalkResult remaining = root->walk([&](Operation *operation) {
       return isa<sim::SimCallOp, schedule::NativeSpawnOp>(operation) ||
                      (returnLowering != NativeReturnLowering::None &&
