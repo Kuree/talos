@@ -4940,6 +4940,8 @@ FailureOr<sim::SimFuncOp> materializeFusion(
     bool canMerge = llvm::hasSingleElement(continuation->getPredecessors()) &&
                     continuation->getNumArguments() == 0 &&
                     branch.getFalseDestOperands().empty();
+    // A loop header or a join takes arguments from the poll that precedes it.
+    SmallVector<Value> forwarded(branch.getFalseDestOperands());
     branch.erase();
     if (requested->use_empty())
       requested.erase();
@@ -4949,7 +4951,7 @@ FailureOr<sim::SimFuncOp> materializeFusion(
       continuation->erase();
     } else {
       builder.setInsertionPointToEnd(source);
-      cf::BranchOp::create(builder, fused.getLoc(), continuation, ValueRange{});
+      cf::BranchOp::create(builder, fused.getLoc(), continuation, forwarded);
     }
     ++eliminatedTerminationPolls;
   }
