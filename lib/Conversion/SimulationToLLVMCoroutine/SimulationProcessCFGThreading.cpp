@@ -464,7 +464,10 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
   // resumed lane then holds such a value in every block the continuation
   // dominates on activation paths: running the suspending block again would
   // end the activation. A monitor loop otherwise threads each value carried
-  // around its wait through every block of its body.
+  // around its wait through every block of its body. The continuation gets its
+  // lane here if it has none, as where processes that wait for the same event
+  // were fused.
+  std::function<Value(Value, Block *)> laneAt;
   auto dominatingResumedLane = [&](Value root, Block *block) -> Value {
     Block *definition = root.getParentBlock();
     if (hiddenResumes || definition == entry || definition == block ||
@@ -475,16 +478,47 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
     for (Block *resume : definition->getSuccessors()) {
       if (resume == block || !activationDominatesBlock(resume, block))
         continue;
-      auto lanes = threadedValues.find(resume);
-      if (lanes == threadedValues.end())
-        return {};
-      auto lane = lanes->second.find(root);
-      return lane == lanes->second.end() ? Value() : Value(lane->second);
+      return laneAt(root, resume);
     }
     return {};
   };
 
-  std::function<FailureOr<Value>(Value, Block *)> makeAvailable;
+  // The same holds for a local variable that is allocated once, before the
+  // process first waits. Its owner's releases have to be planned already, as
+  // the planner follows the reference from block to block.
+  DenseMap<Block *, Block *> resumedEntries;
+  auto resumedEntryOf = [&](Block *block) -> Block * {
+    auto [found, inserted] = resumedEntries.try_emplace(block, nullptr);
+    if (!inserted)
+      return found->second;
+    ActivationNode *node = activationNodes.lookup(block);
+    if (!node || !activationDominance.isReachableFromEntry(node))
+      return nullptr;
+    auto *tree = activationDominance.getNode(node);
+    while (tree->getIDom() && tree->getIDom()->getBlock()->block)
+      tree = tree->getIDom();
+    return resumedEntries[block] = tree->getBlock()->block;
+  };
+  DenseMap<std::pair<Value, Block *>, bool> allocatedBefore;
+  auto dominatingAllocationLane = [&](Value root, Block *block) -> Value {
+    auto allocation = root.getDefiningOp<sim::SimRefAllocOp>();
+    if (hiddenResumes || !allocation ||
+        !(native::has<native::OwnerReleaseInstrumented>(allocation) ||
+          native::has<native::BytecodeOwnerRelease>(allocation)))
+      return {};
+    Block *resume = resumedEntryOf(block);
+    if (!resume || resume == block || resume == entry)
+      return {};
+    auto [once, inserted] = allocatedBefore.try_emplace({root, resume}, false);
+    if (inserted) {
+      Block *definition = root.getParentBlock();
+      once->second = dominance.dominates(definition, resume) &&
+                     !reachesWithoutRedefinition(resume, definition, nullptr);
+    }
+    return once->second ? laneAt(root, resume) : Value();
+  };
+
+  std::function<FailureOr<Value>(Value, Block *)> makeAvailable, addLane;
   struct CreatedThreadArgument {
     Block *block;
     Value root;
@@ -507,6 +541,8 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
     if (Value lane = dominatingRestoredLane(root, block))
       return lane;
     if (Value lane = dominatingResumedLane(root, block))
+      return lane;
+    if (Value lane = dominatingAllocationLane(root, block))
       return lane;
 
     // Recursive reconstruction asks for the value at predecessor
@@ -534,6 +570,9 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
         return makeAvailable(root, predecessor);
     }
 
+    return addLane(root, block);
+  };
+  addLane = [&](Value root, Block *block) -> FailureOr<Value> {
     BlockArgument argument = block->addArgument(root.getType(), root.getLoc());
     threadedValues[block].insert({root, argument});
     threadedRoots.try_emplace(argument, root);
@@ -564,10 +603,13 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
   // cycles. If a later predecessor proves unavailable, roll the entire
   // speculative subgraph back; otherwise abandoned block arguments accumulate
   // without corresponding successor operands and invalidate unrelated loops.
-  auto tryMakeAvailable = [&](Value root, Block *block) -> FailureOr<Value> {
+  bool addedResumedLane = false;
+  auto orRollBack = [&](auto &make, Value root,
+                        Block *block) -> FailureOr<Value> {
     size_t argumentCheckpoint = createdThreadArguments.size();
     size_t operandCheckpoint = appendedThreadOperands.size();
-    FailureOr<Value> result = makeAvailable(root, block);
+    bool addedCheckpoint = addedResumedLane;
+    FailureOr<Value> result = make(root, block);
     if (succeeded(result))
       return result;
     while (appendedThreadOperands.size() != operandCheckpoint) {
@@ -583,7 +625,24 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
       threadedRoots.erase(created.argument);
       created.block->eraseArgument(created.argument.getArgNumber());
     }
+    addedResumedLane = addedCheckpoint;
     return failure();
+  };
+  auto tryMakeAvailable = [&](Value root, Block *block) {
+    return orRollBack(makeAvailable, root, block);
+  };
+  // The value that `block`, which a suspension resumes, receives for `root`. An
+  // operand that is not available where it is passed becomes one in a later
+  // round of the loop below.
+  laneAt = [&](Value root, Block *block) -> Value {
+    auto existing = threadedValues[block].find(root);
+    if (existing != threadedValues[block].end())
+      return existing->second;
+    FailureOr<Value> lane = orRollBack(addLane, root, block);
+    if (failed(lane))
+      return {};
+    addedResumedLane = true;
+    return *lane;
   };
 
   // The resume successor can also have ordinary local-control predecessors.
@@ -711,6 +770,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
   bool changed;
   do {
     changed = false;
+    addedResumedLane = false;
     Operation *unresolvedUse = nullptr;
     Value unresolvedRoot;
     for (Block &block : function.getBody()) {
@@ -849,6 +909,8 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
         Value lane = dominatingRestoredLane(root, &block);
         if (!lane)
           lane = dominatingResumedLane(root, &block);
+        if (!lane)
+          lane = dominatingAllocationLane(root, &block);
         if (lane) {
           replaceExternalUses(lane);
           continue;
@@ -947,6 +1009,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
         changed = true;
       }
     }
+    changed |= addedResumedLane;
     if (!changed && unresolvedUse) {
       InFlightDiagnostic diagnostic = unresolvedUse->emitError(
           "cannot reconstruct suspension-live state on every predecessor");

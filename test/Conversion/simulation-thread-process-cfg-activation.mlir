@@ -23,6 +23,9 @@ module attributes {
     simulation.code_unit.decl 4 in 0 initial hierarchy "activation.same_activation"
     simulation.code_unit.decl 5 in 0 initial hierarchy "activation.carried"
     simulation.code_unit.decl 6 in 0 initial hierarchy "activation.carried_later"
+    simulation.code_unit.decl 7 in 0 initial hierarchy "activation.carried_implicit"
+    simulation.code_unit.decl 8 in 0 initial hierarchy "activation.allocated_once"
+    simulation.code_unit.decl 9 in 0 initial hierarchy "activation.allocated_again"
 
     simulation.func @activation_local(
         %ctx: !simulation.context
@@ -149,6 +152,75 @@ module attributes {
       %next = arith.addi %lane, %lane : i32
       cf.br ^wait(%next : i32)
     }
+
+    simulation.func @carried_value_implicit(
+        %ctx: !simulation.context
+            {simulation.capture_kind = 0 : i32},
+        %condition: i1 {simulation.capture_kind = 2 : i32})
+        <{code_unit_id = 7 : i64, entry_kind = 1 : i32}> {
+      %zero = arith.constant 0 : i32
+      cf.br ^wait(%zero : i32)
+    ^wait(%count: i32):
+      %delay = simulation.time.constant 1
+      simulation.suspend.delay %delay to ^resume
+    ^resume:
+      cf.cond_br %condition, ^left, ^right
+    ^left:
+      cf.br ^join
+    ^right:
+      cf.br ^join
+    ^join:
+      %next = arith.addi %count, %count : i32
+      cf.br ^wait(%next : i32)
+    }
+
+    simulation.func @allocated_once(
+        %ctx: !simulation.context
+            {simulation.capture_kind = 0 : i32},
+        %condition: i1 {simulation.capture_kind = 2 : i32})
+        <{code_unit_id = 8 : i64, entry_kind = 1 : i32}> {
+      cf.br ^start
+    ^start:
+      %zero = arith.constant 0 : i32
+      %local = simulation.ref.alloc %zero {native.owner_release_instrumented}
+          : i32 -> !simulation.ref<i32>
+      cf.br ^wait
+    ^wait:
+      %delay = simulation.time.constant 1
+      simulation.suspend.delay %delay to ^resume
+    ^resume:
+      cf.cond_br %condition, ^left, ^right
+    ^left:
+      cf.br ^join
+    ^right:
+      cf.br ^join
+    ^join:
+      %one = arith.constant 1 : i32
+      simulation.ref.store %one to %local : i32, !simulation.ref<i32>
+      cf.br ^wait
+    }
+
+    simulation.func @allocated_again(
+        %ctx: !simulation.context
+            {simulation.capture_kind = 0 : i32},
+        %condition: i1 {simulation.capture_kind = 2 : i32})
+        <{code_unit_id = 9 : i64, entry_kind = 1 : i32}> {
+      cf.br ^start
+    ^start:
+      %zero = arith.constant 0 : i32
+      %local = simulation.ref.alloc %zero {native.owner_release_instrumented}
+          : i32 -> !simulation.ref<i32>
+      cf.cond_br %condition, ^wait, ^use
+    ^wait:
+      %delay = simulation.time.constant 1
+      simulation.suspend.delay %delay to ^resume
+    ^resume:
+      cf.cond_br %condition, ^use, ^start
+    ^use:
+      %one = arith.constant 1 : i32
+      simulation.ref.store %one to %local : i32, !simulation.ref<i32>
+      cf.br ^start
+    }
   }
 }
 
@@ -199,3 +271,26 @@ module attributes {
 // CHECK: simulation.suspend.delay %{{.*}} to ^[[LATER:bb[0-9]+]](%[[EARLIER]] : i32)
 // CHECK-NEXT: ^[[LATER]](%[[OWN:.*]]: i32):
 // CHECK-NEXT: arith.addi %[[OWN]], %[[OWN]] : i32
+
+// The same without the operand: the lane is made at ^resume, not in each block
+// up to the use.
+// CHECK-LABEL: simulation.func @carried_value_implicit(
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[IMPLICIT:bb[0-9]+]](%{{.*}} : i32)
+// CHECK: ^[[IMPLICIT]](%[[MADE:.*]]: i32):
+// CHECK: ^{{bb[0-9]+}}:{{ *}}// 2 preds
+// CHECK-NEXT: arith.addi %[[MADE]], %[[MADE]] : i32
+
+// A local variable that is allocated before the loop is one too.
+// CHECK-LABEL: simulation.func @allocated_once(
+// CHECK: simulation.suspend.delay %{{.*}} to ^[[ONCE:bb[0-9]+]](%{{.*}} : !simulation.ref<i32>)
+// CHECK: ^[[ONCE]](%[[LOCAL:.*]]: !simulation.ref<i32>):
+// CHECK: ^{{bb[0-9]+}}:{{ *}}// 2 preds
+// CHECK: simulation.ref.store %{{.*}} to %[[LOCAL]] :
+
+// The next iteration allocates another one, which the use without a wait
+// before it has to see.
+// CHECK-LABEL: simulation.func @allocated_again(
+// CHECK: %[[NEWEST:.*]] = simulation.ref.alloc
+// CHECK-NEXT: cf.cond_br %{{.*}}, ^{{bb[0-9]+(\(.*\))?}}, ^[[USE:bb[0-9]+]](%[[NEWEST]] : !simulation.ref<i32>)
+// CHECK: ^[[USE]](%[[USED:.*]]: !simulation.ref<i32>):
+// CHECK: simulation.ref.store %{{.*}} to %[[USED]] :
