@@ -23,6 +23,7 @@
 #include "../lib/SAIFInternal.h"
 #include "../lib/StaticSpecializationGuard.h"
 #include "../lib/VPIGateDelays.h"
+#include "../lib/WakeupCheck.h"
 
 #include "gtest/gtest.h"
 
@@ -5252,6 +5253,53 @@ talos_rt_status levelWaitExecute(talos_rt_process_instance_v1 *instance) {
                        0,
                        48};
   return TALOS_RT_OK;
+}
+
+TEST(Scheduler, WakeupCheckReportsMissingDelivererAndLostChange) {
+  // --debug-check-wakeups: at the end of a time slot, a process that waits for
+  // a change (IEEE 1800-2023 9.4.2) has a deliverer, and the watched value is
+  // still the one it went to sleep on.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+  context->stateValue.assign(1, 0);
+  context->stateUnknown.assign(1, 0);
+  SchedulerFixture fixture(22);
+  schedulerWaitKind = TALOS_RT_SUSPEND_CHANGE;
+  schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
+  schedulerWaitHandle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
+  schedulerWaitWidth = 4;
+  schedulerResumeCount = 0;
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_add(context, makeSchedulerInstance(fixture), 0),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  auto check = [&] {
+    testing::internal::CaptureStderr();
+    bool sound = talos_rt_check_wakeups_unlocked(context);
+    std::string text = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(sound, text.empty()) << text;
+    EXPECT_EQ(sound, context->schedulerStatus == TALOS_RT_OK);
+    context->schedulerStatus = TALOS_RT_OK;
+    return text;
+  };
+  EXPECT_EQ(check(), "");
+  // A bit outside the watched range changes nothing.
+  context->stateValue[0] = 0x10;
+  EXPECT_EQ(check(), "");
+  // A change that nobody published.
+  context->stateValue[0] = 0x04;
+  EXPECT_NE(check().find("sleeps through a change"), std::string::npos);
+  context->stateValue[0] = 0;
+  EXPECT_EQ(check(), "");
+  // A wait that nobody delivers.
+  ScheduledProcess &process = context->scheduledProcesses.front();
+  talos_rt_unregister_signal_wait_unlocked(context, process.signalSubscriptions,
+                                           process.token, false);
+  EXPECT_NE(check().find("nobody reports"), std::string::npos);
+  EXPECT_EQ(schedulerResumeCount, 0u);
+  talos_rt_v1_context_destroy(context);
 }
 
 TEST(Scheduler, FinishedConditionalWaitersLeaveTheConditionalSet) {

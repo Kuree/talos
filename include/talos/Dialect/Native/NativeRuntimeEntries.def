@@ -509,6 +509,8 @@ TALOS_NATIVE_RUNTIME(ContainerWrite, talos_rt_v1_container_write,
                      SIG(I32, Ptr, Ptr, I64, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContextConfigureArgv, talos_rt_v1_context_configure_argv,
                      SIG(I32, Ptr, I32, Ptr), None)
+TALOS_NATIVE_RUNTIME(ContextCheckWakeups, talos_rt_v1_context_check_wakeups,
+                     SIG(I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContextCreate, talos_rt_v1_context_create, SIG(I32, Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(ContextCreateForDesign,

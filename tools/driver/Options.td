@@ -76,6 +76,9 @@ def fallback_report_EQ : Joined<["--"], "fallback-report=">,
 def explain_scheduler : Flag<["--"], "explain-scheduler">,
   Group<Diagnostic_Group>,
   HelpText<"Print what turns off the generated clock scheduler for the whole design: each process and the reason">;
+def debug_check_wakeups : Flag<["--"], "debug-check-wakeups">,
+  Group<Diagnostic_Group>, Flags<[HelpHidden]>,
+  HelpText<"Verify at the end of each time slot that every signal wait has exactly one deliverer and that none lost its wake-up">;
 def debug_native_execution_counts : Flag<["--"], "debug-native-execution-counts">,
   Group<Diagnostic_Group>, Flags<[HelpHidden]>,
   HelpText<"Instrument generated native function entries and print counts at exit">;

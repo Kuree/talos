@@ -394,6 +394,11 @@ void updateNativeAOTContinuationRank(ScheduledProcess &scheduled,
 /// which its wait fork waits (IEEE 1800-2023 9.6.1).
 bool hasLiveChildUnlocked(const talos_rt_context *context,
                           uint64_t logicalProcess);
+const talos_rt_wait_record_v1 *designTaskWait(const ScheduledDesignTask &task);
+// Reads one bit of a packed signal handle; false when it is out of range.
+bool talos_rt_read_signal_bit_unlocked(const talos_rt_context *context,
+                                       uint64_t handle, uint64_t bitIndex,
+                                       bool &value, bool &unknown);
 talos_rt_status
 adoptScheduledSuspendUnlocked(talos_rt_context *context,
                               ScheduledProcess &scheduled,

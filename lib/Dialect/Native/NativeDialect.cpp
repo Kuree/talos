@@ -62,7 +62,7 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
   if (failed(discardable::verify<
              OptimizationLevel, MaxStateDomainFunctions,
              DisableTwoStateSpecialization, TwoState, SampledPlacement,
-             DebugTiming, FallbackReport, ExplainScheduler,
+             DebugTiming, FallbackReport, ExplainScheduler, CheckWakeups,
              ProcessesMaterialized, ClosedExecutable, StartupStateSync,
              StartupResolveInitialDrivers, StartupVpi, ReadableEvalState,
              NoVPIApplication, RuntimeEntry, Partition, PartitionManifest,
@@ -98,6 +98,7 @@ NativeDialect::verifyOperationAttribute(Operation *operation,
                       name == DebugTiming::getNameStr() ||
                       name == FallbackReport::getNameStr() ||
                       name == ExplainScheduler::getNameStr() ||
+                      name == CheckWakeups::getNameStr() ||
                       name == ProcessesMaterialized::getNameStr() ||
                       name == ClosedExecutable::getNameStr() ||
                       name == StartupStateSync::getNameStr() ||

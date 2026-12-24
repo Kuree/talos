@@ -37,6 +37,9 @@ def NativeDialect : Dialect {
     // Tell the user in plain words what keeps the generated clock scheduler
     // off for the whole design.
     "::mlir::UnitAttr":$explain_scheduler,
+    // --debug-check-wakeups: the runtime verifies the deliverer of every signal
+    // wait at the end of each time slot.
+    "::mlir::UnitAttr":$check_wakeups,
     // Module: native processes are materialized as functions, so LLVM
     // function preparation may begin; native LLVM finalization removes it.
     "::mlir::UnitAttr":$processes_materialized,

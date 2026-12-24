@@ -22,6 +22,7 @@
 #include "SignalSemantics.h"
 #include "StaticSpecializationGuard.h"
 #include "VPIGateDelays.h"
+#include "WakeupCheck.h"
 #include "talos/Runtime/ClockKernelReadySet.h"
 #include "talos/Runtime/PromotionRangeIndex.h"
 #include "talos/Runtime/StableHandle.h"
@@ -700,6 +701,16 @@ static bool staticFanoutOwnsWaitUnlocked(const talos_rt_context *context,
       return false;
   }
   return canUseStaticAOTFanout(context);
+}
+
+bool talos_rt_generated_wait_unlocked(const talos_rt_context *context,
+                                      const ScheduledProcess &process) {
+  // The subscriptions restored for a slot with foreign writes deliver until
+  // the next slot entry.
+  return process.aotActorSlot != UINT32_MAX &&
+         !context->nativeFannedOutSubscriptionsStale &&
+         staticFanoutOwnsWaitUnlocked(context, process.aotActorSlot,
+                                      process.instance->continuation);
 }
 
 // At slot entry the preceding slot's regions have drained (IEEE 1800-2023
@@ -4377,8 +4388,11 @@ nativeCheckpoint:
           status = TALOS_RT_TIER_UNAVAILABLE;
         else {
           talos_rt_dump_slot_unlocked(context);
+          if (context->wakeupCheck && !talos_rt_check_wakeups_unlocked(context))
+            status = context->schedulerStatus;
           context->schedulerTime = deadline;
-          status = enterSchedulerTimeSlotUnlocked(context);
+          if (status == TALOS_RT_OK)
+            status = enterSchedulerTimeSlotUnlocked(context);
         }
       }
       if (status != TALOS_RT_OK)

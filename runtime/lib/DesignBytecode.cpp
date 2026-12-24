@@ -12,6 +12,7 @@
 #include "ProcessSignals.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
+#include "WakeupCheck.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
 
@@ -9342,6 +9343,9 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         task.suspendKind = action.suspend_kind;
         task.waitOffset = action.payload;
         task.waitSize = waitSize;
+        if (context->wakeupCheck) [[unlikely]]
+          talos_rt_note_sleep_unlocked(context, task.id, action.suspend_kind,
+                                       wait);
         if (semaphoreWait || mailboxWait) {
           if (context->nextWaitSequence == 0) {
             finalizeStatus = TALOS_RT_OUT_OF_RESOURCES;

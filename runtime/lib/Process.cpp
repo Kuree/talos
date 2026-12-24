@@ -17,6 +17,7 @@
 #include "StaticSpecializationGuard.h"
 #include "VPIGateDelays.h"
 #include "VPIValueChange.h"
+#include "WakeupCheck.h"
 #include "talos/Runtime/ClockKernelReadySet.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
@@ -440,8 +441,7 @@ static bool semaphoreWaitTargets(const talos_rt_wait_record_v1 *wait,
   return talos_rt_object_from_managed_word(entry[0].stable_id) == semaphore;
 }
 
-static const talos_rt_wait_record_v1 *
-designTaskWait(const ScheduledDesignTask &task) {
+const talos_rt_wait_record_v1 *designTaskWait(const ScheduledDesignTask &task) {
   if (task.waitSize < sizeof(talos_rt_wait_record_v1) ||
       task.waitOffset > task.scratchOffset ||
       task.waitSize > task.scratchOffset - task.waitOffset)
@@ -5523,6 +5523,10 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
   const talos_rt_wait_record_v1 *wait = currentWait(scheduled);
   if (!wait && action.suspend_kind != TALOS_RT_SUSPEND_OBSERVER)
     return TALOS_RT_INVALID_FRAME;
+  if (context->wakeupCheck) [[unlikely]]
+    talos_rt_note_sleep_unlocked(context,
+                                 kNativeLogicalProcessTag | scheduled.token,
+                                 action.suspend_kind, wait);
   if (action.suspend_kind == TALOS_RT_SUSPEND_MAILBOX) {
     talos_rt_status status = talos_rt_mailbox_wait_enqueue(
         context,
@@ -9355,6 +9359,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
               return collected;
           }
           serveManagedRunHold();
+          if (context->wakeupCheck && !talos_rt_check_wakeups_unlocked(context))
+            return context->schedulerStatus;
           context->schedulerTime = *nextTime;
           if (context->nativeScheduleSingleStep)
             return TALOS_RT_OK;

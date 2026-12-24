@@ -715,6 +715,13 @@ struct EvaluatingComputedWait {
 inline constexpr uint32_t kFinalProcedureOrderingRegion =
     TALOS_RT_REGION_POSTPONED + 2;
 
+/// --debug-check-wakeups (WakeupCheck.cpp): the bits, as (value, unknown), that
+/// each logical process watched when it went to sleep, by wait entry.
+struct WakeupCheck {
+  using Bit = std::pair<bool, bool>;
+  std::unordered_map<uint64_t, std::vector<std::vector<Bit>>> asleep;
+};
+
 struct ScheduledProcess {
   talos_rt_process_instance_v1 *instance = nullptr;
   std::vector<talos_rt_process_instance_v1 *> callers;
@@ -803,7 +810,8 @@ struct ScheduledProcess {
 // A change or edge wakes a waiting process once (IEEE 1800-2023 9.4.2). A
 // runtime subscription walk marks only the wait's latch, so a later route
 // must check both before it adds another activation.
-inline bool signalWaitWoken(const ScheduledProcess &process) {
+template <typename Scheduled>
+inline bool signalWaitWoken(const Scheduled &process) {
   return process.signalTriggered ||
          (process.signalLatch && process.signalLatch->triggered);
 }
@@ -3339,6 +3347,8 @@ struct talos_rt_context {
   std::vector<ConditionalEventRange> conditionalEventRanges;
   uint64_t schedulerSelectionGeneration = 1;
   bool signalDiagnosticsEnabled = false;
+  // Present only under --debug-check-wakeups.
+  std::unique_ptr<WakeupCheck> wakeupCheck;
   bool signalDiagnosticsReport = false;
   SignalSubscriptionDiagnostics signalDiagnostics;
   // Processes created at their wait (TALOS_RT_SPAWN_STARTED): how each was

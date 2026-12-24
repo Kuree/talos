@@ -2206,47 +2206,49 @@ bool talos_rt_register_computed_signal_wait_unlocked(
   return false;
 }
 
+bool talos_rt_read_signal_bit_unlocked(const talos_rt_context *context,
+                                       uint64_t handle, uint64_t bitIndex,
+                                       bool &value, bool &unknown) {
+  talos_rt_stable_handle_v1 decoded;
+  if (!talos_rt_stable_handle_decode(handle, &decoded) || decoded.offset < 0 ||
+      bitIndex > uint64_t{INT64_MAX} ||
+      static_cast<uint64_t>(decoded.offset) + bitIndex <
+          static_cast<uint64_t>(decoded.offset))
+    return false;
+  uint64_t relative = static_cast<uint64_t>(decoded.offset) + bitIndex;
+  if (decoded.kind == TALOS_RT_STABLE_HANDLE_AUTOMATIC) {
+    auto found = context->nativeAutomaticStates.find(decoded.id);
+    if (found == context->nativeAutomaticStates.end() ||
+        relative >= found->second.bitWidth)
+      return false;
+    value = !found->second.value.empty() &&
+            ((found->second.value[relative / 8] >> (relative % 8)) & 1) != 0;
+    unknown =
+        !found->second.unknown.empty() &&
+        ((found->second.unknown[relative / 8] >> (relative % 8)) & 1) != 0;
+    return true;
+  }
+  uint64_t absolute = relative;
+  if (decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC) {
+    auto found = context->nativeStaticStates.find(decoded.id);
+    if (found == context->nativeStaticStates.end() ||
+        relative >= found->second.bitWidth)
+      return false;
+    absolute = found->second.bitOffset + relative;
+  } else if (decoded.kind != TALOS_RT_STABLE_HANDLE_GLOBAL) {
+    return false;
+  }
+  if (absolute >= context->stateValue.size() * uint64_t{64} ||
+      absolute >= context->stateUnknown.size() * uint64_t{64})
+    return false;
+  uint64_t mask = uint64_t{1} << (absolute % 64);
+  value = (context->stateValue[absolute / 64] & mask) != 0;
+  unknown = (context->stateUnknown[absolute / 64] & mask) != 0;
+  return true;
+}
+
 bool talos_rt_level_wait_entry_true_unlocked(
     const talos_rt_context *context, const talos_rt_wait_entry_v1 &entry) {
-  auto readBit = [&](uint64_t handle, uint64_t bitIndex, bool &value,
-                     bool &unknown) {
-    talos_rt_stable_handle_v1 decoded;
-    if (!talos_rt_stable_handle_decode(handle, &decoded) ||
-        decoded.offset < 0 || bitIndex > uint64_t{INT64_MAX} ||
-        static_cast<uint64_t>(decoded.offset) + bitIndex <
-            static_cast<uint64_t>(decoded.offset))
-      return false;
-    uint64_t relative = static_cast<uint64_t>(decoded.offset) + bitIndex;
-    if (decoded.kind == TALOS_RT_STABLE_HANDLE_AUTOMATIC) {
-      auto found = context->nativeAutomaticStates.find(decoded.id);
-      if (found == context->nativeAutomaticStates.end() ||
-          relative >= found->second.bitWidth)
-        return false;
-      value = !found->second.value.empty() &&
-              ((found->second.value[relative / 8] >> (relative % 8)) & 1) != 0;
-      unknown =
-          !found->second.unknown.empty() &&
-          ((found->second.unknown[relative / 8] >> (relative % 8)) & 1) != 0;
-      return true;
-    }
-    uint64_t absolute = relative;
-    if (decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC) {
-      auto found = context->nativeStaticStates.find(decoded.id);
-      if (found == context->nativeStaticStates.end() ||
-          relative >= found->second.bitWidth)
-        return false;
-      absolute = found->second.bitOffset + relative;
-    } else if (decoded.kind != TALOS_RT_STABLE_HANDLE_GLOBAL) {
-      return false;
-    }
-    if (absolute >= context->stateValue.size() * uint64_t{64} ||
-        absolute >= context->stateUnknown.size() * uint64_t{64})
-      return false;
-    uint64_t mask = uint64_t{1} << (absolute % 64);
-    value = (context->stateValue[absolute / 64] & mask) != 0;
-    unknown = (context->stateUnknown[absolute / 64] & mask) != 0;
-    return true;
-  };
   for (uint64_t index = 0; index != entry.reserved; ++index) {
     bool value = false;
     bool unknown = false;
@@ -2260,7 +2262,8 @@ bool talos_rt_level_wait_entry_true_unlocked(
     if (snapshot != context->signalValueSnapshots.end()) {
       value = snapshot->second.value;
       unknown = snapshot->second.unknown;
-    } else if (!readBit(entry.stable_id, index, value, unknown)) {
+    } else if (!talos_rt_read_signal_bit_unlocked(context, entry.stable_id,
+                                                  index, value, unknown)) {
       return false;
     }
     if (value && !unknown)

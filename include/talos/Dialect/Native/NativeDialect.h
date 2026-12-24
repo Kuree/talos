@@ -29,6 +29,7 @@ using SampledPlacement = NativeDialect::SampledPlacementAttrHelper;
 using DebugTiming = NativeDialect::DebugTimingAttrHelper;
 using FallbackReport = NativeDialect::FallbackReportAttrHelper;
 using ExplainScheduler = NativeDialect::ExplainSchedulerAttrHelper;
+using CheckWakeups = NativeDialect::CheckWakeupsAttrHelper;
 using ProcessesMaterialized = NativeDialect::ProcessesMaterializedAttrHelper;
 using ClosedExecutable = NativeDialect::ClosedExecutableAttrHelper;
 using RuntimeEntry = NativeDialect::RuntimeEntryAttrHelper;

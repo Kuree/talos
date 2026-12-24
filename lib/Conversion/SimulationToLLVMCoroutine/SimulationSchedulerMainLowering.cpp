@@ -575,6 +575,19 @@ LogicalResult makeSchedulerMain(ModuleOp module,
       builder, location, TypeRange{},
       getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
       ValueRange{runtimeContext, configureStatus});
+  if (native::has<native::CheckWakeups>(module)) {
+    declareNativeRuntime(module, NativeRuntimeEntry::ContextCheckWakeups);
+    Value status = LLVM::CallOp::create(
+                       builder, location, TypeRange{builder.getI32Type()},
+                       getNativeRuntimeCallee(
+                           context, NativeRuntimeEntry::ContextCheckWakeups),
+                       ValueRange{runtimeContext})
+                       .getResult();
+    LLVM::CallOp::create(
+        builder, location, TypeRange{},
+        getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+        ValueRange{runtimeContext, status});
+  }
   Value currentAddress = LLVM::AddressOfOp::create(builder, location, pointer,
                                                    "__talos_current_context");
   LLVM::StoreOp::create(builder, location, runtimeContext, currentAddress, 8);

@@ -1037,6 +1037,8 @@ ABI_FUNCTION(talos_rt_v1_context_create,
              talos_rt_status (*)(talos_rt_context **));
 ABI_FUNCTION(talos_rt_v1_context_configure_argv,
              talos_rt_status (*)(talos_rt_context *, int, const char *const *));
+ABI_FUNCTION(talos_rt_v1_context_check_wakeups,
+             talos_rt_status (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_coverage_finalize,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint64_t,
                                  const uint8_t *, const uint8_t *, uint32_t));
