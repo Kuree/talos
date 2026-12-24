@@ -1663,6 +1663,9 @@ static bool resolveNetRootsFromDrivers(
             return false;
         }
       } else {
+        // A change that waits is from before the drivers had this value.
+        if (revealed && context->inertialNetPending.count(destination))
+          cancelNetBit(context, destination);
         publications.push_back(publication);
       }
     }
