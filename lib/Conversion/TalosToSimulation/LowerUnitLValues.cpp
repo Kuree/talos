@@ -4798,6 +4798,28 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
     }
   }
 
+  // A dynamic part-select is clipped to the value it selects from (IEEE
+  // 1800-2023 11.5.1), which only its operation names. Give the process of the
+  // drive that value and the index, and select there.
+  SmallVector<Operation *> selections;
+  Value selectedFrom = target;
+  {
+    SmallVector<Operation *> views;
+    size_t count = 0;
+    Value viewed = target;
+    while (auto view = viewed.getDefiningOp<ViewLikeOpInterface>()) {
+      views.push_back(view);
+      viewed = view.getViewSource();
+      if (isa<sim::SimRefDynExtractOp, sim::SimDriverDynExtractOp>(
+              view.getOperation())) {
+        count = views.size();
+        selectedFrom = viewed;
+      }
+    }
+    // The first selection comes first.
+    selections.assign(views.rend() - count, views.rend());
+  }
+
   StringRef eventEdgeName = virtualInterface
                                 ? "virtual_interface_clock_event_edge"
                                 : StringRef(clockingEventEdgeAttrName);
@@ -5081,7 +5103,8 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
       outlineBuilder.getUnitAttr());
   MLIRContext *context = function.getContext();
   SmallVector<Type> inputs{function.getBody().front().getArgument(0).getType(),
-                           target.getType(), clock.getType(), value.getType()};
+                           selectedFrom.getType(), clock.getType(),
+                           value.getType()};
   SmallVector<DictionaryAttr> argumentAttrs{
       captureMetadata(outlineBuilder, sim::CaptureKind::Context),
       captureMetadata(outlineBuilder, sim::CaptureKind::Formal),
@@ -5117,7 +5140,7 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
     argumentAttrs.push_back(
         captureMetadata(outlineBuilder, sim::CaptureKind::Value));
   }
-  SmallVector<std::pair<Value, unsigned>> observerArguments{{target, 1},
+  SmallVector<std::pair<Value, unsigned>> observerArguments{{selectedFrom, 1},
                                                             {clock, 2}};
   if (cycleDelay)
     observerArguments.emplace_back(cycleClock, *cycleClockIndex);
@@ -5146,6 +5169,19 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   if (cyclePrimaryObserver) {
     appendObserverArguments(*cyclePrimaryObserver);
     appendObserverArguments(*cycleConditionObserver);
+  }
+  SmallVector<Value> selectionOperands;
+  unsigned firstSelectionOperand = inputs.size();
+  for (Operation *selection : selections) {
+    Value viewed = cast<ViewLikeOpInterface>(selection).getViewSource();
+    for (Value operand : selection->getOperands()) {
+      if (operand == viewed)
+        continue;
+      selectionOperands.push_back(operand);
+      inputs.push_back(operand.getType());
+      argumentAttrs.push_back(
+          captureMetadata(outlineBuilder, sim::CaptureKind::Value));
+    }
   }
   // A synchronous drive is no subprocess of the thread that executes it
   // (IEEE 1800-2023 9.6, 14.16, 24.3): wait fork does not wait for it, and
@@ -5383,9 +5419,15 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
     delay = sim::SimTimeConstantOp::create(
         driveBuilder, location, sim::TimeType::get(context),
         driveBuilder.getI64IntegerAttr(delayTicks));
+  IRMapping selected;
+  selected.map(selectedFrom, entry.getArgument(1));
+  for (auto [index, operand] : llvm::enumerate(selectionOperands))
+    selected.map(operand, entry.getArgument(firstSelectionOperand + index));
+  for (Operation *selection : selections)
+    driveBuilder.clone(*selection, selected);
   sim::SimNBAEnqueueOp::create(
-      driveBuilder, location, entry.getArgument(3), entry.getArgument(1), delay,
-      schedule::NBASiteAttr{},
+      driveBuilder, location, entry.getArgument(3), selected.lookup(target),
+      delay, schedule::NBASiteAttr{},
       driveBuilder.getI64IntegerAttr(clockingOutputID));
   sim::SimReturnOp::create(driveBuilder, location, ValueRange{});
   sim::mark<sim::metadata::Lowered>(driver);
@@ -5393,7 +5435,7 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
   // IEEE 1800-2023 14.16, 10.4.2: the drive evaluates its right-hand side
   // when it executes; a queue or array value is a copy of the source then,
   // not a handle that later changes to the source would reach.
-  SmallVector<Value> spawnInputs{processContext, target, clock,
+  SmallVector<Value> spawnInputs{processContext, selectedFrom, clock,
                                  cloneSequentialValue(value, location)};
   if (synchronizationPredicate)
     spawnInputs.push_back(synchronizationPredicate);
@@ -5404,6 +5446,7 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
     spawnInputs.push_back(cycleCount);
   }
   llvm::append_range(spawnInputs, observerSpawnOperands);
+  llvm::append_range(spawnInputs, selectionOperands);
   sim::SimSpawnOp::create(builder, location, driver.getSymNameAttr(),
                           spawnInputs, ArrayAttr{}, ArrayAttr{});
   return success();
