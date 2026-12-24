@@ -2756,6 +2756,9 @@ static talos_rt_status preparePeriodicClock(
       if (nextTime == UINT64_MAX || nextTime <= context->schedulerTime)
         return TALOS_RT_INVALID_CONTINUATION;
       talos_rt_dump_slot_unlocked(context);
+      status = collectBetweenTimeSlots(context);
+      if (status != TALOS_RT_OK)
+        return status;
       // IEEE 1800-2023 4.4, 4.5: time advances to the next nonempty time slot.
       // Runtime work due before the next edge, such as another process's
       // delay, runs in its own slot with every clock unchanged. The query must

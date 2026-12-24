@@ -1530,6 +1530,13 @@ static bool appendProcessDelay(talos_rt_context *context,
   return true;
 }
 
+talos_rt_status collectBetweenTimeSlots(talos_rt_context *context) {
+  return talos_rt_managed_heap_collections_designated(context->managedHeap) ||
+                 talos_rt_managed_heap_collections_polled(context->managedHeap)
+             ? talos_rt_v1_gc_collect_pending(context)
+             : TALOS_RT_OK;
+}
+
 void indexScheduledProcessDelayUnlocked(talos_rt_context *context,
                                         const ScheduledProcess &process) {
   // AOT advances its own calendar and need not query the generic heap, so
@@ -9450,17 +9457,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
           considerTime(context->scheduledPassSwitchEvents.begin()->first.first);
         if (nextTime) {
           talos_rt_dump_slot_unlocked(context);
-          // Between time slots of a runtime-driven schedule no activation
-          // runs: a designated collection point for stretches that no
-          // generated periodic loop drives, and the point where polled
-          // collection reclaims pressure that no poll reached.
-          if (talos_rt_managed_heap_collections_designated(
-                  context->managedHeap) ||
-              talos_rt_managed_heap_collections_polled(context->managedHeap)) {
-            talos_rt_status collected = talos_rt_v1_gc_collect_pending(context);
-            if (collected != TALOS_RT_OK)
-              return collected;
-          }
+          if (talos_rt_status collected = collectBetweenTimeSlots(context);
+              collected != TALOS_RT_OK)
+            return collected;
           serveManagedRunHold();
           if (context->wakeupCheck && !talos_rt_check_wakeups_unlocked(context))
             return context->schedulerStatus;

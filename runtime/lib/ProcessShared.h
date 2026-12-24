@@ -370,6 +370,11 @@ inline uint32_t designTaskOrderingRegion(const ScheduledDesignTask &task,
 }
 void indexScheduledProcessDelayUnlocked(talos_rt_context *context,
                                         const ScheduledProcess &process);
+/// Collects garbage where the runtime advances time. Between time slots of a
+/// runtime-driven schedule no activation runs: a designated collection point
+/// for stretches that no generated periodic loop drives, and the point where
+/// polled collection reclaims pressure that no poll reached.
+talos_rt_status collectBetweenTimeSlots(talos_rt_context *context);
 /// The earliest future delay of an Active-phase process. Delays that have
 /// expired become poll candidates first, which advances
 /// schedulerSelectionGeneration.
