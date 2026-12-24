@@ -19,6 +19,13 @@
 // CHECK: llvm.call @talos_rt_v1_scheduler_clocking_driver_nba
 // CHECK-NOT: llvm.call @talos_rt_v1_scheduler_driver_packed_slice_nba
 
+// A part-select wider than the element always reaches outside of it.
+// CHECK-LABEL: llvm.func @wider(
+// CHECK: llvm.mlir.constant(8 : i64) : i64
+// CHECK-NEXT: %[[ELEMENT:.*]] = llvm.mlir.constant(8 : i64) : i64
+// CHECK-NEXT: %[[SOURCE:.*]] = llvm.mlir.constant(12 : i64) : i64
+// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_driver_packed_slice_nba({{.*}}, %arg1, %[[ELEMENT]], %{{[^,]*}}, {{[^,]*}}, %[[SOURCE]],
+
 // A driver starts at z. A two-state value, here of the member "bit [7:0] a" of
 // a four-state net, clears the unknown bits: both planes reach the runtime.
 // CHECK-LABEL: llvm.func @known(
@@ -34,6 +41,7 @@ module attributes {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 function hierarchy "clipped"
     simulation.code_unit.decl 2 in 0 function hierarchy "contained"
+    simulation.code_unit.decl 3 in 0 function hierarchy "wider"
     simulation.code_unit.decl 4 in 0 function hierarchy "known"
 
     simulation.func @clipped(
@@ -64,6 +72,22 @@ module attributes {
           !simulation.driver<!simulation.logic<4>>
       simulation.nba.enqueue %value to %view {clocking_output = 3 : i64} :
           (!simulation.logic<4>, !simulation.driver<!simulation.logic<4>>) -> ()
+      simulation.return
+    }
+
+    simulation.func @wider(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %element: !simulation.driver<!simulation.logic<8>>
+            {simulation.capture_kind = 1 : i32},
+        %index: i2 {simulation.capture_kind = 2 : i32})
+        <{entry_kind = 8 : i32, code_unit_id = 3 : i64}> {
+      %value = simulation.logic.constant 10 : i12, 0 : i12 : !simulation.logic<12>
+      %low = arith.extui %index : i2 to i64
+      %view = simulation.driver.dyn_extract %element from %low :
+          (!simulation.driver<!simulation.logic<8>>, i64) ->
+          !simulation.driver<!simulation.logic<12>>
+      simulation.nba.enqueue %value to %view {clocking_output = 3 : i64} :
+          (!simulation.logic<12>, !simulation.driver<!simulation.logic<12>>) -> ()
       simulation.return
     }
 

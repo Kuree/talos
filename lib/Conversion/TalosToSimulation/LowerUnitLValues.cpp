@@ -4463,6 +4463,7 @@ FailureOr<Value> UnitLowering::lowerClockingOutputTarget(
     return target;
   assert(!lvalueExpressionCaptures.contains(clockingVariable));
   lvalueExpressionCaptures[clockingVariable] = target;
+  llvm::SaveAndRestore<bool> lowering(loweringClockingTarget, true);
   FailureOr<Value> selected = lowerExpression(destination, /*lvalue=*/true);
   lvalueExpressionCaptures.erase(clockingVariable);
   return selected;

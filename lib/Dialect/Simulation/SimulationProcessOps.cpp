@@ -2877,6 +2877,15 @@ LogicalResult SimDriverDriveInertialPathStrengthPairOp::verify() {
   return success();
 }
 
+/// IEEE 1800-2023 11.5.1: a selection wider than its input is never inside of
+/// it. Only a nonblocking update knows both widths and clips the write.
+static bool hasOnlyNBADestinationUses(Value view) {
+  return llvm::all_of(view.getUsers(), [&](Operation *user) {
+    auto nba = dyn_cast<SimNBAEnqueueOp>(user);
+    return nba && nba.getDestination() == view;
+  });
+}
+
 LogicalResult SimRefDynExtractOp::verify() {
   Type inputType = getInput().getType().getElementType();
   Type resultType = getResult().getType().getElementType();
@@ -2887,11 +2896,7 @@ LogicalResult SimRefDynExtractOp::verify() {
   auto result = getPackedWidth(resultType);
   if (!input || !result)
     return emitOpError("input and result require fixed packed widths");
-  if (*result > *input &&
-      !llvm::all_of(getResult().getUsers(), [&](Operation *user) {
-        auto nba = dyn_cast<SimNBAEnqueueOp>(user);
-        return nba && nba.getDestination() == getResult();
-      }))
+  if (*result > *input && !hasOnlyNBADestinationUses(getResult()))
     return emitOpError(
         "overhanging result is only valid as an NBA destination");
   return success();
@@ -2929,8 +2934,11 @@ LogicalResult SimDriverDynExtractOp::verify() {
     return failure();
   auto input = getPackedWidth(inputType);
   auto result = getPackedWidth(resultType);
-  if (!input || !result || *result > *input)
-    return emitOpError("result element width exceeds input element width");
+  if (!input || !result)
+    return emitOpError("input and result require fixed packed widths");
+  if (*result > *input && !hasOnlyNBADestinationUses(getResult()))
+    return emitOpError(
+        "overhanging result is only valid as an NBA destination");
   return success();
 }
 

@@ -218,7 +218,7 @@ private:
   ::mlir::FailureOr<PackedSelectionAddress> lowerPackedSelectionAddress(
       ::mlir::Operation *op, ::mlir::Type sourceValueType,
       ::mlir::Type resultType, bool constantOnly = false,
-      bool clipWrite = false);
+      bool clipWrite = false, bool pad = true);
   /// Surround `scalar` with `padding` out-of-range bits on either side. Reads
   /// of the padding see x, matching what IEEE 1800-2023 11.5.1 requires of a
   /// select position outside the value.
@@ -1879,6 +1879,9 @@ private:
   /// Lvalue roots replaced while applying a clocking-output selection to its
   /// real source storage or persistent net driver.
   ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> lvalueExpressionCaptures;
+  /// The target of a synchronous drive is lowered. Only nonblocking updates
+  /// use it, so a part-select of it may be wider than the value it selects from.
+  bool loweringClockingTarget = false;
   ::llvm::StringMap<::mlir::Value> values;
   ::llvm::StringMap<::mlir::Value> lvalues;
   struct CoverageInputBinding {

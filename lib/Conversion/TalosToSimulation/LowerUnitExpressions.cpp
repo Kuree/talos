@@ -6068,7 +6068,7 @@ FailureOr<Value> UnitLowering::lowerNewArray(Operation *op) {
 FailureOr<UnitLowering::PackedSelectionAddress>
 UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
                                           Type resultType, bool constantOnly,
-                                          bool clipWrite) {
+                                          bool clipWrite, bool pad) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
   bool element = isa<semantic::SVElementSelectExpressionOp>(op);
@@ -6283,7 +6283,7 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
   // out-of-range bits on either side gives every position the select can name
   // a window inside the padded value, so the caller reads x out of the padding
   // and discards whatever a write leaves there.
-  if (*resultWidth > *sourceWidth && address.dynamicLow) {
+  if (pad && *resultWidth > *sourceWidth && address.dynamicLow) {
     address.padding = *resultWidth;
     unsigned arithmeticWidth =
         *sim::getPackedWidth(address.dynamicLow.getType());
@@ -7183,8 +7183,13 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
     return readArrayElement(*input, *widened, *resultType, location);
   }
 
-  FailureOr<PackedSelectionAddress> address =
-      lowerPackedSelectionAddress(op, sourceValueType, *resultType);
+  // The nonblocking update of a synchronous drive writes only the bits inside
+  // of the value, also when the part-select is wider (11.5.1, 14.16).
+  bool overhangs = lvalue && loweringClockingTarget &&
+                   isa<sim::RefType, sim::DriverType>((*input).getType());
+  FailureOr<PackedSelectionAddress> address = lowerPackedSelectionAddress(
+      op, sourceValueType, *resultType, /*constantOnly=*/false,
+      /*clipWrite=*/false, /*pad=*/!overhangs);
   if (failed(address))
     return failure();
   Type scalarResultType = address->scalarResultType;
