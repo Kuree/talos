@@ -543,7 +543,13 @@ talos_rt_v1_native_state_release(talos_rt_context *context, uint64_t handle,
       bool designOwner =
           found->second.designOwner != 0 &&
           found->second.designOwner == context->activeDesignTaskID;
-      if (!nativeOwner && !designOwner)
+      // Code that runs outside of a process, as the operand of a sampled value
+      // function or an event expression, has no owner to name.
+      bool noOwner = found->second.ownerHeld && !found->second.owner &&
+                     found->second.designOwner == 0 &&
+                     !context->activeNativeProcess &&
+                     context->activeDesignTaskID == 0;
+      if (!nativeOwner && !designOwner && !noOwner)
         return TALOS_RT_INVALID_LIFECYCLE;
       // Keep alloc/release loops from growing the owner's index.
       auto popOwned = [id](std::vector<uint32_t> &ids) {
@@ -560,8 +566,7 @@ talos_rt_v1_native_state_release(talos_rt_context *context, uint64_t handle,
                 context->nativeProcessAutomaticStates.find(found->second.owner);
             owned != context->nativeProcessAutomaticStates.end())
           popOwned(owned->second.ids);
-      found->second.owner = nullptr;
-      found->second.designOwner = 0;
+      found->second.endOwnership();
     }
     if (--found->second.referenceCount == 0) {
       talos_rt_erase_automatic_bookkeeping_unlocked(context, id);
@@ -609,8 +614,6 @@ static talos_rt_status updateFrameReferenceHold(talos_rt_context *context,
     auto state = context->nativeAutomaticStates.find(id);
     if (state == context->nativeAutomaticStates.end())
       return TALOS_RT_INVALID_HANDLE;
-    if (!context->activeNativeProcess && !context->activeDesignTaskID)
-      return TALOS_RT_INVALID_LIFECYCLE;
     if (retain && state->second.referenceCount == UINT64_MAX)
       return TALOS_RT_OUT_OF_RESOURCES;
     if (!context->frameReferences) {

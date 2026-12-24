@@ -294,7 +294,7 @@ void releaseDesignTaskStatesBetweenUnlocked(talos_rt_context *context,
     if (state == context->nativeAutomaticStates.end() ||
         state->second.designOwner != taskID)
       continue;
-    state->second.designOwner = 0;
+    state->second.endOwnership();
     if (state->second.referenceCount <= 1) {
       talos_rt_erase_automatic_bookkeeping_unlocked(context, state->first);
       context->nativeAutomaticStates.erase(state);
@@ -320,7 +320,7 @@ void releaseDesignTaskOwnedStatesUnlocked(talos_rt_context *context,
     if (state == context->nativeAutomaticStates.end() ||
         state->second.designOwner != taskID)
       continue;
-    state->second.designOwner = 0;
+    state->second.endOwnership();
     if (state->second.referenceCount <= 1) {
       talos_rt_erase_automatic_bookkeeping_unlocked(context, state->first);
       context->nativeAutomaticStates.erase(state);

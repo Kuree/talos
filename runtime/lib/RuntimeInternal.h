@@ -1055,6 +1055,9 @@ struct NativeAutomaticState {
   uint64_t bitWidth = 0;
   talos_rt_process_instance_v1 *owner = nullptr;
   uint64_t designOwner = 0;
+  /// Whether one of the references is still that of the owner. Code outside of
+  /// a process owns a state without an ID.
+  bool ownerHeld = true;
   uint64_t referenceCount = 1;
   std::vector<uint8_t> value;
   std::vector<uint8_t> unknown;
@@ -1062,6 +1065,12 @@ struct NativeAutomaticState {
   bool managedRootRegistered = false;
   std::vector<uint64_t> managedRootByteOffsets;
   std::vector<CandidateRoot> candidateRootByteOffsets;
+
+  void endOwnership() {
+    owner = nullptr;
+    designOwner = 0;
+    ownerHeld = false;
+  }
 };
 
 struct EventState {

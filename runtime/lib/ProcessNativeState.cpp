@@ -195,7 +195,7 @@ void releaseOwnedNativeStates(talos_rt_context *context,
       if (state == context->nativeAutomaticStates.end() ||
           state->second.owner != instance)
         continue;
-      state->second.owner = nullptr;
+      state->second.endOwnership();
       if (state->second.referenceCount <= 1) {
         talos_rt_erase_automatic_bookkeeping_unlocked(context, id);
         context->nativeAutomaticStates.erase(state);

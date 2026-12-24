@@ -26249,6 +26249,43 @@ TEST(SampledValues, UsesBoundedGatedPerProcessHistory) {
   talos_rt_v1_context_destroy(context);
 }
 
+// Code that no process runs, as the operand of a sampled value function, has
+// automatic variables too.
+TEST(RuntimeInternals, AutomaticStateOutsideOfAProcess) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_process_instance_v1 process{};
+  uint8_t initial = 0;
+  uint64_t handle = UINT64_MAX;
+  auto alloc = [&] {
+    return talos_rt_v1_native_state_alloc(context, 8, &initial, nullptr,
+                                          &handle);
+  };
+  ASSERT_EQ(alloc(), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, handle, 1), TALOS_RT_OK);
+  EXPECT_TRUE(context->nativeAutomaticStates.empty());
+
+  // A process doesn't release a variable that isn't its own.
+  ASSERT_EQ(alloc(), TALOS_RT_OK);
+  context->activeNativeProcess = &process;
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, handle, 1),
+            TALOS_RT_INVALID_LIFECYCLE);
+  context->activeNativeProcess = nullptr;
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, handle, 1), TALOS_RT_OK);
+
+  // The owner has one reference, so that a second release of it can't take the
+  // one of a frame.
+  ASSERT_EQ(alloc(), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_native_state_retain(context, handle), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, handle, 1), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, handle, 1),
+            TALOS_RT_INVALID_LIFECYCLE);
+  EXPECT_EQ(context->nativeAutomaticStates.size(), 1u);
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, handle, 0), TALOS_RT_OK);
+  EXPECT_TRUE(context->nativeAutomaticStates.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(RuntimeInternals, MailboxWaitsRepollOnlyAfterAMailboxPutOrGet) {
   // Two-tier B5: a mailbox wait found not ready records the mailbox
   // generation and is not polled again until a successful put or get moves
