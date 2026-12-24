@@ -1752,6 +1752,319 @@ std::optional<RandomIntegralBounds> evaluateRandomOperandBounds(
   }
 }
 
+namespace {
+
+/// Requires that an element that a constraint reads exists, unless another
+/// operand decides the constraint whatever the element is.
+///
+/// IEEE 1800-2023 18.5.12 makes an index out of bounds an evaluation error,
+/// and its Figure 18-3 defines how `&&`, `||` and `!` combine one with other
+/// values. That speaks of guards, which are evaluated before the solution. The
+/// same rules decide here whether one candidate solution makes a constraint
+/// TRUE, as the language does not define an index that is itself random.
+class ElementReadGuard {
+public:
+  /// The condition under which the elements that a select reads exist, or null
+  /// if the select needs none.
+  using ReadCondition = function_ref<FailureOr<Operation *>(Operation *)>;
+
+  ElementReadGuard(ReadCondition readCondition,
+                   SmallVectorImpl<OwningOpRef<Operation *>> &retired,
+                   Builder &builder)
+      : readCondition(readCondition), retired(retired), builder(builder) {}
+
+  /// Guard the constraints in `root`, which can become a list around it.
+  LogicalResult guard(Operation *&root);
+
+private:
+  static bool isDeclarative(Operation *op) {
+    return op->hasTrait<OpTrait::SemanticDeclarativeNode>();
+  }
+  static bool isBinary(Operation *op, semantic::SVBinaryOperator kind) {
+    auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(op);
+    return binary && binary.getOperatorKind() == kind;
+  }
+  static bool isConnective(Operation *op) {
+    using Binary = semantic::SVBinaryOperator;
+    if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(op))
+      return unary.getOperatorKind() == semantic::SVUnaryOperator::LogicalNot;
+    return isBinary(op, Binary::LogicalAnd) ||
+           isBinary(op, Binary::LogicalOr) ||
+           isBinary(op, Binary::LogicalImplication);
+  }
+  static bool isSelect(Operation *op) {
+    return isa<semantic::SVElementSelectExpressionOp,
+               semantic::SVRangeSelectExpressionOp>(op);
+  }
+  /// Whether `op` selects one of two operands by a condition.
+  static bool isSelection(Operation *op) {
+    auto conditional = dyn_cast<semantic::SVConditionalExpressionOp>(op);
+    return conditional && conditional.getConditionCount() == 1 &&
+           conditional.getConditionPatternFlags() == ArrayRef<int64_t>{0} &&
+           getChildren(op).size() == 3;
+  }
+
+  SmallVector<NamedAttribute> bitAttributes() {
+    Type type =
+        semantic::IntegralType::get(builder.getContext(), 1, false, false, 0, 0,
+                                    semantic::SVIntegralFlavor::Bit);
+    return {builder.getNamedAttr("semantic_type", TypeAttr::get(type)),
+            builder.getNamedAttr("is_signed", builder.getBoolAttr(false))};
+  }
+  Operation *binary(semantic::SVBinaryOperator kind, Operation *left,
+                    Operation *right) {
+    SmallVector<NamedAttribute> attributes = bitAttributes();
+    attributes.push_back(builder.getNamedAttr(
+        "operator_kind",
+        semantic::SVBinaryOperatorAttr::get(builder.getContext(), kind)));
+    return create(semantic::SVBinaryExpressionOp::getOperationName(),
+                  left->getLoc(), left->getAttr("node_id"), attributes,
+                  {left, right});
+  }
+  Operation *conjunction(Operation *left, Operation *right) {
+    return binary(semantic::SVBinaryOperator::LogicalAnd, left, right);
+  }
+  Operation *disjunction(Operation *left, Operation *right) {
+    return binary(semantic::SVBinaryOperator::LogicalOr, left, right);
+  }
+  Operation *negation(Operation *operand) {
+    SmallVector<NamedAttribute> attributes = bitAttributes();
+    attributes.push_back(builder.getNamedAttr(
+        "operator_kind",
+        semantic::SVUnaryOperatorAttr::get(
+            builder.getContext(), semantic::SVUnaryOperator::LogicalNot)));
+    return create(semantic::SVUnaryExpressionOp::getOperationName(),
+                  operand->getLoc(), operand->getAttr("node_id"), attributes,
+                  {operand});
+  }
+  Operation *constraint(Operation *condition, bool isSoft) {
+    return create(
+        semantic::SVExpressionConstraintOp::getOperationName(),
+        condition->getLoc(), condition->getAttr("node_id"),
+        {builder.getNamedAttr("is_soft", builder.getBoolAttr(isSoft))},
+        {condition});
+  }
+
+  FailureOr<bool> needsCondition(Operation *expression);
+  LogicalResult collect(Operation *expression,
+                        SmallVectorImpl<Operation *> &conditions);
+  FailureOr<Operation *> evaluatesTo(Operation *expression, bool value);
+  LogicalResult require(Operation *expression,
+                        SmallVectorImpl<Operation *> &conditions);
+  void attach(Operation *&root, Operation *constraint,
+              SmallVector<Operation *> conditions);
+
+  ReadCondition readCondition;
+  SmallVectorImpl<OwningOpRef<Operation *>> &retired;
+  Builder &builder;
+};
+
+} // namespace
+
+FailureOr<bool> ElementReadGuard::needsCondition(Operation *expression) {
+  bool needed = false;
+  WalkResult result = expression->walk([&](Operation *select) {
+    if (!isSelect(select))
+      return WalkResult::advance();
+    FailureOr<Operation *> condition = readCondition(select);
+    if (failed(condition))
+      return WalkResult::interrupt();
+    if (*condition) {
+      needed = true;
+      (*condition)->destroy();
+    }
+    return WalkResult::advance();
+  });
+  if (result.wasInterrupted())
+    return failure();
+  return needed;
+}
+
+/// Append the conditions under which `expression` has a value, those of an
+/// operand before the one of the select that reads it.
+LogicalResult
+ElementReadGuard::collect(Operation *expression,
+                          SmallVectorImpl<Operation *> &conditions) {
+  if (isConnective(expression)) {
+    FailureOr<bool> needed = needsCondition(expression);
+    if (failed(needed) || !*needed)
+      return needed;
+    FailureOr<Operation *> holds = evaluatesTo(expression, true);
+    if (failed(holds))
+      return failure();
+    FailureOr<Operation *> fails = evaluatesTo(expression, false);
+    if (failed(fails)) {
+      (*holds)->destroy();
+      return failure();
+    }
+    conditions.push_back(disjunction(*holds, *fails));
+    return success();
+  }
+  SmallVector<Operation *> operands = getChildren(expression);
+  if (isSelection(expression)) {
+    if (failed(collect(operands[0], conditions)))
+      return failure();
+    // Only the selected operand is evaluated (11.4.11).
+    for (bool selected : {true, false}) {
+      SmallVector<Operation *> armConditions;
+      LogicalResult result = collect(operands[selected ? 1 : 2], armConditions);
+      for (Operation *condition : armConditions) {
+        Operation *skipped = operands[0]->clone();
+        if (selected)
+          skipped = negation(skipped);
+        conditions.push_back(disjunction(skipped, condition));
+      }
+      if (failed(result))
+        return failure();
+    }
+    return success();
+  }
+  for (Operation *operand : operands)
+    if (failed(collect(operand, conditions)))
+      return failure();
+  if (!isSelect(expression))
+    return success();
+  FailureOr<Operation *> condition = readCondition(expression);
+  if (failed(condition))
+    return failure();
+  if (*condition)
+    conditions.push_back(*condition);
+  return success();
+}
+
+/// An expression that is TRUE if `expression` evaluates to `value` without an
+/// error, and FALSE otherwise.
+FailureOr<Operation *> ElementReadGuard::evaluatesTo(Operation *expression,
+                                                     bool value) {
+  using Binary = semantic::SVBinaryOperator;
+  if (isConnective(expression)) {
+    SmallVector<Operation *> operands = getChildren(expression);
+    if (operands.size() == 1)
+      return evaluatesTo(operands[0], !value);
+    // An implication is a disjunction with its first operand negated.
+    bool isImplication = isBinary(expression, Binary::LogicalImplication);
+    FailureOr<Operation *> left =
+        evaluatesTo(operands[0], isImplication ? !value : value);
+    if (failed(left))
+      return failure();
+    FailureOr<Operation *> right = evaluatesTo(operands[1], value);
+    if (failed(right)) {
+      (*left)->destroy();
+      return failure();
+    }
+    bool isAnd = isBinary(expression, Binary::LogicalAnd);
+    return isAnd == value ? conjunction(*left, *right)
+                          : disjunction(*left, *right);
+  }
+  SmallVector<Operation *> conditions;
+  if (failed(collect(expression, conditions))) {
+    for (Operation *condition : conditions)
+      condition->destroy();
+    return failure();
+  }
+  Operation *result = expression->clone();
+  if (!value)
+    result = negation(result);
+  for (Operation *condition : llvm::reverse(conditions))
+    result = conjunction(condition, result);
+  return result;
+}
+
+/// Append the conditions that a relation needs to hold. A part that can hold
+/// without some of its reads is replaced instead.
+LogicalResult
+ElementReadGuard::require(Operation *expression,
+                          SmallVectorImpl<Operation *> &conditions) {
+  if (isBinary(expression, semantic::SVBinaryOperator::LogicalAnd)) {
+    for (Operation *operand : getChildren(expression))
+      if (failed(require(operand, conditions)))
+        return failure();
+    return success();
+  }
+  if (!isConnective(expression))
+    return collect(expression, conditions);
+  FailureOr<bool> needed = needsCondition(expression);
+  if (failed(needed) || !*needed)
+    return needed;
+  FailureOr<Operation *> holds = evaluatesTo(expression, true);
+  if (failed(holds))
+    return failure();
+  expression->getBlock()->getOperations().insert(expression->getIterator(),
+                                                 *holds);
+  expression->remove();
+  retired.emplace_back(expression);
+  return success();
+}
+
+/// Make `constraint` require `conditions`.
+void ElementReadGuard::attach(Operation *&root, Operation *constraint,
+                              SmallVector<Operation *> conditions) {
+  // A soft constraint prefers valid reads instead of requiring them, so it
+  // never forces an index or a size, and the call discards it if they cannot
+  // be valid (18.5.13.1).
+  auto expression = dyn_cast<semantic::SVExpressionConstraintOp>(constraint);
+  bool isSoft = expression && expression.getIsSoft();
+  bool isDistribution = expression && isa<semantic::SVDistExpressionOp>(
+                                          getChildren(expression).front());
+  if (isSoft && !isDistribution) {
+    Operation *relation = getChildren(expression).front();
+    relation->remove();
+    for (Operation *condition : llvm::reverse(conditions))
+      relation = conjunction(condition, relation);
+    expression->getRegion(0).front().push_back(relation);
+    return;
+  }
+  // A distribution must stay the whole expression. Next to a soft one, the
+  // preference for valid reads is a soft constraint too. If the call discards
+  // that one, the distribution weighs a value that nobody can see, or it is
+  // discarded as well.
+  SmallVector<Operation *> members;
+  for (Operation *condition : conditions)
+    members.push_back(this->constraint(condition, isSoft));
+  Operation *list =
+      create(semantic::SVConstraintListOp::getOperationName(),
+             constraint->getLoc(), constraint->getAttr("node_id"),
+             {builder.getNamedAttr(
+                 "item_count", builder.getI64IntegerAttr(members.size() + 1))},
+             members);
+  constraint->getBlock()->getOperations().insert(constraint->getIterator(),
+                                                 list);
+  constraint->moveBefore(&list->getRegion(0).front(),
+                         list->getRegion(0).front().end());
+  if (root == constraint)
+    root = list;
+}
+
+LogicalResult ElementReadGuard::guard(Operation *&root) {
+  // Ordering constraints read no values.
+  SmallVector<Operation *> constraints;
+  root->walk([&](Operation *nested) {
+    if (isDeclarative(nested) &&
+        !isa<semantic::SVSolveBeforeConstraintOp,
+             semantic::SVDisableSoftConstraintOp>(nested))
+      constraints.push_back(nested);
+  });
+  for (Operation *constraint : constraints) {
+    bool isExpression = isa<semantic::SVExpressionConstraintOp>(constraint);
+    SmallVector<Operation *> conditions;
+    for (Operation *operand : getChildren(constraint)) {
+      if (isDeclarative(operand))
+        continue;
+      bool isRelation =
+          isExpression && !isa<semantic::SVDistExpressionOp>(operand);
+      if (failed(isRelation ? require(operand, conditions)
+                            : collect(operand, conditions))) {
+        for (Operation *condition : conditions)
+          condition->destroy();
+        return failure();
+      }
+    }
+    if (!conditions.empty())
+      attach(root, constraint, std::move(conditions));
+  }
+  return success();
+}
+
 /// Guard the element reads of one constraint of expandRandomContainerShadows.
 /// `retired` receives the replaced operations.
 static LogicalResult guardRandomContainerElements(
@@ -1798,122 +2111,37 @@ static LogicalResult guardRandomContainerElements(
              semantic::SVBinaryOperatorAttr::get(
                  context, semantic::SVBinaryOperator::LessThan))},
         {convert(index->clone()), convert(sizeCall->clone())});
-    return create(semantic::SVExpressionConstraintOp::getOperationName(),
-                  location, nodeID,
-                  {builder.getNamedAttr("is_soft", builder.getBoolAttr(false))},
-                  {compare});
+    return compare;
   };
-  // Replace `constraint` by a list of `prefix` followed by it.
-  auto prepend = [&](Operation *constraint, ArrayRef<Operation *> prefix) {
-    Operation *list =
-        create(semantic::SVConstraintListOp::getOperationName(),
-               constraint->getLoc(), constraint->getAttr("node_id"),
-               {builder.getNamedAttr(
-                   "item_count", builder.getI64IntegerAttr(prefix.size() + 1))},
-               prefix);
-    constraint->getBlock()->getOperations().insert(constraint->getIterator(),
-                                                   list);
-    constraint->moveBefore(&list->getRegion(0).front(),
-                           list->getRegion(0).front().end());
-    if (root == constraint)
-      root = list;
-  };
-
   // The constraint that creates each element read requires its validity.
-  // Ordering constraints read no values.
-  llvm::MapVector<Operation *, SmallVector<Operation *>> reads;
+  auto readCondition = [&](Operation *select) -> FailureOr<Operation *> {
+    SmallVector<Operation *> children = getChildren(select);
+    auto shadow =
+        children.size() == 2 ? shadows.find(children.front()) : shadows.end();
+    if (shadow == shadows.end())
+      return static_cast<Operation *>(nullptr);
+    return createValidity(children[1], shadow->second.sizeCall,
+                          select->getAttr("node_id"));
+  };
+  if (failed(ElementReadGuard(readCondition, retired, builder).guard(root)))
+    return failure();
+
   SmallVector<semantic::SVForeachConstraintOp> loops;
   SmallVector<semantic::SVUniquenessConstraintOp> uniques;
-  WalkResult result = root->walk([&](Operation *nested) {
+  root->walk([&](Operation *nested) {
     if (auto loop = dyn_cast<semantic::SVForeachConstraintOp>(nested)) {
       SmallVector<Operation *> children = getChildren(loop);
       if (!children.empty() && shadows.contains(children.front()))
         loops.push_back(loop);
-      return WalkResult::advance();
-    }
-    if (auto unique = dyn_cast<semantic::SVUniquenessConstraintOp>(nested)) {
+    } else if (auto unique =
+                   dyn_cast<semantic::SVUniquenessConstraintOp>(nested)) {
       if (llvm::any_of(getChildren(unique), [&](Operation *member) {
             return shadows.contains(member);
           }))
         uniques.push_back(unique);
-      return WalkResult::advance();
     }
-    auto select = dyn_cast<semantic::SVElementSelectExpressionOp>(nested);
-    SmallVector<Operation *> children =
-        select ? getChildren(select) : SmallVector<Operation *>();
-    if (children.size() != 2 || !shadows.contains(children.front()))
-      return WalkResult::advance();
-    Operation *owner = select->getParentOp();
-    while (owner && !owner->hasTrait<OpTrait::SemanticDeclarativeNode>())
-      owner = owner->getParentOp();
-    if (!owner) {
-      emitError(getSemanticLocation(select))
-          << "random container element read has no owning constraint";
-      return WalkResult::interrupt();
-    }
-    if (!isa<semantic::SVSolveBeforeConstraintOp,
-             semantic::SVDisableSoftConstraintOp>(owner))
-      reads[owner].push_back(select);
-    return WalkResult::advance();
   });
-  if (result.wasInterrupted())
-    return failure();
 
-  for (auto &[constraint, selects] : reads) {
-    SmallVector<Operation *> validity;
-    for (Operation *select : selects) {
-      SmallVector<Operation *> children = getChildren(select);
-      FailureOr<Operation *> condition =
-          createValidity(children[1], shadows.at(children[0]).sizeCall,
-                         select->getAttr("node_id"));
-      if (failed(condition)) {
-        for (Operation *created : validity)
-          created->destroy();
-        return failure();
-      }
-      validity.push_back(*condition);
-    }
-    // A soft constraint prefers valid reads instead of requiring them, so it
-    // never forces the size; a distribution must stay the whole expression.
-    auto expression = dyn_cast<semantic::SVExpressionConstraintOp>(constraint);
-    SmallVector<Operation *> operands =
-        expression ? getChildren(expression) : SmallVector<Operation *>();
-    if (!expression || !expression.getIsSoft() || operands.size() != 1 ||
-        isa<semantic::SVDistExpressionOp>(operands.front())) {
-      prepend(constraint, validity);
-      continue;
-    }
-    Operation *conjunction = operands.front();
-    conjunction->remove();
-    for (Operation *condition : llvm::reverse(validity)) {
-      Operation *compare = getChildren(condition).front();
-      compare->remove();
-      condition->destroy();
-      conjunction =
-          create(semantic::SVBinaryExpressionOp::getOperationName(),
-                 compare->getLoc(), compare->getAttr("node_id"),
-                 {builder.getNamedAttr("semantic_type", TypeAttr::get(bitType)),
-                  builder.getNamedAttr("is_signed", builder.getBoolAttr(false)),
-                  builder.getNamedAttr(
-                      "operator_kind",
-                      semantic::SVBinaryOperatorAttr::get(
-                          context, semantic::SVBinaryOperator::LogicalAnd))},
-                 {compare, conjunction});
-    }
-    expression->getRegion(0).front().push_back(conjunction);
-  }
-
-  // The condition `ordinal < size()` of one shadowed element.
-  auto createGuard = [&](Operation *index, Operation *sizeCall,
-                         Attribute nodeID) -> FailureOr<Operation *> {
-    FailureOr<Operation *> guard = createValidity(index, sizeCall, nodeID);
-    if (failed(guard))
-      return failure();
-    Operation *condition = getChildren(*guard).front();
-    condition->remove();
-    (*guard)->destroy();
-    return condition;
-  };
   Type ordinalType = semantic::IntegralType::get(
       context, 32, true, false, 31, 0, semantic::SVIntegralFlavor::Int);
   auto createOrdinal = [&](uint64_t ordinal, Location location,
@@ -1973,8 +2201,8 @@ static LogicalResult guardRandomContainerElements(
     auto guarded = [&](const Element &element,
                        Operation *body) -> FailureOr<Operation *> {
       FailureOr<Operation *> condition =
-          createGuard(createOrdinal(element.ordinal, location, nodeID),
-                      shadows.at(element.reference).sizeCall, nodeID);
+          createValidity(createOrdinal(element.ordinal, location, nodeID),
+                         shadows.at(element.reference).sizeCall, nodeID);
       if (failed(condition)) {
         body->destroy();
         return failure();
@@ -2073,7 +2301,7 @@ static LogicalResult guardRandomContainerElements(
                {});
     // The guard of an element instance is its index being below size().
     FailureOr<Operation *> condition =
-        createGuard(index, shadow.sizeCall, nodeID);
+        createValidity(index, shadow.sizeCall, nodeID);
     index->destroy();
     if (failed(condition))
       return failure();
@@ -2113,6 +2341,114 @@ static std::optional<std::pair<int64_t, int64_t>> getArrayBounds(Type type) {
     return std::make_pair(int64_t{0},
                           static_cast<int64_t>(array.getSize()) - 1);
   return std::nullopt;
+}
+
+LogicalResult
+guardRandomArrayIndices(MutableArrayRef<Operation *> roots,
+                        function_ref<bool(Operation *)> isShadowReference,
+                        function_ref<bool(Operation *)> isRandomRead,
+                        Builder &builder) {
+  MLIRContext *context = builder.getContext();
+  auto readCondition = [&](Operation *select) -> FailureOr<Operation *> {
+    Operation *none = nullptr;
+    SmallVector<Operation *> children = getChildren(select);
+    auto slice = dyn_cast<semantic::SVRangeSelectExpressionOp>(select);
+    auto arrayType = children.size() == (slice ? 3u : 2u)
+                         ? children[0]->getAttrOfType<TypeAttr>("semantic_type")
+                         : TypeAttr{};
+    auto bounds =
+        arrayType ? getArrayBounds(arrayType.getValue()) : std::nullopt;
+    if (!bounds || isShadowReference(children[0]))
+      return none;
+    Operation *index = children[1];
+    WalkResult random = index->walk([&](Operation *node) {
+      return isRandomRead(node) ? WalkResult::interrupt()
+                                : WalkResult::advance();
+    });
+    auto type = index->getAttrOfType<TypeAttr>("semantic_type");
+    std::optional<uint64_t> width =
+        type ? getSemanticPackedWidth(type.getValue()) : std::nullopt;
+    if (!random.wasInterrupted() || !width)
+      return none;
+    int64_t low = std::min(bounds->first, bounds->second);
+    int64_t high = std::max(bounds->first, bounds->second);
+    // The first index of a slice leaves room for its other elements.
+    if (slice &&
+        slice.getSelectionKind() != semantic::SVRangeSelectionKind::Simple) {
+      std::optional<APSInt> count = evaluateRandomConstantOperand(
+          children[2], [](Operation *) { return std::nullopt; });
+      if (!count || *count < 1 || *count > high - low + 1)
+        return none;
+      int64_t others = count->getSExtValue() - 1;
+      if (slice.getSelectionKind() == semantic::SVRangeSelectionKind::IndexedUp)
+        high -= others;
+      else
+        low += others;
+    }
+    // An index that is never out of bounds needs no condition.
+    auto range = evaluateRandomOperandBounds(
+        index,
+        [](Operation *) -> std::optional<RandomIntegralBounds> {
+          return std::nullopt;
+        },
+        [](Operation *) -> std::optional<StringRef> { return std::nullopt; });
+    bool checkLow = !range || range->lower < low;
+    bool checkHigh = !range || range->upper > high;
+    // The index and both bounds have the same value in this type.
+    bool isInt = *width <= 32 && isSignedSemanticType(type.getValue()) &&
+                 llvm::isInt<32>(low) && llvm::isInt<32>(high);
+    unsigned compareWidth = isInt ? 32 : std::max<uint64_t>(64, *width) + 1;
+    Type compareType = semantic::IntegralType::get(
+        context, compareWidth, true, false, compareWidth - 1, 0,
+        isInt ? semantic::SVIntegralFlavor::Int
+              : semantic::SVIntegralFlavor::Bit);
+    Type bitType = semantic::IntegralType::get(context, 1, false, false, 0, 0,
+                                               semantic::SVIntegralFlavor::Bit);
+    auto node = [&](StringRef name, Type nodeType, NamedAttribute attribute,
+                    ArrayRef<Operation *> operands) {
+      return create(
+          name, select->getLoc(), select->getAttr("node_id"),
+          {builder.getNamedAttr("semantic_type", TypeAttr::get(nodeType)),
+           builder.getNamedAttr("is_signed",
+                                builder.getBoolAttr(nodeType != bitType)),
+           attribute},
+          operands);
+    };
+    auto operation = [&](semantic::SVBinaryOperator kind, Operation *left,
+                         Operation *right) {
+      return node(semantic::SVBinaryExpressionOp::getOperationName(), bitType,
+                  builder.getNamedAttr(
+                      "operator_kind",
+                      semantic::SVBinaryOperatorAttr::get(context, kind)),
+                  {left, right});
+    };
+    auto compare = [&](semantic::SVBinaryOperator kind, int64_t bound) {
+      Operation *left = node(
+          semantic::SVConversionExpressionOp::getOperationName(), compareType,
+          builder.getNamedAttr("is_implicit", builder.getBoolAttr(true)),
+          {index->clone()});
+      Operation *right = node(
+          semantic::SVIntegerLiteralOp::getOperationName(), compareType,
+          builder.getNamedAttr("constant_value",
+                               builder.getStringAttr(std::to_string(bound))),
+          {});
+      return operation(kind, left, right);
+    };
+    using Binary = semantic::SVBinaryOperator;
+    Operation *above =
+        checkLow ? compare(Binary::GreaterThanEqual, low) : nullptr;
+    Operation *below =
+        checkHigh ? compare(Binary::LessThanEqual, high) : nullptr;
+    if (above && below)
+      return operation(Binary::LogicalAnd, above, below);
+    return above ? above : below;
+  };
+  SmallVector<OwningOpRef<Operation *>> retired;
+  ElementReadGuard guard(readCondition, retired, builder);
+  for (Operation *&root : roots)
+    if (failed(guard.guard(root)))
+      return failure();
+  return success();
 }
 
 static bool isPathExpression(Operation *op) {

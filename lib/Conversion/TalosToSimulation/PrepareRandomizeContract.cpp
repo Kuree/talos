@@ -420,6 +420,14 @@ bool DesignPreparation::freezeScopeRandomizeContract(
     return true;
   }
 
+  // A reference to the leading elements of a random dynamic array or queue.
+  auto isShadowReference = [&](Operation *value) {
+    auto reference = value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto type = value->getAttrOfType<TypeAttr>("semantic_type");
+    return reference && type &&
+           isa<semantic::RangedUnpackedArrayType>(type.getValue()) &&
+           shadowedContainers.contains(reference);
+  };
   if (!containerShadows.empty()) {
     if (failed(expandRandomContainerShadows(constraintRoots, containerShadows,
                                             builder))) {
@@ -434,17 +442,8 @@ bool DesignPreparation::freezeScopeRandomizeContract(
       invalid = true;
       return true;
     }
-    replaceInvalidRandomContainerReads(
-        constraintRoots,
-        [&](Operation *value) {
-          auto reference =
-              value->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-          auto type = value->getAttrOfType<TypeAttr>("semantic_type");
-          return reference && type &&
-                 isa<semantic::RangedUnpackedArrayType>(type.getValue()) &&
-                 shadowedContainers.contains(reference);
-        },
-        evaluateConstant, builder);
+    replaceInvalidRandomContainerReads(constraintRoots, isShadowReference,
+                                       evaluateConstant, builder);
   }
 
   SmallVector<uint64_t> propertyWidths, propertyOffsets;
@@ -478,6 +477,15 @@ bool DesignPreparation::freezeScopeRandomizeContract(
     return getRandomConstraintPath(expression, propertyWidths,
                                    propertyForExpression);
   };
+  if (failed(guardRandomArrayIndices(
+          constraintRoots, isShadowReference,
+          [&](Operation *node) {
+            return propertyForExpression(node).has_value();
+          },
+          builder))) {
+    invalid = true;
+    return true;
+  }
   bool hasPriorityCalls = false;
   for (Operation *root : constraintRoots)
     root->walk([&](semantic::SVCallExpressionOp call) {
@@ -3445,20 +3453,20 @@ bool DesignPreparation::freezeRandomizeContract(
     invalid = true;
     return true;
   }
+  // A reference to the leading elements of a random dynamic array or queue.
+  auto isShadowReference = [&](Operation *reference) {
+    auto referenced =
+        reference->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    auto type = reference->getAttrOfType<TypeAttr>("semantic_type");
+    return isa<semantic::SVNamedValueExpressionOp,
+               semantic::SVMemberAccessExpressionOp>(reference) &&
+           referenced && type &&
+           isa<semantic::RangedUnpackedArrayType>(type.getValue()) &&
+           shadowedContainers.contains(referenced.getLeafReference());
+  };
   if (!containerShadows.empty())
-    replaceInvalidRandomContainerReads(
-        constraintRoots,
-        [&](Operation *reference) {
-          auto referenced =
-              reference->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-          auto type = reference->getAttrOfType<TypeAttr>("semantic_type");
-          return isa<semantic::SVNamedValueExpressionOp,
-                     semantic::SVMemberAccessExpressionOp>(reference) &&
-                 referenced && type &&
-                 isa<semantic::RangedUnpackedArrayType>(type.getValue()) &&
-                 shadowedContainers.contains(referenced.getLeafReference());
-        },
-        evaluateConstant, builder);
+    replaceInvalidRandomContainerReads(constraintRoots, isShadowReference,
+                                       evaluateConstant, builder);
   llvm::DenseMap<std::pair<Operation *, ArrayAttr>, unsigned>
       randomValueIndices;
   llvm::SmallPtrSet<Operation *, 16> nestedRandomSources;
@@ -3928,6 +3936,18 @@ bool DesignPreparation::freezeRandomizeContract(
              "resolved active-object path";
       invalid = true;
     });
+  }
+  for (Operation *&root : constraintRoots) {
+    randomValueOwner = getNestedConstraintOwner(root);
+    auto isRandomRead = [&](Operation *node) {
+      auto path = getRandomValuePath(node);
+      return succeeded(path) && *path;
+    };
+    if (failed(guardRandomArrayIndices(root, isShadowReference, isRandomRead,
+                                       builder))) {
+      invalid = true;
+      return true;
+    }
   }
   randomValueOwner = nullptr;
 

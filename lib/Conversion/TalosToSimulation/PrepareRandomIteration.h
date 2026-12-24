@@ -103,12 +103,23 @@ struct RandomContainerShadow {
 /// user. For each container reference in `shadows`, a foreach becomes a
 /// static iteration over the shadowed elements, each body guarded by its
 /// index being below size(); a uniqueness group (18.5.4) includes only the
-/// elements below size(); and each constraint that selects an element also
+/// elements below size(); and each constraint that an element decides also
 /// requires, or for a soft constraint prefers, that the index is below
 /// size().
 mlir::LogicalResult expandRandomContainerShadows(
     llvm::MutableArrayRef<mlir::Operation *> roots,
     const llvm::DenseMap<mlir::Operation *, RandomContainerShadow> &shadows,
+    mlir::Builder &builder);
+
+/// Require that a random index, one in which `isRandomRead` holds for some
+/// node, selects an element that its fixed unpacked array has, wherever the
+/// element decides a constraint. The language leaves open whether a solution
+/// may use an invalid index. As with a dynamic array or queue, whose elements
+/// expandRandomContainerShadows guards, none does.
+mlir::LogicalResult guardRandomArrayIndices(
+    llvm::MutableArrayRef<mlir::Operation *> roots,
+    llvm::function_ref<bool(mlir::Operation *)> isShadowReference,
+    llvm::function_ref<bool(mlir::Operation *)> isRandomRead,
     mlir::Builder &builder);
 
 /// Expand fixed foreach dimensions in declaration order before constraint
