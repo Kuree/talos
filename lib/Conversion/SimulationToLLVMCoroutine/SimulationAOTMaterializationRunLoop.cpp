@@ -11,6 +11,7 @@
 #include "../SimulationToSchedule/NativeRankTrial.h"
 #include "NativeRuntimeCalls.h"
 #include "NativeStateAccess.h"
+#include "NativeUnknownWrites.h"
 #include "SimulationAOTPlanning.h"
 #include "SimulationEvalReadySet.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
@@ -1626,10 +1627,53 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
                       readyLayout, directOwnerConsumedMask(recordIndex),
                       /*clear=*/true);
     };
-    // A shared proof is valid for coincident domains when every direct owner
-    // has an inductive two-state body. Such a body cannot invalidate a later
-    // owner's knownness. Mixed/path-guarded owners retain the per-owner check
-    // below because a blocking CDC write can invalidate a later consumer.
+    // Coincident domains share one test when every direct owner has an
+    // inductive two-state body. Mixed/path-guarded owners retain the per-owner
+    // check below. The owners run once each, in the order of this list, so the
+    // shared test holds for an owner unless one before it may write X or Z to
+    // the bits it relies on: from known inputs, in four states where it has no
+    // two-state body, or where its own path predicate fails. The write sets the
+    // pending bit of such an owner, which is tested again just before it runs.
+    llvm::BitVector retestDirectOwner(mergedFragments.size());
+    if (directOwnerRecords.size() > 1) {
+      llvm::StringMap<SmallVector<unsigned, 1>> executorMembers;
+      DenseMap<uint32_t, SmallVector<unsigned>> fusionMembers;
+      for (auto [index, direct] : llvm::enumerate(directFragments))
+        if (direct.fusionGroup != UINT32_MAX)
+          fusionMembers[direct.fusionGroup].push_back(index);
+      for (auto [index, direct] : llvm::enumerate(directFragments)) {
+        auto &members = executorMembers[direct.wrapper];
+        if (direct.instanceCoordinator && direct.fusionGroup != UINT32_MAX)
+          members.append(fusionMembers[direct.fusionGroup]);
+        else
+          members.push_back(index);
+      }
+      NativeUnknownWrites unknownWrites(module);
+      NativeUnknownWrites::Writes written;
+      for (unsigned recordIndex : directOwnerRecords) {
+        bool twoState = !mergedTwoStateExecutors[recordIndex].empty();
+        bool pathGuarded =
+            pathGuardedOwnerMask[mergedFragments[recordIndex].bit];
+        if (twoState && !pathGuarded &&
+            written.meets(mergedPromotionRanges[recordIndex]))
+          retestDirectOwner.set(recordIndex);
+        auto members = executorMembers.find(mergedExecutors[recordIndex]);
+        if (members == executorMembers.end())
+          written.everywhere = true;
+        else
+          for (unsigned member : members->second) {
+            const NativeDirectFragment &direct = directFragments[member];
+            if (twoState && !direct.twoStateBody.empty())
+              written.add(unknownWrites.of(direct.twoStateBody));
+            if (!twoState || pathGuarded || direct.twoStateBody.empty())
+              written.add(unknownWrites.of(direct.body));
+          }
+      }
+      if (native::has<native::DebugTiming>(module))
+        llvm::errs() << "talos direct owner proofs: owners="
+                     << directOwnerRecords.size()
+                     << " retested=" << retestDirectOwner.count() << '\n';
+    }
     bool canShareDirectProof =
         canCompressSilentFall ||
         llvm::all_of(directOwnerRecords, [&](unsigned index) {
@@ -1703,9 +1747,27 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         builder.setInsertionPointToStart(executeOwner);
         return nextOwner;
       };
+      // Where the hybrid sequence below starts with a retested owner.
+      DenseMap<unsigned, Block *> hybridOwner;
       builder.setInsertionPointToStart(executeDirectTwoState);
       for (unsigned recordIndex : directOwnerRecords) {
         Block *nextSelectedOwner = selectDirectOwner(recordIndex);
+        if (retestDirectOwner.test(recordIndex)) {
+          Value pending = maskedMaskWords(
+              builder, location, schedule::EvalMask::PromotionPending,
+              APInt::getOneBitSet(ownerCount,
+                                  mergedFragments[recordIndex].bit));
+          Value known = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::eq, pending,
+              llvmConstant(builder, location, i64, 0));
+          Block *execute = new Block, *hybrid = new Block;
+          run.getBody().push_back(execute);
+          run.getBody().push_back(hybrid);
+          hybridOwner[recordIndex] = hybrid;
+          cf::CondBranchOp::create(builder, location, known, execute,
+                                   ValueRange{}, hybrid, ValueRange{});
+          builder.setInsertionPointToStart(execute);
+        }
         handoffPrioritySignal();
         if (mergedTwoStateExecutors[recordIndex].empty()) {
           LLVM::StoreOp::create(
@@ -1748,6 +1810,11 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         // source order; restarting at the block front would put the eventual
         // branch before earlier calls and leave an invalid CFG.
         builder.setInsertionPointToEnd(hybridCursor);
+        if (Block *entry = hybridOwner.lookup(recordIndex)) {
+          cf::BranchOp::create(builder, location, entry);
+          hybridCursor = entry;
+          builder.setInsertionPointToEnd(hybridCursor);
+        }
         Block *nextSelectedOwner = selectDirectOwner(recordIndex);
         handoffPrioritySignal();
         if (mergedTwoStateExecutors[recordIndex].empty()) {
