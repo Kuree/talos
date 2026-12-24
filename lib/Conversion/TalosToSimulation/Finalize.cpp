@@ -542,7 +542,10 @@ struct PruneUnusedInitializationBindingsPass
           observable |= effect.getResource() == sim::RNGResource::get();
       }
     });
-    if (usesSourceStreams) {
+    // A stream is reserved from the initialization RNG of its scope, which goes
+    // below where nothing draws from one, such as with only a randomize() of a
+    // handle that never holds an object.
+    if (usesSourceStreams && observable) {
       // Unit bodies have been lowered and dead symbols removed. Reserve
       // seeds at the original creation points before scheduling and fusion
       // change which root actors are spawned (IEEE 1800-2023 18.14.1,
