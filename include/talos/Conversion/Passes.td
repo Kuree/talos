@@ -151,7 +151,16 @@ def TalosSimThreadProcessCFGPass
     earlier in the same activation keep their SSA definitions. Constant
     continuation operands and design views of process arguments are
     rematerialized instead of being stored in the canonical process frame.
+
+    The pass fails if a block argument would restore another value than the
+    one it stands for, or if an activation uses a value that it neither defines
+    nor restores.
   }];
+  let options = [
+    Option<"checkOnly", "check-only", "bool", "false",
+           "Change nothing and only check that each activation defines or "
+           "restores the values that it uses">
+  ];
 }
 
 def ShareNativeScopedTemporariesPass

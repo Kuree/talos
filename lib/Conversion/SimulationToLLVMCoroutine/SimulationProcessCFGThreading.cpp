@@ -2,6 +2,7 @@
 
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
+#include "talos/Conversion/Passes.h"
 
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -88,6 +89,92 @@ namespace talos {
 #include "talos/Conversion/Passes.h.inc"
 
 namespace detail {
+
+/// The body of a control boundary, which its boundary enters without a
+/// suspension, or null for another terminator.
+static Block *getSynchronousBody(Operation *terminator) {
+  if (auto boundary = dyn_cast<sim::SimControlBoundaryOp>(terminator))
+    return boundary.getBody();
+  if (auto boundary = dyn_cast<schedule::NativeControlBoundaryOp>(terminator))
+    return boundary.getBody();
+  return nullptr;
+}
+
+namespace {
+/// Dominance between blocks within one activation, on the activation graph.
+class ActivationDominance {
+public:
+  explicit ActivationDominance(sim::SimFuncOp function) {
+    graph.nodes.emplace_back();
+    graph.front().graph = &graph;
+    for (Block &block : function.getBody()) {
+      ActivationNode &node = graph.nodes.emplace_back();
+      node.block = &block;
+      node.graph = &graph;
+      nodes[&block] = &node;
+    }
+    auto addEdge = [](ActivationNode *from, ActivationNode *to) {
+      from->successors.push_back(to);
+      to->predecessors.push_back(from);
+    };
+    addEdge(&graph.front(), nodes.lookup(&function.getBody().front()));
+    for (Block &block : function.getBody()) {
+      Operation *terminator = block.getTerminator();
+      // A control boundary enters its body synchronously.
+      Block *body = getSynchronousBody(terminator);
+      bool suspends = sim::isSuspensionOp(terminator);
+      for (Block *successor : terminator->getSuccessors())
+        addEdge(suspends && successor != body ? &graph.front()
+                                              : nodes.lookup(&block),
+                nodes.lookup(successor));
+    }
+    dominance.recalculate(graph);
+  }
+  bool isReachable(Block *block) const {
+    return dominance.isReachableFromEntry(nodes.lookup(block));
+  }
+  /// The first block that every activation which reaches `block` executes, or
+  /// null for an unreachable block.
+  Block *getFirstDominator(Block *block) const {
+    if (!isReachable(block))
+      return nullptr;
+    const auto *tree = dominance.getNode(nodes.lookup(block));
+    while (tree->getIDom() && tree->getIDom()->getBlock()->block)
+      tree = tree->getIDom();
+    return tree->getBlock()->block;
+  }
+  bool dominates(Block *definition, Block *block) const {
+    return dominance.dominates(nodes.lookup(definition), nodes.lookup(block));
+  }
+
+private:
+  ActivationGraph graph;
+  DenseMap<Block *, ActivationNode *> nodes;
+  llvm::DominatorTreeBase<ActivationNode, false> dominance;
+};
+} // namespace
+
+/// Check that each activation defines every value that it uses, or restores
+/// it. The process captures are available in all of them.
+static LogicalResult
+checkActivationUses(sim::SimFuncOp function,
+                    const ActivationDominance &activations) {
+  Block *entry = &function.getBody().front();
+  for (Block &block : function.getBody()) {
+    if (!activations.isReachable(&block))
+      continue;
+    for (Operation &operation : block)
+      for (Value value : operation.getOperands()) {
+        Block *definition = value.getParentBlock();
+        bool capture = isa<BlockArgument>(value) && definition == entry;
+        if (definition != &block && !capture &&
+            !activations.dominates(definition, &block))
+          return operation.emitError("uses ")
+                 << value << " after a suspension that does not restore it";
+      }
+  }
+  return success();
+}
 
 LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
   if (function.getBody().empty())
@@ -289,41 +376,13 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
         isa<sim::SimControlBoundaryOp, schedule::NativeControlBoundaryOp>(
             operation);
   });
-  ActivationGraph activationGraph;
-  DenseMap<Block *, ActivationNode *> activationNodes;
-  llvm::DominatorTreeBase<ActivationNode, false> activationDominance;
-  if (!hiddenResumes) {
-    activationGraph.nodes.emplace_back();
-    activationGraph.front().graph = &activationGraph;
-    for (Block &block : function.getBody()) {
-      ActivationNode &node = activationGraph.nodes.emplace_back();
-      node.block = &block;
-      node.graph = &activationGraph;
-      activationNodes[&block] = &node;
-    }
-    auto addEdge = [](ActivationNode *from, ActivationNode *to) {
-      from->successors.push_back(to);
-      to->predecessors.push_back(from);
-    };
-    addEdge(&activationGraph.front(), activationNodes.lookup(entry));
-    for (Block &block : function.getBody()) {
-      Operation *terminator = block.getTerminator();
-      ActivationNode *from = sim::isSuspensionOp(terminator)
-                                 ? &activationGraph.front()
-                                 : activationNodes.lookup(&block);
-      for (Block *successor : terminator->getSuccessors())
-        addEdge(from, activationNodes.lookup(successor));
-    }
-    activationDominance.recalculate(activationGraph);
-  }
+  ActivationDominance activations(function);
   auto activationDominatesBlock = [&](Block *definition, Block *block) {
     if (hiddenResumes || !definition || definition == block ||
         definition->getParent() != &function.getBody())
       return false;
-    ActivationNode *from = activationNodes.lookup(definition);
-    ActivationNode *to = activationNodes.lookup(block);
-    return from && to && activationDominance.isReachableFromEntry(to) &&
-           activationDominance.dominates(from, to);
+    return activations.isReachable(block) &&
+           activations.dominates(definition, block);
   };
   auto activationDominates = [&](Value root, Block *block) {
     return activationDominatesBlock(root.getParentBlock(), block);
@@ -491,13 +550,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
     auto [found, inserted] = resumedEntries.try_emplace(block, nullptr);
     if (!inserted)
       return found->second;
-    ActivationNode *node = activationNodes.lookup(block);
-    if (!node || !activationDominance.isReachableFromEntry(node))
-      return nullptr;
-    auto *tree = activationDominance.getNode(node);
-    while (tree->getIDom() && tree->getIDom()->getBlock()->block)
-      tree = tree->getIDom();
-    return resumedEntries[block] = tree->getBlock()->block;
+    return resumedEntries[block] = activations.getFirstDominator(block);
   };
   DenseMap<std::pair<Value, Block *>, bool> allocatedBefore;
   auto dominatingAllocationLane = [&](Value root, Block *block) -> Value {
@@ -745,12 +798,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
       SmallVector<std::pair<Block *, bool>> worklist;
       auto visitSuccessors = [&](Block *from, bool afterSuspension) {
         Operation *terminator = from->getTerminator();
-        Block *body = nullptr;
-        if (auto boundary = dyn_cast<sim::SimControlBoundaryOp>(terminator))
-          body = boundary.getBody();
-        else if (auto boundary =
-                     dyn_cast<schedule::NativeControlBoundaryOp>(terminator))
-          body = boundary.getBody();
+        Block *body = getSynchronousBody(terminator);
         bool suspends = sim::isSuspensionOp(terminator);
         for (Block *successor : terminator->getSuccessors())
           if (successor != definition)
@@ -1018,7 +1066,48 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
       return failure();
     }
   } while (changed);
-  return success();
+
+  // Check the result, as a wrong lane is a wrong value without a message.
+  // Every edge into a lane passes the value the lane stands for, or a pure
+  // expression recomputed from the same values. Remember the equal pairs, as
+  // the expressions share operands.
+  DenseSet<std::pair<Value, Value>> equalValues;
+  std::function<LogicalResult(Value, Value)> isSameValue =
+      [&](Value left, Value right) -> LogicalResult {
+    left = rootOf(left);
+    right = rootOf(right);
+    if (left == right || equalValues.contains({left, right}))
+      return success();
+    auto leftResult = dyn_cast<OpResult>(left);
+    auto rightResult = dyn_cast<OpResult>(right);
+    bool equal =
+        leftResult && rightResult &&
+        leftResult.getResultNumber() == rightResult.getResultNumber() &&
+        isMemoryEffectFree(leftResult.getOwner()) &&
+        OperationEquivalence::isEquivalentTo(
+            leftResult.getOwner(), rightResult.getOwner(), isSameValue,
+            /*markEquivalent=*/nullptr, OperationEquivalence::IgnoreLocations);
+    if (equal)
+      equalValues.insert({left, right});
+    return success(equal);
+  };
+  for (auto &[block, lanes] : threadedValues)
+    for (auto &[root, argument] : lanes)
+      for (auto edge = block->pred_begin(); edge != block->pred_end(); ++edge) {
+        Operation *terminator = (*edge)->getTerminator();
+        auto branch = dyn_cast<BranchOpInterface>(terminator);
+        if (!branch)
+          continue;
+        SuccessorOperands operands =
+            branch.getSuccessorOperands(edge.getSuccessorIndex());
+        unsigned lane = argument.getArgNumber();
+        if (operands.size() != block->getNumArguments() ||
+            (!operands.isOperandProduced(lane) &&
+             failed(isSameValue(operands[lane], root))))
+          return terminator->emitError("passes another value than ")
+                 << root << " to the block argument that restores it";
+      }
+  return checkActivationUses(function, activations);
 }
 
 } // namespace detail
@@ -1029,8 +1118,18 @@ class TalosSimThreadProcessCFGPass
     : public impl::TalosSimThreadProcessCFGPassBase<
           TalosSimThreadProcessCFGPass> {
 public:
+  using impl::TalosSimThreadProcessCFGPassBase<
+      TalosSimThreadProcessCFGPass>::TalosSimThreadProcessCFGPassBase;
   void runOnOperation() override {
-    if (failed(detail::threadProcessStateThroughCFG(getOperation())))
+    sim::SimFuncOp function = getOperation();
+    if (checkOnly) {
+      if (!function.isExternal() &&
+          failed(detail::checkActivationUses(
+              function, detail::ActivationDominance(function))))
+        signalPassFailure();
+      return;
+    }
+    if (failed(detail::threadProcessStateThroughCFG(function)))
       signalPassFailure();
   }
 };
