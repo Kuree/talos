@@ -661,6 +661,62 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     });
     localInitializers[unit.source] = initializers.takeVector();
   }
+  // The statements that a unit starts as processes of their own with fork ...
+  // join_none, and the variables that these declare. The unit does not execute
+  // them itself: what they read, a call of the unit does not read. It does
+  // initialize the variables that the fork declares (IEEE 1800-2023 9.3.2).
+  llvm::DenseSet<Operation *> forkedCode;
+  llvm::DenseSet<Operation *> forkingUnits;
+  for (const PreparedUnit &unit : analysisUnits.units)
+    unit.source->walk([&](semantic::SVBlockStatementOp fork) {
+      if (fork.getBlockKind() != semantic::SVStatementBlockKind::JoinNone)
+        return;
+      forkingUnits.insert(unit.source);
+      SmallVector<Operation *> branches = getChildren(fork);
+      if (branches.size() == 1 &&
+          isa<semantic::SVStatementListOp>(branches.front()))
+        branches = getChildren(branches.front());
+      auto *begin = llvm::find_if_not(
+          branches, llvm::IsaPred<semantic::SVVariableDeclStatementOp>);
+      for (Operation *branch : llvm::make_range(begin, branches.end()))
+        branch->walk([&](Operation *nested) {
+          if (nested == branch)
+            forkedCode.insert(nested);
+          if (auto local =
+                  dyn_cast<semantic::SVVariableDeclStatementOp>(nested))
+            if (Operation *symbol = semanticSymbols.lookup(
+                    local.getReferencedSymbol().getLeafReference()))
+              forkedCode.insert(symbol);
+        });
+    });
+  auto isForked = [&](Operation *nested, Operation *unit) {
+    if (!forkingUnits.contains(unit))
+      return false;
+    for (; nested && nested != unit; nested = nested->getParentOp())
+      if (forkedCode.contains(nested))
+        return true;
+    return false;
+  };
+  // Of the units that fork, what they read and the units they call, by whether
+  // the forked code does it or the unit itself. A call that is in neither set
+  // has no origin that is known, so that it counts as one of the unit.
+  struct ForkedUses {
+    llvm::StringSet<> forkedReads, ownReads, forkedMembers, ownMembers;
+    llvm::StringSet<> forkedContainers, ownContainers;
+    llvm::DenseSet<Operation *> forkedCalls, ownCalls;
+    bool onlyForks(Operation *target) const {
+      return forkedCalls.contains(target) && !ownCalls.contains(target);
+    }
+  };
+  llvm::DenseMap<Operation *, ForkedUses> forkedUses;
+  for (Operation *unit : forkingUnits)
+    (void)forkedUses[unit];
+  auto recordForkedCall = [&](Operation *call, Operation *unit,
+                              Operation *target) {
+    if (auto uses = forkedUses.find(unit); uses != forkedUses.end())
+      (isForked(call, unit) ? uses->second.forkedCalls : uses->second.ownCalls)
+          .insert(target);
+  };
   auto walkExecutedCode = [&](const PreparedUnit &unit, auto &&visit) {
     unit.source->walk(visit);
     for (Operation *initializer : localInitializers.lookup(unit.source))
@@ -814,6 +870,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   for (const PreparedUnit &unit : analysisUnits.units) {
     auto recordPathRead = [&](Operation *reader, StringRef path) {
       result.readDescriptors[unit.source].insert(path);
+      if (auto uses = forkedUses.find(unit.source); uses != forkedUses.end())
+        (isForked(reader, unit.source) ? uses->second.forkedReads
+                                       : uses->second.ownReads)
+            .insert(path);
       llvm::StringSet<> &reads = procedureReads[unit.source];
       if (reads.contains(path) || inMethodOfObject(reader, unit.source))
         return;
@@ -1160,8 +1220,14 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
             !isWriteOnly(nested)) {
           recordRead(nested, path);
-          if (isContainerReadUse(nested))
+          if (isContainerReadUse(nested)) {
             result.containerReadDescriptors[unit.source].insert(path);
+            if (auto uses = forkedUses.find(unit.source);
+                uses != forkedUses.end())
+              (isForked(nested, unit.source) ? uses->second.forkedContainers
+                                             : uses->second.ownContainers)
+                  .insert(path);
+          }
         }
         return;
       }
@@ -1573,9 +1639,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::SmallDenseSet<Operation *> targets;
     auto recordCall = [&](semantic::SVCallExpressionOp call) {
+      auto addTarget = [&](Operation *target) {
+        recordForkedCall(call, unit.source, target);
+        return targets.insert(target).second;
+      };
       Operation *target =
           analysisUnits.resolveDirectCallee(call, semanticSymbols);
-      if (target && targets.insert(target).second)
+      if (target && addTarget(target))
         callEdges[unit.source].push_back(target);
       if (target)
         conditionalCalls.erase({unit.source, target});
@@ -1584,7 +1654,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       SmallVector<const PreparedVirtualInterfaceCallee *> candidates =
           analysisUnits.resolveVirtualInterfaceCallees(call);
       for (const PreparedVirtualInterfaceCallee *candidate : candidates) {
-        if (targets.insert(candidate->source).second)
+        if (addTarget(candidate->source))
           callEdges[unit.source].push_back(candidate->source);
         if (candidates.size() > 1)
           uncertainCalls.insert({unit.source, candidate->source});
@@ -1614,7 +1684,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       };
       auto addRandomizeHook = [&](sim::RandomizeHookAttr hook) {
         Operation *source = findHook(hook);
-        if (source && targets.insert(source).second) {
+        if (source && addTarget(source)) {
           callEdges[unit.source].push_back(source);
           conditionalCalls.insert({unit.source, source});
         }
@@ -1693,6 +1763,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       // A read of a clocking input depends on its sampled value (14.13).
       auto recordMemberRead = [&](StringRef key) {
         result.virtualInterfaceReadMembers[unit.source].insert(key);
+        if (auto uses = forkedUses.find(unit.source); uses != forkedUses.end())
+          (isForked(access, unit.source) ? uses->second.forkedMembers
+                                         : uses->second.ownMembers)
+              .insert(key);
         if (inMethodOfObject(access, unit.source))
           return;
         virtualProcedureReads[unit.source].insert(key);
@@ -1931,6 +2005,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // declaration-order instance-property initializer. Model both lifecycle
   // edges explicitly because neither is necessarily nested under the
   // semantic constructor operation.
+  // The constructor itself runs both, also if code that it forks constructs an
+  // object of the same class.
+  auto addOwnEdge = [&](Operation *constructor, Operation *target) {
+    addEdge(constructor, target);
+    if (auto uses = forkedUses.find(constructor); uses != forkedUses.end())
+      uses->second.ownCalls.insert(target);
+  };
   for (semantic::SVClassTypeOp classType : classSources) {
     Operation *constructor = constructorSources.lookup(classType);
     if (!constructor)
@@ -1942,10 +2023,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               ? classesBySymbol.find(handle.getClassName().getLeafReference())
               : classesBySymbol.end();
       if (found != classesBySymbol.end())
-        addEdge(constructor, constructorSources.lookup(found->second));
+        addOwnEdge(constructor, constructorSources.lookup(found->second));
     }
     for (Operation *code : constructorCode[classType]) {
-      addEdge(constructor, code);
+      addOwnEdge(constructor, code);
       // This code is cloned into the constructor rather than called as an
       // independent unit. Its bindings must therefore be present on the
       // constructor that lowers the cloned expression.
@@ -1960,8 +2041,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   for (const PreparedUnit &unit : analysisUnits.units)
     walkExecutedCode(unit, [&](semantic::SVNewClassExpressionOp construct) {
       semantic::SVClassTypeOp classType = resolveClass(construct);
-      if (classType)
-        addEdge(unit.source, constructorSources.lookup(classType));
+      Operation *constructor =
+          classType ? constructorSources.lookup(classType) : nullptr;
+      if (!constructor)
+        return;
+      addEdge(unit.source, constructor);
+      recordForkedCall(construct, unit.source, constructor);
     });
 
   SmallVector<std::pair<Operation *, Operation *>> virtualOverrideEdges;
@@ -2435,6 +2520,84 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                ? implementations(target)
                : SmallVector<Operation *>{target};
   };
+  // The operands of an event expression or a condition are what its evaluation
+  // reads (IEEE 1800-2023 9.4.2), not what the processes read that it starts
+  // with fork ... join_none in a function. Remove what only these read.
+  llvm::SetVector<Operation *> observing;
+  for (const PreparedUnit &unit : analysisUnits.units)
+    if (!forkingUnits.empty() && unit.entryKind == sim::EntryKind::Observer)
+      observing.insert(unit.source);
+  const size_t observerCount = observing.size();
+  for (size_t index = 0; index != observerCount; ++index) {
+    Operation *observer = observing[index];
+    if (auto targets = callEdges.find(observer); targets != callEdges.end())
+      for (Operation *target : targets->second)
+        observing.insert_range(getCallees(observer, target));
+  }
+  for (auto [position, unit] : llvm::enumerate(observing)) {
+    llvm::SetVector<Operation *> evaluated, started;
+    bool forks = false;
+    auto follow = [&](llvm::SetVector<Operation *> &reached, auto &&onlyForks) {
+      for (unsigned index = 0; index < reached.size(); ++index) {
+        Operation *caller = reached[index];
+        auto targets = callEdges.find(caller);
+        forks |= forkingUnits.contains(caller);
+        if (targets == callEdges.end())
+          continue;
+        for (Operation *target : targets->second)
+          (onlyForks(caller, target) ? started : reached)
+              .insert_range(getCallees(caller, target));
+      }
+    };
+    evaluated.insert(unit);
+    follow(evaluated, [&](Operation *caller, Operation *target) {
+      auto uses = forkedUses.find(caller);
+      return uses != forkedUses.end() && uses->second.onlyForks(target);
+    });
+    if (!forks)
+      continue;
+    follow(started, [](Operation *, Operation *) { return false; });
+    auto removeForkedReads = [&](llvm::DenseMap<Operation *, PathSet> &paths,
+                                 llvm::StringSet<> ForkedUses::*forked,
+                                 llvm::StringSet<> ForkedUses::*own,
+                                 llvm::StringSet<> &reads) {
+      llvm::StringSet<> ownReads, forkedReads;
+      auto addDirectReads = [&](Operation *source, llvm::StringSet<> &to) {
+        if (auto direct = paths.find(source); direct != paths.end())
+          for (unsigned path : ArrayRef(direct->second.ordered)
+                                   .take_front(direct->second.initial))
+            to.insert(pathNames[path]);
+      };
+      for (Operation *source : started)
+        addDirectReads(source, forkedReads);
+      for (Operation *source : evaluated) {
+        auto uses = forkedUses.find(source);
+        if (uses == forkedUses.end()) {
+          addDirectReads(source, ownReads);
+          continue;
+        }
+        for (const auto &path : uses->second.*forked)
+          forkedReads.insert(path.getKey());
+        for (const auto &path : uses->second.*own)
+          ownReads.insert(path.getKey());
+      }
+      for (const auto &path : forkedReads)
+        if (!ownReads.contains(path.getKey()))
+          reads.erase(path.getKey());
+    };
+    // The observer watches the members that the functions it calls read
+    // through a virtual interface, in every instance.
+    removeForkedReads(virtualReadPaths, &ForkedUses::forkedMembers,
+                      &ForkedUses::ownMembers,
+                      result.virtualInterfaceReadMembers[unit]);
+    // It also watches the contents of the containers that they read.
+    removeForkedReads(containerReadPaths, &ForkedUses::forkedContainers,
+                      &ForkedUses::ownContainers,
+                      result.containerReadDescriptors[unit]);
+    if (position < observerCount)
+      removeForkedReads(readPaths, &ForkedUses::forkedReads,
+                        &ForkedUses::ownReads, result.readDescriptors[unit]);
+  }
   // Only the implicit sensitivity of always_comb and always_latch uses this.
   llvm::SetVector<Operation *> implicitlySensitive;
   for (const PreparedUnit &unit : analysisUnits.units)
