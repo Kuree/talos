@@ -14,7 +14,7 @@
 // PLAN: llvm.mlir.global internal @__talos_eval_promotion_pending_mask_v1()
 // PLAN-SAME: !llvm.array<2 x i64>
 // PLAN-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// PLAN: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // Two leaves and one dirty word; the word sweep reaches the second word.
 // PLAN-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // PLAN: llvm.switch

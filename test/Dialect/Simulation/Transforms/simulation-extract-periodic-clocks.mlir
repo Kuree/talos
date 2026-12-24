@@ -33,9 +33,9 @@
 // VPI-NOT: schedule.periodic_control
 // VPI-NOT: __talos_periodic_tick_
 // Both clocks enter the runtime's periodic plan.
-// PLAN: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v1() {{.*}} : !llvm.array<2 x struct<
-// PLAN: llvm.mlir.addressof @__talos_periodic_clock_plan_v1
-// PLAN: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v2() {{.*}} : !llvm.array<2 x struct<
+// PLAN: llvm.mlir.addressof @__talos_periodic_clock_plan_v2
+// PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",

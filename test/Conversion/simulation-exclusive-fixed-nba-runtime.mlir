@@ -18,7 +18,7 @@
 // PLAN: %[[VALID1:.*]] = llvm.mlir.addressof @__talos_eval_nba_valid_1 : !llvm.ptr
 // PLAN-NEXT: llvm.store %{{.*}}, %[[VALID1]] {{.*}} : i32, !llvm.ptr
 // PLAN-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// PLAN: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // The commit applies a staged slot only while its flag is set, then clears it.
 // Each slot's target is fixed when its NBA executes (IEEE 1800-2023 4.9.4,
 // 10.4.2), so the commit merges at that constant offset instead of loading

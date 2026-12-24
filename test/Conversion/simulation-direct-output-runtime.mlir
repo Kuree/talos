@@ -25,7 +25,7 @@
 // STATE-LABEL: simulation.func @report
 // PLAN: __talos_eval_body
 // PLAN: llvm.call @talos_rt_v1_eval_display
-// PLAN: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // A terminating checkpoint returns to finals without re-entering the model.
 
 // The generated display is a diagnostic service (IEEE 1800-2023 21.2.1),

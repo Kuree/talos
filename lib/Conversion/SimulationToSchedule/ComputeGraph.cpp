@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "talos/Conversion/SimulationToSchedule/ComputeGraph.h"
+#include "talos/Analysis/PeriodicClock.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -2263,7 +2264,8 @@ LogicalResult ComputeGraphBuilder::buildSites(ComputeGraphResult &result) {
           constantTimes.emplace(info.getFunction());
         result.timings[operation] = schedule::TimingSiteAttr::get(
             design.getContext(), timingSite++,
-            constantTimes->isConstant(delay.getDelay())
+            (constantTimes->isConstant(delay.getDelay()) ||
+             analysis::getConstantDelayBound(delay.getDelay()))
                 ? schedule::ComputeTimingKind::Calendar
                 : schedule::ComputeTimingKind::DeadlineSlot);
       }

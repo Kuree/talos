@@ -5,8 +5,8 @@
 // its wait and needs subscriber delivery. The clk counter runs directly
 // and its bootstrap waiter has an indexed row.
 // CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// FULL: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot(
-// READ: llvm.call @talos_rt_v1_prepare_read_periodic(
+// FULL: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot(
+// READ: llvm.call @talos_rt_v2_prepare_read_periodic(
 // CHECK: llvm.call @talos_rt_v1_scheduler_enter_periodic_aot(
 // CHECK-NOT: llvm.call @talos_rt_v1_scheduler_periodic_routed_transition
 // CHECK: %[[AUX:.*]] = llvm.mlir.constant(3 : i32)

@@ -8,7 +8,7 @@
 // CHECK-NOT: llvm.store
 // CHECK-NOT: llvm.call
 // CHECK: {{^  }}}
-// CHECK: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// CHECK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 
 module attributes {
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",

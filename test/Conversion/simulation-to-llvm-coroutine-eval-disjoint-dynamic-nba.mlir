@@ -149,4 +149,4 @@ module attributes {
 // CHECK-NOT: llvm.call @talos_rt_v1_scheduler_static_nba
 // CHECK: llvm.return
 // CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// CHECK: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// CHECK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot

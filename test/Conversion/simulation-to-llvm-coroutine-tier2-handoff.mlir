@@ -260,7 +260,7 @@ module attributes {
 // CHECK: llvm.mlir.addressof @__talos_eval_promotion_pending_mask_v1
 // CHECK: llvm.store
 // CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1
-// CHECK: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// CHECK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1
 // CHECK: %[[INGRESS:.*]] = llvm.mlir.addressof @__talos_aot_model_ingress_v1
 // CHECK: llvm.call @talos_rt_v1_scheduler_prepare_eval_nba

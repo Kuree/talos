@@ -27,7 +27,7 @@ struct ClockFact {
   enum class Kind { Bottom, Constant, Periodic, TickDriven, Unknown };
   Kind kind = Kind::Bottom;
   ClockBit source{};
-  uint64_t halfPeriod = 0;
+  uint64_t period = 0;
   uint8_t constant = 0; // value bit | (unknown bit << 1)
   /// A Periodic waveform that is the complement of `source`'s.
   bool inverted = false;
@@ -49,7 +49,7 @@ struct ClockOrigin {
 struct PeriodicClockSeed {
   ClockBit bit;
   mlir::Operation *writer;
-  uint64_t halfPeriod;
+  uint64_t period;
 };
 
 struct ClockInferenceResult {
@@ -92,6 +92,12 @@ private:
   unsigned copyCount = 0;
   unsigned cadenceCount = 0;
 };
+
+/// The physical state bit at which the storage that `reference` denotes in
+/// `function` begins, if that is fixed when the design is compiled.
+std::optional<ClockBit> getPhysicalBit(sim::SimFuncOp function,
+                                       mlir::Value reference,
+                                       const NativeStateLayoutAnalysis &layout);
 
 } // namespace talos::analysis
 

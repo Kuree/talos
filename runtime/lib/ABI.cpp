@@ -637,15 +637,16 @@ ABI_SIZE_ALIGN(talos_rt_native_schedule_node, 12, 4);
 ABI_OFFSET(talos_rt_native_schedule_node, actor_slot, 0);
 ABI_OFFSET(talos_rt_native_schedule_node, continuation, 4);
 ABI_OFFSET(talos_rt_native_schedule_node, fusion_group, 8);
-ABI_SIZE_ALIGN(talos_rt_native_periodic_clock_v1, 48, 8);
-ABI_OFFSET(talos_rt_native_periodic_clock_v1, actor_slot, 0);
-ABI_OFFSET(talos_rt_native_periodic_clock_v1, continuation, 4);
-ABI_OFFSET(talos_rt_native_periodic_clock_v1, static_state, 8);
-ABI_OFFSET(talos_rt_native_periodic_clock_v1, reserved, 12);
-ABI_OFFSET(talos_rt_native_periodic_clock_v1, bit_offset, 16);
-ABI_OFFSET(talos_rt_native_periodic_clock_v1, half_period, 24);
-ABI_OFFSET(talos_rt_native_periodic_clock_v1, coverage_points, 32);
-ABI_OFFSET(talos_rt_native_periodic_clock_v1, coverage_point_count, 40);
+ABI_SIZE_ALIGN(talos_rt_native_periodic_clock_v2, 56, 8);
+ABI_OFFSET(talos_rt_native_periodic_clock_v2, actor_slot, 0);
+ABI_OFFSET(talos_rt_native_periodic_clock_v2, continuation, 4);
+ABI_OFFSET(talos_rt_native_periodic_clock_v2, static_state, 8);
+ABI_OFFSET(talos_rt_native_periodic_clock_v2, reserved, 12);
+ABI_OFFSET(talos_rt_native_periodic_clock_v2, bit_offset, 16);
+ABI_OFFSET(talos_rt_native_periodic_clock_v2, high_time, 24);
+ABI_OFFSET(talos_rt_native_periodic_clock_v2, low_time, 32);
+ABI_OFFSET(talos_rt_native_periodic_clock_v2, coverage_points, 40);
+ABI_OFFSET(talos_rt_native_periodic_clock_v2, coverage_point_count, 48);
 ABI_SIZE_ALIGN(talos_rt_static_nba_storage, 4, 4);
 ABI_SIZE_ALIGN(talos_rt_generated_nba_accumulator_256, 136, 8);
 ABI_OFFSET(talos_rt_generated_nba_accumulator_256, value, 0);
@@ -1774,15 +1775,15 @@ ABI_FUNCTION(talos_rt_v1_scheduler_run_aot_nodes,
              talos_rt_status (*)(talos_rt_context *,
                                  const talos_rt_native_schedule_node *,
                                  uint32_t));
-ABI_FUNCTION(talos_rt_v1_scheduler_prepare_periodic_aot,
+ABI_FUNCTION(talos_rt_v2_scheduler_prepare_periodic_aot,
              talos_rt_status (*)(
                  talos_rt_context *, const talos_rt_native_schedule_node *,
-                 uint32_t, const talos_rt_native_periodic_clock_v1 *, uint32_t,
+                 uint32_t, const talos_rt_native_periodic_clock_v2 *, uint32_t,
                  const talos_rt_native_periodic_alias_v1 *, uint32_t,
                  uint64_t *, talos_rt_native_periodic_control_v1 *));
-ABI_FUNCTION(talos_rt_v1_scheduler_handoff_periodic_aot,
+ABI_FUNCTION(talos_rt_v2_scheduler_handoff_periodic_aot,
              talos_rt_status (*)(talos_rt_context *,
-                                 const talos_rt_native_periodic_clock_v1 *,
+                                 const talos_rt_native_periodic_clock_v2 *,
                                  uint32_t, const uint64_t *));
 ABI_FUNCTION(talos_rt_v1_scheduler_drain_periodic_aot,
              talos_rt_status (*)(talos_rt_context *,

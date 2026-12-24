@@ -843,10 +843,10 @@ EventSiteAttr::verify(llvm::function_ref<InFlightDiagnostic()> emitError,
 LogicalResult PeriodicClockAttr::verify(
     llvm::function_ref<InFlightDiagnostic()> emitError, uint32_t actorSlot,
     uint32_t continuation, uint32_t staticState, uint64_t bitOffset,
-    uint64_t halfPeriod, ArrayRef<uint64_t> coveragePoints) {
-  if (!continuation || !halfPeriod)
+    uint64_t highTime, uint64_t lowTime, ArrayRef<uint64_t> coveragePoints) {
+  if (!continuation || !highTime || !lowTime)
     return emitError()
-           << "periodic clock requires a continuation and positive half-period";
+           << "periodic clock requires a continuation and positive times";
   return success();
 }
 LogicalResult

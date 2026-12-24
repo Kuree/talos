@@ -2,7 +2,7 @@
 
 // A highz1 driver under the automatic scheduler.
 // CHECK-NOT: @__talos_periodic_alias_plan_v1
-// CHECK: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v1
+// CHECK: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v2
 // CHECK-NOT: @__talos_periodic_alias_plan_v1
 
 module attributes {

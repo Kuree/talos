@@ -33,9 +33,9 @@ LogicalResult materializeNativePeriodicClockPlan(
   Type i64 = builder.getI64Type();
   Type pointer = LLVM::LLVMPointerType::get(context);
   Type entryType = LLVM::LLVMStructType::getLiteral(
-      context, {i32, i32, i32, i32, i64, i64, pointer, i64});
+      context, {i32, i32, i32, i32, i64, i64, i64, pointer, i64});
   Type tableType = LLVM::LLVMArrayType::get(entryType, periodicClocks.size());
-  if (module.lookupSymbol("__talos_periodic_clock_plan_v1"))
+  if (module.lookupSymbol("__talos_periodic_clock_plan_v2"))
     return module.emitError("duplicate generated periodic-clock plan");
   SmallVector<std::string> coverageSymbols(periodicClocks.size());
   for (auto [index, clock] : llvm::enumerate(periodicClocks)) {
@@ -60,7 +60,7 @@ LogicalResult materializeNativePeriodicClockPlan(
         });
   }
   makeConstantGlobal(
-      module, location, tableType, "__talos_periodic_clock_plan_v1",
+      module, location, tableType, "__talos_periodic_clock_plan_v2",
       LLVM::Linkage::Internal, 8, [&](OpBuilder &initializer) {
         Value table = LLVM::ZeroOp::create(initializer, location, tableType);
         for (auto [index, clock] : llvm::enumerate(periodicClocks)) {
@@ -83,18 +83,20 @@ LogicalResult materializeNativePeriodicClockPlan(
               4);
           entry = insertValue(
               initializer, location, entry,
-              llvmConstant(initializer, location, i64, clock.getHalfPeriod()),
-              5);
+              llvmConstant(initializer, location, i64, clock.getHighTime()), 5);
+          entry = insertValue(
+              initializer, location, entry,
+              llvmConstant(initializer, location, i64, clock.getLowTime()), 6);
           if (!coverageSymbols[index].empty()) {
             entry = insertValue(
                 initializer, location, entry,
                 LLVM::AddressOfOp::create(initializer, location, pointer,
                                           coverageSymbols[index]),
-                6);
+                7);
             entry = insertValue(initializer, location, entry,
                                 llvmConstant(initializer, location, i64,
                                              clock.getCoveragePoints().size()),
-                                7);
+                                8);
           }
           table = LLVM::InsertValueOp::create(
               initializer, location, table, entry,

@@ -58,7 +58,7 @@ endmodule
 // CHECK-NEXT: %[[RANY:.+]] = llvm.icmp "ne" %[[RPEND]],
 // CHECK-NEXT: llvm.cond_br %[[RANY]], ^[[RMERGE:bb[0-9]+]], ^[[HANDOFF:bb[0-9]+]](
 // CHECK-NEXT: ^[[HANDOFF]](
-// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_handoff_periodic_aot
+// CHECK-NEXT: llvm.call @talos_rt_v2_scheduler_handoff_periodic_aot
 // CHECK: ^[[RMERGE]]:
 // CHECK-NEXT: llvm.call @__talos_eval_nba_held_merge_v1()
 // CHECK-NEXT: llvm.br ^[[HANDOFF]](

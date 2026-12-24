@@ -103,9 +103,9 @@ uint32_t talos_rt_v1_periodic_handoff_pending(talos_rt_context *context);
 
 // Select the prepared clock's forwarding table. An observed alias keeps
 // its original source writer and ordinary fanout on that run.
-talos_rt_status talos_rt_v1_prepare_read_periodic(
+talos_rt_status talos_rt_v2_prepare_read_periodic(
     talos_rt_context *context, const talos_rt_native_schedule_node *nodes,
-    uint32_t nodeCount, const talos_rt_native_periodic_clock_v1 *clocks,
+    uint32_t nodeCount, const talos_rt_native_periodic_clock_v2 *clocks,
     uint32_t clockCount, const talos_rt_native_periodic_alias_v1 *aliases,
     uint32_t aliasCount, uint64_t *nextEdges,
     talos_rt_native_periodic_control_v1 *control, uint32_t *useViews);

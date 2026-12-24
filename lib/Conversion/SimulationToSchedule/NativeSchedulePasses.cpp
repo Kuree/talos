@@ -15,6 +15,7 @@
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/NativeWordAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Analysis/StaticSpecializationAnalysis.h"
@@ -293,7 +294,7 @@ InitialBootstrap classifyInitialBootstrapSite(sim::SimFuncOp actor,
 }
 
 /// Whether a static fanout entry watches a periodic clock bit or a periodic
-/// alias target. talos_rt_v1_scheduler_prepare_periodic_aot drains exactly
+/// alias target. talos_rt_v2_scheduler_prepare_periodic_aot drains exactly
 /// those runtime waiters, edge by edge, before the generated loop owns the
 /// calendar.
 bool watchesPeriodicSource(const NativeStateLayout &layout,
@@ -1026,8 +1027,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       }
     });
     metadataDesign.walk([&](sim::SimSuspendDelayOp delay) {
-      auto constant = delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
-      if (!constant || constant.getValue() == 0) {
+      auto constant = analysis::getConstantDelayBound(delay.getDelay());
+      if (!constant || !*constant) {
         auto actor = delay->getParentOfType<sim::SimFuncOp>();
         bool activeHandoff =
             constant && delay.getResumeRegion() == sim::EventRegion::Active &&

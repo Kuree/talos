@@ -8,7 +8,7 @@
 // also see the first blocking assignment. Keep its original process.
 // CHECK: talos periodic signal proof: clocks=4 copies=1 cadence-outputs=0 periodic-bits=4
 // CHECK: talos periodic forwarding: aliases=0
-// PLAN: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v1() {{.*}} : !llvm.array<4 x
+// PLAN: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v2() {{.*}} : !llvm.array<4 x
 module top;
   logic a = 0, b, c, d;
   initial begin a = 1; forever #5 a = ~a; end

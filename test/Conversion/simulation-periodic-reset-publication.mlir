@@ -5,7 +5,7 @@
 // Reset changes in a finite startup process, outside the periodic clock's
 // dependency closure. Promoted two-state port bodies must still publish the
 // change through both inverters, including when invoked at a checkpoint.
-// PLAN: __talos_periodic_clock_plan_v1
+// PLAN: __talos_periodic_clock_plan_v2
 // PLAN-LABEL: llvm.func @first.__talos_eval_body_0.__talos_two_state_0(
 // PLAN: llvm.mlir.addressof @__talos_aot_model_ingress_v1
 // PLAN: llvm.store
@@ -13,7 +13,7 @@
 // PLAN-LABEL: llvm.func @__talos_aot_schedule_run_v1(
 // PLAN-NOT: @__talos_eval_selected_variant_v1_
 // PLAN-NOT: @__talos_eval_route_promotion_pending_v1
-// PLAN: %[[STATUS:.*]] = llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN: %[[STATUS:.*]] = llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // PLAN-NEXT: {{.*}}llvm.call @__talos_eval_route_promotion_boundary_v1(%[[STATUS]])
 
 module attributes {

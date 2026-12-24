@@ -8,11 +8,11 @@
 // RUN: FileCheck %s --check-prefix=CLOCK < %t.llvm.mlir
 // RUN: FileCheck %s --check-prefix=BODY < %t.llvm.mlir
 // RUN: FileCheck %s --check-prefix=BOOTSTRAP < %t.llvm.mlir
-// BOOTSTRAP-LABEL: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v1
+// BOOTSTRAP-LABEL: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v2
 // BOOTSTRAP: llvm.mlir.addressof @__talos_periodic_clock_coverage_0
-// BOOTSTRAP: llvm.insertvalue {{.*}}[6]
-// BOOTSTRAP: llvm.mlir.constant(2 : i64)
 // BOOTSTRAP: llvm.insertvalue {{.*}}[7]
+// BOOTSTRAP: llvm.mlir.constant(2 : i64)
+// BOOTSTRAP: llvm.insertvalue {{.*}}[8]
 // BOOTSTRAP-LABEL: llvm.mlir.global internal constant @__talos_periodic_clock_coverage_0
 // BOOTSTRAP: llvm.mlir.constant(0 : i64)
 // BOOTSTRAP: llvm.mlir.constant(1 : i64)
@@ -23,7 +23,7 @@
 // BODY: llvm.call @talos_rt_v1_coverage_point_hit
 // BODY: llvm.cond_br
 // CLOCK-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// CLOCK: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// CLOCK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // CLOCK-COUNT-4: llvm.call @talos_rt_v1_coverage_point_hit
 
 // The coroutine conversion must rewrite both checkpoint predicates as part

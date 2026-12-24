@@ -150,7 +150,7 @@ module attributes {
 // CHECK-DAG: llvm.mlir.global internal @__talos_aot_nba_accumulator_0
 // CHECK-DAG: llvm.mlir.global internal @__talos_aot_nba_dirty_roots_v1
 // CHECK-DAG: llvm.mlir.global internal @__talos_aot_nba_dirty_summary_v1
-// CHECK-DAG: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v1
+// CHECK-DAG: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v2
 // CHECK-DAG: llvm.func @__talos_aot_static_nba_commit_v1
 // CHECK-DAG: llvm.mlir.addressof @__talos_aot_nba_accumulator_0
 // CHECK-DAG: llvm.store
@@ -161,7 +161,7 @@ module attributes {
 // Structural periodic-clock planning is independent of symbol names and sorts
 // the physical clocks by half-period. The fast clock (2) must precede the slow
 // clock (3), even though the root spawns slow first.
-// PERIODIC-LABEL: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v1
+// PERIODIC-LABEL: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v2
 // PERIODIC: llvm.mlir.constant(2 : i64) : i64
 // PERIODIC: llvm.insertvalue {{.*}}[5]
 // PERIODIC: llvm.insertvalue {{.*}}[0]

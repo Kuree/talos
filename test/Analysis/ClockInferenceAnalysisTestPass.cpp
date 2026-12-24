@@ -38,7 +38,7 @@ public:
         });
         if (bound != layout->bounds.end())
           seeds.push_back(
-              {{bound->handleID, offset}, function, period.getUInt()});
+              {{bound->handleID, offset}, function, 2 * period.getUInt()});
       }
     });
     ClockInferenceAnalysis inference(getOperation(), *layout, seeds);
@@ -91,7 +91,7 @@ public:
       if (fact.hasTickBound())
         llvm::errs() << " domain=" << fact.source.first << ":"
                      << fact.source.second
-                     << " half-period=" << fact.halfPeriod;
+                     << " half-period=" << fact.period / 2;
       if (fact.inverted)
         llvm::errs() << " inverted";
       ClockOrigin origin = inference.getOrigin(bit);

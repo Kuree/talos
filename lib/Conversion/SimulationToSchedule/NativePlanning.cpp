@@ -54,85 +54,29 @@ FailureOr<SmallVector<NativePeriodicClock>> buildNativePeriodicClockPlan(
     if (!clock)
       return WalkResult::advance();
     auto delay = clock->delay;
-    auto period = delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
-    // Resolve a fixed packed subelement back to its physical root. Multiple
-    // periodic generators may occupy distinct bits of the same descriptor;
-    // the clock identity therefore includes this exact packed offset.
-    Value physicalReference = clock->store.getReference();
-    uint64_t localBitOffset = 0;
-    while (auto view =
-               physicalReference.getDefiningOp<sim::SimRefSubelementOp>()) {
-      Type type =
-          cast<sim::RefType>(view.getInput().getType()).getElementType();
-      for (int64_t index : view.getIndices()) {
-        if (index < 0)
-          return WalkResult::advance();
-        auto child = sim::getAggregateProvenanceSubelement(
-            type, static_cast<unsigned>(index));
-        if (!child || child->first > UINT64_MAX - localBitOffset)
-          return WalkResult::advance();
-        localBitOffset += child->first;
-        type = sim::getAggregateElementType(type, static_cast<unsigned>(index));
-      }
-      physicalReference = view.getInput();
-    }
-    auto reference = dyn_cast<BlockArgument>(physicalReference);
-    auto storage = physicalReference.getDefiningOp<sim::SimContextStorageOp>();
-    if ((!reference || reference.getOwner() != &function.getBody().front()) &&
-        !storage)
-      return WalkResult::advance();
-    if (storage &&
-        (function.getBody().front().getNumArguments() == 0 ||
-         storage.getExecutionContext() != function.getBody().front().getArgument(0)))
-      return WalkResult::advance();
-    std::optional<uint64_t> descriptor;
-    if (reference) {
-      auto attribute = function.getArgAttrOfType<IntegerAttr>(
-          reference.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
-      if (attribute)
-        descriptor = attribute.getInt();
-      if (auto low = function.getArgAttrOfType<IntegerAttr>(
-              reference.getArgNumber(),
-              sim::metadata::DescriptorLow::getNameStr())) {
-        if (low.getValue().isNegative() ||
-            low.getValue().getActiveBits() > 64 ||
-            low.getUInt() > UINT64_MAX - localBitOffset)
-          return WalkResult::advance();
-        localBitOffset += low.getUInt();
-      }
-    } else {
-      descriptor = storage.getId();
-    }
-    if (!descriptor)
-      return WalkResult::advance();
-    auto rootOffset = stateLayout.storageOffsets.find(*descriptor);
-    if (rootOffset == stateLayout.storageOffsets.end() ||
-        localBitOffset > UINT64_MAX - rootOffset->second)
-      return WalkResult::advance();
-    uint64_t bitOffset = rootOffset->second + localBitOffset;
-    auto bound = llvm::find_if(stateLayout.bounds, [&](const auto &candidate) {
-      return candidate.offset <= bitOffset &&
-             bitOffset - candidate.offset < candidate.width;
-    });
-    if (bound == stateLayout.bounds.end())
+    auto bit = analysis::getPhysicalBit(function, clock->store.getReference(),
+                                        stateLayout);
+    if (!bit)
       return WalkResult::advance();
     auto site = delay.getSiteAttr();
     if (!site || site.getId() == 0)
       return delay.emitOpError("periodic clock wait has no continuation ID"),
              WalkResult::interrupt();
     clocks.push_back(NativePeriodicClock::get(
-        module.getContext(), actor->second, site.getId(), bound->handleID,
-        bitOffset, period.getValue(), clock->coveragePoints));
+        module.getContext(), actor->second, site.getId(), bit->first,
+        bit->second, clock->highTime, clock->lowTime, clock->coveragePoints));
     return WalkResult::advance();
   });
   if (result.wasInterrupted())
     return failure();
   llvm::sort(clocks, [](const NativePeriodicClock &lhs,
                         const NativePeriodicClock &rhs) {
-    return std::tuple{lhs.getHalfPeriod(), lhs.getStaticState(),
-                      lhs.getBitOffset(), lhs.getActorSlot()} <
-           std::tuple{rhs.getHalfPeriod(), rhs.getStaticState(),
-                      rhs.getBitOffset(), rhs.getActorSlot()};
+    return std::tuple{lhs.getHighTime() + lhs.getLowTime(),
+                      lhs.getStaticState(), lhs.getBitOffset(),
+                      lhs.getActorSlot()} <
+           std::tuple{rhs.getHighTime() + rhs.getLowTime(),
+                      rhs.getStaticState(), rhs.getBitOffset(),
+                      rhs.getActorSlot()};
   });
   DenseSet<std::pair<uint32_t, uint64_t>> physicalBits;
   for (const NativePeriodicClock &clock : clocks)
@@ -156,7 +100,7 @@ buildNativeClockInferencePlan(ModuleOp module, const NativeStateLayout &layout,
     if (actor != actorSlots.end())
       seeds.push_back({{clock.getStaticState(), clock.getBitOffset()},
                        actor->first,
-                       clock.getHalfPeriod()});
+                       clock.getHighTime() + clock.getLowTime()});
   }
   analysis::ClockInferenceAnalysis inference(module, layout, seeds);
   llvm::DenseSet<analysis::ClockBit> periodic;

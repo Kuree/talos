@@ -3,6 +3,7 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 //===- NativeAOTAnalysis.cpp - Native scheduler eligibility --------------===//
 
+#include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PeriodicClock.h"
@@ -201,14 +202,63 @@ bool isCovergroupClockingSamplerActorImpl(sim::SimFuncOp function) {
 
 } // namespace
 
+namespace {
+
+/// A design process of the Active region. Program delays resume in Reactive
+/// (lrm-2023.txt:51159-51161), which the generated calendar does not cover.
+bool isRootDesignProcess(sim::SimFuncOp function) {
+  return !function.isExternal() && !function.getBody().empty() &&
+         (function.getEntryKind() == sim::EntryKind::Initial ||
+          function.getEntryKind() == sim::EntryKind::Always) &&
+         function.getDomain() == sim::ExecutionDomain::Design &&
+         function.getHomeRegion() == sim::EventRegion::Active;
+}
+
+/// Whether two values name the same part of the same variable. Lowering for
+/// frames computes a reference anew in each block that uses it.
+bool isSameReference(Value lhs, Value rhs) {
+  if (lhs == rhs)
+    return true;
+  Operation *one = lhs.getDefiningOp(), *two = rhs.getDefiningOp();
+  return one && two &&
+         isa<sim::SimContextStorageOp, sim::SimRefSubelementOp>(one) &&
+         one->getName() == two->getName() &&
+         one->getAttrDictionary() == two->getAttrDictionary() &&
+         one->getResultTypes() == two->getResultTypes() &&
+         llvm::all_of_zip(one->getOperands(), two->getOperands(),
+                          isSameReference);
+}
+
+/// Matches a wait for as long as the level of `reference` lasts: a constant,
+/// or a choice between two by the bit itself. Adds its operations to `used`.
+std::optional<std::pair<uint64_t, uint64_t>>
+matchLevelTime(Value delay, SmallPtrSetImpl<Operation *> &used,
+               Value &reference) {
+  if (auto constant = delay.getDefiningOp<sim::SimTimeConstantOp>())
+    return std::pair(constant.getValue(), constant.getValue());
+  auto select = delay.getDefiningOp<arith::SelectOp>();
+  if (!select)
+    return std::nullopt;
+  auto high = select.getTrueValue().getDefiningOp<sim::SimTimeConstantOp>();
+  auto low = select.getFalseValue().getDefiningOp<sim::SimTimeConstantOp>();
+  Value level = select.getCondition();
+  if (auto isTrue = level.getDefiningOp<sim::SimLogicIsTrueOp>()) {
+    used.insert(isTrue);
+    level = isTrue.getInput();
+  }
+  auto load = level.getDefiningOp<sim::SimRefLoadOp>();
+  if (!high || !low || !load || load->getBlock() != select->getBlock())
+    return std::nullopt;
+  used.insert(select);
+  used.insert(load);
+  reference = load.getReference();
+  return std::pair(high.getValue(), low.getValue());
+}
+
+} // namespace
+
 std::optional<PeriodicClock> matchPeriodicClock(sim::SimFuncOp function) {
-  // Program delays resume in Reactive (lrm-2023.txt:51159-51161).
-  // The generated Active calendar needs a root design process.
-  if (function.isExternal() || function.getBody().empty() ||
-      (function.getEntryKind() != sim::EntryKind::Initial &&
-       function.getEntryKind() != sim::EntryKind::Always) ||
-      function.getDomain() != sim::ExecutionDomain::Design ||
-      function.getHomeRegion() != sim::EventRegion::Active)
+  if (!isRootDesignProcess(function))
     return std::nullopt;
 
   // Follow the unique control path from entry. The first repeated block
@@ -220,38 +270,37 @@ std::optional<PeriodicClock> matchPeriodicClock(sim::SimFuncOp function) {
     blocks.push_back(block);
     Operation *term = block->getTerminator();
     if (auto br = dyn_cast<cf::BranchOp>(term)) {
-      if (!br.getDestOperands().empty())
-        return std::nullopt;
       block = br.getDest();
       continue;
     }
     auto delay = dyn_cast<sim::SimSuspendDelayOp>(term);
-    if (!delay || !delay.getContinuationOperands().empty() ||
+    if (!delay ||
         (delay.getResumeRegionAttr() &&
          delay.getResumeRegionAttr().getValue() != sim::EventRegion::Active))
       return std::nullopt;
-    auto period = delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
-    if (!period || !period.getValue() ||
-        (delay.getTimingAttr() && delay.getTimingAttr().getKind() !=
-                                      schedule::ComputeTimingKind::Calendar))
+    std::optional<uint64_t> period = getConstantDelayBound(delay.getDelay());
+    if (!period || !*period)
       return std::nullopt;
     block = delay.getContinuation();
   }
 
   PeriodicClock clock;
-  bool instrumented = false;
   SmallVector<Operation *, 4> cycle;
+  SmallPtrSet<Operation *, 4> levelTime;
+  Value levelReference;
   unsigned first = order.lookup(block);
-  bool initialSlot = true;
-  unsigned startupStores = 0;
+  // The stores in front of the cycle, for each time slot.
+  SmallVector<SmallVector<sim::SimRefStoreOp, 2>, 2> startup(1);
   for (auto [index, current] : llvm::enumerate(blocks)) {
+    // The loop inverts the bit in place; it carries no value around.
+    if (index >= first && current->getNumArguments())
+      return std::nullopt;
     for (Operation &op : *current) {
       if (isa<cf::BranchOp, sim::SimContextStorageOp, sim::SimRefSubelementOp,
               sim::SimTimeConstantOp, sim::SimLogicConstantOp,
               arith::ConstantOp>(op))
         continue;
       if (auto hit = dyn_cast<sim::SimCoveragePointHitOp>(op)) {
-        instrumented = true;
         if (index < first)
           continue;
         auto enabled = hit.getEnabled().getDefiningOp<arith::ConstantOp>();
@@ -263,69 +312,52 @@ std::optional<PeriodicClock> matchPeriodicClock(sim::SimFuncOp function) {
           clock.coveragePoints.push_back(hit.getPoint());
         continue;
       }
-      // At most one initial store preserves the one-change-per-slot proof.
       if (index < first) {
         if (isa<sim::SimSuspendDelayOp>(op)) {
-          initialSlot = false;
-          startupStores = 0;
+          startup.emplace_back();
           continue;
         }
-        if (auto store = dyn_cast<sim::SimRefStoreOp>(op);
-            store && ++startupStores == 1) {
-          if (initialSlot)
-            clock.startupStore = store;
+        if (auto store = dyn_cast<sim::SimRefStoreOp>(op)) {
+          startup.back().push_back(store);
           continue;
         }
+        if (isa<sim::SimRefLoadOp>(op) ||
+            (isMemoryEffectFree(&op) && !op.getNumRegions()))
+          continue;
         return std::nullopt;
+      }
+      if (auto delay = dyn_cast<sim::SimSuspendDelayOp>(op)) {
+        auto times =
+            matchLevelTime(delay.getDelay(), levelTime, levelReference);
+        if (clock.delay || !times || !times->first || !times->second)
+          return std::nullopt;
+        clock.delay = delay;
+        std::tie(clock.highTime, clock.lowTime) = *times;
       }
       cycle.push_back(&op);
     }
   }
-  if (cycle.size() != 4)
+  // The cycle can start at any of its blocks.
+  auto wait = llvm::find(cycle, clock.delay.getOperation());
+  if (wait == cycle.end())
     return std::nullopt;
-  // The first level may be written on entry or after the first wait.
-  // A same-slot pair cannot be combined into one change.
-  if (!instrumented && (isa<sim::SimRefStoreOp>(cycle[0]) ||
-                        isa<sim::SimRefStoreOp>(cycle[1]))) {
-    bool startsWithStore = isa<sim::SimRefStoreOp>(cycle.front());
-    if (startsWithStore && startupStores)
-      return std::nullopt;
-    if (!startsWithStore)
-      std::rotate(cycle.begin(), cycle.begin() + 1, cycle.end());
-    clock.store = cast<sim::SimRefStoreOp>(cycle[0]);
-    clock.delay = dyn_cast<sim::SimSuspendDelayOp>(cycle[1]);
-    auto other = dyn_cast<sim::SimRefStoreOp>(cycle[2]);
-    auto next = dyn_cast<sim::SimSuspendDelayOp>(cycle[3]);
-    auto level = [](Value value) -> std::optional<bool> {
-      if (auto c = value.getDefiningOp<sim::SimLogicConstantOp>();
-          c && c.getValue().getBitWidth() == 1 && c.getUnknown().isZero())
-        return c.getValue().isOne();
-      if (value.getType().isInteger(1))
-        if (auto c = value.getDefiningOp<arith::ConstantOp>())
-          return cast<IntegerAttr>(c.getValue()).getValue().isOne();
-      return std::nullopt;
-    };
-    if (!clock.delay || !other || !next ||
-        clock.store.getReference() != other.getReference() ||
-        clock.delay.getDelay()
-                .getDefiningOp<sim::SimTimeConstantOp>()
-                .getValue() !=
-            next.getDelay().getDefiningOp<sim::SimTimeConstantOp>().getValue())
-      return std::nullopt;
-    auto a = level(clock.store.getValue()), b = level(other.getValue());
-    if (!a || !b || *a == *b)
-      return std::nullopt;
-    if (startsWithStore && initialSlot)
-      clock.startupStore = clock.store;
-    clock.alternating = true;
-    return clock;
-  }
+  bool startsWithInversion =
+      std::any_of(cycle.begin(), wait, llvm::IsaPred<sim::SimRefStoreOp>);
+  std::rotate(cycle.begin(), wait, cycle.end());
+  // It waits, reads the bit, inverts it and stores it. Only then does it look
+  // at the new level, in each round, to choose the next time: the level before
+  // the inversion, or in front of the cycle, is another one.
+  if (cycle.size() != 4 + levelTime.size() ||
+      !llvm::all_of(ArrayRef(cycle).drop_front(4),
+                    [&](Operation *op) { return levelTime.contains(op); }))
+    return std::nullopt;
 
-  clock.delay = dyn_cast<sim::SimSuspendDelayOp>(cycle[0]);
   auto load = dyn_cast<sim::SimRefLoadOp>(cycle[1]);
   clock.store = dyn_cast<sim::SimRefStoreOp>(cycle[3]);
-  if (!clock.delay || !load || !clock.store ||
-      load.getReference() != clock.store.getReference() ||
+  if (!load || !clock.store ||
+      !isSameReference(load.getReference(), clock.store.getReference()) ||
+      (levelReference &&
+       !isSameReference(levelReference, load.getReference())) ||
       clock.store.getValue().getDefiningOp() != cycle[2] ||
       sim::getPackedWidth(load.getResult().getType()) != 1)
     return std::nullopt;
@@ -341,7 +373,379 @@ std::optional<PeriodicClock> matchPeriodicClock(sim::SimFuncOp function) {
   } else {
     return std::nullopt;
   }
+  // At most one store of the bit in a time slot preserves the proof that it
+  // changes once there. The first inversion can fall into the last slot of the
+  // startup.
+  if (startsWithInversion)
+    startup.back().push_back(clock.store);
+  std::optional<HandleFacts> facts;
+  auto writesClock = [&](sim::SimRefStoreOp store) {
+    if (isSameReference(store.getReference(), clock.store.getReference()))
+      return true;
+    if (!facts)
+      facts = deriveHandleFacts(function);
+    HandleFact target = facts->lookup(store.getReference());
+    HandleFact bit = facts->lookup(clock.store.getReference());
+    if (!target.descriptor || !bit.descriptor ||
+        target.resource != bit.resource)
+      return true;
+    if (target.descriptor != bit.descriptor)
+      return false;
+    return target.dynamic || bit.dynamic || !target.width || !bit.width ||
+           (target.low < bit.low + bit.width &&
+            bit.low < target.low + target.width);
+  };
+  for (auto [slot, stores] : llvm::enumerate(startup)) {
+    llvm::erase_if(stores, [&](auto store) { return !writesClock(store); });
+    if (stores.size() > 1)
+      return std::nullopt;
+    if (slot == 0 && !stores.empty())
+      clock.startupStore = stores.front();
+  }
   return clock;
+}
+
+std::optional<uint64_t> getConstantDelayBound(Value delay) {
+  if (auto constant = delay.getDefiningOp<sim::SimTimeConstantOp>())
+    return constant.getValue();
+  if (auto select = delay.getDefiningOp<arith::SelectOp>()) {
+    auto one = getConstantDelayBound(select.getTrueValue());
+    auto two = getConstantDelayBound(select.getFalseValue());
+    // A choice between zero and a positive delay is neither.
+    if (one && two && !*one == !*two)
+      return std::min(*one, *two);
+  }
+  return std::nullopt;
+}
+
+namespace {
+
+/// Bounds the abstract execution of one process, in operations.
+constexpr unsigned maxExecutedOperations = 1u << 12;
+
+/// The value of the bit: 0, 1, x and z.
+enum Level : uint8_t { Zero, One, Unknown, HighImpedance };
+
+/// One assignment of the clock bit.
+struct ClockEvent {
+  uint64_t time = 0;
+  Level level = Zero;
+  /// The number of operations executed before and with it.
+  size_t executed = 0;
+};
+
+struct ClockTrace {
+  SmallVector<ExecutedOperation> executed;
+  SmallVector<ClockEvent> events;
+  SmallVector<Value> otherTargets;
+  /// After the last event, the state from before `events[cycleStart]` is back.
+  size_t cycleStart = 0;
+  uint64_t cycleTime = 0;
+  /// The regime can start only after this many operations.
+  size_t lastEffect = 0;
+  bool dependsOnStartup = false;
+};
+
+Attribute getLevelAttr(Type type, Level level) {
+  auto bit = [&](bool value) {
+    return IntegerAttr::get(IntegerType::get(type.getContext(), 1), value);
+  };
+  // The planes encode z as an unknown one.
+  bool value = level == One || level == HighImpedance;
+  if (type.isInteger(1))
+    return bit(value);
+  return ArrayAttr::get(type.getContext(), {bit(value), bit(level >= Unknown)});
+}
+
+std::optional<Level> getLevel(Attribute attribute) {
+  if (auto bit = dyn_cast_or_null<IntegerAttr>(attribute))
+    return bit.getValue().isZero() ? Zero : One;
+  auto planes = dyn_cast_or_null<ArrayAttr>(attribute);
+  if (!planes || planes.size() != 2)
+    return std::nullopt;
+  bool value = !cast<IntegerAttr>(planes[0]).getValue().isZero();
+  bool unknown = !cast<IntegerAttr>(planes[1]).getValue().isZero();
+  return unknown ? value ? HighImpedance : Unknown : value ? One : Zero;
+}
+
+/// Runs `function` until its state at a delay repeats, with the bit at `level`
+/// when the process first looks at it.
+std::optional<ClockTrace> traceClock(sim::SimFuncOp function, Value clock,
+                                     Level level) {
+  ClockTrace trace;
+  // The value of everything computed so far, null where it is not a constant.
+  llvm::MapVector<Value, Attribute> known;
+  struct State {
+    Block *block;
+    Level level;
+    llvm::MapVector<Value, Attribute> known;
+    size_t events;
+    size_t executed;
+    uint64_t time;
+  };
+  SmallVector<State> states;
+  uint64_t time = 0;
+  bool usedAtTimeZero = false, assignedLater = false;
+  Block *block = &function.getBody().front();
+  auto enter = [&](Block *target, OperandRange operands) {
+    SmallVector<Attribute> values;
+    for (Value operand : operands)
+      values.push_back(known.lookup(operand));
+    for (auto [argument, value] :
+         llvm::zip_equal(target->getArguments(), values))
+      known[argument] = value;
+    block = target;
+  };
+  for (;;) {
+    for (Operation &op : *block) {
+      if (trace.executed.size() == maxExecutedOperations || op.getNumRegions())
+        return std::nullopt;
+      trace.executed.push_back({&op});
+      if (auto branch = dyn_cast<cf::BranchOp>(op)) {
+        enter(branch.getDest(), branch.getDestOperands());
+        break;
+      }
+      if (auto branch = dyn_cast<cf::CondBranchOp>(op)) {
+        auto condition =
+            dyn_cast_or_null<IntegerAttr>(known.lookup(branch.getCondition()));
+        if (!condition)
+          return std::nullopt;
+        if (condition.getValue().isZero()) {
+          trace.executed.back().successor = 1;
+          enter(branch.getFalseDest(), branch.getFalseDestOperands());
+        } else {
+          enter(branch.getTrueDest(), branch.getTrueDestOperands());
+        }
+        break;
+      }
+      if (auto delay = dyn_cast<sim::SimSuspendDelayOp>(op)) {
+        auto amount =
+            dyn_cast_or_null<IntegerAttr>(known.lookup(delay.getDelay()));
+        if (!amount || amount.getValue().getActiveBits() > 62)
+          return std::nullopt;
+        // Only a positive delay resumes in the Active region of a new slot.
+        if (amount.getValue().isZero() ||
+            (delay.getResumeRegionAttr() &&
+             delay.getResumeRegionAttr().getValue() !=
+                 sim::EventRegion::Active))
+          trace.lastEffect = trace.executed.size();
+        time += amount.getValue().getZExtValue();
+        if (time >> 62)
+          return std::nullopt;
+        enter(delay.getContinuation(), delay.getContinuationOperands());
+        for (const State &state : states)
+          if (state.block == block && state.level == level &&
+              state.known.size() == known.size() &&
+              llvm::equal(state.known, known)) {
+            // An effect within the cycle comes back in every period.
+            if (state.executed < trace.lastEffect)
+              return std::nullopt;
+            trace.cycleStart = state.events;
+            trace.cycleTime = time - state.time;
+            return trace;
+          }
+        states.push_back({block, level, known, trace.events.size(),
+                          trace.executed.size(), time});
+        break;
+      }
+      if (op.hasTrait<OpTrait::IsTerminator>())
+        return std::nullopt;
+      if (auto load = dyn_cast<sim::SimRefLoadOp>(op);
+          load && load.getReference() == clock) {
+        // Another process may have written the bit since time zero.
+        trace.dependsOnStartup |= time && !assignedLater && usedAtTimeZero;
+        usedAtTimeZero |= !time;
+        known[load.getResult()] =
+            getLevelAttr(load.getResult().getType(), level);
+        continue;
+      }
+      if (auto store = dyn_cast<sim::SimRefStoreOp>(op);
+          store && store.getReference() == clock) {
+        auto value = getLevel(known.lookup(store.getValue()));
+        if (!value)
+          return std::nullopt;
+        level = *value;
+        usedAtTimeZero |= !time;
+        assignedLater |= time != 0;
+        trace.events.push_back({time, level, trace.executed.size()});
+        continue;
+      }
+      if (llvm::is_contained(op.getOperands(), clock))
+        return std::nullopt;
+      if (isMemoryEffectFree(&op)) {
+        SmallVector<Attribute> operands;
+        for (Value operand : op.getOperands())
+          operands.push_back(known.lookup(operand));
+        // Fold a copy: a folder may also update its operation in place.
+        Operation *copy = op.clone();
+        SmallVector<OpFoldResult> results;
+        bool folded = succeeded(copy->fold(operands, results)) &&
+                      results.size() == op.getNumResults();
+        for (auto [index, result] : llvm::enumerate(op.getResults())) {
+          Attribute value;
+          if (folded) {
+            value = dyn_cast<Attribute>(results[index]);
+            if (!value)
+              value = known.lookup(cast<Value>(results[index]));
+          }
+          known[result] = value;
+        }
+        copy->destroy();
+        continue;
+      }
+      for (Value result : op.getResults())
+        known[result] = {};
+      if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op))
+        continue;
+      // An assignment of another variable belongs in front of the regime. A
+      // call could write the bit behind a handle, and the generated loop takes
+      // no other effect in the startup of a clock.
+      auto store = dyn_cast<sim::SimRefStoreOp>(op);
+      if (!store)
+        return std::nullopt;
+      trace.otherTargets.push_back(store.getReference());
+      trace.lastEffect = trace.executed.size();
+    }
+  }
+}
+
+/// How long the bit stays at one and at zero from event `entry` on. An
+/// assignment that keeps the level is no event of the bit.
+std::optional<std::pair<uint64_t, uint64_t>>
+getRecurrence(const ClockTrace &trace, size_t entry) {
+  SmallVector<ClockEvent> changes{trace.events[entry]};
+  auto append = [&](ClockEvent event) {
+    if (event.level == changes.back().level)
+      return true;
+    if (event.time == changes.back().time)
+      return false;
+    changes.push_back(event);
+    return true;
+  };
+  for (const ClockEvent &event : ArrayRef(trace.events).drop_front(entry + 1))
+    if (!append(event))
+      return std::nullopt;
+  // Repeat the cycle until each of its changes has a next one.
+  for (unsigned round = 1; round != 4; ++round)
+    for (ClockEvent event :
+         ArrayRef(trace.events).drop_front(trace.cycleStart)) {
+      event.time += round * trace.cycleTime;
+      if (!append(event))
+        return std::nullopt;
+    }
+  if (changes.size() < 3)
+    return std::nullopt;
+  uint64_t duration[2] = {0, 0};
+  for (auto [from, to] : llvm::zip(changes, ArrayRef(changes).drop_front())) {
+    if (from.level >= Unknown || to.level >= Unknown)
+      return std::nullopt;
+    uint64_t &expected = duration[from.level];
+    if (expected && expected != to.time - from.time)
+      return std::nullopt;
+    expected = to.time - from.time;
+  }
+  return std::pair(duration[One], duration[Zero]);
+}
+
+std::optional<ClockWave> deriveClockWave(sim::SimFuncOp function, Value clock) {
+  bool twoState =
+      cast<sim::RefType>(clock.getType()).getElementType().isInteger(1);
+  SmallVector<ClockTrace, 4> traces;
+  for (Level level : {Zero, One, Unknown, HighImpedance}) {
+    if (twoState && level >= Unknown)
+      break;
+    auto trace = traceClock(function, clock, level);
+    if (!trace)
+      return std::nullopt;
+    traces.push_back(std::move(*trace));
+  }
+  const ClockTrace &first = traces.front();
+  for (size_t entry = 0; entry != first.events.size(); ++entry) {
+    const ClockEvent &event = first.events[entry];
+    // Whatever the bit held before, the process takes the same way. What it
+    // computes from the bit on that way may differ: the copy computes it too.
+    auto prefix = ArrayRef(first.executed).take_front(event.executed);
+    if (llvm::any_of(traces, [&](const ClockTrace &trace) {
+          return entry >= trace.events.size() ||
+                 trace.events[entry].time != event.time ||
+                 trace.events[entry].executed != event.executed ||
+                 ArrayRef(trace.executed).take_front(event.executed) != prefix;
+        }))
+      return std::nullopt;
+    auto times = getRecurrence(first, entry);
+    if (!times || getRecurrence(traces[One], entry) != times ||
+        llvm::any_of(traces, [&](const ClockTrace &trace) {
+          return event.executed < trace.lastEffect;
+        }))
+      continue;
+    // Either the process assigns constants, or it inverts what it found. An
+    // inversion keeps x, and both levels must last equally long, as the bit
+    // can start at either.
+    if (traces[One].events[entry].level != event.level) {
+      if (times->first != times->second)
+        continue;
+      if (!twoState) {
+        auto staysUnknown = [&](const ClockTrace &trace) {
+          return llvm::all_of(
+              ArrayRef(trace.events).drop_front(entry),
+              [](const ClockEvent &event) { return event.level == Unknown; });
+        };
+        if (!staysUnknown(traces[Unknown]) ||
+            !staysUnknown(traces[HighImpedance]))
+          continue;
+      }
+    } else if (!twoState &&
+               (traces[Unknown].events[entry].level != event.level ||
+                traces[HighImpedance].events[entry].level != event.level ||
+                getRecurrence(traces[Unknown], entry) != times ||
+                getRecurrence(traces[HighImpedance], entry) != times)) {
+      continue;
+    }
+    // One assignment per time slot, also before the regime.
+    for (auto [one, two] :
+         llvm::zip(first.events, ArrayRef(first.events).drop_front()))
+      if (one.time == two.time && two.executed <= event.executed)
+        return std::nullopt;
+    ClockWave wave;
+    wave.reference = clock;
+    wave.prefix.assign(prefix.begin(), prefix.end());
+    wave.entry = cast<sim::SimRefStoreOp>(prefix.back().op);
+    wave.otherTargets = first.otherTargets;
+    wave.dependsOnStartup =
+        !event.time || llvm::any_of(traces, [](const ClockTrace &trace) {
+          return trace.dependsOnStartup;
+        });
+    std::tie(wave.highTime, wave.lowTime) = *times;
+    return wave;
+  }
+  return std::nullopt;
+}
+
+} // namespace
+
+std::optional<ClockWave> deriveClockWave(sim::SimFuncOp function) {
+  if (!isRootDesignProcess(function))
+    return std::nullopt;
+  // Only processes that wait for time alone can qualify.
+  llvm::SmallSetVector<Value, 4> candidates;
+  bool waitsForTime = false;
+  for (Block &block : function.getBody())
+    for (Operation &op : block) {
+      if (sim::isSuspensionOp(&op)) {
+        if (!isa<sim::SimSuspendDelayOp>(op))
+          return std::nullopt;
+        waitsForTime = true;
+      }
+      if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
+        if (sim::getPackedWidth(store.getValue().getType()) == 1)
+          candidates.insert(store.getReference());
+    }
+  if (!waitsForTime)
+    return std::nullopt;
+  for (Value clock : candidates)
+    if (auto wave = deriveClockWave(function, clock))
+      return wave;
+  return std::nullopt;
 }
 
 bool isCovergroupClockingSamplerActor(sim::SimFuncOp function) {

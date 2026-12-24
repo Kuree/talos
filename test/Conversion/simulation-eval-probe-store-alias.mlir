@@ -8,7 +8,7 @@
 // CHECK-NOT: llvm.store
 // CHECK-NOT: llvm.call
 // CHECK: {{^  }}}
-// CHECK: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// CHECK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 
 // A dry-run checkpoint predicate may discard the low-byte store only when
 // its subsequent read addresses the disjoint high byte. The adjacent tests

@@ -15,7 +15,7 @@
 // STATE-NOT: simulation.suspend.edge
 // STATE-LABEL: simulation.func @report
 // PLAN: __talos_eval_body
-// PLAN: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // Ingress bit 0 is the checkpointing `report`, bit 1 the clock-control owner
 // `z_consumer`. After an owner runs, the dispatcher clears only that owner's
 // bit and returns a nonzero (checkpoint) status at once: `report` is not

@@ -3978,18 +3978,20 @@ typedef struct talos_rt_native_schedule_node {
 // Revision-coupled description of a structurally proven free-running clock.
 // Generated run_until code uses the returned control pointers directly while
 // it owns the scheduler transaction; no runtime call is needed per edge.
-typedef struct talos_rt_native_periodic_clock_v1 {
+typedef struct talos_rt_native_periodic_clock_v2 {
   uint32_t actor_slot;
   uint32_t continuation;
   uint32_t static_state;
   uint32_t reserved;
   uint64_t bit_offset;
-  uint64_t half_period;
+  // How long the bit stays at one and at zero.
+  uint64_t high_time;
+  uint64_t low_time;
   // Line hits normally emitted by the clock's toggle/rearm blocks. The cold
   // bootstrap advances proven clocks directly, so it must retain these hits.
   const uint64_t *coverage_points;
   uint64_t coverage_point_count;
-} talos_rt_native_periodic_clock_v1;
+} talos_rt_native_periodic_clock_v2;
 
 // Proven one-bit projection of a periodic source through a single-driver
 // port/net alias.  Bootstrap and generated run_until use the same physical
@@ -4593,16 +4595,16 @@ talos_rt_v1_scheduler_run_aot_nodes(talos_rt_context *context,
 // Drain time zero to quiescence, validate the proven periodic actors against
 // their actual coroutine state, and detach only those deadlines for generated
 // run_until ownership. `next_edges` has one element per clock.
-talos_rt_status talos_rt_v1_scheduler_prepare_periodic_aot(
+talos_rt_status talos_rt_v2_scheduler_prepare_periodic_aot(
     talos_rt_context *context, const talos_rt_native_schedule_node *nodes,
-    uint32_t node_count, const talos_rt_native_periodic_clock_v1 *clocks,
+    uint32_t node_count, const talos_rt_native_periodic_clock_v2 *clocks,
     uint32_t clock_count, const talos_rt_native_periodic_alias_v1 *aliases,
     uint32_t alias_count, uint64_t *next_edges,
     talos_rt_native_periodic_control_v1 *out_control);
 // Restore detached periodic actors before the generated coordinator returns a
 // Tier-2/3 boundary to the runtime.
-talos_rt_status talos_rt_v1_scheduler_handoff_periodic_aot(
-    talos_rt_context *context, const talos_rt_native_periodic_clock_v1 *clocks,
+talos_rt_status talos_rt_v2_scheduler_handoff_periodic_aot(
+    talos_rt_context *context, const talos_rt_native_periodic_clock_v2 *clocks,
     uint32_t clock_count, const uint64_t *next_edges);
 // Drain the current slot without advancing or releasing generated clocks.
 // Refresh the deadline after runtime continuations have installed new waits.

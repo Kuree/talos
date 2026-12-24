@@ -6,7 +6,7 @@
 // reject neither the lifecycle nor NBA writes, and do not exit early.
 // PLAN-COUNT-2: llvm.mlir.global internal @__talos_eval_nba_valid_
 // PLAN-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// PLAN: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // PLAN: llvm.call @talos_rt_v1_scheduler_run_aot_nodes
 // PLAN-LABEL: llvm.func @__talos_aot_runtime_nba_commit_v1(
 // PLAN: llvm.call @talos_rt_v1_static_nba_commit_roots

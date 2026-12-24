@@ -2993,7 +2993,7 @@ struct NativeScopedWriteState {
   const talos_rt_native_periodic_alias_v1 *indexedClockViews = nullptr;
   uint32_t indexedViewCount = 0;
   bool reportedViewSelection = false;
-  const talos_rt_native_periodic_clock_v1 *clocks = nullptr;
+  const talos_rt_native_periodic_clock_v2 *clocks = nullptr;
   uint32_t clockCount = 0;
   const talos_rt_native_periodic_alias_v1 *aliases = nullptr;
   uint32_t aliasCount = 0;

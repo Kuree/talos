@@ -31,7 +31,7 @@ namespace talos::analysis {
 
 bool ClockFact::operator==(const ClockFact &other) const {
   return kind == other.kind && source == other.source &&
-         halfPeriod == other.halfPeriod && constant == other.constant &&
+         period == other.period && constant == other.constant &&
          inverted == other.inverted;
 }
 
@@ -41,8 +41,8 @@ ClockFact ClockFact::join(ClockFact lhs, ClockFact rhs) {
   if (rhs.kind == Kind::Bottom || lhs == rhs)
     return lhs;
   if (lhs.hasTickBound() && rhs.hasTickBound() && lhs.source == rhs.source &&
-      lhs.halfPeriod == rhs.halfPeriod)
-    return {Kind::TickDriven, lhs.source, lhs.halfPeriod};
+      lhs.period == rhs.period)
+    return {Kind::TickDriven, lhs.source, lhs.period};
   return {Kind::Unknown};
 }
 
@@ -686,12 +686,11 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
   }
   for (const auto &seed : seeds) {
     modeled.insert(seed.bit);
-    if (seed.halfPeriod &&
-        exclusive(seed.bit, seed.writer, /*afterStartup=*/true))
+    if (seed.period && exclusive(seed.bit, seed.writer, /*afterStartup=*/true))
       result.exclusiveAfterStartup.insert(seed.bit);
     join(seed.bit,
-         seed.halfPeriod && exclusive(seed.bit, seed.writer)
-             ? ClockFact{ClockFact::Kind::Periodic, seed.bit, seed.halfPeriod}
+         seed.period && exclusive(seed.bit, seed.writer)
+             ? ClockFact{ClockFact::Kind::Periodic, seed.bit, seed.period}
              : ClockFact{ClockFact::Kind::Unknown});
   }
   for (auto [bit, constant] : initialConstants)
@@ -772,6 +771,71 @@ ClockFact ClockInferenceAnalysis::lookup(ClockBit bit) const {
   auto found = facts.find(bit);
   return found == facts.end() ? ClockFact{ClockFact::Kind::Unknown}
                               : found->second;
+}
+
+std::optional<ClockBit>
+getPhysicalBit(sim::SimFuncOp function, Value reference,
+               const NativeStateLayoutAnalysis &layout) {
+  // Resolve a fixed packed subelement back to its physical root. Multiple
+  // periodic generators may occupy distinct bits of the same descriptor;
+  // the clock identity therefore includes this exact packed offset.
+  Value physicalReference = reference;
+  uint64_t localBitOffset = 0;
+  while (auto view =
+             physicalReference.getDefiningOp<sim::SimRefSubelementOp>()) {
+    Type type = cast<sim::RefType>(view.getInput().getType()).getElementType();
+    for (int64_t index : view.getIndices()) {
+      if (index < 0)
+        return std::nullopt;
+      auto child = sim::getAggregateProvenanceSubelement(
+          type, static_cast<unsigned>(index));
+      if (!child || child->first > UINT64_MAX - localBitOffset)
+        return std::nullopt;
+      localBitOffset += child->first;
+      type = sim::getAggregateElementType(type, static_cast<unsigned>(index));
+    }
+    physicalReference = view.getInput();
+  }
+  auto argument = dyn_cast<BlockArgument>(physicalReference);
+  auto storage = physicalReference.getDefiningOp<sim::SimContextStorageOp>();
+  if ((!argument || argument.getOwner() != &function.getBody().front()) &&
+      !storage)
+    return std::nullopt;
+  if (storage && (function.getBody().front().getNumArguments() == 0 ||
+                  storage.getExecutionContext() !=
+                      function.getBody().front().getArgument(0)))
+    return std::nullopt;
+  std::optional<uint64_t> descriptor;
+  if (argument) {
+    auto attribute = function.getArgAttrOfType<IntegerAttr>(
+        argument.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
+    if (attribute)
+      descriptor = attribute.getInt();
+    if (auto low = function.getArgAttrOfType<IntegerAttr>(
+            argument.getArgNumber(),
+            sim::metadata::DescriptorLow::getNameStr())) {
+      if (low.getValue().isNegative() || low.getValue().getActiveBits() > 64 ||
+          low.getUInt() > UINT64_MAX - localBitOffset)
+        return std::nullopt;
+      localBitOffset += low.getUInt();
+    }
+  } else {
+    descriptor = storage.getId();
+  }
+  if (!descriptor)
+    return std::nullopt;
+  auto rootOffset = layout.storageOffsets.find(*descriptor);
+  if (rootOffset == layout.storageOffsets.end() ||
+      localBitOffset > UINT64_MAX - rootOffset->second)
+    return std::nullopt;
+  uint64_t bitOffset = rootOffset->second + localBitOffset;
+  auto bound = llvm::find_if(layout.bounds, [&](const auto &candidate) {
+    return candidate.offset <= bitOffset &&
+           bitOffset - candidate.offset < candidate.width;
+  });
+  if (bound == layout.bounds.end())
+    return std::nullopt;
+  return ClockBit{bound->handleID, bitOffset};
 }
 
 } // namespace talos::analysis

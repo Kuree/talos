@@ -70,7 +70,7 @@
 // alias. Negative, out-of-range and unknown indices must write none.
 // PLAN-COUNT-2: llvm.mlir.global internal @__talos_eval_nba_valid_
 // PLAN-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// PLAN: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 
 // The dispatcher's empty-barrier test must see BOTH dynamic slots. Neither
 // slot sets fixed dirty bits: each staging site sets the one summary word the

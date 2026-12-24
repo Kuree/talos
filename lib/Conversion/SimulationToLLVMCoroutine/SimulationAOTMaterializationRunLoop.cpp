@@ -33,6 +33,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/MathExtras.h"
 #include <map>
 
 using namespace mlir;
@@ -561,7 +562,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     Value nodes =
         LLVM::AddressOfOp::create(builder, location, pointer, nodesName);
     Value clocks = LLVM::AddressOfOp::create(builder, location, pointer,
-                                             "__talos_periodic_clock_plan_v1");
+                                             "__talos_periodic_clock_plan_v2");
     LLVM::StoreOp::create(
         builder, location, runEntry->getArgument(0),
         LLVM::AddressOfOp::create(builder, location, pointer,
@@ -1191,21 +1192,6 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         builder.setInsertionPointToStart(toggleClock);
       }
       Value due = llvmConstant(builder, location, builder.getI1Type(), 1);
-      Value noOverflow = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ule, edge,
-          llvmConstant(builder, location, i64,
-                       UINT64_MAX - clock.getHalfPeriod()));
-      Value advancedCandidate = arith::AddIOp::create(
-          builder, location, edge,
-          llvmConstant(builder, location, i64, clock.getHalfPeriod()));
-      Value advanced = arith::SelectOp::create(
-          builder, location, noOverflow, advancedCandidate,
-          llvmConstant(builder, location, i64, UINT64_MAX));
-      LLVM::StoreOp::create(
-          builder, location,
-          arith::SelectOp::create(builder, location, due, advanced, edge),
-          edgeAddress, 8);
-
       Value oldByte = schedule::NativeStateLoadOp::create(
                           builder, location, builder.getI8Type(), stateValue,
                           Value{}, clock.getBitOffset() / 8, 1)
@@ -1217,6 +1203,29 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       Value oldSet = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::ne, oldBits,
           llvmConstant(builder, location, builder.getI8Type(), 0));
+      // The new level lasts until the next edge.
+      Value levelTime =
+          llvmConstant(builder, location, i64, clock.getHighTime());
+      if (clock.getHighTime() != clock.getLowTime())
+        levelTime = arith::SelectOp::create(
+            builder, location, oldSet,
+            llvmConstant(builder, location, i64, clock.getLowTime()),
+            levelTime);
+      Value lastTime = arith::SubIOp::create(
+          builder, location, llvmConstant(builder, location, i64, UINT64_MAX),
+          levelTime);
+      Value noOverflow = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ule, edge, lastTime);
+      Value advancedCandidate =
+          arith::AddIOp::create(builder, location, edge, levelTime);
+      Value advanced = arith::SelectOp::create(
+          builder, location, noOverflow, advancedCandidate,
+          llvmConstant(builder, location, i64, UINT64_MAX));
+      LLVM::StoreOp::create(
+          builder, location,
+          arith::SelectOp::create(builder, location, due, advanced, edge),
+          edgeAddress, 8);
+
       Value toggled = arith::XOrIOp::create(
           builder, location, oldByte,
           llvmConstant(builder, location, builder.getI8Type(), bitMask));
@@ -1230,9 +1239,8 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
               builder, location, oldSet,
               llvmConstant(builder, location, builder.getI1Type(), 1)),
           oldSet);
-      uint64_t period = clock.getHalfPeriod() > UINT64_MAX / 2
-                            ? UINT64_MAX
-                            : clock.getHalfPeriod() * 2;
+      uint64_t period =
+          llvm::SaturatingAdd(clock.getHighTime(), clock.getLowTime());
       emitEdgeCollection(arith::AndIOp::create(builder, location, due, newSet),
                          clockIndex, period, /*posedge=*/true);
       emitEdgeCollection(arith::AndIOp::create(builder, location, due, oldSet),
@@ -2090,10 +2098,10 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       Value noOverflow = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::ule, fallTime,
           llvmConstant(builder, location, i64,
-                       UINT64_MAX - clock.getHalfPeriod()));
+                       UINT64_MAX - clock.getLowTime()));
       Value nextRiseCandidate = arith::AddIOp::create(
           builder, location, fallTime,
-          llvmConstant(builder, location, i64, clock.getHalfPeriod()));
+          llvmConstant(builder, location, i64, clock.getLowTime()));
       Value nextRise = arith::SelectOp::create(
           builder, location, noOverflow, nextRiseCandidate,
           llvmConstant(builder, location, i64, UINT64_MAX));

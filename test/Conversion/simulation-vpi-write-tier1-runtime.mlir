@@ -7,7 +7,7 @@
 // update the canonical planes; force must survive NBA writes; variable release
 // retains the forced value until the next assignment. Depositing X invalidates
 // two-state promotion, and a later known deposit permits recovery.
-// PLAN-DAG: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN-DAG: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // PLAN-DAG: llvm.func @__talos_eval_dispatch_v1
 // Both long, writer-free intervals must use Tier 1. Runtime work stays
 // bounded by the seven actual mutations, including recovery after release.

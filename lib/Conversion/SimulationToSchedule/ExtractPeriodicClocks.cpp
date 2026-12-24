@@ -14,6 +14,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -28,6 +29,11 @@ namespace talos {
 #include "talos/Conversion/Passes.h.inc"
 
 namespace {
+/// How many operations the copies of the prefixes may add to one process and to
+/// the design. A prefix without a loop adds none.
+constexpr size_t maxProcessGrowth = 1u << 7;
+constexpr size_t maxDesignGrowth = 1u << 12;
+
 class TalosSimExtractPeriodicClocksPass final
     : public impl::TalosSimExtractPeriodicClocksPassBase<
           TalosSimExtractPeriodicClocksPass> {
@@ -36,29 +42,67 @@ public:
   void runOnOperation() override;
 };
 
-// Preserve the first assignment, including its delay and any X-to-known
-// edge (lrm-2023.txt:14756-14760, 18186-18196). From there, an exclusive
-// variable alternates by inversion. Only use this rewrite without VPI
-// writes, overrides or thread control. A deposit or force would break
-// the equivalence.
-void normalizeAlternatingClock(analysis::PeriodicClock clock) {
-  sim::SimRefStoreOp first = clock.store;
-  auto function = first->getParentOfType<sim::SimFuncOp>();
-  auto period = clock.delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
-  Location loc = clock.delay.getLoc();
-  Value reference = first.getReference();
+// Preserve everything up to the first assignment of the regime, including its
+// delay and any X-to-known edge (lrm-2023.txt:14756-14760, 18186-18196). From
+// there on, an exclusive variable alternates by inversion. A write from
+// outside would break the equivalence, so the caller rules them out.
+void normalizeClock(sim::SimFuncOp function, const analysis::ClockWave &wave) {
+  sim::SimRefStoreOp first = wave.entry;
+  Location loc = first.getLoc();
+  Region &body = function.getBody();
+  IRRewriter builder(function.getContext());
+  // Lay the executed operations out in one line. Loops are unrolled, and each
+  // branch goes where the abstract execution went.
+  IRMapping mapping;
+  Block *start = builder.createBlock(&body, body.end());
+  auto mapArguments = [&](Block *target, OperandRange operands) {
+    SmallVector<Value> values;
+    for (Value operand : operands)
+      values.push_back(mapping.lookupOrDefault(operand));
+    mapping.map(target->getArguments(), values);
+  };
+  for (auto [op, successor] : wave.prefix) {
+    if (auto branch = dyn_cast<cf::BranchOp>(op)) {
+      mapArguments(branch.getDest(), branch.getDestOperands());
+    } else if (auto branch = dyn_cast<cf::CondBranchOp>(op)) {
+      if (successor == 0)
+        mapArguments(branch.getTrueDest(), branch.getTrueDestOperands());
+      else
+        mapArguments(branch.getFalseDest(), branch.getFalseDestOperands());
+    } else if (auto delay = dyn_cast<sim::SimSuspendDelayOp>(op)) {
+      Block *resume = delay.getContinuation();
+      SmallVector<Location> locations(resume->getNumArguments(), op->getLoc());
+      OpBuilder::InsertPoint wait = builder.saveInsertionPoint();
+      Block *next = builder.createBlock(&body, body.end(),
+                                        resume->getArgumentTypes(), locations);
+      builder.restoreInsertionPoint(wait);
+      mapping.map(resume, next);
+      builder.clone(*op, mapping);
+      mapping.map(resume->getArguments(), next->getArguments());
+      builder.setInsertionPointToEnd(next);
+    } else {
+      builder.clone(*op, mapping);
+    }
+  }
+
+  Value reference = mapping.lookupOrDefault(wave.reference);
   Type type = first.getValue().getType();
-  IRRewriter builder(first.getContext());
-  Block *prefix = first->getBlock();
-  builder.splitBlock(prefix, std::next(first->getIterator()));
-  auto *wait = builder.createBlock(&function.getBody());
-  auto *toggle = builder.createBlock(&function.getBody());
-  builder.setInsertionPointToEnd(prefix);
+  Block *prefixEnd = builder.getInsertionBlock();
+  Block *wait = builder.createBlock(&body, body.end());
+  Block *toggle = builder.createBlock(&body, body.end());
+  builder.setInsertionPointToEnd(prefixEnd);
   cf::BranchOp::create(builder, loc, wait);
   builder.setInsertionPointToEnd(wait);
-  Value delay = sim::SimTimeConstantOp::create(builder, loc, period.getValue());
+  Value delay = sim::SimTimeConstantOp::create(builder, loc, wave.highTime);
+  if (wave.highTime != wave.lowTime) {
+    Value low = sim::SimTimeConstantOp::create(builder, loc, wave.lowTime);
+    Value level = sim::SimRefLoadOp::create(builder, loc, type, reference);
+    if (!type.isInteger(1))
+      level = sim::SimLogicIsTrueOp::create(builder, loc, level);
+    delay = arith::SelectOp::create(builder, loc, level, delay, low);
+  }
   sim::SimSuspendDelayOp::create(
-      builder, loc, delay, clock.delay.getTimingAttr(), ValueRange{},
+      builder, loc, delay, schedule::TimingSiteAttr{}, ValueRange{},
       schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, toggle);
   builder.setInsertionPointToEnd(toggle);
   Value old = sim::SimRefLoadOp::create(builder, loc, type, reference);
@@ -72,7 +116,13 @@ void normalizeAlternatingClock(analysis::PeriodicClock clock) {
   }
   sim::SimRefStoreOp::create(builder, loc, next, reference);
   cf::BranchOp::create(builder, loc, wait);
-  (void)eraseUnreachableBlocks(builder, function.getBody());
+
+  // The arguments of the process stay with its entry block.
+  Block *entry = &body.front();
+  builder.splitBlock(entry, entry->begin());
+  builder.setInsertionPointToEnd(entry);
+  cf::BranchOp::create(builder, loc, start);
+  (void)eraseUnreachableBlocks(builder, body);
   function.removeEffectSummaryAttr();
 }
 
@@ -80,8 +130,9 @@ void normalizeAlternatingClock(analysis::PeriodicClock clock) {
 // rewriting any body. When the first level is written at time zero, another
 // initial store could still run after it, so require exclusivity there too.
 // A first level that follows a delay only needs the later slots.
-void normalizeAlternatingClocks(sim::SimDesignOp design,
-                                ArrayRef<analysis::PeriodicClock> candidates) {
+void normalizeClocks(
+    sim::SimDesignOp design,
+    ArrayRef<std::pair<sim::SimFuncOp, analysis::ClockWave>> candidates) {
   if (candidates.empty())
     return;
   ModuleOp module = design->getParentOfType<ModuleOp>();
@@ -96,39 +147,34 @@ void normalizeAlternatingClocks(sim::SimDesignOp design,
   if (failed(layout))
     return;
   SmallVector<analysis::PeriodicClockSeed> seeds;
-  SmallVector<analysis::PeriodicClock> sources;
-  for (auto clock : candidates) {
-    auto ref = dyn_cast<BlockArgument>(clock.store.getReference());
-    auto function = clock.store->getParentOfType<sim::SimFuncOp>();
-    if (!ref || ref.getOwner() != &function.getBody().front())
+  SmallVector<const std::pair<sim::SimFuncOp, analysis::ClockWave> *> sources;
+  for (const auto &candidate : candidates) {
+    auto [function, wave] = candidate;
+    auto clock = analysis::getPhysicalBit(function, wave.reference, *layout);
+    if (!clock)
       continue;
-    auto descriptor = function.getArgAttrOfType<IntegerAttr>(
-        ref.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
-    if (!descriptor)
+    // The derivation took the other targets of the prefix for other variables.
+    if (!llvm::all_of(wave.otherTargets, [&, function = function](Value ref) {
+          auto low = analysis::getPhysicalBit(function, ref, *layout);
+          auto width = sim::getPackedWidth(
+              cast<sim::RefType>(ref.getType()).getElementType());
+          return low && (low->first != clock->first ||
+                         (width && (clock->second < low->second ||
+                                    clock->second - low->second >= *width)));
+        }))
       continue;
-    auto offset = layout->storageOffsets.find(descriptor.getUInt());
-    if (offset == layout->storageOffsets.end())
-      continue;
-    auto bound = llvm::find_if(layout->bounds, [&](const auto &b) {
-      return b.offset == offset->second && b.width == 1;
-    });
-    if (bound == layout->bounds.end())
-      continue;
-    auto period =
-        clock.delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
-    seeds.push_back(
-        {{bound->handleID, bound->offset}, function, period.getValue()});
-    sources.push_back(clock);
+    seeds.push_back({*clock, function, wave.highTime + wave.lowTime});
+    sources.push_back(&candidate);
   }
   if (seeds.empty())
     return;
   analysis::ClockInferenceAnalysis inference(module, *layout, seeds);
   for (auto [source, seed] : llvm::zip_equal(sources, seeds))
-    if (source.startupStore == source.store
+    if (source->second.dependsOnStartup
             ? inference.lookup(seed.bit).kind ==
                   analysis::ClockFact::Kind::Periodic
             : inference.getResult().exclusiveAfterStartup.contains(seed.bit))
-      normalizeAlternatingClock(source);
+      normalizeClock(source->first, source->second);
 }
 
 // IEEE 1800-2023 9.4.1-9.4.2: replace a positive constant delay only when
@@ -209,14 +255,9 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
                                        design->getParentOfType<ModuleOp>());
   if ((!readable && vpi != "off") || design.getComputeGraphAttr())
     return;
-  // IEEE 1800-2023 9.6.2, 9.7: an extra timer must not survive a source
-  // killed/suspended by another process. Exclude process control and disable.
-  bool controlled = false, overrides = false;
-  SmallVector<analysis::PeriodicClock> alternating;
+  bool controlled = false;
   DenseMap<StringAttr, SmallVector<sim::SimSpawnOp>> spawns;
   design.walk([&](Operation *operation) {
-    overrides |= isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
-                     sim::SimReleaseOverrideOp>(operation);
     controlled |=
         isa<sim::SimProcessControlOp, sim::SimControlDisableOp,
             sim::SimControlDisableSelectedOp, sim::SimDisableChildrenOp>(
@@ -229,8 +270,6 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
   // a waiting-process query, or a VPI call frame.
   if (readable && analysis::observesStartupWorkers(design))
     return;
-  if (controlled)
-    return;
   uint64_t nextStorage = 0, nextCodeUnit = 1;
   DenseMap<uint64_t, uint64_t> scopes;
   for (auto declaration :
@@ -242,12 +281,19 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
   SymbolTable symbols(design);
   SmallVector<sim::SimFuncOp> functions(
       design.getBody().front().getOps<sim::SimFuncOp>());
+  // A source that only its spawn names has one use.
+  DenseMap<StringAttr, unsigned> uses;
+  if (auto all = SymbolTable::getSymbolUses(&design.getBody()))
+    for (const SymbolTable::SymbolUse &use : *all)
+      ++uses[use.getSymbolRef().getRootReference()];
   struct Source {
     sim::SimFuncOp function;
     sim::SimSpawnOp spawn;
     uint64_t scope;
   };
   SmallVector<Source> sources;
+  SmallVector<std::pair<sim::SimFuncOp, analysis::ClockWave>> waves;
+  size_t growth = 0;
   for (sim::SimFuncOp function : functions) {
     if (function.isExternal() ||
         (function.getEntryKind() != sim::EntryKind::Initial &&
@@ -271,32 +317,36 @@ void TalosSimExtractPeriodicClocksPass::runOnOperation() {
     auto scope = scopes.find(function.getCodeUnitId().value_or(0));
     if (scope == scopes.end())
       continue;
-    // Keep a direct source in its own frame. A private timer is only
-    // needed for periodic work the generated toggle loop cannot express.
-    auto clock = analysis::matchPeriodicClock(function);
-    if (clock && !clock->alternating)
+    // A source in the form of the generated loop stays as it is.
+    if (analysis::matchPeriodicClock(function))
       continue;
-    SmallVector<sim::SimSuspendDelayOp> delays;
-    if (!clock && !hasUniformCadence(function, delays))
-      continue;
-    auto uses = SymbolTable::getSymbolUses(function, &design.getBody());
-    if (!uses || llvm::any_of(*uses, [&](const SymbolTable::SymbolUse &use) {
-          return use.getUser() != spawn.getOperation() ||
-                 use.getSymbolRef() != spawn.getCalleeAttr();
-        }))
+    if (uses.lookup(function.getSymNameAttr()) != 1)
       continue;
 
-    if (clock && !overrides)
-      alternating.push_back(*clock);
+    if (auto wave = analysis::deriveClockWave(function)) {
+      size_t operations = 0;
+      for (Block &block : function.getBody())
+        operations += block.getOperations().size();
+      size_t added = wave->prefix.size() - std::min(wave->prefix.size(),
+                                                    operations);
+      if (added <= maxProcessGrowth && added <= maxDesignGrowth - growth) {
+        growth += added;
+        waves.push_back({function, std::move(*wave)});
+      }
+    }
     sources.push_back({function, spawn, scope->second});
   }
-  normalizeAlternatingClocks(design, alternating);
+  normalizeClocks(design, waves);
+  // Another process that ends or suspends a clock acts on the clock itself,
+  // but it would not reach a private timer (IEEE 1800-2023 9.6.2, 9.7).
+  if (controlled)
+    return;
 
   for (auto [function, spawn, scope] : sources) {
-    // An alternating source that could not become a toggle uses a timer.
-    auto clock = analysis::matchPeriodicClock(function);
+    // A private timer serves the periodic work that is no clock by itself.
     SmallVector<sim::SimSuspendDelayOp> delays;
-    if ((clock && !clock->alternating) || !hasUniformCadence(function, delays))
+    if (analysis::matchPeriodicClock(function) ||
+        !hasUniformCadence(function, delays))
       continue;
     Block &entry = function.getBody().front();
     Location loc = function.getLoc();

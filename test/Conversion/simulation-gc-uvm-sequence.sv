@@ -18,7 +18,7 @@
 // evaluation. Every other designated point, at the falling edge and at slot
 // ends, is gone, and none remains unlowered.
 // CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// CHECK: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot(
+// CHECK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot(
 // CHECK: llvm.call @talos_rt_v1_gc_designate(
 // CHECK: %[[GC:.*]] = llvm.call @talos_rt_v1_gc_collect_pending(
 // CHECK-NEXT: llvm.br ^[[COLLECTED:bb[0-9]+]](%[[GC]] : i32)

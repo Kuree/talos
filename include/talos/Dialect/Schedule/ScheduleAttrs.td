@@ -356,7 +356,8 @@ def ScheduleCoveragePoints : ArrayRefParameter<"uint64_t"> {
 
 def SchedulePeriodicClockAttr : ScheduleAttr<"PeriodicClock", "periodic_clock"> {
   let parameters = (ins "uint32_t":$actorSlot, "uint32_t":$continuation,
-      "uint32_t":$staticState, "uint64_t":$bitOffset, "uint64_t":$halfPeriod,
+      "uint32_t":$staticState, "uint64_t":$bitOffset, "uint64_t":$highTime,
+      "uint64_t":$lowTime,
       ScheduleCoveragePoints:$coveragePoints);
   let assemblyFormat = "`<` struct(params) `>`";
   let genVerifyDecl = 1;

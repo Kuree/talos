@@ -12,7 +12,7 @@
 // TRACE-NEXT: talos eval owner: bit=64 {{.*}} group=__talos_eval_ranked_group_
 // TRACE: talos eval owner: bit=69 {{.*}} group=__talos_eval_ranked_group_
 // TRACE-NOT: talos eval owner:
-// CHECK: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v1() {{.*}} : !llvm.array<3 x
+// CHECK: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v2() {{.*}} : !llvm.array<3 x
 // CHECK: llvm.mlir.constant(3 : i64)
 // CHECK: llvm.mlir.constant(5 : i64)
 // CHECK: llvm.mlir.constant(7 : i64)

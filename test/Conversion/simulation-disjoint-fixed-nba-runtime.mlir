@@ -6,7 +6,7 @@
 // Each keeps its own pending slot; samples straddle the first clock edge.
 // PLAN-COUNT-3: llvm.mlir.global internal @__talos_eval_nba_valid_{{[0-9]+}}()
 // PLAN-LABEL: llvm.func @__talos_aot_schedule_run_v1(
-// PLAN: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 
 !word = !simulation.logic<32>
 !words = !simulation.packed_array<2 : 0 x !word>

@@ -135,7 +135,7 @@ module attributes {
 
 // CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1(
 // CHECK: %[[CONTROL:.*]] = llvm.alloca {{.*}} x !llvm.struct<(ptr, ptr, i64, ptr)>
-// CHECK: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot({{.*}}, %[[CONTROL]])
+// CHECK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot({{.*}}, %[[CONTROL]])
 // Pointer-sized control fields must use typed struct indices, not the host's
 // byte offsets. The extra RUN exercises this exact path with wasm32 layout.
 // CHECK: %[[TERMINATION:.*]] = llvm.getelementptr %[[CONTROL]][0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, ptr, i64, ptr)>
@@ -152,7 +152,7 @@ module attributes {
 // CHECK-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i8) : i8
 // CHECK-NEXT: %[[ACTIVE:.*]] = llvm.icmp "ne" %[[HOOK_BYTE]], %[[ZERO]] : i8
 // CHECK: llvm.load %[[TERMINATION_PTR]] {{.*}} : !llvm.ptr -> i32
-// CHECK: llvm.call @talos_rt_v1_scheduler_handoff_periodic_aot
+// CHECK: llvm.call @talos_rt_v2_scheduler_handoff_periodic_aot
 // CHECK: llvm.cond_br %[[ACTIVE]], ^[[HOOKED:bb[0-9]+]], ^bb{{[0-9]+}}
 // CHECK-NEXT: ^[[HOOKED]]:
 // CHECK: llvm.call @talos_rt_v1_scheduler_postponed_slot_aot(

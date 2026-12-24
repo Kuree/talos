@@ -4,7 +4,7 @@
 // clock share the generated clock plan, and each stages its NBA in a generated
 // accumulator without a runtime call or per-writer checkpoint. The second
 // section adds a timed observation after the clock edge.
-// CHECK: __talos_periodic_clock_plan_v1
+// CHECK: __talos_periodic_clock_plan_v2
 // CHECK-LABEL: llvm.func @writer0.__talos_eval_body_0(
 // CHECK-NOT: llvm.call @talos_rt_
 // CHECK: llvm.mlir.addressof @__talos_aot_nba_accumulator_
@@ -159,7 +159,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 
 // -----
 
-// CHECK: __talos_periodic_clock_plan_v1
+// CHECK: __talos_periodic_clock_plan_v2
 // CHECK-LABEL: llvm.func @writer0.__talos_eval_body_0(
 // CHECK-NOT: llvm.call @talos_rt_
 // CHECK: llvm.mlir.addressof @__talos_aot_nba_accumulator_

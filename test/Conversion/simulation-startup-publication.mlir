@@ -7,7 +7,7 @@
 // before, during and after that observer's lifetime. The middle burst ends
 // at zero; looking only at its final value would miss the observer's wakeup.
 // The generated inverter chain must see each burst's final canonical state.
-// PLAN: __talos_periodic_clock_plan_v1
+// PLAN: __talos_periodic_clock_plan_v2
 // A runtime-calendar coordinator drains runtime work at its NBA cut through
 // prepare_eval_nba, so its plan has no yield word (the last field is null).
 // NOYIELD-NOT: @__talos_eval_runtime_yield_v1

@@ -7,6 +7,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
+#include "talos/Analysis/PeriodicClock.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/OutputItemFlags.h"
@@ -220,8 +221,8 @@ private:
     auto delay = dyn_cast<sim::SimSuspendDelayOp>(op);
     if (window != ExecutionWindow::PositiveDelay || !delay)
       return false;
-    auto constant = delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
-    return constant && constant.getValue() != 0;
+    auto bound = getConstantDelayBound(delay.getDelay());
+    return bound && *bound;
   }
   bool hasUnknownCallEffects(Operation *op) const {
     return unknownCallEffects &&

@@ -4,6 +4,7 @@
 #include "talos/Analysis/ActivationMemoryAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/PeriodicClock.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -502,10 +503,10 @@ void summarize(const ActivationPhaseAnalysis::Shared &shared,
       summary.transfer = Transfer::TaskCall;
       summary.calleeName = call.getCalleeAttr().getAttr();
     } else if (auto delay = dyn_cast<sim::SimSuspendDelayOp>(terminator)) {
-      auto constant = delay.getDelay().getDefiningOp<sim::SimTimeConstantOp>();
-      summary.transfer = !constant                 ? Transfer::Variable
-                         : constant.getValue() > 0 ? Transfer::Positive
-                                                   : Transfer::Zero;
+      auto bound = getConstantDelayBound(delay.getDelay());
+      summary.transfer = !bound   ? Transfer::Variable
+                         : *bound ? Transfer::Positive
+                                  : Transfer::Zero;
     } else if (isa<sim::SimSuspendForeverOp>(terminator)) {
       summary.transfer = Transfer::Forever;
     } else if (auto event = dyn_cast<sim::SimSuspendEventOp>(terminator)) {

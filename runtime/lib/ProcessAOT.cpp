@@ -2275,7 +2275,7 @@ static bool watchesPeriodicOutput(talos_rt_context *context) {
 }
 
 static bool mayProjectReadClocks(
-    talos_rt_context *context, const talos_rt_native_periodic_clock_v1 *clocks,
+    talos_rt_context *context, const talos_rt_native_periodic_clock_v2 *clocks,
     uint32_t clockCount, const talos_rt_native_periodic_alias_v1 *aliases,
     uint32_t aliasCount) {
   if (!context || !context->nativeScopedWrite || !clocks ||
@@ -2299,12 +2299,10 @@ static bool mayProjectReadClocks(
 // Whether a clocking block tracks the edges of a periodic clock or of a copy
 // of it, which only the runtime's publication of the clock records (IEEE
 // 1800-2023 14.10, 14.11, 14.16).
-static bool
-tracksPeriodicClock(const talos_rt_context *context,
-                    const talos_rt_native_periodic_clock_v1 *clocks,
-                    uint32_t clockCount,
-                    const talos_rt_native_periodic_alias_v1 *aliases,
-                    uint32_t aliasCount) {
+static bool tracksPeriodicClock(
+    const talos_rt_context *context,
+    const talos_rt_native_periodic_clock_v2 *clocks, uint32_t clockCount,
+    const talos_rt_native_periodic_alias_v1 *aliases, uint32_t aliasCount) {
   if (!context->clockOccurrences)
     return false;
   for (const auto &[key, tracker] : context->clockOccurrences->clockingOutputs) {
@@ -2334,7 +2332,7 @@ tracksPeriodicClock(const talos_rt_context *context,
 
 static talos_rt_status preparePeriodicClock(
     talos_rt_context *context, const talos_rt_native_schedule_node *nodes,
-    uint32_t nodeCount, const talos_rt_native_periodic_clock_v1 *clocks,
+    uint32_t nodeCount, const talos_rt_native_periodic_clock_v2 *clocks,
     uint32_t clockCount, const talos_rt_native_periodic_alias_v1 *aliases,
     uint32_t aliasCount, uint64_t *nextEdges,
     talos_rt_native_periodic_control_v1 *outControl, uint32_t *useViews) {
@@ -2715,7 +2713,7 @@ static talos_rt_status preparePeriodicClock(
 
     auto periodicFanoutMatches =
         [&](const talos_rt_static_fanout_entry &entry,
-            const talos_rt_native_periodic_clock_v1 &clock) {
+            const talos_rt_native_periodic_clock_v2 &clock) {
           if (entry.static_state != clock.static_state || entry.bit_width == 0)
             return false;
           const NativeStaticState *state =
@@ -2856,9 +2854,10 @@ static talos_rt_status preparePeriodicClock(
         if (unknown)
           unknown[clock.bit_offset / 8] &= static_cast<uint8_t>(~mask);
         markNativeRangeBitsUnlocked(context, clock.bit_offset, 1);
-        if (clock.half_period > UINT64_MAX - clockProcess.wakeTime)
+        uint64_t levelTime = rising ? clock.high_time : clock.low_time;
+        if (levelTime > UINT64_MAX - clockProcess.wakeTime)
           return TALOS_RT_OUT_OF_RESOURCES;
-        clockProcess.wakeTime += clock.half_period;
+        clockProcess.wakeTime += levelTime;
         // Keep the generic calendar current too: the deadline query above
         // reads it, and a bootstrap that gives up hands the clock back to the
         // generic scheduler, which wakes it only from that heap.
@@ -3136,7 +3135,7 @@ static talos_rt_status preparePeriodicClock(
       claimed.resize(context->nativeScheduleActors.size());
     for (uint32_t index = 0; index != clockCount; ++index) {
       const auto &clock = clocks[index];
-      if (clock.reserved != 0 || clock.half_period == 0 ||
+      if (clock.reserved != 0 || clock.high_time == 0 || clock.low_time == 0 ||
           clock.actor_slot >= context->nativeScheduleActors.size())
         return TALOS_RT_INVALID_ARGUMENT;
       if (claimed.empty()) {
@@ -3165,7 +3164,8 @@ static talos_rt_status preparePeriodicClock(
            !context->twoState()) ||
           scheduled.wakeTime < context->schedulerTime ||
           (scheduled.wakeTime > context->schedulerTime &&
-           scheduled.wakeTime - context->schedulerTime > clock.half_period))
+           scheduled.wakeTime - context->schedulerTime >
+               std::max(clock.high_time, clock.low_time)))
         return TALOS_RT_INVALID_CONTINUATION;
       nextEdges[index] = scheduled.wakeTime;
     }
@@ -3262,8 +3262,14 @@ static talos_rt_status preparePeriodicClock(
     if (!sharedCalendar && (context->preponedSlotHooks & kVPINextTimeSlotHook))
       for (uint32_t index = 0; index != clockCount; ++index) {
         uint64_t edge = nextEdges[index];
-        if (edge == context->schedulerTime)
-          edge += std::min(clocks[index].half_period, UINT64_MAX - edge);
+        if (edge == context->schedulerTime) {
+          // This edge ends the current level; the next one ends the other.
+          const auto &clock = clocks[index];
+          bool high = byteBit(context->nativeSchedulePlan->state_value,
+                              clock.bit_offset);
+          edge += std::min(high ? clock.low_time : clock.high_time,
+                           UINT64_MAX - edge);
+        }
         outControl->next_runtime_deadline =
             std::min(outControl->next_runtime_deadline, edge);
       }
@@ -3287,9 +3293,9 @@ static talos_rt_status preparePeriodicClock(
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_DESIGN; }
 }
 
-extern "C" talos_rt_status talos_rt_v1_scheduler_prepare_periodic_aot(
+extern "C" talos_rt_status talos_rt_v2_scheduler_prepare_periodic_aot(
     talos_rt_context *context, const talos_rt_native_schedule_node *nodes,
-    uint32_t nodeCount, const talos_rt_native_periodic_clock_v1 *clocks,
+    uint32_t nodeCount, const talos_rt_native_periodic_clock_v2 *clocks,
     uint32_t clockCount, const talos_rt_native_periodic_alias_v1 *aliases,
     uint32_t aliasCount, uint64_t *nextEdges,
     talos_rt_native_periodic_control_v1 *outControl) {
@@ -3298,9 +3304,9 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_prepare_periodic_aot(
                               nullptr);
 }
 
-extern "C" talos_rt_status talos_rt_v1_prepare_read_periodic(
+extern "C" talos_rt_status talos_rt_v2_prepare_read_periodic(
     talos_rt_context *context, const talos_rt_native_schedule_node *nodes,
-    uint32_t nodeCount, const talos_rt_native_periodic_clock_v1 *clocks,
+    uint32_t nodeCount, const talos_rt_native_periodic_clock_v2 *clocks,
     uint32_t clockCount, const talos_rt_native_periodic_alias_v1 *aliases,
     uint32_t aliasCount, uint64_t *nextEdges,
     talos_rt_native_periodic_control_v1 *outControl, uint32_t *useViews) {
@@ -3635,8 +3641,8 @@ talos_rt_v1_scheduler_postponed_slot_aot(talos_rt_context *context) {
   TALOS_RT_CATCH_ALL { return TALOS_RT_IO_ERROR; }
 }
 
-extern "C" talos_rt_status talos_rt_v1_scheduler_handoff_periodic_aot(
-    talos_rt_context *context, const talos_rt_native_periodic_clock_v1 *clocks,
+extern "C" talos_rt_status talos_rt_v2_scheduler_handoff_periodic_aot(
+    talos_rt_context *context, const talos_rt_native_periodic_clock_v2 *clocks,
     uint32_t clockCount, const uint64_t *nextEdges) {
   if (!context || !clocks || clockCount == 0 || !nextEdges ||
       activeNativeAOTContext != context || lockedNativeAOTContext != context)

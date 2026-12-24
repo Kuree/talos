@@ -64,6 +64,27 @@ public:
   }
 };
 
+/// A choice between two times is lowered with the times it chooses from.
+bool isTimeSelect(Operation *operation) {
+  auto select = dyn_cast<arith::SelectOp>(operation);
+  return select && isa<sim::TimeType>(select.getType());
+}
+
+class TimeSelectLowering final : public OpRewritePattern<arith::SelectOp> {
+public:
+  using OpRewritePattern::OpRewritePattern;
+
+  LogicalResult matchAndRewrite(arith::SelectOp op,
+                                PatternRewriter &rewriter) const override {
+    if (!isTimeSelect(op))
+      return failure();
+    rewriter.replaceOpWithNewOp<arith::SelectOp>(
+        op, rewriter.getI64Type(), op.getCondition(), op.getTrueValue(),
+        op.getFalseValue());
+    return success();
+  }
+};
+
 class TimeMinLowering final : public OpRewritePattern<sim::SimTimeMinOp> {
 public:
   using OpRewritePattern::OpRewritePattern;
@@ -509,7 +530,8 @@ public:
 
 void populateSimulationTimeLoweringPatterns(RewritePatternSet &patterns) {
   patterns.add<TimeConstantLowering, TimeAddLowering, TimeMinLowering,
-               TimeTicksLowering, TimeToRealLowering, TimeFromRealLowering, RealFromIntegerLowering,
+               TimeSelectLowering, TimeTicksLowering, TimeToRealLowering,
+               TimeFromRealLowering, RealFromIntegerLowering,
                RealToIntegerLowering, TimeScaleLowering, TimeIsZeroLowering>(
       patterns.getContext());
 }
@@ -520,19 +542,20 @@ LogicalResult lowerSimulationTimeOperations(Operation *root) {
   SmallVector<Operation *> operations;
   root->walk([&](Operation *operation) {
     if (isa<sim::SimTimeConstantOp, sim::SimTimeAddOp, sim::SimTimeMinOp,
-            sim::SimTimeTicksOp, sim::SimTimeScaleOp,
-            sim::SimTimeIsZeroOp, sim::SimTimeToRealOp, sim::SimTimeFromRealOp,
-            sim::SimRealFromIntegerOp, sim::SimRealToIntegerOp>(operation))
+            sim::SimTimeTicksOp, sim::SimTimeScaleOp, sim::SimTimeIsZeroOp,
+            sim::SimTimeToRealOp, sim::SimTimeFromRealOp,
+            sim::SimRealFromIntegerOp, sim::SimRealToIntegerOp>(operation) ||
+        isTimeSelect(operation))
       operations.push_back(operation);
   });
   if (failed(applyPatterns(std::move(patterns), operations)))
     return failure();
   WalkResult remaining = root->walk([](Operation *operation) {
     return isa<sim::SimTimeConstantOp, sim::SimTimeAddOp, sim::SimTimeMinOp,
-               sim::SimTimeTicksOp, sim::SimTimeScaleOp,
-               sim::SimTimeIsZeroOp, sim::SimTimeToRealOp,
-               sim::SimTimeFromRealOp, sim::SimRealFromIntegerOp,
-               sim::SimRealToIntegerOp>(operation)
+               sim::SimTimeTicksOp, sim::SimTimeScaleOp, sim::SimTimeIsZeroOp,
+               sim::SimTimeToRealOp, sim::SimTimeFromRealOp,
+               sim::SimRealFromIntegerOp, sim::SimRealToIntegerOp>(operation) ||
+                   isTimeSelect(operation)
                ? WalkResult::interrupt()
                : WalkResult::advance();
   });

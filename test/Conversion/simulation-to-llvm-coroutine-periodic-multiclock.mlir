@@ -134,11 +134,11 @@ module attributes {
   }
 }
 
-// CHECK-LABEL: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v1
+// CHECK-LABEL: llvm.mlir.global internal constant @__talos_periodic_clock_plan_v2
 // CHECK-SAME: !llvm.array<2 x
 // CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1(
 // CHECK: %[[PENDING_ADDR:.*]] = llvm.mlir.addressof @__talos_eval_promotion_pending_mask_v1
-// CHECK: llvm.call @talos_rt_v1_scheduler_prepare_periodic_aot
+// CHECK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // Allocation defers to designated collection points from here on.
 // CHECK: llvm.call @talos_rt_v1_gc_designate(
 // The first clock's equality test bypasses its physical update entirely.

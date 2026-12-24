@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' -o %t.mlir
 // RUN: talos-opt %s --mlir-disable-threading --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' | diff %t.mlir -
-// RUN: FileCheck %s --implicit-check-not=__talos_eval_selected_variant_v1_ --implicit-check-not=__talos_periodic_clock_plan_v1 --implicit-check-not=__talos_eval_function_route_v1_ --implicit-check-not=__talos_eval_variant_dispatch_v1_ < %t.mlir
+// RUN: FileCheck %s --implicit-check-not=__talos_eval_selected_variant_v1_ --implicit-check-not=__talos_periodic_clock_plan_v2 --implicit-check-not=__talos_eval_function_route_v1_ --implicit-check-not=__talos_eval_variant_dispatch_v1_ < %t.mlir
 
 // The design of simulation-periodic-reset-publication.mlir with unequal clock
 // phases, which keep the clockless event-driven wrapper instead of a periodic
