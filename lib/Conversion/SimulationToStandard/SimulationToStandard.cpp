@@ -337,6 +337,30 @@ static LogicValue wordDynamicExtract(OpBuilder &builder, Location loc,
   return result;
 }
 
+/// The shifts that move a value by a selection of its own width. Either end of
+/// the selection lies outside of the value, never both, so the bits need no
+/// room beyond that width.
+struct FullWidthSelection {
+  Value left, right;
+};
+
+static FullWidthSelection getFullWidthSelection(OpBuilder &builder,
+                                                Location loc, Value low,
+                                                Value overlaps,
+                                                IntegerType planeType) {
+  Value none = zero(builder, loc, integerType(low));
+  Value negative = builder.createOrFold<arith::CmpIOp>(
+      loc, arith::CmpIPredicate::slt, low, none);
+  Value negated = builder.createOrFold<arith::SubIOp>(loc, none, low);
+  // An index that selects nothing gives an amount of zero, not poison.
+  Value guardedLow = select(builder, loc, overlaps, low, none);
+  Value guardedNegated = select(builder, loc, overlaps, negated, none);
+  Value left = select(builder, loc, negative, none, guardedLow);
+  Value right = select(builder, loc, negative, guardedNegated, none);
+  return {resizeInteger(builder, loc, left, planeType.getWidth(), false),
+          resizeInteger(builder, loc, right, planeType.getWidth(), false)};
+}
+
 /// Build a poison-free partial dynamic selection. The input is placed between
 /// low and high padding, then a guarded shift selects the requested window.
 /// Indices are interpreted as signed two's-complement values so negative
@@ -393,6 +417,27 @@ static FailureOr<LogicValue> dynamicExtract(OpBuilder &builder, Location loc,
     return wordDynamicExtract(builder, loc, input,
                               fourStateResult ? inputUnknown : Value(),
                               checkedLow, overlaps, resultWidth);
+
+  if (inputType == resultType) {
+    FullWidthSelection shifts =
+        getFullWidthSelection(builder, loc, checkedLow, overlaps, inputType);
+    auto shift = [&](Value plane) -> Value {
+      plane = builder.createOrFold<arith::ShLIOp>(loc, plane, shifts.right);
+      return builder.createOrFold<arith::ShRUIOp>(loc, plane, shifts.left);
+    };
+    Value none = zero(builder, loc, inputType);
+    LogicValue result{select(builder, loc, overlaps, shift(input), none),
+                      Value()};
+    if (fourStateResult) {
+      Value all = ones(builder, loc, inputType);
+      Value outside =
+          builder.createOrFold<arith::XOrIOp>(loc, shift(all), all);
+      Value unknown = shift(inputUnknown);
+      unknown = builder.createOrFold<arith::OrIOp>(loc, unknown, outside);
+      result.unknown = select(builder, loc, overlaps, unknown, all);
+    }
+    return result;
+  }
 
   Value adjusted = builder.createOrFold<arith::AddIOp>(
       loc, checkedLow, integerConstant(builder, loc, checkType, padding));
@@ -479,6 +524,27 @@ static FailureOr<LogicValue> dynamicInsert(OpBuilder &builder, Location loc,
       signedConstant(builder, loc, checkType, inputType.getWidth()));
   Value overlaps = boolAnd(builder, loc, indexKnown,
                            boolAnd(builder, loc, aboveLower, belowUpper));
+
+  if (inputType == replacementType) {
+    FullWidthSelection shifts =
+        getFullWidthSelection(builder, loc, checkedLow, overlaps, inputType);
+    auto shift = [&](Value plane) -> Value {
+      plane = builder.createOrFold<arith::ShLIOp>(loc, plane, shifts.left);
+      return builder.createOrFold<arith::ShRUIOp>(loc, plane, shifts.right);
+    };
+    Value all = ones(builder, loc, inputType);
+    Value kept = builder.createOrFold<arith::XOrIOp>(loc, shift(all), all);
+    auto insertPlane = [&](Value base, Value piece) -> Value {
+      Value outside = builder.createOrFold<arith::AndIOp>(loc, base, kept);
+      Value updated =
+          builder.createOrFold<arith::OrIOp>(loc, outside, shift(piece));
+      return select(builder, loc, overlaps, updated, base);
+    };
+    LogicValue result{insertPlane(input, replacement), Value()};
+    if (inputUnknown)
+      result.unknown = insertPlane(inputUnknown, replacementUnknown);
+    return result;
+  }
 
   Value adjusted = builder.createOrFold<arith::AddIOp>(
       loc, checkedLow, integerConstant(builder, loc, checkType, padding));
