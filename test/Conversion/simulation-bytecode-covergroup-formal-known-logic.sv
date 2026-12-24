@@ -4,9 +4,9 @@
 // IEEE 1800-2023 19.3 and 13.5.1 require an input constructor formal to
 // preserve its assigned typed value. A later formal read uses that declared
 // type, so a known four-state argument still needs the two-plane ABI. The
-// unrelated known logic option expression remains compact one-plane bits.
-// CHECK: layout function=[[F:[0-9]+]] register=3 kind=1 flags=0 width=32
-// CHECK-SAME: size=8
+// known logic option expression goes to the runtime with both planes as well.
+// CHECK: layout function=[[F:[0-9]+]] register=3 kind=2 flags=0 width=32
+// CHECK-SAME: size=16
 // CHECK: layout function=[[F]] register=4 kind=2 flags=0 width=32
 // CHECK-SAME: size=16
 

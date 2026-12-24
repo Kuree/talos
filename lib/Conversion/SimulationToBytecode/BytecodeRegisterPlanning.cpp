@@ -2,11 +2,9 @@
 
 #include "BytecodeRegisterPlanning.h"
 
-#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/StateDomainAnalysis.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
-#include "mlir/Interfaces/ControlFlowInterfaces.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
@@ -15,11 +13,48 @@ using namespace mlir;
 
 namespace talos::bytecode {
 
+/// Whether the instructions of `operation` read a logic operand and write a
+/// logic result in either layout, one plane or two. Values that need equal
+/// layouts among each other get a constraint in planTwoStateRegisters.
+///
+/// Every other operation hands the register to the runtime, which takes the
+/// two planes of the declared type: a container element, a class field, a
+/// sampled history, a coverage sample, a call argument. An operation that is
+/// missing here costs a register plane; one that is here in error ends the
+/// simulation with invalid bytecode.
+static bool acceptsOnePlaneLogic(Operation *operation) {
+  return isa<
+      // Values.
+      arith::SelectOp, sim::SimBitsDynExtractOp, sim::SimBitsDynInsertOp,
+      sim::SimLogicBinaryOp, sim::SimLogicBitwiseMuxOp,
+      sim::SimLogicCaseDifferenceMaskOp, sim::SimLogicCompareOp,
+      sim::SimLogicConcatOp, sim::SimLogicConstantOp, sim::SimLogicDynExtractOp,
+      sim::SimLogicDynInsertOp, sim::SimLogicExtractOp, sim::SimLogicFromBitsOp,
+      sim::SimLogicInsertOp, sim::SimLogicIsTrueOp, sim::SimLogicLogicalOp,
+      sim::SimLogicMuxOp, sim::SimLogicPowerOp, sim::SimLogicReductionOp,
+      sim::SimLogicReplicateOp, sim::SimLogicResizeOp, sim::SimLogicShiftOp,
+      sim::SimLogicToBitsOp, sim::SimLogicUnaryOp, sim::SimPackedFlattenOp,
+      sim::SimPackedUnflattenOp,
+      // Aggregates, where the scalar is an element or an index.
+      sim::SimAggregateExtractOp, sim::SimAggregateInsertOp,
+      sim::SimArrayDynExtractOp, sim::SimArrayDynInsertOp,
+      // Views, where the scalar is an index.
+      sim::SimDriverArrayElementOp, sim::SimDriverDynExtractOp,
+      sim::SimRefArrayElementOp, sim::SimRefDynExtractOp,
+      // Loads and stores of design state, which clear the unknown plane of the
+      // target for a one-plane value, and output, which formats either.
+      sim::SimDisplayOp, sim::SimDriverDriveChangedOp,
+      sim::SimDriverDriveDelayedNetOp, sim::SimDriverDriveOp,
+      sim::SimDriverReadOp, sim::SimNBAEnqueueOp, sim::SimNetReadOp,
+      sim::SimNetWriteOp, sim::SimRefLoadOp, sim::SimRefStoreOp>(operation);
+}
+
 /// Use the whole-design X/Z proof for local bytecode scratch values. Exact ABI
 /// boundaries deliberately remain four-state: process frames, CFG maps, calls,
-/// and returns all use representation-preserving copies. Within a block,
-/// bytecode operations that require identical layouts form constraint
-/// components; one unproven member keeps the entire component four-state.
+/// returns and every operation that acceptsOnePlaneLogic does not list use
+/// representation-preserving copies. Within a block, bytecode operations that
+/// require identical layouts form constraint components; one unproven member
+/// keeps the entire component four-state.
 FailureOr<llvm::DenseSet<Value>>
 planTwoStateRegisters(sim::SimDesignOp design) {
   if (!isTwoStateSpecializationEnabled(design))
@@ -73,76 +108,13 @@ planTwoStateRegisters(sim::SimDesignOp design) {
         for (Value result : operation.getResults())
           consider(result);
 
-        if (analysis::mayRunForeignDesignCode(&operation) ||
-            isa<BranchOpInterface, sim::SimCallOp, sim::SimTaskCallOp,
-                sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
-                sim::SimClassVirtualTaskCallOp, sim::SimSpawnOp,
-                sim::SimReturnOp>(operation)) {
+        if (!acceptsOnePlaneLogic(&operation)) {
           for (Value operand : operation.getOperands())
             force(operand);
           for (Value result : operation.getResults())
             force(result);
+          continue;
         }
-
-        // The continuous update ABI uses both planes of a logic destination
-        // to initialize its retained contribution to X, even if the first
-        // value is known. Do not narrow it to the source's bit layout.
-        if (auto update = dyn_cast<sim::SimContinuousUpdateOp>(operation)) {
-          for (Value value : update.getValues())
-            force(value);
-          for (Value value : update.getIgnored())
-            force(value);
-        }
-
-        // Automatic logic storage remains four-state for its full lifetime,
-        // even when its initializer is known. Later stores through escaped
-        // references must retain X/Z rather than inheriting the initializer's
-        // compact one-plane register layout.
-        if (auto alloc = dyn_cast<sim::SimRefAllocOp>(operation))
-          force(alloc.getInitialValue());
-
-        // The managed container descriptor fixes the element representation.
-        // A known logic value written to a four-state container therefore
-        // remains a two-plane ABI operand even though its unknown plane is
-        // all zero. This is an ABI boundary, not an arithmetic scratch value.
-        if (auto write = dyn_cast<sim::SimContainerWriteOp>(operation))
-          force(write.getValue());
-        // push_back lowers to a size query and the same container write.
-        if (auto push = dyn_cast<sim::SimQueuePushBackOp>(operation))
-          force(push.getValue());
-        if (auto insert = dyn_cast<sim::SimQueueInsertOp>(operation))
-          force(insert.getValue());
-        if (auto write = dyn_cast<sim::SimAssocWriteOp>(operation))
-          force(write.getValue());
-        if (auto fallback = dyn_cast<sim::SimAssocSetDefaultOp>(operation))
-          force(fallback.getValue());
-        if (auto put = dyn_cast<sim::SimMailboxTryPutOp>(operation))
-          force(put.getValue());
-        // A class field has both planes too. A known value has to overwrite the
-        // unknown plane there, or a prior X or Z in the field survives the
-        // store.
-        if (auto store = dyn_cast<sim::SimManagedStoreOp>(operation))
-          force(store.getValue());
-        // So does the variable a reference argument names, and the store
-        // through it takes the value in the variable's two-plane layout.
-        if (auto store = dyn_cast<sim::SimArgumentRefStoreOp>(operation))
-          force(store.getValue());
-        if (auto enqueue = dyn_cast<sim::SimManagedNBAEnqueueOp>(operation))
-          force(enqueue.getValue());
-        if (auto enqueue =
-                dyn_cast<sim::SimManagedNBAEnqueueMaskedOp>(operation))
-          force(enqueue.getValue());
-        if (auto enqueue =
-                dyn_cast<sim::SimReferencePathNBAEnqueueOp>(operation))
-          force(enqueue.getValue());
-
-        // Constructor formals are snapshotted and later read with their
-        // declared type. Preserve that ABI even for a known logic constant;
-        // its empty unknown plane cannot change the stored value kind.
-        if (auto create = dyn_cast<sim::SimCovergroupCreateOp>(operation))
-          for (Value formal :
-               create.getPayloads().take_front(create.getArgumentCount()))
-            force(formal);
 
         if (auto op = dyn_cast<sim::SimLogicUnaryOp>(operation)) {
           if (op.getKind() != sim::UnaryKind::LogicalNot)
@@ -173,11 +145,6 @@ planTwoStateRegisters(sim::SimDesignOp design) {
           constrainResultTo(op.getResult(), op.getInputs());
         } else if (auto op = dyn_cast<sim::SimLogicReplicateOp>(operation)) {
           constrain(op.getResult(), op.getInput());
-        } else if (auto op = dyn_cast<sim::SimAggregateSplatOp>(operation)) {
-          // Aggregate layouts are not locally specialized to one plane, so a
-          // known scalar logic input must retain its four-state register kind
-          // to match the aggregate result consumed by Replicate.
-          force(op.getInput());
         } else if (auto op = dyn_cast<sim::SimLogicInsertOp>(operation)) {
           constrain(op.getResult(), op.getInput());
         } else if (auto op = dyn_cast<sim::SimLogicDynInsertOp>(operation)) {
@@ -192,12 +159,6 @@ planTwoStateRegisters(sim::SimDesignOp design) {
           constrain(op.getResult(), op.getTrueValue());
           constrain(op.getResult(), op.getFalseValue());
         } else if (auto op = dyn_cast<sim::SimAggregateInsertOp>(operation)) {
-          constrain(op.getResult(), op.getInput());
-        } else if (auto op =
-                       dyn_cast<sim::SimAggregateCreateEventsOp>(operation)) {
-          constrain(op.getResult(), op.getInput());
-        } else if (auto op =
-                       dyn_cast<sim::SimAggregateCreateStringsOp>(operation)) {
           constrain(op.getResult(), op.getInput());
         } else if (auto op = dyn_cast<sim::SimArrayDynInsertOp>(operation)) {
           constrain(op.getResult(), op.getInput());
