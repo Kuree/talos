@@ -1498,7 +1498,8 @@ FailureOr<Value> UnitLowering::loadStorage(Value reference, Location location) {
       return emitError(location) << "sampled strings require scalar static storage",
              failure();
     if (sampleAssertionValues && isSampledReference(reference) &&
-        sim::getPackedWidth(type.getElementType())) {
+        (sim::getPackedWidth(type.getElementType()) ||
+         isa<FloatType>(type.getElementType()))) {
       // Clocked samplers record whole variables. canLowerClockedHistory
       // admits only operands that read one before any selection.
       if (clockedHistoryRead)
