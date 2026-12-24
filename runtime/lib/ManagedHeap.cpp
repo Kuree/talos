@@ -4035,6 +4035,12 @@ talos_rt_v1_object_allocate(talos_rt_gc_lane_v1 *lane,
                             : TALOS_RT_INVALID_ARGUMENT;
 }
 
+/// The status of an operation that can't use `object`: a design may use a null
+/// handle (IEEE 1800-2023 8.4), but anything else is a wrong argument.
+static talos_rt_status invalidObjectStatus(const talos_rt_object_v1 *object) {
+  return object ? TALOS_RT_INVALID_ARGUMENT : TALOS_RT_NULL_HANDLE;
+}
+
 extern "C" talos_rt_status talos_rt_v1_object_shallow_copy(
     talos_rt_gc_lane_v1 *lane,
     const talos_rt_class_descriptor_v1 *staticDescriptor,
@@ -4044,7 +4050,7 @@ extern "C" talos_rt_status talos_rt_v1_object_shallow_copy(
   *outObject = nullptr;
   if (!lane || !lane->heap || !source ||
       !talos_rt_v1_object_is_instance(source, staticDescriptor))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(source);
   ObjectMetadata *sourceMetadata = metadataFor(source);
   if (!sourceMetadata || sourceMetadata->heap != lane->heap ||
       !sourceMetadata->descriptor)
@@ -4218,7 +4224,7 @@ extern "C" talos_rt_status talos_rt_v1_object_read(talos_rt_object_v1 *object,
   if (!metadata || metadata->kind != TALOS_RT_MANAGED_CLASS ||
       (!data && size != 0) ||
       !checkedRange(offset, size, metadata->descriptor->instance_size))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   ObjectLock lock(metadata);
   std::memcpy(data, reinterpret_cast<uint8_t *>(object) + offset, size);
   return TALOS_RT_OK;
@@ -4234,7 +4240,7 @@ extern "C" talos_rt_status talos_rt_v1_object_write(talos_rt_object_v1 *object,
       !checkedRange(offset, size, metadata->descriptor->instance_size) ||
       !validateObjectHandleWrite(*metadata, offset, size,
                                  static_cast<const uint8_t *>(data)))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   if (managedOverrideActive(metadata, offset, size))
     return TALOS_RT_OK;
   bool changed = false;
@@ -4264,7 +4270,7 @@ talos_rt_v1_object_bits_insert(talos_rt_object_v1 *object, uint64_t offset,
                     metadata->descriptor->instance_size) ||
       layoutOverlapsHandle(metadata->descriptor->layout, 0, offset,
                            (fieldBitWidth + 7) / 8))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   if (!valid)
     return TALOS_RT_OK;
   if (managedOverrideActive(metadata, offset, (fieldBitWidth + 7) / 8))
@@ -4330,7 +4336,7 @@ talos_rt_v1_object_write_slice(talos_rt_object_v1 *object, uint64_t fieldOffset,
       fieldOffset < sizeof(void *) ||
       !checkedRange(fieldOffset, fieldSize * (1 + fourState),
                     metadata->descriptor->instance_size))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   uint64_t offset = fieldOffset + bitOffset / 8;
   uint64_t size = (bitOffset % 8 + bitWidth + 7) / 8;
   const auto *newValue = static_cast<const uint8_t *>(value);
@@ -4372,7 +4378,7 @@ talos_rt_v1_object_read_planes(talos_rt_object_v1 *object, uint64_t offset,
   if (!metadata || metadata->kind != TALOS_RT_MANAGED_CLASS || !value ||
       !unknown || planeSize == 0 || planeSize > UINT64_MAX / 2 ||
       !checkedRange(offset, planeSize * 2, metadata->descriptor->instance_size))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   ObjectLock lock(metadata);
   const uint8_t *source = reinterpret_cast<const uint8_t *>(object) + offset;
   std::memcpy(value, source, planeSize);
@@ -4394,7 +4400,7 @@ talos_rt_v1_object_write_planes(talos_rt_object_v1 *object, uint64_t offset,
                                  static_cast<const uint8_t *>(value)) ||
       !validateObjectHandleWrite(*metadata, offset + planeSize, planeSize,
                                  static_cast<const uint8_t *>(unknown)))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   if (managedOverrideActive(metadata, offset, planeSize * 2))
     return TALOS_RT_OK;
   bool changed = false;
@@ -4424,7 +4430,7 @@ talos_rt_v1_object_field_load(talos_rt_object_v1 *object, uint64_t offset,
                     metadata->descriptor->instance_size) ||
       !layoutHasStrongHandleAt(metadata->descriptor->layout, 0, offset,
                                TALOS_RT_MANAGED_SLOT_CLASS))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   talos_rt_managed_word_v1 word = 0;
   ObjectLock lock(metadata);
   std::memcpy(&word, reinterpret_cast<uint8_t *>(object) + offset,
@@ -4444,7 +4450,7 @@ talos_rt_v1_object_field_store(talos_rt_object_v1 *object, uint64_t offset,
                     metadata->descriptor->instance_size) ||
       !layoutHasStrongHandleAt(metadata->descriptor->layout, 0, offset,
                                TALOS_RT_MANAGED_SLOT_CLASS))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   if (value) {
     ObjectMetadata *valueMetadata = metadataFor(value);
     if (!valueMetadata || valueMetadata->heap != metadata->heap ||
@@ -4489,7 +4495,7 @@ talos_rt_v1_object_override(talos_rt_object_v1 *object, uint64_t offset,
        !validateLayoutHandleWrite(
            metadata->descriptor->layout, 0, offset + planeSize, planeSize,
            static_cast<const uint8_t *>(unknown), metadata->heap)))
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   talos_rt_context *context = metadata->heap->ownerContext();
   if (!context)
     return TALOS_RT_INVALID_HANDLE;
@@ -4565,7 +4571,7 @@ talos_rt_v1_object_release_override(talos_rt_object_v1 *object, uint64_t offset,
   if (!metadata || metadata->kind != TALOS_RT_MANAGED_CLASS ||
       !metadata->heap || metadata->identity == 0 || planeSize == 0 ||
       fourState > 1 || assign > 1)
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(object);
   talos_rt_context *context = metadata->heap->ownerContext();
   if (!context)
     return TALOS_RT_INVALID_HANDLE;
@@ -4638,7 +4644,7 @@ static talos_rt_status scheduleManagedNBA(talos_rt_context *context,
       (!referencePath && destinationMetadata->kind != TALOS_RT_MANAGED_CLASS) ||
       destinationMetadata->heap != heap || !value || planeSize == 0 ||
       planeSize > std::numeric_limits<size_t>::max())
-    return TALOS_RT_INVALID_ARGUMENT;
+    return invalidObjectStatus(destination);
   if (referencePath) {
     if (planeSize > UINT64_MAX / 8)
       return TALOS_RT_INVALID_ARGUMENT;
@@ -5194,7 +5200,7 @@ resolveMethodUncached(talos_rt_object_v1 *receiver, uint64_t slot,
                       const talos_rt_method_descriptor_v1 **outMethod) {
   const talos_rt_class_descriptor_v1 *descriptor = descriptorFor(receiver);
   if (!descriptor || !outMethod)
-    return TALOS_RT_INVALID_HANDLE;
+    return receiver ? TALOS_RT_INVALID_HANDLE : TALOS_RT_NULL_HANDLE;
   const talos_rt_method_descriptor_v1 *method = nullptr;
   if (auto *context = talos_rt_managed_object_context(receiver)) {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
@@ -5243,7 +5249,7 @@ talos_rt_status resolveInterfaceMethodUncached(
     const talos_rt_method_descriptor_v1 **outMethod) {
   const talos_rt_class_descriptor_v1 *descriptor = descriptorFor(receiver);
   if (!descriptor || !outMethod || interfaceID == 0)
-    return TALOS_RT_INVALID_HANDLE;
+    return receiver ? TALOS_RT_INVALID_HANDLE : TALOS_RT_NULL_HANDLE;
   return guarded(talos_rt_managed_object_context(receiver), [&] {
     const talos_rt_interface_descriptor_v1 *interface = nullptr;
     if (auto *context = talos_rt_managed_object_context(receiver)) {
@@ -5290,6 +5296,8 @@ static talos_rt_status validateMethodInvocation(
   if (!lane || !lane->heap || !lane->heap->activeOwner(lane) ||
       (!arguments && argumentCount != 0))
     return TALOS_RT_INVALID_ARGUMENT;
+  if (!receiver)
+    return TALOS_RT_NULL_HANDLE;
   ObjectMetadata *metadata = metadataFor(receiver);
   return metadata && metadata->heap == lane->heap ? TALOS_RT_OK
                                                   : TALOS_RT_INVALID_HANDLE;
@@ -5478,7 +5486,7 @@ talos_rt_v1_weak_get(talos_rt_object_v1 *weak,
   *outReferent = nullptr;
   const talos_rt_class_descriptor_v1 *descriptor = descriptorFor(weak);
   if (!descriptor || (descriptor->flags & TALOS_RT_CLASS_WEAK_WRAPPER) == 0)
-    return TALOS_RT_INVALID_HANDLE;
+    return weak ? TALOS_RT_INVALID_HANDLE : TALOS_RT_NULL_HANDLE;
   talos_rt_managed_word_v1 word = 0;
   talos_rt_status status = talos_rt_v1_object_read(
       weak, sizeof(talos_rt_managed_word_v1), &word, sizeof(word));
@@ -5493,7 +5501,7 @@ talos_rt_v1_weak_get(talos_rt_object_v1 *weak,
 extern "C" talos_rt_status talos_rt_v1_weak_clear(talos_rt_object_v1 *weak) {
   const talos_rt_class_descriptor_v1 *descriptor = descriptorFor(weak);
   if (!descriptor || (descriptor->flags & TALOS_RT_CLASS_WEAK_WRAPPER) == 0)
-    return TALOS_RT_INVALID_HANDLE;
+    return weak ? TALOS_RT_INVALID_HANDLE : TALOS_RT_NULL_HANDLE;
   talos_rt_managed_word_v1 word = 0;
   return talos_rt_v1_object_write(weak, sizeof(talos_rt_managed_word_v1), &word,
                                   sizeof(word));

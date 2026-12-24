@@ -1059,10 +1059,12 @@ talos_rt_v1_covergroup_set_enabled(talos_rt_context *context,
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     CoverageState *coverage = coverageState(context, false);
+    if (!handle)
+      return TALOS_RT_NULL_HANDLE;
     if (!coverage)
       return TALOS_RT_INVALID_HANDLE;
     auto found = coverage->instances.find(handle);
-    if (!handle || found == coverage->instances.end())
+    if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
     if (!itemID) {
       found->second.enabled = enabled != 0;
@@ -1109,10 +1111,12 @@ talos_rt_v1_covergroup_set_name(talos_rt_context *context,
       return TALOS_RT_INVALID_ARGUMENT;
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     CoverageState *coverage = coverageState(context, false);
+    if (!handle)
+      return TALOS_RT_NULL_HANDLE;
     if (!coverage)
       return TALOS_RT_INVALID_HANDLE;
     auto found = coverage->instances.find(handle);
-    if (!handle || found == coverage->instances.end())
+    if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
     found->second.name = std::move(copied);
     found->second.generatedName = false;
@@ -1187,10 +1191,12 @@ static talos_rt_status applyCovergroupSetIntegerOption(
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     CoverageState *coverage = coverageState(context, false);
+    if (!handle)
+      return TALOS_RT_NULL_HANDLE;
     if (!coverage || !coverage->schema)
       return TALOS_RT_INVALID_HANDLE;
     auto found = coverage->instances.find(handle);
-    if (!handle || found == coverage->instances.end())
+    if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
     FunctionalCoverageInstanceState &instance = found->second;
     auto type = coverage->types.find({instance.typeID, instance.configuration});
@@ -1302,10 +1308,12 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_get_integer_option(
     return TALOS_RT_INVALID_ARGUMENT;
   std::lock_guard<TalosContextMutex> lock(context->mutex);
   CoverageState *coverage = coverageState(context, false);
+  if (!handle)
+    return TALOS_RT_NULL_HANDLE;
   if (!coverage || !coverage->schema)
     return TALOS_RT_INVALID_HANDLE;
   auto found = coverage->instances.find(handle);
-  if (!handle || found == coverage->instances.end())
+  if (found == coverage->instances.end())
     return TALOS_RT_INVALID_HANDLE;
   FunctionalCoverageInstanceState &instance = found->second;
   auto type = coverage->types.find({instance.typeID, instance.configuration});
@@ -1414,10 +1422,12 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_set_string_option(
       return TALOS_RT_INVALID_ARGUMENT;
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     CoverageState *coverage = coverageState(context, false);
+    if (!handle)
+      return TALOS_RT_NULL_HANDLE;
     if (!coverage || !coverage->schema)
       return TALOS_RT_INVALID_HANDLE;
     auto found = coverage->instances.find(handle);
-    if (!handle || found == coverage->instances.end())
+    if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
     if (itemID) {
       const talos::coverage::ResolvedFunctionalItem *resolved =
@@ -1448,10 +1458,12 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_get_string_option(
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     CoverageState *coverage = coverageState(context, false);
+    if (!handle)
+      return TALOS_RT_NULL_HANDLE;
     if (!coverage || !coverage->schema)
       return TALOS_RT_INVALID_HANDLE;
     auto found = coverage->instances.find(handle);
-    if (!handle || found == coverage->instances.end())
+    if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
     uint64_t owner = 0;
     if (itemID) {
@@ -1609,10 +1621,12 @@ talos_rt_v1_covergroup_sample_enabled(talos_rt_context *context,
     return TALOS_RT_INVALID_ARGUMENT;
   std::lock_guard<TalosContextMutex> lock(context->mutex);
   CoverageState *coverage = coverageState(context, false);
+  if (!handle)
+    return TALOS_RT_NULL_HANDLE;
   if (!coverage)
     return TALOS_RT_INVALID_HANDLE;
   auto found = coverage->instances.find(handle);
-  if (!handle || found == coverage->instances.end())
+  if (found == coverage->instances.end())
     return TALOS_RT_INVALID_HANDLE;
   *outEnabled = found->second.enabled;
   return TALOS_RT_OK;
@@ -1642,10 +1656,12 @@ applyCovergroupSample(talos_rt_context *context, talos_rt_covergroup_v1 handle,
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     CoverageState *coverage = coverageState(context, false);
+    if (!handle)
+      return TALOS_RT_NULL_HANDLE;
     if (!coverage || !coverage->schema)
       return TALOS_RT_INVALID_HANDLE;
     auto found = coverage->instances.find(handle);
-    if (!handle || found == coverage->instances.end())
+    if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
     FunctionalCoverageInstanceState &instance = found->second;
     auto type = coverage->types.find({instance.typeID, instance.configuration});
@@ -2312,10 +2328,12 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_formal_read(
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     CoverageState *coverage = coverageState(context, false);
+    if (!handle)
+      return TALOS_RT_NULL_HANDLE;
     if (!coverage || !coverage->schema)
       return TALOS_RT_INVALID_HANDLE;
     auto found = coverage->instances.find(handle);
-    if (!handle || found == coverage->instances.end())
+    if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
     auto position = found->second.formals.find(formalID);
     if (position == found->second.formals.end())

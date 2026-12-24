@@ -79,6 +79,9 @@ typedef int32_t talos_rt_status;
 // generated caller unwinds and terminates the process, as a kill in the
 // process's own body does, instead of reporting a failure.
 #define TALOS_RT_PROCESS_KILLED_CURRENT INT32_C(23)
+// The design used the object of a null class, mailbox, semaphore or process
+// handle (IEEE 1800-2023 8.4).
+#define TALOS_RT_NULL_HANDLE INT32_C(24)
 
 // Combine two IEEE 1800-2017 Figure 28-2 strength ranges. Bit positions 0..14
 // represent supply0..highz..supply1. Generated native code and bytecode use

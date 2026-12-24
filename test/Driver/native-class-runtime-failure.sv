@@ -22,8 +22,8 @@ module top;
   end
 endmodule
 
-// The null dereference ends the simulation with status 2 before any output.
-// ERROR: {{^}}error: simulation ended: invalid argument (status 2){{$}}
+// The null dereference ends the simulation with status 24 before any output.
+// ERROR: {{^}}error: simulation ended: null object handle dereferenced (status 24){{$}}
 // One pop is the success exit. Additional pops prove that generated runtime
 // failure returns also unwind the activation's managed-root range.
 // LLVM: call i32 @talos_rt_v1_gc_managed_root_range_push

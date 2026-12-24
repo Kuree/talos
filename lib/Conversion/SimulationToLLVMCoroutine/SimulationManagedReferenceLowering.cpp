@@ -761,7 +761,7 @@ bool holdsNoManagedWord(Type type) {
   return sim::getManagedHandleSlots(type, managed) && managed.empty();
 }
 
-// A null handle reports the invalid-argument status the runtime's field
+// A null handle reports the null-handle status the runtime's field
 // accessors return (IEEE 1800-2023 8.4). Otherwise the property lies inside
 // the object: the handle's static class fixes its offset, and a derived
 // class extends that layout. The heap keeps the object in place while its
@@ -774,7 +774,7 @@ Value checkedFieldAddress(ConversionPatternRewriter &rewriter, Location loc,
   Type i32 = rewriter.getI32Type();
   Value status = LLVM::SelectOp::create(
       rewriter, loc, missing,
-      llvmConstant(rewriter, loc, i32, TALOS_RT_INVALID_ARGUMENT),
+      llvmConstant(rewriter, loc, i32, TALOS_RT_NULL_HANDLE),
       llvmConstant(rewriter, loc, i32, TALOS_RT_OK));
   reportManagedStatus(rewriter, loc, Value{}, status);
   return createAddressAt(rewriter, loc, object, byteOffset, 0);

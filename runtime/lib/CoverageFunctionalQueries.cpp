@@ -1223,10 +1223,12 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_instance_query(
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     CoverageState *coverage = coverageState(context, false);
+    if (!handle)
+      return TALOS_RT_NULL_HANDLE;
     if (!coverage)
       return TALOS_RT_INVALID_HANDLE;
     auto found = coverage->instances.find(handle);
-    if (!handle || found == coverage->instances.end())
+    if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
     auto type = coverage->types.find(
         {found->second.typeID, found->second.configuration});

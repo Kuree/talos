@@ -1056,8 +1056,10 @@ talos_rt_status talos_rt_semaphore_wait_ready(talos_rt_context *context,
 extern "C" talos_rt_status
 talos_rt_v1_semaphore_try_get(talos_rt_object_v1 *semaphore, int32_t keys,
                               uint32_t *outSuccess) {
-  if (!semaphore || !outSuccess)
+  if (!outSuccess)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (!semaphore)
+    return TALOS_RT_NULL_HANDLE;
   *outSuccess = 0;
   if (keys < 0)
     return TALOS_RT_INVALID_ARGUMENT;
@@ -4172,8 +4174,10 @@ dpiHostStatusUnlocked(talos_rt_context *context, uint64_t logicalProcess,
 extern "C" talos_rt_status
 talos_rt_v1_process_status(talos_rt_context *context, uint64_t logicalProcess,
                            talos_rt_process_state *outState) {
-  if (!context || logicalProcess == 0 || !outState)
+  if (!context || !outState)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (logicalProcess == 0)
+    return TALOS_RT_NULL_HANDLE;
   *outState = TALOS_RT_PROCESS_FINISHED;
   TALOS_RT_TRY {
     ContextMutexLock lock(context);

@@ -761,7 +761,7 @@ private:
     // IEEE 1800-2023 8.4: null instance access is illegal. Keep Talos's
     // diagnosed-error policy, and never load an object header on that path.
     for (auto [failure, status] :
-         {std::pair(nullReceiver, TALOS_RT_INVALID_HANDLE),
+         {std::pair(nullReceiver, TALOS_RT_NULL_HANDLE),
           std::pair(missing, TALOS_RT_INVALID_ARGUMENT)}) {
       rewriter.setInsertionPointToStart(failure);
       reportManagedStatus(rewriter, location, context,

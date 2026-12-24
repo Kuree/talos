@@ -569,8 +569,10 @@ extern "C" talos_rt_status
 talos_rt_v1_process_random_get(talos_rt_context *context,
                                uint64_t logicalProcess,
                                talos_rt_random_state_v1 *outState) {
-  if (!context || logicalProcess == 0 || !outState)
+  if (!context || !outState)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (logicalProcess == 0)
+    return TALOS_RT_NULL_HANDLE;
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     talos_rt_random_state_v1 *state =
@@ -587,8 +589,10 @@ extern "C" talos_rt_status
 talos_rt_v1_process_random_set(talos_rt_context *context,
                                uint64_t logicalProcess,
                                const talos_rt_random_state_v1 *state) {
-  if (!context || logicalProcess == 0 || !state || (state->increment & 1) == 0)
+  if (!context || !state || (state->increment & 1) == 0)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (logicalProcess == 0)
+    return TALOS_RT_NULL_HANDLE;
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     talos_rt_random_state_v1 *target =

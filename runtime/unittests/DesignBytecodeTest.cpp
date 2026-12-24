@@ -5395,7 +5395,7 @@ TEST(DesignBytecode,
                       fixture.entry, context, nullFrame.data(),
                       sizeof(nullFrame), 48, scratchSize, 0, 0, &action),
                   dispatch == 0 ? TALOS_RT_INVALID_LIFECYCLE
-                                : TALOS_RT_INVALID_HANDLE);
+                                : TALOS_RT_NULL_HANDLE);
       }
       if ((dispatch == 1 || dispatch == 2) && native) {
         // Foreign synchronous invocation uses the new task entry. Its legacy

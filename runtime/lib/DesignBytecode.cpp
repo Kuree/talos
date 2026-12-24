@@ -5698,7 +5698,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
         return TALOS_RT_OK;
       }
-      if (value > TALOS_RT_FATAL)
+      if (value > TALOS_RT_FATAL && value != TALOS_RT_NULL_HANDLE)
         return TALOS_RT_INVALID_BYTECODE;
       return static_cast<talos_rt_status>(value);
     }
@@ -6883,9 +6883,10 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
     talos_rt_context *context, uint64_t logicalProcess,
     talos_rt_process_control_kind kind,
     talos_rt_process_control_disposition *outDisposition) {
-  if (!context || logicalProcess == 0 || !outDisposition ||
-      kind > TALOS_RT_PROCESS_CONTROL_RESUME)
+  if (!context || !outDisposition || kind > TALOS_RT_PROCESS_CONTROL_RESUME)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (logicalProcess == 0)
+    return TALOS_RT_NULL_HANDLE;
   *outDisposition = TALOS_RT_PROCESS_CONTROL_CONTINUE;
   ContextTransaction transaction(context);
   TALOS_RT_TRY {

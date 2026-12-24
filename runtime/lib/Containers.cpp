@@ -5732,8 +5732,10 @@ talos_rt_builtin_class_payload(talos_rt_object_v1 *object,
   if (!outPayload)
     return TALOS_RT_INVALID_ARGUMENT;
   *outPayload = nullptr;
-  if (!object || expected == BuiltinClassKind::None)
+  if (expected == BuiltinClassKind::None)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (!object)
+    return TALOS_RT_NULL_HANDLE;
   if (talos_rt_builtin_class_kind_unlocked(object) != expected)
     return TALOS_RT_INVALID_HANDLE;
   if (talos_rt_managed_object_kind(object) == TALOS_RT_MANAGED_CONTAINER) {

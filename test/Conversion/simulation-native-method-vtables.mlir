@@ -34,7 +34,7 @@
 // CHECK: llvm.icmp "ne" {{.*}} : !llvm.ptr
 // CHECK: llvm.cond_br
 // CHECK: llvm.getelementptr {{.*}}[0, 21]
-// CHECK: llvm.mlir.constant(3 : i32)
+// CHECK: llvm.mlir.constant(24 : i32)
 // CHECK: llvm.mlir.constant(2 : i32)
 // CHECK: llvm.call %{{.*}} : !llvm.ptr, (!llvm.ptr, i64, i9, i9, i64) -> !llvm.struct<(i9, i9, i64, i32)>
 // CHECK: llvm.call @talos_rt_v1_object_cast

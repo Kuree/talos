@@ -794,7 +794,7 @@ TEST_F(CoverageRuntimeDesignTest,
   EXPECT_EQ(value, -99);
   EXPECT_EQ(talos_rt_v1_covergroup_get_integer_option(
                 context, 0, 0, TALOS_RT_COVERGROUP_OPTION_AUTO_BIN_MAX, &value),
-            TALOS_RT_INVALID_HANDLE);
+            TALOS_RT_NULL_HANDLE);
   EXPECT_EQ(
       talos_rt_v1_covergroup_get_integer_option(
           context, handle, 0, TALOS_RT_COVERGROUP_OPTION_AUTO_BIN_MAX, nullptr),
@@ -1005,7 +1005,7 @@ TEST_F(CoverageRuntimeDesignTest,
             TALOS_RT_INVALID_ARGUMENT);
   EXPECT_EQ(talos_rt_v1_covergroup_get_string_option(
                 lane, 0, 0, TALOS_RT_COVERGROUP_OPTION_NAME, &values[3]),
-            TALOS_RT_INVALID_HANDLE);
+            TALOS_RT_NULL_HANDLE);
   EXPECT_EQ(talos_rt_v1_covergroup_get_string_option(
                 lane, first, 0, TALOS_RT_COVERGROUP_OPTION_NAME, nullptr),
             TALOS_RT_INVALID_ARGUMENT);

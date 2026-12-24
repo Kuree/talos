@@ -3740,4 +3740,61 @@ TEST_F(ManagedValueTest, SequentialElementSnapshotsRejectMailboxIdentity) {
   EXPECT_TRUE(snapshot.value.empty());
 }
 
+// IEEE 1800-2023 8.4: access through a null handle has a status of its own. A
+// real object with a wrong argument keeps TALOS_RT_INVALID_ARGUMENT.
+TEST_F(ManagedValueTest, NullHandleHasItsOwnStatus) {
+  EXPECT_STREQ(talos_rt_v1_status_string(TALOS_RT_NULL_HANDLE),
+               "null object handle dereferenced");
+  uint64_t value = 0, unknown = 0;
+  talos_rt_object_v1 *loaded = nullptr;
+  EXPECT_EQ(talos_rt_v1_object_read(nullptr, 8, &value, 8),
+            TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_object_write(nullptr, 8, &value, 8),
+            TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_object_bits_insert(nullptr, 8, 64, 0, 1, 1, 1),
+            TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(
+      talos_rt_v1_object_write_slice(nullptr, 8, 8, 0, 1, &value, nullptr, 0),
+      TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_object_read_planes(nullptr, 8, &value, &unknown, 8),
+            TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_object_write_planes(nullptr, 8, &value, &unknown, 8),
+            TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_object_field_load(nullptr, 8, &loaded),
+            TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_object_field_store(nullptr, 8, nullptr),
+            TALOS_RT_NULL_HANDLE);
+  const talos_rt_method_descriptor_v1 *method = nullptr;
+  EXPECT_EQ(talos_rt_v1_method_resolve(nullptr, 0, 0, &method),
+            TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_interface_method_resolve(nullptr, 1, 0, 0, &method),
+            TALOS_RT_NULL_HANDLE);
+  uint64_t activation = 0;
+  EXPECT_EQ(talos_rt_v1_method_task_activate(lane, nullptr, 0, 0, nullptr, 0,
+                                             &activation),
+            TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_weak_get(nullptr, &loaded), TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_weak_clear(nullptr), TALOS_RT_NULL_HANDLE);
+  uint32_t success = 0;
+  EXPECT_EQ(talos_rt_v1_semaphore_put(nullptr, 1), TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_semaphore_try_get(nullptr, 1, &success),
+            TALOS_RT_NULL_HANDLE);
+
+  talos_rt_random_state_v1 random = {1, 1};
+  EXPECT_EQ(talos_rt_v1_process_random_get(context, 0, &random),
+            TALOS_RT_NULL_HANDLE);
+  EXPECT_EQ(talos_rt_v1_process_random_set(context, 0, &random),
+            TALOS_RT_NULL_HANDLE);
+  // Also where no covergroup has an instance yet.
+  EXPECT_EQ(talos_rt_v1_covergroup_set_enabled(context, 0, 0, 1),
+            TALOS_RT_NULL_HANDLE);
+
+  talos_rt_object_v1 *semaphore = nullptr;
+  ASSERT_EQ(talos_rt_v1_semaphore_create(lane, 1, &semaphore), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_object_read(semaphore, uint64_t{1} << 40, &value, 8),
+            TALOS_RT_INVALID_ARGUMENT);
+  EXPECT_EQ(talos_rt_v1_semaphore_try_get(semaphore, -1, &success),
+            TALOS_RT_INVALID_ARGUMENT);
+}
+
 } // namespace
