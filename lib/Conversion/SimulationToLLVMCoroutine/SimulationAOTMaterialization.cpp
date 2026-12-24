@@ -9,6 +9,7 @@
 
 #include "NativeEvalPlanBuilder.h"
 
+#include "NativeHandleChain.h"
 #include "NativeRuntimeCalls.h"
 #include "NativeStateAccess.h"
 #include "SimulationAOTPlanning.h"
@@ -296,6 +297,13 @@ void NativeEvalPlanBuilder::planOrderedNBARootsAndBanks() {
     llvm::errs() << "talos whole-value change banks: roots="
                  << bankCandidates.size() << '\n';
   hasOrderedNBA = !orderedNBARoots.empty();
+  // The ordered queue keeps every update of its roots.
+  module.walk([&](schedule::NativeNBAStageOp stage) {
+    auto root = staticNBAPlan.siteRoots.find(stage.getSite());
+    if (root != staticNBAPlan.siteRoots.end() &&
+        orderedNBARoots.contains(root->second))
+      stage.setSeparateEvent(false);
+  });
   sharedCalendar = schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
   for (const talos_rt_static_nba_site &site : staticNBAPlan.sites)
     if (auto width = staticNBAPlan.siteWidths.find(site.site);
@@ -353,6 +361,66 @@ void NativeEvalPlanBuilder::planOrderedNBARootsAndBanks() {
               ::talos::schedule::set<schedule::Field::EvalHandoffOwner>(
                   function, UnitAttr::get(context));
           }
+}
+
+// The NBA root an operation stages without its ordered queue: a runtime call
+// that merges into the root's accumulator or appends to the generic queue, or
+// a generated write of the accumulator's dirty bit.
+static std::optional<uint32_t>
+getUnqueuedNBARoot(Operation *op,
+                   const llvm::DenseMap<uint32_t, uint32_t> &rootsByState) {
+  if (auto index = dyn_cast<schedule::NativeNBAIndexStoreOp>(op)) {
+    if (index.getIndex() == schedule::NBAIndex::DirtyRoots && index.getRoot())
+      return *index.getRoot();
+    return std::nullopt;
+  }
+  auto call = dyn_cast<LLVM::CallOp>(op);
+  if (!call)
+    return std::nullopt;
+  if (callsNativeRuntime(op, NativeRuntimeEntry::StaticNbaClaim) ||
+      callsNativeRuntime(op, NativeRuntimeEntry::StaticNbaStageWide)) {
+    auto root = constantU64(call.getArgOperands()[1]);
+    return root ? std::optional<uint32_t>(*root) : std::nullopt;
+  }
+  if (!callsNativeRuntime(op, NativeRuntimeEntry::SchedulerPackedSliceNba) &&
+      !callsNativeRuntime(op, NativeRuntimeEntry::SchedulerNba) &&
+      !callsNativeRuntime(op, NativeRuntimeEntry::SchedulerNbaScalar) &&
+      !callsNativeRuntime(op, NativeRuntimeEntry::SchedulerNbaIfChanged))
+    return std::nullopt;
+  auto handle =
+      constantU64(getNativeHandleChain(call.getArgOperands()[4]).root);
+  talos_rt_stable_handle_v1 decoded{};
+  if (!handle || !talos_rt_stable_handle_decode(*handle, &decoded) ||
+      decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC)
+    return std::nullopt;
+  auto root = rootsByState.find(decoded.id);
+  return root == rootsByState.end() ? std::nullopt
+                                    : std::optional<uint32_t>(root->second);
+}
+
+LogicalResult NativeEvalPlanBuilder::verifyOrderedNBAStages() {
+  // The NBA barrier drains the ordered queue before it commits anything else,
+  // so an update of an ordered root staged elsewhere would lose its place in
+  // the execution order (IEEE 1800-2023 4.6(b), 10.4.2). Under the shared
+  // calendar runtime actors stage beside generated ones, and every stage of
+  // such a root must therefore still be typed here. Otherwise only a startup
+  // process does (NativeStaticNBAPlan::startupOrigins), before the first
+  // generated stage.
+  if (orderedNBARoots.empty() || !sharedCalendar)
+    return success();
+  llvm::DenseMap<uint32_t, uint32_t> rootsByState;
+  for (auto [index, root] : llvm::enumerate(nbaRoots))
+    rootsByState.try_emplace(root.static_state, index);
+  WalkResult walked = module.walk([&](Operation *op) {
+    auto root = getUnqueuedNBARoot(op, rootsByState);
+    if (!root || !orderedNBARoots.contains(*root))
+      return WalkResult::advance();
+    op->emitError("internal error: this nonblocking assignment bypasses the "
+                  "ordered queue of NBA root ")
+        << *root;
+    return WalkResult::interrupt();
+  });
+  return failure(walked.wasInterrupted());
 }
 
 LogicalResult NativeEvalPlanBuilder::decideScheduleModes() {
@@ -753,6 +821,8 @@ FailureOr<bool> NativeEvalPlanBuilder::build() {
     return normalized;
   adoptResolvedPlan();
   planOrderedNBARootsAndBanks();
+  if (failed(verifyOrderedNBAStages()))
+    return failure();
   if (failed(decideScheduleModes()))
     return failure();
   emitScheduleStateGlobals();

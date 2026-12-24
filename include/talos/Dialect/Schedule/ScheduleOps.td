@@ -1469,11 +1469,17 @@ def NativeNBAStageOp : ScheduleNativeOp<"nba.stage"> {
     materialization replaces it with generated staging where it can; any
     other becomes the runtime call and its failure check. Its memory
     effects are those of that runtime call.
+
+    `separate_event` marks a root whose intermediate values a process can
+    observe (9.4.2). The static entry merges the updates of a root that has
+    no ordered queue into its last value, so there such a stage becomes a
+    call of the runtime's generic NBA entry, which keeps each update.
   }];
   let arguments = (ins LLVM_DefaultPointer:$runtime_context, I64:$handle,
                        LLVM_DefaultPointer:$value,
                        Optional<LLVM_DefaultPointer>:$unknown,
-                       I64Attr:$site, I64Attr:$state_bits, I64Attr:$width);
+                       I64Attr:$site, I64Attr:$state_bits, I64Attr:$width,
+                       UnitAttr:$separate_event);
   let assemblyFormat = [{
     $runtime_context `,` $handle `,` $value (`,` $unknown^)? prop-dict attr-dict
   }];

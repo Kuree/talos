@@ -1659,6 +1659,9 @@ LogicalResult declareNativeImports(ModuleOp module) {
         import(plane(schedule::StatePlane::Unknown));
       import(getNativeRuntimeCallee(context,
                                     NativeRuntimeEntry::SchedulerStaticNba));
+      if (stage.getSeparateEvent())
+        import(
+            getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerNba));
       import(
           getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail));
       return;

@@ -898,10 +898,13 @@ FailureOr<bool> NativeEvalPlanBuilder::normalizeClockKernelEvalBodies() {
       }
     // The shared queue also captures the original runtime implementations,
     // including initializers and VPI fallback (LRM 4.6(b), 10.4.2, 38.34).
-    for (uint32_t root = 0; root != orderedRootClosed.size(); ++root)
-      if (root < staticNBAPlan.runtimeQueueRoots.size() &&
-          staticNBAPlan.runtimeQueueRoots[root])
-        orderedRootClosed[root] = 1;
+    // Lowering kept the queue route in those bodies only for the roots this
+    // plan names, so no other root may use the queue there.
+    if (sharedCalendar)
+      for (uint32_t root = 0; root != orderedRootClosed.size(); ++root)
+        orderedRootClosed[root] =
+            root < staticNBAPlan.runtimeQueueRoots.size() &&
+            staticNBAPlan.runtimeQueueRoots[root];
     DynamicEvalNBAProofContext proofContext{
         stateLayout,
         staticNBAPlan,

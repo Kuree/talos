@@ -53,7 +53,16 @@ struct NativeStaticNBAPlan {
   // Constant in-range targets certified by handle dataflow at every copy of
   // the site. A missing entry retains the captured dynamic destination.
   llvm::DenseMap<uint64_t, uint64_t> siteFixedOffsets;
+  // Roots whose every payload fits the generated ordered queue, which under
+  // the shared runtime calendar also takes the updates of runtime actors.
   llvm::SmallVector<uint8_t> runtimeQueueRoots;
+  // True when an update of this root may wait in that queue, so every body
+  // must stage the root there and none in its accumulator. A narrower
+  // merge-safe root has only its accumulator.
+  bool sharesOrderedQueue(uint32_t root) const {
+    return root < runtimeQueueRoots.size() && runtimeQueueRoots[root] &&
+           (roots[root].bit_width > 64 || !mergeSafeRoots[root]);
+  }
   // Distinct semantic sites select disjoint fixed root slices / array lanes,
   // or lie on mutually exclusive paths of the same outlined activation.
   // Independent indices cannot alias disjoint lanes. Each site still needs its

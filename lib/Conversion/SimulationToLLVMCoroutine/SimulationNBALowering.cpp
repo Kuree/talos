@@ -1540,14 +1540,19 @@ public:
          (*width <= 64 && adaptor.getValue().size() == 1 &&
           isa<LLVM::LLVMPointerType>(adaptor.getValue().front().getType())));
     // Wide Eval sites need the per-site ordering/ingress preflight in AOT
-    // materialization. Preserve their site identity in the static NBA ABI;
-    // the ordinary actor still uses the existing accumulator/claim route.
-    bool wideEvalSite =
+    // materialization. Preserve their site identity in the static NBA ABI.
+    // A root that runtime actors and Eval share through the ordered queue
+    // keeps it in every body: the barrier drains that queue before it commits
+    // an accumulator, so a stage that went to the accumulator would overwrite
+    // a later queued one (IEEE 1800-2023 4.6(b), 10.4.2). Every other actor
+    // uses the accumulator/claim route.
+    bool wideTypedSite =
         packedStaticStage && function &&
-        ::talos::schedule::has<::talos::schedule::Field::EvalRawCaptures>(
-            function) &&
-        staticPlan->roots[staticRoot->second].bit_width > 64;
-    if (packedStaticStage && !wideEvalSite) {
+        (staticPlan->sharesOrderedQueue(staticRoot->second) ||
+         (staticPlan->roots[staticRoot->second].bit_width > 64 &&
+          ::talos::schedule::has<::talos::schedule::Field::EvalRawCaptures>(
+              function)));
+    if (packedStaticStage && !wideTypedSite) {
       bool assumeClean =
           ::talos::schedule::has<assumeCleanSpecializationAttr>(op);
       StringRef generatedAccumulator =
@@ -2025,7 +2030,8 @@ public:
       bool staticallyStaged =
           !op.getClockingOutputAttr() && !driverDestination &&
           staticSitesEnabled && mappedSite &&
-          (staticPlan->mergeSafeRoots[rootIndex] || orderedEvalQueue) &&
+          (staticPlan->mergeSafeRoots[rootIndex] || orderedEvalQueue ||
+           staticPlan->sharesOrderedQueue(rootIndex)) &&
           adaptor.getDelay().empty() && !site.getTiming() &&
           site.getStorage() != schedule::ComputeNBAStorageKind::DynamicFrontier;
       // A statically staged site keeps its operands on the typed stage.
@@ -2144,7 +2150,8 @@ public:
             rewriter, location, runtimeContext,
             adaptor.getDestination().front(), value,
             adaptor.getValue().size() == 2 ? unknown : Value(), site.getId(),
-            stateBitCount, *width);
+            stateBitCount, *width,
+            /*separate_event=*/!staticPlan->mergeSafeRoots[rootIndex]);
       } else {
         Value status =
             LLVM::CallOp::create(
@@ -2289,20 +2296,29 @@ void lowerNativeNBAStages(ModuleOp module) {
                 : LLVM::ZeroOp::create(builder, location, pointer).getResult();
     if (!unknown)
       unknown = LLVM::ZeroOp::create(builder, location, pointer);
+    bool separate = stage.getSeparateEvent();
+    SmallVector<Value> arguments{stage.getRuntimeContext()};
+    if (!separate)
+      arguments.push_back(
+          detail::llvmConstant(builder, location, i64, stage.getSite()));
+    arguments.append({detail::createStatePlaneAddress(
+                          builder, location, schedule::StatePlane::Value),
+                      unknownPlane});
+    arguments.push_back(
+        detail::llvmConstant(builder, location, i64, stage.getStateBits()));
+    arguments.push_back(stage.getHandle());
+    arguments.push_back(
+        detail::llvmConstant(builder, location, i64, stage.getWidth()));
+    if (separate)
+      arguments.push_back(detail::llvmConstant(builder, location, i64, 0));
+    arguments.append({stage.getValue(), unknown});
     auto status = LLVM::CallOp::create(
         builder, location, TypeRange{i32},
         getNativeRuntimeCallee(builder.getContext(),
-                               NativeRuntimeEntry::SchedulerStaticNba),
-        ValueRange{
-            stage.getRuntimeContext(),
-            detail::llvmConstant(builder, location, i64, stage.getSite()),
-            detail::createStatePlaneAddress(builder, location,
-                                            schedule::StatePlane::Value),
-            unknownPlane,
-            detail::llvmConstant(builder, location, i64, stage.getStateBits()),
-            stage.getHandle(),
-            detail::llvmConstant(builder, location, i64, stage.getWidth()),
-            stage.getValue(), unknown});
+                               separate
+                                   ? NativeRuntimeEntry::SchedulerNba
+                                   : NativeRuntimeEntry::SchedulerStaticNba),
+        arguments);
     LLVM::CallOp::create(
         builder, location, TypeRange{},
         getNativeRuntimeCallee(builder.getContext(),

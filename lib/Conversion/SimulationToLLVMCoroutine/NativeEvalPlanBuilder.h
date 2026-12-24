@@ -186,6 +186,9 @@ private:
   /// queue and FIFO pending globals with their runtime entries, and marks
   /// the tier-2 convergence and handoff-owner wrappers.
   void planOrderedNBARootsAndBanks();
+  /// Fails when lowering staged an update of an ordered root outside the
+  /// ordered queue, which would lose its place in the execution order.
+  mlir::LogicalResult verifyOrderedNBAStages();
   /// Decides the static control, fanout, guarded fanout, guarded
   /// specialization and clean superstep modes; without a clean superstep,
   /// drops the clock kernels, merged fragments and their fanout links.
