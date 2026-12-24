@@ -1601,6 +1601,8 @@ LocalUnknownAnalysis::LocalUnknownAnalysis(sim::SimFuncOp function,
     inputs.sites[read] = site;
   }
 
+  steadyReads = inputs.steady;
+
   // A segment's entry check tests the narrow slots its known reads find as
   // the previous segment left them.
   DenseMap<unsigned, sim::SimRefAllocOp> slotAllocations;

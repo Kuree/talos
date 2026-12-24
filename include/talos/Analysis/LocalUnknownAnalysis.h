@@ -196,6 +196,11 @@ public:
   bool isGated(mlir::Operation *read) const {
     return getKind(read) == ReadKind::Gated;
   }
+  /// Whether the gated `read` covers bits of its root's steady pattern, which
+  /// the gated copy reads as X.
+  bool isSteadyRead(mlir::Operation *read) const {
+    return isGated(read) && steadyReads.contains(read);
+  }
   /// Whether `store` may omit its destination unknown-plane write in the
   /// gated copy. A driver publication still stores both raw planes.
   bool isKnownStore(mlir::Operation *store) const {
@@ -234,6 +239,7 @@ public:
 private:
   llvm::SmallVector<mlir::Operation *, 0> reads;
   llvm::DenseMap<mlir::Operation *, ReadKind> kinds;
+  llvm::DenseSet<mlir::Operation *> steadyReads;
   llvm::DenseSet<mlir::Operation *> knownStores;
   llvm::SmallVector<Segment, 0> segments;
   llvm::DenseSet<mlir::Value> knownInCopy, knownInOriginal;

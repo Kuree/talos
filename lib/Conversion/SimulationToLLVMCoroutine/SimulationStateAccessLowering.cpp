@@ -67,8 +67,8 @@ bool useTwoStateSpecialization(Operation *operation, bool moduleWide) {
       ::talos::schedule::Field::EvalInductiveTwoStateAccess>(operation);
 }
 
-/// A read whose location is known on its executing path observes a zero
-/// unknown plane; only its value plane needs to be loaded.
+/// A read whose location is known on its executing path: only its value plane
+/// needs to be loaded (see knownReadUnknown).
 bool readsKnownLocation(Operation *operation, bool moduleWide) {
   return useTwoStateSpecialization(operation, moduleWide) ||
          ::talos::schedule::has<::talos::schedule::Field::NativeKnownRead>(
@@ -639,14 +639,15 @@ public:
         stateAccesses(stateAccesses), locals(locals), layout(layout),
         activationReads(activationReads) {}
 
-  /// The unknown plane a value-only read observes: its root's steady pattern
-  /// (`simulation.steady_unknown`), which the root's clear summary bit
-  /// guarantees.
+  /// The unknown plane a value-only read observes: zero where the value was
+  /// tested; in a copy that tested the root's summary bit, the root's steady
+  /// pattern (`simulation.steady_unknown`). The pattern is a guess, so without
+  /// that test it says nothing about the root.
   APInt knownReadUnknown(sim::SimRefLoadOp op, Value handle,
                          unsigned width) const {
     APInt unknown(width, 0);
     if (!layout ||
-        !::talos::schedule::has<::talos::schedule::Field::NativeKnownRead>(op))
+        !::talos::schedule::has<::talos::schedule::Field::NativeSteadyRead>(op))
       return unknown;
     std::optional<uint64_t> value = resolveCFGConstantInteger(handle);
     talos_rt_stable_handle_v1 decoded{};

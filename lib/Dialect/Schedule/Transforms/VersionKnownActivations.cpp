@@ -729,6 +729,9 @@ private:
             analysis.isGated(op)) {
           schedule::set<schedule::Field::NativeKnownRead>(mapping.lookup(op),
                                                           unit);
+          if (analysis.isSteadyRead(op))
+            schedule::set<schedule::Field::NativeSteadyRead>(mapping.lookup(op),
+                                                             unit);
           // Make the guard's scalar fact visible to typed canonicalization,
           // rather than expanding its arithmetic into two planes first. A
           // steady X pattern is not known, and wide memory-backed values

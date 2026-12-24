@@ -391,6 +391,10 @@ def NativeGuardedSpecializationBody : ScheduleField<"NativeGuardedSpecialization
 // A read whose location was proved known on the executing path: lowering
 // loads only its value plane.
 def NativeKnownRead : ScheduleField<"NativeKnownRead", "schedule.native.known_read", "::mlir::UnitAttr">;
+// On a known read: not its value was tested, but that the unknown plane of its
+// root matches `simulation.steady_unknown`, which holds some of its bits.
+// Lowering loads those bits as X.
+def NativeSteadyRead : ScheduleField<"NativeSteadyRead", "schedule.native.steady_read", "::mlir::UnitAttr">;
 // A store of a known value whose destination unknown bits are zero: it writes
 // only the value plane.
 def NativeKnownStore : ScheduleField<"NativeKnownStore", "schedule.native.known_store", "::mlir::UnitAttr">;

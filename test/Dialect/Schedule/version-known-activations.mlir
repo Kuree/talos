@@ -244,7 +244,7 @@ module attributes {native.optimization_level = 3 : i32} {
     // CHECK: %[[OK:.*]] = schedule.known.roots
     // CHECK-NEXT: cf.cond_br %[[OK]] weights([1048575, 1]), ^[[COPY:bb[0-9]+]], ^
     // CHECK: ^[[COPY]]:
-    // CHECK: simulation.ref.load %{{.*}} {schedule.native.known_read}
+    // CHECK: simulation.ref.load %{{.*}} {schedule.native.known_read, schedule.native.steady_read}
     // CHECK-NEXT: simulation.ref.load %{{.*}} {schedule.native.known_read}
     // CHECK: simulation.ref.store %{{.*}} to %{{.*}} : !simulation.logic<8>, !simulation.ref<!simulation.logic<8>>{{$}}
     // CHECK-NEXT: simulation.ref.load %{{.*}} : !simulation.ref<!simulation.logic<8>> -> !simulation.logic<8>{{$}}
