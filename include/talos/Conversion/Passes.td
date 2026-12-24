@@ -152,14 +152,20 @@ def TalosSimThreadProcessCFGPass
     continuation operands and design views of process arguments are
     rematerialized instead of being stored in the canonical process frame.
 
-    The pass fails if a block argument would restore another value than the
-    one it stands for, or if an activation uses a value that it neither defines
-    nor restores.
+    The pass checks its result and fails in two cases. A branch passes to a
+    block argument that restores a value something else than this value or an
+    equal pure expression. Or an operation at the top level of a block uses an
+    operand that its activation neither defines nor restores. The check does
+    not see operations in nested regions, operands that a terminator produces
+    itself, or a value of the right name from an earlier loop iteration.
   }];
   let options = [
     Option<"checkOnly", "check-only", "bool", "false",
            "Change nothing and only check that each activation defines or "
-           "restores the values that it uses">
+           "restores the values that it uses">,
+    Option<"singleValuedArguments", "single-valued-arguments", "bool", "false",
+           "With check-only: also check each block argument as one that "
+           "restores the first value that a branch passes to it">
   ];
 }
 

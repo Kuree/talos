@@ -154,6 +154,91 @@ private:
 };
 } // namespace
 
+/// The lanes of a block: the block argument that restores each value there.
+using RestoredValues = DenseMap<Block *, DenseMap<Value, BlockArgument>>;
+
+/// The value that a chain of lanes restores in the end.
+static Value getRoot(const DenseMap<Value, Value> &roots, Value value) {
+  while (Value root = roots.lookup(value))
+    value = root;
+  return value;
+}
+
+/// Check that every edge into a lane passes the value that the lane stands
+/// for, or a pure expression recomputed from the same values.
+static LogicalResult checkRestoredValues(const RestoredValues &restored,
+                                         const DenseMap<Value, Value> &roots) {
+  // Remember the equal pairs, as the expressions share operands.
+  DenseSet<std::pair<Value, Value>> equalValues;
+  std::function<LogicalResult(Value, Value)> isSameValue =
+      [&](Value left, Value right) -> LogicalResult {
+    left = getRoot(roots, left);
+    right = getRoot(roots, right);
+    if (left == right || equalValues.contains({left, right}))
+      return success();
+    auto leftResult = dyn_cast<OpResult>(left);
+    auto rightResult = dyn_cast<OpResult>(right);
+    bool equal =
+        leftResult && rightResult &&
+        leftResult.getResultNumber() == rightResult.getResultNumber() &&
+        isMemoryEffectFree(leftResult.getOwner()) &&
+        OperationEquivalence::isEquivalentTo(
+            leftResult.getOwner(), rightResult.getOwner(), isSameValue,
+            /*markEquivalent=*/nullptr, OperationEquivalence::IgnoreLocations);
+    if (equal)
+      equalValues.insert({left, right});
+    return success(equal);
+  };
+  for (const auto &[block, lanes] : restored)
+    for (const auto &[root, argument] : lanes)
+      for (auto edge = block->pred_begin(); edge != block->pred_end(); ++edge) {
+        Operation *terminator = (*edge)->getTerminator();
+        auto branch = dyn_cast<BranchOpInterface>(terminator);
+        if (!branch)
+          continue;
+        SuccessorOperands operands =
+            branch.getSuccessorOperands(edge.getSuccessorIndex());
+        unsigned lane = argument.getArgNumber();
+        if (operands.size() != block->getNumArguments() ||
+            (!operands.isOperandProduced(lane) &&
+             failed(isSameValue(operands[lane], root)))) {
+          InFlightDiagnostic error =
+              terminator->emitError("internal error: a value is restored from "
+                                    "another one after a suspension");
+          error.attachNote(root.getLoc()) << "the value is " << root;
+          return error;
+        }
+      }
+  return success();
+}
+
+/// The same check for a function whose lanes are not known: take each block
+/// argument as the lane of the first value that a branch passes to it.
+static LogicalResult checkSingleValuedArguments(sim::SimFuncOp function) {
+  RestoredValues restored;
+  DenseMap<Value, Value> roots;
+  for (Block &block : llvm::drop_begin(function.getBody()))
+    for (BlockArgument argument : block.getArguments())
+      for (auto edge = block.pred_begin(); edge != block.pred_end(); ++edge) {
+        auto branch = dyn_cast<BranchOpInterface>((*edge)->getTerminator());
+        if (!branch)
+          continue;
+        SuccessorOperands operands =
+            branch.getSuccessorOperands(edge.getSuccessorIndex());
+        if (argument.getArgNumber() >= operands.size() ||
+            operands.isOperandProduced(argument.getArgNumber()))
+          continue;
+        Value root = getRoot(roots, operands[argument.getArgNumber()]);
+        // A loop passes the argument on to itself.
+        if (root == argument)
+          continue;
+        roots.try_emplace(argument, root);
+        restored[&block].try_emplace(root, argument);
+        break;
+      }
+  return checkRestoredValues(restored, roots);
+}
+
 /// Check that each activation defines every value that it uses, or restores
 /// it. The process captures are available in all of them.
 static LogicalResult
@@ -310,11 +395,7 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
 
   DenseMap<Block *, DenseMap<Value, BlockArgument>> threadedValues;
   DenseMap<Value, Value> threadedRoots;
-  auto rootOf = [&](Value value) {
-    while (Value root = threadedRoots.lookup(value))
-      value = root;
-    return value;
-  };
+  auto rootOf = [&](Value value) { return getRoot(threadedRoots, value); };
   // Suspension lowering may already have made some values explicit successor
   // operands. Record those lanes before finding external uses so a value does
   // not acquire a second continuation argument when it is also live through a
@@ -1072,49 +1153,8 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function) {
   } while (changed);
 
   // Check the result, as a wrong lane is a wrong value without a message.
-  // Every edge into a lane passes the value the lane stands for, or a pure
-  // expression recomputed from the same values. Remember the equal pairs, as
-  // the expressions share operands.
-  DenseSet<std::pair<Value, Value>> equalValues;
-  std::function<LogicalResult(Value, Value)> isSameValue =
-      [&](Value left, Value right) -> LogicalResult {
-    left = rootOf(left);
-    right = rootOf(right);
-    if (left == right || equalValues.contains({left, right}))
-      return success();
-    auto leftResult = dyn_cast<OpResult>(left);
-    auto rightResult = dyn_cast<OpResult>(right);
-    bool equal =
-        leftResult && rightResult &&
-        leftResult.getResultNumber() == rightResult.getResultNumber() &&
-        isMemoryEffectFree(leftResult.getOwner()) &&
-        OperationEquivalence::isEquivalentTo(
-            leftResult.getOwner(), rightResult.getOwner(), isSameValue,
-            /*markEquivalent=*/nullptr, OperationEquivalence::IgnoreLocations);
-    if (equal)
-      equalValues.insert({left, right});
-    return success(equal);
-  };
-  for (auto &[block, lanes] : threadedValues)
-    for (auto &[root, argument] : lanes)
-      for (auto edge = block->pred_begin(); edge != block->pred_end(); ++edge) {
-        Operation *terminator = (*edge)->getTerminator();
-        auto branch = dyn_cast<BranchOpInterface>(terminator);
-        if (!branch)
-          continue;
-        SuccessorOperands operands =
-            branch.getSuccessorOperands(edge.getSuccessorIndex());
-        unsigned lane = argument.getArgNumber();
-        if (operands.size() != block->getNumArguments() ||
-            (!operands.isOperandProduced(lane) &&
-             failed(isSameValue(operands[lane], root)))) {
-          InFlightDiagnostic error =
-              terminator->emitError("internal error: a value is restored from "
-                                    "another one after a suspension");
-          error.attachNote(root.getLoc()) << "the value is " << root;
-          return error;
-        }
-      }
+  if (failed(checkRestoredValues(threadedValues, threadedRoots)))
+    return failure();
   return checkActivationUses(function, activations);
 }
 
@@ -1134,6 +1174,9 @@ public:
       if (!function.isExternal() &&
           failed(detail::checkActivationUses(
               function, detail::ActivationDominance(function))))
+        return signalPassFailure();
+      if (!function.isExternal() && singleValuedArguments &&
+          failed(detail::checkSingleValuedArguments(function)))
         signalPassFailure();
       return;
     }
