@@ -130,6 +130,8 @@ public:
     return writes;
   }
   unsigned getPartitionCount() const { return partitions; }
+  /// How often the analysis ran a block, a measure of its cost.
+  unsigned getBlockVisitCount() const { return blockVisits; }
   bool hasCompleteWrites() const;
 
 private:
@@ -139,6 +141,7 @@ private:
   bool inputDependencies = false;
   bool mixedPrivateWrites = false;
   unsigned partitions = 0;
+  unsigned blockVisits = 0;
   unsigned valueNodes = 0;
   llvm::StringRef dependencyFailure = "not requested";
   Ranges liveIns, valueInputs, finalInputs, finalStateInputs, mayWrites,

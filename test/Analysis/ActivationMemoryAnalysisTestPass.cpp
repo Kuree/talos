@@ -188,6 +188,7 @@ public:
   Option<unsigned> maximumPartitions{*this, "maximum-partitions",
                                      llvm::cl::init(65536)};
   Option<bool> values{*this, "values", llvm::cl::init(false)};
+  Option<bool> visits{*this, "visits", llvm::cl::init(false)};
   Option<bool> ordering{*this, "ordering", llvm::cl::init(false)};
   void runOnOperation() final {
     using Mode = talos::analysis::ActivationMemoryAnalysis::DependencyMode;
@@ -209,6 +210,9 @@ public:
                          << r.low + r.width << ')';
           llvm::errs() << '\n';
         };
+        if (visits)
+          llvm::errs() << "  block visits = " << memory.getBlockVisitCount()
+                       << '\n';
         print("live-in", memory.getLiveIns());
         print("must-write", memory.getMustWrites());
         print("may-write", memory.getMayWrites());

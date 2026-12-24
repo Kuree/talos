@@ -21,10 +21,12 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/ADT/bit.h"
+#include <algorithm>
 #include <cassert>
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <set>
 
 using namespace mlir;
 namespace talos::analysis {
@@ -1316,9 +1318,28 @@ struct Memory {
     return changed;
   }
 };
+/// The blocks whose entry state changed, in program order. A block runs only
+/// when no earlier one waits. In the order of arrival, a block where many
+/// branches meet runs once for each of them, and each run repeats all blocks
+/// after it, so the visits multiply with every such block.
+struct BlockWorklist {
+  ProgramPoint *point;
+  DataFlowAnalysis *analysis;
+  SmallVector<Block *> blocks;
+  std::set<unsigned> pending;
+
+  void enqueue(unsigned position, DataFlowSolver *solver) {
+    bool wasEmpty = pending.empty();
+    pending.insert(position);
+    if (wasEmpty)
+      solver->enqueue({point, analysis});
+  }
+};
 class MemoryState final : public AnalysisState {
 public:
   using AnalysisState::AnalysisState;
+  BlockWorklist *worklist = nullptr;
+  unsigned position = 0;
   llvm::MapVector<ArrayAttr, Memory> rows;
   llvm::SetVector<ArrayAttr> pending;
   ChangeResult join(ArrayAttr context, Memory &&incoming) {
@@ -1331,6 +1352,12 @@ public:
   }
   void print(raw_ostream &os) const override {
     os << "activation partitions=" << rows.size();
+  }
+
+protected:
+  void onUpdate(DataFlowSolver *solver) const override {
+    AnalysisState::onUpdate(solver);
+    worklist->enqueue(position, solver);
   }
 };
 /// A finite, read-only call closure. Formal ranges remain relative to the
@@ -1502,20 +1529,83 @@ public:
     // induction loops additionally retain iteration correlations in separate
     // partitions. No termination claim is needed to describe memory on paths
     // that reach the next suspension; scheduling keeps the loop itself intact.
-    for (Block &block : function.getBody()) {
-      auto *point = getProgramPointBefore(&block);
-      addDependency(getOrCreate<MemoryState>(point), point);
+    Block *entry = &function.getBody().front();
+    worklist = {getProgramPointBefore(entry), this, orderBlocks(entry), {}};
+    for (auto [position, block] : llvm::enumerate(worklist.blocks)) {
+      auto *state = getOrCreate<MemoryState>(getProgramPointBefore(block));
+      state->worklist = &worklist;
+      state->position = position;
     }
     Memory initial;
-    return propagate(&function.getBody().front(), initial);
+    return propagate(entry, initial);
   }
-  LogicalResult visit(ProgramPoint *point) override {
-    Block *block = point->getBlock();
+  LogicalResult visit(ProgramPoint *) override {
+    while (!worklist.pending.empty()) {
+      unsigned position = *worklist.pending.begin();
+      worklist.pending.erase(worklist.pending.begin());
+      ++blockVisits;
+      if (failed(visitBlock(worklist.blocks[position])))
+        return failure();
+    }
+    return success();
+  }
+  std::optional<Memory> exit;
+  DenseMap<Operation *, Ranges> reads, writes;
+  DenseSet<Operation *> privateReads;
+  unsigned partitions = 0;
+  unsigned blockVisits = 0;
+  /// A private slot whose lanes reaching values cannot follow.
+  bool untrackedLocalSlots = false;
+  /// An access through a reference merged from several roots.
+  bool ambiguousReferences = false;
+  bool mixedPrivateWrites = false;
+  Operation *unsupported = nullptr;
+  DenseMap<Operation *, uint64_t> localRoots;
+
+private:
+  /// The blocks in reverse post-order. The search enters the successors in
+  /// fewer loops first, which places the blocks of a loop before those after
+  /// it, so that all iterations are known when the first of these runs.
+  SmallVector<Block *> orderBlocks(Block *entry) const {
+    auto depth = [&](Block *block) {
+      auto found = blockLoops.find(block);
+      return found == blockLoops.end() ? size_t{0} : found->second.size();
+    };
+    auto successors = [&](Block *block) {
+      SmallVector<Block *> blocks(block->getSuccessors());
+      llvm::stable_sort(
+          blocks, [&](Block *a, Block *b) { return depth(a) < depth(b); });
+      return blocks;
+    };
+    struct Frame {
+      Block *block;
+      SmallVector<Block *> successors;
+      unsigned next = 0;
+    };
+    SmallVector<Block *> order;
+    DenseSet<Block *> seen{entry};
+    SmallVector<Frame, 0> stack;
+    stack.push_back({entry, successors(entry)});
+    while (!stack.empty()) {
+      Frame &frame = stack.back();
+      if (frame.next == frame.successors.size()) {
+        order.push_back(frame.block);
+        stack.pop_back();
+        continue;
+      }
+      Block *successor = frame.successors[frame.next++];
+      if (seen.insert(successor).second)
+        stack.push_back({successor, successors(successor)});
+    }
+    std::reverse(order.begin(), order.end());
+    return order;
+  }
+  LogicalResult visitBlock(Block *block) {
     // A new induction partition invalidates only that row. Revisiting every
     // earlier iteration on each worklist notification makes a finite loop
     // quadratic in its trip count. Snapshot changed rows before transfer,
     // since a backedge can enqueue another row while this block is visited.
-    auto *input = getOrCreate<MemoryState>(point);
+    auto *input = getOrCreate<MemoryState>(getProgramPointBefore(block));
     SmallVector<std::pair<ArrayAttr, Memory>, 0> rows;
     for (ArrayAttr context : input->pending)
       rows.emplace_back(context, input->rows.at(context));
@@ -1612,19 +1702,6 @@ public:
     }
     return success();
   }
-  std::optional<Memory> exit;
-  DenseMap<Operation *, Ranges> reads, writes;
-  DenseSet<Operation *> privateReads;
-  unsigned partitions = 0;
-  /// A private slot whose lanes reaching values cannot follow.
-  bool untrackedLocalSlots = false;
-  /// An access through a reference merged from several roots.
-  bool ambiguousReferences = false;
-  bool mixedPrivateWrites = false;
-  Operation *unsupported = nullptr;
-  DenseMap<Operation *, uint64_t> localRoots;
-
-private:
   std::optional<HandleFact> reference(Value value, const Memory &state) const {
     auto known = state.references.find(value);
     if (known != state.references.end())
@@ -2326,6 +2403,7 @@ private:
   DenseMap<Operation *, ReadOnlyCallSummary> callSummaries;
   SmallVector<BoundedLoop, 0> loops;
   DenseMap<Block *, SmallVector<unsigned, 2>> blockLoops;
+  BlockWorklist worklist;
   DenseMap<Operation *, SmallVector<unsigned, 1>> loopConditions;
   DenseMap<Block *, SmallVector<Value>> liveControlValues;
 };
@@ -2413,6 +2491,7 @@ ActivationMemoryAnalysis::ActivationMemoryAnalysis(
   }
   valid = true;
   partitions = analysis->partitions;
+  blockVisits = analysis->blockVisits;
   liveIns = analysis->exit->exposed.toRanges();
   mayWrites = analysis->exit->written.toRanges();
   mustWrites = analysis->exit->assigned.toRanges();
