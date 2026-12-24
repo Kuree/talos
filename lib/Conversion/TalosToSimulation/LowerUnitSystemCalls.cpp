@@ -456,14 +456,15 @@ FailureOr<Value> UnitLowering::lowerAlternateClockSample(
       sim::SimClockedSampleReadOp::create(
           builder, location, sourceType, processContext,
           builder.getI64IntegerAttr(siteID), builder.getI64IntegerAttr(depth),
-          builder.getI64IntegerAttr(age))
+          builder.getI64IntegerAttr(age), builder.getUnitAttr())
           .getResult();
   if (!needsExpressionHistoryDefault(expression))
     return prior;
   Value valid = sim::SimClockedSampleReadOp::create(
       builder, location, builder.getI1Type(), processContext,
       builder.getI64IntegerAttr(historyValidityID(siteID)),
-      builder.getI64IntegerAttr(depth), builder.getI64IntegerAttr(age));
+      builder.getI64IntegerAttr(depth), builder.getI64IntegerAttr(age),
+      builder.getUnitAttr());
   Block *missing = addBlock();
   Block *join = addBlock();
   join->addArgument(sourceType, location);

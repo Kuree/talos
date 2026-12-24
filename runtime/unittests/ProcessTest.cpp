@@ -26126,6 +26126,48 @@ TEST(SampledValues, SharesCompilerPlannedAlternateClockHistory) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(SampledValues, StrictlyPriorAgesSkipTheSampleOfTheSameTime) {
+  // IEEE 1800-2023 16.9.3: a reader in a late region, such as $strobe, runs
+  // after the sampler has added the sample of the current tick.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  constexpr uint64_t site = UINT64_C(0x12345680);
+  auto update = [&](uint8_t value) {
+    const uint8_t unknown = 0;
+    EXPECT_EQ(talos_rt_v1_clocked_sample_update(context, site, 4, 1, 1, 1,
+                                                &value, &unknown),
+              TALOS_RT_OK);
+  };
+  auto read = [&](uint64_t age) {
+    uint8_t value = 0, unknown = 0;
+    EXPECT_EQ(talos_rt_v1_clocked_sample_read(context, site, 4, 1, age, 1,
+                                              &value, &unknown),
+              TALOS_RT_OK);
+    return unknown ? -1 : int(value);
+  };
+  constexpr uint64_t prior = TALOS_RT_SAMPLE_STRICTLY_PRIOR;
+  EXPECT_EQ(read(prior), -1);
+  context->schedulerTime = 5;
+  update(3);
+  // There is no earlier tick yet.
+  EXPECT_EQ(read(prior), -1);
+  EXPECT_EQ(read(0), 3);
+  context->schedulerTime = 10;
+  EXPECT_EQ(read(prior), 3);
+  update(4);
+  // The ring of depth 1 still has the sample before.
+  EXPECT_EQ(read(prior), 3);
+  EXPECT_EQ(read(0), 4);
+  EXPECT_EQ(read(1), 3);
+  context->schedulerTime = 12;
+  EXPECT_EQ(read(prior), 4);
+  uint8_t value = 0, unknown = 0;
+  EXPECT_EQ(talos_rt_v1_clocked_sample_read(context, site, 4, 1, prior | 1, 1,
+                                            &value, &unknown),
+            TALOS_RT_INVALID_ARGUMENT);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(SampledValues, ReadsTwoStateClockedHistoryAsKnown) {
   // A clocking input whose source folded to a two-state constant keeps no
   // unknown plane, while its four-state reader still asks for one.

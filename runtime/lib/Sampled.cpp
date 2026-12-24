@@ -422,6 +422,7 @@ extern "C" talos_rt_status talos_rt_v1_clocked_sample_update(
     history.next = (history.next + 1) % capacity;
     if (history.count < capacity)
       ++history.count;
+    history.updateTime = context->schedulerTime;
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -433,10 +434,12 @@ talos_rt_v1_clocked_sample_read(talos_rt_context *context, uint64_t siteID,
                                 uint64_t bitWidth, uint64_t depth, uint64_t age,
                                 uint32_t fourState, uint8_t *outValue,
                                 uint8_t *outUnknown) {
+  const bool strictlyPrior = age & TALOS_RT_SAMPLE_STRICTLY_PRIOR;
+  age &= ~TALOS_RT_SAMPLE_STRICTLY_PRIOR;
   size_t bytes = 0;
   if (!context || siteID == 0 || depth == UINT64_MAX || age > depth ||
-      fourState > 1 || !outValue || !outUnknown ||
-      !checkedBytes(bitWidth, bytes))
+      (strictlyPrior && age == depth) || fourState > 1 || !outValue ||
+      !outUnknown || !checkedBytes(bitWidth, bytes))
     return TALOS_RT_INVALID_ARGUMENT;
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
@@ -452,6 +455,9 @@ talos_rt_v1_clocked_sample_read(talos_rt_context *context, uint64_t siteID,
     uint64_t capacity = depth + 1;
     if (history.bitWidth != bitWidth || history.depth != capacity)
       return TALOS_RT_LAYOUT_MISMATCH;
+    if (strictlyPrior && history.count != 0 &&
+        history.updateTime == context->schedulerTime)
+      ++age;
     if (age >= history.count)
       return TALOS_RT_OK;
     uint64_t index = (history.next + capacity - 1 - age) % capacity;

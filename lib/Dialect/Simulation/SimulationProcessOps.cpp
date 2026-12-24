@@ -1604,6 +1604,9 @@ LogicalResult SimClockedSampleReadOp::verify() {
     return failure();
   if (getAge() > getDepth())
     return emitOpError("sample age must not exceed history depth");
+  if (getStrictlyPrior() && getAge() == getDepth())
+    return emitOpError(
+        "strictly prior sample age must be less than history depth");
   return success();
 }
 

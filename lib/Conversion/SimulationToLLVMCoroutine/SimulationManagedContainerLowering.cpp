@@ -1679,8 +1679,11 @@ public:
                                    NativeRuntimeEntry::ClockedSampleRead),
             ValueRange{adaptor.getExecutionContext().front(), c64(op.getId()),
                        c64(plane.getWidth()), c64(op.getDepth()),
-                       c64(op.getAge()), c32(resultTypes.size() == 2),
-                       outputValue, outputUnknown})
+                       c64(op.getAge() | (op.getStrictlyPrior()
+                                              ? TALOS_RT_SAMPLE_STRICTLY_PRIOR
+                                              : 0)),
+                       c32(resultTypes.size() == 2), outputValue,
+                       outputUnknown})
             .getResult();
     reportManagedStatus(rewriter, op.getLoc(), adaptor.getExecutionContext().front(),
                         status);

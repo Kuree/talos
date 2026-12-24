@@ -3071,6 +3071,8 @@ struct SampledHistoryState {
   uint64_t depth = 0;
   uint64_t count = 0;
   uint64_t next = 0;
+  // The time of the last sample, which holds if there is one.
+  uint64_t updateTime = 0;
   std::vector<uint8_t> value;
   std::vector<uint8_t> unknown;
 };

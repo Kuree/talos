@@ -5762,6 +5762,10 @@ talos_rt_status talos_rt_v1_sampled_history(
 // Advance and read compiler-planned history shared by all call sites using an
 // explicit alternate clock. `depth` is the oldest retained age, so the ring
 // stores depth + 1 samples and age zero is the most recent enabled clock tick.
+// With this bit in `age`, the ages of a read count from the most recent sample
+// of an earlier time step (IEEE 1800-2023 16.9.3). A ring must then have at
+// most one sample for each time step, taken in Postponed.
+#define TALOS_RT_SAMPLE_STRICTLY_PRIOR (UINT64_C(1) << 63)
 talos_rt_status talos_rt_v1_clocked_sample_update(
     talos_rt_context *context, uint64_t site_id, uint64_t bit_width,
     uint64_t depth, uint32_t four_state, uint32_t gate,

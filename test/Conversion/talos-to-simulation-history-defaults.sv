@@ -30,20 +30,20 @@
 // calling initialize().
 // SNAPSHOT-LABEL: simulation.func private @unit_11(
 // SNAPSHOT-NOT: simulation.call @unit_5
-// SNAPSHOT: %[[ZERO:.*]] = simulation.assert.clocked_sample_read %arg0 id {{[0-9]+}} depth 1 age 0 : (!simulation.context) -> !simulation.packed_array<3 : 0 x i1>
+// SNAPSHOT: %[[ZERO:.*]] = simulation.assert.clocked_sample_read %arg0 id {{[0-9]+}} depth 1 age 0 strictly_prior : (!simulation.context) -> !simulation.packed_array<3 : 0 x i1>
 // SNAPSHOT-NEXT: %[[ZERO_BITS:.*]] = simulation.packed.flatten %[[ZERO]]
 // SNAPSHOT-NEXT: %[[ONE:.*]] = arith.constant {simulation.rematerialized} 1 : i4
 // SNAPSHOT-NEXT: arith.addi %[[ZERO_BITS]], %[[ONE]] : i4
-// SNAPSHOT: %[[INITIALIZED_VALID:.*]] = simulation.assert.clocked_sample_read %arg0 id {{[0-9]+}} depth 1 age 0 : (!simulation.context) -> i1
+// SNAPSHOT: %[[INITIALIZED_VALID:.*]] = simulation.assert.clocked_sample_read %arg0 id {{[0-9]+}} depth 1 age 0 strictly_prior : (!simulation.context) -> i1
 // SNAPSHOT-NEXT: cf.cond_br %[[INITIALIZED_VALID]], ^{{bb[0-9]+}}(%{{.*}}), ^[[DECLARED:bb[0-9]+]]
 // SNAPSHOT-NEXT: ^[[DECLARED]]:
 // SNAPSHOT-NEXT: simulation.logic.constant 5 : i4, 0 : i4
-// SNAPSHOT: %[[DYNAMIC_VALID:.*]] = simulation.assert.clocked_sample_read %arg0 id {{[0-9]+}} depth 1 age 0 : (!simulation.context) -> i1
+// SNAPSHOT: %[[DYNAMIC_VALID:.*]] = simulation.assert.clocked_sample_read %arg0 id {{[0-9]+}} depth 1 age 0 strictly_prior : (!simulation.context) -> i1
 // SNAPSHOT-NEXT: cf.cond_br %[[DYNAMIC_VALID]], ^{{bb[0-9]+}}(%{{.*}}), ^[[UNDERFLOW:bb[0-9]+]]
 // SNAPSHOT-NEXT: ^[[UNDERFLOW]]:
 // SNAPSHOT-NEXT: %[[SLOT:.*]] = simulation.context.storage %arg0[10]
 // SNAPSHOT-NEXT: simulation.ref.load %[[SLOT]]
-// SNAPSHOT: simulation.assert.clocked_sample_read %arg0 id [[GATED]] depth 2 age 1 :
+// SNAPSHOT: simulation.assert.clocked_sample_read %arg0 id [[GATED]] depth 2 age 1 strictly_prior :
 // SNAPSHOT-LABEL: simulation.func private @unit_12
 
 `timescale 1ns / 1ps

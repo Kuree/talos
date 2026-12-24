@@ -5304,10 +5304,16 @@ def SimClockedSampleReadOp : SimOp<"assert.clocked_sample_read", [
     MemoryEffects<[MemRead<SimSchedulerResource>]>
   ]> {
   let summary = "read one age from a compiler-planned alternate-clock ring";
+  let description = [{
+    Read the ring with the ID `id`. A ring without a sample gives the default
+    value of the type. With `strictly_prior`, the ages count from the last
+    sample of an earlier time step (IEEE 1800-2023 16.9.3), so that a process
+    that runs in Postponed after the sampler reads what one before it does.
+  }];
   let arguments = (ins SimContextType:$execution_context, I64Attr:$id, I64Attr:$depth,
-                       I64Attr:$age);
+                       I64Attr:$age, UnitAttr:$strictly_prior);
   let results = (outs AnyType:$result);
-  let assemblyFormat = "$execution_context `id` $id `depth` $depth `age` $age attr-dict `:` functional-type(operands, results)";
+  let assemblyFormat = "$execution_context `id` $id `depth` $depth `age` $age (`strictly_prior` $strictly_prior^)? attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
 }
 
