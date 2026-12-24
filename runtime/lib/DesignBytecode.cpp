@@ -8912,10 +8912,11 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         if (!acquired)
           return TALOS_RT_OK;
       }
-      // IEEE 1800-2023 4.5, 9.4.3: a waiter woken to evaluate an event
-      // expression that may control a process evaluates it now, as itself,
-      // and runs only if its event control occurred.
-      if (context->processControllingObservers && found->started &&
+      // IEEE 1800-2023 4.5, 9.4.3: a waiter woken to evaluate the condition of
+      // its wait statement, or an event expression that may control a process,
+      // evaluates it now, as itself, and runs only if the condition is true or
+      // its event control occurred.
+      if (context->waitersEvaluateObservers && found->started &&
           found->suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
         bool waits = false;
         talos_rt_status status = retestSelectedDesignTaskUnlocked(
@@ -8988,9 +8989,15 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       context->controlEscapePending = false;
       context->activeLogicalProcessParent = task.parent;
       context->activeWaitOrderFailed = resuming && takeWaitFailure(task);
-      if (resuming &&
-          talos_rt_resume_flushes_deferred_reports(task.suspendKind))
-        talos_rt_flush_deferred_immediate_reports_unlocked(context, task.id);
+      if (resuming)
+        talos_rt_flush_deferred_reports_at_resume(
+            context, task.id, task.suspendKind,
+            [&]() -> const talos_rt_wait_record_v1 * {
+              return task.waitSize >= sizeof(talos_rt_wait_record_v1)
+                         ? reinterpret_cast<const talos_rt_wait_record_v1 *>(
+                               task.frame.data() + task.waitOffset)
+                         : nullptr;
+            });
       // Its computed wait has completed (9.4.2): a write its body makes does
       // not test the wait again, which would read automatic storage released
       // after its last use, the wait. Its registration ends at the boundary.
@@ -9201,11 +9208,13 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                       (!suppressSelf ||
                        (signalWait &&
                         (behaviorFlags == 0 ||
+                         behaviorFlags == TALOS_RT_WAIT_CONDITION ||
                          action.suspend_kind == TALOS_RT_SUSPEND_EDGE))) &&
                       (behaviorFlags == TALOS_RT_WAIT_FLAGS_NONE ||
                        (action.suspend_kind == TALOS_RT_SUSPEND_JOIN &&
                         behaviorFlags <= 1) ||
-                       (action.suspend_kind == TALOS_RT_SUSPEND_EVENT &&
+                       ((action.suspend_kind == TALOS_RT_SUSPEND_EVENT ||
+                         signalWait) &&
                         behaviorFlags == TALOS_RT_WAIT_CONDITION) ||
                        (action.suspend_kind == TALOS_RT_SUSPEND_CHANGE &&
                         behaviorFlags == TALOS_RT_WAIT_LEVEL_TRUE) ||

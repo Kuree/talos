@@ -1853,6 +1853,16 @@ private:
                                           ::mlir::Location location,
                                           ::mlir::Value context,
                                           uint64_t storage);
+  /// A wait statement that tests its condition itself (IEEE 1800-2023 9.4.3).
+  /// The process has resumed only when a test after `suspension` succeeds.
+  struct ConditionTest {
+    ::mlir::Operation *suspension;
+    /// The branch on the condition, to the statement or to `suspension`.
+    ::mlir::Operation *decision;
+    /// Whether the end of the wait flushes the queue of the process.
+    bool flushesQueue;
+  };
+  ::llvm::SmallVector<ConditionTest, 2> conditionTests;
   /// Suspensions whose resumption is no procedural assertion flush point,
   /// although they wait on an event: an expect statement's completion.
   ::llvm::SmallPtrSet<::mlir::Operation *, 2> nonFlushingSuspensions;

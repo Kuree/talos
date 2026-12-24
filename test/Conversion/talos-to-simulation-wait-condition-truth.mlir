@@ -2,8 +2,8 @@
 
 // IEEE 1800-2017 12.4 reads a condition as a comparison against zero, which
 // only a packed integral value answers from its stored bits. A handle compares
-// against null instead, so waiting on the storage being nonzero would never
-// release; the condition has to be re-evaluated by an observer.
+// against null instead, so the process tests the condition itself, waits for a
+// change of the storage and tests again (9.4.3), for a handle and a number.
 
 module {
   talos.sv.symbol.definition @s0.wait_condition_truth <{definition_kind = 0 : i32, hierarchical_name = "wait_condition_truth", name = "wait_condition_truth", node_id = 0 : i64}> {
@@ -83,10 +83,14 @@ module {
 }
 
 // CHECK-LABEL: simulation.func private @unit_0
-// CHECK: simulation.observer.bind
-// CHECK: simulation.suspend.observe
-// CHECK-NOT: simulation.suspend.level
+// CHECK: ^[[TEST:bb[0-9]+]]:
+// CHECK: %[[OBJECT:.*]] = arith.cmpi ne, %{{.*}}, %{{.*}} : i64
+// CHECK-NEXT: cf.cond_br %[[OBJECT]]
+// CHECK: simulation.suspend.change %arg1 to ^[[TEST]] {{.*}}schedule.condition_wait
 
 // A packed condition keeps the direct suspend on its storage.
 // CHECK-LABEL: simulation.func private @unit_1
-// CHECK: simulation.suspend.level %arg1
+// CHECK: ^[[TEST:bb[0-9]+]]:
+// CHECK: %[[NONZERO:.*]] = arith.cmpi ne, %{{.*}}, %{{.*}} : i32
+// CHECK-NEXT: cf.cond_br %[[NONZERO]]
+// CHECK: simulation.suspend.change %arg1 to ^[[TEST]] {{.*}}schedule.condition_wait

@@ -1083,6 +1083,13 @@ static bool isInvariantSelectIndex(Operation *index) {
   return !children.empty() && llvm::all_of(children, isInvariantSelectIndex);
 }
 
+bool isIncrementOrDecrement(semantic::SVUnaryOperator kind) {
+  return kind == semantic::SVUnaryOperator::Preincrement ||
+         kind == semantic::SVUnaryOperator::Postincrement ||
+         kind == semantic::SVUnaryOperator::Predecrement ||
+         kind == semantic::SVUnaryOperator::Postdecrement;
+}
+
 bool isAddressableExpression(Operation *operation) {
   if (operation->hasAttr(clockingBlockEventAttrName))
     return operation->hasAttr(clockingEventPathAttrName);

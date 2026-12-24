@@ -2623,8 +2623,21 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
         }))
       stableDependencies.push_back(*stable);
   }
-  // What a subroutine the condition calls reads is known when it runs.
-  if (dependencies.empty() && !callsReportingSubroutine(children[0])) {
+  // A condition that writes is evaluated once for each change that it depends
+  // on (TALOS_RT_OBSERVER_READS_ONLY), and what a call does is not known here.
+  bool calls = false, writes = false;
+  children[0]->walk([&](Operation *expression) {
+    auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression);
+    calls |= isa<semantic::SVCallExpressionOp, semantic::SVNewClassExpressionOp,
+                 semantic::SVNewArrayExpressionOp,
+                 semantic::SVNewCovergroupExpressionOp>(expression);
+    writes |= isa<semantic::SVAssignmentExpressionOp>(expression) ||
+              (unary && isIncrementOrDecrement(unary.getOperatorKind()));
+  });
+  // What a subroutine the condition calls reads is known when it runs, and the
+  // observer of a condition that writes a variable depends on it as well.
+  if (dependencies.empty() && !writes &&
+      !callsReportingSubroutine(children[0])) {
     std::optional<bool> truth = foldConstantTruth(*condition);
     if (!truth) {
       unsupported(op)
@@ -2642,6 +2655,38 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
     setCurrent(bodyBlock);
     return lowerStatement(children[1]);
   }
+  // IEEE 1800-2023 9.4, 9.4.3: the process tests the condition, waits for a
+  // change of what it reads and tests it again when it runs, as in a while loop
+  // around an event control.
+  auto waitForChange = [&](ArrayRef<Value> watched) {
+    auto decision =
+        cf::CondBranchOp::create(builder, location, *condition, bodyBlock,
+                                 ValueRange{}, suspendBlock, ValueRange{});
+    setCurrent(suspendBlock);
+    Operation *suspend;
+    if (watched.size() == 1) {
+      suspend = sim::SimSuspendChangeOp::create(
+          builder, location, watched.front(), ValueRange{},
+          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
+          conditionBlock);
+    } else {
+      SmallVector<int32_t> edges(watched.size(),
+                                 static_cast<int32_t>(sim::EdgeKind::Change));
+      suspend = sim::SimSuspendAnyOp::create(
+          builder, location, watched, builder.getDenseI32ArrayAttr(edges),
+          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
+          conditionBlock);
+    }
+    ::talos::schedule::set<::talos::schedule::Field::ConditionWait>(
+        suspend, builder.getUnitAttr());
+    ::talos::schedule::set<schedule::metadata::proceduralEventWait>(
+        suspend, builder.getUnitAttr());
+    conditionTests.push_back(
+        {suspend, decision,
+         sim::has<sim::metadata::FlushesDeferredReports>(op)});
+    setCurrent(bodyBlock);
+    return lowerStatement(children[1]);
+  };
   // A virtual-interface member that can select several instances' storage
   // depends on the interface handle as well (IEEE 1800-2023 25.9), so one
   // storage cannot decide the condition.
@@ -2652,6 +2697,24 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
           stableDependencies.front().getType()) ||
       !isAddressableExpression(children[0]) ||
       !storageDecidesTruth(children[0])) {
+    // Operators on signals alone are tested in place. A call can read more than
+    // its arguments, and a reference made where a short-circuit operator
+    // evaluates its right operand is not known at the wait.
+    auto knownAtWait = [&](Value dependency) {
+      if (!isa<sim::RefType, sim::NetType>(dependency.getType()))
+        return false;
+      Operation *made = dependency.getDefiningOp();
+      if (!made || made->getBlock() == waitBlock)
+        return true;
+      return llvm::none_of(
+          llvm::make_range(std::next(bodyBlock->getIterator()),
+                           function.getBody().end()),
+          [&](Block &block) { return &block == made->getBlock(); });
+    };
+    if (!calls && !writes && !reportedWhereMade &&
+        !selectsAmongVirtualInterfaceTargets(children[0]) &&
+        llvm::all_of(stableDependencies, knownAtWait))
+      return waitForChange(stableDependencies);
     if (!sim::has<sim::metadata::Observer>(children[0])) {
       unsupported(op) << " (computed wait condition requires an observer)";
       return failure();
@@ -2690,15 +2753,7 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
     unsupported(op) << " (wait condition is not directly watchable)";
     return failure();
   }
-  cf::CondBranchOp::create(builder, location, *condition, bodyBlock,
-                           ValueRange{}, suspendBlock, ValueRange{});
-  setCurrent(suspendBlock);
-  sim::SimSuspendLevelOp::create(builder, location, *watched, ValueRange{},
-                                 schedule::ContinuationSiteAttr{},
-                                 sim::EventRegionAttr{}, bodyBlock);
-
-  setCurrent(bodyBlock);
-  return lowerStatement(children[1]);
+  return waitForChange(*watched);
 }
 
 LogicalResult

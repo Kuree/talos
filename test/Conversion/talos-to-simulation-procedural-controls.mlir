@@ -125,11 +125,12 @@ module {
 // CHECK: simulation.time.constant 1
 // CHECK: simulation.suspend.delay
 
-// `wait` first tests its condition and uses a level-sensitive suspension when
-// the initial test is false.
+// `wait` tests its condition, waits for a change while it is false and tests it
+// again when the process runs.
+// CHECK: ^[[TEST:bb[0-9]+]]:{{.*}} 2 preds
 // CHECK: simulation.logic.is_true
 // CHECK: cf.cond_br
-// CHECK: simulation.suspend.level
+// CHECK: simulation.suspend.change %{{.*}} to ^[[TEST]] {{.*}}schedule.condition_wait
 
 // A dynamic repeated event carries its encounter-time count across resumes.
 // CHECK: arith.cmpi sgt

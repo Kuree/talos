@@ -1073,6 +1073,7 @@ static void buildTalosToSimulationPipelineImpl(
     manager.addPass(createPrepareUPFSnapshotPublicationsPass());
   }
   OpPassManager &designManager = manager.nest<sim::SimDesignOp>();
+  designManager.addPass(createTalosSimFindReadOnlyConditionsPass());
   if (optLevel > 0)
     designManager.addPass(createTalosSimDevirtualizeClassCallsPass());
   // Graph metadata does not participate in symbol liveness. Complete all

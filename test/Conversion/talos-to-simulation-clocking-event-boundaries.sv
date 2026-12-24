@@ -4,7 +4,7 @@
 // is still to come is known while compiling only when every path to @(cb) or
 // ##0 comes from the clocking event itself, or every one from the block event,
 // with no suspension between. Otherwise the runtime tells: where the paths
-// disagree, after a level wait, a task call or a fork, and in a task.
+// disagree, after a wait statement, a task call or a fork, and in a task.
 
 // A ##0 in a task: its caller is not known.
 // CHECK-LABEL: simulation.func private @unit_1(
@@ -23,10 +23,11 @@
 // CHECK: simulation.clocking_block_event.pending posedge
 // CHECK: ^{{bb[0-9]+}}: {{.*}}2 preds
 // CHECK-NEXT: simulation.clocking_block_event.pending posedge
-// A level wait resumes without suspension when its condition holds.
+// A wait statement continues without suspension when its condition holds.
 // CHECK-LABEL: simulation.func private @unit_5(
-// CHECK: simulation.suspend.level
-// CHECK-NEXT: ^{{bb[0-9]+}}: {{.*}}2 preds
+// CHECK: cf.cond_br %{{.+}}, ^[[HOLDS:bb[0-9]+]], ^{{bb[0-9]+}}
+// CHECK: simulation.suspend.change {{.*}}schedule.condition_wait
+// CHECK-NEXT: ^[[HOLDS]]:
 // CHECK-NEXT: simulation.clocking_block_event.pending posedge
 // CHECK-LABEL: simulation.func private @unit_6(
 // CHECK: simulation.task.call @unit_2

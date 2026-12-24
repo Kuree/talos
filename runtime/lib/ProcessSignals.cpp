@@ -1741,10 +1741,11 @@ bool talos_rt_register_signal_wait_unlocked(
       wait->kind != TALOS_RT_SUSPEND_EDGE)
     return true;
   uint32_t behaviorFlags =
-      wait->flags & ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
-                      TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
-                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
-                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
+      wait->flags &
+      ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
+        TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES | TALOS_RT_WAIT_CONDITION |
+        TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
+        TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
   if (behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE) {
     if (waiterToken == 0 || wait->payload == 0 || wait->count == 0 ||
         wait->count > 128)
@@ -2059,6 +2060,7 @@ bool talos_rt_register_computed_signal_wait_unlocked(
                     ? process->instance->descriptor->execution
                     : nullptr;
   }
+  context->waitersEvaluateObservers |= testsConditionWhenRun(execution, *wait);
   if (!resolveArgumentRefDependenciesUnlocked(context, execution, wait)) {
     context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
     return false;

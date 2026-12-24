@@ -880,6 +880,9 @@ bool validIntrinsic(const Image &image, const Function &function,
            (site.inputCount == 1 || site.inputCount == 2) &&
            site.outputCount == 1 && bits(input(0), 64) &&
            (site.inputCount == 1 || bits(input(1), 64)) && bits(output(0), 64);
+  case TALOS_RT_INTRINSIC_V1_DEFERRED_FLUSH:
+    return signature.flags == 0 && site.inputCount == 0 &&
+           site.outputCount == 0;
   case TALOS_RT_INTRINSIC_V1_DEFERRED_MATURE:
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 1 && bits(input(0), 64) && bits(output(0), 1);

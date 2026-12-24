@@ -46,13 +46,6 @@ bool isSemaphoreCall(semantic::SVCallExpressionOp op) {
          authoredClassPath(path.getValue()).starts_with("std::semaphore::");
 }
 
-bool isIncrementOrDecrement(semantic::SVUnaryOperator kind) {
-  return kind == semantic::SVUnaryOperator::Preincrement ||
-         kind == semantic::SVUnaryOperator::Postincrement ||
-         kind == semantic::SVUnaryOperator::Predecrement ||
-         kind == semantic::SVUnaryOperator::Postdecrement;
-}
-
 bool isReadOnlySelectorCall(semantic::SVCallExpressionOp call) {
   if (!call.getIsSystemCall())
     return dpi::has<dpi::Pure>(call);

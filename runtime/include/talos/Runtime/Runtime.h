@@ -787,6 +787,11 @@ typedef struct talos_rt_observer_capture_abi_v1 {
 // process when that process runs, as the reference algorithm's evaluation
 // event (4.5, 9.4.3), rather than inside the publication of a write.
 #define TALOS_RT_OBSERVER_CONTROLS_PROCESSES (UINT32_C(1) << 4)
+// The observer is the condition of a wait statement and writes nothing,
+// whatever it calls: the process tests it when it runs (IEEE 1800-2023 9.4.3).
+// Any other condition is evaluated once for each change that it depends on,
+// where the change is made, and a true value ends the wait.
+#define TALOS_RT_OBSERVER_READS_ONLY (UINT32_C(1) << 5)
 #define TALOS_RT_OBSERVER_NO_BYTECODE UINT32_MAX
 
 // `captures` addresses `capture_count` consecutive four-word computed-capture
@@ -1428,6 +1433,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_STATE_RELEASE_OWNER = UINT32_C(0x00010260),
   TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RETAIN = UINT32_C(0x00010261),
   TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RELEASE = UINT32_C(0x00010262),
+  TALOS_RT_INTRINSIC_V1_DEFERRED_FLUSH = UINT32_C(0x00010263),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -2404,7 +2410,10 @@ enum {
   TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS = UINT32_C(1) << 5,
   // An event wait whose event reports a completion that stays true: a trigger
   // made while the waiter is suspended resumes it once it is resumed (IEEE
-  // 1800-2023 9.7), where an ordinary event wait misses it.
+  // 1800-2023 9.7), where an ordinary event wait misses it. A signal wait of a
+  // wait statement: the process tests the condition each time it runs (9.4.3),
+  // also when it is resumed after it was suspended in the wait. Until the
+  // condition is true, the process has not resumed (16.4.2).
   TALOS_RT_WAIT_CONDITION = UINT32_C(1) << 6,
   // The implicit wait of always_comb or always_latch ignores the updates that
   // nonblocking assignments of the waiting process make to the managed
@@ -2472,8 +2481,10 @@ typedef struct talos_rt_wait_entry_v1 {
 #define TALOS_RT_OBSERVER_CONDITION_NONE UINT32_MAX
 #define TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY (UINT32_C(1) << 0)
 #define TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE (UINT32_C(1) << 1)
-// The clause is the condition of a wait statement (IEEE 1800-2023 9.4.3): a
-// resumed process goes on if it is true then (9.7), whatever it was before.
+// The clause is the condition of a wait statement (IEEE 1800-2023 9.4.3): the
+// process tests it when it runs, if its observer writes nothing
+// (TALOS_RT_OBSERVER_READS_ONLY), and also when it is resumed after it was
+// suspended in the wait (9.7), whatever the condition was before.
 #define TALOS_RT_COMPUTED_CLAUSE_CONDITION (UINT32_C(1) << 2)
 // The clause is a clocking block event (IEEE 1800-2023 14.10): its occurrence
 // resumes the process after the Observed region, unless another clause does so
@@ -4794,6 +4805,10 @@ uint32_t talos_rt_v1_assertion_action_state(talos_rt_context *context,
 // A locked assertion ignores Kill and therefore retains its generation.
 uint64_t talos_rt_v1_assertion_kill_epoch(talos_rt_context *context,
                                           uint64_t assertion_id);
+// Discard the pending deferred reports of the running process (IEEE 1800-2023
+// 16.4.2). A wait statement that tests its condition itself calls this once the
+// wait has ended (TALOS_RT_WAIT_CONDITION).
+void talos_rt_v1_deferred_flush(talos_rt_context *context);
 // Consume a deferred report ticket and return one iff it remains pending for
 // its originating logical process.
 uint32_t talos_rt_v1_deferred_mature(talos_rt_context *context,

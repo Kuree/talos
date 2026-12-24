@@ -1,5 +1,6 @@
 //===- TableProcessTest.cpp - Native activation table ABI tests -----------===//
 #include "../lib/ProcessValidation.h"
+#include "../lib/RuntimeInternal.h"
 #include "talos/Runtime/Runtime.h"
 #include "gtest/gtest.h"
 #include <array>
@@ -199,6 +200,89 @@ TEST(TableProcess, ResumeForgetsEventsMissedWhileSuspended) {
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_EQ(entryCount, 2u);
   talos_rt_v1_context_destroy(context);
+}
+
+TEST(TableProcess, ResumedWaitStatementTestsItsCondition) {
+  // IEEE 1800-2023 9.4.3, 9.7: the process of a wait statement tests the
+  // condition when it runs, so resume() lets it run, whether or not the
+  // condition changed while the process was suspended.
+  for (bool changed : {false, true}) {
+    SCOPED_TRACE(changed);
+    TableFixture fixture;
+    fixture.watch = {0, TALOS_RT_WAIT_EDGE_CHANGE, 1};
+    fixture.wait.action_flags = 0;
+    fixture.wait.record.kind = TALOS_RT_SUSPEND_CHANGE;
+    fixture.wait.record.flags |= TALOS_RT_WAIT_CONDITION;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(talos_rt_v1_process_instance_create(&fixture.descriptor.base,
+                                                  &instance),
+              TALOS_RT_OK);
+    uint64_t handle = 16;
+    std::memcpy(instance->frame, &handle, sizeof(handle));
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+    uint64_t token = talos_rt_v1_scheduler_process_token(context, instance);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    ASSERT_EQ(entryCount, 1u);
+    talos_rt_process_control_disposition disposition{};
+    ASSERT_EQ(talos_rt_v1_process_control(context, token,
+                                          TALOS_RT_PROCESS_CONTROL_SUSPEND,
+                                          &disposition),
+              TALOS_RT_OK);
+    if (changed)
+      talos_rt_v1_scheduler_signal(context, handle, 1, TALOS_RT_SIGNAL_CHANGE);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_EQ(entryCount, 1u);
+    ASSERT_EQ(talos_rt_v1_process_control(context, token,
+                                          TALOS_RT_PROCESS_CONTROL_RESUME,
+                                          &disposition),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_EQ(entryCount, 2u);
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
+TEST(TableProcess, FailedTestOfAWaitStatementKeepsPendingReports) {
+  // IEEE 1800-2023 16.4.2: a process that runs after an event control has
+  // resumed and flushes its reports. One that tests the condition of its wait
+  // statement (9.4.3) says itself when the wait has ended.
+  for (bool condition : {false, true}) {
+    SCOPED_TRACE(condition);
+    TableFixture fixture;
+    fixture.watch = {0, TALOS_RT_WAIT_EDGE_CHANGE, 1};
+    fixture.wait.action_flags = 0;
+    fixture.wait.record.kind = TALOS_RT_SUSPEND_CHANGE;
+    if (condition)
+      fixture.wait.record.flags |= TALOS_RT_WAIT_CONDITION;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(talos_rt_v1_process_instance_create(&fixture.descriptor.base,
+                                                  &instance),
+              TALOS_RT_OK);
+    uint64_t handle = 16;
+    std::memcpy(instance->frame, &handle, sizeof(handle));
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+    uint64_t token = talos_rt_v1_scheduler_process_token(context, instance);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+
+    context->activeLogicalProcessToken = token;
+    uint64_t first = talos_rt_v1_deferred_enqueue(context, 1);
+    context->activeLogicalProcessToken = 0;
+    talos_rt_v1_scheduler_signal(context, handle, 1, TALOS_RT_SIGNAL_CHANGE);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    ASSERT_EQ(entryCount, 2u);
+    EXPECT_EQ(talos_rt_v1_deferred_mature(context, first), condition);
+
+    context->activeLogicalProcessToken = token;
+    uint64_t second = talos_rt_v1_deferred_enqueue(context, 1);
+    talos_rt_v1_deferred_flush(context);
+    context->activeLogicalProcessToken = 0;
+    EXPECT_EQ(talos_rt_v1_deferred_mature(context, second), 0u);
+    talos_rt_v1_context_destroy(context);
+  }
 }
 
 TEST(TableProcess, ExternalSuspendResumeAndKillRetainLogicalIdentity) {

@@ -509,3 +509,75 @@ simulation.design @public {
     simulation.return
   }
 }
+
+// -----
+
+// IEEE 1800-2023 9.4.3: a wait statement that tests its condition in place
+// does not watch a cell that only its suspended process writes. A wait on such
+// cells alone keeps them, and so does an event control.
+
+// CHECK-LABEL: simulation.func @own_goal(
+// CHECK-SAME: %[[STATE:[^:]+]]: !simulation.ref<i8>
+// CHECK: simulation.suspend.any %[[STATE]], %{{.+}} edges [0] to ^{{.+}} {schedule.condition_wait} : !simulation.ref<i8>, i8
+// CHECK-LABEL: simulation.func @own_goals_alone(
+// CHECK: simulation.suspend.any %{{.+}}, %{{.+}} edges [0, 0] to
+// CHECK-LABEL: simulation.func @event_control(
+// CHECK: simulation.suspend.any %{{.+}}, %{{.+}} edges [0, 0] to
+// CHECK-LABEL: simulation.func @shared_goal(
+// CHECK: simulation.suspend.any %{{.+}}, %{{.+}} edges [0, 0] to
+simulation.design @own {
+  simulation.scope.decl 0
+  simulation.code_unit.decl 1 in 0 initial hierarchy "own.goal"
+  simulation.code_unit.decl 2 in 0 initial hierarchy "own.alone"
+  simulation.code_unit.decl 3 in 0 initial hierarchy "own.event"
+  simulation.code_unit.decl 4 in 0 initial hierarchy "own.shared"
+  simulation.code_unit.decl 5 in 0 function hierarchy "own.touch"
+  simulation.func @own_goal(
+      %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+      %state: !simulation.ref<i8> {simulation.capture_kind = 1 : i32},
+      %base: i8 {simulation.capture_kind = 1 : i32})
+      <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
+    %goal = simulation.ref.alloc %base : i8 -> !simulation.ref<i8>
+    simulation.suspend.any %goal, %state, %base edges [0, 0] to ^next {schedule.condition_wait} : !simulation.ref<i8>, !simulation.ref<i8>, i8
+  ^next(%kept: i8):
+    simulation.ref.store %kept to %goal : i8, !simulation.ref<i8>
+    simulation.return
+  }
+  simulation.func @own_goals_alone(
+      %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+      %base: i8 {simulation.capture_kind = 1 : i32})
+      <{code_unit_id = 2 : i64, entry_kind = 1 : i32}> {
+    %goal = simulation.ref.alloc %base : i8 -> !simulation.ref<i8>
+    %other = simulation.ref.alloc %base : i8 -> !simulation.ref<i8>
+    simulation.suspend.any %goal, %other edges [0, 0] to ^next {schedule.condition_wait} : !simulation.ref<i8>, !simulation.ref<i8>
+  ^next:
+    simulation.return
+  }
+  simulation.func @event_control(
+      %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+      %state: !simulation.ref<i8> {simulation.capture_kind = 1 : i32},
+      %base: i8 {simulation.capture_kind = 1 : i32})
+      <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
+    %goal = simulation.ref.alloc %base : i8 -> !simulation.ref<i8>
+    simulation.suspend.any %goal, %state edges [0, 0] to ^next : !simulation.ref<i8>, !simulation.ref<i8>
+  ^next:
+    simulation.return
+  }
+  simulation.func private @touch(
+      %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+      %cell: !simulation.ref<i8> {simulation.capture_kind = 1 : i32})
+      <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
+    simulation.return
+  }
+  simulation.func @shared_goal(
+      %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+      %state: !simulation.ref<i8> {simulation.capture_kind = 1 : i32},
+      %base: i8 {simulation.capture_kind = 1 : i32})
+      <{code_unit_id = 4 : i64, entry_kind = 1 : i32}> {
+    %goal = simulation.ref.alloc %base : i8 -> !simulation.ref<i8>
+    simulation.call @touch(%ctx, %goal) : (!simulation.context, !simulation.ref<i8>) -> ()
+    simulation.suspend.any %goal, %state edges [0, 0] to ^next {schedule.condition_wait} : !simulation.ref<i8>, !simulation.ref<i8>
+  ^next:
+    simulation.return
+  }
+}

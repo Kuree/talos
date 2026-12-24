@@ -1259,6 +1259,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsicRegisters(plan, kIntrinsicDeferredEnqueue, inputs,
                                   {reg(plan, op.getTicket())});
   }
+  if (isa<sim::SimDeferredFlushOp>(operation))
+    return emitIntrinsicRegisters(plan, TALOS_RT_INTRINSIC_V1_DEFERRED_FLUSH,
+                                  {}, {});
   if (auto op = dyn_cast<sim::SimDeferredMatureOp>(operation))
     return emitIntrinsicRegisters(plan, kIntrinsicDeferredMature,
                                   {reg(plan, op.getTicket())},

@@ -3744,9 +3744,10 @@ struct talos_rt_context {
   uint64_t computedStaleMarks = 0;
   bool observerForcesCanonicalPlane = false;
   // The execution has an observer that may control a process
-  // (TALOS_RT_OBSERVER_CONTROLS_PROCESSES): its computed waiters evaluate it
-  // when they run (ComputedWaits.h).
-  bool processControllingObservers = false;
+  // (TALOS_RT_OBSERVER_CONTROLS_PROCESSES), or a process waited in a wait
+  // statement for a computed condition: the waiters evaluate it when they run
+  // (ComputedWaits.h).
+  bool waitersEvaluateObservers = false;
   const talos_rt_execution_descriptor_v1 *execution = nullptr;
   // Live simulation state is owned by the context.  The planes use the same
   // little-endian limb representation as bytecode values and are never stored
@@ -5459,19 +5460,32 @@ void talos_rt_flush_deferred_immediate_reports_unlocked(
     talos_rt_context *context, uint64_t logicalProcess);
 // IEEE 1800-2023 16.4.2: a process resuming from an event control or a wait
 // statement reaches a deferred assertion flush point. Resuming from a delay,
-// a fork join, or a built-in blocking method does not.
-inline bool talos_rt_resume_flushes_deferred_reports(uint32_t suspendKind) {
+// a fork join, or a built-in blocking method does not. Nor does a run of a
+// process that only tests the condition of its wait statement (9.4.3): it calls
+// talos_rt_v1_deferred_flush if the wait has ended.
+// `currentWait` finds the record of the wait, only while a report is pending.
+template <typename CurrentWait>
+inline void talos_rt_flush_deferred_reports_at_resume(
+    talos_rt_context *context, uint64_t logicalProcess, uint32_t suspendKind,
+    CurrentWait &&currentWait) {
   switch (suspendKind) {
   case TALOS_RT_SUSPEND_CHANGE:
   case TALOS_RT_SUSPEND_EDGE:
+    if (!context->deferredImmediateProcessReports.empty()) {
+      const talos_rt_wait_record_v1 *wait = currentWait();
+      if (wait && (wait->flags & TALOS_RT_WAIT_CONDITION))
+        return;
+    }
+    break;
   case TALOS_RT_SUSPEND_EVENT:
   case TALOS_RT_SUSPEND_EVENT_ORDER:
   case TALOS_RT_SUSPEND_CHILDREN:
   case TALOS_RT_SUSPEND_OBSERVER:
-    return true;
+    break;
   default:
-    return false;
+    return;
   }
+  talos_rt_flush_deferred_immediate_reports_unlocked(context, logicalProcess);
 }
 inline bool
 talos_rt_generated_deferred_reports_pending(const talos_rt_context *context) {

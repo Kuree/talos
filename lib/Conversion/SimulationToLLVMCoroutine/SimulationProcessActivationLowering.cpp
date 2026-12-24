@@ -561,6 +561,7 @@ void declareProcessSpawnRuntimeABI(ModuleOp module) {
                          NativeRuntimeEntry::DeferredOnce,
                          NativeRuntimeEntry::DeferredEnqueue,
                          NativeRuntimeEntry::DeferredEnqueueForAssertion,
+                         NativeRuntimeEntry::DeferredFlush,
                          NativeRuntimeEntry::DeferredMature,
                          NativeRuntimeEntry::AssertionControl,
                          NativeRuntimeEntry::AssertionEnabled,

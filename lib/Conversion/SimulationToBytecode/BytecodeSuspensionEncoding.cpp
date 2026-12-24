@@ -20,6 +20,9 @@ static uint32_t directSignalWaitFlags(Operation *operation) {
   if (::talos::schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(
           operation))
     flags |= TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES;
+  if (::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
+          operation))
+    flags |= TALOS_RT_WAIT_CONDITION;
   return flags;
 }
 

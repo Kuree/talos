@@ -35,6 +35,7 @@
 #include <cstdio>
 
 using talos::process::currentWait;
+using talos::process::kPlainSignalWaitFlags;
 using talos::process::waitEntries;
 
 namespace {
@@ -44,7 +45,7 @@ using WatchedBit = WakeupCheck::Bit;
 /// Whether a wait is a plain change or edge wait: no condition decides the
 /// wake-up, and an update of the process itself wakes it like any other.
 bool comparable(const talos_rt_wait_record_v1 *wait) {
-  return wait && (wait->flags & ~TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) == 0;
+  return wait && (wait->flags & ~kPlainSignalWaitFlags) == 0;
 }
 
 /// Read one bit of a signal. While generated code keeps state planes apart from

@@ -609,6 +609,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     bool real64;
     bool impure;
     bool controlsProcesses;
+    bool readsOnly;
     SmallVector<std::pair<uint32_t, uint32_t>> captures;
     std::string capturesSymbol;
   };
@@ -660,6 +661,7 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                       resultType.isF64(),
                       false,
                       false,
+                      sim::has<sim::metadata::ObserverReadsOnly>(function),
                       {},
                       {}};
     // IEEE 1800-2023 21.2.3 compares the arguments' values. An observer that
@@ -914,7 +916,9 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                         (observer.impure ? TALOS_RT_OBSERVER_IMPURE : 0) |
                         (observer.controlsProcesses
                              ? TALOS_RT_OBSERVER_CONTROLS_PROCESSES
-                             : 0)),
+                             : 0) |
+                        (observer.readsOnly ? TALOS_RT_OBSERVER_READS_ONLY
+                                            : 0)),
                 4);
             record = insertValue(
                 builder, module.getLoc(), record,

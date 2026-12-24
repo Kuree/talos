@@ -1,0 +1,5 @@
+// RUN: talos --execution-tier=bytecode %S/wait-statement-tests-when-run.sv -o %t
+// RUN: %t | FileCheck %S/wait-statement-tests-when-run.sv
+
+// The bytecode tier of wait-statement-tests-when-run.sv: a wait statement tests
+// its condition when the process runs (IEEE 1800-2023 9.4.3).

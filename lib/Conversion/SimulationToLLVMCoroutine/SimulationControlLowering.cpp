@@ -678,6 +678,29 @@ public:
   }
 };
 
+class DeferredFlushConversion final
+    : public OpConversionPattern<sim::SimDeferredFlushOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimDeferredFlushOp operation, OneToNOpAdaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    Location location = operation.getLoc();
+    auto call = LLVM::CallOp::create(
+        rewriter, location, TypeRange{},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::DeferredFlush),
+        ValueRange{loadCurrentRuntimeContext(rewriter, location)});
+    if (::talos::schedule::has<::talos::schedule::Field::EvalDirectOutput>(
+            operation))
+      ::talos::schedule::set<::talos::schedule::Field::EvalDirectOutput>(
+          call, rewriter.getUnitAttr());
+    rewriter.eraseOp(operation);
+    return success();
+  }
+};
+
 class DeferredMatureConversion final
     : public OpConversionPattern<sim::SimDeferredMatureOp> {
 public:
@@ -981,10 +1004,11 @@ void populateControlToLLVMConversionPatterns(RewritePatternSet &patterns,
   patterns.add<OnceConversion<sim::SimDeferredOnceOp>>(
       converter, context,
       getNativeRuntimeSymbol(NativeRuntimeEntry::DeferredOnce));
-  patterns.add<DeferredEnqueueConversion, DeferredMatureConversion,
-               AssertionControlConversion, AssertionControlDynamicConversion,
-               AssertionEnabledConversion, AssertionActionStateConversion,
-               AssertionKillEpochConversion>(converter, context);
+  patterns.add<DeferredEnqueueConversion, DeferredFlushConversion,
+               DeferredMatureConversion, AssertionControlConversion,
+               AssertionControlDynamicConversion, AssertionEnabledConversion,
+               AssertionActionStateConversion, AssertionKillEpochConversion>(
+      converter, context);
 }
 
 } // namespace talos::detail

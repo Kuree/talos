@@ -419,6 +419,10 @@ bool isDirectOutput(Operation *operation) {
   // probe must skip the flush just as it skips a display.
   if (isa<sim::SimErrorOp, sim::SimFileFlushOp>(operation))
     return true;
+  // Likewise a flush of the process's report queue, which is empty for a
+  // generated activation.
+  if (isa<sim::SimDeferredFlushOp>(operation))
+    return true;
   // $finish and $fatal (an implicit $finish) only request the end of the
   // simulation (IEEE 1800-2023 20.2, 20.10); the activation returns right
   // after the request, and the coordinator tests for termination after every

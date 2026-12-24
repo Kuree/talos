@@ -459,13 +459,31 @@ def TalosSimCaptureObserverValuesPass
     evaluator only loads the formal whole. The owning process is suspended
     while the observer is bound, so nothing writes the cell (IEEE 1800-2023
     13.3.1, 13.4.2), and the cell no longer escapes. Two-state values of at
-    most 64 bits only.
+    most 64 bits only. A wait statement that tests its condition in place
+    stops watching such cells, of any type, for the same reason (9.4.3).
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
   let statistics = [
     Statistic<"capturesByValue", "captures-by-value",
               "Observer captures passed by value">
   ];
+}
+
+def TalosSimFindReadOnlyConditionsPass
+    : Pass<"talos-sim-find-read-only-conditions", "talos::sim::SimDesignOp"> {
+  let summary = "Mark the wait conditions whose evaluation writes nothing";
+  let description = [{
+    A process in a wait statement tests the condition when it runs (IEEE
+    1800-2023 9.4.3), so it may test it more often than the condition changes.
+    That is right only if a test writes nothing: two processes whose conditions
+    call one function that counts its calls would wake each other for ever.
+    The observer of a condition is marked `simulation.observer_reads_only` if it
+    writes nothing and controls no process, itself or through a subroutine it
+    calls; an unknown effect counts as a write. The runtime evaluates any other condition once
+    for each change that it depends on, where the change is made. This runs
+    before any optimization, so that the answer does not depend on them.
+  }];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
 def TalosSimReportCalleeReadsPass

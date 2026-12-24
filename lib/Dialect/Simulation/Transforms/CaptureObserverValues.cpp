@@ -11,6 +11,9 @@
 // pass the value instead: the condition sees the same bits (9.4.3), and the
 // cell no longer escapes, so mem2reg promotes it.
 //
+// A wait statement that tests its condition in place watches what it reads.
+// Such a cell cannot change while its process waits, so it is not watched.
+//
 // The evaluator's formal changes type, so every binding of an evaluator must
 // qualify at that position. Two-state values of at most 64 bits fit one
 // capture word (TALOS_RT_OBSERVER_CAPTURE_VALUE).
@@ -18,6 +21,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
@@ -71,6 +75,15 @@ bool bindingReads(OpOperand &use, const Observers &observers) {
          loadsOnly(evaluator.getArgument(position + 1));
 }
 
+/// Whether a wait statement watches the cell at `use`. As a continuation
+/// operand the cell would live on under another name.
+bool watchedByCondition(OpOperand &use) {
+  Operation *wait = use.getOwner();
+  auto any = dyn_cast<sim::SimSuspendAnyOp>(wait);
+  return use.getOperandNumber() < (any ? any.getEdges().size() : 1) &&
+         schedule::has<schedule::Field::ConditionWait>(wait);
+}
+
 /// Whether only the process owning `cell` can write it: an automatic cell
 /// whose every use is a whole load, a store into it, or a binding that only
 /// reads it.
@@ -83,8 +96,30 @@ bool isPrivateCell(Value cell, const Observers &observers) {
       return use.get() == store.getReference() && store.getValue() != cell;
     if (isa<sim::SimObserverBindOp>(user))
       return bindingReads(use, observers);
+    if (isa<sim::SimSuspendAnyOp, sim::SimSuspendChangeOp>(user))
+      return watchedByCondition(use);
     return isa<sim::SimRefLoadOp>(user);
   });
+}
+
+/// Ends the watches of a wait statement on cells that only its own process,
+/// suspended there, can write (IEEE 1800-2023 9.4.3). A wait on nothing else
+/// never ends and keeps them.
+void dropOwnCells(sim::SimSuspendAnyOp wait, const Observers &observers) {
+  if (!schedule::has<schedule::Field::ConditionWait>(wait))
+    return;
+  SmallVector<Value> operands;
+  SmallVector<int32_t> edges;
+  for (auto [watched, edge] : llvm::zip(wait.getWatched(), wait.getEdges()))
+    if (!isPrivateCell(watched, observers)) {
+      operands.push_back(watched);
+      edges.push_back(edge);
+    }
+  if (edges.empty() || edges.size() == wait.getEdges().size())
+    return;
+  llvm::append_range(operands, wait.getContinuationOperands());
+  wait->setOperands(operands);
+  wait.setEdges(edges);
 }
 
 /// Whether `use` is a primary or `iff` condition of a wait, which evaluates
@@ -137,6 +172,9 @@ public:
       if (function.getEntryKind() == sim::EntryKind::Observer &&
           function.isPrivate())
         observers.try_emplace(function.getSymNameAttr(), function);
+    // All waits first: dropping a watch does not make a cell less private.
+    design.walk(
+        [&](sim::SimSuspendAnyOp wait) { dropOwnCells(wait, observers); });
     if (observers.empty())
       return;
     DenseSet<sim::SimFuncOp> pinned;

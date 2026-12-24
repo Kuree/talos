@@ -24,13 +24,14 @@
 namespace talos::runtime {
 
 // IEEE 1800-2023 4.5, 9.4.3: a waiting process evaluates its event expression
-// when it runs. A publication does not evaluate an observer that may control
-// a process (TALOS_RT_OBSERVER_CONTROLS_PROCESSES); it records in the clause
-// the evaluation the waiter owes and wakes the waiter to make it. The waiter
-// thus compares the expression's value when it runs with the value it last
-// saw: a change undone before then is no edge, and an iff condition is read
-// then (4.7 leaves the order of Active events open). These bits of a clause's
-// flags are runtime state: generated code stores them zero.
+// when it runs. A publication does not evaluate the condition of a wait
+// statement that writes nothing (testsConditionWhenRun) or an observer that may
+// control a process (TALOS_RT_OBSERVER_CONTROLS_PROCESSES); it records in the
+// clause the evaluation the waiter owes and wakes the waiter to make it. The
+// waiter thus compares the expression's value when it runs with the value it
+// last saw: a change undone before then is no edge, and an iff condition is
+// read then (4.7 leaves the order of Active events open). These bits of a
+// clause's flags are runtime state: generated code stores them zero.
 inline constexpr uint32_t kComputedClauseOwesPrimary = UINT32_C(1) << 31;
 // The publication the owed primary evaluation follows triggered an event the
 // clause names (an EVENT_PRIMARY clause, 15.5.2).
@@ -239,6 +240,35 @@ inline bool keepBlockEventAhead(talos_rt_context *context, Waiter &waiter,
     return true;
   forgetPendingBlockEvents(wait);
   return false;
+}
+
+// Whether `clause` is the condition of a wait statement that the waiter tests
+// when it runs (IEEE 1800-2023 9.4.3). An evaluation that writes is not
+// repeated: two waiters whose conditions write what the other one's reads
+// would wake each other for ever.
+inline bool
+testsConditionWhenRun(const talos_rt_execution_descriptor_v1 *execution,
+                      const talos_rt_computed_clause_v1 &clause,
+                      const talos_rt_computed_observer_v1 &observer) {
+  if ((clause.flags & TALOS_RT_COMPUTED_CLAUSE_CONDITION) == 0)
+    return false;
+  const talos_rt_observer_descriptor_v1 *descriptor =
+      talos::process::findObserverDescriptor(execution, observer.code_unit_id);
+  return descriptor && (descriptor->flags & TALOS_RT_OBSERVER_READS_ONLY) != 0;
+}
+
+// The same for a wait, which has one clause in a wait statement.
+inline bool
+testsConditionWhenRun(const talos_rt_execution_descriptor_v1 *execution,
+                      talos_rt_computed_wait_record_v1 &wait) {
+  talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
+  auto *observers =
+      talos::process::computedWaitSpan<talos_rt_computed_observer_v1>(
+          &wait, wait.observers_offset, wait.observer_count);
+  return clauses && observers && wait.clause_count == 1 &&
+         clauses[0].primary_observer < wait.observer_count &&
+         testsConditionWhenRun(execution, clauses[0],
+                               observers[clauses[0].primary_observer]);
 }
 
 // A clause occurred: the waiter resumes and owes no other evaluation.

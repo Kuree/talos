@@ -2514,8 +2514,7 @@ static bool validProcessStart(const talos_rt_frame_layout_v1 &layout,
       record->version != TALOS_RT_VERSION ||
       (record->kind != TALOS_RT_SUSPEND_CHANGE &&
        record->kind != TALOS_RT_SUSPEND_EDGE) ||
-      (record->flags & ~TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0 ||
-      record->count == 0 ||
+      (record->flags & ~kPlainSignalWaitFlags) != 0 || record->count == 0 ||
       (record->kind == TALOS_RT_SUSPEND_CHANGE && record->count != 1) ||
       record->payload != 0 || record->auxiliary != 0)
     return false;
@@ -3875,8 +3874,9 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_direct_fragment_enter(
   context->controlEscapePending = false;
   context->activeLogicalProcessParent = scheduled.parent;
   context->activeWaitOrderFailed = false;
-  talos_rt_flush_deferred_immediate_reports_unlocked(
-      context, context->activeLogicalProcessToken);
+  talos_rt_flush_deferred_reports_at_resume(
+      context, context->activeLogicalProcessToken, scheduled.suspendKind,
+      [&] { return currentWait(scheduled); });
   if (context->saif)
     talos_rt_saif_direct_enter_unlocked(context,
                                         context->activeLogicalProcessToken);
@@ -5328,6 +5328,11 @@ static void resensitizeWait(talos_rt_context *context, Scheduled &scheduled,
           talos_rt_level_wait_entry_true_unlocked(context, entries[0]);
       return;
     }
+    // It tests the condition of its wait statement when it runs (9.4.3, 9.7).
+    if ((wait->flags & TALOS_RT_WAIT_CONDITION) != 0) {
+      scheduled.signalTriggered = true;
+      return;
+    }
     // The clocking event of a clocking block has occurred, but the event of
     // the block that the process waits for has not (14.10): it would have
     // dropped the wake.
@@ -6418,6 +6423,62 @@ resumeAbortedCoordinatorUnlocked(talos_rt_context *context) {
   return status == TALOS_RT_OK ? recordSlotProgress(context) : status;
 }
 
+static bool owesComputedWaitEvaluation(const talos_rt_context *context,
+                                       size_t selectedIndex) {
+  return context->waitersEvaluateObservers &&
+         context->scheduledProcesses[selectedIndex].suspendKind ==
+             TALOS_RT_SUSPEND_OBSERVER;
+}
+
+/// IEEE 1800-2023 4.5, 9.4.3: a waiter woken to evaluate the condition of its
+/// wait statement, or an event expression that may control a process, evaluates
+/// it now, as itself. It runs only if the condition is true or its event
+/// control occurred; otherwise `waits` is set. `killed` reports that the
+/// evaluation killed it.
+template <typename Readmit>
+static talos_rt_status evaluateSelectedWait(
+    talos_rt_context *context, talos_rt_process_instance_v1 *&selected,
+    size_t &selectedIndex, bool wasCached,
+    const Readmit &readmitNativeCandidate, bool &waits, bool &killed) {
+  {
+    ContextMutexLock lock(context);
+    if (context->activeNativeProcess)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    uint64_t token = context->scheduledProcesses[selectedIndex].token;
+    ComputedWaitRetest retest;
+    if (talos_rt_status status = talos_rt_retest_native_computed_wait_unlocked(
+            context, token, retest);
+        status != TALOS_RT_OK)
+      return context->schedulerStatus = status;
+    // The evaluation may have started, ended or compacted processes.
+    auto indexed = context->scheduledProcessIndices.find(token);
+    ScheduledProcess *scheduled =
+        indexed != context->scheduledProcessIndices.end() &&
+                indexed->second < context->scheduledProcesses.size() &&
+                context->scheduledProcesses[indexed->second].token == token
+            ? &context->scheduledProcesses[indexed->second]
+            : nullptr;
+    if (retest == ComputedWaitRetest::Wait ||
+        retest == ComputedWaitRetest::Moved) {
+      // It waits on, or a disable moved or ended it (9.6.2): the scheduler
+      // takes it from there.
+      if (scheduled)
+        readmitNativeCandidate(*scheduled, indexed->second, wasCached);
+      waits = true;
+    } else {
+      killed = retest == ComputedWaitRetest::Killed;
+      // A disable before the kill may have resumed it in a caller's instance
+      // (9.6.2); that instance ends.
+      if (!scheduled || !scheduled->instance ||
+          (!killed && scheduled->instance != selected))
+        return TALOS_RT_INVALID_LIFECYCLE;
+      selectedIndex = indexed->second;
+      selected = scheduled->instance;
+    }
+  }
+  return waits ? recordSlotProgress(context) : TALOS_RT_OK;
+}
+
 template <typename Readmit>
 static talos_rt_status
 executeSelectedAOT(talos_rt_context *context, size_t selectedIndex,
@@ -6435,6 +6496,18 @@ executeSelectedAOT(talos_rt_context *context, size_t selectedIndex,
   context->nativeScheduleMinimumActivatedNode = UINT32_MAX;
   if (context->nativeScheduleForcedSlot != UINT32_MAX)
     context->nativeScheduleForcedExecuted = true;
+  if (owesComputedWaitEvaluation(context, selectedIndex)) {
+    bool waits = false, killed = false;
+    talos_rt_process_instance_v1 *selected = candidate.instance;
+    if (talos_rt_status status =
+            evaluateSelectedWait(context, selected, selectedIndex, wasCached,
+                                 readmitNativeCandidate, waits, killed);
+        status != TALOS_RT_OK || waits)
+      return status;
+    // A process of the plan cannot be killed.
+    if (killed)
+      return TALOS_RT_INVALID_LIFECYCLE;
+  }
   talos_rt_status status = executeNativeAOTNodeUnlocked(context, slot);
   if (status != TALOS_RT_OK)
     return status;
@@ -9452,53 +9525,14 @@ static talos_rt_status executeSelectedDescriptor(
     const Readmit &readmitNativeCandidate) {
   if (context->nativeScheduleForcedSlot != UINT32_MAX)
     context->nativeScheduleForcedExecuted = true;
-  // IEEE 1800-2023 4.5, 9.4.3: a waiter woken to evaluate an event expression
-  // that may control a process evaluates it now, as itself, and runs only if
-  // its event control occurred.
   bool killedWaiting = false;
-  if (selectedResuming && context->processControllingObservers &&
-      context->scheduledProcesses[selectedIndex].suspendKind ==
-          TALOS_RT_SUSPEND_OBSERVER) {
+  if (selectedResuming && owesComputedWaitEvaluation(context, selectedIndex)) {
     bool waits = false;
-    {
-      ContextMutexLock lock(context);
-      if (context->activeNativeProcess)
-        return TALOS_RT_INVALID_LIFECYCLE;
-      uint64_t token = context->scheduledProcesses[selectedIndex].token;
-      ComputedWaitRetest retest;
-      if (talos_rt_status status =
-              talos_rt_retest_native_computed_wait_unlocked(context, token,
-                                                            retest);
-          status != TALOS_RT_OK)
-        return context->schedulerStatus = status;
-      // The evaluation may have started, ended or compacted processes.
-      auto indexed = context->scheduledProcessIndices.find(token);
-      ScheduledProcess *scheduled =
-          indexed != context->scheduledProcessIndices.end() &&
-                  indexed->second < context->scheduledProcesses.size() &&
-                  context->scheduledProcesses[indexed->second].token == token
-              ? &context->scheduledProcesses[indexed->second]
-              : nullptr;
-      if (retest == ComputedWaitRetest::Wait ||
-          retest == ComputedWaitRetest::Moved) {
-        // It waits on, or a disable moved or ended it (9.6.2): the scheduler
-        // takes it from there.
-        if (scheduled)
-          readmitNativeCandidate(*scheduled, indexed->second, wasCached);
-        waits = true;
-      } else {
-        killedWaiting = retest == ComputedWaitRetest::Killed;
-        // A disable before the kill may have resumed it in a caller's
-        // instance (9.6.2); that instance ends.
-        if (!scheduled || !scheduled->instance ||
-            (!killedWaiting && scheduled->instance != selected))
-          return TALOS_RT_INVALID_LIFECYCLE;
-        selectedIndex = indexed->second;
-        selected = scheduled->instance;
-      }
-    }
-    if (waits)
-      return recordSlotProgress(context);
+    if (talos_rt_status status =
+            evaluateSelectedWait(context, selected, selectedIndex, wasCached,
+                                 readmitNativeCandidate, waits, killedWaiting);
+        status != TALOS_RT_OK || waits)
+      return status;
   }
   {
     ContextMutexLock lock(context);
@@ -9520,11 +9554,12 @@ static talos_rt_status executeSelectedDescriptor(
     context->activeWaitOrderFailed =
         selectedResuming &&
         takeWaitFailure(context->scheduledProcesses[selectedIndex]);
-    if (selectedResuming &&
-        talos_rt_resume_flushes_deferred_reports(
-            context->scheduledProcesses[selectedIndex].suspendKind))
-      talos_rt_flush_deferred_immediate_reports_unlocked(
-          context, context->activeLogicalProcessToken);
+    if (selectedResuming)
+      talos_rt_flush_deferred_reports_at_resume(
+          context, context->activeLogicalProcessToken,
+          context->scheduledProcesses[selectedIndex].suspendKind, [&] {
+            return currentWait(context->scheduledProcesses[selectedIndex]);
+          });
     context->activeControls =
         std::move(context->scheduledProcesses[selectedIndex].controls);
   }

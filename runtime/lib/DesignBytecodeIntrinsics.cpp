@@ -4840,6 +4840,11 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     }
     return sentinel(0, talos_rt_v1_deferred_enqueue(context, *siteID));
   }
+  case TALOS_RT_INTRINSIC_V1_DEFERRED_FLUSH:
+    if (!context)
+      return TALOS_RT_INVALID_ARGUMENT;
+    talos_rt_v1_deferred_flush(context);
+    return TALOS_RT_OK;
   case TALOS_RT_INTRINSIC_V1_DEFERRED_MATURE: {
     if (!context)
       return TALOS_RT_INVALID_ARGUMENT;

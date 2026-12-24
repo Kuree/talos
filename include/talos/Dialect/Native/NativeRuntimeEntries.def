@@ -616,6 +616,8 @@ TALOS_NATIVE_RUNTIME(CovergroupSetTypeStringOption,
                      SIG(I32, Ptr, I64, I64, I32, I64), None)
 TALOS_NATIVE_RUNTIME(CovergroupTypeQuery, talos_rt_v1_covergroup_type_query,
                      SIG(I32, Ptr, I64, I64, Ptr, Ptr, Ptr), None)
+TALOS_NATIVE_RUNTIME(DeferredFlush, talos_rt_v1_deferred_flush, SIG(V, Ptr),
+                     None)
 TALOS_NATIVE_RUNTIME(DeferredMature, talos_rt_v1_deferred_mature,
                      SIG(I32, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(DeferredOnce, talos_rt_v1_deferred_once,

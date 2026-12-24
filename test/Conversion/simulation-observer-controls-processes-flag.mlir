@@ -5,7 +5,8 @@
 // calling a function that kills one, carries
 // TALOS_RT_OBSERVER_CONTROLS_PROCESSES (16): its computed waiter evaluates it
 // as itself rather than inside the publication of a write. An observer that
-// only reads state does not.
+// only reads state does not. One marked `simulation.observer_reads_only`
+// carries TALOS_RT_OBSERVER_READS_ONLY (32).
 
 module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llvm.target_triple = "aarch64-unknown-linux-gnu"} {
   simulation.design @d {
@@ -32,7 +33,7 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
     }
     simulation.func private @reads(%ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %go: !simulation.ref<!simulation.logic<1>> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64})
-        -> !simulation.logic<1> <{code_unit_id = 3 : i64, domain = 0 : i32, entry_kind = 14 : i32, home_region = 2 : i32}> attributes {schedule.observer_four_state = true, schedule.observer_width = 1 : i32, simulation.observer_result = 1 : i32} {
+        -> !simulation.logic<1> <{code_unit_id = 3 : i64, domain = 0 : i32, entry_kind = 14 : i32, home_region = 2 : i32}> attributes {schedule.observer_four_state = true, schedule.observer_width = 1 : i32, simulation.observer_reads_only, simulation.observer_result = 1 : i32} {
       %v = simulation.ref.load %go : !simulation.ref<!simulation.logic<1>> -> !simulation.logic<1>
       simulation.return %v : !simulation.logic<1>
     }
@@ -46,5 +47,5 @@ module attributes {llvm.data_layout = "e-p:64:64-i64:64-i32:32-i16:16-i8:8", llv
 // CHECK-NEXT: llvm.insertvalue {{.*}}[4]
 // CHECK: llvm.mlir.constant(3 : i64)
 // CHECK: llvm.insertvalue {{.*}}[3]
-// CHECK-NEXT: llvm.mlir.constant(1 : i32)
+// CHECK-NEXT: llvm.mlir.constant(33 : i32)
 // CHECK-NEXT: llvm.insertvalue {{.*}}[4]

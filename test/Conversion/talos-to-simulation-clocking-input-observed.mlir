@@ -32,11 +32,13 @@
 // CHECK: simulation.suspend.change %[[IMPLICIT_SAMPLE]] to
 // CHECK: simulation.assert.clocked_sample_read %{{.*}} id [[VALUE_SITE]]
 
-// A clocking input is not addressable storage, so wait observes it.
+// wait tests the sampled value and waits for a change of the same storage.
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK-SAME: %[[WAIT_SAMPLE:arg[0-9]+]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = [[FLAG]] : i64}
-// CHECK: simulation.observer.bind @{{.*}} values({{%arg[0-9]+, %arg[0-9]+}}, %[[WAIT_SAMPLE]], %[[WAIT_SAMPLE]] : {{.*}}) captures 3
-// CHECK: simulation.suspend.observe
+// CHECK: ^[[TEST:bb[0-9]+]]:
+// CHECK-NEXT: %[[FLAG_SAMPLE:.*]] = simulation.assert.clocked_sample_read
+// CHECK-NEXT: cf.cond_br %[[FLAG_SAMPLE]], ^{{bb[0-9]+}}, ^{{bb[0-9]+}}
+// CHECK: simulation.suspend.change %[[WAIT_SAMPLE]] to ^[[TEST]] {{.*}}schedule.condition_wait
 
 // CHECK-LABEL: simulation.func private @unit_3.$clocking_input.
 // CHECK: simulation.assert.clocked_sample_update

@@ -46,7 +46,7 @@
 // INTERFACE-DAG: %[[B:.*]] = simulation.context.storage %arg0[1] : !simulation.ref<i1>
 // INTERFACE-DAG: %[[A:.*]] = simulation.context.storage %arg0[0] : !simulation.ref<i1>
 // INTERFACE: %[[WAIT:.*]] = simulation.observer.bind @observer_{{[0-9_]+}} values(%arg1, %arg1, %[[A]], %[[B]] :
-// INTERFACE-NOT: simulation.suspend.level
+// INTERFACE-NOT: simulation.suspend.change
 // INTERFACE: simulation.suspend.observe %[[WAIT]]
 // INTERFACE-LABEL: simulation.func private @unit_3(
 // INTERFACE-DAG: %[[B:.*]] = simulation.context.storage %arg0[1] : !simulation.ref<i1>
@@ -56,7 +56,7 @@
 // INTERFACE: simulation.suspend.observe %[[EVENT]], %{{.*}}, %arg1 conditions 0 edges [1]
 // INTERFACE-LABEL: simulation.func private @unit_4(
 // INTERFACE-NOT: simulation.observer.bind
-// INTERFACE: simulation.suspend.level
+// INTERFACE: simulation.suspend.change {{.*}}schedule.condition_wait
 
 // CLASS-LABEL: simulation.func private @unit_0(
 // CLASS: %[[READY:.*]] = simulation.managed.watch field

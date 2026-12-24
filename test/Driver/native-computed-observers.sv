@@ -86,8 +86,10 @@ module native_computed_observers;
     wait_left = 1;
     wait_right = 1;
     wait_right = 0;
+    #0.5;
+    wait_right = 1;
 
-    #1;
+    #0.5;
     index = 1;
     values[0] = 1;
     values[1] = 1;
@@ -156,8 +158,10 @@ module native_computed_observers;
   end
 
   initial begin
+    // IEEE 1800-2023 9.4.3: the process tests the condition when it runs, so a
+    // pulse that ends before is not seen.
     wait (wait_left && wait_right);
-    $display("computed-wait=%0d", wait_right);
+    $display("computed-wait=%0d at %0t", wait_right, $realtime);
   end
 
   initial begin
@@ -234,7 +238,7 @@ endmodule
 
 // CHECK: observer-eval=0
 // CHECK-NEXT: ordered-eval=0
-// CHECK-NEXT: computed-wait=0
+// CHECK-NEXT: computed-wait=1 at 1500
 // CHECK-NEXT: dynamic-selection=1:1
 // CHECK-NEXT: computed-iff=1
 // CHECK-NEXT: mixed-list=0:1

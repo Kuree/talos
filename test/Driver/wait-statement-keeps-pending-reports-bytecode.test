@@ -1,0 +1,5 @@
+// RUN: talos --execution-tier=bytecode %S/wait-statement-keeps-pending-reports.sv -o %t
+// RUN: %t | FileCheck %S/wait-statement-keeps-pending-reports.sv --implicit-check-not=discarded
+
+// The bytecode tier of wait-statement-keeps-pending-reports.sv: a test of a
+// condition that stays false is no flush point (IEEE 1800-2023 16.4.2).

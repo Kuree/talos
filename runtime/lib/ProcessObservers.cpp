@@ -284,7 +284,7 @@ bool evaluateNativeObserver(talos_rt_context *context, uint64_t processToken,
 // owes: it still waits, and a publication may still resume it.
 bool owesComputedEvaluation(talos_rt_context *context,
                             ScheduledProcess &process) {
-  if (!context->processControllingObservers)
+  if (!context->waitersEvaluateObservers)
     return false;
   talos_rt_computed_wait_record_v1 *wait = computedWait(process);
   return wait && computedWaitOwesEvaluation(*wait);
@@ -451,7 +451,7 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
       postponed ? context->postponedObserverWaiters : tokens;
   // A $monitor's argument observer that may control a process is impure, so
   // it never waits for the postponed pass (21.2.3).
-  const bool deferring = context->processControllingObservers && !postponed;
+  const bool deferring = context->waitersEvaluateObservers && !postponed;
   // Every signal publication calls this; most find nothing to evaluate.
   if (tokenList.empty())
     return true;
@@ -553,12 +553,17 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
       if (process->signalLatch)
         process->signalLatch->affected = false;
     }
-    // IEEE 1800-2023 4.5, 9.4.3: an observer that may control a process is
-    // evaluated by the waiter when it runs. Record the evaluation it owes.
-    auto deferred = [&](uint32_t observer) {
-      return deferring &&
-             observerControlsProcesses(process->instance->descriptor->execution,
-                                       observers[observer].code_unit_id);
+    // IEEE 1800-2023 4.5, 9.4.3: a condition of a wait statement that writes
+    // nothing (testsConditionWhenRun), and an
+    // observer that may control a process, is evaluated by the waiter when it
+    // runs. Record the evaluation it owes.
+    auto deferred = [&](uint32_t clauseIndex, uint32_t observer) {
+      return deferring && (testsConditionWhenRun(
+                               process->instance->descriptor->execution,
+                               clauses[clauseIndex], observers[observer]) ||
+                           observerControlsProcesses(
+                               process->instance->descriptor->execution,
+                               observers[observer].code_unit_id));
     };
     // IEEE 1800-2023 9.4.2: the write comes from an evaluation of the
     // waiter's own clause. It is no occurrence; the other clauses it reaches
@@ -569,7 +574,7 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
       for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
            ++clauseIndex)
         if (primaryAffected(clauses[clauseIndex].primary_observer) &&
-            !deferred(clauses[clauseIndex].primary_observer) &&
+            !deferred(clauseIndex, clauses[clauseIndex].primary_observer) &&
             !isEvaluatingComputedClause(context, logical, clauseIndex)) {
           clauses[clauseIndex].flags |= kComputedClauseStale;
           ++context->computedStaleMarks;
@@ -602,7 +607,7 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
         continue;
       bool eventTriggered =
           dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT;
-      if (deferred(clause.primary_observer)) {
+      if (deferred(clauseIndex, clause.primary_observer)) {
         owe(clauseIndex, kComputedClauseOwesPrimary |
                              (eventTriggered ? kComputedClauseOwesEvent : 0));
         continue;
@@ -628,7 +633,7 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
       if (!occurrence)
         continue;
       if (clause.condition_observer != TALOS_RT_OBSERVER_CONDITION_NONE) {
-        if (deferred(clause.condition_observer)) {
+        if (deferred(clauseIndex, clause.condition_observer)) {
           owe(clauseIndex, kComputedClauseOwesCondition);
           continue;
         }
@@ -1071,6 +1076,13 @@ bool talos_rt_resensitize_native_computed_wait_unlocked(
     process->signalLatch->armed = true;
   }
   forgetOwedEvaluations(*wait);
+  // It tests the condition of its wait statement when it runs (9.4.3, 9.7).
+  if (testsConditionWhenRun(process->instance->descriptor->execution, *wait)) {
+    computedWaitClauses(*wait)[0].flags |= kComputedClauseOwesPrimary;
+    process->signalTriggered = true;
+    context->prioritySignalPending |= process->prioritySignal;
+    return true;
+  }
   if (talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait))
     for (uint32_t index = 0; index != wait->clause_count; ++index)
       clauses[index].flags |= kComputedClauseStale;
@@ -1168,6 +1180,9 @@ talos_rt_status talos_rt_retest_native_computed_wait_unlocked(
       occurrence = computedClauseOccurs(
           *descriptor, *wait, primary, clause, value, unknown,
           (owed & kComputedClauseOwesEvent) != 0, /*postponed=*/false);
+      if (testsConditionWhenRun(process->instance->descriptor->execution,
+                                clause, primary))
+        occurrence = computedConditionHolds(value, unknown);
       if (context->computedStaleMarks != staleMarks)
         computedWaitClauses(*wait)[clauseIndex].flags &= ~kComputedClauseStale;
     }

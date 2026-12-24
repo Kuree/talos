@@ -39,12 +39,18 @@ module {
   }
 }
 
-// CHECK: simulation.code_unit.decl {{[0-9]+}} in 1 observer
-// CHECK: simulation.observer.bind @observer_{{[0-9]+}}_{{[0-9]+}}
-// CHECK-SAME: captures 2 : !simulation.observer<i1>
-// CHECK: simulation.suspend.observe
-// CHECK-SAME: conditions 0 edges [0] indices [-1]
-// CHECK: simulation.func private @observer_
-// CHECK-SAME: -> i1
-// CHECK-SAME: entry_kind = 14
+// IEEE 1800-2023 9.4, 9.4.3: the process tests `left && right` itself, waits
+// for a change of either signal and tests the condition again when it runs.
+// CHECK-LABEL: simulation.func private @unit_0(
+// CHECK-SAME: %[[LEFT:arg[0-9]+]]: !simulation.ref<!simulation.logic<1>>
+// CHECK-SAME: %[[RIGHT:arg[0-9]+]]: !simulation.ref<!simulation.logic<1>>
+// CHECK: cf.br ^[[TEST:bb[0-9]+]]
+// CHECK: ^[[TEST]]:
+// CHECK-NEXT: simulation.ref.load %[[LEFT]]
+// CHECK: simulation.suspend.any %[[LEFT]], %[[RIGHT]] edges [0, 0] to ^[[TEST]]
+// CHECK-SAME: schedule.condition_wait, schedule.procedural_event_wait
+// CHECK: simulation.ref.load %[[RIGHT]]
+// CHECK: %[[TRUE:.*]] = simulation.logic.is_true
+// CHECK-NEXT: cf.cond_br %[[TRUE]], ^bb{{[0-9]+}}, ^bb{{[0-9]+}}
+// CHECK-NOT: simulation.suspend.observe
 // CHECK-NOT: talos.sv.

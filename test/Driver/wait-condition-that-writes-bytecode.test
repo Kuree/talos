@@ -1,0 +1,2 @@
+// RUN: talos -O0 --execution-tier=bytecode %S/wait-condition-that-writes.sv -o %t
+// RUN: %t | FileCheck %S/wait-condition-that-writes.sv

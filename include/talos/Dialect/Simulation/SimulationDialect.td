@@ -311,6 +311,13 @@ def TalosSimulationDialect : Dialect {
     // A unique, unique0 or priority check in a subroutine that $strobe or
     // $monitor arguments call, whose violation is reported when detected.
     "::mlir::UnitAttr":$immediate_violation_report,
+    // On the observer of a wait statement's condition that writes nothing,
+    // whatever it calls, and controls no process: the process evaluates it when
+    // it runs.
+    "::mlir::UnitAttr":$observer_reads_only,
+    // A wait statement in a design with deferred reports: its end flushes the
+    // ones on the queue of its process (IEEE 1800-2023 16.4.2).
+    "::mlir::UnitAttr":$flushes_deferred_reports,
     "::mlir::UnitAttr":$deferred_evaluator,
     "::mlir::BoolAttr":$deferred_result,
     "::mlir::UnitAttr":$empty_antecedent_nonoverlap,

@@ -374,6 +374,9 @@ using DeferredEpochStorage =
     TalosSimulationDialect::DeferredEpochStorageAttrHelper;
 using ImmediateViolationReport =
     TalosSimulationDialect::ImmediateViolationReportAttrHelper;
+using ObserverReadsOnly = TalosSimulationDialect::ObserverReadsOnlyAttrHelper;
+using FlushesDeferredReports =
+    TalosSimulationDialect::FlushesDeferredReportsAttrHelper;
 using DeferredEvaluator = TalosSimulationDialect::DeferredEvaluatorAttrHelper;
 using DeferredResult = TalosSimulationDialect::DeferredResultAttrHelper;
 using EmptyAntecedentNonoverlap =

@@ -29,6 +29,7 @@ module attributes {
       %escape = simulation.control.escape_pending
       %static = simulation.static.once 11
       %deferred = simulation.assert.deferred_once 13
+      simulation.assert.deferred_flush
       simulation.monitor.register %child
       simulation.monitor.control true
       %current = simulation.monitor.current
@@ -74,6 +75,7 @@ module attributes {
 // NATIVE: llvm.call @talos_rt_v1_control_escape_pending
 // NATIVE: llvm.call @talos_rt_v1_static_once
 // NATIVE: llvm.call @talos_rt_v1_deferred_once
+// NATIVE: llvm.call @talos_rt_v1_deferred_flush(%{{.*}}) : (!llvm.ptr) -> ()
 // NATIVE: llvm.call @talos_rt_v1_monitor_register_logical
 // NATIVE: llvm.call @talos_rt_v1_monitor_control
 // NATIVE: llvm.call @talos_rt_v1_monitor_current
@@ -96,3 +98,4 @@ module attributes {
 // BYTECODE-NEXT: intrinsic {{[0-9]+}}: id=0x00010208 inputs=0 outputs=0 flags=3221225481{{$}}
 // BYTECODE: intrinsic {{[0-9]+}}: id=0x0001023a inputs=0 outputs=1 flags=0
 // BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010239 inputs={{\[[0-9]+\]}} outputs=[]
+// BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010263 inputs=[] outputs=[]

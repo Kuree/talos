@@ -7880,7 +7880,10 @@ Value UnitLowering::armDeferredAssertionEpoch(OpBuilder &builder,
 /// before it does not mature. A delay, a join, and a blocking task call do
 /// not flush the queue.
 LogicalResult UnitLowering::materializeProceduralAssertionFlushPoints() {
-  if (!proceduralAssertionEpoch && !deferredAssertionEpoch)
+  if (!proceduralAssertionEpoch && !deferredAssertionEpoch &&
+      llvm::none_of(conditionTests, [](const ConditionTest &test) {
+        return test.flushesQueue;
+      }))
     return success();
   auto emitFlush = [&](OpBuilder &flushBuilder, Location location,
                        Value queue) {
@@ -7950,6 +7953,45 @@ LogicalResult UnitLowering::materializeProceduralAssertionFlushPoints() {
     cf::BranchOp::create(flushBuilder, location, target, flush->getArguments());
     terminator->setSuccessor(flush, successor);
   };
+  // IEEE 1800-2023 9.4.3, 16.4.2: a wait statement stays blocked until its
+  // condition is true, so a test that fails has resumed nothing, and neither
+  // has the first test, before any suspension.
+  for (const ConditionTest &wait : conditionTests) {
+    nonFlushingSuspensions.insert(wait.suspension);
+    if (!proceduralAssertionEpoch && !deferredAssertionEpoch &&
+        !wait.flushesQueue)
+      continue;
+    Block *test = wait.suspension->getSuccessor(0);
+    Location location = wait.suspension->getLoc();
+    Value suspended = test->addArgument(builder.getI1Type(), location);
+    SmallVector<BlockOperand *> edges;
+    for (BlockOperand &edge : test->getUses())
+      edges.push_back(&edge);
+    for (BlockOperand *edge : edges) {
+      Operation *source = edge->getOwner();
+      OpBuilder edgeBuilder(source);
+      cast<BranchOpInterface>(source)
+          .getSuccessorOperands(edge->getOperandNumber())
+          .append(arith::ConstantOp::create(
+                      edgeBuilder, location,
+                      edgeBuilder.getBoolAttr(source == wait.suspension))
+                      .getResult());
+    }
+    Block *ended = new Block, *resumed = new Block;
+    Block *body = wait.decision->getSuccessor(0);
+    for (Block *block : {ended, resumed})
+      function.getBody().getBlocks().insert(body->getIterator(), block);
+    OpBuilder endBuilder = OpBuilder::atBlockEnd(ended);
+    cf::CondBranchOp::create(endBuilder, location, suspended, resumed,
+                             ValueRange{}, body, ValueRange{});
+    endBuilder.setInsertionPointToEnd(resumed);
+    if (wait.flushesQueue)
+      sim::SimDeferredFlushOp::create(endBuilder, location);
+    auto resume = cf::BranchOp::create(endBuilder, location, body);
+    wait.decision->setSuccessor(ended, 0);
+    if (proceduralAssertionEpoch || deferredAssertionEpoch)
+      flushEdge(resume, 0, static_cast<bool>(proceduralAssertionEpoch));
+  }
   SmallVector<std::pair<Operation *, bool>> resumptions;
   function.walk([&](Operation *operation) {
     if (nonFlushingSuspensions.contains(operation))

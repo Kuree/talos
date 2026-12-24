@@ -1558,10 +1558,10 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
     context->activeProgramOwner = scheduled.programOwner;
     context->activeLogicalProcessParent = scheduled.parent;
     context->activeWaitOrderFailed = resuming && takeWaitFailure(scheduled);
-    if (resuming &&
-        talos_rt_resume_flushes_deferred_reports(scheduled.suspendKind))
-      talos_rt_flush_deferred_immediate_reports_unlocked(
-          context, context->activeLogicalProcessToken);
+    if (resuming)
+      talos_rt_flush_deferred_reports_at_resume(
+          context, context->activeLogicalProcessToken, scheduled.suspendKind,
+          [&] { return currentWait(scheduled); });
     context->activeControls = std::move(scheduled.controls);
   }
 

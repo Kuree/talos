@@ -99,7 +99,8 @@ bool validObserverInventory(const talos_rt_execution_descriptor_v1 &execution) {
         (observer.flags &
          ~(TALOS_RT_OBSERVER_FOUR_STATE | TALOS_RT_OBSERVER_REAL32 |
            TALOS_RT_OBSERVER_REAL64 | TALOS_RT_OBSERVER_IMPURE |
-           TALOS_RT_OBSERVER_CONTROLS_PROCESSES)) != 0 ||
+           TALOS_RT_OBSERVER_CONTROLS_PROCESSES |
+           TALOS_RT_OBSERVER_READS_ONLY)) != 0 ||
         ((observer.flags & TALOS_RT_OBSERVER_REAL32) != 0 &&
          (observer.result_width != 32 ||
           (observer.flags &
@@ -1101,6 +1102,17 @@ extern "C" uint64_t talos_rt_v1_deferred_enqueue(talos_rt_context *context,
   return talos_rt_v1_deferred_enqueue_for_assertion(context, siteID, 0);
 }
 
+extern "C" void talos_rt_v1_deferred_flush(talos_rt_context *context) {
+  if (!context)
+    return;
+  TALOS_RT_TRY {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    talos_rt_flush_deferred_immediate_reports_unlocked(
+        context, context->activeLogicalProcessToken);
+  }
+  TALOS_RT_CATCH_ALL { context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY; }
+}
+
 extern "C" uint32_t talos_rt_v1_deferred_mature(talos_rt_context *context,
                                                 uint64_t ticket) {
   if (!context || ticket == 0)
@@ -1520,7 +1532,7 @@ createContextForDesign(const talos_rt_execution_descriptor_v1 *execution,
     context->execution = execution;
     for (uint64_t index = 0; execution && index != execution->observer_count;
          ++index)
-      context->processControllingObservers |=
+      context->waitersEvaluateObservers |=
           (execution->observers[index].flags &
            TALOS_RT_OBSERVER_CONTROLS_PROCESSES) != 0;
     if (execution && (execution->flags & TALOS_RT_EXECUTION_PREPONED_SNAPSHOT))

@@ -17,6 +17,10 @@ validateTableProcess(const talos_rt_process_descriptor_v1 &descriptor);
 
 constexpr uint64_t kWaitHeaderSize = sizeof(talos_rt_wait_record_v1);
 constexpr uint64_t kWaitEntrySize = sizeof(talos_rt_wait_entry_v1);
+/// The flags of a change or edge wait that any event of its entries wakes. A
+/// wait statement's process tests the condition itself (IEEE 1800-2023 9.4.3).
+constexpr uint32_t kPlainSignalWaitFlags =
+    TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF | TALOS_RT_WAIT_CONDITION;
 
 bool addOverflow(uint64_t lhs, uint64_t rhs, uint64_t &result);
 bool alignUp(uint64_t value, uint64_t alignment, uint64_t &result);

@@ -5320,6 +5320,22 @@ def SimDeferredEnqueueOp : SimOp<"assert.deferred_enqueue", [
   let hasVerifier = 1;
 }
 
+def SimDeferredFlushOp : SimOp<"assert.deferred_flush", [
+    MemoryEffects<[MemRead<SimSchedulerResource>,
+                   MemWrite<SimSchedulerResource>,
+                   MemRead<SimProcessResource>]>
+  ]> {
+  let summary = "discard the pending deferred reports of the running process";
+  let description = [{
+    A process that waits in a wait statement tests the condition itself each
+    time it runs. Only the program knows whether the wait has ended, which is
+    a deferred assertion flush point (IEEE 1800-2023 16.4.2). The runtime
+    flushes at every other resumption. A generated activation has no process
+    queue; its reports carry a flush epoch.
+  }];
+  let assemblyFormat = "attr-dict";
+}
+
 def SimDeferredMatureOp : SimOp<"assert.deferred_mature", [
     MemoryEffects<[MemRead<SimSchedulerResource>,
                    MemWrite<SimSchedulerResource>]>

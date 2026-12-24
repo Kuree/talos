@@ -303,7 +303,7 @@ bool resampleStaleClauses(talos_rt_context *context, uint64_t taskID,
 // owes: it still waits, and a publication may still resume it.
 bool owesComputedEvaluation(talos_rt_context *context,
                             ScheduledDesignTask &task) {
-  if (!context->processControllingObservers)
+  if (!context->waitersEvaluateObservers)
     return false;
   talos_rt_computed_wait_record_v1 *wait = currentComputedWait(task);
   return wait && computedWaitOwesEvaluation(*wait);
@@ -379,6 +379,13 @@ bool talos_rt_resensitize_design_computed_wait_unlocked(
     task->signalLatch->armed = true;
   }
   forgetOwedEvaluations(*wait);
+  // It tests the condition of its wait statement when it runs (9.4.3, 9.7).
+  if (testsConditionWhenRun(context->execution, *wait)) {
+    computedWaitClauses(*wait)[0].flags |= kComputedClauseOwesPrimary;
+    task->signalTriggered = true;
+    context->prioritySignalPending |= task->prioritySignal;
+    return true;
+  }
   if (talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait))
     for (uint32_t index = 0; index != wait->clause_count; ++index)
       clauses[index].flags |= kComputedClauseStale;
@@ -472,6 +479,8 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
       occurrence = computedClauseOccurs(
           *descriptor, *wait, primary, clause, value, unknown,
           (owed & kComputedClauseOwesEvent) != 0, /*postponed=*/false);
+      if (testsConditionWhenRun(context->execution, clause, primary))
+        occurrence = computedConditionHolds(value, unknown);
       if (context->computedStaleMarks != staleMarks)
         computedWaitClauses(*wait)[clauseIndex].flags &= ~kComputedClauseStale;
     }
@@ -561,7 +570,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
         taskIDs.push_back(task.id);
   }
   bool valueChangesPending = false;
-  const bool deferring = context->processControllingObservers;
+  const bool deferring = context->waitersEvaluateObservers;
   for (uint64_t taskID : taskIDs) {
     // Zero is an observer-fence marker, never a design task. VPI captures
     // during the subscription walk; clients run only after every native and
@@ -634,12 +643,16 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       if (task->signalLatch)
         task->signalLatch->affected = false;
     }
-    // IEEE 1800-2023 4.5, 9.4.3: an observer that may control a process is
-    // evaluated by the waiter when it runs. Record the evaluation it owes.
-    auto deferred = [&](uint32_t observer) {
+    // IEEE 1800-2023 4.5, 9.4.3: a condition of a wait statement that writes
+    // nothing (testsConditionWhenRun), and an
+    // observer that may control a process, is evaluated by the waiter when it
+    // runs. Record the evaluation it owes.
+    auto deferred = [&](uint32_t clauseIndex, uint32_t observer) {
       return deferring &&
-             observerControlsProcesses(context->execution,
-                                       observers[observer].code_unit_id);
+             (testsConditionWhenRun(context->execution, clauses[clauseIndex],
+                                    observers[observer]) ||
+              observerControlsProcesses(context->execution,
+                                        observers[observer].code_unit_id));
     };
     // IEEE 1800-2023 9.4.2: the write comes from an evaluation of the
     // waiter's own clause. It is no occurrence; the other clauses it reaches
@@ -650,7 +663,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       for (uint32_t clauseIndex = 0; clauseIndex != wait->clause_count;
            ++clauseIndex)
         if (primaryAffected(clauses[clauseIndex].primary_observer) &&
-            !deferred(clauses[clauseIndex].primary_observer) &&
+            !deferred(clauseIndex, clauses[clauseIndex].primary_observer) &&
             !isEvaluatingComputedClause(context, taskID, clauseIndex)) {
           clauses[clauseIndex].flags |= kComputedClauseStale;
           ++context->computedStaleMarks;
@@ -683,7 +696,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
         continue;
       bool eventTriggered =
           dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT;
-      if (deferred(clause.primary_observer)) {
+      if (deferred(clauseIndex, clause.primary_observer)) {
         owe(clauseIndex, kComputedClauseOwesPrimary |
                              (eventTriggered ? kComputedClauseOwesEvent : 0));
         continue;
@@ -710,7 +723,7 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       if (!occurrence)
         continue;
       if (clause.condition_observer != TALOS_RT_OBSERVER_CONDITION_NONE) {
-        if (deferred(clause.condition_observer)) {
+        if (deferred(clauseIndex, clause.condition_observer)) {
           owe(clauseIndex, kComputedClauseOwesCondition);
           continue;
         }

@@ -9,20 +9,17 @@
 // IEEE 1800-2023 9.4.3: a wait blocks until its condition becomes true.
 // Automatic task items cannot be accessed by hierarchical references
 // (13.3.1), so a wait whose condition reads automatics that only its own
-// suspended process writes takes their values when it begins (observer
-// value captures). A local a forked child may write keeps its reference.
+// suspended process writes does not watch them, and an observer takes their
+// values (observer value captures). A local a forked child may write keeps its
+// reference.
 
-// Storage, the automatic's value, and the storage dependency; the shared
-// local stays a reference capture and a dependency.
-// SIM-DAG: : !simulation.ref<i1>, i1, !simulation.ref<i1>) captures 2
-// SIM-DAG: : !simulation.ref<i8>, i8, !simulation.ref<i8>) captures 2
-// SIM-DAG: : !simulation.ref<i64>, i64, !simulation.ref<i64>) captures 2
+// A wait that tests its condition in place watches the design's variable
+// alone; the shared local stays watched.
+// SIM-DAG: simulation.suspend.any %{{[^,]+}}{{.*}} edges [0] to {{.*}}schedule.condition_wait{{.*}} : !simulation.ref<i1>
+// SIM-DAG: simulation.suspend.any %{{[^,]+}}{{.*}} edges [0] to {{.*}}schedule.condition_wait{{.*}} : !simulation.ref<i64>
+// SIM-DAG: simulation.suspend.any %{{[^,]+}}, %{{[^,]+}}{{.*}} edges [0, 0] to {{.*}}schedule.condition_wait{{.*}} : !simulation.ref<i32>, !simulation.ref<i32>
+// The observer of an iff condition takes the automatic's value.
 // SIM-DAG: : !simulation.ref<i32>, i32, !simulation.ref<i32>) captures 2
-// SIM-DAG: : !simulation.ref<i32>, !simulation.ref<i32>, !simulation.ref<i32>, !simulation.ref<i32>) captures 2
-// SIM-DAG: : !simulation.ref<i8>, i8, !simulation.ref<i8>) captures 2
-// A condition on automatics alone keeps no dependency.
-// SIM-DAG: values(%{{[^:]+}} : i32) captures 1
-// SIM-DAG: values(%{{[^:]+}} : i32) captures 1
 
 // CHECK: ready 3 at 0
 // CHECK: flag 1 at 1

@@ -458,9 +458,10 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
     valid = wait->flags == 0 && wait->count == 0 && wait->auxiliary == 0;
     break;
   case TALOS_RT_SUSPEND_CHANGE:
-    valid = (behaviorFlags == 0 || behaviorFlags == TALOS_RT_WAIT_LEVEL_TRUE) &&
-            (!suppressSelf || behaviorFlags == 0) &&
-            (wait->flags & ~(TALOS_RT_WAIT_LEVEL_TRUE | suppressSelf)) == 0 &&
+    valid = (behaviorFlags == 0 || behaviorFlags == TALOS_RT_WAIT_LEVEL_TRUE ||
+             behaviorFlags == TALOS_RT_WAIT_CONDITION) &&
+            (!suppressSelf || behaviorFlags != TALOS_RT_WAIT_LEVEL_TRUE) &&
+            (wait->flags & ~(behaviorFlags | suppressSelf)) == 0 &&
             wait->count == 1 && wait->payload == 0 && wait->auxiliary == 0 &&
             entriesMatch(true, TALOS_RT_WAIT_EDGE_CHANGE, true);
     break;
@@ -512,7 +513,7 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
               validSignalHandle(entries[0].stable_id) &&
               validSignalHandle(entries[1].stable_id);
     else
-      valid = behaviorFlags == 0 && (wait->flags & ~suppressSelf) == 0 &&
+      valid = (wait->flags & ~(TALOS_RT_WAIT_CONDITION | suppressSelf)) == 0 &&
               wait->count != 0 && wait->payload == 0 && wait->auxiliary == 0 &&
               entriesMatch(true, TALOS_RT_WAIT_EDGE_NONE, true);
     break;

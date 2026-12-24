@@ -34,10 +34,14 @@ module native_computed_observer_activations;
         left = 1;
         right = 1;
         right = 0;
+        #0.5;
+        right = 1;
       end
     join_none
+    // IEEE 1800-2023 9.4.3: the process tests the condition when it runs, so
+    // a pulse that ends before is not seen.
     wait (left && right);
-    $display("automatic-captures=%0d", right);
+    $display("automatic-captures=%0d at %0t", right, $realtime);
     wait fork;
   endtask
 
@@ -57,11 +61,13 @@ module native_computed_observer_activations;
     ref_left = 1;
     ref_right = 1;
     ref_right = 0;
+    #0.5;
+    ref_right = 1;
   end
 
   initial begin
     observe_refs(ref_left, ref_right, ref_result);
-    $display("ref-captures=%0d:%0d", ref_result, ref_right);
+    $display("ref-captures=%0d:%0d at %0t", ref_result, ref_right, $realtime);
   end
 
   initial begin
@@ -95,8 +101,8 @@ module native_computed_observer_activations;
   end
 endmodule
 
-// CHECK: ref-captures=42:0
-// CHECK-NEXT: automatic-captures=0
+// CHECK: ref-captures=42:1 at 1500
+// CHECK-NEXT: automatic-captures=1 at 2500
 // CHECK-NEXT: canceled-cleanup
 // CHECK-NEXT: callback-cancellation
 // CHECK-NOT: unexpected

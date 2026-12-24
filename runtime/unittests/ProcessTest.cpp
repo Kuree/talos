@@ -1244,6 +1244,10 @@ struct ClockOccurrenceLifecycleFixture {
 constexpr uint64_t eventOnlyComputedObserverID = 0x7e01;
 constexpr uint64_t eventOnlyComputedDependencyID = 0x7e02;
 unsigned eventOnlyComputedResumeCount;
+unsigned eventOnlyComputedEvaluations;
+uint64_t eventOnlyComputedValue = 1;
+// The clause is the condition of a wait statement.
+bool eventOnlyComputedCondition = false;
 
 struct EventOnlyComputedWait {
   talos_rt_computed_wait_record_v1 wait{};
@@ -1261,7 +1265,8 @@ talos_rt_status eventOnlyComputedEvaluator(talos_rt_context *context,
                                            uint32_t limbCount) {
   if (!context || captureCount != 0 || !value || !unknown || limbCount != 1)
     return TALOS_RT_INVALID_ARGUMENT;
-  value[0] = 1;
+  ++eventOnlyComputedEvaluations;
+  value[0] = eventOnlyComputedValue;
   unknown[0] = 0;
   return TALOS_RT_OK;
 }
@@ -1310,6 +1315,11 @@ eventOnlyComputedExecute(talos_rt_process_instance_v1 *instance) {
                        TALOS_RT_OBSERVER_DEPENDENCY_EVENT, 1};
   record.clause = {0, TALOS_RT_OBSERVER_CONDITION_NONE,
                    TALOS_RT_WAIT_EDGE_POSEDGE, 0};
+  if (eventOnlyComputedCondition)
+    record.clause = {0, TALOS_RT_OBSERVER_CONDITION_NONE,
+                     TALOS_RT_WAIT_EDGE_CHANGE,
+                     TALOS_RT_COMPUTED_CLAUSE_LEVEL_TRUE |
+                         TALOS_RT_COMPUTED_CLAUSE_CONDITION};
   *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,
                        TALOS_RT_SUSPEND_OBSERVER,
                        1,
@@ -8618,6 +8628,123 @@ TEST(Scheduler, EventOnlyComputedWaitUnregistersWhenNativeProcessTerminates) {
   EXPECT_TRUE(nativeStaticSpecializationEnvironmentClean(context));
   EXPECT_TRUE(context->scheduledProcesses.empty());
   talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, ComputedWaitConditionIsTestedWhenTheProcessRuns) {
+  // IEEE 1800-2023 9.4.3: the condition of a wait statement is what the process
+  // finds when it runs. One that was true for a moment before that does not
+  // end the wait, and a process that is resumed (9.7) tests it as well.
+  talos_rt_observer_descriptor_v1 observer{eventOnlyComputedObserverID,
+                                           nullptr,
+                                           0,
+                                           1,
+                                           0,
+                                           TALOS_RT_OBSERVER_NO_BYTECODE,
+                                           eventOnlyComputedEvaluator,
+                                           0};
+  observer.flags |= TALOS_RT_OBSERVER_READS_ONLY;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.observers = &observer;
+  execution.observer_count = 1;
+  for (bool suspended : {false, true}) {
+    SCOPED_TRACE(suspended);
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    EventOnlyComputedFixture fixture(0x7e04);
+    fixture.descriptor.execution = &execution;
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
+        TALOS_RT_OK);
+    eventOnlyComputedResumeCount = 0;
+    eventOnlyComputedCondition = true;
+    eventOnlyComputedValue = 0;
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+    uint64_t token = talos_rt_v1_scheduler_process_token(context, instance);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    eventOnlyComputedEvaluations = 0;
+
+    eventOnlyComputedValue = 1;
+    talos_rt_v1_scheduler_event(context, eventOnlyComputedDependencyID, 0);
+    EXPECT_EQ(eventOnlyComputedEvaluations, 0u);
+    eventOnlyComputedValue = 0;
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_EQ(eventOnlyComputedEvaluations, 1u);
+    EXPECT_EQ(eventOnlyComputedResumeCount, 0u);
+
+    eventOnlyComputedValue = 1;
+    if (suspended) {
+      talos_rt_process_control_disposition disposition{};
+      ASSERT_EQ(talos_rt_v1_process_control(context, token,
+                                            TALOS_RT_PROCESS_CONTROL_SUSPEND,
+                                            &disposition),
+                TALOS_RT_OK);
+      ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+      EXPECT_EQ(eventOnlyComputedResumeCount, 0u);
+      ASSERT_EQ(talos_rt_v1_process_control(context, token,
+                                            TALOS_RT_PROCESS_CONTROL_RESUME,
+                                            &disposition),
+                TALOS_RT_OK);
+    } else {
+      talos_rt_v1_scheduler_event(context, eventOnlyComputedDependencyID, 0);
+    }
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_EQ(eventOnlyComputedResumeCount, 1u);
+    talos_rt_v1_context_destroy(context);
+  }
+  eventOnlyComputedCondition = false;
+  eventOnlyComputedValue = 1;
+}
+
+TEST(Scheduler, ComputedWaitConditionThatWritesIsEvaluatedForEachChange) {
+  // IEEE 1800-2023 9.4.3: an evaluation that may write is made once for each
+  // change that the condition depends on, where the change is made, and not
+  // again when the process runs. A true value then ends the wait.
+  talos_rt_observer_descriptor_v1 observer{eventOnlyComputedObserverID,
+                                           nullptr,
+                                           0,
+                                           1,
+                                           0,
+                                           TALOS_RT_OBSERVER_NO_BYTECODE,
+                                           eventOnlyComputedEvaluator,
+                                           0};
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.observers = &observer;
+  execution.observer_count = 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  EventOnlyComputedFixture fixture(0x7e05);
+  fixture.descriptor.execution = &execution;
+  talos_rt_process_instance_v1 *instance = nullptr;
+  ASSERT_EQ(talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
+            TALOS_RT_OK);
+  eventOnlyComputedResumeCount = 0;
+  eventOnlyComputedCondition = true;
+  eventOnlyComputedValue = 0;
+  ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+
+  eventOnlyComputedEvaluations = 0;
+  talos_rt_v1_scheduler_event(context, eventOnlyComputedDependencyID, 0);
+  EXPECT_EQ(eventOnlyComputedEvaluations, 1u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(eventOnlyComputedEvaluations, 1u);
+  EXPECT_EQ(eventOnlyComputedResumeCount, 0u);
+
+  eventOnlyComputedValue = 1;
+  talos_rt_v1_scheduler_event(context, eventOnlyComputedDependencyID, 0);
+  EXPECT_EQ(eventOnlyComputedEvaluations, 2u);
+  eventOnlyComputedValue = 0;
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(eventOnlyComputedEvaluations, 2u);
+  EXPECT_EQ(eventOnlyComputedResumeCount, 1u);
+  talos_rt_v1_context_destroy(context);
+  eventOnlyComputedCondition = false;
+  eventOnlyComputedValue = 1;
 }
 
 TEST(Scheduler, AOTSpecializationFastFlagRearmsAfterSlowSlot) {

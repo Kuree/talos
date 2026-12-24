@@ -15,7 +15,7 @@ module waiting(input bit clk, input bit go);
   int seen = 0;
   always @(posedge clk) seen <= seen + 1;
   initial begin
-    wait (go);
+    @(posedge clk iff go);
     $display("go at %0d", seen);
   end
 endmodule

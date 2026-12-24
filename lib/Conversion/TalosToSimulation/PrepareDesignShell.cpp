@@ -740,6 +740,7 @@ void DesignPreparation::buildDesignShell() {
   while (!postponedWork.empty())
     addPostponedCallees(postponedWork.pop_back_val());
 
+  bool defersReports = false;
   llvm::DenseMap<Operation *, uint64_t> deferredEpochs;
   semanticRoot.walk([&](Operation *statement) {
     if (invalid)
@@ -768,6 +769,7 @@ void DesignPreparation::buildDesignShell() {
               statement, builder.getUnitAttr());
           return;
         }
+    defersReports = true;
     auto procedure =
         statement->getParentOfType<semantic::SVProceduralBlockSymbolOp>();
     auto node = procedure ? procedure->getAttrOfType<IntegerAttr>("node_id")
@@ -804,6 +806,11 @@ void DesignPreparation::buildDesignShell() {
   });
   if (invalid)
     return abort();
+  if (defersReports)
+    semanticRoot.walk([&](semantic::SVWaitStatementOp wait) {
+      sim::set<sim::metadata::FlushesDeferredReports>(wait,
+                                                      builder.getUnitAttr());
+    });
   Type i64 = builder.getI64Type();
   // IEEE 1800-2023 16.14.6.4: a disable of a procedural concurrent assertion
   // clears its pending instances, and one of the outermost scope of a procedure

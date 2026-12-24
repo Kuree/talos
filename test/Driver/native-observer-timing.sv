@@ -42,11 +42,17 @@ module native_observer_timing;
     #4;
     ready = 1;
     ready = 0;
+    #1;
+    ready = 1;
+    #0;
+    ready = 0;
   end
 
+  // IEEE 1800-2023 9.4.3: the process tests the condition when it runs. A pulse
+  // that ends before is not seen, one held through an Active region is.
   initial begin
     wait (ready);
-    $display("wait-transient=%0d", ready);
+    $display("wait=%0d at %0t", ready, $realtime);
   end
 
   initial begin
@@ -63,5 +69,5 @@ endmodule
 // CHECK: wait-true
 // CHECK-NEXT: vector-edge=81
 // CHECK-NEXT: iff-snapshot=0
-// CHECK-NEXT: wait-transient=0
+// CHECK-NEXT: wait=1 at 5000
 // CHECK-NOT: wait-false-unreachable

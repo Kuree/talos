@@ -59,6 +59,12 @@ public:
     /// through a function it calls. The task that runs that call keeps an
     /// activation, whose frame the exit leaves.
     ExitsCaller = 1 << 6,
+    /// May write anything that outlives the call, a static local or a
+    /// referenced
+    /// argument included: stores, scheduler, heap, random number, I/O or
+    /// coverage effects, a DPI call that is not pure, or an effect or callee
+    /// that is not known, itself or through a subroutine it calls.
+    Writes = 1 << 7,
   };
 
   /// `dpiMayReenter` tells whether a DPI call may reenter the design (35.5.3)

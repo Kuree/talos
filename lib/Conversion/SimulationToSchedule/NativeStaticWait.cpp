@@ -32,6 +32,9 @@ uint32_t signalWaitFlags(Operation *operation) {
       ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
           operation))
     flags |= TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF;
+  if (::talos::schedule::has<::talos::schedule::Field::ConditionWait>(
+          operation))
+    flags |= TALOS_RT_WAIT_CONDITION;
   return flags;
 }
 

@@ -7,7 +7,9 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Analysis/DataFlowFramework.h"
+#include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 using namespace mlir;
 
@@ -22,8 +24,9 @@ using Fact = TaskActivationAnalysis::Fact;
 /// block exits of its callee.
 constexpr uint8_t enableFacts = Fact::Suspends | Fact::KeepsActivation |
                                 Fact::LatchesTermination |
-                                Fact::ControlsProcesses;
-constexpr uint8_t indirectFacts = Fact::KillsCaller | Fact::ControlsProcesses;
+                                Fact::ControlsProcesses | Fact::Writes;
+constexpr uint8_t indirectFacts =
+    Fact::KillsCaller | Fact::ControlsProcesses | Fact::Writes;
 constexpr uint8_t callFacts = indirectFacts | Fact::ExitsCaller;
 
 class SubroutineAnchor final
@@ -166,6 +169,59 @@ private:
   const Subroutines &subroutines;
 };
 
+/// Whether `reference` selects from storage that this activation allocated.
+bool isOwnStorage(Value reference) {
+  while (Operation *definition = reference.getDefiningOp()) {
+    if (isa<sim::SimRefAllocOp>(definition))
+      return true;
+    if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
+             sim::SimRefArrayElementOp, sim::SimRefSubelementOp>(definition))
+      return false;
+    reference = definition->getOperand(0);
+  }
+  return false;
+}
+
+/// Whether `operation` itself may write what outlives the activation. Calls
+/// pass on what their callees do.
+bool mayWrite(Operation *operation) {
+  if (auto call = dyn_cast<sim::SimDPICallOp>(operation))
+    return !call.getIsPure();
+  if (isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimClassDirectCallOp,
+          sim::SimClassVirtualCallOp, schedule::NativeSynchronousClassCallOp>(
+          operation))
+    return false;
+  if (auto store = dyn_cast<sim::SimRefStoreOp>(operation))
+    return !isOwnStorage(store.getReference());
+  // An evaluation that ends the simulation with an error message, as the use of
+  // a null virtual interface does, is not made again.
+  if (isa<sim::SimFatalOp, sim::SimDisplayOp>(operation))
+    return llvm::none_of(*operation->getBlock(), [](Operation &other) {
+      return isa<sim::SimFatalOp>(other);
+    });
+  // Bookkeeping of the activation or the evaluation, and fresh strings.
+  if (isa<sim::SimRefReleaseOwnerOp, sim::SimStatusCheckOp,
+          sim::SimTerminationRequestedOp, sim::SimControlEnterOp,
+          sim::SimControlBoundaryOp, sim::SimControlLeaveOp,
+          sim::SimControlEscapePendingOp, sim::SimObserverReadsBeginOp,
+          sim::SimObserverManagedReadOp>(operation) ||
+      sim::isInlineStringOperation(operation))
+    return false;
+  // Nested operations are visited on their own.
+  if (operation->hasTrait<OpTrait::HasRecursiveMemoryEffects>())
+    return false;
+  auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
+  if (!effects)
+    return !isa<sim::SimReturnOp, cf::BranchOp, cf::CondBranchOp, cf::SwitchOp>(
+        operation);
+  SmallVector<MemoryEffects::EffectInstance> instances;
+  effects.getEffects(instances);
+  return llvm::any_of(instances,
+                      [](const MemoryEffects::EffectInstance &instance) {
+                        return isa<MemoryEffects::Write>(instance.getEffect());
+                      });
+}
+
 /// The facts `operation` gives the subroutine that contains it.
 uint8_t localFacts(Operation *operation,
                    llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter) {
@@ -217,6 +273,8 @@ uint8_t localFacts(Operation *operation,
       (selected &&
        !ownActivation(selected.getHierarchical(), selected.getActivation())))
     facts |= Fact::ControlsProcesses;
+  if (mayWrite(operation))
+    facts |= Fact::Writes;
   return facts;
 }
 
@@ -265,13 +323,17 @@ TaskActivationAnalysis::TaskActivationAnalysis(
         if (Operation *task = resolve(call.getCallee(), /*task=*/true))
           summary.enabled.push_back(task);
         else
-          summary.local |= Fact::Suspends;
+          summary.local |= Fact::Suspends | Fact::Writes;
       } else if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
         if (Operation *callee = resolve(call.getCallee(), /*task=*/false))
           summary.called.push_back(callee);
+        else
+          summary.local |= Fact::Writes;
       } else if (auto call = dyn_cast<sim::SimClassDirectCallOp>(operation)) {
         if (Operation *callee = resolve(call.getCallee(), /*task=*/false))
           summary.called.push_back(callee);
+        else
+          summary.local |= Fact::Writes;
       } else if (isa<sim::SimClassVirtualCallOp,
                      schedule::NativeSynchronousClassCallOp>(operation)) {
         summary.dispatches = true;

@@ -469,6 +469,7 @@ std::optional<bool> foldConstantTruth(::mlir::Value value);
 /// Whether an expression denotes stable storage that the scheduler can watch
 /// directly, without a computed observer.
 bool isAddressableExpression(::mlir::Operation *operation);
+bool isIncrementOrDecrement(semantic::SVUnaryOperator kind);
 
 /// Return the expression whose LSB is sampled for a frozen Clause 31.7
 /// predicate. Implicit context conversions are semantic scaffolding rather
