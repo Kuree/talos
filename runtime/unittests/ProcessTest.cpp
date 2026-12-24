@@ -11565,6 +11565,54 @@ TEST(Scheduler, AOTStaticNBASitesMergeAndCommitEachRootOnce) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, AOTStaticNBASitesKeepSeparateEvents) {
+  // IEEE 1800-2023 4.6(b), 9.4.2: two updates that raise and lower a bit in
+  // one NBA region are two events. A root whose intermediate values are
+  // observed gives a posedge although its final value does not change.
+  AOTTestState state;
+  const talos_rt_static_nba_root roots[] = {
+      {17, 1, 8, nullptr, nullptr, 0},
+  };
+  const talos_rt_static_nba_site sites[] = {
+      {7, 0, TALOS_RT_STATIC_NBA_SEPARATE_EVENTS},
+      {8, 0, TALOS_RT_STATIC_NBA_SEPARATE_EVENTS},
+  };
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC;
+  plan.nba_roots = roots;
+  plan.nba_root_count = std::size(roots);
+  plan.nba_sites = sites;
+  plan.nba_site_count = std::size(sites);
+
+  talos_rt_context *context = nullptr;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 8;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  context->stateUnknown.assign(1, 0);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 8),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+
+  uint8_t plane = 0;
+  uint8_t high = 1;
+  uint8_t low = 0;
+  uint64_t root = talos_rt_v1_native_state_static_handle(1);
+  ASSERT_EQ(talos_rt_v1_scheduler_static_nba(context, 7, &plane, nullptr, 8,
+                                             root, 1, &high, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_static_nba(context, 8, &plane, nullptr, 8,
+                                             root, 1, &low, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(context->staticNBAPendingAccumulatorCount, 0u);
+  EXPECT_EQ(context->scheduledNBAs.size(), 2u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(plane, 0u);
+  EXPECT_EQ(context->signalDiagnostics.aotNBACommits, 0u);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, GenericNBAFindsItsRootInTheDenseStateRange) {
   // IEEE 1800-2023 4.6: an NBA staged outside its static site makes the
   // root's commit ordered, so it finds its root by static state. A few roots

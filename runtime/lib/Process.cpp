@@ -3202,7 +3202,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
     const talos_rt_static_nba_site &site = nbaSites[index];
     if (site.site == UINT64_MAX || site.root >= nbaRootCount ||
         (site.storage != TALOS_RT_STATIC_NBA_FIXED_SLOT &&
-         site.storage != TALOS_RT_STATIC_NBA_ROOT_ACCUMULATOR) ||
+         site.storage != TALOS_RT_STATIC_NBA_ROOT_ACCUMULATOR &&
+         site.storage != TALOS_RT_STATIC_NBA_SEPARATE_EVENTS) ||
         (index != 0 && nbaSites[index - 1].site >= site.site))
       return TALOS_RT_INVALID_ARGUMENT;
   }
@@ -3579,6 +3580,10 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
       context->staticNBAPendingAccumulatorCount = 0;
       context->staticNBASlowRoots.assign(nbaRootCount, 0);
       context->staticNBASlowRootsPresent = false;
+      context->staticNBASeparateRoots.assign(nbaRootCount, 0);
+      for (uint64_t index = 0; index != nbaSiteCount; ++index)
+        if (nbaSites[index].storage == TALOS_RT_STATIC_NBA_SEPARATE_EVENTS)
+          context->staticNBASeparateRoots[nbaSites[index].root] = 1;
       context->staticNBARootHasFanout.assign(nbaRootCount, 0);
       context->nativeScheduleGeneratedNBAStageCounts.assign(nbaRootCount, 0);
       context->nativeScheduleGeneratedNBAOffsets.assign(nbaRootCount,

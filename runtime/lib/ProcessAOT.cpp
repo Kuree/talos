@@ -4741,6 +4741,7 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   context->staticNBAAccumulatorsPending = false;
   context->staticNBAPendingAccumulatorCount = 0;
   context->staticNBASlowRoots.clear();
+  context->staticNBASeparateRoots.clear();
   context->staticNBASlowRootsPresent = false;
   context->staticNBARootHasFanout.clear();
   context->nativeScheduleGeneratedNBAStageCounts.clear();

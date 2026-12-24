@@ -540,10 +540,11 @@ static talos_rt_status schedulerNBA(
               context->nativeScheduleTransientDirtyRoots.end() ||
           context->nativeSchedulePersistentDirtyRoots.find(root.static_state) !=
               context->nativeSchedulePersistentDirtyRoots.end();
-      if (!rootDirty && context->staticNBASlowRoots[staticRoot] == 0) {
-        // Both v1 storage classes are immediate and root-bounded. FixedSlot
-        // proves site uniqueness to the compiler; after value capture it can
-        // share the root accumulator's ordered last-write merge.
+      if (!rootDirty && context->staticNBASlowRoots[staticRoot] == 0 &&
+          !context->staticNBASeparateRoots[staticRoot]) {
+        // Both mergeable storage classes are immediate and root-bounded.
+        // FixedSlot proves site uniqueness to the compiler; after value capture
+        // it can share the root accumulator's ordered last-write merge.
         StaticNBAAccumulator &accumulator =
             context->staticNBAAccumulators[staticRoot];
         if (!bindStaticNBAPlanes(accumulator, valuePlane, unknownPlane,

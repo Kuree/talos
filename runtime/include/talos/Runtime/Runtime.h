@@ -4016,7 +4016,12 @@ typedef struct talos_rt_native_periodic_control_v1 {
 typedef uint32_t talos_rt_static_nba_storage;
 enum {
   TALOS_RT_STATIC_NBA_FIXED_SLOT = 0,
-  TALOS_RT_STATIC_NBA_ROOT_ACCUMULATOR = 1
+  TALOS_RT_STATIC_NBA_ROOT_ACCUMULATOR = 1,
+  // A process can observe an intermediate value of the root, so each update
+  // stays an event of its own instead of merging into the last value (IEEE
+  // 1800-2023 4.6(b), 9.4.2). Without the ordered queue the runtime appends
+  // it to the generic one. All sites of a root agree on this class.
+  TALOS_RT_STATIC_NBA_SEPARATE_EVENTS = 2
 };
 
 // Shared scalar and generated-accumulator width policies. Generated staging

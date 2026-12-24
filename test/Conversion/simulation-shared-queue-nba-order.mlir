@@ -1,4 +1,5 @@
 // RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s --implicit-check-not='call @talos_rt_v1_static_nba_claim' --implicit-check-not='call @talos_rt_v1_static_nba_stage_wide' --implicit-check-not='call @talos_rt_v1_scheduler_nba('
+// RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s --check-prefix=SITES
 
 // Process @partial stages four bits of %data and then toggles %kick, whose
 // waiter @whole stages all of %data in the same time step. The clipped slice
@@ -108,6 +109,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
 
 // A process observes every change of %data here (9.4.2), so its updates may
 // not merge in an accumulator. They keep their static sites all the same.
+// A process that runs as bytecode stages by site, so where no ordered queue
+// takes the update, the site table has to forbid the merge (class 2); the
+// slice of the unobserved %other may merge (class 1).
+// SITES: constant @__talos_aot_nba_sites_v1({{\[\[}}0, 1 : i32, 1 : i32], [1, 0 : i32, 1 : i32], [2, 1 : i32, 1 : i32]])
+// SITES: constant @__talos_aot_nba_sites_v1({{\[\[}}0, 1 : i32, 2 : i32], [1, 0 : i32, 1 : i32], [2, 1 : i32, 2 : i32]])
 // CHECK-LABEL: llvm.func @partial.__talos_table_body(
 // CHECK: llvm.call @talos_rt_v1_scheduler_static_nba(
 // CHECK: llvm.call @talos_rt_v1_scheduler_packed_slice_nba(

@@ -982,6 +982,12 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
       plan.mergeSafeRoots[i] = true;
     }
   }
+  // Native code stages a root that may not merge outside its accumulator. The
+  // bytecode tier passes the site instead, so the runtime needs the same
+  // fact (IEEE 1800-2023 4.6(b), 9.4.2).
+  for (talos_rt_static_nba_site &site : plan.sites)
+    if (!plan.mergeSafeRoots[site.root])
+      site.storage = TALOS_RT_STATIC_NBA_SEPARATE_EVENTS;
   return plan;
 }
 

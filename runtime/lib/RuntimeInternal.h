@@ -3418,6 +3418,8 @@ struct talos_rt_context {
   uint32_t lastStaticNBAAccumulator = UINT32_MAX;
   std::vector<uint8_t> staticNBASlowRoots;
   bool staticNBASlowRootsPresent = false;
+  // Roots with TALOS_RT_STATIC_NBA_SEPARATE_EVENTS sites.
+  std::vector<uint8_t> staticNBASeparateRoots;
   std::vector<uint8_t> staticNBARootHasFanout;
   std::vector<uint8_t> nativeScheduleGeneratedNBAStageCounts;
   std::vector<uint64_t> nativeScheduleGeneratedNBAOffsets;
