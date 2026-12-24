@@ -20,5 +20,9 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context);
 // Whether generated fanout delivers the wake-up of the process's signal wait.
 bool talos_rt_generated_wait_unlocked(const talos_rt_context *context,
                                       const ScheduledProcess &process);
+// Whether the next publication gives the process's signal wait a runtime
+// subscription if generated fanout cannot deliver it then.
+bool talos_rt_restores_wait_unlocked(const talos_rt_context *context,
+                                     const ScheduledProcess &process);
 
 #endif

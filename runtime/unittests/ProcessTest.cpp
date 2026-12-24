@@ -19401,6 +19401,68 @@ TEST(Scheduler, RuntimeRoutedEntryStillWakesItsNode) {
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
 }
 
+TEST(Scheduler, WakeupCheckReportsTwoDeliverers) {
+  // Generated fanout owns the wait of this process. A runtime subscription
+  // may deliver it only while the fanout is recorded as handed over.
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  NativeAOTContextScope active(context);
+  NativeAOTMutexScope locked(context);
+  constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                     {0, 1, UINT32_MAX}};
+  ASSERT_EQ(initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+            TALOS_RT_OK);
+  context->wakeupCheck.reset(new WakeupCheck);
+  auto &owner = context->scheduledProcesses.front();
+  ASSERT_TRUE(talos_rt_generated_wait_unlocked(context, owner));
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  restoreFannedOutSubscriptionsUnlocked(context);
+  ASSERT_FALSE(owner.signalSubscriptions.empty());
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  context->nativeFannedOutSubscriptionsStale = false;
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
+  EXPECT_NE(testing::internal::GetCapturedStderr().find("two deliverers"),
+            std::string::npos);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_LIFECYCLE);
+}
+
+TEST(Scheduler, WakeupCheckAcceptsWaitsOfGeneratedCode) {
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  NativeAOTContextScope active(context);
+  NativeAOTMutexScope locked(context);
+  constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                     {0, 1, UINT32_MAX}};
+  ASSERT_EQ(initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+            TALOS_RT_OK);
+  context->wakeupCheck.reset(new WakeupCheck);
+  auto &owner = context->scheduledProcesses.front();
+  // Fanout is not available, and no publication came since: the next one
+  // gives the wait its subscription.
+  context->nativeConditionalSignalWaiters.insert(2);
+  ASSERT_FALSE(talos_rt_generated_wait_unlocked(context, owner));
+  ASSERT_TRUE(owner.signalSubscriptions.empty());
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+  // The values noted when the runtime last saw the process go to sleep are
+  // old, as generated code has run it since.
+  restoreFannedOutSubscriptionsUnlocked(context);
+  ASSERT_FALSE(owner.signalSubscriptions.empty());
+  uint64_t logical = kNativeLogicalProcessTag | owner.token;
+  talos_rt_note_sleep_unlocked(context, logical, owner.suspendKind,
+                               talos::process::currentWait(owner));
+  auto &asleep = context->wakeupCheck->asleep;
+  ASSERT_TRUE(asleep.count(logical));
+  ASSERT_FALSE(asleep[logical].empty());
+  ASSERT_FALSE(asleep[logical][0].empty());
+  for (auto &entry : asleep[logical])
+    for (auto &bit : entry)
+      bit.first = !bit.first;
+  EXPECT_TRUE(talos_rt_check_wakeups_unlocked(context));
+}
+
 TEST(Scheduler, SignalPublicationRestoresWaitAfterFanoutLoss) {
   for (bool computed : {false, true}) {
     SCOPED_TRACE(computed ? "computed observer" : "conditional waiter");

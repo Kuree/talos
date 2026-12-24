@@ -713,6 +713,16 @@ bool talos_rt_generated_wait_unlocked(const talos_rt_context *context,
                                       process.instance->continuation);
 }
 
+bool talos_rt_restores_wait_unlocked(const talos_rt_context *context,
+                                     const ScheduledProcess &process) {
+  const auto *plan = context->nativeSchedulePlan;
+  return process.aotActorSlot != UINT32_MAX && plan &&
+         !context->nativeScheduleDeoptimized &&
+         !context->nativeFannedOutSubscriptionsStale &&
+         (plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+                         TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT));
+}
+
 // At slot entry the preceding slot's regions have drained (IEEE 1800-2023
 // 4.4-4.5, build/lrm-2023.txt:3771-3799). When fanout can own waits again,
 // remove their fallback subscriptions. Keep any latched wake or independent

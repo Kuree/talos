@@ -4,12 +4,15 @@
 // a runtime subscription, never by both and never by neither. Under
 // --debug-check-wakeups the runtime verifies this at the end of every time
 // slot that it drains, and compares the watched value with the one the process
-// went to sleep on: a waiter with a subscription that still sleeps although
-// the value changed (IEEE 1800-2023 9.4.2) lost its wake-up. The simulation
-// then stops with an error.
+// went to sleep on: a waiter that still sleeps although the value changed
+// (IEEE 1800-2023 9.4.2) lost its wake-up. The simulation then stops with an
+// error.
 //
-// The generated clock loop reruns a process without telling the runtime, so
-// the value comparison covers only waits with a subscription.
+// Generated code can rerun a process of its plan without telling the runtime,
+// so the comparison covers only processes outside the plan. It compares bits:
+// a change that is none for its type (-0.0 to 0.0, another string of equal
+// contents) and one that a VPI write asked not to propagate (38.35) are
+// reported as well.
 //
 //===----------------------------------------------------------------------===//
 
@@ -98,13 +101,19 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
                  logical & kNativeLogicalProcessTag ? "" : " (bytecode)", what);
   };
   auto check = [&](const auto &scheduled, uint64_t logical,
-                   const talos_rt_wait_record_v1 *wait, bool generated) {
+                   const talos_rt_wait_record_v1 *wait,
+                   const ScheduledProcess *process) {
     if (!scheduled.started || scheduled.explicitlySuspended ||
         (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
         !wait || signalWaitWoken(scheduled))
       return;
     bool design = !(logical & kNativeLogicalProcessTag);
+    bool planned = process && process->aotActorSlot != UINT32_MAX;
+    bool generated =
+        process && talos_rt_generated_wait_unlocked(context, *process);
+    bool restorable =
+        process && talos_rt_restores_wait_unlocked(context, *process);
     bool subscribed = !scheduled.signalSubscriptions.empty() ||
                       talos_rt_conditional_waiter_registered(
                           context, logical & ~kNativeLogicalProcessTag, design);
@@ -114,10 +123,10 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
     bool watches = false;
     for (uint32_t index = 0; index != wait->count; ++index)
       watches |= waitEntries(wait)[index].stable_id != UINT64_MAX;
-    if (!subscribed && !generated && watches)
+    if (!subscribed && !generated && !restorable && watches)
       return fail(logical, "waits for a signal that nobody reports to it");
     auto found = context->wakeupCheck->asleep.find(logical);
-    if (generated || !comparable(wait) ||
+    if (generated || planned || !comparable(wait) ||
         found == context->wakeupCheck->asleep.end() ||
         found->second.size() != wait->count)
       return;
@@ -129,11 +138,10 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
   for (const ScheduledProcess &process : context->scheduledProcesses)
     if (process.instance)
       check(process, kNativeLogicalProcessTag | process.token,
-            currentWait(process),
-            talos_rt_generated_wait_unlocked(context, process));
+            currentWait(process), &process);
   for (const ScheduledDesignTask &task : context->scheduledDesignTasks)
     if (!task.terminated)
-      check(task, task.id, designTaskWait(task), false);
+      check(task, task.id, designTaskWait(task), nullptr);
   if (!sound)
     context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
   return sound;
