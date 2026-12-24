@@ -35,6 +35,11 @@ public:
   }
 };
 
+/// Marks a `simulation.suspend.*` operation: it ends an activation with a wait.
+/// The operation definitions derive it from the name.
+template <typename ConcreteType>
+class TypedSuspension : public TraitBase<ConcreteType, TypedSuspension> {};
+
 } // namespace mlir::OpTrait
 
 #endif // TALOS_DIALECT_SIMULATION_SIMULATIONTRAITS_H

@@ -31,9 +31,13 @@ def SimAllocatesManagedStorage : NativeOpTrait<"AllocatesManagedStorage">;
 // Sits directly in a module or a design, if anywhere: forEachDesignOp finds
 // these operations without stepping into function bodies.
 def SimDesignLevel : NativeOpTrait<"DesignLevel">;
+// Ends an activation with a wait. SimOp gives it to each `suspend.*` operation.
+def SimTypedSuspension : NativeOpTrait<"TypedSuspension">;
 
 class SimOp<string mnemonic, list<Trait> traits = []>
-    : Op<TalosSimulationDialect, mnemonic, traits> {
+    : Op<TalosSimulationDialect, mnemonic,
+         !if(!eq(!substr(mnemonic, 0, 8), "suspend."),
+             !listconcat(traits, [SimTypedSuspension]), traits)> {
   let assemblyFormat =
       "operands prop-dict attr-dict `:` functional-type(operands, results)";
 }

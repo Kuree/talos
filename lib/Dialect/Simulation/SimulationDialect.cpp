@@ -54,33 +54,25 @@ using namespace mlir;
 namespace talos::sim {
 
 bool isTypedSuspensionOp(Operation *operation) {
-  return isa<SimSuspendDelayOp, SimSuspendChangeOp, SimSuspendEdgeOp,
-             SimSuspendEdgeIffOp, SimSuspendLevelOp, SimSuspendAnyOp,
-             SimSuspendEventOp, SimSuspendEventOrderOp, SimSuspendMailboxOp,
-             SimSuspendSemaphoreOp, SimSuspendObserveOp, SimSuspendForeverOp,
-             SimSuspendAwaitOp, SimSuspendJoinOp, SimSuspendChildrenOp>(
-      operation);
+  return operation->hasTrait<OpTrait::TypedSuspension>();
 }
 
 bool isSuspensionOp(Operation *operation) {
-  return isa<
-      SimSuspendDelayOp, SimSuspendChangeOp, SimSuspendEdgeOp,
-      SimSuspendEdgeIffOp, SimSuspendLevelOp, SimSuspendAnyOp,
-      SimSuspendClockSetOp, SimSuspendEventOp, SimSuspendEventOrderOp,
-      SimSuspendMailboxOp, SimSuspendSemaphoreOp, SimSuspendForeverOp,
-      SimSuspendAwaitOp, SimSuspendJoinOp, SimSuspendChildrenOp,
-      SimSuspendObserveOp, SimTaskCallOp, SimClassVirtualTaskCallOp,
-      SimProcessControlOp, SimControlBoundaryOp, schedule::NativeSuspendDelayOp,
-      schedule::NativeSuspendChangeOp, schedule::NativeSuspendEdgeOp,
-      schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendLevelOp,
-      schedule::NativeSuspendAnyOp, schedule::NativeSuspendClockSetOp,
-      schedule::NativeSuspendEventOp, schedule::NativeSuspendEventOrderOp,
-      schedule::NativeSuspendMailboxOp, schedule::NativeSuspendSemaphoreOp,
-      schedule::NativeSuspendForeverOp, schedule::NativeSuspendAwaitOp,
-      schedule::NativeSuspendJoinOp, schedule::NativeSuspendChildrenOp,
-      schedule::NativeSuspendObserveOp, schedule::NativeProcessControlOp,
-      schedule::NativeControlBoundaryOp, schedule::NativeTaskCallOp,
-      schedule::NativeClassVirtualTaskCallOp>(operation);
+  return isTypedSuspensionOp(operation) ||
+         isa<SimTaskCallOp, SimClassVirtualTaskCallOp, SimProcessControlOp,
+             SimControlBoundaryOp, schedule::NativeSuspendDelayOp,
+             schedule::NativeSuspendChangeOp, schedule::NativeSuspendEdgeOp,
+             schedule::NativeSuspendEdgeIffOp, schedule::NativeSuspendLevelOp,
+             schedule::NativeSuspendAnyOp, schedule::NativeSuspendClockSetOp,
+             schedule::NativeSuspendEventOp,
+             schedule::NativeSuspendEventOrderOp,
+             schedule::NativeSuspendMailboxOp,
+             schedule::NativeSuspendSemaphoreOp,
+             schedule::NativeSuspendForeverOp, schedule::NativeSuspendAwaitOp,
+             schedule::NativeSuspendJoinOp, schedule::NativeSuspendChildrenOp,
+             schedule::NativeSuspendObserveOp, schedule::NativeProcessControlOp,
+             schedule::NativeControlBoundaryOp, schedule::NativeTaskCallOp,
+             schedule::NativeClassVirtualTaskCallOp>(operation);
 }
 
 bool returnsToScheduler(Operation *operation) {
