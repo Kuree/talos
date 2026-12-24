@@ -1,25 +1,13 @@
 {
   "standard": "IEEE 1801-2018 (UPF 3.1)",
-  "sources": {
-    "upf_pdf": "build/upf.pdf",
-    "upf_text": "build/upf.txt",
-    "systemverilog_lrm": "build/lrm-2023.txt (IEEE 1800-2023)"
-  },
-  "baseline_commit": "7a45080e9",
   "method": "Compared all named command headings in clauses 6, 7 and 11.1 with the Tcl registration table, option validation, UPF IR verifiers, simulation lowering, injected SV package and clause/driver/IR tests. A registered command is not treated as complete support. Accepted options may still be rejected during elaboration; limits are listed separately. This inventory is not a full conformance certification.",
-  "constraints": [
-    "No SDC changes.",
-    "Keep runtime slim; add runtime functions only with demonstrated simulation speed benefit.",
-    "Prefer compiler-time semantic resolution and existing MLIR operations; introduce typed UPF operations when they simplify optimization.",
-    "Reuse existing LLVM/MLIR, Z3, Slang and Tcl dependency artifacts."
-  ],
   "counts": {
     "core_tcl_commands": 57,
     "cell_tcl_commands": 6,
     "query_tcl_commands": 5,
     "total_tcl_commands": 68,
-    "registered_tcl_commands": 28,
-    "unregistered_tcl_commands": 40,
+    "registered_tcl_commands": 31,
+    "unregistered_tcl_commands": 37,
     "enumerated_hdl_functions": 25,
     "available_hdl_functions": 11,
     "unavailable_hdl_functions": 14
@@ -29,16 +17,14 @@
       "clause": "6.3",
       "command": "add_parameter",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "model_composition"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.4",
       "command": "add_port_state",
       "standard_classification": "legacy",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "state_and_policy"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.5",
@@ -72,30 +58,26 @@
       "command": "add_pst_state",
       "standard_classification": "legacy",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "state_and_policy"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.7",
       "command": "add_state_transition",
       "status": "partial",
       "accepted_options": ["-supply", "-group", "-update", "-transition", "-complete"],
-      "description": "Reports illegal direct transitions on supply sets and groups. Complete transition catalogs reject undeclared actual edges while allowing abstractions of either endpoint along a declared path. Groups with incomplete state catalogs may also pass through UNDEFINED. Transitions on domains, models and instances remain pending.",
-      "workstream": "state_and_policy"
+      "description": "Reports illegal direct transitions on supply sets and groups. Complete transition catalogs reject undeclared actual edges while allowing abstractions of either endpoint along a declared path. Groups with incomplete state catalogs may also pass through UNDEFINED. Transitions on domains, models and instances remain pending."
     },
     {
       "clause": "6.8",
       "command": "add_supply_state",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "state_and_policy"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.9",
       "command": "apply_power_model",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "model_composition"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.10",
@@ -115,22 +97,19 @@
       "command": "begin_power_model",
       "standard_classification": "legacy",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "model_composition"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.12",
       "command": "bind_checker",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.13",
       "command": "connect_logic_net",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "supply_and_logic_connectivity"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.14",
@@ -157,14 +136,12 @@
       "status": "partial",
       "accepted_options": ["-connect", "-elements", "-exclude_elements", "-transitive"],
       "limits": "Named supply sets connect their functions to compatible HDL variable input supply ports by effective UPF_pg_type, including default roles. Supports additive role lists and scoped descendants. Rejects conflicting routes and inputs already connected in HDL. Domain or strategy handle extents, output and inout supply ports, and Liberty sources are not implemented.",
-      "implementation": ["lib/UPF/Execute.cpp", "lib/UPF/PortAttributes.cpp", "lib/UPF/Elaborate.cpp"],
-      "workstream": "supply_and_logic_connectivity"
+      "implementation": ["lib/UPF/Execute.cpp", "lib/UPF/PortAttributes.cpp", "lib/UPF/Elaborate.cpp"]
     },
     {
       "clause": "6.16",
       "command": "create_composite_domain",
       "status": "partial",
-      "workstream": "domain_and_attributes",
       "accepted_options": [
         "-subdomains",
         "-supply",
@@ -187,22 +164,19 @@
       "clause": "6.17",
       "command": "create_hdl2upf_vct",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "supply_and_logic_connectivity"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.18",
       "command": "create_logic_net",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "supply_and_logic_connectivity"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.19",
       "command": "create_logic_port",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "supply_and_logic_connectivity"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.20",
@@ -236,8 +210,7 @@
       "implementation": [
         "lib/UPF/Execute.cpp",
         "lib/UPF/PowerStateGroup.cpp"
-      ],
-      "workstream": "state_and_policy"
+      ]
     },
     {
       "clause": "6.22",
@@ -271,8 +244,7 @@
       "command": "create_pst",
       "standard_classification": "legacy",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "state_and_policy"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.24",
@@ -321,31 +293,27 @@
       "clause": "6.27",
       "command": "create_upf2hdl_vct",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "supply_and_logic_connectivity"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.28",
       "command": "define_power_model",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "model_composition"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.29",
       "command": "describe_state_transition",
       "standard_classification": "deprecated",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "state_and_policy"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.30",
       "command": "end_power_model",
       "standard_classification": "legacy",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "model_composition"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.31",
@@ -374,8 +342,7 @@
       "clause": "6.32",
       "command": "load_simstate_behavior",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "state_and_policy"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.33",
@@ -398,36 +365,31 @@
       "command": "load_upf_protected",
       "standard_classification": "deprecated",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "model_composition"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.35",
       "command": "map_power_switch",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.36",
       "command": "map_repeater_cell",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.37",
       "command": "map_retention_cell",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.38",
       "command": "name_format",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.39",
@@ -435,22 +397,19 @@
       "status": "partial",
       "accepted_options": ["-scope"],
       "description": "Writes the admitted power intent after validation. Evaluated commands and scoped load contexts can be reloaded without the original source files or Tcl variables.",
-      "limits": "A subtree export includes the intent defined in that subtree. An independently reloaded subtree needs its separately defined ancestor objects and design-top-relative references.",
-      "workstream": "persistence"
+      "limits": "A subtree export includes the intent defined in that subtree. An independently reloaded subtree needs its separately defined ancestor objects and design-top-relative references."
     },
     {
       "clause": "6.40",
       "command": "set_correlated",
       "status": "supported",
       "accepted_options": ["-nets", "-sets"],
-      "description": "Resolves and composes transitive supply correlations for voltage analysis. Supply sets correlate their corresponding power and ground functions independently. The annotation leaves simulation values unchanged.",
-      "workstream": "supply_and_logic_connectivity"
+      "description": "Resolves and composes transitive supply correlations for voltage analysis. Supply sets correlate their corresponding power and ground functions independently. The annotation leaves simulation values unchanged."
     },
     {
       "clause": "6.41",
       "command": "set_design_attributes",
       "status": "partial",
-      "workstream": "domain_and_attributes",
       "accepted_options": [
         "-models",
         "-elements",
@@ -507,7 +466,6 @@
       "clause": "6.44",
       "command": "set_equivalent",
       "status": "partial",
-      "workstream": "supply_and_logic_connectivity",
       "accepted_options": [
         "-function_only",
         "-interchangeable",
@@ -571,8 +529,7 @@
       "clause": "6.46",
       "command": "set_level_shifter",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.47",
@@ -589,7 +546,6 @@
       "clause": "6.48",
       "command": "set_port_attributes",
       "status": "partial",
-      "workstream": "domain_and_attributes",
       "accepted_options": [
         "-model",
         "-elements",
@@ -638,8 +594,7 @@
       "command": "set_repeater",
       "status": "partial",
       "accepted_options": ["-domain", "-elements", "-exclude_elements", "-applies_to", "-repeater_supply", "-update"],
-      "limits": "Supports selected upper-boundary whole outputs with unique granularity precedence. Uses an explicit supply set or the driving domain's primary set. Propagates data while that supply is NORMAL and corrupts only the output publication otherwise. Input and lower boundaries, endpoint filters, mapped repeaters and ordering with simultaneous isolation remain unavailable.",
-      "workstream": "interface_strategies_and_cells"
+      "limits": "Supports selected upper-boundary whole outputs with unique granularity precedence. Uses an explicit supply set or the driving domain's primary set. Propagates data while that supply is NORMAL and corrupts only the output publication otherwise. Input and lower boundaries, endpoint filters, mapped repeaters and ordering with simultaneous isolation remain unavailable."
     },
     {
       "clause": "6.50",
@@ -715,30 +670,28 @@
       "clause": "6.53",
       "command": "set_simstate_behavior",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "state_and_policy"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.54",
       "command": "set_variation",
       "status": "supported",
       "accepted_options": ["-supply", "-range"],
-      "description": "Records nominal-voltage multipliers on resolved supply roots and diagnoses conflicting ranges across electrical aliases. The annotation leaves simulation values unchanged.",
-      "workstream": "state_and_policy"
+      "description": "Records nominal-voltage multipliers on resolved supply roots and diagnoses conflicting ranges across electrical aliases. The annotation leaves simulation values unchanged."
     },
     {
       "clause": "6.55",
       "command": "sim_assertion_control",
-      "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "state_and_policy"
+      "status": "partial",
+      "accepted_options": ["-elements", "-exclude_elements", "-domain", "-model", "-controlling_domain", "-control_expr", "-type", "-transitive"],
+      "limits": "Composite domains are not supported.",
+      "implementation": ["lib/UPF/Execute.cpp"]
     },
     {
       "clause": "6.56",
       "command": "sim_corruption_control",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "state_and_policy"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "6.57",
@@ -746,8 +699,7 @@
       "status": "partial",
       "accepted_options": ["-elements", "-exclude_elements", "-model", "-domain", "-controlling_domain", "-transitive"],
       "limits": "Replays selected initial blocks on the controlling physical domain's published recovery after time zero. A replay is cancelled when the target's owning domain corrupts, while original initialization remains independent. Supports scoped instances, labelled initial blocks, model-relative selections and exclusions. Initial blocks with captured activation-local values are diagnosed. Composite controlling domains and bind_checker objects are not supported.",
-      "implementation": ["lib/UPF/Execute.cpp", "lib/UPF/Replay.cpp", "lib/UPF/Elaborate.cpp"],
-      "workstream": "state_and_policy"
+      "implementation": ["lib/UPF/Execute.cpp", "lib/UPF/Replay.cpp", "lib/UPF/Elaborate.cpp"]
     },
     {
       "clause": "6.58",
@@ -764,85 +716,73 @@
       "clause": "6.59",
       "command": "use_interface_cell",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "7.2",
       "command": "define_always_on_cell",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "7.3",
       "command": "define_diode_clamp",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "7.4",
       "command": "define_isolation_cell",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "7.5",
       "command": "define_level_shifter_cell",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "7.6",
       "command": "define_power_switch_cell",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "7.7",
       "command": "define_retention_cell",
       "status": "unsupported",
-      "missing": "Command is not registered; its functionality is not implemented.",
-      "workstream": "interface_strategies_and_cells"
+      "missing": "Command is not registered; its functionality is not implemented."
     },
     {
       "clause": "11.1.2.1",
       "command": "upf_query_object_properties",
       "status": "unsupported",
-      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher.",
-      "workstream": "information_model"
+      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher."
     },
     {
       "clause": "11.1.2.2",
       "command": "upf_query_object_type",
       "status": "unsupported",
-      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher.",
-      "workstream": "information_model"
+      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher."
     },
     {
       "clause": "11.1.2.3",
       "command": "upf_object_in_class",
       "status": "unsupported",
-      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher.",
-      "workstream": "information_model"
+      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher."
     },
     {
       "clause": "11.1.2.4",
       "command": "upf_query_object_pathname",
       "status": "unsupported",
-      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher.",
-      "workstream": "information_model"
+      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher."
     },
     {
       "clause": "11.1.3.2",
       "command": "query_upf",
       "status": "unsupported",
-      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher.",
-      "workstream": "information_model"
+      "missing": "No Tcl information-model handles, properties, inheritance/class queries or reflection dispatcher."
     }
   ],
   "hdl_functions": [
@@ -1118,7 +1058,7 @@
         "Model and instance state catalogs, and transitions on domains, models and instances",
         "General power-state or temporal terms in supply-set logic expressions, power expressions and legacy PSTs",
         "Activity/change-dependent corruption simstates and custom simstate behaviors",
-        "Assertion and corruption controls, and replay for nonphysical controlling domains or activation-local captures",
+        "Corruption controls, and replay for nonphysical controlling domains or activation-local captures",
         "General predicate consistency/satisfiability beyond existing bounded structural analysis",
         "Exact published loss and pending clock qualification cover ordinary packed roots without owned drivers. External directed-edge writes and synchronous helper contexts now preserve independent source/target issue and due epochs. Resolved-driver exact loss, external level restoration, blocking timed writes and opaque/indirect producers remain incomplete. Master RTC/retention policy remains exact for admitted retained registers.",
         "Force/procedural-assign/release of snapshot-owned ordinary roots remains diagnosed pending mask-aware loss updates. External level/timed/opaque writers, mixed physical reference roots, mutable driver-owning source lifetimes and caller interruption/noninterference for power-control helpers remain incomplete."
@@ -1196,976 +1136,5 @@
         "Other public class/property/enum types beyond the current supply subset"
       ]
     }
-  ],
-  "chunks": [
-    {
-      "id": 1,
-      "status": "complete",
-      "scope": "find_objects -regexp, -exact and -ignore_case",
-      "clauses": [
-        "5.11",
-        "6.31.1",
-        "6.31.2"
-      ],
-      "runtime_changes": false,
-      "tests": [
-        "test/Driver/upf-find-object-modes.test",
-        "test/Driver/upf-database.test",
-        "test/Driver/upf-errors.test"
-      ],
-      "review": "Independent subagent reviewed IEEE 1801-2018 5.11/6.31, relevant LRM identifier rules, Tcl ownership/error semantics, LLVM/MLIR practice and test coverage. Unicode character counting and Tcl object-based regexp execution corrected during review.",
-      "validation": "Worktree-built compiler: new query-mode test and existing database/error tests pass (3 lit tests)."
-    },
-    {
-      "id": 2,
-      "status": "complete",
-      "scope": "supply_partial_on through existing supply access lowering",
-      "clauses": [
-        "11.2.3.3.6",
-        "6.47",
-        "9.2.3"
-      ],
-      "runtime_changes": false,
-      "validation": "198 unique UPF-related lit tests pass, including 14 UPF dialect tests (the separate 14-test run overlaps the case-insensitive lit filter). Official IEEE1801 probes 6.31, 6.47 and 11.2.3.3.4-.6 pass in native and bytecode tiers (10 cases). Wasm32 native/bytecode object compilation also passes; wasm execution was not run.",
-      "review": "Independent subagent approved UPF 11.2.3.3.6/6.47/9.2.3, LRM conversion/scheduling semantics, MLIR types/effects, guarded conversion and atomic storage publication; independently executed direct lowering, CSE/effect and publication barrier tests.",
-      "tests": [
-        "test/Conversion/upf-supply-partial.mlir",
-        "test/IR/simulation-supply-control.mlir",
-        "test/IR/simulation-supply-read.test",
-        "test/Conversion/upf-publication-barrier-publishers.mlir",
-        "test/Driver/upf-supply-partial.test",
-        "test/Driver/upf-supply-partial-translation.test",
-        "test/Driver/upf-supply-partial-errors.test",
-        "test/Driver/upf-supply-partial-wasm.test",
-        "test/Conformance/IEEE1801/11.2.3.3.6.sv"
-      ]
-    },
-    {
-      "id": 3,
-      "status": "in_progress",
-      "scope": "Remaining find_objects globbing, object kinds and direction filtering; macro/leaf semantics depend on attribute support.",
-      "completed": [
-        {
-          "id": "3a",
-          "scope": "Compiler-only semantic design queries, escaped/array scope identity, brace globbing, model/net/process/port kinds, direction and static element selections",
-          "status": "complete",
-          "clauses": [
-            "3",
-            "5.3",
-            "6.31",
-            "6.52",
-            "8.3.2",
-            "10.4.3.3"
-          ],
-          "runtime_changes": false,
-          "tests": [
-            "test/Driver/upf-design-queries.test",
-            "test/Driver/upf-query-identity.test",
-            "test/Driver/upf-query-intent.test",
-            "test/Driver/upf-find-object-modes.test",
-            "test/Driver/upf-database.test",
-            "test/Driver/upf-errors.test"
-          ],
-          "review": "Independent subagent reviewed the UPF/LRM requirements, Tcl ownership and error recovery, semantic name keys, escaped instance arrays, enums, variables, generate creation-scope overrides, conservative regexp pruning and test coverage. All reported semantic failures were corrected and independently reproduced as passing before approval.",
-          "validation": "Six targeted lit tests pass, including native/bytecode query-created intent and emitted IR bit offsets. Full case-insensitive UPF/simulation-supply regression selection passes all 201 unique tests. Eight IEEE1801 clauses pass in native and bytecode tiers (16 cases)."
-        }
-      ],
-      "remaining": [
-        "Macro/leaf filtering and traversal after design attribute support",
-        "General information-model queries for implemented HDL supply ports"
-      ]
-    },
-    {
-      "id": 4,
-      "status": "in_progress",
-      "scope": "Domain extents, atomic/composite supply composition and transactional composite retention/parent-output isolation; remaining domain supply availability and composite operations are tracked separately.",
-      "completed": [
-        {
-          "id": "4a",
-          "status": "complete",
-          "scope": "Deferred and empty domain extents, additive transactional declaration updates, preserved handle identity, lightweight physical-switch monitoring and empty-retention snapshot elision",
-          "clauses": [
-            "5.9",
-            "5.10",
-            "6.20",
-            "6.22",
-            "8.3.2",
-            "9.2.2",
-            "9.3.2",
-            "9.7.1"
-          ],
-          "runtime_changes": false,
-          "tests": [
-            "test/Driver/upf-domain-updates.test",
-            "test/Driver/upf-domain-deferred-errors.test",
-            "test/Driver/upf-domain-empty-switch.test",
-            "test/Driver/upf-domain-empty-conflict.test",
-            "test/Driver/upf-domain-empty-policy.test",
-            "test/Driver/upf-empty-domain-balloon.test",
-            "test/Conversion/upf-empty-extent.mlir",
-            "test/Dialect/UPF/invalid.mlir",
-            "test/Driver/upf-errors.test"
-          ],
-          "review": "Independent subagent approved UPF/LRM rules, transactional updates, handle identity, namespace checks, switch propagation, retained state-catalog diagnostics, MLIR control flow/effects and coverage. Review found empty balloon intent unnecessarily enabled snapshot machinery and rejected context DPI; fixed with positive and negative extent tests before approval.",
-          "validation": "11 targeted lit tests and all 208 unique UPF/simulation-supply regression tests pass. Eight IEEE1801 clauses across native/bytecode produce 12 passes, two reference-only cases and two expected failures; no unexpected results. Emitted IR tests verify empty domains avoid corruption epochs/guards and unnecessary retention snapshots."
-        },
-        {
-          "id": "4b",
-          "status": "complete",
-          "scope": "Transactional aggregate exclusions and compiler-only global parent-ownership resolution, including nested/donut domains, explicit re-entry, typed canonical extent attributes and shared membership across guards/corruption/retention",
-          "clauses": [
-            "4.4.2",
-            "5.7.2",
-            "5.7.9",
-            "5.9",
-            "5.10",
-            "6.20"
-          ],
-          "runtime_changes": false,
-          "tests": [
-            "test/Dialect/UPF/domain-extents.mlir",
-            "test/Dialect/UPF/domain-extent-invalid.mlir",
-            "test/Dialect/UPF/domain-extent-conflicts.mlir",
-            "test/Driver/upf-domain-extents.test",
-            "test/Driver/upf-domain-extents-nba.test",
-            "test/Driver/upf-domain-extents-retention.test",
-            "test/Driver/upf-domain-extent-controls.test",
-            "test/Conversion/upf-nested-module-publications.mlir",
-            "test/Conversion/upf-empty-extent.mlir",
-            "test/Driver/upf-empty-domain-balloon.test",
-            "test/Conformance/IEEE1801/5.7.2.sv",
-            "test/Conformance/IEEE1801/5.9.sv"
-          ],
-          "review": "Independent subagent reviewed IEEE1801 ownership/precedence/effective-element-list rules and LRM hierarchy/scheduling, MLIR attributes/pass behavior, shared membership and test coverage. Parent inheritance instead of ancestor fallback, preserved raw aggregate provenance, resolved emptiness, no-UPF analysis preservation and nested module scope were checked; review findings fixed before approval.",
-          "validation": "14 targeted lit tests pass. All 216 unique UPF/simulation-supply regression tests pass, including four older declaration-only fixtures corrected to avoid unrelated duplicate domain ownership. Ten selected IEEE1801 clauses produce 18 native/bytecode passes and two reference-only cases; 5.7.2 and 5.9 promoted from XFAIL to SINCE 0.2.0."
-        },
-        {
-          "id": "4c",
-          "status": "complete",
-          "scope": "Base-only atomic domain declarations with normalized minimum-extent protection, excluded holes, protected re-entry and declaration-order-independent error checking",
-          "clauses": [
-            "5.7.2",
-            "5.7.9",
-            "5.9",
-            "5.10",
-            "6.20",
-            "8.3.2",
-            "8.3.3"
-          ],
-          "runtime_changes": false,
-          "tests": [
-            "test/Driver/upf-domain-atomic.test",
-            "test/Driver/upf-domain-atomic-errors.test",
-            "test/Dialect/UPF/domain-atomic.mlir",
-            "test/Dialect/UPF/domain-atomic-invalid.mlir"
-          ],
-          "review": "Independent subagent approved IEEE1801 phase-normalized atomic semantics and LRM hierarchy/scheduling, compiler-only typed metadata, transactional option validation, ownership checks, mutation after full validation and coverage. Independently ran repeated-resolution/canonicalization/CSE and invalid-diagnostic MLIR tests, including two-atomic-hole and direct-re-entry cases. No remaining review blockers.",
-          "validation": "Four targeted lit tests and all 220 unique UPF/simulation-supply regression tests pass. Seven selected IEEE1801 clauses pass in native and bytecode tiers (14 cases). Coverage includes normalized deferred atomic bases, hole updates, ordering, invalid refinements, atomic/atomic overlap and explicit re-entry protection."
-        },
-        {
-          "id": "4d",
-          "status": "complete",
-          "scope": "Typed compiler-only composite containers, deferred classification, nested/empty memberships, transactional updates/cycle checks and required-function physical supply composition with preserved catalog provenance",
-          "clauses": [
-            "4.5.4.7",
-            "4.5.5.3",
-            "5.10",
-            "6.16",
-            "6.20",
-            "8.3.2",
-            "8.3.3"
-          ],
-          "runtime_changes": false,
-          "tests": [
-            "test/Driver/upf-composite-domain.test",
-            "test/Driver/upf-composite-frontend.test",
-            "test/Driver/upf-composite-supply-errors.test",
-            "test/Driver/upf-composite-unbound.test",
-            "test/Dialect/UPF/composite-domain.mlir",
-            "test/Dialect/UPF/composite-domain-invalid.mlir",
-            "test/Conversion/upf-composite-domain.mlir",
-            "test/Conformance/IEEE1801/6.16.sv"
-          ],
-          "review": "Independent subagent approved UPF/LRM correctness, required-function equivalence, physical propagation separate from catalog provenance, deferred classification/presence tracking, transactional cycles, typed symbol ownership and LLVM IntEqClasses use. Independently ran MLIR verification/round-trip/canonicalization/CSE, diagnostic and no-runtime-machinery lowering tests plus bytecode catalog-isolation execution. No remaining review blockers for this explicitly partial scope.",
-          "validation": "Seven targeted composite lit tests and all 227 unique UPF/simulation-supply regression tests pass. Nine selected IEEE1801 clauses pass in native and bytecode tiers (18 cases). Clause 6.16 promoted from XFAIL to SINCE 0.2.0. Coverage includes unbound-container propagation from a supplied child through nested siblings, transitive concrete-source conflicts, distinct unused wells, preserved catalogs and no container runtime monitor."
-        },
-        {
-          "id": "4e",
-          "status": "complete",
-          "scope": "Typed transactional composite retention/current isolation propagation to unique physical leaves, ordered late-member contributions, independent leaf namespaces/catalogs, caller-scope resolution and bounded compiler provenance",
-          "clauses": [
-            "5.5",
-            "5.10",
-            "6.16",
-            "6.45",
-            "6.50",
-            "8.3.2",
-            "8.3.3",
-            "10.6.1.1",
-            "10.6.1.2",
-            "10.6.1.20"
-          ],
-          "runtime_changes": false,
-          "tests": [
-            "test/Driver/upf-composite-retention.test",
-            "test/Driver/upf-composite-isolation.test",
-            "test/Driver/upf-composite-strategy-transactions.test",
-            "test/Driver/upf-composite-strategy-suppliers.test",
-            "test/Driver/upf-composite-strategy-limits.test",
-            "test/Driver/upf-composite-retention-scopes.test",
-            "test/Driver/upf-composite-isolation-errors.test",
-            "test/Driver/upf-composite-domain.test"
-          ],
-          "review": "Independent subagent approved IEEE1801/LRM normalization, leaf identities and caller/creation scope, per-leaf deltas/catalogs, source-order validation, staged suppliers, transactional rollback, bounded compiler provenance and unchanged MLIR effects/scheduling/runtime ABI. Reviewer independently reproduced both reported corrections and ran the expanded Tcl transaction fixture plus emitted-IR resolution/canonicalization/CSE/verification/FileCheck, including isolation rollback and failed-provenance exclusion. No remaining review blockers for this supported subset.",
-          "validation": "Seven new targeted lit tests and all 234 unique UPF/simulation-supply regression tests pass. Added isolation scalar/history/membership rollback coverage passes in the updated transaction test. Ten selected IEEE1801 clauses produce 16 native/bytecode passes, two reference-only cases and two expected failures (remaining isolation features in clause 6.45); no unexpected results. IR tests verify leaf ownership/control paths, no leaked names/edits, and compatibility with canonicalize/CSE/verification."
-        }
-      ],
-      "remaining": [
-        "Composite connectivity/cell-mapping/level-shifter/repeater fanout and declared equivalence; deferred domain classification after strategy use",
-        "Available/boundary supplies and function-type definition",
-        "General design-top/descendant coverage validation and public anonymous-domain info-model naming/query/serialization"
-      ]
-    },
-    {
-      "id": 5,
-      "status": "planned",
-      "scope": "Supply connectivity and resolution, switch composition and PG implementation checks."
-    },
-    {
-      "id": 6,
-      "status": "planned",
-      "scope": "Supply-aware per-path isolation, then level shifter and repeater strategies."
-    },
-    {
-      "id": 7,
-      "status": "in_progress",
-      "scope": "Balloon and collective retention using existing snapshot/storage mechanisms, with compiler and scheduling proofs.",
-      "completed": [
-        {
-          "id": "7a",
-          "status": "complete",
-          "scope": "Runtime-owned exact-event snapshot publication boundaries for deferred NBAs, atomic retained pairs/views, resolved aliases and foreign packed writes, force and release",
-          "clauses": [
-            "6.50",
-            "9.7.3",
-            "IEEE1800-2023 4.6",
-            "IEEE1800-2023 4.9.5",
-            "IEEE1800-2023 10.4.2",
-            "IEEE1800-2023 38.34"
-          ],
-          "runtime_changes": true,
-          "new_public_runtime_functions": false,
-          "architecture": "Reuse the optional event-snapshot service, generic mixed NBA barrier and existing net publication path. Snapshot-free barriers retain their fast path and ordinary native/bytecode links do not extract snapshot registration or commit code. Exact event identities coalesce atomic grouped notifications; foreign force commits its direct node snapshot before pass-network propagation. Source/target callbacks cannot mutate current design state during a snapshot publication; deferred scheduling is allowed. Source updates are detached before callbacks can grow their queue.",
-          "tests": [
-            "test/Runtime/simulation-event-snapshot-deferred.test",
-            "test/Runtime/simulation-event-snapshot-deferred-bytecode.test",
-            "test/Driver/upf-snapshot-cost.test",
-            "runtime/unittests/ProcessTest.cpp",
-            "runtime/unittests/DesignBytecodeTest.cpp",
-            "runtime/unittests/Inputs/EventSnapshotSmoke.h"
-          ],
-          "review": "Two independent subagents approved UPF/LRM event-time qualification, ordered NBA/pair/alias semantics, pass-network force ordering, callback and context lifetime, optional linking, LLVM/MLIR practice and test coverage. Review corrections cover packed-bit exact-event coalescing, same-bucket clauses, callback-driven queue reallocation/reselection, owner deactivation and fail-closed source mutation. Reviewers independently passed 38 and 10 focused unit cases. No remaining review blockers for this prerequisite; balloon lowering remains pending.",
-          "validation": "All 272 selected UPF/supply/snapshot/power-NBA lit tests pass, including MLIR native and required-bytecode execution at LLVM O0/O3 and ordinary native/bytecode static-link exclusions for registration/mask/flush/anchor. All 347 process runtime tests and 231 bytecode/reflection/VPI tests pass (578 unit tests). Existing retention conformance clauses 6.50 and 9.7.3 pass in native/bytecode (four cases); 9.7.1 remains reference-only (two cases), with no unexpected results. Tests cover narrow/wide pairs and views, cross-half iff, distinct NBA event instants, delayed aliases, source/target callback queue growth, calendar cancellation, exact-event coalescing, same-bucket routing, owner lifecycle, scalar/wide foreign writes and force/release through actual tran connectivity, plus context destruction from notification. Existing wasm object compilation checks in the selected suite pass; wasm runtime execution was not run."
-        },
-        {
-          "id": "7b",
-          "status": "complete",
-          "scope": "Event-time balloon save/restore lowering with separate normal/saved/output state, qualified edge and trailing-level transfers, corruption, restore priority, NBA epochs and typed initialization",
-          "clauses": [
-            "6.50",
-            "9.2.1",
-            "9.7.2",
-            "9.7.3",
-            "IEEE1800-2023 4.6",
-            "IEEE1800-2023 4.9.4",
-            "IEEE1800-2023 9.4.2",
-            "IEEE1800-2023 10.4.2"
-          ],
-          "runtime_changes": false,
-          "new_public_runtime_functions": false,
-          "architecture": "Reuse optional exact-event snapshots and existing retained-pair NBA operations. Policy and per-writer callbacks have explicit persistent captures and disjoint targets, sample before commit, and do not add retained data as policy dependencies. Armed clock histories and frozen epochs preserve event identity across pending activations; zero-effective-delay NBAs use the priority epoch while future timed writes use only the destructive epoch. The compiler-only pure time.is_zero operation folds normalized constants and lowers to existing LLVM arithmetic and bytecode Compare, with no new runtime API or opcode. Native snapshot state participates in existing standalone state planning/synchronization. Published supplies qualify balloon writers; raw coalesced switch controls cannot predict corruption. Empty explicit element lists avoid the service entirely.",
-          "spec_interpretations": [
-            "Section 6.50 and Figure 6 govern default RET_SUP_COR normal-storage destruction; Table 10 PARTIAL_CORRUPT wording conflicts with this default and Figure 6 reserves that transition for NO_RET_SUP_COR.",
-            "Balloon RTC does not freeze normal clocks while primary is NORMAL. Level controls transfer at the raw asserted-predicate trailing event, qualified using the condition at that event; condition-only changes do not manufacture transfers.",
-            "Level restore overrides older pending activations and their current-step NBA updates. The zero/future NBA distinction is an implementation inference from 6.50 priority and LRM 4.9.4; source-ordered later clock publications and positive-delay writes remain valid.",
-            "Exempt initial writes and direct own-state readbacks use normal storage; independently inferred outputs require primary and retention power under default RET_SUP_COR. Saved storage starts corrupt until an actual save."
-          ],
-          "tests": [
-            "test/Driver/upf-balloon-transfers.test",
-            "test/Driver/upf-balloon-edges.test",
-            "test/Driver/upf-balloon-conditions.test",
-            "test/Driver/upf-balloon-priority.test",
-            "test/Driver/upf-balloon-real-delay.test",
-            "test/Driver/upf-balloon-power.test",
-            "test/Driver/upf-balloon-published-supplies.test",
-            "test/Driver/upf-balloon-one-sided.test",
-            "test/Driver/upf-balloon-async-reset.test",
-            "test/Driver/upf-balloon-initial.test",
-            "test/Driver/upf-balloon-initial-retention-off.test",
-            "test/Driver/upf-balloon-initial-errors.test",
-            "test/Driver/upf-balloon-empty-cost.test",
-            "test/Driver/upf-balloon-wasm.test",
-            "test/Conversion/upf-balloon-retention.test",
-            "test/IR/upf-balloon-invalid.mlir",
-            "test/IR/upf-balloon-late-root.mlir",
-            "test/Dialect/Simulation/time-is-zero.mlir"
-          ],
-          "review": "Two independent subagents approved the supported UPF/LRM semantics, read-only callback closure/capture discipline, MLIR CFG/types/effects and folding, native state planning, bounds and test coverage. Findings corrected before approval include typed clock projections, zero-effective-delay NBA priority, initialized normal/output separation, partial startup views, explicit helper-read rejection and backend width limits. Reviewers independently passed eight O3 native/bytecode executions and three direct MLIR fixtures.",
-          "validation": "All 303 unique selected lit tests pass: 302 UPF/supply/snapshot/power-NBA/cohort/time regressions plus the newly added balloon wasm fixture. All 347 process and 269 bytecode/reflection/VPI unit tests pass (616 total). Clauses 6.50 and 9.7.3 pass in native/bytecode (four cases); 9.7.1 remains reference-only (two cases), with no unexpected conformance results. Source tests exercise native/bytecode O0/O3 and verification; direct MLIR fixtures check repeated canonicalize/CSE, explicit capture closure, distinct state/epoch targets and fail-closed diagnostics. Four new wasm32 balloon objects compile across native/bytecode O0/O3, including wide state and dynamic real delays; wasm runtime execution was not run."
-        },
-        {
-          "id": "7c",
-          "status": "complete",
-          "scope": "Both retention corruption parameter families, transactional refinement/provenance, independent normal/output writes and closed helper-readback admission",
-          "clauses": [
-            "5.10",
-            "6.50",
-            "8.3.2",
-            "9.2.1",
-            "9.7.2",
-            "9.7.3",
-            "IEEE1800-2023 4.6",
-            "IEEE1800-2023 9.4.2",
-            "IEEE1800-2023 10.4.2"
-          ],
-          "runtime_changes": false,
-          "new_public_runtime_functions": false,
-          "architecture": "Preserve each parameter family as an optional setting until command updates and composite fanout validate; emit effective typed booleans defaulting to true. Opposite explicit settings conflict; omissions and empty lists add no setting. Balloon saved-only destruction does not advance normal-write epochs, and restore reads effective corrupt saved data without forwarding a concurrent save. Master NO_RET_SUP_COR permits normal writes behind an unpowered RET-driven output: reuse two existing independently guarded bounded NBA transactions, preserving every visible occurrence and retaining due-time eligibility across output-supply pulses. Functional and accepted initial own-state readbacks use typed normal-storage views; a shared compiler-only call-closure check handles static/direct class helpers and diagnoses unsupported state readbacks or opaque virtual dispatch. No new runtime API, opcode or service is introduced, and the special master path avoids an unused visibility state slot.",
-          "spec_interpretations": [
-            "Section 6.50 limits NO_RET_SUP_COR to normal storage; Figure 6 PARTIAL_CORRUPT supports loss of an unpowered balloon with normal storage preserved. This topology-specific rule resolves the conditional retained-value wording in 9.7.2(a).",
-            "Master corruption follows Table 11: primary-ON/retention-OFF rows are qualified by RET_SUP_COR, but the both-OFF row unconditionally corrupts shared backing. Figure 7 omits that both-OFF exception under NO_RET_SUP_COR.",
-            "SAV_RES_COR qualifies overlap corruption for both balloon stores; disabling it does not disable real save/restore transfers, level-restore priority or independent power/RTC corruption. It has no operational effect for master/slave without save/restore controls.",
-            "Section 6.50 applies the physical retention-supply simstate to a retention-powered output even when NO_RET_SUP_COR preserves its primary-powered normal state. Ordinary outputs remain primary-powered.",
-            "The PON/ROFF normal-initialization/output-mask case is verified. Broader ordering of master initialization and separately latched corruption is a pre-existing behavior requiring further audit; 9.2.1 is not treated as a guarantee of immunity from later independent corruption."
-          ],
-          "tests": [
-            "test/Driver/upf-retention-parameters-frontend.test",
-            "test/Driver/upf-balloon-corruption-parameters.test",
-            "test/Driver/upf-balloon-no-ret-supply-corruption.test",
-            "test/Driver/upf-balloon-no-ret-initial.test",
-            "test/Driver/upf-retention-corruption-parameters.test",
-            "test/Driver/upf-retention-corruption-blocking.test",
-            "test/Driver/upf-retention-corruption-initial.test",
-            "test/Driver/upf-retention-corruption-errors.test",
-            "test/Driver/upf-retention-class-readback-errors.test",
-            "test/Driver/upf-retention-parameters-wasm.test",
-            "test/Conversion/upf-retention-parameters.mlir"
-          ],
-          "review": "Two independent subagents approved UPF/LRM parameter/default/refinement rules, explicitly documented specification inconsistencies, normal/saved/output separation, source-order and due-time NBA behavior, typed MLIR views/metadata/effects and coverage. Review corrections preserve B-only loss epochs, effective saved data on restore, per-NBA Q occurrences, initialized output masking and static/direct/virtual helper closure admission. The reviewers independently passed ten O3 native/bytecode executions, three helper diagnostic reproducers, raw-IR roundtrip/lowering checks, frontend/wasm checks and the final class-readback fixture. No remaining blockers for this documented subset.",
-          "validation": "All 314 selected UPF/supply/snapshot/power-NBA/cohort/time lit tests pass. All 347 process and 269 bytecode/reflection/VPI tests pass (616 unit tests). Clauses 6.50 and 9.7.3 pass in native/bytecode (four cases); 9.7.1 remains reference-only (two cases), with no unexpected conformance results. New source tests cover native/bytecode O0/O3, both state domains, 65-bit values, partial/ascending initialization views, all four parameter combinations, current/future normal NBA survival, overlap priority, RET-driven output transitions/feedback/masking and composite rollback of both parameter families. Direct MLIR verifies negative-flag roundtrips, a balloon guard without retention-supply dependence, normal backing reads and distinct guarded N/Q transactions. Four new wasm32 objects compile across native/bytecode O0/O3; wasm runtime execution was not run."
-        },
-        {
-          "id": "7d",
-          "status": "complete",
-          "scope": "Named whole-process retention selectors, exact immutable source bindings and inferred-state producer precedence",
-          "clauses": [
-            "5.7.3",
-            "5.9.3",
-            "6.31",
-            "6.50",
-            "9.2.1",
-            "9.5.3",
-            "IEEE1800-2023 9.2",
-            "IEEE1800-2023 9.3.5"
-          ],
-          "runtime_changes": false,
-          "new_public_runtime_functions": false,
-          "architecture": "Reuse existing Slang/SV named-body symbols for supported whole-procedure names. Preserve exact source_process metadata separately from stable code-unit IDs and synthetic executable hierarchy; verify kind, nonempty/unique identity and lexical owning scope. Add a typed process selector. Trace only referenced functional producer origins through cached direct-call edges and symbol tables; Initial/Final procedures never seed inferred registers. Match physical state before domain intersection, with signal > process > instance precedence and matching exclusion specificity. Diagnose unsupported indirect/ref/helper writer paths rather than silently selecting no state. Reuse existing native/bytecode retention lowering; no runtime API, opcode, service or ABI changes.",
-          "spec_interpretations": [
-            "Section 6.50 selects all registers inferred by a process, not variables lexically below its name. Supported RTL whole-process names come from the outer named body or implicit labeled-statement block; arbitrary nested blocks are not classified as whole processes.",
-            "Process expansion followed by physical state/domain intersection is the adopted interpretation of 6.50, consistent with ancestor-instance expansion; the text does not explicitly prescribe expansion order. External processes may infer retained state inside the target domain without assigning retention to outside neighbors.",
-            "A label before an outer event control has the same activation proof when its named sequential wrapper contains exactly that timing statement. Work preceding a wait, conditional waits and deeper wrappers retain the unsupported classification.",
-            "Section 9.5.3 requires ordinary in-domain state to stay corrupt even when an external procedural writer executes. Until generic per-target issue/epoch lowering is added, referenced external-process origins with final unretained in-domain state are diagnosed before rewrites, including exclusions and higher-precedence no_retention. Initial/Final sources do not create that admission condition.",
-            "Virtual/fork/context-DPI or unresolved producer closures remain conservatively unsupported even for exclusions or no_retention selectors. Reference-formal escapes retain explicit unsupported-writer diagnostics."
-          ],
-          "tests": [
-            "test/Conversion/upf-retention-process.test",
-            "test/Driver/upf-retention-process-balloon.test",
-            "test/Driver/upf-retention-process-errors.test",
-            "test/Driver/upf-retention-process-exclusions.test",
-            "test/Driver/upf-retention-process-external-ordinary.test",
-            "test/Driver/upf-retention-process-external.test",
-            "test/Driver/upf-retention-process-indirect-errors.test",
-            "test/Driver/upf-retention-process-names.test",
-            "test/Driver/upf-retention-process-no-state.test",
-            "test/Driver/upf-retention-process-wasm.test",
-            "test/Driver/upf-retention-process.test",
-            "test/Dialect/Simulation/source-process-invalid.mlir"
-          ],
-          "review": "Two independent subagents approved UPF/LRM process identity, inference, scope/extent interpretation and precedence/exclusion semantics; bounded LLVM/MLIR metadata, cached call-origin analysis, unchanged stable IDs/runtime ABI and test coverage. Review corrections close reference-formal origins, label-before-event activation proofs and external-process mixtures with final unretained in-domain state. Reviewers independently verified escaped/generated identities, master/balloon execution, Initial exemption, helper/class/context-DPI/virtual admission, exact missing binding, repeated MLIR optimization and the external exclusion reproducer. No blockers remain for this documented subset; generic external ordinary-state write instrumentation is the immediate follow-up.",
-          "validation": "All 340 selected UPF/supply/snapshot/power-NBA/cohort/time and code-unit/inventory lit tests pass, including 12 new source/MLIR fixtures. The two expanded inventory cases passed after building their previously missing test helper. Clauses 6.50 and 9.7.3 pass in native/bytecode (four cases); 9.7.1 remains reference-only (two cases), with no unexpected results. Source tests exercise native/bytecode O0/O3, exact escaped/generated process names, labels before/after event controls, module-scope/nested inferred state, process precedence and exclusions, nonproducing/Initial selections, all-retained external producers with active AON neighbors, and fail-closed helper/reference/indirect/foreign/external-mixture diagnostics. Raw MLIR verifies typed selector roundtrips, immutable IDs/hierarchy independent of source bindings, domain intersection, repeated canonicalize/CSE, missing bindings and malformed inventory. Four new wasm32 objects compile across native/bytecode O0/O3; wasm runtime execution was not run. Final diagnostic-only wording and two added class/context-DPI regression cases pass the four-test targeted recheck."
-        },
-        {
-          "id": "7e",
-          "status": "complete",
-          "scope": "Exact published NORMAL loss, corruption and cancellation of already-issued packed updates; prerequisite for external per-target guards",
-          "clauses": [
-            "9.2.1",
-            "9.2.2",
-            "9.2.3",
-            "9.5.1",
-            "9.5.3",
-            "9.7.3",
-            "IEEE1800-2023 4.6",
-            "IEEE1800-2023 4.9.4",
-            "IEEE1800-2023 10.6.1",
-            "IEEE1800-2023 10.6.2"
-          ],
-          "runtime_changes": true,
-          "new_public_runtime_functions": false,
-          "runtime_record_layout_changes": false,
-          "architecture": "Reuse exact-event snapshot registration for the negative edge of the evaluated/published primary NORMAL predicate. Atomically advance the existing domain epoch, clear restoration readiness and write default-corrupt ordinary packed roots, excluding retention-owned storage. Partition payloads below the LLVM integer width limit, placing epoch/restoration in only one group. Startup OFF policy is primed before HDL actors, while ordinary restoration remains after retention updates in the existing monitor. Share explicit callback-capture construction with Balloon lowering. An optional typed cancel_indices attribute extends the existing target-record flags with CANCEL_NBA; function signatures, record sizes and bytecode intrinsic operand schema remain unchanged. Validate the complete batch before cancelling native/raw-design queued updates or committing any state; notify after all writes. Canonicalize STATIC/GLOBAL aliases with clipped object bounds, mark raw design cancellation using reserved sequence zero, preserve mixed-drain cursor positions and retire cancelled events from calendars/compaction. Backend cancellation-index encoding uses linear BitVector construction rather than quadratic membership scans.",
-          "spec_interpretations": [
-            "A published NORMAL-to-non-NORMAL transition is destructive even if supplies return ON without a process yield. Raw switch controls that never propagate are not published loss. Capture reads evaluated supplies with inline switch prediction disabled.",
-            "Initial execution and assignment issue remain exempt under 9.2.1; a subsequent target loss cancels already-queued target updates under 9.5.3, including Initial-issued NBAs. An Initial event issued while OFF retains HDL scheduling if no later target loss occurs. This preserves the agreed separation between issue semantics and separately scheduled target events.",
-            "Corruption uses each HDL type default, including X for four-state state and zero for two-state state. Cancellation occurs even when that value is unchanged, and never re-corrupts an exempt Initial write merely because a later periodic monitor executes.",
-            "This chunk observes loss exactly and cancels already-issued updates; it does not yet qualify clock activations queued before loss but resumed after restoration. Event-time qualification of those powered-actor activations is a separate immediate prerequisite, including causally later valid clocks.",
-            "Domains with owned net drivers retain the existing periodic implementation until resolved contribution targets are supported. Source force/procedural assign/release of new ordinary snapshot roots is diagnosed instead of bypassing LRM precedence or failing later as invalid runtime metadata; unrelated provably distinct AON targets remain supported.",
-            "VPI-off compilation can elide unused source-only roots. Executable storage references, storage captures, actual UPF control uses and explicit observability remain live, with independent descriptor namespaces respected. Empty/no-retention intent does not retain unused controls. VPI-enabled and raw MLIR default paths preserve inventory conservatively; waveform use also preserves storage.",
-            "The current supply model preserves effectful supply commands until elaboration materializes supply stores; generated switch stores also appear then. The late publication scan therefore covers actual ordinary loss sources without prematurely freezing unused HDL inventory. Future HDL supply linkage or logic-expression power sources must revisit that ordering; Balloon data/control publications keep their early barriers."
-          ],
-          "tests": [
-            "test/Conversion/simulation-event-snapshot-cancel.mlir",
-            "test/Conversion/upf-domain-loss-groups.mlir",
-            "test/Conversion/upf-domain-published-loss.mlir",
-            "test/Driver/upf-domain-initial-published-loss.test",
-            "test/Driver/upf-domain-loss-observability.test",
-            "test/Driver/upf-domain-loss-override-errors.test",
-            "test/Driver/upf-domain-published-loss-wasm.test",
-            "test/Driver/upf-domain-published-loss.test",
-            "test/Driver/upf-domain-retained-published-loss.test",
-            "test/Driver/upf-domain-switch-publication.test",
-            "test/IR/simulation-event-snapshot-cancel-invalid.mlir",
-            "runtime/unittests/ProcessTest.cpp",
-            "runtime/unittests/DesignBytecodeTest.cpp",
-            "test/Driver/upf-balloon-empty-cost.test",
-            "test/Driver/upf-empty-domain-balloon.test"
-          ],
-          "review": "Two independent subagents approved IEEE1801/LRM loss/initialization/override interpretation, exact event ordering, retained ownership, bounded grouped payloads, typed MLIR metadata/effects, explicit callback captures, VPI-aware elision, backend linear encoding, unchanged runtime signatures/layouts and unit/source/MLIR coverage. Review fixes cover raw-design queue cancellation, STATIC/GLOBAL clipping and aliases, actual mixed-barrier cursor reselection, two-state and unchanged payloads, physical override admission and independent descriptor namespaces. Reviewers independently executed native/required-bytecode sources, targeted runtime units, repeated MLIR optimization/verifier cases and observability/empty-intent checks. Both final audit reviews approved; no blockers remain for this documented subset.",
-          "validation": "All 351 selected UPF/supply/snapshot/power-NBA/cohort/time and code-unit/inventory lit tests pass, including eleven new source/MLIR fixtures. All 352 process and 269 selected bytecode/reflection/VPI unit tests pass (621). Clauses 6.50 and 9.7.3 pass in native/bytecode (four cases); 9.7.1 remains reference-only (two cases), with no unexpected results. Sources exercise native/bytecode O0/O3 with actual published zero-yield loss, raw Initial NBAs in the distinct design queue, stable-OFF initialization, unchanged X/two-state-zero cancellation, later valid clocks, raw unpropagated switch controls and mixed retained/ordinary roots. Runtime units cover STATIC/GLOBAL aliases, clipped neighbor survival, both NBA queues, actual in-barrier cancellation/reselection, unchanged and two-state targets, and atomic rejection before cancellation. MLIR tests cover optional attribute compatibility/roundtrip, negative/range/duplicate indices, closed callbacks, repeated canonicalize/CSE, one epoch across width-bounded groups and no duplicate monitor cancellation. VPI/control/dump preservation and empty-intent/source-only elision are tested; valid source overrides diagnose before runtime while unrelated AON overrides execute. Four new wasm32 objects compile across native/bytecode O0/O3; wasm execution was not run."
-        },
-        {
-          "id": "7f",
-          "status": "complete",
-          "scope": "Published primary-domain event qualification of pending owned clock activations, shared clock histories and whole-value Change wait widths",
-          "clauses": [
-            "9.2.3",
-            "9.5.3",
-            "9.6.2",
-            "9.6.7",
-            "9.7",
-            "IEEE1800-2023 9.4.2"
-          ],
-          "runtime_changes": false,
-          "architecture": "Compiler-only shared ClockSnapshots builds one history/arm and one existing snapshot registration per original repeating event. Separate consumer epoch/eligibility fields qualify domain and Balloon channels. Callbacks close all persistent captures explicitly after the shared payload is finalized. A first qualified edge disarms even while OFF, freezes actual published NORMAL and domain epoch, and gates the original body before any RHS, helper, blocking write or NBA. Clock history updates while disarmed; rearming preserves later source-ordered and same-time edges. Protected immutable primary roots omit the domain channel. All-two-state clocks use integer history and integer callback payloads. No runtime function, ABI, opcode or new dialect operation is added. Early cleanup preserves persistent clock/iff publications, while full persistent-state SCCP runs only after elaboration and the publication rescan; native/bytecode O3 no-yield clock/iff regressions verify this ordering.",
-          "spec_interpretations": [
-            "Pending activation validity depends on the published clock occurrence and intervening exact primary loss, independently of delayed restoration readiness. An edge while OFF cannot become eligible after ON, and later unarmed physical edges cannot relabel a pending occurrence.",
-            "HDL iff qualification is sampled using SV truth at the edge; condition-only publications do not trigger. Directed vector edges use the LSB and SV four-state transition table; Change compares every packed bit including X/Z changes. Native single Edge/EdgeIff lowering now preserves full Change width, matching existing Any/bytecode behavior.",
-            "Generic whole-body qualification is limited to exact-epoch packed-storage domains. Owned-driver domains retain the prior periodic path. Level/combinational restoration remains separate, and Initial execution remains exempt.",
-            "Strategy RTC or retention-supply restrictions do not suppress ordinary neighboring state or unrelated body effects. Balloon priority channels remain independent. Master/slave pending RTC/RET qualification is still deferred and explicitly recorded for the next strategy-event prerequisite.",
-            "Existing unsupported computed/managed/mixed-edge contexts remain diagnosed. The original wait operation, continuation operands, site, resume region and repeating metadata are preserved. Direct persistent clock/iff references and static packed views are required."
-          ],
-          "tests": [
-            "test/Driver/upf-domain-pending-clock.test",
-            "test/Driver/upf-domain-clock-qualification.test",
-            "test/Driver/upf-domain-retention-clock-policy.test",
-            "test/Driver/upf-domain-change-clock.test",
-            "test/Driver/upf-domain-two-state-clock.test",
-            "test/Driver/upf-domain-pending-clock-wasm.test",
-            "test/Conversion/upf-domain-clock-snapshot.mlir",
-            "test/Conversion/upf-domain-balloon-clock.mlir",
-            "test/Conversion/upf-domain-clock-change.mlir",
-            "test/Conversion/upf-domain-clock-errors.test",
-            "test/Driver/upf-balloon-empty-cost.test",
-            "test/Conversion/simulation-change-wait-width.mlir",
-            "test/Conversion/upf-balloon-retention.test"
-          ],
-          "review": "Two independent subagents approved the scoped UPF/LRM primary-domain semantics, shared arming/history and independent qualification channels, MLIR SSA/callback closure/continuation metadata, protected-root and two-state overhead, native Change width correctness and coverage. Review findings fixed missing-root diagnostics and exact-only domain admission. Each reviewer independently passed native/bytecode O3 directed probes and MLIR optimization/verifier/negative checks; the specification reviewer independently passed ten source executions and both approved the scoped audit.",
-          "validation": "All 361 selected UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory lit tests pass, including ten new source/MLIR fixtures. Nine additional wait/iff/clocked-control/publication lit fixtures pass, including the new direct native width proof (370 unique selected tests total). All 352 process and 269 selected bytecode/reflection/VPI unit tests pass (621). Clauses 6.50 and 9.7.3 pass in native/bytecode (four cases); 9.7.1 remains reference-only (two cases), with no unexpected results. New source fixtures execute native/bytecode O0/O3 and verify invalid whole-body suppression, event-time iff, off/first-edge arming, rearmed same-time clocks, asynchronous OR lists, independent mixed-retention policies, wide ascending projections, whole-value Change X/Z and net clocks. Two-state storage/payload and protected-root elision have explicit IR checks. Direct MLIR preserves continuation operands/site/region and checks explicit captures, shared disjoint consumer fields, repeated canonicalize/CSE, no timestamp/cohort veto, bounds and missing roots. Native single Change/ChangeIff widths are 65 and directed widths remain 1. Four wasm32 objects compile across native/bytecode O0/O3; wasm execution was not run."
-        },
-        {
-          "id": "7g",
-          "status": "complete",
-          "scope": "Exact master/slave retention policy, independent event-qualified clocks, Initial output projection and obsolete future-NBA retirement",
-          "clauses": [
-            "6.50",
-            "9.2.1",
-            "9.2.2",
-            "9.2.3",
-            "9.5.3",
-            "9.7.2",
-            "9.7.3",
-            "IEEE1800-2023 4.5",
-            "IEEE1800-2023 9.4.2",
-            "IEEE1800-2023 10.4.2"
-          ],
-          "runtime_changes": true,
-          "architecture": "Replace delayed bad/freeze actors, pending-process descriptors, repeated backing monitors, per-register cancellation scans and domain update hooks with bounded compiler-generated policy snapshots. Their pure three-bit summary is writable, destructive and output-enabled; group0 alone records previous policy and epoch. N/Q fields split individually at the LLVM integer limit and all groups sample pre-state. A separate closed initializer applies startup policy once; regular callbacks observe destructive entry, while per-writer master channels share ClockSnapshots history/arm with other strategies and domains. Every admitted normal data write already mirrors/projects Q explicitly or uses existing atomic pair/independent view NBA primitives, so no data-primary monitor is needed. Optional private runtime epoch retirement caches current values by plane pointer, bit count and handle, clears invalid pending halves and preserves borrowed/draining indices. It runs after relevant snapshot commits before notices and once at quiescent future-time selection, avoiding per-actor scans and obsolete deadlines. No public runtime function, ABI/layout field, intrinsic opcode or dialect operation is added.",
-          "spec_interpretations": [
-            "For P=published primary NORMAL, R=retention NORMAL: W=P&&!RTC&&(R||!RET_SUP_COR); B=(RET_SUP_COR&&!R)||(!P&&(!RTC||!R)); Q-enable is R for retention-powered output, otherwise P&&(R||!RET_SUP_COR). Advance epoch once on W falling or B rising. RTC/RET-only invalidity stays per retained target and cannot suppress ordinary neighboring writes or body effects.",
-            "Master N corruption is transition based: forced B corruption at startup, then new B entry. An exempt Initial write may replace previously corrupt N, and changing Q output power alone cannot change N lifetime. Both Initial and policy paths project actual N using the same output-power predicate. This interpretation follows the Initial exemption and independent output supply; a later genuine B entry still destroys that initialized value.",
-            "RTC entry invalidates earlier issued delayed retained NBAs as the established 9.7.3 precedence interpretation; 9.5.3 explicitly mandates cancellation for destructive corruption. Recoveries, held policy summaries and benign voltage changes do not invalidate events. NO_RET with retention-powered output can change Q visibility while N and its future occurrences remain valid.",
-            "All directly executed Initial stores remain exempt at their scheduled times, including delayed Initial execution. Own-state reads use N, Q observes independent output power, and later raw root stores retain their existing support with explicit Q projection. Initial NBAs, opaque/helper/fork writers, mixed/partial functional writers and broader caller-specific or partial captured initialization aliases remain diagnosed.",
-            "Obsolete events must not advance final time. Retirement tests only irreversible epoch mismatch, never a temporarily false eligibility observer; checked successful atomic pair decisions remain owned by the pair. Future-time VPI queries observe compiler epoch retirement before snapshot notifications. Arbitrary direct epoch mutations retire at scheduler quiescence, not eagerly during const queue queries.",
-            "Snapshot cancellation flags remain absent from master policy registrations because they are unconditional; all admitted functional retained NBAs already carry the exact epochs. Private queue cleanup avoids dead future barriers, adds no ordinary-design persistent state and does not rescan conditions at each actor arbitration."
-          ],
-          "tests": [
-            "test/Driver/upf-master-pending-clock.test",
-            "test/Driver/upf-master-visibility-epoch.test",
-            "test/Driver/upf-master-initial-policy.test",
-            "test/Driver/upf-master-initial-output-mode.test",
-            "test/Driver/upf-master-retired-calendar.test",
-            "test/Driver/upf-master-retired-calendar-variants.test",
-            "test/Driver/upf-master-policy-wasm.test",
-            "test/Conversion/upf-master-policy.mlir",
-            "test/Conversion/upf-master-policy-groups.mlir",
-            "test/Conversion/upf-master-policy-oversize.mlir",
-            "test/Conversion/upf-master-late-root.mlir",
-            "test/Runtime/upf-retention-root-initializer.test",
-            "test/Runtime/upf-retention-root-initializer-bytecode.test",
-            "test/Conversion/upf-publication-activation.test",
-            "runtime/unittests/ProcessTest.cpp"
-          ],
-          "review": "Two independent subagents approved specification/LRM interpretation, compiler SSA/closure and bounded groups, separate clock qualification, direct Initial and preserved late-root projection, private runtime epoch retirement, error status and scan-frequency boundaries, and test coverage. Review fixes cover Initial/output-mode consistency, startup B application, obsolete-deadline pruning, full epoch-cache identity, pair/cursor lifetime, and preserving existing later-root support. Both independently passed directed native/required-bytecode O3 sources and MLIR optimization/verification; the runtime reviewer independently passed all three new retirement units and final-time probes. All final broad gates pass; final audit review is recorded before commit.",
-          "validation": "All 381 selected UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory and wait/iff/clocked-control/publication lit tests pass, including eleven new source/MLIR fixtures. All 355 process and 269 selected bytecode/reflection/VPI runtime unit tests pass (624), including three new retirement tests. Clauses 6.50 and 9.7.3 pass native/bytecode (four cases); 9.7.1 remains reference-only (two), with no unexpected conformance results. Sources exercise O0/O3 native/required-bytecode, independent masters sharing an actor, first invalid occurrence/rearming, transient RTC and actual RET loss, iff/X qualification, ascending 65-bit and two-state state, visibility-only future-NBA survival, timed/partial Initial readbacks, both output modes and forced startup corruption. No-finish calendar fixtures cover paired and independent-view NBAs plus RTC/RET loss, ending at t3 rather than stale t101. Runtime tests cover temporary eligibility without early evaluation, actual value cache across captured epochs and different caller planes, unrelated deadlines, completed atomic pair publication and retirement during mixed cursor drain. MLIR checks repeated canonicalize/CSE/verification, explicit callback captures, integer summaries, no unconditional master cancellation/old actors, split N/Q width groups with one epoch, oversized targets and preserved late-root output projection. Existing native/required-bytecode late-root runtime fixtures and publication activation tests pass. Four new wasm32 objects compile across native/bytecode O0/O3; wasm execution was not run."
-        },
-        {
-          "id": "7h",
-          "status": "complete",
-          "scope": "External ordinary-domain procedural writes, independent source/target cancellation and caller-specific shared helper contexts",
-          "clauses": [
-            "4.4.3",
-            "6.50",
-            "9.2.1",
-            "9.5.3",
-            "9.6.7",
-            "IEEE1800-2023 4.6",
-            "IEEE1800-2023 7.4.5",
-            "IEEE1800-2023 9.4.2",
-            "IEEE1800-2023 10.4.2",
-            "IEEE1800-2023 11.5.1",
-            "IEEE1800-2023 13.4.4"
-          ],
-          "runtime_changes": false,
-          "architecture": "After retention resolution, inventory original functions and physical packed-root owners once. Exclude compiler-private policy stores and unrelated automatic/heap/passive-port references. Forward caller role, source ticket and required destination tickets as compiler-generated SSA formals through synchronous direct helpers; preserve source IDs, arg_attrs and independent ReferenceWindows lanes. Generate guards only around the final store/enqueue, using static capture-free observers and the existing two-epoch bounded NBA primitive. Source and destination lifetimes remain independent; identical policies reuse a pair. Original statement operands and dynamic delay are captured before the guard. Share owned-source ClockSnapshots channels and allocate per-actor target consumers only where required. Provenance, call-context transfer and total emitted write-role/forwarded-lane expansion are bounded to 1048576 work units. Cached symbol/override lookup reuses MLIR/Slang identities. No runtime function, ABI/layout field, opcode, SDC change or new dialect operation is added.",
-          "spec_interpretations": [
-            "An active procedural write targets the canonical physical variable root independently of the producer declaration scope; passive port transfer is not assigned ownership solely by declaration (4.4.3). This is the tool interpretation for cross-hierarchical assignments. Source execution power remains an independent obligation.",
-            "For newly admitted exact packed domains, the first directed clock occurrence freezes destination eligibility and epoch for the actor. Actual published NORMAL qualifies issue and due commit; a loss/recovery cannot revive a pending occurrence or delayed NBA. OFF-to-ON without a loss still cannot revive an ineligible clock ticket. Neighboring AON effects and other target roots continue.",
-            "Producer-only domains with no local state retain exact published source epochs and whole-actor power gating; foreign-root writes do not require a dummy local register.",
-            "Initialization exemption follows the dynamic Initial/Root caller even at nonzero time. Whole exempt NBAs keep ordinary scheduling. Projected exempt NBAs use an always-true observer with their actual target epoch, preserving ancestor bounds and later genuine-loss cancellation; AON projections use a lazily allocated permanent zero epoch. No fictional power check is imposed on their due-time publication.",
-            "Named process expansion and final retention membership permit mixed retained/ordinary/excluded/no_retention state. Another switched source writing retained state is explicitly staged because source, domain and strategy lifetimes cannot silently share two epoch slots.",
-            "Direct helper roles include both Initial and functional callers; unsupported timed/level/opaque entry contexts propagate through the same closure and cannot be mistaken for dead or initialization-only code. Plain MLIR reference formals require one canonical root across callers. SV indirect/ref-copy, opaque export, task/class/fork power provenance and external Change/latch/combinational restoration remain diagnosed.",
-            "SV 13.4.4 permits delayed nonblocking assignments in zero-time functions, while background work requires an Initial/Always/Fork-created thread. Compiler validation propagates background effects through direct calls, Slang virtual override identities and virtual-interface candidates; static/continuous caller roots are rejected. Direct super calls retain direct dispatch. Implicit instance-property initialization and inherited constructors propagate through synthetic class construction effect nodes, preserving legal Initial-time construction. Virtual families are conservatively unioned; exact receiver allocation refinement is staged, so even a pure Base allocation sharing a background-writing override may receive an explicit unsupported potential-dispatch diagnostic, not an assertion that its actual call violates the LRM."
-          ],
-          "tests": [
-            "test/Driver/upf-external-domain-writes.test",
-            "test/Driver/upf-external-source-epochs.test",
-            "test/Driver/upf-external-write-views.test",
-            "test/Driver/upf-shared-write-context.test",
-            "test/Driver/upf-retention-process-external-ordinary.test",
-            "test/Driver/upf-external-write-invalid.test",
-            "test/Driver/upf-external-write-wasm.test",
-            "test/Driver/native-function-delayed-nba.sv",
-            "test/Driver/function-background-context-invalid.test",
-            "test/Driver/upf-helper-async-invalid.test",
-            "test/Conversion/upf-external-write-context.mlir",
-            "test/Conversion/upf-external-write-invalid.mlir",
-            "test/Runtime/upf-external-write-context.test",
-            "test/Runtime/upf-external-write-context-optimized-bytecode.test",
-            "test/Driver/function-background-dispatch-conservative.test"
-          ],
-          "review": "Two independent subagents explicitly approved the scoped UPF/LRM semantics, compiler/LLVM/MLIR design, test coverage and audit, with no blockers. Review fixes include unsupported caller closure propagation, non-storage driver and persistent source-copy admission, explicit Change exclusion, zero-local-state producer epochs, total transfer/write-role/lane bounds, cached symbol lookup and destination-subset ticket loads. SV review fixes cover direct/transitive/virtual background effects and implicit property/base construction, preserving legal Initial construction. Receiver-sensitive virtual precision remains an explicit unsupported-proof limit rather than an incorrect claim of an actual LRM violation. Reviewers independently passed native/required-bytecode O3 source executions, repeated MLIR verification/optimization, full optimized bytecode projected-helper execution, raw boundaries, constructor positives/negatives and pure-Base staged diagnostics. No runtime/API/ABI additions.",
-          "validation": "The final extended gate selects 544 UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory, wait/iff/publication, function-background and class/constructor/property lit fixtures: 535 pass and nine have their expected failures, with no unexpected results. All 355 process and 269 selected bytecode/reflection/VPI runtime units pass (624). Clauses 6.50 and 9.7.3 pass native/bytecode (four cases); 9.7.1 remains reference-only (two), with no unexpected results. New sources execute native/required-bytecode O0/O3 and exercise two independent targets, reversed intent order, source/target loss pulses, OFF event followed by ON before dispatch, delayed/zero/dynamic NBA issue, Initial/functional and two-clock shared helpers, late Initial exemption, mixed retained/ordinary process exclusions and no_retention, ascending 65-bit partial/X selections and expression effects exactly once. Producer-only domains with zero local roots execute in both O3 tiers. Direct MLIR tests verify formal/context/window SSA and arg attributes, stable source IDs, one shared owned-source clock channel, capture-free observers, repeated canonicalize/CSE/verification, driver-NBA, source-powered persistent AON copy and forged Change diagnostics. Shared projected-helper runtime tests execute LLVM O0/O3 and the full simulation optimizer in required bytecode. SV function tests cover delayed NBA/event-trigger return behavior, Initial-fork callers and static/continuous/transitive/virtual/property/inherited-constructor negative roots and legal procedural property initialization. Four wasm32 objects compile across native/bytecode O0/O3; wasm execution was not run. Conservative pure-Base virtual dispatch is covered in both O3 tiers with explicit unsupported-proof wording. The preceding 395-test UPF/function gate also passed before the broader class/constructor coverage was added."
-        },
-        {
-          "id": "7i",
-          "status": "complete",
-          "scope": "Independent producer/retention lifetimes, protected-source elision and physical Q readback for external RTL instances",
-          "clauses": [
-            "4.4.3",
-            "6.50",
-            "9.2.1",
-            "9.2.2",
-            "9.5.3",
-            "9.7.2",
-            "9.7.3",
-            "11.2.3.3.4",
-            "11.2.3.3.5",
-            "IEEE1800-2023 4.6",
-            "IEEE1800-2023 9.4.2",
-            "IEEE1800-2023 10.4.2"
-          ],
-          "runtime_changes": false,
-          "architecture": "Record only retention-emitter-owned functional statement guards and all their generated pair/view NBA actions. After all domain owners are known, add frozen-source validity and unchanged-current-source-epoch to each cross-domain retained group. Capture current source epoch before the existing statement guard and reuse it in the first NBA slot; preserve the original strategy reference/value, due predicate, dependency binding and dynamic-zero branch choice. Strategy validity subsumes destination primary loss for these qualified functional writes, so retained-source qualification needs no composed counter, new callback, cloned predicate, registration, storage slot, runtime function, ABI/layout field, opcode, SDC change or dialect operation. Existing owned-source ClockSnapshots channels are reused. Immutable sources keep original target handling and avoid even the additional source guard, including protected driver-owning producers; ordinary foreign-target admission accepts the same constant-source proof. Cache actor/domain/epoch and RTL-instance ownership and repeating-edge classification to avoid repeated scans. Charge retained guard/action expansion to the existing bounded compiler work budget.",
-          "spec_interpretations": [
-            "A recorded master update issues only while W is true, and W implies published destination primary NORMAL. Any later primary loss either causes W to fall at that publication or follows a prior W fall that already invalidated the occurrence. Thus the exact strategy epoch subsumes destination-domain epoch for issued functional updates, including RTC-held primary loss, NO_RET and retention-powered outputs.",
-            "Balloon destination primary loss unconditionally makes normalBad true and advances both destructive and priority epochs. Preserve the existing quantized-zero/current-step priority epoch and positive-delay destructive epoch separately; source qualification cannot change level-restore priority, source order or saved-state transfer.",
-            "Frozen source validity proves NORMAL at the accepted occurrence. For an exact mutable source, an unchanged current epoch proves no later NORMAL loss before issue, and equality of the captured source epoch at due-time commit proves no loss after issue. Additional source-NORMAL evaluators or dependencies are redundant under the existing synchronous publication/barrier coherence contract. A fresh post-gate epoch capture must not relabel an old activation.",
-            "Only emitter-owned qualified functional groups enter this substitution. Retained Initial NBAs remain unsupported; Initial stores/readbacks, pre-existing explicit PowerNBA operations, target retention policy and save/restore channels are not included in this recorded-retention substitution. Blocking N/Q publications are guarded together. Normal and retention supplies, producer power and target saved state remain independent.",
-            "External functional receivers observe the target register powered Q output, including feedback and one evaluated value shared with neighboring outputs. NO_RET prevents direct normal-store corruption from RET loss; it does not prevent X data entering from unpowered Q. Determine locality from canonical containing RTL-instance identities of writer code-unit and root declaration, climbing generated/named scopes. Same-domain peers remain external. Local inferred-model N readback and the Initial own-read exemption remain the established bounded interpretations; no value/effect splitting or duplicated calls is introduced.",
-            "Immutable source policy cannot lose NORMAL after a valid activation, so it adds no source lifetime obligation. Mutable driver-owning sources without exact published loss remain diagnosed. Supply control is synchronous but does not exempt source-owned continuation from 9.5.3; general helper power-control calls require caller-interruption/noninterference analysis and remain staged, with a precise diagnostic. The raw barrier runtime fixtures have only guarded retained publications after direct source loss, without later source-on, IO or unrelated helper effects."
-          ],
-          "tests": [
-            "test/Driver/upf-retention-source-epochs.test",
-            "test/Driver/upf-retention-source-output-mode.test",
-            "test/Driver/upf-balloon-source-epochs.test",
-            "test/Driver/upf-retention-source-readback.test",
-            "test/Driver/upf-retention-external-readback.test",
-            "test/Driver/upf-retention-protected-source.test",
-            "test/Driver/upf-retention-source-calendar.test",
-            "test/Driver/upf-retention-source-calendar-live.test",
-            "test/Driver/upf-retention-source-control-invalid.test",
-            "test/Driver/upf-retention-source-wasm.test",
-            "test/Driver/upf-external-write-invalid.test",
-            "test/Conversion/upf-retention-source-lifetimes.test",
-            "test/Runtime/upf-retention-source-barrier.test",
-            "test/Runtime/upf-retention-source-barrier-views.test",
-            "test/Runtime/upf-retention-source-barrier-balloon.test",
-            "test/Runtime/upf-retention-source-barrier-optimized-bytecode.test",
-            "test/Runtime/upf-retention-source-benign-publication.test"
-          ],
-          "review": "Two independent subagents explicitly approve scoped source/specification/LRM interpretation, LLVM/MLIR design, emitter-record liveness and common-gate dominance, exact slot proofs, immutable-source exception, per-instance Q readbacks, cache/work bounds and test coverage. Both reviewers explicitly approve the final audit and commit with no remaining blockers. Review findings fixed the pre-existing external hidden-N leak, refined locality from power-domain to RTL-instance identity, preserved the power-control continuation boundary and distinguished direct clocks from delayed port forwarding. Independent checks include over twenty native/required-bytecode O3 executions, source/target and independent-view final-time calendars, protected driver-owning source, original Q leak reproduction, raw pair/view/Balloon slot and repeated CSE/verifier checks, actual post-entry source-loss and benign-publication runtimes, and full optimized strict-bytecode Balloon execution. No runtime/API/ABI additions.",
-          "validation": "The final extended gate selects 560 UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory, wait/iff/publication, function-background and class/constructor/property lit fixtures: 551 pass and nine have their expected failures, with no unexpected results. All 355 process and 269 selected bytecode/reflection/VPI runtime units pass (624). Clauses 6.50 and 9.7.3 pass native/bytecode (four cases); 9.7.1 remains reference-only (two), with no unexpected results. New sources execute native/required-bytecode O0/O3: source-only producer domains, reversed intent order, 65-bit ascending state, blocking plus delayed/current-step updates, master pair and independent N/Q views, RTC/RET/primary/source losses, Balloon future/zero restore priority and target save/restore while producer OFF. External Q feedback, ordinary/helper reads, shared evaluated values, AON/other-domain/same-domain peers and generated/named scopes pass. Final-time fixtures end at t3 rather than obsolete t101. Raw MLIR proves first-slot substitution, unchanged strategy/predicate identities, common-gate SSA dominance, shared clock channels without extra source machinery, and repeated canonicalize/CSE/verification. Low-level runtime barriers publish source loss after the outer actor gate and suppress both retained publication kinds; benign FULL_ON voltage changes still commit them. Pair, independent views and Balloon execute LLVM O0/O3, and Balloon also passes full simulation optimization in strict bytecode. Mutable driver source and helper power-control continuation boundaries diagnose explicitly. Protected driver sources bind to a real protected anonymous retention supplier and execute all four modes. Four wasm32 objects compile across native/bytecode O0/O3; wasm execution was not run."
-        },
-        {
-          "id": "7j",
-          "status": "complete",
-          "scope": "Named collective retention constraints, semantic HDL attributes and hierarchy, and compiler-only physical coverage/coherence proofs",
-          "clauses": [
-            "4.9.1",
-            "4.9.2.5",
-            "5.3",
-            "5.6",
-            "5.7.3",
-            "5.9",
-            "6.50",
-            "6.51",
-            "9.7",
-            "IEEE1800-2023 6.16"
-          ],
-          "runtime_changes": false,
-          "architecture": "Introduce declarative upf.retention_elements symbols and typed strategy references, resolved design-attribute annotations and a compiler-only instance/generate hierarchy snapshot. Reuse Slang semantic attributes/string conversion and LLVM containers; all original physical-state winners are planned before domain rewrites. Keep exact selected objects and original precedence provenance, global list identity and canonical physical aliases. Private lexical IDs plus DFS ancestry and cached inherited marks preserve generate ownership, parent pruning, macro leaves and explicit re-entry without adding Simulation reflection/runtime scopes. Reuse the same supplying-catalog resolver for lowering and cached bounded policy proof keys; semantic policy equality admits independent clocks/strategy names/domains and differing output-only Q supplies. Cache symbol tables and bound traversal/projection/proof work. Shared structural-empty-list handling preserves early publication/control liveness. No new runtime functions, ABI, opcodes, state or SDC changes.",
-          "spec_interpretations": [
-            "6.50 explicitly permits a 6.51 list as an inclusion selector; its members retain original signal/process/own-instance/transitive-instance specificity. Lists are constraints and supply no retention controls (4.9.1).",
-            "Required coverage is triggered per final physical domain by retained state anywhere in that domain. Optional has no such outside-list trigger, but selection of any member activates the global collective-state obligation. A winning no_retention is never overridden.",
-            "5.6 required attributes have the distinct domain-has-any-strategy trigger, including empty/no_retention strategies. No strategy means both annotations and lists are dormant.",
-            "Instance-hierarchy filtering precedes direct implied-state projection; an accepted annotated process or instance contributes its implied state without independently refiltering local registers. Parent failures prune child instances, while explicit descendant seeds can re-enter. Generate scopes are lexical ownership, and hard/soft macros are leaves.",
-            "Equivalent effective storage policy is a sufficient compiler proof, not a standard requirement for identically named strategies. Uncovered state and unproved policy combinations diagnose; stronger correlated-policy/protocol or invariant-state proofs remain future work.",
-            "6.51 specifies per-current-scope list uniqueness, supported by Annex E scoped IP reuse, despite general globally-named-object wording in 5.3.3.2."
-          ],
-          "tests": [
-            "test/Conversion/upf-retention-elements.test",
-            "test/Dialect/UPF/retention-elements.test",
-            "test/Driver/upf-retention-elements-attribute-errors.test",
-            "test/Driver/upf-retention-elements-attributes.test",
-            "test/Driver/upf-retention-elements-balloon-wasm.test",
-            "test/Driver/upf-retention-elements-balloon.test",
-            "test/Driver/upf-retention-elements-coverage.test",
-            "test/Driver/upf-retention-elements-cross-domain.test",
-            "test/Driver/upf-retention-elements-empty-balloon.test",
-            "test/Driver/upf-retention-elements-filters.test",
-            "test/Driver/upf-retention-elements-frontend.test",
-            "test/Driver/upf-retention-elements-inactive.test",
-            "test/Driver/upf-retention-elements-leaf-scope.test",
-            "test/Driver/upf-retention-elements-master-wasm.test",
-            "test/Driver/upf-retention-elements-master.test",
-            "test/Driver/upf-retention-elements-policy-errors.test",
-            "test/Driver/upf-retention-elements-provenance.test",
-            "test/Driver/upf-retention-elements-transitive.test",
-            "test/Conformance/IEEE1801/6.51.sv"
-          ],
-          "review": "Independent UPF/LRM and compiler/LLVM/MLIR/coverage reviewers approve the final scoped implementation with no source blockers. Review findings fixed parent-order dependence, global alias omissions, generate inventory and origin precedence, excluded-process provenance, model-only hard/soft macro leaves, dormant opaque process admission, named-empty Balloon/control liveness and malformed hierarchy links. Compiler proofs use cached symbol tables and bounded policy keys, DFS ancestry and cached inherited marks. Independent validation includes 30 spec-review and 34 compiler-review O3 native/bytecode executions, coverage/attribute/coherence cases, original failure reproductions, no-feature checks and raw MLIR roundtrip/optimization/alias/hierarchy/generate/rootless fixtures. No runtime/API/ABI/layout/SDC changes; final gate totals recorded below.",
-          "validation": "Clean final extended gate selects 578 UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory, wait/iff/publication, function-background and class/constructor/property lit fixtures: 569 pass and nine expected failures, no unexpected results. All 355 process and 269 selected bytecode/reflection/VPI runtime units pass (624). Retention conformance clauses 6.50, 6.51 and 9.7.3 pass native/bytecode (six cases); 9.7.1 remains reference-only (two), no unexpected results. Eighteen new source/dialect/conversion fixtures cover all filter values, absent/model/instance/process/signal attributes, direct-state generation and parent pruning/re-entry, hard/soft macro leaves, explicit signals/process exclusions, canonical aliases outside domains, required/optional and distinct 5.6 triggers, winning no_retention, independent clocks, same-policy strategy/domain partitions, scoped/composite list fanout, escaped instance overlays, generated direct/list precedence, unsupported policy coherence, Tcl rollback/namespace errors, rootless and dormant constraints, and early empty Balloon/control elision. Native and required-bytecode O0/O3 master/Balloon simulations pass. Dialect malformed metadata and symbol use tests, hierarchy consumption, immutable planning, nested IDs, repeated canonicalize/CSE/verifier and no-runtime-feature checks pass. Eight new wasm32 objects compile across both retention styles, native/bytecode O0/O3; wasm execution was not run. The promoted 6.51 conformance fixture also checks retained versus ordinary state restoration."
-        }
-      ],
-      "remaining": [
-        "Balloon retention-powered outputs, caller-specific retained helper/alias readbacks and intent-only no-eligible-state elision",
-        "Collective differing/correlated-policy and control-protocol proofs, Liberty attribute sources and staged per-object behavior consumers, and remaining retained storage/writer forms",
-        "Legacy supply operands, remaining condition refinements, retained Initial NBAs and shared retained helper initialization",
-        "External level/combinational restoration, intra/blocking timed ordinary writes, opaque/task/class/fork power provenance, exact resolved-driver source/target losses and mixed physical reference roots",
-        "Resolved-driver exact loss, mask-aware force/assign/release and broader unsupported publication/writer contexts",
-        "Caller interruption and controlled-supply noninterference for power-control helpers in switched actors; source publication guards do not cover every later helper side effect"
-      ]
-    },
-    {
-      "id": 8,
-      "status": "planned",
-      "scope": "Hierarchical power states, transitions and activity-dependent simstates."
-    },
-    {
-      "id": 9,
-      "status": "in_progress",
-      "scope": "Power models, attributes, cell definitions/mapping and persistence.",
-      "subchunks": [
-        {
-          "id": "9a",
-          "status": "complete",
-          "scope": "Immediate set_design_attributes registry, semantic HDL attributes, macro queries and terminal authority",
-          "clauses": [
-            "4.9.2.3",
-            "5.6",
-            "5.8",
-            "5.11",
-            "6.20",
-            "6.31",
-            "6.41",
-            "6.53",
-            "8.3.2"
-          ],
-          "runtime_changes": false,
-          "implementation": [
-            "lib/UPF/DesignAttributes.cpp",
-            "lib/UPF/DesignAttributeBehavior.cpp",
-            "lib/UPF/Execute.cpp",
-            "lib/UPF/DesignQuery.cpp",
-            "lib/UPF/DomainExtent.cpp",
-            "lib/UPF/RetentionSelection.cpp",
-            "lib/Frontend/FrontendNodes.cpp",
-            "include/talos/Dialect/UPF/UPFOps.td",
-            "lib/Dialect/UPF/UPFDialect.cpp"
-          ],
-          "tests": [
-            "test/Conversion/upf-design-attributes-macro-boundaries.test",
-            "test/Conversion/upf-design-attributes.test",
-            "test/Dialect/UPF/design-attributes.test",
-            "test/Driver/upf-design-attributes-behavior.test",
-            "test/Driver/upf-design-attributes-boundaries.test",
-            "test/Driver/upf-design-attributes-conflicts.test",
-            "test/Driver/upf-design-attributes-contexts.test",
-            "test/Driver/upf-design-attributes-hdl-process.test",
-            "test/Driver/upf-design-attributes-metadata.test",
-            "test/Driver/upf-design-attributes-model-reach.test",
-            "test/Driver/upf-design-attributes-no-runtime.test",
-            "test/Driver/upf-design-attributes-placement.test",
-            "test/Driver/upf-design-attributes-queries.test",
-            "test/Driver/upf-design-attributes-terminal-objects.test",
-            "test/Driver/upf-design-attributes-wasm.test",
-            "test/Driver/upf-design-attributes-work-limit.test",
-            "test/Driver/upf-design-attributes.test"
-          ],
-          "review": "Independent UPF/LRM and compiler/LLVM/MLIR/coverage subagents explicitly approve the final scoped source, IR, tests and audit with no remaining blockers. Review findings corrected semantic process statement ownership and conflicts, local/outside model reach, immediate conflict recovery, private UPF scope access, catalog/function mutation journaling, denied-supplier caught-error rollback, retention inference authority, final normalized isolation placement including empty extents, and anonymous hard-macro ownership/exclusion diagnostics. Compiler reviewer independently passed 15 original boundary/rollback outcomes, six optimized native/bytecode executions, raw placement/ownership negatives, repeated raw positive canonicalize/CSE/verification and dialect diagnostics/roundtrip. Spec reviewer independently passed 18 original source acceptance/rejection checks, six optimized native/bytecode executions and eleven raw MLIR cases with repeated optimization/verifier checks. Public topmost interface references and PG associations remain supported. Final validation totals below are approved; broader behavior dependencies remain explicitly staged.",
-          "validation": "Build reuses LLVM/MLIR 22.1.6, Z3 4.13.4, existing Slang and Tcl. Clean extended gate selects 594 UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory, wait/iff/publication, function-background and class/constructor/property fixtures: 585 pass and nine expected failures, no unexpected results. The additional wasm fixture passes, bringing unique selected fixtures to 595 (586 passes, nine expected failures). All 355 process and 269 selected bytecode/reflection/VPI runtime units pass (624). Conformance clauses 6.50, 6.51 and 9.7.3 pass native/bytecode (six cases); 9.7.1 remains reference-only (two); 6.41 remains expected failure (two) for anonymous hard-macro/related-supply behavior. The 6.41 probe now uses legal model-only syntax without weakening its missing behavior check. Seventeen new source/dialect/conversion fixtures cover immediate query changes and frozen results, model variants/reach and source context, independent property precedence and rollback, explicit FALSE, custom literal/real/array values, named-process statement ownership/conflicts, private references/refinement, public PG associations, failed-supplier same-name retry, final isolation placement including empty extents, hard owner exclusions/separate ownership, raw MLIR preflight, dormant metadata, caught resource exhaustion and canonicalize/CSE/verifier reuse. Native O0 and required-bytecode O3 attribute simstate simulations pass; existing own-context master/Balloon retention and no-feature coverage remains passing. Four new wasm32 objects compile for native/bytecode O0/O3; wasm execution was not run. No runtime/API/ABI/layout/SDC changes.",
-          "interpretation_notes": [
-            "5.6 and 8.3.2: associations resolve immediately against current highest-precedence sources. A conflicting command raises TCL_ERROR and rolls back; a caught error can be followed by a higher-precedence override and retry. Later commands do not repair a previously failed assignment.",
-            "6.41 command-specific -elements dot names the current design top, whereas exclusions and ordinary generic object navigation retain current-scope meaning.",
-            "5.8 local-model reach is global across soft contexts but cannot enter a foreign hard context; outside-model reach snapshots the current design-top extent down to but excluding leaf cells. Scope changes do not alter precedence.",
-            "Isolation effect admission uses final normalized extents and original source design-top authority. Empty excluded extents create no placement; parent placement for an entire macro remains outside its terminal boundary."
-          ]
-        },
-        {
-          "id": "9b",
-          "status": "complete",
-          "scope": "Anonymous hard-macro physical ownership with shared primary supply and policies",
-          "clauses": [
-            "4.4.2",
-            "4.9.2.3",
-            "5.6",
-            "5.7.2",
-            "6.20",
-            "6.41",
-            "6.51",
-            "8.3.3",
-            "9.2.2",
-            "9.7",
-            "10.6.1.1"
-          ],
-          "runtime_changes": false,
-          "implementation": [
-            "include/talos/Dialect/UPF/UPFOps.td",
-            "lib/Dialect/UPF/UPFDialect.cpp",
-            "lib/UPF/DomainExtent.cpp",
-            "lib/UPF/Elaborate.cpp",
-            "lib/UPF/Execute.cpp"
-          ],
-          "behavior": "Global ownership planning creates one private derived UPF domain per hard instance absent an effective explicit claim, borrowing the exact nearest physical parent primary/policies/power/ground and no strategies, switch or domain state objects. A macro exclusion cannot make it unpowered; no-parent ownership errors rather than inventing AON. Nested derived owners retain immediate parent links. Explicit same-parent claims still error. Resolver snapshots all claims/names/stale uses before mutation, ignores derived selectors as original intent, reuses by macro path, refreshes inherited fields, removes obsolete owners and diagnoses stale external/custom symbol references. Private domains retain semantic effects through symbol DCE. Lowering recollects domains after materialization, uses existing published supply semantics and supplying-switch inline predicates without creating a second writer, and elides policy actors for macros with neither corruptible state nor functional source processes. Parent retention planning excludes macro-owned state; required domain-local triggers and optional activated global group obligations remain distinct.",
-          "interpretation_notes": [
-            "6.20 specific hard-macro ownership and terminal boundaries establish structural cuts before general containing-domain atomic minimum extents (5.7.2/8.3.3). This reconciliation applies equally to synthesized and separate explicit macro owners and is independent of textual order; ordinary non-hard partitioning remains forbidden.",
-            "Same primary supply means the same supply-set identity, required functions and effective policies, not merely equivalent rail roots. An anonymous child does not inherit its parent retention/isolation/switch definitions or domain state objects.",
-            "Internal MLIR identities are compiler-derived private symbols. The public #UPFANONPD<counter># display form from 10.6.1.1 and general info-model query/persistence remain unimplemented.",
-            "Existing per-object DISABLE/PORT_CORR_ONLY and hard ENABLE related-supply behavior admission limits remain explicit; physical ownership is independent of those behavior flags."
-          ],
-          "tests": [
-            "test/Conversion/upf-design-attributes-macro-boundaries.test",
-            "test/Dialect/UPF/anonymous-domains.test",
-            "test/Driver/upf-anonymous-hard-macro-atomic.test",
-            "test/Driver/upf-anonymous-hard-macro-empty.test",
-            "test/Driver/upf-anonymous-hard-macro-retention.test",
-            "test/Driver/upf-anonymous-hard-macro-switch.test",
-            "test/Driver/upf-anonymous-hard-macro.test",
-            "test/Driver/upf-design-attributes-placement.test"
-          ],
-          "review": "Independent compiler/LLVM/MLIR and UPF/LRM reviewers explicitly approve final source, tests, audit and commit with no remaining blockers. Findings tightened direct/computed supply verification, source domain recollection, symbol-DCE retention, stale external/custom references, empty no-service checks and separate domain-local versus global collective retention triggers. Compiler reviewer independently passed ten optimized policy/switch/retention executions, wrapper-only and empty native/bytecode cases, dormant-required/global-collective cases, raw idempotence/DCE/optimization diagnostics and nested custom stale refs. Spec reviewer independently passed eleven optimized source executions, raw diagnostics and repeated resolution/optimization, including original stale custom-ref reproduction. Final audit and structured gate totals are approved by both reviewers. Build6 spec review additionally reran all latest raw diagnostics including nested custom stale refs, empty bytecode behavior and exact no-service FileCheck. Wording corrections distinguish producers without local storage from empty Initial-only macros, and remove anonymous ownership from the older pending-domain list.",
-          "validation": "Final build6 passes with reused LLVM/MLIR, Z3, Slang and Tcl. Structured extended gate selects 601 unique UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory, wait/iff/publication, function-background, class/constructor/property and explicit attribute/anonymous dialect fixtures: 592 pass and nine expected failures, no unexpected results. JSON results confirm all six new fixtures and previous attribute dialect/wasm cases are included. All 355 process and 269 selected bytecode/reflection/VPI runtime units pass (624). Conformance clauses 6.20, 6.50, 6.51 and 9.7.3 pass native/bytecode (eight cases); 9.7.1 remains reference-only (two), 6.41 expected failure (two) now solely for related-supply port behavior. New source tests execute sixteen native/bytecode O0/O3 variants for exact primary catalog/associated policy/required bias, explicit equivalence, anonymous and explicit atomic order, immediate/delayed switched published loss and coalescing, parent-retention separation and dormant required versus activated global list behavior, and empty macro Initial/DPI behavior. Raw cases cover nested/shared policies, atomic exclusion, explicit replacement and inherited-supply refresh, stale removal, name collisions, escaped and dollar siblings, same-parent and unresolved-owner errors, ordinary atomic rejection, stale external/custom/nested symbol references, malformed parent chains and policy mismatch. Repeated resolution, symbol DCE, canonicalize/CSE and verification pass; empty emit-sim explicitly has no snapshot ops/publication marker, power monitor, retention or power-NBA services. Two new wasm32 objects compile for native and bytecode O3 with 32-bit header checks; wasm execution was not run. No new runtime functions, supply roots/aliases, strategy catalogs, runtime/API/ABI/layout or SDC changes."
-        },
-        {
-          "id": "9c",
-          "status": "complete",
-          "scope": "Per-bit logical port attributes and supply-aware own-context output isolation",
-          "clauses": [
-            "5.6",
-            "5.7.7",
-            "6.41",
-            "6.45",
-            "6.48",
-            "4.5.5.3",
-            "IEEE1800-2023 23.2",
-            "IEEE1800-2023 23.3"
-          ],
-          "runtime_changes": false,
-          "new_public_runtime_functions": false,
-          "architecture": "Compiler-only typed port attributes, contexts, formal-to-original-actor bindings and pure publication-value identities preserve source semantics through optimization. Resolve associations transactionally at Tcl time; normalize uniform predefined policies through shared source/raw-MLIR consumers; use immutable physical domain/port/supply facts for proof and lowering. Clamp only the identified publication, and reject side-effectful/split/opaque/unsupported source views before adding isolation sensitivity. Reuse existing LLVM/MLIR operations, Slang and Tcl; dependencies reuse existing LLVM/Z3/Slang artifacts.",
-          "interpretation_notes": [
-            "All eight per-property/per-bit tiers retain explicit FALSE values and original selector rank after exclusions. HDL attributes are implicit model bit associations.",
-            "Table 5 limits driver/receiver associations to instance -elements {.} or local simple -ports, including legal local packed selections. Ordinary internal nonterminal attributes are ignored.",
-            "6.45 compares only power and ground equivalence; 4.5.5.3 full internal consistency also requires equal required-function sets. Unknown endpoints pass the different-supply filter.",
-            "A block-own UPF context may assume output receiver supplies. Those assumptions do not replace visible outside-view receivers. A declaration owner is not itself evidence of an actual driver.",
-            "The old 6.48 conformance probe used invalid rooted receiver association on an ordinary internal port and an incorrect outside-view expectation. It is replaced by a valid own-context PG comparison fixture; full 6.48 support is still partial."
-          ],
-          "tests": [
-            "test/Dialect/UPF/port-attributes.test",
-            "test/Conversion/upf-port-attributes.test",
-            "test/Conversion/upf-port-attributes-source-view.test",
-            "test/Driver/upf-port-attributes.test",
-            "test/Driver/upf-port-attributes-hdl.test",
-            "test/Driver/upf-port-attributes-isolation.test",
-            "test/Driver/upf-port-attributes-policies.test",
-            "test/Driver/upf-port-supply-contexts.test",
-            "test/Driver/upf-port-supply-required.test",
-            "test/Conformance/IEEE1801/6.48.sv",
-            "test/Conformance/IEEE1801/Inputs/6.48/block.upf"
-          ],
-          "review": "Two independent subagents approve the scoped implementation after reviewing IEEE1801-2018 and IEEE1800-2023 correctness, LLVM/MLIR architecture, source/raw-IR parity and coverage. Findings fixed model bit-versus-escaped-literal identity, required-function equivalence, combined predefined-policy normalization, opaque output admission, binding-only cleanup, functional driver/capture provenance, publication/source identity, display-name authority and wide two-state-to-four-state conversions. Compiler reviewer independently verified scoped/initialized-FF/merged-policy executions, escaped literal and vector metadata, HDL attributes, context/required-function behavior, conformance, raw diagnostics and no-service IR. Spec reviewer independently passed fourteen optimized source executions including corrected 6.48 both tiers, four wide 65-bit isolation regressions and raw exact-source/forged-debug negatives. Final validation and audit wording reviewed before commit.",
-          "validation": "Final build8 passes with existing LLVM/MLIR, Z3, Slang and Tcl artifacts reused. Structured extended gate selects 610 unique UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory, wait/iff/publication, function/class/constructor/property and attribute/anonymous/port dialect fixtures: 601 pass and nine expected failures, with no unexpected results. JSON results include all nine new source/MLIR fixtures. All 355 process and 269 selected bytecode/reflection/VPI runtime units pass (624). Conformance clauses 6.20, 6.48, 6.50, 6.51 and 9.7.3 pass native/bytecode (10 cases); 9.7.1 remains reference-only (2) and 6.41 expected failure (2) for related-supply behavior. New tests cover all eight per-bit association tiers, HDL port/internal-symbol attributes, parameter variants, unused models, escaped-literal versus vector identities, exclusions, empty selections, transactional conflict rollback, whole predefined policies, initialized-FF and combinational PG filtering, Table 5 restrictions, ignored nonterminal metadata, inside/outside contexts, required-function equality versus PG equality, unknown/opaque consumers and raw publication/source/display-name safeguards. Existing wide ascending 65-bit, two-state formal/four-state actual, retained-output unconditional high/low isolation regressions pass native/bytecode and wasm compile checks. New wasm32 bytecode O3 object has a verified 32-bit header; wasm execution was not run. Metadata-only source lowers with no UPF ops, snapshots, power-monitor or power-NBA services. No new runtime functions, runtime/API/ABI/layout or SDC changes."
-        },
-        {
-          "id": "9d",
-          "status": "complete",
-          "scope": "Declared supply equivalence, source identity normalization and functional PG isolation matching",
-          "clauses": [
-            "3",
-            "4.5.5",
-            "6.16",
-            "6.44",
-            "6.45",
-            "6.48",
-            "6.50",
-            "9.1",
-            "9.2.1",
-            "IEEE1800-2023 23.2",
-            "IEEE1800-2023 23.3"
-          ],
-          "runtime_changes": false,
-          "new_public_runtime_functions": false,
-          "architecture": "Compiler-only upf.equivalent constraints and LLVM IntEqClasses preserve distinct electrical, interchangeable and functional closures. Shared bounded analysis consumes source and raw MLIR facts before publication analysis and elaboration; electrical root rewrites preflight all scoped symbol references before mutation. Required usage, genuinely populated functions and predicate origins remain separate, so optional aliases do not short placeholders or invent requirements. Existing LLVM/MLIR, Z3, Slang and Tcl artifacts are reused; no dependency downloads, new runtime services or SDC changes.",
-          "interpretation_notes": [
-            "6.44 electrical declarations imply interchangeability even when -interchangeable FALSE is written without -function_only; omitted and bare -interchangeable default to TRUE.",
-            "Electrical, interchangeable and functional facts are transitive positive relations. Non-interchangeability constrains each original declared object group; it is not a transitive negative equivalence class and does not prohibit an already shared ground replacing itself.",
-            "Full supply-set equivalence uses identical required masks and corresponding required functions. Explicit whole-set declarations also project populated optional roles across the entire declared class, without merging unpopulated raw-IR placeholders.",
-            "6.45 different-supply filtering compares power/ground only: functional equivalence by default and electrical equivalence for FALSE. 6.48 consistency requires interchangeability and full required-function equivalence.",
-            "Declared electrical connections may establish a common outside-design source, but ordinary connectivity cannot hide an undeclared third source. Computed switch input/output or distinct computed-source contradictions remain errors.",
-            "Known initial supply states must agree. FULL_ON/PARTIAL_ON voltage payloads must agree; OFF/UNDETERMINED voltages are unspecified. Later independent dynamic functional-constraint violations are not checked by a new runtime service.",
-            "Equivalence preserves independent catalogs, availability and strategy ownership; functional declarations do not merge runtime rail identities. Functional-only composite policy composition and computed functional behavior remain explicitly staged.",
-            "Anonymous retention AON provenance is retained through existing downstream consumers, redundant electrical declarations and electrical connections between originally anonymous suppliers. Only independent supplier identities introduced by the declarations suppress the assumption; original function/association/source eligibility rules remain in force."
-          ],
-          "tests": [
-            "test/Dialect/UPF/equivalent.test",
-            "test/Dialect/UPF/power-states.test",
-            "test/Conversion/upf-equivalent.test",
-            "test/Conversion/upf-equivalent-constraints.test",
-            "test/Conversion/upf-equivalent-initial.test",
-            "test/Conversion/upf-equivalent-projection.test",
-            "test/Driver/upf-equivalent-isolation.test",
-            "test/Driver/upf-equivalent-sources.test",
-            "test/Driver/upf-equivalent-constraints.test",
-            "test/Driver/upf-equivalent-immediate.test",
-            "test/Driver/upf-equivalent-optional.test",
-            "test/Driver/upf-equivalent-wasm.test",
-            "test/Driver/upf-equivalent-switch.test",
-            "test/Driver/upf-equivalent-retention.test",
-            "test/Driver/upf-equivalent-retention-bytecode.test",
-            "test/Driver/upf-retention-aon-consumers.test",
-            "test/Driver/upf-retention-aon-protected.test",
-            "test/Conformance/IEEE1801/6.44.sv",
-            "test/Conformance/IEEE1801/Inputs/6.44/design.upf",
-            "test/Conformance/IEEE1801/Inputs/6.44/block.upf"
-          ],
-          "review": "Two independent subagents approve the scoped implementation after UPF/LRM, LLVM/MLIR practice and test-coverage review. Findings corrected original source identity and redundant declaration handling, transitive populated-role projection, required-mask inference and frozen predicate origins, lexical symbol rewrites, known initial-value compatibility, immediate caught-error rollback, computed switch contradictions and anonymous retention supplier provenance. The compiler reviewer independently passed 20 optimized native/bytecode executions covering original AON regressions, cross-anonymous consumers, redundant aliases, genuine abstract supplier chains and protected writes, plus raw power-state diagnostics and immediate switch recovery. The spec reviewer independently passed ten optimized native/bytecode provenance and write-protection executions, immediate switch contradictions/rollback and canonicalize/CSE/verifier checks. Both reviewed the support-map scope and outstanding limits; no source or coverage blockers remain.",
-          "validation": "Final build10 passes with existing LLVM/MLIR 22.1.6, Z3 4.13.4, Slang and Tcl artifacts reused. Structured extended gate selects 624 unique UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory, wait/iff/publication, function/class/constructor/property and attribute/anonymous/equivalence dialect fixtures: 615 pass and nine expected failures, with no unexpected results. All fourteen new equivalence source/dialect/conversion fixtures are included. All 355 process and 269 selected bytecode/reflection/VPI runtime units pass (624). Conformance clauses 6.20, 6.44, 6.48, 6.50, 6.51 and 9.7.3 pass native/bytecode (12 cases); 9.7.1 remains reference-only (2), 6.41 expected failure (2). New tests cover electrical/function-only/interchangeability defaults and refinement, original non-interchangeable groups, required masks versus genuine optional roles/placeholders, transitive projection, source-count provenance and undeclared third sources, independent rails/catalogs, initial state/voltage constraints, immediate switch contradictions and caught rollback, anonymous retention and downstream/cross-anonymous consumers, own-context functional/electrical PG isolation and scoped raw-MLIR symbol/lifecycle invariants. Two new wasm32 native/bytecode O3 objects have verified 32-bit headers; wasm execution was not run. Compiler-only facts are consumed before scheduling/encoding, and source simulation IR contains no UPF operations. No new runtime functions, runtime/API/ABI/layout or SDC changes.",
-          "implementation": [
-            "include/talos/Dialect/UPF/UPFOps.td",
-            "include/talos/Dialect/UPF/UPFAttrs.td",
-            "lib/Dialect/UPF/UPFDialect.cpp",
-            "lib/UPF/Execute.cpp",
-            "lib/UPF/SupplyNetwork.cpp",
-            "lib/UPF/SupplyRelations.cpp",
-            "lib/UPF/NormalizeEquivalences.cpp",
-            "lib/UPF/PortSupply.cpp",
-            "lib/UPF/PublicationBarriers.cpp",
-            "lib/UPF/Elaborate.cpp"
-          ]
-        },
-        {
-          "id": "9e",
-          "status": "complete",
-          "scope": "Composite domains with declared interchangeable functional supplies and frozen supplier provenance",
-          "clauses": [
-            "4.5.5.3",
-            "6.16",
-            "6.44",
-            "6.50",
-            "8.3.3(f)"
-          ],
-          "runtime_changes": false,
-          "new_public_runtime_functions": false,
-          "implementation": [
-            "lib/UPF/Execute.cpp",
-            "lib/UPF/CompositeDomains.cpp",
-            "lib/UPF/SupplyRelations.cpp",
-            "lib/UPF/SupplyRelations.h",
-            "lib/UPF/NormalizeEquivalences.cpp",
-            "lib/UPF/DomainExtent.cpp",
-            "lib/Dialect/UPF/UPFDialect.cpp",
-            "include/talos/Dialect/UPF/UPFOps.td"
-          ],
-          "architecture": "A minimal well-formed RAII UPF snapshot reuses the shared SupplyRelations closure before any implicit source propagation. Freeze real, named abstract and protected anonymous source identities, then plan connected composite/child groups using a deterministic complete required-role representative; preserve partial electrical constraints and never short independent supplied I alternatives. Aliases of unbound owned primaries remain downstream consumers; named self-aliases and source-free cycles retain independent supplier identity. Cached origin walks and composition planning use a 1048576-unit budget. Shared anonymous-retention analysis caches whole-set association components with LLVM IntEqClasses and bounds its setup/role scans instead of walking the graph for every strategy. Shared global topology/full-interchangeability preflight uses one relation analysis before electrical rewrites, ownership changes or lowering, including inputs with no equivalence declarations or physical domains. Op verification remains structural and does not depend on the compiler library. No unverified checked marker, new runtime operation, runtime function or SDC change.",
-          "interpretation_notes": [
-            "6.16(c) accepts electrical or functional/interchangeable primaries; merely functional/non-interchangeable evidence is insufficient. PG-only evidence suffices when only power/ground are required; additional required functions such as bias also need interchangeability proof.",
-            "8.3.3(f) permits primary propagation into unbound handles; it does not authorize converting supplied abstract or anonymous AON sources into free placeholders.",
-            "Supplied alternatives preserve their original runtime roots, catalogs, optional functions and strategy ownership. Implicit required-role links are physical aliases only for unbound placeholders; no whole-set association or policy/catalog inheritance is synthesized.",
-            "Equivalent sets still require equal required-function masks; differing-mask interface propagation remains staged. Independent computed-switch functional proofs, resolved/inout supply networks and dynamic functional-constraint validation retain the limits recorded for 6.44.",
-            "The temporary pre-propagation relation snapshot defers initial-value compatibility because a free placeholder OFF default is provisional. Positive, non-interchangeable and required-role constraints remain frozen and checked. Final emitted source and all raw-IR consumers always validate actual resolved initial states and voltages before mutation; a supplied CORE OFF versus anonymous AON FULL_ON contradiction still fails.",
-            "Direct MLIR carries resolved primary function bindings; global preflight does not infer unbound-source provenance from root names, writability or placeholder initial values."
-          ],
-          "tests": [
-            "test/Driver/upf-composite-functional.test",
-            "test/Driver/upf-composite-functional-abstract.test",
-            "test/Driver/upf-composite-functional-errors.test",
-            "test/Driver/upf-composite-functional-aon.test",
-            "test/Driver/upf-composite-functional-aon-equivalence.test",
-            "test/Driver/upf-composite-functional-wasm.test",
-            "test/Conversion/upf-composite-functional.mlir",
-            "test/Conversion/upf-composite-functional-invalid.mlir",
-            "test/Dialect/UPF/composite-domain-invalid.mlir",
-            "test/Conformance/IEEE1801/6.16.sv",
-            "test/Conformance/IEEE1801/Inputs/6.16/design.upf"
-          ],
-          "review": "Two independent subagents approve the final scoped implementation after UPF/LRM correctness, LLVM/MLIR practice and coverage review. Findings fixed supplier rigidity for named abstract/self-alias/cyclic origins, protected anonymous AON provenance, well-formed temporary root/association facts, bounded cached association analysis and provisional initial-value ordering. The compiler reviewer independently passed eighteen optimized native/bytecode executions, including six expected protected-write failures, covering the original free-primary counterexample, inherited AON/FI protection and existing anonymous/downstream/cross-anonymous/named-chain provenance. The spec reviewer independently checked set/net I, shared/reordered diamonds, partial bindings, distinct emitted rails/catalogs, abstract origins, valid free-FI AON inheritance/protection, real CORE/AON conflicts, strengthened power-specific self/SCC errors, raw initial-value diagnostics and expanded 6.16 conformance in both tiers. Both reviewed repeated raw normalization/resolve/optimization/verification and the global no-equivalence/NI/full-bias/cycle negatives. No source or coverage blockers remain; final support-map limits are explicit.",
-          "validation": "Final build3 succeeds using the existing LLVM/MLIR 22.1.6, Z3 4.13.4, Slang and Tcl artifacts. Structured extended gate selects 632 unique UPF/supply/snapshot/power-NBA/cohort/time/code-unit/inventory, wait/iff/publication, function/class/constructor/property and attribute/anonymous/equivalence/composite dialect fixtures: 623 pass and nine expected failures, with no unexpected results. All eight new source/dialect/conversion fixtures explicitly pass. All 355 process and 269 selected bytecode/reflection/VPI runtime units pass (624). Conformance clauses 6.16, 6.20, 6.44, 6.48, 6.50, 6.51 and 9.7.3 pass native/bytecode (14 cases); 9.7.1 remains reference-only (2), 6.41 expected failure (2). Expanded 6.16 tests an unbound child and a distinct supplied interchangeable child in the same composite while an outside domain remains unaffected. Source tests cover set/net I, shared unbound diamonds, reversed construction/member order, partial bindings, catalog and unused-role isolation, named abstract/self/SCC origins, protected anonymous inheritance, missing/NI/required-bias evidence and provisional placeholder initial values versus final actual supply facts. Raw MLIR tests cover transitive/associated I, no-equivalence/no-physical-domain failures, full-required bias checks, global cycles, repeated normalization/optimization/verification and no container actors. Two new wasm32 native/bytecode O3 objects have verified 32-bit headers; wasm execution was not run. No new runtime functions, runtime/API/ABI/layout or SDC changes. Command inventory remains 22 registered (20 partial, two supported) of 68; full specification support remains incomplete."
-        }
-      ],
-      "remaining": [
-        "Per-object disabled/power-aware behavior and hard-macro related-supply pin corruption",
-        "Liberty/cell attributes, power-model definitions/applications, mapped implementations and persistence",
-        "Automatic PG/implemented HDL supply linkage, general design-top coverage and public anonymous info-model naming/query/serialization",
-        "Remaining 6.48 predefined behavior consumers and model-based instance exclusions, general per-path endpoint supply inference, per-bit/opaque/publication-view isolation and broader writer proofs",
-        "Computed-switch equivalence proofs and dynamic functional-constraint validation; resolved/inout/implemented HDL supply linkage"
-      ]
-    },
-    {
-      "id": 10,
-      "status": "planned",
-      "scope": "Information-model reflection and remaining HDL APIs; resolve static references in the compiler where possible."
-    }
-  ],
-  "review_requirement": "Each implemented chunk needs an independent subagent review of UPF/LRM correctness, LLVM/MLIR practice and test coverage, plus appropriate passing tests before commit."
+  ]
 }
