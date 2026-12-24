@@ -9411,6 +9411,63 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, NestedChangeOfAPreparedClockWakesItsForwarder) {
+  // The prepared clock loop runs a process that forwards the clock itself, so
+  // the subscription of that process is skipped for the edge of the loop. A
+  // change of the same clock that the runtime publishes while that edge is
+  // still being published is another change (IEEE 1800-2023 9.4.2).
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  talos_rt_native_schedule_plan plan{};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+               TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  context->nativeSchedulePlan = &plan;
+  ASSERT_TRUE(canUseStaticAOTFanout(context));
+
+  const uint64_t clock = talos_rt_v1_native_state_static_handle(1);
+  talos_rt_process_instance_v1 instance{};
+  instance.continuation = 1;
+  auto &forwarder = context->scheduledProcesses.emplace_back();
+  forwarder.instance = &instance;
+  forwarder.started = true;
+  forwarder.token = 1;
+  forwarder.aotActorSlot = 0;
+  forwarder.suspendKind = TALOS_RT_SUSPEND_CHANGE;
+  context->nativePeriodicAliasContinuations = {1};
+  struct {
+    talos_rt_wait_record_v1 wait;
+    talos_rt_wait_entry_v1 entry;
+  } watch{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 1, 0, 0},
+          {clock, TALOS_RT_WAIT_EDGE_CHANGE, 1}};
+  ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+      context, &watch.wait, forwarder.signalSubscriptions,
+      forwarder.signalLatch, forwarder.token, false));
+
+  context->nativePeriodicPublicationHandle = clock;
+  for (bool nested : {false, true}) {
+    SCOPED_TRACE(nested);
+    context->nativeGeneratedWakeHandle = nested ? 0 : clock;
+    EXPECT_TRUE(talos_rt_publish_signal_occurrence_unlocked(
+        context, clock, 1, TALOS_RT_SIGNAL_CHANGE));
+    EXPECT_EQ(forwarder.signalLatch->triggered, nested);
+  }
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+
+  context->nativePeriodicPublicationHandle = 0;
+  talos_rt_unregister_signal_wait_unlocked(
+      context, forwarder.signalSubscriptions, forwarder.token, false);
+  context->scheduledProcesses.clear();
+  context->nativeSchedulePlan = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AOTStaticFanoutMatchesRangeAndFourStateEdgeExactly) {
   AOTTestState state;
   const talos_rt_static_fanout_entry fanout[] = {
