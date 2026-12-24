@@ -578,6 +578,25 @@ struct RandomArithmetic::Impl {
         cast(expression, widened.value, comparisonWidth, true);
     SmallVector<std::pair<int64_t, RandomArithmeticPlanes>> alternatives;
     int64_t first = std::min(left, right), last = std::max(left, right);
+    // A part-select of a two-state value that is partly out of bounds keeps
+    // the bits that exist, and the others are 0 (11.5.1). It can start or end
+    // before the first or after the last index.
+    int64_t otherElements = 0;
+    bool up = false;
+    if (auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(selection);
+        range && getSemanticPackedWidth(sourceType.getValue()) &&
+        !fourState(selection)) {
+      auto count = constant(selectedOperands[2]);
+      if (count && !count->isZero() && count->getActiveBits() <= 32)
+        otherElements = count->getSExtValue() - 1;
+      up =
+          range.getSelectionKind() == semantic::SVRangeSelectionKind::IndexedUp;
+    }
+    auto isPartial = [&, first, last](int64_t selected) {
+      return up ? selected < first || selected > last - otherElements
+                : selected < first + otherElements || selected > last;
+    };
+    (up ? first : last) += up ? -otherElements : otherElements;
     for (int64_t selected = first;; ++selected) {
       Operation *branch = expression->clone();
       expressions->getBody()->push_back(branch);
@@ -593,7 +612,9 @@ struct RandomArithmetic::Impl {
       oldIndex->erase();
       // Every now-constant intermediate selection needs its own binding too:
       // safe reads and frozen-plane captures visit the entire address path.
-      for (Operation *boundPath = branch;;) {
+      // A partial selection is no range of the variable.
+      for (Operation *boundPath = branch;
+           !otherElements || !isPartial(selected);) {
         auto offset = binding(boundPath);
         if (failed(offset))
           return failure();
@@ -1150,6 +1171,27 @@ struct RandomArithmetic::Impl {
                    : nullptr;
     };
     Operation *value = extract(source->value);
+    if (range && precision > layout->elementWidth && !source->unknown &&
+        !fourState(expression)) {
+      // The bits that do not exist are 0, next to the ones that do (11.5.1).
+      // Put as many below the source as a part-select can start there.
+      unsigned below = precision - layout->elementWidth;
+      unsigned paddedWidth = *sourceWidth + below;
+      Operation *wide = cast(expression, source->value, paddedWidth);
+      Operation *padded = binary(expression, Binary::LogicalShiftLeft, wide,
+                                 number(below), paddedWidth);
+      Operation *start = binary(expression, Binary::Add, low, number(below),
+                                arithmeticWidth, true);
+      value = cast(expression,
+                   binary(expression, Binary::LogicalShiftRight, padded, start,
+                          paddedWidth),
+                   precision);
+      Operation *notBelow =
+          binary(expression, Binary::GreaterThanEqual, start, number(0), 1);
+      Operation *notAbove =
+          binary(expression, Binary::LessThan, low, number(*sourceWidth), 1);
+      inRange = bitAnd(expression, notBelow, notAbove, 1);
+    }
     Operation *unknown = extract(source->unknown);
     Operation *highImpedance = extract(source->highImpedance);
     value = select(expression, inRange, value, zero(expression, precision),
