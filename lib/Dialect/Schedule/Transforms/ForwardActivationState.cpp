@@ -367,6 +367,20 @@ private:
   const analysis::HandleFacts &facts;
 };
 
+/// Takes no operation's result for a constant, so that every branch stays open
+/// both ways.
+class OpenBranchAnalysis final : public dataflow::SparseConstantPropagation {
+public:
+  using SparseConstantPropagation::SparseConstantPropagation;
+
+  LogicalResult visitOperation(
+      Operation *, ArrayRef<const dataflow::Lattice<dataflow::ConstantValue> *>,
+      ArrayRef<dataflow::Lattice<dataflow::ConstantValue> *> results) override {
+    setAllToEntryStates(results);
+    return success();
+  }
+};
+
 /// Whether bits [low, low + width) of the scalar form of `value` can be
 /// materialized as `type`, which needs the same representation.
 bool canMaterialize(Value value, uint64_t low, uint64_t width, Type type) {
@@ -423,7 +437,19 @@ FunctionResult forwardFunction(sim::SimFuncOp function,
   // Calls are opaque: the callee may write any state (13.3, 13.4).
   DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
   solver.load<dataflow::DeadCodeAnalysis>();
-  solver.load<dataflow::SparseConstantPropagation>();
+  // A process keeps its planned suspensions even behind a branch that never
+  // goes there, and the coroutine enters each continuation from its resume. A
+  // value taken past such a wait has no slot in the planned frame.
+  bool suspends = function
+                      .walk([](Operation *op) {
+                        return sim::isSuspensionOp(op) ? WalkResult::interrupt()
+                                                       : WalkResult::advance();
+                      })
+                      .wasInterrupted();
+  if (suspends)
+    solver.load<OpenBranchAnalysis>();
+  else
+    solver.load<dataflow::SparseConstantPropagation>();
   solver.load<KnownStateAnalysis>(design, handles.facts);
   if (failed(solver.initializeAndRun(function)))
     return result;
