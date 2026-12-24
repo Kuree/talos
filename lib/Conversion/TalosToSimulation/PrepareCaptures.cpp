@@ -2591,6 +2591,29 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     }
   }
 
+  // An observer gets handles of all that its expression reads from the unit
+  // that contains it, also of what only a called function names (IEEE 1800-2023
+  // 9.4.2, 10.6). A subroutine binds that storage from its context.
+  for (const PreparedUnit &unit : analysisUnits.units) {
+    if (unit.entryKind != sim::EntryKind::Observer)
+      continue;
+    Operation *owner = unit.source->getParentOp();
+    while (owner && !entryKinds.contains(owner))
+      owner = owner->getParentOp();
+    if (!owner || !result.contextStorageSources.contains(owner))
+      continue;
+    auto observed = result.descriptors.find(unit.source);
+    if (observed == result.descriptors.end())
+      continue;
+    SmallVector<std::pair<std::string, DescriptorInfo>> missing;
+    auto &paths = capturedPaths[owner];
+    for (const auto &capture : observed->second)
+      if (isContextResolvableStorage(capture.second) &&
+          paths.insert(capture.first).second)
+        missing.push_back(capture);
+    llvm::append_range(result.descriptors[owner], missing);
+  }
+
   for (auto &entry : result.descriptors)
     llvm::sort(entry.second, [](const auto &lhs, const auto &rhs) {
       if (lhs.second.kind != rhs.second.kind)
