@@ -1320,6 +1320,25 @@ nextFanoutRow(const talos_rt_context *context,
   return last;
 }
 
+// The prepared clock loop runs a process that only copies its clock itself.
+// So the edge that the loop publishes does not wake that process, but another
+// change of the same clock does, also one that an observer of the edge makes
+// while it is still being published (IEEE 1800-2023 9.4.2). `ownEdge` comes
+// from isPreparedClockEdge.
+static bool loopRunsCopy(const talos_rt_context *context, bool ownEdge,
+                         uint32_t slot, uint32_t continuation) {
+  return ownEdge && slot < context->nativePeriodicAliasContinuations.size() &&
+         context->nativePeriodicAliasContinuations[slot] == continuation;
+}
+
+// The publication of the loop owns the wake handle until its subscriptions
+// are visited, before any observer runs.
+static bool isPreparedClockEdge(const talos_rt_context *context,
+                                uint64_t stableID, uint64_t wakeHandle) {
+  return stableID != UINT64_MAX && wakeHandle == stableID &&
+         context->nativePeriodicPublicationHandle == stableID;
+}
+
 // Wake the waits of the installed plan that a change of `stableID` matches,
 // while generated code does not publish it. Their fanout rows say which they
 // are for as long as the plan is installed, however the change is published
@@ -1355,6 +1374,8 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
   const bool generated =
       (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
       canUseStaticAOTFanout(context);
+  const bool ownEdge =
+      isPreparedClockEdge(context, stableID, directWoken ? stableID : 0);
   for (uint64_t index = first; index != last; ++index) {
     if (blocks && (index = nextFanoutRow(context, *blocks, id, index, last,
                                          std::max<int64_t>(low, 0))) == last)
@@ -1394,10 +1415,7 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
     if (!matches(wait))
       continue;
     if (generated && direct) {
-      if (context->nativePeriodicPublicationHandle == stableID &&
-          entry.actor_slot < context->nativePeriodicAliasContinuations.size() &&
-          context->nativePeriodicAliasContinuations[entry.actor_slot] ==
-              entry.continuation)
+      if (loopRunsCopy(context, ownEdge, entry.actor_slot, entry.continuation))
         continue;
       if (context->saif)
         talos_rt_saif_wake_actor_unlocked(context, entry.actor_slot);
@@ -1429,8 +1447,9 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
                                 uint64_t *outSequence = nullptr) {
   // Only this publication comes from generated code that wakes the direct
   // static readers itself, not one that an observer makes in response to it.
-  const bool generatedWakes =
-      std::exchange(context->nativeGeneratedWakeHandle, 0) == stableID;
+  const uint64_t wakeHandle =
+      std::exchange(context->nativeGeneratedWakeHandle, 0);
+  const bool generatedWakes = wakeHandle == stableID;
   if constexpr (!StaticFanoutPublished)
     if (context->nativeSchedulePlan &&
         !wakeStaticFanoutUnlocked(context, stableID, bitWidth, generatedWakes,
@@ -1511,13 +1530,10 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
         // itself for this edge (IEEE 1800-2023 9.4.2).
         ScheduledProcess *scheduled =
             findScheduledProcess(context, subscription->waiterToken);
-        if (context->nativePeriodicPublicationHandle == stableID && scheduled &&
-            scheduled->instance &&
-            scheduled->aotActorSlot <
-                context->nativePeriodicAliasContinuations.size() &&
-            context->nativePeriodicAliasContinuations[scheduled
-                                                          ->aotActorSlot] ==
-                scheduled->instance->continuation)
+        if (scheduled && scheduled->instance &&
+            loopRunsCopy(
+                context, isPreparedClockEdge(context, stableID, wakeHandle),
+                scheduled->aotActorSlot, scheduled->instance->continuation))
           continue;
         if (context->wakeupCheck && scheduled) [[unlikely]] {
           talos_rt_check_runtime_wake_unlocked(context, *scheduled);
@@ -2282,8 +2298,8 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
         !context->vpiObservationDemand &&
         !talos_rt_has_conditional_signal_waiters(context) &&
         !staticSignalObjectWatched(context, staticID)));
-  bool periodicAlias = stableID != UINT64_MAX &&
-                       context->nativePeriodicPublicationHandle == stableID;
+  const bool ownEdge = isPreparedClockEdge(context, stableID,
+                                           context->nativeGeneratedWakeHandle);
   bool published = false;
   for (uint64_t position = lo; position != hi; ++position) {
     if constexpr (!ProjectedClock && !ProjectedSignal)
@@ -2319,8 +2335,7 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
     auto *actor = context->nativeScheduleActors[slot];
     if (!actor)
       continue;
-    if (periodicAlias && slot < context->nativePeriodicAliasContinuations.size() &&
-        context->nativePeriodicAliasContinuations[slot] == entry->continuation)
+    if (loopRunsCopy(context, ownEdge, slot, entry->continuation))
       continue;
     if constexpr (ScalarChange) {
       if (!((scalarChanged >> (overlapLow - publishedLow)) &
@@ -4302,10 +4317,8 @@ static bool publishPeriodicDirectWaits(talos_rt_context *context,
     if (!process || !process->instance)
       return false;
     if (!sub->outsideStaticFanout &&
-        process->aotActorSlot <
-            context->nativePeriodicAliasContinuations.size() &&
-        context->nativePeriodicAliasContinuations[process->aotActorSlot] ==
-            process->instance->continuation)
+        loopRunsCopy(context, true, process->aotActorSlot,
+                     process->instance->continuation))
       continue;
     if (process->aotActorSlot != UINT32_MAX ||
         (!sub->outsideStaticFanout &&

@@ -9500,13 +9500,20 @@ TEST(Scheduler, NestedChangeOfAPreparedClockWakesItsForwarder) {
       forwarder.signalLatch, forwarder.token, false));
 
   context->nativePeriodicPublicationHandle = clock;
-  for (bool nested : {false, true}) {
-    SCOPED_TRACE(nested);
-    context->nativeGeneratedWakeHandle = nested ? 0 : clock;
-    EXPECT_TRUE(talos_rt_publish_signal_occurrence_unlocked(
-        context, clock, 1, TALOS_RT_SIGNAL_CHANGE));
-    EXPECT_EQ(forwarder.signalLatch->triggered, nested);
-  }
+  const uint8_t change = 1, none = 0;
+  // The second route publishes the static fanout first.
+  for (bool nested : {false, true})
+    for (bool batch : {false, true}) {
+      SCOPED_TRACE(nested);
+      SCOPED_TRACE(batch);
+      context->nativeGeneratedWakeHandle = nested ? 0 : clock;
+      forwarder.signalLatch->triggered = false;
+      EXPECT_TRUE(batch ? talos_rt_publish_signal_transition_batch_unlocked(
+                              context, clock, 1, &change, &change, &none, 0)
+                        : talos_rt_publish_signal_occurrence_unlocked(
+                              context, clock, 1, TALOS_RT_SIGNAL_CHANGE));
+      EXPECT_EQ(forwarder.signalLatch->triggered, nested);
+    }
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
 
   context->nativePeriodicPublicationHandle = 0;
