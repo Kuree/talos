@@ -4280,6 +4280,8 @@ typedef talos_rt_status (*talos_rt_native_timeslot_coordinator)(
     void *mutable_state, talos_rt_context *context);
 typedef void (*talos_rt_native_promotion_invalidate)(void);
 typedef uint32_t (*talos_rt_native_promotion_ready)(void);
+typedef talos_rt_status (*talos_rt_native_nba_hand_over)(
+    talos_rt_context *context);
 typedef void (*talos_rt_native_promotion_invalidate_range)(uint64_t bit_offset,
                                                            uint64_t bit_width);
 typedef talos_rt_status (*talos_rt_native_checkpoint_callback)(
@@ -4497,6 +4499,12 @@ typedef struct talos_rt_native_schedule_plan {
   // coordinator has no such check (no coordinator, or a runtime-calendar
   // coordinator, whose prepare_eval_nba already drains runtime work).
   uint32_t *runtime_yield;
+  // Passes the nonblocking assignments that wait in storage that only
+  // generated code reads to the runtime, in the order of their execution. The
+  // runtime calls it before it runs a time step on its own (IEEE 1800-2023
+  // 4.4.2.4, 4.6(b)). It stores nothing to the design. Null without such
+  // storage.
+  talos_rt_native_nba_hand_over nba_hand_over;
 } talos_rt_native_schedule_plan;
 
 // Serial generated-simulator scheduler. The scheduler owns an instance after

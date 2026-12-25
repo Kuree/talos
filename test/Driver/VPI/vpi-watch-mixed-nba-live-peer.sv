@@ -1,8 +1,4 @@
 // REQUIRES: native-elf
-// XFAIL: *
-// The runtime can drain pair before the earlier private trip records.
-// Remove XFAIL when both queues share NBA execution order (4.6(b),
-// lrm-2023.txt:3833).
 // RUN: %split-file %S/vpi-watch-staged-nba-live-peer.sv %t
 // RUN: %target_clang -fPIC -shared -nostdlib %t/plugin.c -I%resource_dir/include -o %t/plugin.so
 // RUN: talos -O1 --vpi=read --execution-tier=native --native-scheduler=eval %s %t/plugin.so -o %t/sim

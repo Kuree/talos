@@ -1248,11 +1248,6 @@ struct ScheduledNBA {
   uint64_t inertialNetGroup = UINT64_MAX;
   bool inertialNetChargeDecay = false;
   bool cancelled = false;
-  // An update of a root first watched in this time slot, staged once its
-  // writers publish while the coordinator holds the NBA staging its owners
-  // made before the watch: it commits after that staging
-  // (kVPINBACaptureHolding; IEEE 1800-2023 4.6(b), 10.4.2).
-  bool followsGeneratedStaging = false;
   bool continuousUpdate = false;
 
   uint8_t powerGuardHalf() const {
@@ -3083,6 +3078,7 @@ struct NativeOwnerRevocationState {
   std::vector<uint32_t> ownerHolds;
   std::unordered_map<uint32_t, uint32_t> nbaRootGroup;
   std::vector<uint8_t> groupHasStaging;
+  std::vector<uint8_t> groupWritesNBA;
   std::vector<uint32_t> groupsWithStaging;
   std::vector<uint32_t> unitHolds;
   // Owners with a nonzero hold.
@@ -4160,6 +4156,8 @@ struct talos_rt_context {
   // (TALOS_RT_RUNTIME_WORK_PUBLISH). kVPINBACaptureFirstCut: the next cut is
   // the first cut of a call the runtime would have passed as FIRST_CUT.
   uint8_t vpiNBACapture = 0;
+  // takeOverGeneratedNBAsUnlocked is running.
+  bool takingOverGeneratedNBAs = false;
   uint64_t vpiNBACaptureTime = 0;
   // Whether a static root belongs to a root of that capture. Set by VPI when
   // it arms one, so the scheduler links no VPI code for it.
@@ -6126,10 +6124,12 @@ inline constexpr uint8_t kVPIHandoffSlotHook = 16;
 // talos_rt_context::vpiNBACapture.
 inline constexpr uint8_t kVPINBACapturePending = 1;
 inline constexpr uint8_t kVPINBACaptureFirstCut = 2;
-// An NBA event issued after its writers transferred waits for the
-// coordinator's commit of the staging that precedes it
-// (ScheduledNBA::followsGeneratedStaging): the runtime's barrier and its due
-// queries pass it over until the staging commits or the coordinator holds none.
+// An NBA event issued after its writers transferred follows staging that the
+// coordinator still holds. The NBA region of the runtime then waits until the
+// staging commits or the coordinator holds none
+// (nextDueNBABarrierRegionUnlocked): the updates of one region take place in
+// order and before the processes that they wake (IEEE 1800-2023 4.6(b),
+// 10.4.2), so none of them can go ahead of the others.
 inline constexpr uint8_t kVPINBACaptureHolding = 4;
 // The coordinator's current call runs with a word that yields at no cut
 // (COMMIT): the runtime answers its cuts as COMMIT would pass them, only
@@ -6139,11 +6139,6 @@ inline constexpr uint8_t kVPINBACaptureNoYield = 8;
 // yield word that would pass the NBA cut without asking (COMMIT, FIRST_CUT)
 // becomes ALLOWED with the flag that passes the cuts it would have passed.
 void armCaptureYieldWordUnlocked(talos_rt_context *context);
-inline bool nbaHeldBehindGeneratedStaging(const talos_rt_context *context,
-                                          const ScheduledNBA &update) {
-  return update.followsGeneratedStaging &&
-         (context->vpiNBACapture & kVPINBACaptureHolding);
-}
 // Whether updates that the capture is armed for can still be on their way. It
 // stays armed to the end of the slot, but a coordinator commits what it staged
 // before it returns, unless it yields.

@@ -20,6 +20,9 @@ inline constexpr llvm::StringLiteral kClockedKernelFnAttr =
     "schedule.clocked_kernel";
 /// The function is a generated eval activation body.
 inline constexpr llvm::StringLiteral kEvalBodyFnAttr = "schedule.eval_body";
+/// The function runs only when the runtime takes over what generated code has
+/// pending. The split into objects places it after all other definitions.
+inline constexpr llvm::StringLiteral kHandOverFnAttr = "schedule.hand_over";
 
 /// Drops the role attributes from bitcode handed to the linker. No pass the
 /// linker runs reads them, and they would change the ThinLTO module hash that
@@ -28,6 +31,7 @@ inline void dropFunctionRoleAttributes(llvm::Module &module) {
   for (llvm::Function &function : module) {
     function.removeFnAttr(kClockedKernelFnAttr);
     function.removeFnAttr(kEvalBodyFnAttr);
+    function.removeFnAttr(kHandOverFnAttr);
   }
 }
 

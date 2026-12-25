@@ -116,10 +116,7 @@ struct DueUpdateCursor {
     consumed.resize(entries.size());
     for (; scanned != entries.size(); ++scanned) {
       const Update &entry = entries[scanned];
-      bool held = false;
-      if constexpr (std::is_same_v<Update, ScheduledNBA>)
-        held = nbaHeldBehindGeneratedStaging(context, entry);
-      if (entry.dueTime <= time && entry.execRegion == region && !held) {
+      if (entry.dueTime <= time && entry.execRegion == region) {
         auto inserted = ordered.emplace(entry.sequence, scanned).first;
         if (next == ordered.end() || entry.sequence < next->first)
           next = inserted;
@@ -5016,8 +5013,16 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
   return TALOS_RT_OK;
 }
 
-uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
-                                         bool includeGenerated) {
+template <bool MayHold>
+static uint32_t findDueNBABarrierRegionUnlocked(const talos_rt_context *context,
+                                                bool includeGenerated) {
+  // Staging of the coordinator precedes an update of the NBA region.
+  if constexpr (MayHold)
+    if (context->vpiNBACapture & kVPINBACaptureHolding) [[unlikely]] {
+      uint32_t region =
+          findDueNBABarrierRegionUnlocked<false>(context, includeGenerated);
+      return region == TALOS_RT_REGION_NBA ? UINT32_MAX : region;
+    }
   uint32_t barrierRegion = UINT32_MAX;
   auto considerBarrier = [&](const auto &entries) {
     for (const auto &entry : entries) {
@@ -5034,12 +5039,10 @@ uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
   // predicate outside the ordinary queue scan (IEEE 1800-2023 4.5).
   // Reaching the queue's conservative region bound proves the minimum even
   // with future or cancelled entries. Otherwise inspect the complete queue.
-  // An update held behind the coordinator's staging is not due before it.
   if (context->schedulerDrainingReactive) {
     for (const ScheduledNBA &entry : context->scheduledNBAs) {
       if (!entry.cancelled && entry.dueTime <= context->schedulerTime &&
-          schedulerRegionEligible(context, entry.execRegion) &&
-          !nbaHeldBehindGeneratedStaging(context, entry))
+          schedulerRegionEligible(context, entry.execRegion))
         barrierRegion = std::min(barrierRegion, entry.execRegion);
       if (barrierRegion != UINT32_MAX &&
           barrierRegion == context->scheduledNBARegionLowerBound)
@@ -5047,8 +5050,7 @@ uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
     }
   } else {
     for (const ScheduledNBA &entry : context->scheduledNBAs) {
-      if (!entry.cancelled && entry.dueTime <= context->schedulerTime &&
-          !nbaHeldBehindGeneratedStaging(context, entry))
+      if (!entry.cancelled && entry.dueTime <= context->schedulerTime)
         barrierRegion = std::min(barrierRegion, entry.execRegion);
       if (barrierRegion != UINT32_MAX &&
           barrierRegion == context->scheduledNBARegionLowerBound)
@@ -5101,6 +5103,11 @@ uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
         barrierRegion,
         nextDueNativeNBABarrierRegionUnlocked(context, includeGenerated));
   return barrierRegion;
+}
+
+uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
+                                         bool includeGenerated) {
+  return findDueNBABarrierRegionUnlocked<true>(context, includeGenerated);
 }
 
 uint32_t nativeAOTContinuationRank(const ScheduledProcess &scheduled,
@@ -7974,6 +7981,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
         }
         if (isReactiveSchedulerRegion(barrierRegion))
           setSchedulerDrainingReactive(context, true);
+        // What generated code has captured since belongs to this barrier too.
+        if (barrierRegion == TALOS_RT_REGION_NBA &&
+            options.completeNBABarrier == UINT32_MAX)
+          if (talos_rt_status status = takeOverGeneratedNBAsUnlocked(context);
+              status != TALOS_RT_OK)
+            return status;
         bool changed = options.generatedNBAChanged;
         bool eventTriggered = false;
         talos_rt_status clockingStatus =
@@ -8903,9 +8916,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             ScheduledNBA &update = context->scheduledNBAs[index];
             bool due =
                 update.cancelled || (update.dueTime <= context->schedulerTime &&
-                                     update.execRegion == barrierRegion &&
-                                     !nbaHeldBehindGeneratedStaging(context,
-                                                                    update));
+                                     update.execRegion == barrierRegion);
             if (!due) {
               if (retained != index)
                 context->scheduledNBAs[retained] = std::move(update);

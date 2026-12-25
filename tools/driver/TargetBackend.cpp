@@ -518,6 +518,7 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
     SmallVector<const llvm::GlobalValue *, 1> values;
     uint64_t weight = 1;
     bool nativeObject = false;
+    bool handOver = false;
   };
   SmallVector<SplitUnit> units;
   llvm::DenseMap<const llvm::GlobalValue *, unsigned> unitOfRoot;
@@ -534,9 +535,11 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
     unit.key.push_back('\0');
     unit.key.append(value.getName());
     unit.values.push_back(&value);
+    unit.handOver = detail::isHandOverDefinition(value);
     if (function) {
       uint64_t instructions = functionSizes.lookup(function);
-      instructionCount += instructions;
+      if (!unit.handOver)
+        instructionCount += instructions;
       unit.weight = std::max<uint64_t>(1, instructions);
       unit.nativeObject = outlier(*function);
     } else if (auto *global = dyn_cast<llvm::GlobalVariable>(&value))
@@ -558,6 +561,8 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
   llvm::sort(units, [](const SplitUnit &lhs, const SplitUnit &rhs) {
     if (lhs.nativeObject != rhs.nativeObject)
       return lhs.nativeObject > rhs.nativeObject;
+    if (lhs.handOver != rhs.handOver)
+      return lhs.handOver < rhs.handOver;
     return lhs.weight != rhs.weight ? lhs.weight > rhs.weight
                                     : lhs.key < rhs.key;
   });

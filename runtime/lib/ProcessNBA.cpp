@@ -457,39 +457,50 @@ static talos_rt_status schedulerNBA(
       context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
       return TALOS_RT_OUT_OF_RESOURCES;
     }
+    const auto *plan = context->nativeSchedulePlan;
+    // Whether the runtime holds all earlier assignments, so that none has to
+    // wait for generated code to commit. What generated code has captured moves
+    // into the queue below here, or, if the variable has storage of its own,
+    // into the runtime's accumulator before this entry is queued
+    // (markSlowRoot), which the barrier commits before the queue. What
+    // generated code captures from now on moves at the barrier.
+    bool ordered = false;
+    if (plan && plan->nba_hand_over && delay == 0 &&
+        update.execRegion == TALOS_RT_REGION_NBA) {
+      if (talos_rt_status status = takeOverGeneratedNBAsUnlocked(context);
+          status != TALOS_RT_OK)
+        return fail(status);
+      ordered = true;
+    }
     const bool watched = boundedStatic && context->observedWriters &&
                          context->observedWriters->rootUsers.count(staticID);
     if (watched)
       staticSite =
           UINT64_MAX; // Keep a separate ordered event for each source NBA.
-    if (boundedStatic && delay == 0 && update.execRegion == TALOS_RT_REGION_NBA &&
+    if (boundedStatic && delay == 0 &&
+        update.execRegion == TALOS_RT_REGION_NBA && !ordered &&
         (context->vpiNBACapture & kVPINBACaptureHolding) &&
-        talos_rt_owner_revocation_holds_nba_unlocked(context, staticID)) {
-      update.followsGeneratedStaging = true;
+        talos_rt_owner_revocation_holds_nba_unlocked(context, staticID))
       staticSite = UINT64_MAX;
-    }
     // IEEE 1800-2023 4.6(b), 10.4.2: a root first watched in this slot may
     // still have updates its generated owners staged before the watch, which
     // the coordinator commits through its publishing barrier. This update
     // was executed after them, so it commits after them.
-    if (watched && delay == 0 && update.execRegion == TALOS_RT_REGION_NBA &&
+    if (watched && !ordered && delay == 0 &&
+        update.execRegion == TALOS_RT_REGION_NBA &&
         (context->vpiNBACapture & kVPINBACapturePending) &&
         context->vpiNBACaptureTime == context->schedulerTime) [[unlikely]] {
-      const auto *plan = context->nativeSchedulePlan;
       if (plan && plan->runtime_yield &&
           (context->nativeScheduleCoordinatorRunning ||
            context->nativeScheduleCoordinatorYielded) &&
           context->vpiNBAHandoffRoot &&
-          context->vpiNBAHandoffRoot(context, staticID)) {
-        update.followsGeneratedStaging = true;
+          context->vpiNBAHandoffRoot(context, staticID))
         context->vpiNBACapture |= kVPINBACaptureHolding;
-      }
     }
     // LRM 4.6(b), 10.4.2: capture runtime initializer/fallback writes in the
     // generated batch at their execution point, preserving order even when
     // they share a root with clocked work. The barrier still masks forces and
     // publishes each update (10.6.2, 38.34); staging changes no state value.
-    const auto *plan = context->nativeSchedulePlan;
     const auto *bridge = plan ? plan->nba_ordered_bridge : nullptr;
     if (bridge && bridge->queue && bridge->roots && !driver && !managedWord &&
         staticSite != UINT64_MAX && boundedStatic && delay == 0 &&
@@ -873,8 +884,6 @@ void releaseNBAsHeldBehindGeneratedStagingUnlocked(talos_rt_context *context) {
     return;
   context->vpiNBACapture &= ~kVPINBACaptureHolding;
   talos_rt_owner_revocation_release_nba_staging_unlocked(context);
-  for (ScheduledNBA &update : context->scheduledNBAs)
-    update.followsGeneratedStaging = false;
 }
 
 bool vpiNBACaptureHasStagingUnlocked(const talos_rt_context *context) {
@@ -1647,6 +1656,10 @@ enqueuePowerNBA(talos_rt_context *context, uint8_t *valuePlane,
             : context->activeHomeRegion);
     if (region == UINT32_MAX)
       return TALOS_RT_INVALID_LIFECYCLE;
+    if (region == TALOS_RT_REGION_NBA)
+      if (auto status = takeOverGeneratedNBAsUnlocked(context);
+          status != TALOS_RT_OK)
+        return status;
     uint64_t byteCount = (width + 7) / 8;
     if (byteCount > SIZE_MAX)
       return TALOS_RT_INVALID_ARGUMENT;
@@ -3843,6 +3856,134 @@ extern "C" talos_rt_status talos_rt_v1_eval_nba_capture_word(
   return TALOS_RT_OK;
 }
 
+// Reads the 64 bits at `offset` of an NBA root. Bits outside of it are zero.
+static void loadNBARootWord(const talos_rt_context *context,
+                            const talos_rt_static_nba_root &root,
+                            int64_t offset, uint64_t &value,
+                            uint64_t &unknown) {
+  const auto *plan = context->nativeSchedulePlan;
+  const auto *state = findNativeStaticState(context, root.static_state);
+  const uint64_t low = offset < 0 ? 0 : uint64_t(offset);
+  const uint64_t skipped = low - uint64_t(offset);
+  if (!state || skipped >= 64 || low >= root.bit_width)
+    return;
+  const uint64_t width = std::min(64 - skipped, root.bit_width - low);
+  value = loadPackedBytes(plan->state_value, state->bitOffset + low, width)
+          << skipped;
+  if (plan->state_unknown)
+    unknown =
+        loadPackedBytes(plan->state_unknown, state->bitOffset + low, width)
+        << skipped;
+}
+
+// Queues one assignment that generated code captured, `width` bits at `offset`
+// of an NBA root, as if the runtime executed it now.
+static talos_rt_status queueCapturedNBA(talos_rt_context *context,
+                                        const talos_rt_static_nba_root &root,
+                                        int64_t offset, uint64_t width,
+                                        const uint64_t *value,
+                                        const uint64_t *unknown) {
+  // Bits outside of the variable take no value (IEEE 1800-2023 11.5.1).
+  const uint64_t skipped =
+      offset < 0 ? std::min(width, uint64_t{0} - uint64_t(offset)) : 0;
+  const uint64_t low = offset < 0 ? 0 : uint64_t(offset);
+  if (skipped == width || low >= root.bit_width)
+    return TALOS_RT_OK;
+  const auto *plan = context->nativeSchedulePlan;
+  const uint64_t handle = talos_rt_stable_handle_encode(
+      TALOS_RT_STABLE_HANDLE_STATIC, root.static_state, low);
+  return schedulerNBA(
+      context, plan->state_value, plan->state_unknown, plan->state_bit_count,
+      handle, std::min(width - skipped, root.bit_width - low), 0,
+      reinterpret_cast<const uint8_t *>(value),
+      plan->state_unknown ? reinterpret_cast<const uint8_t *>(unknown)
+                          : nullptr,
+      NBAPayload::Packed, UINT64_MAX, false, UINT64_MAX, skipped);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_eval_nba_hand_over(talos_rt_context *context, EvalNBAQueue *queue,
+                               const talos::runtime::EvalNBASite *sites,
+                               uint64_t count) {
+  using namespace talos::runtime;
+  if (!context || !context->nativeSchedulePlan || !queue || (count && !sites))
+    return TALOS_RT_INVALID_ARGUMENT;
+  // A failed reserve dropped an assignment.
+  if (queue->error != TALOS_RT_OK)
+    return static_cast<talos_rt_status>(queue->error);
+  auto find = [&](uint64_t id) -> const EvalNBASite * {
+    const auto *site = std::lower_bound(
+        sites, sites + count, id,
+        [](const auto &entry, uint64_t id) { return entry.site < id; });
+    return site != sites + count && site->site == id &&
+                   site->root < context->nativeScheduleNBARootCount
+               ? site
+               : nullptr;
+  };
+  TALOS_RT_TRY {
+    std::vector<uint64_t> value, unknown;
+    for (uint32_t first = 0, next; first != queue->size; first = next) {
+      const EvalNBARecord head = queue->data[first];
+      const auto *site = find(head.site);
+      if (!site)
+        return TALOS_RT_INVALID_ARGUMENT;
+      const auto &root = context->nativeScheduleNBARoots[site->root];
+      const uint64_t base = evalNBAChunkIndex(head.site);
+      uint64_t last = base, width = site->width;
+      value.assign(1, head.value);
+      unknown.assign(1, head.unknown);
+      // An observer sees the chunks of one assignment as one change (4.6(b),
+      // 9.4.2).
+      for (next = first + 1; next != queue->size; ++next) {
+        const EvalNBARecord &record = queue->data[next];
+        const uint64_t index = evalNBAChunkIndex(record.site);
+        if (!(head.site & evalNBAChunkTag) ||
+            ((record.site ^ head.site) & ~evalNBAChunkMask) || index <= last ||
+            record.offset != head.offset + (index - base) * 64)
+          break;
+        const auto *chunk = find(record.site);
+        if (!chunk || chunk->root != site->root)
+          return TALOS_RT_INVALID_ARGUMENT;
+        // A chunk that was left out assigns what the variable holds.
+        for (++last; last != index; ++last) {
+          value.push_back(0);
+          unknown.push_back(0);
+          loadNBARootWord(
+              context, root,
+              static_cast<int64_t>(head.offset + (last - base) * 64),
+              value.back(), unknown.back());
+        }
+        value.push_back(record.value);
+        unknown.push_back(record.unknown);
+        width = (index - base) * 64 + chunk->width;
+      }
+      if (auto status =
+              queueCapturedNBA(context, root, static_cast<int64_t>(head.offset),
+                               width, value.data(), unknown.data());
+          status != TALOS_RT_OK)
+        return status;
+    }
+    queue->size = 0;
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
+}
+
+talos_rt_status takeOverGeneratedNBAsUnlocked(talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  // The hand-over itself queues assignments.
+  if (!plan || !plan->nba_hand_over || context->takingOverGeneratedNBAs)
+    return TALOS_RT_OK;
+  // Generated code captures only what processes of the Active region assign.
+  const uint32_t region = std::exchange(context->activeHomeRegion,
+                                        uint32_t{TALOS_RT_REGION_ACTIVE});
+  context->takingOverGeneratedNBAs = true;
+  const talos_rt_status status = plan->nba_hand_over(context);
+  context->takingOverGeneratedNBAs = false;
+  context->activeHomeRegion = region;
+  return status;
+}
+
 void talos_rt_release_eval_nba_queues(talos_rt_context *context) noexcept {
   for (auto *queue : context->nativeEvalNBAQueues) {
     std::free(queue->data);
@@ -3901,6 +4042,13 @@ static talos_rt_status stageStaticNBAPacked(
       context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
       return context->schedulerStatus;
     }
+    if (plan->nba_hand_over && !root.generated_accumulator &&
+        !root.generated_slot_count)
+      if (talos_rt_status status = takeOverGeneratedNBAsUnlocked(context);
+          status != TALOS_RT_OK) {
+        context->schedulerStatus = status;
+        return status;
+      }
     if (nativeStaticRootDirty(context, root.static_state) ||
         (context->nativeScopedWrite && context->vpiObservationDemand)) {
       context->staticNBASlowRoots[rootIndex] = 1;

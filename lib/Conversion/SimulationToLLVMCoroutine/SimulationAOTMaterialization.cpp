@@ -799,11 +799,21 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
                       .getResult()
                 : LLVM::ZeroOp::create(initializerBuilder, location, pointer)
                       .getResult();
-        return insertValue(initializerBuilder, location, value, yield,
-                           NativeSchedulePlanField::RuntimeYield);
+        value = insertValue(initializerBuilder, location, value, yield,
+                            NativeSchedulePlanField::RuntimeYield);
+        Value handOver =
+            needsNBAHandOver()
+                ? LLVM::AddressOfOp::create(initializerBuilder, location,
+                                            pointer, nbaHandOverName)
+                      .getResult()
+                : LLVM::ZeroOp::create(initializerBuilder, location, pointer)
+                      .getResult();
+        return insertValue(initializerBuilder, location, value, handOver,
+                           NativeSchedulePlanField::NBAHandOver);
       });
   declareNativeRuntimes(module,
                         {NativeRuntimeEntry::SchedulerSnapshotAot,
+                         NativeRuntimeEntry::EvalNbaHandOver,
                          NativeRuntimeEntry::SchedulerRunAotNodes,
                          NativeRuntimeEntry::SchedulerPreparePeriodicAot,
                          NativeRuntimeEntry::SchedulerHandoffPeriodicAot,

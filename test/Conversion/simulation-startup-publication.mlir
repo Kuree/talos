@@ -9,13 +9,17 @@
 // The generated inverter chain must see each burst's final canonical state.
 // PLAN: __talos_periodic_clock_plan_v2
 // A runtime-calendar coordinator drains runtime work at its NBA cut through
-// prepare_eval_nba, so its plan has no yield word (the last field is null).
+// prepare_eval_nba, so its plan has no yield word, and it reaches captured
+// assignments through the tables of the plan, so that it has no function that
+// hands them over (the last two fields are null).
 // NOYIELD-NOT: @__talos_eval_runtime_yield_v1
 // NOYIELD-LABEL: llvm.mlir.global internal constant @__talos_aot_schedule_plan_v1()
 // NOYIELD: llvm.insertvalue %{{.+}}, %{{.+}}[40]
 // NOYIELD-NEXT: %[[NO_YIELD:.+]] = llvm.mlir.zero : !llvm.ptr
 // NOYIELD-NEXT: %[[FILLED:.+]] = llvm.insertvalue %[[NO_YIELD]], %{{.+}}[41]
-// NOYIELD-NEXT: llvm.return %[[FILLED]]
+// NOYIELD-NEXT: %[[NO_HAND_OVER:.+]] = llvm.mlir.zero : !llvm.ptr
+// NOYIELD-NEXT: %[[COMPLETE:.+]] = llvm.insertvalue %[[NO_HAND_OVER]], %[[FILLED]][42]
+// NOYIELD-NEXT: llvm.return %[[COMPLETE]]
 // NOYIELD-NOT: @__talos_eval_runtime_yield_v1
 
 module attributes {

@@ -237,6 +237,12 @@ private:
   /// Emits the ordered queue drain: each record, in staging order, branches to
   /// its site's commit case; the drain then continues at the publication entry.
   void emitOrderedNBAQueueDrain();
+  /// Whether nonblocking assignments can wait in storage that only generated
+  /// code reads. With the shared calendar, the runtime reaches it through the
+  /// tables of the plan.
+  bool needsNBAHandOver() const;
+  /// The function that gives those assignments to the runtime.
+  void emitNBAHandOver();
   /// Branches the ordered queue record of `site` to the block of its site in
   /// `cases`, or to `invalid` when no case names it.
   void emitOrderedNBADispatch(
@@ -420,6 +426,8 @@ private:
   static constexpr llvm::StringLiteral bindName =
       "__talos_aot_schedule_bind_v1";
   static constexpr llvm::StringLiteral runName = "__talos_aot_schedule_run_v1";
+  static constexpr llvm::StringLiteral nbaHandOverName =
+      "__talos_eval_nba_hand_over_v1";
   static constexpr llvm::StringLiteral snapshotName =
       "__talos_aot_schedule_snapshot_v1";
   static constexpr llvm::StringLiteral nbaCommitName = staticNBACommitName;

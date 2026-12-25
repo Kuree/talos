@@ -4133,7 +4133,13 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
     ContextMutexLock lock(context);
     return needsTransientHandoffUnlocked();
   };
+  auto handOverNBAs = [&] {
+    ContextMutexLock lock(context);
+    return takeOverGeneratedNBAsUnlocked(context);
+  };
   auto runTransientHandoff = [&](bool &reachedBoundary) {
+    if (auto handOver = handOverNBAs(); handOver != TALOS_RT_OK)
+      return handOver;
     {
       ContextMutexLock lock(context);
       context->postponedHooksDisarmed = false;
@@ -4639,6 +4645,9 @@ deoptimizeNativeSchedule:
     ContextMutexLock lock(context);
     adoptGeneratedWakesUnlocked(context, plan);
   }
+  status = handOverNBAs();
+  if (status != TALOS_RT_OK)
+    return status;
   talos_rt_aot_deopt_snapshot snapshot{};
   {
     NativeWriterScope writer(context, NativeWriter::Open);

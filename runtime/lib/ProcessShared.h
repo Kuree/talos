@@ -698,6 +698,13 @@ talos_rt_status resolveClockingDriveConflictsUnlocked(talos_rt_context *context,
                                                       uint32_t barrierRegion);
 talos_rt_status materializeGeneratedNBAAccumulatorUnlocked(
     talos_rt_context *context, uint32_t rootIndex, uint32_t execRegion);
+/// Moves the nonblocking assignments that wait in storage of generated code to
+/// the end of the runtime's queue. Only that queue has an order for all
+/// assignments, so this must happen before the runtime accepts a later one of
+/// the same time step, and before it performs any of the NBA region: updates
+/// take place in the order in which they were issued, and no process that one
+/// of them wakes runs before the last of them (IEEE 1800-2023 4.6(b), 10.4.2).
+talos_rt_status takeOverGeneratedNBAsUnlocked(talos_rt_context *context);
 
 namespace talos::process {
 struct ValidatedSuspension;

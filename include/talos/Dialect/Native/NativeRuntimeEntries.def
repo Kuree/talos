@@ -125,6 +125,10 @@ TALOS_NATIVE_RUNTIME(EvalNbaReserveRecords,
                      SIG(I32, Ptr, Ptr, I32),
                      EvalInline | PendingTransparent | ReadinessTransparent |
                          CutQuiet | Cold)
+// Moves assignments that generated code has captured to the queue of the
+// runtime, which performs them in its next NBA region (4.4.2.4).
+TALOS_NATIVE_RUNTIME(EvalNbaHandOver, talos_rt_v1_eval_nba_hand_over,
+                     SIG(I32, Ptr, Ptr, Ptr, I64), Cold)
 // Reads outstanding runtime work at capture; does not consume or publish it.
 TALOS_NATIVE_RUNTIME(EvalNbaRuntimePending, talos_rt_v1_eval_nba_runtime_pending,
                      SIG(I32, Ptr, I32), EvalInline | ReadinessTransparent | CutQuiet)

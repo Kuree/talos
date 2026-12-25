@@ -32,6 +32,32 @@ inline constexpr uint64_t packedWideNBARecords(uint64_t words) {
   return (words + 2) / 2;
 }
 
+// An assignment of more than 64 bits is captured in records of at most 64
+// bits. Each one has a site of its own, whose top bit keeps it apart from the
+// sites of the source, which are dense and far below 2^48. Those of one
+// execution follow each other in ascending order. A record that changes
+// nothing can be left out.
+inline constexpr uint64_t evalNBAChunkTag = uint64_t{1} << 63;
+inline constexpr unsigned evalNBAChunkShift = 48;
+inline constexpr uint64_t evalNBASourceMask =
+    (uint64_t{1} << evalNBAChunkShift) - 1;
+inline constexpr uint64_t evalNBAChunkMask =
+    ~(evalNBAChunkTag | evalNBASourceMask);
+inline constexpr uint64_t evalNBAChunkIndexMask =
+    evalNBAChunkMask >> evalNBAChunkShift;
+inline constexpr uint64_t evalNBAChunkIndex(uint64_t site) {
+  return (site >> evalNBAChunkShift) & evalNBAChunkIndexMask;
+}
+
+// What a record of `site` assigns to: `width` bits of an NBA root.
+struct EvalNBASite {
+  uint64_t site;
+  uint64_t width;
+  uint32_t root;
+  uint32_t reserved;
+};
+static_assert(sizeof(EvalNBASite) == 3 * sizeof(uint64_t));
+
 struct EvalNBAQueue {
   EvalNBARecord *data = nullptr;
   uint32_t size = 0;
@@ -54,5 +80,14 @@ talos_rt_v1_eval_nba_reserve_records(talos_rt_context *context,
 extern "C" talos_rt_status talos_rt_v1_eval_nba_capture_word(
     talos_rt_context *context, talos::runtime::EvalNBAQueue *queue,
     uint64_t site, uint64_t offset, uint64_t value, uint64_t unknown);
+
+// IEEE 1800-2023 4.6(b), 10.4.2: when the runtime runs a time step without the
+// generated schedule, it also performs the assignments that generated code has
+// captured. This empties `queue` into the queue of the runtime, in order and
+// before what that executes from then on. `sites` lists the sites of the
+// records in ascending order.
+extern "C" talos_rt_status talos_rt_v1_eval_nba_hand_over(
+    talos_rt_context *context, talos::runtime::EvalNBAQueue *queue,
+    const talos::runtime::EvalNBASite *sites, uint64_t count);
 
 #endif

@@ -50,7 +50,8 @@ constexpr PlanFieldKind nativeSchedulePlanFields[] = {
     PlanFieldKind::I32,     PlanFieldKind::I32,     PlanFieldKind::Pointer,
     PlanFieldKind::I64,     PlanFieldKind::Pointer, PlanFieldKind::Pointer,
     PlanFieldKind::Pointer, PlanFieldKind::Pointer, PlanFieldKind::Pointer,
-    PlanFieldKind::Pointer, PlanFieldKind::Pointer, PlanFieldKind::Pointer};
+    PlanFieldKind::Pointer, PlanFieldKind::Pointer, PlanFieldKind::Pointer,
+    PlanFieldKind::Pointer};
 static_assert(std::size(nativeSchedulePlanFields) ==
               static_cast<size_t>(NativeSchedulePlanField::Count));
 

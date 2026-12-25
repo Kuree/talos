@@ -13,6 +13,7 @@
 #include "NativeStateAccess.h"
 #include "NativeUnknownWrites.h"
 #include "SimulationAOTPlanning.h"
+#include "SimulationEvalNBAQueue.h"
 #include "SimulationEvalReadySet.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
@@ -21,6 +22,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/LLVM/FunctionRoles.h"
 
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Runtime/Runtime.h"
@@ -2559,7 +2561,161 @@ LogicalResult NativeEvalPlanBuilder::planCoordinatorAndEmitDispatch() {
                      snapshotEntry->getArgument(2)})
           .getResult();
   LLVM::ReturnOp::create(builder, location, snapshotStatus);
+  if (needsNBAHandOver())
+    emitNBAHandOver();
   return success();
+}
+
+bool NativeEvalPlanBuilder::needsNBAHandOver() const {
+  return !dynamicEvalNBAs.empty() &&
+         !schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
+}
+
+void NativeEvalPlanBuilder::emitNBAHandOver() {
+  constexpr StringLiteral sitesName = "__talos_eval_nba_hand_over_sites_v1";
+  constexpr StringLiteral latchesName = "__talos_eval_nba_hand_over_latches_v1";
+  // talos::runtime::EvalNBARecord, EvalNBAQueue and EvalNBASite.
+  Type recordType =
+      LLVM::LLVMStructType::getLiteral(context, {i64, i64, i64, i64});
+  Type queueType =
+      LLVM::LLVMStructType::getLiteral(context, {pointer, i32, i32, i32});
+  Type siteType =
+      LLVM::LLVMStructType::getLiteral(context, {i64, i64, i32, i32});
+
+  std::vector<const DynamicEvalNBA *> entries;
+  size_t latches = 0;
+  for (const DynamicEvalNBA &entry : dynamicEvalNBAs) {
+    entries.push_back(&entry);
+    latches += !entry.queued;
+  }
+  llvm::sort(entries, [](const auto *lhs, const auto *rhs) {
+    return lhs->site < rhs->site;
+  });
+  Type sitesType = LLVM::LLVMArrayType::get(siteType, entries.size());
+  makeConstantGlobal(
+      module, location, sitesType, sitesName, LLVM::Linkage::Internal, 8,
+      [&](OpBuilder &init) {
+        Value sites = LLVM::ZeroOp::create(init, location, sitesType);
+        for (auto [index, entry] : llvm::enumerate(entries)) {
+          Value site = LLVM::ZeroOp::create(init, location, siteType);
+          Value id = llvmConstant(init, location, i64, entry->site);
+          Value width = llvmConstant(init, location, i64, entry->width);
+          Value root = llvmConstant(init, location, i32, entry->rootIndex);
+          site = insertValue(init, location, site, id, 0);
+          site = insertValue(init, location, site, width, 1);
+          site = insertValue(init, location, site, root, 2);
+          sites = LLVM::InsertValueOp::create(
+              init, location, sites, site, ArrayRef<int64_t>{int64_t(index)});
+        }
+        return sites;
+      });
+  if (latches) {
+    OpBuilder globals = OpBuilder::atBlockEnd(module.getBody());
+    Type type = LLVM::LLVMArrayType::get(recordType, latches);
+    auto global = LLVM::GlobalOp::create(globals, location, type, false,
+                                         LLVM::Linkage::Internal, latchesName,
+                                         Attribute{}, 8);
+    Block *init = new Block;
+    global.getInitializerRegion().push_back(init);
+    OpBuilder initBuilder = OpBuilder::atBlockBegin(init);
+    LLVM::ReturnOp::create(initBuilder, location,
+                           LLVM::ZeroOp::create(initBuilder, location, type));
+  }
+
+  builder.setInsertionPointToEnd(module.getBody());
+  auto function = LLVM::LLVMFuncOp::create(
+      builder, location, nbaHandOverName,
+      LLVM::LLVMFunctionType::get(i32, {pointer}, false));
+  function.setPassthroughAttr(builder.getArrayAttr(
+      {builder.getStringAttr("cold"), builder.getStringAttr(kHandOverFnAttr)}));
+  Block *entryBlock = function.addEntryBlock(builder);
+  Region &body = function.getBody();
+  builder.setInsertionPointToStart(entryBlock);
+  Value runtimeContext = entryBlock->getArgument(0);
+  auto addressOf = [&](StringRef name) -> Value {
+    return LLVM::AddressOfOp::create(builder, location, pointer, name);
+  };
+  auto handOver = [&](Value queue) -> Value {
+    Value sites = addressOf(sitesName);
+    Value count = llvmConstant(builder, location, i64, entries.size());
+    return LLVM::CallOp::create(
+               builder, location, TypeRange{i32},
+               getNativeRuntimeCallee(context,
+                                      NativeRuntimeEntry::EvalNbaHandOver),
+               ValueRange{runtimeContext, queue, sites, count})
+        .getResult();
+  };
+  Value latched;
+  if (latches)
+    latched = entryAlloca(builder, location, queueType, 1, 8);
+  // In the order of the generated commit: the queue, then the latches.
+  if (latches != entries.size()) {
+    Value status = handOver(addressOf(evalNBAQueueName));
+    if (!latches) {
+      LLVM::ReturnOp::create(builder, location, status);
+      return;
+    }
+    auto *failed = new Block, *next = new Block;
+    body.push_back(failed);
+    body.push_back(next);
+    Value ok = llvmConstant(builder, location, i32, TALOS_RT_OK);
+    Value good = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::eq, status, ok);
+    cf::CondBranchOp::create(builder, location, good, next, failed);
+    builder.setInsertionPointToStart(failed);
+    LLVM::ReturnOp::create(builder, location, status);
+    builder.setInsertionPointToStart(next);
+  }
+  // Collect the set latches as the records of a queue of their own.
+  Value records = addressOf(latchesName);
+  Value zero = llvmConstant(builder, location, i32, 0);
+  Value one = llvmConstant(builder, location, i32, 1);
+  Value size = zero;
+  for (const DynamicEvalNBA &entry : dynamicEvalNBAs) {
+    if (entry.queued)
+      continue;
+    Value validAddress = addressOf(entry.validName);
+    Value valid = LLVM::LoadOp::create(builder, location, i32, validAddress, 4);
+    Value set = arith::CmpIOp::create(builder, location,
+                                      arith::CmpIPredicate::ne, valid, zero);
+    auto *pending = new Block, *next = new Block;
+    body.push_back(pending);
+    body.push_back(next);
+    next->addArgument(i32, location);
+    cf::CondBranchOp::create(builder, location, set, pending, ValueRange{},
+                             next, ValueRange{size});
+    builder.setInsertionPointToStart(pending);
+    LLVM::StoreOp::create(builder, location, zero, validAddress, 4);
+    Value record = LLVM::GEPOp::create(builder, location, pointer, recordType,
+                                       records, ValueRange{size});
+    Value id = llvmConstant(builder, location, i64, entry.site);
+    LLVM::StoreOp::create(builder, location, id, record, 8);
+    const std::string *names[] = {&entry.offsetName, &entry.valueName,
+                                  &entry.unknownName};
+    for (auto [field, name] : llvm::enumerate(names)) {
+      Value word;
+      if (field == 0 && entry.constantOffset)
+        word = llvmConstant(builder, location, i64, *entry.constantOffset);
+      else
+        word =
+            LLVM::LoadOp::create(builder, location, i64, addressOf(*name), 8);
+      Value address =
+          LLVM::GEPOp::create(builder, location, pointer, recordType, record,
+                              ArrayRef<LLVM::GEPArg>{0, int32_t(field + 1)});
+      LLVM::StoreOp::create(builder, location, word, address, 8);
+    }
+    Value more = arith::AddIOp::create(builder, location, size, one);
+    cf::BranchOp::create(builder, location, next, ValueRange{more});
+    builder.setInsertionPointToStart(next);
+    size = next->getArgument(0);
+  }
+  Value queue = LLVM::ZeroOp::create(builder, location, queueType);
+  queue = insertValue(builder, location, queue, records, 0);
+  queue = insertValue(builder, location, queue, size, 1);
+  queue = insertValue(builder, location, queue, size, 2);
+  LLVM::StoreOp::create(builder, location, queue, latched, 8);
+  Value status = handOver(latched);
+  LLVM::ReturnOp::create(builder, location, status);
 }
 
 } // namespace talos::detail

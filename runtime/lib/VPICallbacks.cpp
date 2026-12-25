@@ -2127,10 +2127,9 @@ bool talos_rt_vpi_client_may_observe_updates_unlocked(
     return true;
   // A slot capture (a watch registered this slot, possibly removed again)
   // can hold later NBA events behind generated staging
-  // (followsGeneratedStaging, kVPINBACaptureHolding); a replay shortcut that
-  // skips or merges records must not pass over one, or a held update would
-  // lose its place in execution order (IEEE 1800-2023 4.6(b),
-  // lrm-2023.txt:3833).
+  // (kVPINBACaptureHolding); a replay shortcut that skips or merges records
+  // must not pass over one, or a held update would lose its place in execution
+  // order (IEEE 1800-2023 4.6(b)).
   return state->valueChanges.size() != 0 || context->vpiObservationDemand ||
          context->observedWriters || context->vpiNBACapture != 0;
 }

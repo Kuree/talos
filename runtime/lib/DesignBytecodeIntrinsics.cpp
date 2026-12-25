@@ -4412,6 +4412,10 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
               : context->activeHomeRegion);
       if (update.execRegion == UINT32_MAX)
         return TALOS_RT_INVALID_LIFECYCLE;
+      if (!delay && update.execRegion == TALOS_RT_REGION_NBA)
+        if (talos_rt_status status = takeOverGeneratedNBAsUnlocked(context);
+            status != TALOS_RT_OK)
+          return status;
       if (automatic) {
         auto found = context->nativeAutomaticStates.find(objectID);
         if (found == context->nativeAutomaticStates.end())
@@ -4426,10 +4430,6 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
                            : context->schedulerTime + delay;
       if (context->saif)
         talos_rt_saif_event_issued_unlocked(context, update);
-      if (!delay && boundedStatic && update.execRegion == TALOS_RT_REGION_NBA &&
-          (context->vpiNBACapture & kVPINBACaptureHolding))
-        update.followsGeneratedStaging =
-            talos_rt_owner_revocation_holds_nba_unlocked(context, objectID);
       if (!delay && boundedStatic && context->observedWriters &&
           context->observedWriters->rootUsers.count(objectID))
         context->postponedSlotHooks |= kVPIWriterSlotHook;

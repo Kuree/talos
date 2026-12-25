@@ -6972,7 +6972,10 @@ struct OwnerRevocationFixture {
                  TALOS_RT_NATIVE_SCHEDULE_STATIC_CONTROL |
                  TALOS_RT_NATIVE_SCHEDULE_GENERATED_ACTIONS |
                  TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
-                 TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+                 TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+                 (plan.nba_root_count ? TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE |
+                                            TALOS_RT_NATIVE_SCHEDULE_STATIC_NBA
+                                      : 0);
     plan.state_value = reinterpret_cast<uint8_t *>(&value);
     plan.state_unknown = reinterpret_cast<uint8_t *>(&unknown);
     plan.state_bit_count = 64;
@@ -7071,6 +7074,71 @@ TEST(Scheduler, OwnerRevocationTransfersOnlyAffectedOwners) {
   talos_rt_owner_revocation_release_unlocked(context);
   EXPECT_EQ(fixture.revoked[0], 0u);
   EXPECT_EQ(fixture.mixed[0], 0u);
+}
+
+// A VPI client watches variable 2 after the runtime has queued an assignment of
+// variable 1 for its writers, and stops before the NBA region. While the
+// coordinator may hold older captures, the runtime performs neither assignment
+// ahead of them, and the writer of variable 2 keeps to the runtime's queue, or
+// its next capture would overtake the queued one. A plan that hands its
+// captures over has them in the queue already (IEEE 1800-2023 4.6(b), 10.4.2).
+TEST(Scheduler, WatchInAStepKeepsAllAssignmentsInOneNBARegion) {
+  for (bool handsOver : {false, true}) {
+    SCOPED_TRACE(handsOver);
+    OwnerRevocationFixture fixture;
+    uint32_t yield = TALOS_RT_RUNTIME_YIELD_COMMIT;
+    talos_rt_generated_nba_accumulator_256 captured{};
+    const talos_rt_static_nba_root roots[] = {
+        {17, 1, 8, nullptr, nullptr, 0}, {18, 2, 8, &captured, nullptr, 0}};
+    fixture.plan.runtime_yield = &yield;
+    fixture.plan.nba_roots = roots;
+    fixture.plan.nba_root_count = std::size(roots);
+    fixture.plan.nba_commit = aotCommitAllNBARoots;
+    if (handsOver)
+      fixture.plan.nba_hand_over = [](talos_rt_context *) -> talos_rt_status {
+        return TALOS_RT_OK;
+      };
+    ASSERT_NO_FATAL_FAILURE(fixture.install());
+    talos_rt_context *context = fixture.context;
+    ASSERT_EQ(
+        talos_rt_v1_scheduler_bind_owner_revocation(context, &fixture.table),
+        TALOS_RT_OK);
+    auto assign = [&](uint32_t variable, uint8_t next) {
+      const uint8_t known = 0;
+      return talos_rt_v1_scheduler_nba(
+          context, fixture.plan.state_value, fixture.plan.state_unknown, 64,
+          talos_rt_v1_native_state_static_handle(variable), 8, 0, &next,
+          &known);
+    };
+    ASSERT_EQ(assign(1, 1), TALOS_RT_OK);
+    context->nativeScheduleCoordinatorYielded = true;
+    context->vpiNBACapture = kVPINBACapturePending;
+    context->vpiNBACaptureTime = context->schedulerTime;
+    context->vpiNBAHandoffRoot = [](const talos_rt_context *, uint32_t root) {
+      return root == 2;
+    };
+    context->observedWriters = std::make_unique<NativeObservedWriters>();
+    auto watch = [&](bool on) {
+      NativeAOTMutexScope locked(context);
+      if (on)
+        context->observedWriters->rootUsers[2] = 1;
+      else
+        context->observedWriters->rootUsers.erase(2);
+      talos_rt_owner_revocation_root_changed_unlocked(context, 2, "test");
+    };
+    watch(true);
+    ASSERT_EQ(assign(2, 2), TALOS_RT_OK);
+    watch(false);
+    EXPECT_EQ(fixture.revoked[0], handsOver ? 0u : 2u);
+    EXPECT_EQ(nextDueNBABarrierRegionUnlocked(context),
+              handsOver ? uint32_t{TALOS_RT_REGION_NBA} : UINT32_MAX);
+    context->nativeScheduleCoordinatorYielded = false;
+    releaseNBAsHeldBehindGeneratedStagingUnlocked(context);
+    EXPECT_EQ(fixture.revoked[0], 0u);
+    EXPECT_EQ(nextDueNBABarrierRegionUnlocked(context), TALOS_RT_REGION_NBA);
+    context->observedWriters.reset();
+    context->vpiNBAHandoffRoot = nullptr;
+  }
 }
 
 // IEEE 1800-2023 38.32: one bytecode function drives two gates. Only
@@ -14613,6 +14681,122 @@ TEST(Scheduler, GuardedNBAClaimAfterDeoptimizationIsQueuedInOrder) {
   EXPECT_EQ(unknownPlane[0], 0x03u);
   EXPECT_EQ(valuePlane[25], 0x5au);
   talos_rt_v1_context_destroy(context);
+}
+
+// Generated code has captured assignments when the runtime takes over, for one
+// time step or for good. They take place in the NBA region, in order and before
+// a later one of the runtime (IEEE 1800-2023 4.4.2.4, 4.6(b), 10.4.2).
+TEST(Scheduler, CapturedNBAsReachTheRuntimeWithTheTimeStep) {
+  using namespace talos::runtime;
+  static EvalNBAQueue queue;
+  constexpr uint64_t wide = evalNBAChunkTag;
+  static constexpr EvalNBASite sites[] = {
+      {3, 8, 0, 0},
+      {wide | 5, 64, 1, 0},
+      {wide | uint64_t{1} << evalNBAChunkShift | 5, 64, 1, 0},
+      {wide | uint64_t{2} << evalNBAChunkShift | 5, 2, 1, 0}};
+  for (bool fallback : {false, true}) {
+    SCOPED_TRACE(fallback);
+    AOTTestState state;
+    state.requestFallback = fallback;
+    const talos_rt_static_nba_root roots[] = {
+        {17, 1, 64, nullptr, nullptr, 0}, {18, 2, 192, nullptr, nullptr, 0}};
+    std::array<uint64_t, 4> valuePlane{0, 0, 0x55, 0};
+    std::array<uint64_t, 4> unknownPlane{};
+    auto *value = reinterpret_cast<uint8_t *>(valuePlane.data());
+    auto *unknown = reinterpret_cast<uint8_t *>(unknownPlane.data());
+    uint32_t specializationFast = 0;
+    talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_NBA |
+                 TALOS_RT_NATIVE_SCHEDULE_GUARDED_SPECIALIZATION;
+    plan.state_value = value;
+    plan.state_unknown = unknown;
+    plan.state_bit_count = 256;
+    plan.nba_roots = roots;
+    plan.nba_root_count = std::size(roots);
+    plan.nba_commit = aotCommitAllNBARoots;
+    plan.specialization_fast = &specializationFast;
+    plan.nba_hand_over = [](talos_rt_context *context) {
+      return talos_rt_v1_eval_nba_hand_over(context, &queue, sites,
+                                            std::size(sites));
+    };
+
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 256;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(
+        talos_rt_v1_native_state_bind_shared(context, value, unknown, 256),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 64),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 64, 192),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+
+    queue = {};
+    ASSERT_EQ(talos_rt_v1_eval_nba_reserve(context, &queue), TALOS_RT_OK);
+    auto capture = [&](uint64_t site, int64_t offset, uint64_t value,
+                       uint64_t unknown) {
+      queue.data[queue.size++] = {site, uint64_t(offset), value, unknown};
+    };
+    capture(3, 0, 0x11, 0);
+    capture(3, 4, 0x23, 0x30);
+    // The middle chunk changes nothing and was left out. The last one has two
+    // bits, and the first four bits lie outside of the variable.
+    capture(sites[1].site, -4, 0xa0, 0);
+    capture(sites[3].site, 124, 3, 2);
+    capture(3, 64, 0xff, 0);
+    capture(3, 60, 0xef, 0x10);
+    // A handoff for one time step.
+    context->nativeScheduleEvalCutHandoff = !fallback;
+    // Only the queue of the runtime knows the assignments from now on.
+    ASSERT_EQ(takeOverGeneratedNBAsUnlocked(context), TALOS_RT_OK);
+    EXPECT_EQ(queue.size, 0u);
+    // One change for each assignment that reaches its variable.
+    EXPECT_EQ(context->scheduledNBAs.size(), 4u);
+    EXPECT_EQ(valuePlane[0], 0u);
+    EXPECT_EQ(valuePlane[1], 0u);
+    const uint8_t later = 0x7, known = 0;
+    ASSERT_EQ(
+        talos_rt_v1_scheduler_nba(context, value, unknown, 256,
+                                  talos_rt_v1_native_state_static_handle(1), 4,
+                                  0, &later, &known),
+        TALOS_RT_OK);
+    // The runtime takes over what generated code captured since, before it
+    // accepts a later assignment and before it performs the first one.
+    capture(3, 16, 0x99, 0);
+    const uint8_t last = 0x42;
+    ASSERT_EQ(talos_rt_v1_scheduler_nba(
+                  context, value, unknown, 256,
+                  talos_rt_v1_native_handle_offset(
+                      talos_rt_v1_native_state_static_handle(1), 16),
+                  8, 0, &last, &known),
+              TALOS_RT_OK);
+    EXPECT_EQ(queue.size, 0u);
+    EXPECT_EQ(valuePlane[0], 0u);
+    capture(3, 24, 0x6b, 0);
+    ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+    EXPECT_EQ(context->nativeScheduleDeoptimized, fallback);
+    EXPECT_EQ(queue.size, 0u);
+    EXPECT_EQ(valuePlane[0], 0xf00000006b420237u);
+    EXPECT_EQ(unknownPlane[0], 0x0000000000000300u);
+    EXPECT_EQ(valuePlane[1], 0xau);
+    EXPECT_EQ(valuePlane[2], 0x3000000000000055u);
+    EXPECT_EQ(unknownPlane[2], 0x2000000000000000u);
+
+    // A record without a site and a failed capture end the simulation.
+    capture(4, 0, 0, 0);
+    EXPECT_EQ(takeOverGeneratedNBAsUnlocked(context),
+              TALOS_RT_INVALID_ARGUMENT);
+    queue.size = 0;
+    queue.error = TALOS_RT_OUT_OF_MEMORY;
+    EXPECT_EQ(takeOverGeneratedNBAsUnlocked(context), TALOS_RT_OUT_OF_MEMORY);
+    talos_rt_v1_context_destroy(context);
+  }
 }
 
 TEST(Scheduler, GeneratedNBA256SnapshotPreservesReactiveCommitRegion) {

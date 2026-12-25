@@ -90,12 +90,14 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // REUSE: llvm.call @update.__talos_eval_body_0.__talos_two_state_0
 // REUSE: llvm.return
 
-// The plan exposes the coordinator's yield word (its last field, 41) to the
+// The plan exposes the coordinator's yield word (field 41) to the
 // runtime scheduler.
 // CHECK-LABEL: llvm.mlir.global internal constant @__talos_aot_schedule_plan_v1()
 // CHECK: %[[PLAN_YIELD:.+]] = llvm.mlir.addressof @__talos_eval_runtime_yield_v1
 // CHECK-NEXT: %[[PLAN:.+]] = llvm.insertvalue %[[PLAN_YIELD]], %{{.+}}[41]
-// CHECK-NEXT: llvm.return %[[PLAN]]
+// CHECK-NEXT: %[[PLAN_HAND_OVER:.+]] = llvm.mlir.zero : !llvm.ptr
+// CHECK-NEXT: %[[WHOLE_PLAN:.+]] = llvm.insertvalue %[[PLAN_HAND_OVER]], %[[PLAN]][42]
+// CHECK-NEXT: llvm.return %[[WHOLE_PLAN]]
 // CHECK: llvm.mlir.global internal @__talos_eval_runtime_yield_v1(0 : i32)
 
 // One clock-sensitive activation owns the group. The shared dispatcher

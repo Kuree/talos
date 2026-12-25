@@ -74,3 +74,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // NEG-COUNT-2: llvm.call @talos_rt_v1_eval_nba_reserve
 // NEG-NOT: llvm.call @talos_rt_v1_scheduler_nba
 // NEG: llvm.return
+// The runtime gets the queue when it takes over with assignments pending.
+// NEG-LABEL: llvm.func @__talos_eval_nba_hand_over_v1(
+// NEG-SAME: passthrough = ["cold", "schedule.hand_over"]
+// NEG-NEXT: %[[QUEUE:.+]] = llvm.mlir.addressof @__talos_eval_ordered_nba_queue_v1
+// NEG-NEXT: %[[SITES:.+]] = llvm.mlir.addressof @__talos_eval_nba_hand_over_sites_v1
+// NEG-NEXT: %[[COUNT:.+]] = llvm.mlir.constant(2 : i64)
+// NEG-NEXT: %[[STATUS:.+]] = llvm.call @talos_rt_v1_eval_nba_hand_over(%arg0, %[[QUEUE]], %[[SITES]], %[[COUNT]])
+// NEG-NEXT: llvm.return %[[STATUS]]

@@ -189,6 +189,23 @@ module attributes {
 // CHECK-NEXT: %[[WIDE:.+]] = llvm.zext %[[PENDING]] : i32 to i64
 // CHECK-NEXT: llvm.or %[[DIRTY]], %[[WIDE]] : i64
 // CHECK-NOT: @__talos_eval_nba_valid_
+// The runtime gets the set latches as records in the order of the commit.
+// CHECK-LABEL: llvm.func @__talos_eval_nba_hand_over_v1(
+// CHECK: %[[LATCHES:.+]] = llvm.mlir.addressof @__talos_eval_nba_hand_over_latches_v1
+// CHECK: %[[FIRST:.+]] = llvm.mlir.addressof @__talos_eval_nba_valid_0
+// CHECK: llvm.cond_br %{{.+}}, ^[[SET:.+]], ^[[UNSET:[a-z0-9]+]](
+// CHECK: ^[[SET]]:
+// CHECK-NEXT: llvm.store %{{.+}}, %[[FIRST]]
+// CHECK-NEXT: %[[RECORD:.+]] = llvm.getelementptr %[[LATCHES]]
+// CHECK: llvm.store %{{.+}}, %[[RECORD]]
+// CHECK: llvm.mlir.addressof @__talos_eval_nba_offset_0
+// CHECK: llvm.mlir.addressof @__talos_eval_nba_value_0
+// CHECK: llvm.mlir.addressof @__talos_eval_nba_unknown_0
+// CHECK: llvm.br ^[[UNSET]](
+// CHECK: ^[[UNSET]](%{{.+}}: i32):
+// CHECK-COUNT-2: llvm.mlir.addressof @__talos_eval_nba_valid_
+// CHECK: %[[SITES:.+]] = llvm.mlir.addressof @__talos_eval_nba_hand_over_sites_v1
+// CHECK: llvm.call @talos_rt_v1_eval_nba_hand_over(%arg0, %{{.+}}, %[[SITES]],
 // CHECK-LABEL: llvm.func @__talos_aot_static_nba_commit_v1(
 // CHECK-COUNT-2: llvm.mlir.addressof @__talos_eval_nba_valid_
 // CHECK-NOT: @__talos_eval_nba_dynamic_pending_v1

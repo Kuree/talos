@@ -82,21 +82,14 @@ private:
   mlir::Value data;
 };
 
-// A payload wider than one record is staged as consecutive records of at most
-// 64 bits. Each chunk drains through its own switch case and so needs a site
-// identity of its own. Source NBA site IDs are dense and far below 2^48; the
-// top bit keeps chunk identities disjoint from them.
-inline constexpr uint64_t evalNBAChunkTag = uint64_t{1} << 63;
-inline constexpr unsigned evalNBAChunkShift = 48;
-inline constexpr uint64_t evalNBASourceMask =
-    (uint64_t{1} << evalNBAChunkShift) - 1;
-inline constexpr uint64_t evalNBAChunkMask =
-    ~(evalNBAChunkTag | evalNBASourceMask);
-inline constexpr uint64_t evalNBAChunkIndexMask =
-    evalNBAChunkMask >> evalNBAChunkShift;
-inline constexpr uint64_t evalNBAChunkIndex(uint64_t site) {
-  return (site >> evalNBAChunkShift) & evalNBAChunkIndexMask;
-}
+using runtime::evalNBAChunkIndex;
+using runtime::evalNBAChunkIndexMask;
+using runtime::evalNBAChunkMask;
+using runtime::evalNBAChunkShift;
+using runtime::evalNBAChunkTag;
+using runtime::evalNBASourceMask;
+// Each chunk of a wide payload drains through its own switch case and so needs
+// a site identity of its own.
 inline uint64_t evalNBAChunkSite(uint64_t site, uint64_t chunk) {
   assert(site <= evalNBASourceMask && chunk <= evalNBAChunkIndexMask &&
          "NBA site or chunk index exceeds the chunk-site encoding");

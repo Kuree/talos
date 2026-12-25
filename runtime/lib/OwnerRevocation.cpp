@@ -168,10 +168,13 @@ void adjustOwner(talos_rt_context *context, NativeOwnerRevocationState &state,
     return;
   if (state.groupHasStaging[group])
     return;
-  // A group can transfer between two Active activations. Keep its source
-  // route through the commit of any private prefix, even if its last
-  // disturbance is removed in this slot.
-  if (hold && state.nextGroupMember[group] != UINT32_MAX &&
+  // Writers can transfer between two Active activations. Keep them with the
+  // runtime until the coordinator has committed what they staged before, even
+  // if their last disturbance is removed in this slot: what they staged after
+  // a return would overtake the runtime's updates (IEEE 1800-2023 4.6(b),
+  // 10.4.2). A plan that hands its staging over needs neither.
+  if (hold && state.groupWritesNBA[group] &&
+      !context->nativeSchedulePlan->nba_hand_over &&
       (context->nativeScheduleCoordinatorRunning ||
        context->nativeScheduleCoordinatorYielded)) {
     state.groupHasStaging[group] = true;
@@ -191,6 +194,7 @@ void buildNBAOwnerGroups(const talos_rt_context *context,
   std::iota(groups.begin(), groups.end(), 0);
   state.nextGroupMember.assign(table.owner_count, UINT32_MAX);
   state.groupHasStaging.assign(table.owner_count, false);
+  state.groupWritesNBA.assign(table.owner_count, false);
   // An exclusive coordinator and the runtime drain separate queues. Keep
   // the writers of a shared NBA root on the same route so their updates
   // retain execution order (IEEE 1800-2023 4.6(b), 10.4.2,
@@ -233,8 +237,10 @@ void buildNBAOwnerGroups(const talos_rt_context *context,
     }
   }
   for (const auto &[root, writer] : firstWriter)
-    if (writer != UINT32_MAX && state.nextGroupMember[groups[writer]] != UINT32_MAX)
+    if (writer != UINT32_MAX) {
       state.nbaRootGroup.emplace(root, groups[writer]);
+      state.groupWritesNBA[groups[writer]] = true;
+    }
   state.groupsWithStaging.reserve(table.owner_count);
 }
 

@@ -11,6 +11,7 @@
 #include "llvm/ExecutionEngine/GenericValue.h"
 #include "llvm/ExecutionEngine/Interpreter.h"
 #include "llvm/IR/GlobalAlias.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/LLVMContext.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Verifier.h"
@@ -20,6 +21,38 @@ using talos::driver::detail::estimateNativeGlobalWeight;
 using namespace llvm;
 
 namespace {
+
+TEST(NativePartition, HandOverDefinitionsAreTheFunctionAndItsOwnData) {
+  LLVMContext context;
+  Module module("hand-over", context);
+  Type *i32 = Type::getInt32Ty(context);
+  auto global = [&](StringRef name) {
+    return new GlobalVariable(module, i32, false, GlobalValue::InternalLinkage,
+                              ConstantInt::get(i32, 0), name);
+  };
+  GlobalVariable *own = global("own"), *shared = global("shared"),
+                 *unused = global("unused");
+  auto function = [&](StringRef name, ArrayRef<GlobalVariable *> loads) {
+    Function *result =
+        Function::Create(FunctionType::get(Type::getVoidTy(context), false),
+                         GlobalValue::InternalLinkage, name, module);
+    IRBuilder<> builder(BasicBlock::Create(context, "entry", result));
+    for (GlobalVariable *variable : loads)
+      builder.CreateLoad(i32, variable);
+    builder.CreateRetVoid();
+    return result;
+  };
+  Function *handOver = function("hand_over", {own, shared});
+  handOver->addFnAttr(talos::kHandOverFnAttr);
+  Function *evaluator = function("evaluator", {shared});
+
+  using talos::driver::detail::isHandOverDefinition;
+  EXPECT_TRUE(isHandOverDefinition(*handOver));
+  EXPECT_TRUE(isHandOverDefinition(*own));
+  EXPECT_FALSE(isHandOverDefinition(*shared));
+  EXPECT_FALSE(isHandOverDefinition(*unused));
+  EXPECT_FALSE(isHandOverDefinition(*evaluator));
+}
 
 TEST(NativeModulePruning, SymbolDCEKeepsCallbacksAndExports) {
   mlir::MLIRContext context;

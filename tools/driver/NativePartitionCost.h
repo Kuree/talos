@@ -4,10 +4,14 @@
 #ifndef TALOS_TOOLS_DRIVER_NATIVEPARTITIONCOST_H
 #define TALOS_TOOLS_DRIVER_NATIVEPARTITIONCOST_H
 
+#include "talos/LLVM/FunctionRoles.h"
+
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/Function.h"
 #include "llvm/IR/GlobalVariable.h"
+#include "llvm/IR/Instruction.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -41,6 +45,34 @@ inline uint64_t estimateNativeGlobalWeight(const llvm::GlobalVariable &global) {
         worklist.push_back(child);
   }
   return weight;
+}
+
+/// Whether `value` is a function with the role kHandOverFnAttr or local data
+/// that only such functions name. The other definitions are placed as if these
+/// did not exist, so that a rare path does not change what is inlined into the
+/// evaluator.
+inline bool isHandOverDefinition(const llvm::GlobalValue &value) {
+  if (auto *function = llvm::dyn_cast<llvm::Function>(&value))
+    return function->hasFnAttribute(kHandOverFnAttr);
+  if (!value.hasLocalLinkage() || value.use_empty())
+    return false;
+  llvm::SmallVector<const llvm::User *> worklist(value.user_begin(),
+                                                 value.user_end());
+  llvm::SmallPtrSet<const llvm::User *, 8> visited;
+  while (!worklist.empty()) {
+    const llvm::User *user = worklist.pop_back_val();
+    if (!visited.insert(user).second)
+      continue;
+    if (auto *instruction = llvm::dyn_cast<llvm::Instruction>(user)) {
+      if (!instruction->getFunction()->hasFnAttribute(kHandOverFnAttr))
+        return false;
+      continue;
+    }
+    if (llvm::isa<llvm::GlobalValue>(user))
+      return false;
+    worklist.append(user->user_begin(), user->user_end());
+  }
+  return true;
 }
 
 } // namespace talos::driver::detail
