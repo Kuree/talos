@@ -501,6 +501,7 @@ FailureOr<Value> UnitLowering::lowerWatchedHandle(Operation *expression,
   Value driver = net && isa<sim::NetType>(net.getType())
                      ? lvalues.lookup(path.getValue())
                      : Value();
+  llvm::SaveAndRestore watches(watchedSelection, expression);
   if (!driver || !isa<sim::DriverType>(driver.getType()))
     return lowerExpression(expression, lvalue);
   lvalues[path.getValue()] = net;

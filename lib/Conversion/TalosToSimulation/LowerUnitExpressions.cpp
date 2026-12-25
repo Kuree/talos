@@ -3983,8 +3983,9 @@ bool UnitLowering::selectsAmongVirtualInterfaceTargets(Operation *expression) {
   return result.wasInterrupted();
 }
 
-bool UnitLowering::isReferenceActualBase(Operation *operation) const {
-  for (Operation *node = referenceActual; node;) {
+/// Whether `operation` is `selection` or what it selects from.
+static bool isSelectionBase(Operation *operation, Operation *selection) {
+  for (Operation *node = selection; node;) {
     if (node == operation)
       return true;
     if (!isa<semantic::SVElementSelectExpressionOp,
@@ -3995,6 +3996,10 @@ bool UnitLowering::isReferenceActualBase(Operation *operation) const {
     node = children.empty() ? nullptr : children.front();
   }
   return false;
+}
+
+bool UnitLowering::isReferenceActualBase(Operation *operation) const {
+  return isSelectionBase(operation, referenceActual);
 }
 
 FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
@@ -4033,7 +4038,8 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   }
   if (auto direction = op->getAttrOfType<semantic::SVArgumentDirectionAttr>(
           "virtual_interface_access_direction")) {
-    if (lvalue && direction.getValue() == semantic::SVArgumentDirection::In) {
+    if (lvalue && direction.getValue() == semantic::SVArgumentDirection::In &&
+        !isSelectionBase(op, watchedSelection)) {
       emitError(location) << "cannot write an input virtual-interface member";
       return failure();
     }

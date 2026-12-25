@@ -1859,6 +1859,8 @@ private:
                                           ::mlir::Location location,
                                           ::mlir::Value context,
                                           uint64_t storage);
+  /// The expression whose lvalue a wait uses as its handle, and only reads.
+  ::mlir::Operation *watchedSelection = nullptr;
   /// A wait statement that tests its condition itself (IEEE 1800-2023 9.4.3).
   /// The process has resumed only when a test after `suspension` succeeds.
   struct ConditionTest {
