@@ -10,6 +10,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/Interfaces/ViewLikeInterface.h"
 
 #include "llvm/ADT/SetVector.h"
 #include "llvm/Support/SaveAndRestore.h"
@@ -2641,6 +2642,67 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
       isa<semantic::SVSignalEventControlOp>(control) ? control : nullptr);
 }
 
+/// The blocks from `entry` on that evaluate a condition; the last one still has
+/// no terminator.
+static llvm::SmallSetVector<Block *, 8> getEvaluation(Block *entry) {
+  llvm::SmallSetVector<Block *, 8> blocks;
+  blocks.insert(entry);
+  for (size_t index = 0; index != blocks.size(); ++index)
+    if (Block *block = blocks[index]; block->mightHaveTerminator())
+      blocks.insert_range(block->getSuccessors());
+  return blocks;
+}
+
+/// Whether it is proven that `blocks` read nothing but the storage and the nets
+/// `watched`, and scratch storage of their own. The dependencies that lowering
+/// an expression records are no proof: they leave out reads that the captures
+/// of an observer have, such as the member that a virtual interface selects
+/// (IEEE 1800-2023 25.9) or the actual behind a nested select of a ref argument
+/// (13.5.2).
+static bool readsOnlyWatched(const llvm::SmallSetVector<Block *, 8> &blocks,
+                             ArrayRef<Value> watched) {
+  auto isScratch = [&](Value reference) {
+    auto scratch = reference.getDefiningOp<sim::SimRefAllocOp>();
+    return scratch && blocks.contains(scratch->getBlock());
+  };
+  auto isKnown = [&](Value reference, bool written) {
+    while (!isScratch(reference) &&
+           (written || !llvm::is_contained(watched, reference))) {
+      auto view = reference.getDefiningOp<ViewLikeOpInterface>();
+      if (!view)
+        return false;
+      reference = view.getViewSource();
+    }
+    return true;
+  };
+  auto mayReadOther = [&](Operation *operation) {
+    if (isa<sim::SimContextStorageOp, sim::SimContextNetOp, sim::SimRefAllocOp>(
+            operation))
+      return false;
+    // Any other use of the context may read the state of the simulation.
+    if (llvm::any_of(operation->getOperandTypes(),
+                     llvm::IsaPred<sim::ContextType>))
+      return true;
+    if (isMemoryEffectFree(operation))
+      return false;
+    if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
+      return !isKnown(load.getReference(), /*written=*/false);
+    if (auto read = dyn_cast<sim::SimNetReadOp>(operation))
+      return !isKnown(read.getNet(), /*written=*/false);
+    if (auto store = dyn_cast<sim::SimRefStoreOp>(operation))
+      return !isKnown(store.getReference(), /*written=*/true);
+    return true;
+  };
+  return llvm::none_of(blocks, [&](Block *block) {
+    return block
+        ->walk([&](Operation *operation) {
+          return mayReadOther(operation) ? WalkResult::interrupt()
+                                         : WalkResult::advance();
+        })
+        .wasInterrupted();
+  });
+}
+
 LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
@@ -2776,20 +2838,17 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
     // Operators on signals alone are tested in place. A call can read more than
     // its arguments, and a reference made where a short-circuit operator
     // evaluates its right operand is not known at the wait.
+    const auto evaluated = getEvaluation(conditionBlock);
     auto knownAtWait = [&](Value dependency) {
-      if (!isa<sim::RefType, sim::NetType>(dependency.getType()))
-        return false;
-      Operation *made = dependency.getDefiningOp();
-      if (!made || made->getBlock() == waitBlock)
-        return true;
-      return llvm::none_of(
-          llvm::make_range(std::next(bodyBlock->getIterator()),
-                           function.getBody().end()),
-          [&](Block &block) { return &block == made->getBlock(); });
+      Block *made = dependency.getParentBlock();
+      return isa<sim::RefType, sim::NetType>(dependency.getType()) &&
+             (made == waitBlock || made == conditionBlock ||
+              !evaluated.contains(made));
     };
     if (!calls && !writes && !reportedWhereMade &&
         !selectsAmongVirtualInterfaceTargets(children[0]) &&
-        llvm::all_of(stableDependencies, knownAtWait))
+        llvm::all_of(stableDependencies, knownAtWait) &&
+        readsOnlyWatched(evaluated, stableDependencies))
       return waitForChange(stableDependencies);
     if (!sim::has<sim::metadata::Observer>(children[0])) {
       unsupported(op) << " (computed wait condition requires an observer)";
