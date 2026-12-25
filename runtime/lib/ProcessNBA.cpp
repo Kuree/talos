@@ -291,6 +291,30 @@ void markStaticNBAAccumulatorPending(talos_rt_context *context,
   }
 }
 
+// Generated code that writes the same bits of a root at every site keeps no
+// mask or validity of its own (evalCompactNBAMetadata): the root's dirty bit
+// says that its accumulator holds the pending value. The runtime sets that bit
+// for its own stages too. So it puts its value there as well. Otherwise a
+// coordinator that stops at a cut or commits through the runtime would hand
+// over the value of an earlier time slot as the last write, and a later
+// generated stage would compare its value with that one (IEEE 1800-2023
+// 4.6(b), 10.4.2). The other roots have a mask, which stays clear, and do not
+// look at the value.
+static void
+shareStageWithGeneratedCode(talos_rt_context *context,
+                            const talos_rt_static_nba_root &root,
+                            const StaticNBAAccumulator &accumulator) {
+  if (!root.generated_accumulator || root.bit_width > 64)
+    return;
+  GeneratedNBAStorage generated(root.generated_accumulator,
+                                context->twoState());
+  uint64_t mask = accumulator.writeMask[0];
+  generated->value[0] =
+      (generated->value[0] & ~mask) | (accumulator.value[0] & mask);
+  generated->unknown[0] =
+      (generated->unknown[0] & ~mask) | (accumulator.unknown[0] & mask);
+}
+
 void refreshStaticNBAAccumulatorsPending(talos_rt_context *context) {
   context->staticNBAAccumulatorsPending =
       context->staticNBAPendingAccumulatorCount != 0;
@@ -635,6 +659,7 @@ static talos_rt_status schedulerNBA(
             source += width;
           }
         }
+        shareStageWithGeneratedCode(context, root, accumulator);
         accumulator.sequence = context->nextSchedulerSequence++;
         ++context->signalDiagnostics.aotNBAStages;
         return TALOS_RT_OK;
@@ -3939,6 +3964,7 @@ static talos_rt_status stageStaticNBAPacked(
         (accumulator.unknown[word + 1] & ~highMask) | (unknown >> (64 - shift));
     accumulator.writeMask[word + 1] |= highMask;
   }
+  shareStageWithGeneratedCode(context, root, accumulator);
   accumulator.sequence = context->nextSchedulerSequence++;
   ++context->signalDiagnostics.aotNBAStages;
   return TALOS_RT_OK;
@@ -4160,6 +4186,7 @@ extern "C" void talos_rt_v1_static_nba_stage_wide(
         (accumulator.unknown[word + 1] & ~highMask) | (unknown >> (64 - shift));
     accumulator.writeMask[word + 1] |= highMask;
   }
+  shareStageWithGeneratedCode(context, root, accumulator);
   ++context->signalDiagnostics.aotNBAStages;
 }
 

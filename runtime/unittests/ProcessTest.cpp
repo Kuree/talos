@@ -13405,6 +13405,101 @@ TEST(Scheduler, DeoptimizedNBACommitDoesNotReenterGeneratedBarrier) {
   talos_rt_v1_context_destroy(context);
 }
 
+// IEEE 1800-2023 4.6(b), 10.4.2: generated code that keeps only the dirty bit
+// of a root also takes a stage of the runtime for a pending value. When it
+// stops, it hands over what the root's generated accumulator holds.
+TEST(Scheduler, RuntimeNBAStageIsPendingInGeneratedAccumulator) {
+  enum Entry { Claim, Site, Wide };
+  for (bool twoState : {false, true})
+    for (Entry entry : {Claim, Site, Wide})
+      for (uint64_t fixedMask : {0xfu, 0x6u}) {
+        SCOPED_TRACE(testing::Message() << "two-state " << twoState << " entry "
+                                        << entry << " mask " << fixedMask);
+        AOTTestState state;
+        talos_rt_generated_nba_accumulator_256 storage{};
+        const talos_rt_static_nba_root roots[] = {
+            {17, 1, 4, &storage, nullptr, 0}};
+        const talos_rt_static_nba_site sites[] = {{3, 0, {}}};
+        alignas(uint64_t) std::array<uint8_t, 8> value{}, unknown{};
+        uint64_t dirty = 0, summary = 0;
+        auto plan = makeAOTPlan(state, 1);
+        plan.flags = TALOS_RT_NATIVE_SCHEDULE_STATIC_NBA;
+        plan.state_value = value.data();
+        plan.state_unknown = twoState ? nullptr : unknown.data();
+        plan.state_bit_count = 4;
+        plan.nba_roots = roots;
+        plan.nba_root_count = std::size(roots);
+        plan.nba_sites = sites;
+        plan.nba_site_count = std::size(sites);
+        plan.nba_dirty_roots = &dirty;
+        plan.nba_dirty_word_count = 1;
+        plan.nba_dirty_summary = &summary;
+        plan.nba_dirty_summary_word_count = 1;
+        plan.nba_commit = aotCommitAllNBARoots;
+        talos_rt_execution_descriptor_v1 execution{};
+        execution.version = TALOS_RT_VERSION;
+        execution.state_bit_count = 4;
+        if (twoState)
+          execution.flags = TALOS_RT_EXECUTION_TWO_STATE;
+        talos_rt_context *context = nullptr;
+        ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+                  TALOS_RT_OK);
+        ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 4),
+                  TALOS_RT_OK);
+        ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),
+                  TALOS_RT_OK);
+        // The value of an earlier time slot.
+        GeneratedNBAStorage generated(&storage, twoState);
+        generated->value[0] = ~uint64_t{0xa} & 0xf;
+        generated->unknown[0] = 0xf;
+        const uint64_t low = fixedMask == 0xf ? 0 : 1;
+        const uint64_t width = fixedMask == 0xf ? 4 : 2;
+        const uint64_t staged = (0xa & fixedMask) >> low;
+        const uint64_t root = talos_rt_v1_native_state_static_handle(1);
+        const uint8_t bytes[] = {static_cast<uint8_t>(staged)}, zero[] = {0};
+        {
+          NativeAOTContextScope active(context);
+          NativeAOTMutexScope locked(context);
+          switch (entry) {
+          case Claim:
+            ASSERT_EQ(talos_rt_v1_static_nba_claim(context, 0, plan.state_value,
+                                                   plan.state_unknown, 4, low,
+                                                   width, staged, 0),
+                      TALOS_RT_OK);
+            break;
+          case Site:
+            ASSERT_EQ(talos_rt_v1_scheduler_static_nba(
+                          context, 3, plan.state_value, plan.state_unknown, 4,
+                          talos_rt_v1_native_handle_offset(root, low), width,
+                          bytes, twoState ? nullptr : zero),
+                      TALOS_RT_OK);
+            break;
+          case Wide:
+            talos_rt_v1_static_nba_stage_wide(context, 0, low, width, staged, 0,
+                                              !twoState);
+            break;
+          }
+          ASSERT_EQ(context->schedulerStatus, TALOS_RT_OK);
+          ASSERT_EQ(dirty, 1u);
+          EXPECT_EQ(generated->value[0] & fixedMask, 0xa & fixedMask);
+          EXPECT_EQ(generated->unknown[0] & fixedMask, 0u);
+          // The coordinator stops.
+          generated->write_mask[0] = fixedMask;
+          generated->valid = 1;
+          generated->exec_region = TALOS_RT_REGION_NBA;
+          uint32_t changed = 0;
+          ASSERT_EQ(talos_rt_v1_static_nba_commit_roots(
+                        context, 1, TALOS_RT_REGION_NBA, &changed),
+                    TALOS_RT_OK);
+          EXPECT_EQ(changed, 1u);
+          EXPECT_EQ(dirty, 0u);
+        }
+        EXPECT_EQ(value[0], 0xa & fixedMask);
+        EXPECT_EQ(unknown[0], 0u);
+        talos_rt_v1_context_destroy(context);
+      }
+}
+
 TEST(Scheduler, GeneratedNBADirtyHierarchySkipsEmptyLeafPages) {
   constexpr uint32_t rootCount = 65;
   AOTTestState state;
