@@ -200,10 +200,11 @@ FailureOr<Value> UnitLowering::formatAssignmentPattern(Value value,
                                                        Type semanticType,
                                                        ArrayAttr enumFormats,
                                                        Location location) {
+  // The format made here has no conversion that names the scope or prints a
+  // time, so a unit that has neither, as the evaluator of a monitored
+  // expression, formats as any other.
   auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
   StringAttr lexicalScope = getUnitDisplayScope();
-  if (!timeMultiplier || !lexicalScope)
-    return failure();
 
   std::string format;
   SmallVector<Value> items;
@@ -579,8 +580,6 @@ UnitLowering::formatUnpackedAggregateRaw(Value value, Location location,
     return failure();
   auto timeMultiplier = sim::get<sim::metadata::DelayScale>(function);
   StringAttr lexicalScope = getUnitDisplayScope();
-  if (!timeMultiplier || !lexicalScope)
-    return failure();
 
   Type stringType = sim::StringType::get(function.getContext());
   SmallVector<Value> leaves;
