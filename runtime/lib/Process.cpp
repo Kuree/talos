@@ -2995,6 +2995,72 @@ template <typename Key> static bool hasDuplicateKey(std::vector<Key> keys) {
   return std::adjacent_find(keys.begin(), keys.end()) != keys.end();
 }
 
+/// Collect the ready sets of a plan for generatedActivePending. A plan whose
+/// `#0` activations are not the highest bits of their set is malformed: the
+/// coordinator takes the lowest bit first (IEEE 1800-2023 4.4.2.3, 4.5).
+static bool
+collectGeneratedActiveSets(const talos_rt_native_schedule_plan &plan,
+                           std::vector<GeneratedActiveSet> &sets) {
+  if (!(plan.flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
+    return true;
+  std::unordered_map<const uint64_t *, size_t> setOfWords;
+  std::vector<std::pair<uint64_t, uint64_t>> bounds; // past Active, first #0
+  for (uint64_t index = 0; index != plan.merged_fragment_count; ++index) {
+    const talos_rt_native_merged_fragment &fragment =
+        plan.merged_fragments[index];
+    if (fragment.kernel >= plan.clock_kernel_count)
+      continue;
+    const talos_rt_native_clock_kernel &kernel =
+        plan.clock_kernels[fragment.kernel];
+    auto [found, added] =
+        setOfWords.try_emplace(kernel.ingress_mask, sets.size());
+    if (added) {
+      sets.push_back({&kernel, {}});
+      bounds.push_back({0, UINT64_MAX});
+    }
+    GeneratedActiveSet &set = sets[found->second];
+    auto &[pastActive, firstDeferred] = bounds[found->second];
+    if (kernel.ingress_word_count > set.kernel->ingress_word_count)
+      set.kernel = &kernel;
+    if (fragment.flags & TALOS_RT_MERGED_FRAGMENT_DEFERRED) {
+      firstDeferred = std::min(firstDeferred, uint64_t{fragment.bit});
+    } else {
+      pastActive = std::max(pastActive, uint64_t{fragment.bit} + 1);
+      if (set.active.size() <= fragment.bit / 64)
+        set.active.resize(fragment.bit / 64 + 1);
+      set.active[fragment.bit / 64] |= uint64_t{1} << (fragment.bit % 64);
+    }
+    if (pastActive > firstDeferred)
+      return false;
+  }
+  return true;
+}
+
+/// Whether an activation of a generated body in the Active region is ready.
+/// The ready sets are asked, as generated code sets their bits without any
+/// other notice.
+static bool generatedActivePending(const talos_rt_context *context) {
+  for (const GeneratedActiveSet &set : context->nativeScheduleActiveSets) {
+    const uint64_t *ready = set.kernel->ingress_mask;
+    const uint32_t words = set.kernel->ingress_word_count;
+    // The first dirty level names every word that is not empty.
+    if ((set.kernel->reserved & talos::runtime::dirtyClockKernelReadySet) &&
+        words > 1) {
+      for (uint32_t page = 0; page * 64 < set.active.size(); ++page)
+        for (uint64_t dirty = ready[words + page]; dirty; dirty &= dirty - 1) {
+          size_t word = page * 64 + __builtin_ctzll(dirty);
+          if (word < set.active.size() && (ready[word] & set.active[word]))
+            return true;
+        }
+      continue;
+    }
+    for (size_t word = 0; word != set.active.size(); ++word)
+      if (ready[word] & set.active[word])
+        return true;
+  }
+  return false;
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                                   const talos_rt_native_schedule_plan *plan) {
@@ -3286,11 +3352,13 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
         merged.compute_node == UINT32_MAX || !directFragmentValid ||
         (merged.flags &
          ~(TALOS_RT_MERGED_FRAGMENT_SHARED | TALOS_RT_MERGED_FRAGMENT_FALLBACK |
-           TALOS_RT_MERGED_FRAGMENT_CHECKPOINT)) != 0 ||
+           TALOS_RT_MERGED_FRAGMENT_CHECKPOINT |
+           TALOS_RT_MERGED_FRAGMENT_DEFERRED)) != 0 ||
         (merged.kernel < clockKernelCount &&
          merged.bit / 64 >= clockKernels[merged.kernel].ingress_word_count))
       return TALOS_RT_INVALID_ARGUMENT;
   }
+  std::vector<GeneratedActiveSet> activeSets;
   // Each static state has one NBA root, and each kernel bit one merged
   // fragment. Sorting keeps installation linearithmic for plans with tens of
   // thousands of entries.
@@ -3305,6 +3373,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                            mergedFragments[index].bit};
     if (hasDuplicateKey(std::move(rootStates)) ||
         hasDuplicateKey(std::move(mergedBits)))
+      return TALOS_RT_INVALID_ARGUMENT;
+    if (!collectGeneratedActiveSets(*plan, activeSets))
       return TALOS_RT_INVALID_ARGUMENT;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -3688,6 +3758,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
       *context->nativeStateSpecializationFast = 0;
     }
     context->nativeSchedulePlan = plan;
+    context->nativeScheduleActiveSets = std::move(activeSets);
 #if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ||  \
     defined(_WIN32)
     // Direct forwarding activations publish each input before another such
@@ -6624,6 +6695,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
   // lane, and each activation's scope first serves a collector another
   // thread requested.
   SchedulerRunHold runHold(context);
+  if (options.stopBeforeNBA && context->wakeupCheck) [[unlikely]]
+    talos_rt_check_active_consumed_unlocked(context);
   if (options.nativePlan && options.currentSlotOnly &&
       !options.returnGeneratedIngress && !options.stopBeforeUnscopedActors &&
       options.completeNBABarrier == UINT32_MAX &&
@@ -7606,11 +7679,26 @@ talos_rt_status runScheduler(talos_rt_context *context,
     bool designProgress = false;
     // Pending generated Active work precedes runtime Inactive work; a
     // coordinator that yielded at a cut waits for runtime work below it.
-    uint32_t evalCutRegion = options.stopBeforeNBA
-                                 ? uint32_t{TALOS_RT_REGION_NBA}
-                             : coordinatorAwaitsRuntime(context)
-                                 ? context->nativeScheduleCoordinatorYieldRegion
-                                 : uint32_t{TALOS_RT_REGION_INACTIVE};
+    // A drain before an NBA commit has the coordinator beneath it: it returns
+    // there for the Active work that its own steps made ready. The coordinator
+    // runs each such activation before it calls again, so the drain and the
+    // coordinator cannot wait for each other. It leaves `#0` activations
+    // pending over the call, for which the drain does not return.
+    const bool inactiveIsNext =
+        std::min(nativeRegion, barrierRegion) >= TALOS_RT_REGION_INACTIVE &&
+        (std::min(nativeRegion, barrierRegion) < TALOS_RT_REGION_NBA ||
+         !context->scheduledDesignTasks.empty() || context->designReadyCohort ||
+         vpiPreNBASyncPending);
+    const bool generatedActiveIsNext =
+        options.stopBeforeNBA && inactiveIsNext &&
+        !context->schedulerRunningFinals &&
+        !context->schedulerDrainingReactive && generatedActivePending(context);
+    uint32_t evalCutRegion =
+        generatedActiveIsNext   ? uint32_t{TALOS_RT_REGION_INACTIVE}
+        : options.stopBeforeNBA ? uint32_t{TALOS_RT_REGION_NBA}
+        : coordinatorAwaitsRuntime(context)
+            ? context->nativeScheduleCoordinatorYieldRegion
+            : uint32_t{TALOS_RT_REGION_INACTIVE};
     if (deferredEvalIngress &&
         std::tuple{maximumRegion, maximumRank, maximumInsertionSequence} >
             std::tuple{evalCutRegion, uint32_t{0}, uint64_t{0}}) {
@@ -7619,8 +7707,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
       maximumInsertionSequence = 0;
     }
     if (options.stopBeforeNBA && !context->schedulerRunningFinals &&
-        maximumRegion >= TALOS_RT_REGION_NBA) {
-      maximumRegion = TALOS_RT_REGION_NBA;
+        maximumRegion >= evalCutRegion) {
+      maximumRegion = evalCutRegion;
       maximumRank = 0;
       maximumInsertionSequence = 0;
     }
@@ -7679,6 +7767,11 @@ talos_rt_status runScheduler(talos_rt_context *context,
       // continuation's captured NBA events (4.4.3.3) and runs foreign code:
       // as for a timed callback above, the continuation exports them, and
       // the runtime runs the work and re-enters the plan (run_aot).
+      if (generatedActiveIsNext) {
+        if (context->wakeupCheck) [[unlikely]]
+          talos_rt_note_return_for_active_unlocked(context);
+        return TALOS_RT_OK;
+      }
       if (options.stopBeforeNBA && vpiPreNBASyncPending)
         return evalCutHandoffUnlocked(context);
       if (options.returnGeneratedIngress || options.stopBeforeNBA)

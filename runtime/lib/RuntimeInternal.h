@@ -765,6 +765,16 @@ struct WakeupCheck {
            std::vector<const talos_rt_static_fanout_entry *>>
       liveInputs;
   const talos_rt_static_fanout_entry *liveInputsOf = nullptr;
+  // The generated Active activations that the last drain before an NBA commit
+  // returned for, as words of the context's nativeScheduleActiveSets in order.
+  std::vector<uint64_t> returnedFor;
+};
+
+/// A ready set of the installed plan, shared by one or more clock kernels, and
+/// which of its bits are activations in the Active region.
+struct GeneratedActiveSet {
+  const talos_rt_native_clock_kernel *kernel = nullptr;
+  std::vector<uint64_t> active;
 };
 
 struct ScheduledProcess {
@@ -3197,6 +3207,10 @@ struct talos_rt_context {
   // Some merged fragment of the installed plan is executable. The fragment
   // table is immutable, so installation classifies it once.
   bool nativeScheduleExecutableFragments = false;
+  // The bits of the plan's Active activations in each of its ready sets. Only
+  // for a plan whose coordinator asks the runtime for its Active and Inactive
+  // work before an NBA commit; empty otherwise.
+  std::vector<GeneratedActiveSet> nativeScheduleActiveSets;
   uint8_t nativeScheduleIngressMask = TALOS_RT_FANOUT_ROUTE_MASK;
   std::vector<talos::runtime::EvalNBAQueue *> nativeEvalNBAQueues;
   bool nativeStateInitialized = false;

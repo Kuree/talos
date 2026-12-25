@@ -1909,6 +1909,10 @@ resolveNativeEvalPlan(ModuleOp module,
         partition.begin(), partition.end(),
         [&](uint32_t owner) { return !result.deferredOwners[owner]; });
     reorderOwners(result, partition);
+    for (auto [record, deferred] :
+         llvm::zip_equal(result.mergedFragments, result.deferredOwners))
+      if (deferred)
+        record.flags |= TALOS_RT_MERGED_FRAGMENT_DEFERRED;
   }
 
   // An Active handoff's ranked selection (IEEE 1800-2023 4.7): the actor that

@@ -10,7 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
-// Both require context->wakeupCheck (--debug-check-wakeups).
+// All require context->wakeupCheck (--debug-check-wakeups).
 // A process went to sleep on `wait`: remember what it watches.
 void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
                                   uint32_t suspendKind,
@@ -50,5 +50,13 @@ void talos_rt_check_runtime_wake_unlocked(talos_rt_context *context,
 // subscription, which this change would not wake (IEEE 1800-2023 9.4.2).
 void talos_rt_check_rows_suffice_unlocked(talos_rt_context *context,
                                           uint32_t staticState);
+
+// A drain before an NBA commit returns to the coordinator beneath it, for the
+// ready Active activations of generated bodies.
+void talos_rt_note_return_for_active_unlocked(talos_rt_context *context);
+// The coordinator drains again. It is an error if it has run none of the
+// activations that the previous drain returned for: the two would call each
+// other forever.
+void talos_rt_check_active_consumed_unlocked(talos_rt_context *context);
 
 #endif

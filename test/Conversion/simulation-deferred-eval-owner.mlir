@@ -1,5 +1,6 @@
 // RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(test-talos-replicate,simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' -o %t.mlir 2>&1 | FileCheck %s --check-prefix=PLAN
 // RUN: FileCheck %s --check-prefix=LOWER < %t.mlir
+// RUN: FileCheck %s --check-prefix=TABLE < %t.mlir
 
 // IEEE 1800-2023 4.4.2.3 and 4.5: a deferred kernel resumes in the Inactive
 // region, so the eval coordinator runs it only after the edge's Active work.
@@ -21,6 +22,17 @@
 // so it orders nothing there; its publications start the next pass.
 // PLAN: talos eval boundary: owner=0 {{.*}}body=finisher.__talos_eval_body_0 successors=0{{$}}
 // PLAN-NEXT: talos eval boundary: owner=1 {{.*}}body=kernel.__talos_eval_body_0 successors={{$}}
+
+// The runtime learns from flag 8 which owners belong to the Inactive region:
+// it does not return to the coordinator for them before it runs its own
+// Inactive work.
+// TABLE-LABEL: @__talos_aot_merged_fragments_v1() {{.*}}array<2 x
+// TABLE: insertvalue {{.*}}[4]
+// TABLE-NEXT: %[[ACTIVE:.*]] = llvm.mlir.constant(0 : i32) : i32
+// TABLE-NEXT: insertvalue %[[ACTIVE]], %{{[0-9]+}}[5]
+// TABLE: insertvalue {{.*}}[4]
+// TABLE-NEXT: %[[INACTIVE:.*]] = llvm.mlir.constant(8 : i32) : i32
+// TABLE-NEXT: insertvalue %[[INACTIVE]], %{{[0-9]+}}[5]
 
 // LOWER-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // LOWER-NOT: prepare_eval_nba

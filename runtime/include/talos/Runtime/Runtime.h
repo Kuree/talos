@@ -4196,6 +4196,9 @@ typedef struct talos_rt_native_clock_kernel {
 // `execute` only returns a checkpoint: the runtime runs the activation, so its
 // writes reach every runtime subscription in any calendar.
 #define TALOS_RT_MERGED_FRAGMENT_CHECKPOINT UINT32_C(4)
+// The activation belongs to the Inactive region (IEEE 1800-2023 4.4.2.3), as
+// after `#0`. In a ready set these bits are above those of all Active ones.
+#define TALOS_RT_MERGED_FRAGMENT_DEFERRED UINT32_C(8)
 typedef struct talos_rt_native_merged_fragment {
   uint32_t actor_slot;
   uint32_t continuation;

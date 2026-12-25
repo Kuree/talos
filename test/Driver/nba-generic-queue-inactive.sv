@@ -1,11 +1,11 @@
-// XFAIL: *
 // RUN: %split-file %s %t
 // RUN: talos -O3 --vpi=off --nba-queue=generic %t/g01.sv -o %t/g01.generic && \
 // RUN:   %t/g01.generic | FileCheck %t/g01.sv && \
 // RUN:   %t/g01.generic +sleep | FileCheck %t/g01.sv
 
 // A process that is ready in the Active region runs before one that continues
-// after #0 (IEEE 1800-2023 4.4.2.3). With the generic queue it does not today.
+// after #0 (IEEE 1800-2023 4.4.2.3), also with the generic queue, where the
+// process that uses #0 runs while the compiled schedule prepares its commit.
 
 //--- g01.sv
 // Active work comes before #0 (4.4.2.3).

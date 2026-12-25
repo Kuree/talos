@@ -320,6 +320,36 @@ void talos_rt_check_rows_suffice_unlocked(talos_rt_context *context,
   context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
 }
 
+/// The ready Active activations of generated bodies, by word of each set.
+static std::vector<uint64_t> readyActiveWords(const talos_rt_context *context) {
+  std::vector<uint64_t> words;
+  for (const GeneratedActiveSet &set : context->nativeScheduleActiveSets)
+    for (size_t word = 0; word != set.active.size(); ++word)
+      words.push_back(set.kernel->ingress_mask[word] & set.active[word]);
+  return words;
+}
+
+void talos_rt_note_return_for_active_unlocked(talos_rt_context *context) {
+  context->wakeupCheck->returnedFor = readyActiveWords(context);
+}
+
+void talos_rt_check_active_consumed_unlocked(talos_rt_context *context) {
+  WakeupCheck &state = *context->wakeupCheck;
+  std::vector<uint64_t> before = std::exchange(state.returnedFor, {});
+  if (before.empty() || state.reported)
+    return;
+  std::vector<uint64_t> now = readyActiveWords(context);
+  for (size_t word = 0; word != before.size(); ++word)
+    if (word >= now.size() || (before[word] & ~now[word]))
+      return;
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64
+               " the compiled schedule runs none of its ready processes\n",
+               context->schedulerTime);
+  state.reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+}
+
 bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
   // One report is enough: a generated clock loop can run on for some slots.
   if (context->wakeupCheck->reported)

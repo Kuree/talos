@@ -3088,6 +3088,55 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
   return success();
 }
 
+/// The runtime's drain before an NBA commit returns to the coordinator for each
+/// ready owner that is not marked as deferred, and the coordinator runs all of
+/// these before it asks again. Neither would make progress if the mark differed
+/// from the region in which the owner's waits resume, or from the order of the
+/// bits (IEEE 1800-2023 4.4.2.2, 4.4.2.3, 4.5).
+static LogicalResult
+verifyDeferredOwners(ModuleOp module,
+                     const DenseMap<uint64_t, uint32_t> &actorSlotsByCodeUnit,
+                     ArrayRef<talos_rt_native_merged_fragment> owners) {
+  // Whether the waits of a continuation resume in Inactive and in Active.
+  DenseMap<std::pair<uint32_t, uint32_t>, std::pair<bool, bool>> resumptions;
+  module.walk([&](sim::SimFuncOp actor) {
+    IntegerAttr codeUnit = actor.getCodeUnitIdAttr();
+    if (!codeUnit)
+      return;
+    auto slot = actorSlotsByCodeUnit.find(codeUnit.getUInt());
+    if (slot == actorSlotsByCodeUnit.end())
+      return;
+    for (Block &block : actor.getBody()) {
+      Operation *wait = block.getTerminator();
+      auto site = wait->getAttrOfType<schedule::ContinuationSiteAttr>("site");
+      if (!site || !sim::isSuspensionOp(wait))
+        continue;
+      auto region = wait->getAttrOfType<sim::EventRegionAttr>("resume_region");
+      auto &[inactive, active] = resumptions[{slot->second, site.getId()}];
+      (region && region.getValue() == sim::EventRegion::Inactive ? inactive
+                                                                 : active) =
+          true;
+    }
+  });
+  uint32_t pastActive = 0, firstDeferred = UINT32_MAX;
+  for (const talos_rt_native_merged_fragment &owner : owners) {
+    bool deferred = owner.flags & TALOS_RT_MERGED_FRAGMENT_DEFERRED;
+    auto [inactive, active] =
+        resumptions.lookup({owner.actor_slot, owner.continuation});
+    if (deferred ? active || !inactive : inactive)
+      return module.emitError("eval owner of actor ")
+             << owner.actor_slot << " at continuation " << owner.continuation
+             << (deferred ? " is" : " is not") << " deferred, unlike its wait";
+    if (deferred)
+      firstDeferred = std::min(firstDeferred, owner.bit);
+    else
+      pastActive = std::max(pastActive, owner.bit + 1);
+  }
+  if (pastActive > firstDeferred)
+    return module.emitError("a deferred eval owner precedes an Active one");
+  return success();
+}
+
 LogicalResult NativePipelineAnalysis::resolveEval(NativeRankTrial *trial) {
   if (bytecodeOnly)
     return success();
@@ -3135,6 +3184,9 @@ LogicalResult NativePipelineAnalysis::resolveEval(NativeRankTrial *trial) {
           graph, activationInputs, periodicClocks, sourceCalendarAliases(),
           hasLanguageOverride, trial);
       if (failed(resolvedEval))
+        return failure();
+      if (failed(verifyDeferredOwners(module, aotActorSlotsByCodeUnit,
+                                      resolvedEval->mergedFragments)))
         return failure();
       const bool refineForwardPublications =
           (native::has<native::ReadableEvalState>(module) ||

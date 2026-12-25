@@ -4839,6 +4839,7 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   }
   TALOS_RT_CATCH_ALL {}
   context->nativeSchedulePlan = nullptr;
+  context->nativeScheduleActiveSets.clear();
   context->nativeScheduleExecutableFragments = false;
   context->nativeScheduleIngressMask = TALOS_RT_FANOUT_ROUTE_MASK;
   context->nativeScheduleNBARoots = nullptr;

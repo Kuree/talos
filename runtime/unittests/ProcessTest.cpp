@@ -6927,6 +6927,54 @@ TEST(Scheduler, OrdinaryScalarCaptureSurvivesReleasingItsLayout) {
   talos_rt_v1_context_destroy(context);
 }
 
+// A coordinator takes the lowest ready bit first, and Active work precedes
+// Inactive work (IEEE 1800-2023 4.4.2.3, 4.5): a plan with the bit of a `#0`
+// activation below that of an Active one is malformed.
+TEST(Scheduler, InstallCollectsActiveBitsBelowDeferredOnes) {
+  for (bool deferredFirst : {false, true}) {
+    AOTTestState state;
+    uint64_t ingress = 0, active = 3;
+    talos_rt_native_clock_kernel clock{
+        1, TALOS_RT_WAIT_EDGE_POSEDGE, 0, 1, &ingress, 1, 0, &active};
+    talos_rt_native_merged_fragment members[] = {
+        {0, 1, 0, 0, 0, 0, generatedCheckpointCallback},
+        {1, 1, 0, 1, 0, 0, generatedCheckpointCallback}};
+    members[deferredFirst ? 0 : 1].flags = TALOS_RT_MERGED_FRAGMENT_DEFERRED;
+    auto plan = makeAOTPlan(state, 2);
+    plan.clock_kernels = &clock;
+    plan.clock_kernel_count = 1;
+    plan.merged_fragments = members;
+    plan.merged_fragment_count = 2;
+    plan.timeslot_coordinator = clockCoordinator;
+    plan.promotion_invalidate = schedulerInvalidatePromotion;
+    plan.promotion_ready = schedulerPromotionReady;
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_EVAL |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_CONTROL |
+                 TALOS_RT_NATIVE_SCHEDULE_GENERATED_ACTIONS |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+                 TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 1;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+              TALOS_RT_OK);
+    if (deferredFirst) {
+      EXPECT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),
+                TALOS_RT_INVALID_ARGUMENT);
+    } else {
+      ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+      ASSERT_EQ(context->nativeScheduleActiveSets.size(), 1u);
+      EXPECT_EQ(context->nativeScheduleActiveSets[0].active,
+                std::vector<uint64_t>{1});
+    }
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 // Two owners on disjoint static roots, each dispatched by its own unit.
 struct OwnerRevocationFixture {
   AOTTestState state;
@@ -14077,6 +14125,103 @@ TEST(Scheduler, QuietEvalCutRechecksNBAAndDrainsNewInactiveWork) {
         TALOS_RT_OK);
     EXPECT_EQ(region, TALOS_RT_EVAL_NBA_TERMINATED);
     EXPECT_EQ(cut[0], 0u);
+  }
+  talos_rt_v1_context_destroy(context);
+}
+
+// IEEE 1800-2023 4.4.2.2, 4.4.2.3, 4.5: generated Active work that is ready
+// runs before Inactive work, so the drain before an NBA commit returns to the
+// coordinator for it. A ready `#0` activation of a generated body is Inactive
+// work itself: the coordinator runs it only after the drain, which must not
+// wait for it.
+TEST(Scheduler, EvalNBACutReturnsForGeneratedActiveWorkOnly) {
+  constexpr uint64_t activeBit = 1, deferredBit = 2;
+  for (uint64_t ready : {activeBit, deferredBit, activeBit | deferredBit}) {
+    for (bool dirty : {false, true}) {
+      SCOPED_TRACE(ready);
+      SCOPED_TRACE(dirty);
+      talos_rt_context *context = nullptr;
+      ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+      // Two words and, for a set with a dirty level, that level.
+      uint64_t ingress[3] = {0, ready, dirty ? 2u : 0u}, enabled[2] = {};
+      talos_rt_native_clock_kernel clock{
+          1,
+          TALOS_RT_WAIT_EDGE_CHANGE,
+          0,
+          1,
+          ingress,
+          2,
+          dirty ? talos::runtime::dirtyClockKernelReadySet : 0u,
+          enabled};
+      talos_rt_native_schedule_plan plan{};
+      plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+      context->nativeSchedulePlan = &plan;
+      context->nativeScheduleActiveSets = {{&clock, {0, activeBit}}};
+      context->stateValue.bind(nullptr, 0);
+      auto trigger = [&](uint64_t id, uint32_t region) {
+        ScheduledDesignEvent event;
+        event.stableID = id;
+        event.execRegion = region;
+        event.sequence = context->nextSchedulerSequence++;
+        context->scheduledDesignEvents.push_back(event);
+      };
+      trigger(1, TALOS_RT_REGION_ACTIVE);
+      trigger(2, TALOS_RT_REGION_INACTIVE);
+      {
+        ContextMutexLock lock(context);
+        NativeAOTContextScope aot(context);
+        NativeAOTMutexScope mutex(context);
+        uint32_t region = 0;
+        ASSERT_EQ(talos_rt_v1_scheduler_prepare_eval_nba(context, &region),
+                  TALOS_RT_OK);
+        EXPECT_EQ(context->events.count(1), 1u);
+        EXPECT_EQ(context->events.count(2), ready & activeBit ? 0u : 1u);
+        EXPECT_EQ(ingress[1], ready);
+        // The coordinator ran the Active activation and drains again.
+        ingress[1] &= ~activeBit;
+        ASSERT_EQ(talos_rt_v1_scheduler_prepare_eval_nba(context, &region),
+                  TALOS_RT_OK);
+        EXPECT_EQ(context->events.count(2), 1u);
+        EXPECT_EQ(region, UINT32_MAX);
+      }
+      talos_rt_v1_context_destroy(context);
+    }
+  }
+}
+
+// Under --debug-check-wakeups a coordinator that calls again without having
+// run what the drain returned for is an error. The two would otherwise call
+// each other forever.
+TEST(Scheduler, WakeupCheckReportsACutWithoutProgress) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  context->wakeupCheck = std::make_unique<WakeupCheck>();
+  uint64_t ingress = 3, enabled = 0;
+  talos_rt_native_clock_kernel clock{
+      1, TALOS_RT_WAIT_EDGE_CHANGE, 0, 1, &ingress, 1, 0, &enabled};
+  talos_rt_native_schedule_plan plan{};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  context->nativeSchedulePlan = &plan;
+  context->nativeScheduleActiveSets = {{&clock, {3}}};
+  context->stateValue.bind(nullptr, 0);
+  ScheduledDesignEvent event;
+  event.stableID = 1;
+  event.execRegion = TALOS_RT_REGION_INACTIVE;
+  context->scheduledDesignEvents.push_back(event);
+  {
+    ContextMutexLock lock(context);
+    NativeAOTContextScope aot(context);
+    NativeAOTMutexScope mutex(context);
+    uint32_t region = 0;
+    ASSERT_EQ(talos_rt_v1_scheduler_prepare_eval_nba(context, &region),
+              TALOS_RT_OK);
+    // One of the two is progress.
+    ingress = 2;
+    ASSERT_EQ(talos_rt_v1_scheduler_prepare_eval_nba(context, &region),
+              TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_scheduler_prepare_eval_nba(context, &region),
+              TALOS_RT_INVALID_LIFECYCLE);
+    EXPECT_EQ(context->events.count(1), 0u);
   }
   talos_rt_v1_context_destroy(context);
 }
