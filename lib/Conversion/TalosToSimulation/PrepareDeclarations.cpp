@@ -221,13 +221,7 @@ LogicalResult normalizeDefaultedConstructors(ModuleOp module) {
       return constructor.emitError(
           "constructor with a default argument has no base class");
     // The base constructor whose argument list `default` expands.
-    semantic::SVSubroutineSymbolOp baseConstructor;
-    if (auto symbol = base->getAttrOfType<SymbolRefAttr>("constructor_symbol"))
-      for (Operation *member : getChildren(base))
-        if (auto method = dyn_cast<semantic::SVSubroutineSymbolOp>(member);
-            method &&
-            method.getSymName() == symbol.getLeafReference().getValue())
-          baseConstructor = method;
+    semantic::SVSubroutineSymbolOp baseConstructor = constructorSourceFor(base);
 
     // An implicit constructor of `extends Base(default)` executes like a
     // written one: it takes the expanded arguments and forwards them.
