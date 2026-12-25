@@ -1258,10 +1258,14 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
             children.front()->hasAttr(
                 "virtual_interface_clock_event_monitor") ||
             children.front()->hasAttr("virtual_interface_clock_event_list");
-        if (monitoredClockingEvent && event.getHasIff()) {
+        // $global_clock names the event of its clocking block (14.14), so that
+        // its condition is evaluated as that of any other event.
+        auto call = dyn_cast<semantic::SVCallExpressionOp>(children.front());
+        bool globalClock = call && call.getCalleeName() == "$global_clock";
+        if ((monitoredClockingEvent || globalClock) && event.getHasIff()) {
           if (children.size() != 2) {
             emitError(getSemanticLocation(event))
-                << "monitored clocking-block event with iff has no condition";
+                << "clocking-block event with iff has no condition";
             invalid = true;
             return;
           }

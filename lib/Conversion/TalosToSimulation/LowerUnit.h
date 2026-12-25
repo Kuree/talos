@@ -215,10 +215,13 @@ private:
   ::mlir::LogicalResult
   captureSelectOperands(::mlir::Operation *op,
                         ::llvm::SmallVectorImpl<::mlir::Operation *> &captured);
+  /// Addresses the bits that `op` selects. `index`, if given, takes the place
+  /// of the first index of `op`.
   ::mlir::FailureOr<PackedSelectionAddress> lowerPackedSelectionAddress(
       ::mlir::Operation *op, ::mlir::Type sourceValueType,
       ::mlir::Type resultType, bool constantOnly = false,
-      bool clipWrite = false, bool pad = true);
+      bool clipWrite = false, bool pad = true,
+      ::mlir::Operation *index = nullptr);
   /// Surround `scalar` with `padding` out-of-range bits on either side. Reads
   /// of the padding see x, matching what IEEE 1800-2023 11.5.1 requires of a
   /// select position outside the value.
@@ -1226,6 +1229,9 @@ private:
   /// storage, so selecting an element of an unpacked array of nets has to be
   /// observed instead.
   bool hasWatchableSignalHandle(::mlir::Operation *expression);
+  /// Whether a packed select in `expression` is not known to lie inside the
+  /// value it selects from.
+  bool maySelectOutsideValue(::mlir::Operation *expression);
   void recordSensitivity(::mlir::Value value);
   /// Whether the variables a called subroutine's body reads join the implicit
   /// sensitivity being collected; `task` names a task callee.

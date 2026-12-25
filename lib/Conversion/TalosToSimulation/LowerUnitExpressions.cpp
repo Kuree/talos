@@ -6068,12 +6068,15 @@ FailureOr<Value> UnitLowering::lowerNewArray(Operation *op) {
 FailureOr<UnitLowering::PackedSelectionAddress>
 UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
                                           Type resultType, bool constantOnly,
-                                          bool clipWrite, bool pad) {
+                                          bool clipWrite, bool pad,
+                                          Operation *index) {
   Location location = getSemanticLocation(op);
   SmallVector<Operation *> children = getChildren(op);
   bool element = isa<semantic::SVElementSelectExpressionOp>(op);
   if (children.size() != (element ? 2u : 3u))
     return failure();
+  if (index)
+    children[1] = index;
 
   PackedSelectionAddress address;
   address.scalarResultType = sim::getPackedScalarType(resultType);

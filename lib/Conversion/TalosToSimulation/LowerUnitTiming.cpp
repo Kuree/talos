@@ -338,7 +338,60 @@ UnitLowering::lowerRuntimePropagationDelays(unsigned limit, bool netDelay) {
   return std::array<Value, 3>{values[0], values[1], values[2]};
 }
 
+bool UnitLowering::maySelectOutsideValue(Operation *expression) {
+  Operation *root = expression;
+  while (isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(root)) {
+    SmallVector<Operation *> children = getChildren(root);
+    if (children.empty())
+      return false;
+    root = children.front();
+  }
+  // A net is viewed only at a fixed place.
+  Value declaration;
+  if (auto path = root->getAttrOfType<StringAttr>("referenced_path")) {
+    declaration = values.lookup(path.getValue());
+    if (!declaration)
+      declaration = lvalues.lookup(path.getValue());
+  }
+  bool net = declaration && isa<sim::NetType>(declaration.getType());
+  for (Operation *node = expression; node != root;
+       node = getChildren(node).front()) {
+    if (isa<semantic::SVMemberAccessExpressionOp>(node))
+      continue;
+    SmallVector<Operation *> children = getChildren(node);
+    FailureOr<Type> source = queryNormalizedSemanticType(children.front());
+    FailureOr<Type> selected = queryNormalizedSemanticType(node);
+    if (failed(source) || failed(selected) || !sim::getPackedWidth(*source))
+      continue;
+    // An index whose value depends on the execution domain, as that of
+    // 1'bx === 1'b0 ? 1 : 0, is one of the operands of its conditionals.
+    SmallVector<Operation *> indices{children[1]};
+    while (!indices.empty()) {
+      Operation *index = indices.pop_back_val();
+      SmallVector<Operation *> operands = getChildren(index);
+      if (!net && !getConstantSpelling(index) && operands.size() == 3 &&
+          isa<semantic::SVConditionalExpressionOp>(index)) {
+        indices.append({operands[1], operands[2]});
+        continue;
+      }
+      FailureOr<PackedSelectionAddress> address = lowerPackedSelectionAddress(
+          node, *source, *selected, /*constantOnly=*/true,
+          /*clipWrite=*/false, /*pad=*/true, index);
+      if (failed(address) || !address->constant)
+        return true;
+    }
+  }
+  return false;
+}
+
 bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
+  // Bits of a select outside of the value read as x and are no storage (IEEE
+  // 1800-2023 11.5.1), so a handle holds a packed select only where all of it
+  // is known to lie inside. The observer evaluates any other select.
+  if (maySelectOutsideValue(expression))
+    return false;
   // Walk the addressable select chain down to the declaration it starts from,
   // noting whether any step selects out of an unpacked aggregate.
   bool unpackedStep = false;
@@ -1375,6 +1428,26 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                ValueRange{}, wait, ValueRange{});
       recordClockingOccurrence(*handle, edge);
       setCurrent(wait);
+      return success();
+    }
+    // The clock of $global_clock has a handle, but its condition need not.
+    if (globalClockEvent && (!isAddressableExpression(children[1]) ||
+                             !hasWatchableSignalHandle(children[1]))) {
+      FailureOr<std::pair<Value, Value>> primary =
+          bindClockPrimary(*handle, event);
+      if (failed(primary))
+        return failure();
+      FailureOr<Value> guard = bindObserver(children[1]);
+      if (failed(guard))
+        return failure();
+      SmallVector<Value> values{primary->first, primary->second, *guard};
+      llvm::append_range(values, continuationOperands);
+      sim::SimSuspendObserveOp::create(
+          builder, location, values, 1,
+          ArrayRef<int32_t>{static_cast<int32_t>(edge)}, ArrayRef<int32_t>{0},
+          schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{},
+          continuation);
+      clockingEventContinuations[continuation] = {*handle, {}, edge, false};
       return success();
     }
     FailureOr<Value> condition = lowerWatchedHandle(children[1], true);
@@ -2691,11 +2764,14 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   // depends on the interface handle as well (IEEE 1800-2023 25.9), so one
   // storage cannot decide the condition.
   // Nor can a wait watch a ref argument of a method directly (13.5.2).
+  // A select that reaches outside of its value is watched through what it
+  // reads.
   if (reportedWhereMade || selectsAmongVirtualInterfaceTargets(children[0]) ||
       stableDependencies.size() != 1 ||
       isa<sim::ManagedWatchType, sim::ArgumentRefType>(
           stableDependencies.front().getType()) ||
       !isAddressableExpression(children[0]) ||
+      maySelectOutsideValue(children[0]) ||
       !storageDecidesTruth(children[0])) {
     // Operators on signals alone are tested in place. A call can read more than
     // its arguments, and a reference made where a short-circuit operator
