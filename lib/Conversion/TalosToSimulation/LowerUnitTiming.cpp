@@ -387,6 +387,16 @@ bool UnitLowering::maySelectOutsideValue(Operation *expression) {
   return false;
 }
 
+bool UnitLowering::hasConditionHandle(Operation *condition) {
+  if (!isAddressableExpression(condition) ||
+      !hasWatchableSignalHandle(condition))
+    return false;
+  // Any set bit makes a condition with a handle true, but in a real it can be
+  // the sign of -0.0, which is false (IEEE 1800-2023 9.4.2.3, 12.4).
+  FailureOr<Type> type = queryNormalizedSemanticType(condition);
+  return succeeded(type) && !isa<FloatType>(*type);
+}
+
 bool UnitLowering::hasWatchableSignalHandle(Operation *expression) {
   // Bits of a select outside of the value read as x and are no storage (IEEE
   // 1800-2023 11.5.1), so a handle holds a packed select only where all of it
@@ -1166,8 +1176,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
          children.front()->hasAttr(timingPathMonitorRulesAttrName) ||
          !isAddressableExpression(children.front()) ||
          !hasWatchableSignalHandle(children.front()) ||
-         (event.getHasIff() && (!isAddressableExpression(children[1]) ||
-                                !hasWatchableSignalHandle(children[1]) ||
+         (event.getHasIff() && (!hasConditionHandle(children[1]) ||
                                 isa<sim::EventType>(*watchedType))));
     if (computed)
       return emitObserved(ArrayRef<semantic::SVSignalEventControlOp>(event));
@@ -1413,9 +1422,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     // evaluated where the assertion resumes. The caller sets that region on the
     // wait that ends the current block.
     if (clockingBlockEvent && !globalClockEvent && current->empty() &&
-        continuationOperands.empty() &&
-        (!isAddressableExpression(children[1]) ||
-         !hasWatchableSignalHandle(children[1]))) {
+        continuationOperands.empty() && (!hasConditionHandle(children[1]))) {
       Block *wait = current;
       Block *check = addBlock();
       emitDirect(*handle, edge, check, ValueRange{}, sim::EventRegionAttr{});
@@ -1433,8 +1440,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       return success();
     }
     // The clock of $global_clock has a handle, but its condition need not.
-    if (globalClockEvent && (!isAddressableExpression(children[1]) ||
-                             !hasWatchableSignalHandle(children[1]))) {
+    if (globalClockEvent && (!hasConditionHandle(children[1]))) {
       FailureOr<std::pair<Value, Value>> primary =
           bindClockPrimary(*handle, event);
       if (failed(primary))

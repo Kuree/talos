@@ -1350,7 +1350,7 @@ LogicalResult ConcurrentAssertionLowering::lowerMultiClock() {
       // The scheduler reads one bit of a direct condition.
       FailureOr<Type> iffType = getNormalizedSemanticType(iff);
       if (succeeded(iffType) && sim::getPackedWidth(*iffType) == 1 &&
-          isAddressableExpression(iff) && unit.hasWatchableSignalHandle(iff)) {
+          unit.hasConditionHandle(iff)) {
         FailureOr<Value> direct = unit.lowerExpression(iff, true);
         if (failed(direct))
           return failure();

@@ -1229,6 +1229,8 @@ private:
   /// storage, so selecting an element of an unpacked array of nets has to be
   /// observed instead.
   bool hasWatchableSignalHandle(::mlir::Operation *expression);
+  /// Whether a wait can test an `iff` condition by the bits of its storage.
+  bool hasConditionHandle(::mlir::Operation *condition);
   /// Whether a packed select in `expression` is not known to lie inside the
   /// value it selects from.
   bool maySelectOutsideValue(::mlir::Operation *expression);

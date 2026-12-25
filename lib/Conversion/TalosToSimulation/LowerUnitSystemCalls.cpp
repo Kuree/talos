@@ -34,10 +34,18 @@ bool needsExpressionHistoryDefault(Operation *expression) {
 uint64_t historyValidityID(uint64_t siteID) {
   return stableCodeUnitID((Twine(siteID) + ".$history_valid").str());
 }
-bool needsSampleClockObserver(semantic::SVSignalEventControlOp event) {
+bool hasComputedOperand(semantic::SVSignalEventControlOp event) {
   return event && llvm::any_of(getChildren(event), [](Operation *operand) {
            return !isa<semantic::SVNamedValueExpressionOp>(operand);
          });
+}
+bool needsSampleClockObserver(semantic::SVSignalEventControlOp event) {
+  return hasComputedOperand(event) ||
+         (event && llvm::any_of(getChildren(event), [](Operation *operand) {
+            // As in UnitLowering::hasConditionHandle.
+            FailureOr<Type> type = getNormalizedSemanticType(operand);
+            return succeeded(type) && isa<FloatType>(*type);
+          }));
 }
 } // namespace
 
@@ -1818,10 +1826,20 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
           dyn_cast_or_null<semantic::SVSignalEventControlOp>(clock);
       // An inferred computed event may depend on the caller's activation.
       // Its per-evaluation history cannot be made a static sampler capture.
-      if ((clockArgument || !needsSampleClockObserver(inferredEvent)) &&
+      if ((clockArgument || !hasComputedOperand(inferredEvent)) &&
           canLowerClockedHistory(children.front(), gateExpression, clock,
-                                 /*callsAllowed=*/historyName == "$past"))
+                                 /*callsAllowed=*/historyName == "$past")) {
+        // The history of the evaluations would miss each tick at which the
+        // procedure does not evaluate the call (IEEE 1800-2023 16.9.3).
+        if (!clockArgument && needsSampleClockObserver(inferredEvent)) {
+          emitError(location)
+              << historyName
+              << " with an inferred clock that has a real iff condition is "
+                 "not supported";
+          return failure();
+        }
         historyClock = clock;
+      }
     }
 
     bool alternateClock = globalPastFunction;
