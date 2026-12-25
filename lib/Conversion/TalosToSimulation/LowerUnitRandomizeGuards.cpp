@@ -502,17 +502,14 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
                      sourceMask.zextOrTrunc(assignmentWidth) !=
                          sourceFunctionArguments(expression);
   }
-  Value random =
-      matchPattern(guardInputs, m_Zero())
-          ? guardConstant(false)
-          : arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                  arith::AndIOp::create(builder, location,
-                                                        nativeRemaining
-                                                            ? nativeRemaining
-                                                            : activeGuardBits,
-                                                        guardInputs),
-                                  constantAssignment64(0))
-                .getResult();
+  Value random = guardConstant(false);
+  if (!matchPattern(guardInputs, m_Zero())) {
+    Value active = nativeRemaining ? nativeRemaining : activeGuardBits;
+    Value chosen =
+        arith::AndIOp::create(builder, location, active, guardInputs);
+    random = arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                   chosen, constantAssignment64(0));
+  }
 
   // A state-selected conditional evaluates only its selected arm. Retain
   // both arms while the condition is RANDOM, just as for an if constraint,

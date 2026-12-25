@@ -406,10 +406,10 @@ void RandomizeLowering::emitSampler() {
       requireValidCaptureBounds(arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::ule, domain.lower, upper));
     }
-    domain.cardinality = arith::AddIOp::create(
-        builder, location,
-        arith::SubIOp::create(builder, location, upper, domain.lower),
-        constant64(1));
+    Value distance =
+        arith::SubIOp::create(builder, location, upper, domain.lower);
+    domain.cardinality =
+        arith::AddIOp::create(builder, location, distance, constant64(1));
   }
 
   Block *invalidCaptureBoundsBlock = nullptr;
@@ -1073,9 +1073,10 @@ RandomizeLowering::materializeConstraintCheck(Value assignment) {
                  : arith::TruncIOp::create(builder, location, fieldType, bits)
                        .getResult();
     };
-    Value equal = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::eq, field(alias.leftOffset),
-        field(alias.rightOffset));
+    Value left = field(alias.leftOffset);
+    Value right = field(alias.rightOffset);
+    Value equal = arith::CmpIOp::create(builder, location,
+                                        arith::CmpIPredicate::eq, left, right);
     satisfied = guardAnd(satisfied, guardOr(guardNot(alias.active), equal));
   }
   uint64_t domainPropertyOffset = 0;

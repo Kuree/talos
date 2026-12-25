@@ -639,10 +639,13 @@ RandomizeLowering::materializeProposal(Value rawAssignment,
         DefinitionValue falseValue = stack.pop_back_val();
         DefinitionValue trueValue = stack.pop_back_val();
         DefinitionValue condition = stack.pop_back_val();
-        Value bits = arith::SelectOp::create(
-            builder, location, definitionTruth(condition.bits),
-            resizeDefinitionValue(trueValue, encoded.width, signedOperation),
-            resizeDefinitionValue(falseValue, encoded.width, signedOperation));
+        Value isTrue = definitionTruth(condition.bits);
+        Value whenTrue =
+            resizeDefinitionValue(trueValue, encoded.width, signedOperation);
+        Value whenFalse =
+            resizeDefinitionValue(falseValue, encoded.width, signedOperation);
+        Value bits = arith::SelectOp::create(builder, location, isTrue,
+                                             whenTrue, whenFalse);
         stack.push_back(
             {maskDefinitionValue(bits, encoded.width), encoded.width});
         continue;
@@ -841,16 +844,16 @@ RandomizeLowering::materializeProposal(Value rawAssignment,
       case TALOS_RT_RANDOM_DIV_V1:
       case TALOS_RT_RANDOM_MOD_V1:
         if (signedOperation) {
-          Value overflow = arith::AndIOp::create(
-              builder, location,
-              arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::eq, left,
-                  definitionConstant(operandWidth,
-                                     APInt::getSignedMinValue(operandWidth))),
-              arith::CmpIOp::create(
-                  builder, location, arith::CmpIPredicate::eq, right,
-                  definitionConstant(operandWidth,
-                                     APInt::getAllOnes(operandWidth))));
+          Value isMinimum = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::eq, left,
+              definitionConstant(operandWidth,
+                                 APInt::getSignedMinValue(operandWidth)));
+          Value isMinusOne = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::eq, right,
+              definitionConstant(operandWidth,
+                                 APInt::getAllOnes(operandWidth)));
+          Value overflow =
+              arith::AndIOp::create(builder, location, isMinimum, isMinusOne);
           Value safeRight = arith::SelectOp::create(
               builder, location, overflow, constantLike(right, 1), right);
           if (encoded.opcode == TALOS_RT_RANDOM_DIV_V1) {

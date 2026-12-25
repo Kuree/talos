@@ -346,8 +346,9 @@ struct RandomArithmetic::Impl {
   }
   Operation *unknownMask(Operation *source, Operation *condition,
                          unsigned precision) {
-    return select(source, condition, ones(source, precision),
-                  zero(source, precision), precision);
+    Operation *all = ones(source, precision);
+    Operation *none = zero(source, precision);
+    return select(source, condition, all, none, precision);
   }
   Operation *mask(Operation *source, Operation *value, Operation *unknown,
                   unsigned precision, bool isSigned = false) {
@@ -487,11 +488,11 @@ struct RandomArithmetic::Impl {
                                RandomArithmeticPlanes input) {
     unsigned precision = *width(input.value);
     Operation *value = nonzero(source, input.value, precision);
-    Operation *unknown =
-        input.unknown ? bitAnd(source, notBool(source, value),
-                               nonzero(source, input.unknown, precision), 1)
-                      : nullptr;
-    return {value, unknown};
+    if (!input.unknown)
+      return {value, nullptr};
+    Operation *noOne = notBool(source, value);
+    Operation *hasUnknown = nonzero(source, input.unknown, precision);
+    return {value, bitAnd(source, noOne, hasUnknown, 1)};
   }
 
   FailureOr<RandomArithmeticPlanes> get(Operation *expression) {
@@ -656,9 +657,9 @@ struct RandomArithmetic::Impl {
       auto selectPlane = [&](Operation *yes, Operation *no) -> Operation * {
         if (!yes && !no)
           return nullptr;
-        return select(expression, condition,
-                      yes ? yes : zero(expression, precision),
-                      no ? no : zero(expression, precision), precision);
+        Operation *none = zero(expression, precision);
+        return select(expression, condition, yes ? yes : none, no ? no : none,
+                      precision);
       };
       return {select(expression, condition, lower.value, upper.value, precision,
                      sign(expression)),
@@ -671,22 +672,22 @@ struct RandomArithmetic::Impl {
                      APInt(comparisonWidth, static_cast<uint64_t>(value), true),
                      true);
     };
-    Operation *inRange = bitAnd(expression,
-                                binary(expression, Binary::GreaterThanEqual,
-                                       signedIndex, boundary(first), 1),
-                                binary(expression, Binary::LessThanEqual,
-                                       signedIndex, boundary(last), 1),
-                                1);
+    Operation *aboveFirst = binary(expression, Binary::GreaterThanEqual,
+                                   signedIndex, boundary(first), 1);
+    Operation *belowLast = binary(expression, Binary::LessThanEqual,
+                                  signedIndex, boundary(last), 1);
+    Operation *inRange = bitAnd(expression, aboveFirst, belowLast, 1);
     result.value =
         select(expression, inRange, result.value, zero(expression, precision),
                precision, sign(expression));
-    if (result.unknown || fourState(expression))
+    if (result.unknown || fourState(expression)) {
+      Operation *none = zero(expression, precision);
+      Operation *outside =
+          fourState(expression) ? ones(expression, precision) : none;
       result.unknown =
-          select(expression, inRange,
-                 result.unknown ? result.unknown : zero(expression, precision),
-                 fourState(expression) ? ones(expression, precision)
-                                       : zero(expression, precision),
-                 precision);
+          select(expression, inRange, result.unknown ? result.unknown : none,
+                 outside, precision);
+    }
     if (result.highImpedance)
       result.highImpedance = select(expression, inRange, result.highImpedance,
                                     zero(expression, precision), precision);
@@ -694,10 +695,11 @@ struct RandomArithmetic::Impl {
       Operation *invalid = nonzero(expression, index->unknown, *indexWidth);
       result.value = select(expression, invalid, zero(expression, precision),
                             result.value, precision, sign(expression));
+      Operation *all = ones(expression, precision);
+      Operation *none = zero(expression, precision);
       result.unknown =
-          select(expression, invalid, ones(expression, precision),
-                 result.unknown ? result.unknown : zero(expression, precision),
-                 precision);
+          select(expression, invalid, all,
+                 result.unknown ? result.unknown : none, precision);
       if (result.highImpedance)
         result.highImpedance =
             select(expression, invalid, zero(expression, precision),
@@ -903,12 +905,11 @@ struct RandomArithmetic::Impl {
               return selectReal(source, realType, condition,
                                 choose(begin, middle), choose(middle, end));
             };
-        Operation *inRange = bitAnd(
-            source,
-            binary(source, Binary::GreaterThanEqual, selected, boundary(first),
-                   1),
-            binary(source, Binary::LessThanEqual, selected, boundary(last), 1),
-            1);
+        Operation *aboveFirst = binary(source, Binary::GreaterThanEqual,
+                                       selected, boundary(first), 1);
+        Operation *belowLast =
+            binary(source, Binary::LessThanEqual, selected, boundary(last), 1);
+        Operation *inRange = bitAnd(source, aboveFirst, belowLast, 1);
         if (index->unknown)
           inRange = bitAnd(
               source, inRange,
@@ -1149,15 +1150,16 @@ struct RandomArithmetic::Impl {
                      number(precision - layout->elementWidth), arithmeticWidth,
                      true);
     }
-    Operation *inRange =
-        precision > *sourceWidth
-            ? zero(expression, 1)
-            : bitAnd(expression,
-                     binary(expression, Binary::GreaterThanEqual, low,
-                            number(0), 1),
-                     binary(expression, Binary::LessThanEqual, low,
-                            number(*sourceWidth - precision), 1),
-                     1);
+    Operation *inRange;
+    if (precision > *sourceWidth) {
+      inRange = zero(expression, 1);
+    } else {
+      Operation *aboveFirst =
+          binary(expression, Binary::GreaterThanEqual, low, number(0), 1);
+      Operation *belowLast = binary(expression, Binary::LessThanEqual, low,
+                                    number(*sourceWidth - precision), 1);
+      inRange = bitAnd(expression, aboveFirst, belowLast, 1);
+    }
     if (first->unknown)
       inRange = bitAnd(
           expression, inRange,
@@ -1196,12 +1198,13 @@ struct RandomArithmetic::Impl {
     Operation *highImpedance = extract(source->highImpedance);
     value = select(expression, inRange, value, zero(expression, precision),
                    precision, sign(expression));
-    if (unknown || fourState(expression))
-      unknown = select(expression, inRange,
-                       unknown ? unknown : zero(expression, precision),
-                       fourState(expression) ? ones(expression, precision)
-                                             : zero(expression, precision),
+    if (unknown || fourState(expression)) {
+      Operation *none = zero(expression, precision);
+      Operation *outside =
+          fourState(expression) ? ones(expression, precision) : none;
+      unknown = select(expression, inRange, unknown ? unknown : none, outside,
                        precision);
+    }
     if (highImpedance)
       highImpedance = select(expression, inRange, highImpedance,
                              zero(expression, precision), precision);
@@ -1264,9 +1267,10 @@ struct RandomArithmetic::Impl {
         operationWidth);
     Operation *unmatchedUnknown =
         mask(expression, plane(left.unknown), right.unknown, operationWidth);
-    unknown = bitAnd(expression,
-                     nonzero(expression, unmatchedUnknown, operationWidth),
-                     notBool(expression, mismatch), 1);
+    Operation *isUnmatched =
+        nonzero(expression, unmatchedUnknown, operationWidth);
+    Operation *canMatch = notBool(expression, mismatch);
+    unknown = bitAnd(expression, isUnmatched, canMatch, 1);
     value = kind == Binary::WildcardEquality
                 ? notBool(expression, bitOr(expression, mismatch, unknown, 1))
                 : mismatch;
@@ -1329,15 +1333,15 @@ struct RandomArithmetic::Impl {
             unboundedHigh ? RandomArithmeticPlanes{ones(expression, 1), nullptr}
                           : compare(Binary::LessThanEqual, upper);
         match.value = bitAnd(expression, lowerMatch.value, upperMatch.value, 1);
-        match.unknown = bitOr(
-            expression,
-            bitAnd(expression, lowerMatch.unknown,
-                   bitOr(expression, upperMatch.value, upperMatch.unknown, 1),
-                   1),
-            bitAnd(expression, upperMatch.unknown,
-                   bitOr(expression, lowerMatch.value, lowerMatch.unknown, 1),
-                   1),
-            1);
+        Operation *upperCanMatch =
+            bitOr(expression, upperMatch.value, upperMatch.unknown, 1);
+        Operation *lowerUnknown =
+            bitAnd(expression, lowerMatch.unknown, upperCanMatch, 1);
+        Operation *lowerCanMatch =
+            bitOr(expression, lowerMatch.value, lowerMatch.unknown, 1);
+        Operation *upperUnknown =
+            bitAnd(expression, upperMatch.unknown, lowerCanMatch, 1);
+        match.unknown = bitOr(expression, lowerUnknown, upperUnknown, 1);
       } else if (auto element = getStateSequenceElement(item)) {
         // Each element of an array is a member of the set (11.4.13).
         unsigned precision = std::max(*width(input->value), element->width);
@@ -1366,20 +1370,19 @@ struct RandomArithmetic::Impl {
         unsigned precision =
             std::max(*width(input->value), *width(entry->value));
         bool commonSigned = sign(operands.front()) && sign(item);
-        match = symbolComparison(
-            expression, Binary::WildcardEquality,
-            resize(expression, *input, precision, commonSigned),
-            resize(expression, *entry, precision, commonSigned), precision);
+        auto value = resize(expression, *input, precision, commonSigned);
+        auto member = resize(expression, *entry, precision, commonSigned);
+        match = symbolComparison(expression, Binary::WildcardEquality, value,
+                                 member, precision);
       }
       // 11.4.13 specifies a four-state OR over the member comparisons: a
       // known match absorbs other unknown results, while unmatched unknown
       // left-hand symbols remain X. RHS symbols are wildcard selectors.
-      result.unknown = bitOr(expression,
-                             bitAnd(expression, result.unknown,
-                                    notBool(expression, match.value), 1),
-                             bitAnd(expression, match.unknown,
-                                    notBool(expression, result.value), 1),
-                             1);
+      Operation *earlierUnknown = bitAnd(expression, result.unknown,
+                                         notBool(expression, match.value), 1);
+      Operation *matchUnknown = bitAnd(expression, match.unknown,
+                                       notBool(expression, result.value), 1);
+      result.unknown = bitOr(expression, earlierUnknown, matchUnknown, 1);
       result.value = bitOr(expression, result.value, match.value, 1);
     }
     return result;
@@ -1480,13 +1483,12 @@ struct RandomArithmetic::Impl {
           *width(yes->value) != precision || *width(no->value) != precision)
         return failure();
       auto selector = truth(expression, *condition);
-      auto selectPlane = [&](Operation *left, Operation *right) {
-        return left || right
-                   ? select(expression, selector.value,
-                            left ? left : zero(expression, precision),
-                            right ? right : zero(expression, precision),
-                            precision)
-                   : nullptr;
+      auto selectPlane = [&](Operation *left, Operation *right) -> Operation * {
+        if (!left && !right)
+          return nullptr;
+        Operation *none = zero(expression, precision);
+        return select(expression, selector.value, left ? left : none,
+                      right ? right : none, precision);
       };
       RandomArithmeticPlanes result{
           selectPlane(yes->value, no->value),
@@ -1534,12 +1536,13 @@ struct RandomArithmetic::Impl {
         }
         result.value = select(expression, selector.unknown, merged.value,
                               result.value, precision);
-        if (merged.unknown || result.unknown)
-          result.unknown = select(
-              expression, selector.unknown,
-              merged.unknown ? merged.unknown : zero(expression, precision),
-              result.unknown ? result.unknown : zero(expression, precision),
-              precision);
+        if (merged.unknown || result.unknown) {
+          Operation *none = zero(expression, precision);
+          result.unknown =
+              select(expression, selector.unknown,
+                     merged.unknown ? merged.unknown : none,
+                     result.unknown ? result.unknown : none, precision);
+        }
         if (result.highImpedance)
           result.highImpedance =
               select(expression, selector.unknown, zero(expression, precision),
@@ -1854,11 +1857,13 @@ struct RandomArithmetic::Impl {
                      bitOr(expression, input.value, input.unknown, inputWidth),
                      inputWidth),
               inputWidth);
-          unknown =
-              input.unknown
-                  ? bitAnd(expression, notBool(expression, knownZero),
-                           nonzero(expression, input.unknown, inputWidth), 1)
-                  : nullptr;
+          unknown = nullptr;
+          if (input.unknown) {
+            Operation *noZero = notBool(expression, knownZero);
+            Operation *hasUnknown =
+                nonzero(expression, input.unknown, inputWidth);
+            unknown = bitAnd(expression, noZero, hasUnknown, 1);
+          }
           value =
               notBool(expression,
                       bitOr(expression, knownZero,
@@ -1906,17 +1911,17 @@ struct RandomArithmetic::Impl {
         if (kind == Binary::LogicalAnd) {
           auto possibleLeft = bitOr(expression, left.value, left.unknown, 1);
           auto possibleRight = bitOr(expression, right.value, right.unknown, 1);
-          unknown = bitOr(
-              expression, bitAnd(expression, left.unknown, possibleRight, 1),
-              bitAnd(expression, right.unknown, possibleLeft, 1), 1);
+          auto leftUnknown = bitAnd(expression, left.unknown, possibleRight, 1);
+          auto rightUnknown =
+              bitAnd(expression, right.unknown, possibleLeft, 1);
+          unknown = bitOr(expression, leftUnknown, rightUnknown, 1);
           value = bitAnd(expression, left.value, right.value, 1);
         } else if (kind == Binary::LogicalOr) {
-          unknown = bitOr(expression,
-                          bitAnd(expression, left.unknown,
-                                 notBool(expression, right.value), 1),
-                          bitAnd(expression, right.unknown,
-                                 notBool(expression, left.value), 1),
-                          1);
+          auto leftUnknown = bitAnd(expression, left.unknown,
+                                    notBool(expression, right.value), 1);
+          auto rightUnknown = bitAnd(expression, right.unknown,
+                                     notBool(expression, left.value), 1);
+          unknown = bitOr(expression, leftUnknown, rightUnknown, 1);
           value = bitOr(expression, left.value, right.value, 1);
         } else {
           unknown = bitOr(expression, left.unknown, right.unknown, 1);
@@ -1954,27 +1959,26 @@ struct RandomArithmetic::Impl {
         return symbolComparison(expression, kind, left, right, operationWidth);
       if (kind == Binary::BinaryAnd || kind == Binary::BinaryOr) {
         if (kind == Binary::BinaryAnd) {
-          unknown = bitOr(expression,
-                          bitAnd(expression, left.unknown,
-                                 bitOr(expression, right.value, right.unknown,
-                                       operationWidth),
-                                 operationWidth),
-                          bitAnd(expression, right.unknown,
-                                 bitOr(expression, left.value, left.unknown,
-                                       operationWidth),
-                                 operationWidth),
-                          operationWidth);
+          auto possibleRight =
+              bitOr(expression, right.value, right.unknown, operationWidth);
+          auto leftUnknown =
+              bitAnd(expression, left.unknown, possibleRight, operationWidth);
+          auto possibleLeft =
+              bitOr(expression, left.value, left.unknown, operationWidth);
+          auto rightUnknown =
+              bitAnd(expression, right.unknown, possibleLeft, operationWidth);
+          unknown =
+              bitOr(expression, leftUnknown, rightUnknown, operationWidth);
           value = bitAnd(expression, left.value, right.value, operationWidth);
         } else {
+          auto rightZeros = bitNot(expression, right.value, operationWidth);
+          auto leftUnknown =
+              bitAnd(expression, left.unknown, rightZeros, operationWidth);
+          auto leftZeros = bitNot(expression, left.value, operationWidth);
+          auto rightUnknown =
+              bitAnd(expression, right.unknown, leftZeros, operationWidth);
           unknown =
-              bitOr(expression,
-                    bitAnd(expression, left.unknown,
-                           bitNot(expression, right.value, operationWidth),
-                           operationWidth),
-                    bitAnd(expression, right.unknown,
-                           bitNot(expression, left.value, operationWidth),
-                           operationWidth),
-                    operationWidth);
+              bitOr(expression, leftUnknown, rightUnknown, operationWidth);
           value = bitOr(expression, left.value, right.value, operationWidth);
         }
       } else if (kind == Binary::BinaryXor || kind == Binary::BinaryXnor) {
@@ -2033,9 +2037,11 @@ struct RandomArithmetic::Impl {
                                  operationWidth);
         }
       } else {
-        Operation *undefined =
-            bitOr(expression, nonzero(expression, left.unknown, operationWidth),
-                  nonzero(expression, right.unknown, *width(right.value)), 1);
+        Operation *leftUnknown =
+            nonzero(expression, left.unknown, operationWidth);
+        Operation *rightUnknown =
+            nonzero(expression, right.unknown, *width(right.value));
+        Operation *undefined = bitOr(expression, leftUnknown, rightUnknown, 1);
         if (kind == Binary::Divide || kind == Binary::Mod) {
           Operation *zeroDivisor = notBool(
               expression, nonzero(expression, right.value, operationWidth));
@@ -2069,17 +2075,16 @@ struct RandomArithmetic::Impl {
       auto condition = truth(expression, inputs[0]);
       auto yes = resize(expression, inputs[1], precision, signedResult);
       auto no = resize(expression, inputs[2], precision, signedResult);
-      Operation *unknown = select(
-          expression, condition.value,
-          yes.unknown ? yes.unknown : zero(expression, precision),
-          no.unknown ? no.unknown : zero(expression, precision), precision);
+      Operation *none = zero(expression, precision);
+      Operation *unknown =
+          select(expression, condition.value, yes.unknown ? yes.unknown : none,
+                 no.unknown ? no.unknown : none, precision);
       Operation *value = select(expression, condition.value, yes.value,
                                 no.value, precision, signedResult);
-      Operation *highImpedance = select(
-          expression, condition.value,
-          yes.highImpedance ? yes.highImpedance : zero(expression, precision),
-          no.highImpedance ? no.highImpedance : zero(expression, precision),
-          precision);
+      Operation *highImpedance =
+          select(expression, condition.value,
+                 yes.highImpedance ? yes.highImpedance : none,
+                 no.highImpedance ? no.highImpedance : none, precision);
       if (condition.unknown) {
         Operation *different = binary(expression, Binary::BinaryXor, yes.value,
                                       no.value, precision);
@@ -2108,25 +2113,16 @@ struct RandomArithmetic::Impl {
       for (auto input : inputs) {
         unsigned inputWidth = *width(input.value);
         auto amount = literal(expression, APInt(precision, inputWidth));
-        value = bitOr(expression,
-                      binary(expression, Binary::LogicalShiftLeft, value,
-                             amount, precision),
-                      cast(expression, input.value, precision), precision);
-        unknown =
-            bitOr(expression,
-                  binary(expression, Binary::LogicalShiftLeft, unknown, amount,
-                         precision),
-                  input.unknown ? cast(expression, input.unknown, precision)
-                                : zero(expression, precision),
-                  precision);
-        highImpedance =
-            bitOr(expression,
-                  binary(expression, Binary::LogicalShiftLeft, highImpedance,
-                         amount, precision),
-                  input.highImpedance
-                      ? cast(expression, input.highImpedance, precision)
-                      : zero(expression, precision),
-                  precision);
+        auto append = [&](Operation *plane, Operation *bits) {
+          Operation *shifted = binary(expression, Binary::LogicalShiftLeft,
+                                      plane, amount, precision);
+          Operation *added = bits ? cast(expression, bits, precision)
+                                  : zero(expression, precision);
+          return bitOr(expression, shifted, added, precision);
+        };
+        value = append(value, input.value);
+        unknown = append(unknown, input.unknown);
+        highImpedance = append(highImpedance, input.highImpedance);
       }
       return RandomArithmeticPlanes{mask(expression, value, unknown, precision),
                                     unknown, highImpedance};

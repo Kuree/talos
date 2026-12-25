@@ -51,21 +51,18 @@ Value RandomizeLowering::next32(Value &streamState) {
   Value leftAmount = arith::AndIOp::create(
       builder, location,
       arith::SubIOp::create(builder, location, zero32, rotation), thirtyOne);
-  return arith::OrIOp::create(
-      builder, location,
-      arith::ShRUIOp::create(builder, location, bits, rotation),
-      arith::ShLIOp::create(builder, location, bits, leftAmount));
+  Value right = arith::ShRUIOp::create(builder, location, bits, rotation);
+  Value left = arith::ShLIOp::create(builder, location, bits, leftAmount);
+  return arith::OrIOp::create(builder, location, right, left);
 }
 
 Value RandomizeLowering::next64(Value &streamState) {
   Value high = next32(streamState);
   Value low = next32(streamState);
-  return arith::OrIOp::create(
-      builder, location,
-      arith::ShLIOp::create(
-          builder, location,
-          arith::ExtUIOp::create(builder, location, i64, high), constant64(32)),
-      arith::ExtUIOp::create(builder, location, i64, low));
+  Value highBits = arith::ExtUIOp::create(builder, location, i64, high);
+  highBits = arith::ShLIOp::create(builder, location, highBits, constant64(32));
+  Value lowBits = arith::ExtUIOp::create(builder, location, i64, low);
+  return arith::OrIOp::create(builder, location, highBits, lowBits);
 }
 
 Value RandomizeLowering::nextAssignment(Value &streamState) {
@@ -177,10 +174,10 @@ Value RandomizeLowering::expandStaticBits(Value index, uint64_t outputMask) {
   for (unsigned outputBit = 0; outputBit != 64; ++outputBit) {
     if ((outputMask & (uint64_t{1} << outputBit)) == 0)
       continue;
-    Value bit = arith::AndIOp::create(
-        builder, location,
-        arith::ShRUIOp::create(builder, location, index, constant64(inputBit)),
-        constant64(1));
+    Value shifted =
+        arith::ShRUIOp::create(builder, location, index, constant64(inputBit));
+    Value bit =
+        arith::AndIOp::create(builder, location, shifted, constant64(1));
     if (outputBit != 0)
       bit =
           arith::ShLIOp::create(builder, location, bit, constant64(outputBit));
@@ -208,11 +205,10 @@ Value RandomizeLowering::materializePropertyDomainIndex(
            ++outputBit) {
         if (!outputMask[outputBit])
           continue;
-        Value bit = arith::AndIOp::create(
-            builder, location,
-            arith::ShRUIOp::create(builder, location, ordinal,
-                                   constant64(inputBit++)),
-            constant64(1));
+        Value shifted = arith::ShRUIOp::create(builder, location, ordinal,
+                                               constant64(inputBit++));
+        Value bit =
+            arith::AndIOp::create(builder, location, shifted, constant64(1));
         bit = resize(bit, type);
         if (outputBit)
           bit = arith::ShLIOp::create(builder, location, bit,
@@ -244,14 +240,14 @@ Value RandomizeLowering::materializePropertyDomainIndex(
       for (const DomainPattern &pattern : domain.patterns) {
         Value ordinal = arith::SubIOp::create(builder, location, groupIndex,
                                               constant64(base));
-        Value candidate = arith::OrIOp::create(
-            builder, location,
-            arith::ConstantOp::create(
-                builder, location, groupType,
-                builder.getIntegerAttr(
-                    groupType,
-                    pattern.value.zextOrTrunc(std::max(64u, domain.width)))),
-            expand(ordinal, pattern.freeMask, groupType));
+        Value fixedBits = arith::ConstantOp::create(
+            builder, location, groupType,
+            builder.getIntegerAttr(
+                groupType,
+                pattern.value.zextOrTrunc(std::max(64u, domain.width))));
+        Value freeBits = expand(ordinal, pattern.freeMask, groupType);
+        Value candidate =
+            arith::OrIOp::create(builder, location, fixedBits, freeBits);
         if (!selected)
           selected = candidate;
         else {
@@ -290,20 +286,21 @@ Value RandomizeLowering::materializePropertyDomainIndex(
     for (const DomainPattern &pattern : llvm::drop_end(domain.patterns))
       lastBase += pattern.cardinality;
     const DomainPattern &last = domain.patterns.back();
-    Value selected = arith::OrIOp::create(
-        builder, location, constant64(last.value.getZExtValue()),
-        expandStaticBits(arith::SubIOp::create(builder, location, groupIndex,
-                                               constant64(lastBase)),
-                         last.freeMask.getZExtValue()));
+    auto materialize = [&](const DomainPattern &pattern, uint64_t base) {
+      Value offset = arith::SubIOp::create(builder, location, groupIndex,
+                                           constant64(base));
+      Value free = expandStaticBits(offset, pattern.freeMask.getZExtValue());
+      return arith::OrIOp::create(builder, location,
+                                  constant64(pattern.value.getZExtValue()),
+                                  free)
+          .getResult();
+    };
+    Value selected = materialize(last, lastBase);
     uint64_t end = lastBase;
     for (const DomainPattern &pattern :
          llvm::reverse(ArrayRef(domain.patterns).drop_back())) {
       end -= pattern.cardinality;
-      Value candidate = arith::OrIOp::create(
-          builder, location, constant64(pattern.value.getZExtValue()),
-          expandStaticBits(arith::SubIOp::create(builder, location, groupIndex,
-                                                 constant64(end)),
-                           pattern.freeMask.getZExtValue()));
+      Value candidate = materialize(pattern, end);
       Value use = arith::CmpIOp::create(builder, location,
                                         arith::CmpIPredicate::ult, groupIndex,
                                         constant64(end + pattern.cardinality));
@@ -699,11 +696,10 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
           Value shifted =
               arith::ShLIOp::create(builder, location, activeElementMask,
                                     constantAssignment64(distance));
+          Value spread = arith::OrIOp::create(builder, location,
+                                              activeElementMask, shifted);
           activeElementMask = arith::AndIOp::create(
-              builder, location,
-              arith::OrIOp::create(builder, location, activeElementMask,
-                                   shifted),
-              constantAssignment(placement));
+              builder, location, spread, constantAssignment(placement));
         }
         for (uint64_t filled = 1; filled < property.elementWidth;) {
           uint64_t step =
@@ -861,13 +857,12 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
     currentAssignment =
         arith::OrIOp::create(builder, location, currentAssignment, bits);
 
-    Value enabledMask =
-        property.isRandC
-            ? constantAssignment64(0)
-            : arith::SelectOp::create(builder, location, enabled,
-                                      constantAssignment(shiftedValueMask),
-                                      constantAssignment64(0))
-                  .getResult();
+    Value enabledMask = constantAssignment64(0);
+    if (!property.isRandC) {
+      Value all = constantAssignment(shiftedValueMask);
+      enabledMask =
+          arith::SelectOp::create(builder, location, enabled, all, enabledMask);
+    }
     if (activeElementMask)
       enabledMask = arith::AndIOp::create(builder, location, enabledMask,
                                           activeElementMask);
@@ -884,11 +879,11 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
     for (const ContainerProperty &property : plannedContainers) {
       if (property.inertClassHandles)
         continue;
-      Value active = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq,
+      Value disabled =
           arith::AndIOp::create(builder, location, relevantMode,
-                                constant64(uint64_t{1} << property.modeIndex)),
-          constant64(0));
+                                constant64(uint64_t{1} << property.modeIndex));
+      Value active = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, disabled, constant64(0));
       anyActive = arith::OrIOp::create(builder, location, anyActive, active);
     }
     allPropertiesDisabled = arith::XOrIOp::create(
@@ -936,8 +931,11 @@ LogicalResult RandomizeLowering::planOrdering() {
                   sim::getAggregateElementType(value.getType(), ordinal), value,
                   builder.getI64IntegerAttr(ordinal));
             };
-            visit(array.getElementType(), extract(key), extract(position),
-                  extract(domain));
+            Value elementKey = extract(key);
+            Value elementPosition = extract(position);
+            Value elementDomain = extract(domain);
+            visit(array.getElementType(), elementKey, elementPosition,
+                  elementDomain);
           }
           return;
         }

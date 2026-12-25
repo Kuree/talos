@@ -1237,9 +1237,11 @@ LogicalResult RandomizeLowering::planNestedObjects() {
                          ValueRange{mappedMode, falseValue});
     unit.setCurrent(mergeBlock);
     constraintMode = mergeBlock->getArgument(0);
+    Value allConstraints = constant64(globalMask);
+    Value noConstraints = constant64(0);
     Value inactiveMask =
         arith::SelectOp::create(builder, location, mergeBlock->getArgument(1),
-                                constant64(globalMask), constant64(0));
+                                allConstraints, noConstraints);
     nullNestedConstraintMask = arith::OrIOp::create(
         builder, location, nullNestedConstraintMask, inactiveMask);
   }
@@ -1261,8 +1263,10 @@ LogicalResult RandomizeLowering::planNestedObjects() {
       Value disabled =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                 staticMode, constant64(0));
-      Value selected = arith::SelectOp::create(builder, location, disabled,
-                                               constant64(bit), constant64(0));
+      Value set = constant64(bit);
+      Value clear = constant64(0);
+      Value selected =
+          arith::SelectOp::create(builder, location, disabled, set, clear);
       constraintMode =
           arith::OrIOp::create(builder, location, constraintMode, selected);
     }
@@ -1628,14 +1632,15 @@ LogicalResult RandomizeLowering::planElements() {
       uint64_t bit = uint64_t{1} << property.modeIndex;
       if (!property.randomModeStorage) {
         if (property.parentModeMask) {
-          Value parentDisabled = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::ne,
-              arith::AndIOp::create(builder, location, mode,
-                                    constant64(property.parentModeMask)),
-              constant64(0));
-          Value selected =
-              arith::SelectOp::create(builder, location, parentDisabled,
-                                      constant64(bit), constant64(0));
+          Value parentMode = arith::AndIOp::create(
+              builder, location, mode, constant64(property.parentModeMask));
+          Value parentDisabled =
+              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                    parentMode, constant64(0));
+          Value set = constant64(bit);
+          Value clear = constant64(0);
+          Value selected = arith::SelectOp::create(builder, location,
+                                                   parentDisabled, set, clear);
           relevantMode =
               arith::OrIOp::create(builder, location, relevantMode, selected);
         }
@@ -1648,13 +1653,14 @@ LogicalResult RandomizeLowering::planElements() {
           builder.getI64IntegerAttr(*property.randomModeStorage));
       Value staticMode =
           sim::SimRefLoadOp::create(builder, location, i64, reference);
+      Value ownMode = arith::AndIOp::create(
+          builder, location, staticMode, constant64(property.staticModeMask));
       Value disabled = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne,
-          arith::AndIOp::create(builder, location, staticMode,
-                                constant64(property.staticModeMask)),
-          constant64(0));
-      Value selected = arith::SelectOp::create(builder, location, disabled,
-                                               constant64(bit), constant64(0));
+          builder, location, arith::CmpIPredicate::ne, ownMode, constant64(0));
+      Value set = constant64(bit);
+      Value clear = constant64(0);
+      Value selected =
+          arith::SelectOp::create(builder, location, disabled, set, clear);
       relevantMode =
           arith::OrIOp::create(builder, location, relevantMode, selected);
     }
