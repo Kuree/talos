@@ -1,10 +1,12 @@
 //===- SimulationNativeGroupMaterialization.cpp - Native group bodies ----===//
 
+#include "NativeRuntimeCalls.h"
 #include "NativeStateAccess.h"
 #include "NativeSymbolUses.h"
 #include "SimulationAOTPlanning.h"
 #include "SimulationEvalReadySet.h"
 #include "SimulationNativeInlineCost.h"
+#include "SimulationProcessWrapperLowering.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -242,6 +244,9 @@ promoteScalarSlots(ArrayRef<PromotableAllocationOpInterface> allocations,
 using NativeByteFootprint = SmallVector<std::pair<uint64_t, uint64_t>, 2>;
 struct NativeStateFootprint {
   bool exact = false;
+  // Exact but for the function's own notes of --debug-check-wakeups, which
+  // read what its process watches.
+  bool noted = false;
   NativeByteFootprint value, unknown;
 };
 
@@ -273,7 +278,7 @@ buildNativeStateFootprints(ModuleOp module,
   // footprint is exact iff every access in the call closure has a static
   // state range and the closure is defined, direct and non-recursive.
   struct LocalFootprint {
-    NativeStateFootprint accesses{true, {}, {}};
+    NativeStateFootprint accesses{true, false, {}, {}};
     SmallVector<StringRef> callees;
   };
   SmallVector<LocalFootprint> locals(functions.size());
@@ -327,7 +332,10 @@ buildNativeStateFootprints(ModuleOp module,
         function.walk([&](Operation *operation) {
           if (!result.exact || operation == function.getOperation())
             return;
-          if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
+          if (callsNativeRuntime(
+                  operation, NativeRuntimeEntry::ContextNoteGeneratedSleep)) {
+            result.noted = true;
+          } else if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
             if (call.getCallee())
               locals[index].callees.push_back(*call.getCallee());
             else
@@ -367,7 +375,7 @@ buildNativeStateFootprints(ModuleOp module,
   SmallVector<State> states(functions.size(), State::Unvisited);
   std::function<NativeStateFootprint(StringRef)> visit = [&](StringRef name) {
     if (metadataOnly.contains(name))
-      return NativeStateFootprint{true, {}, {}};
+      return NativeStateFootprint{true, false, {}, {}};
     auto found = indices.find(name);
     if (found == indices.end())
       return NativeStateFootprint{};
@@ -386,6 +394,7 @@ buildNativeStateFootprints(ModuleOp module,
     }
     if (!result.exact)
       result = NativeStateFootprint{};
+    result.exact &= !result.noted;
     normalizeNativeByteFootprint(result.value);
     normalizeNativeByteFootprint(result.unknown);
     states[index] = State::Done;
@@ -915,11 +924,62 @@ struct NativeEvalValueLane {
   SmallVector<Operation *> accesses;
 };
 
+/// The note of --debug-check-wakeups that every return of a body follows.
+struct NativeSleepNote {
+  uint32_t actorSlot, continuation;
+  bool asleep;
+  bool operator==(const NativeSleepNote &other) const {
+    return actorSlot == other.actorSlot && continuation == other.continuation &&
+           asleep == other.asleep;
+  }
+  void create(OpBuilder &builder, Location location, ModuleOp module) const {
+    Type pointer = LLVM::LLVMPointerType::get(builder.getContext());
+    Value context = LLVM::LoadOp::create(
+        builder, location, pointer,
+        LLVM::AddressOfOp::create(builder, location, pointer,
+                                  "__talos_current_context"));
+    createSleepNote(module, builder, location, context, actorSlot, continuation,
+                    asleep);
+  }
+};
+
+/// The one note that all returns of `function` have directly in front of them,
+/// if it has no other.
+std::optional<NativeSleepNote> getCommonSleepNote(LLVM::LLVMFuncOp function) {
+  std::optional<NativeSleepNote> common;
+  unsigned returns = 0, notes = 0;
+  bool uniform = true;
+  function.walk([&](Operation *operation) {
+    if (isa<LLVM::ReturnOp>(operation))
+      ++returns;
+    if (!callsNativeRuntime(operation,
+                            NativeRuntimeEntry::ContextNoteGeneratedSleep))
+      return;
+    ++notes;
+    APInt slot, continuation, asleep;
+    if (!isa_and_nonnull<LLVM::ReturnOp>(operation->getNextNode()) ||
+        !matchPattern(operation->getOperand(1), m_ConstantInt(&slot)) ||
+        !matchPattern(operation->getOperand(2), m_ConstantInt(&continuation)) ||
+        !matchPattern(operation->getOperand(3), m_ConstantInt(&asleep))) {
+      uniform = false;
+      return;
+    }
+    NativeSleepNote note{uint32_t(slot.getZExtValue()),
+                         uint32_t(continuation.getZExtValue()),
+                         !asleep.isZero()};
+    uniform &= !common || *common == note;
+    common = note;
+  });
+  return uniform && notes == returns ? common : std::nullopt;
+}
+
 struct NativeEvalValueInterface {
   LLVM::LLVMFuncOp body;
   SmallVector<NativeEvalValueLane> lanes;
   Type result;
   bool returnsStatus = false;
+  /// Reads the state, so it follows the stores of each caller.
+  std::optional<NativeSleepNote> note;
 };
 
 // Only the already selected, closed computation is eligible. In particular,
@@ -954,6 +1014,14 @@ materializeNativeEvalValueInterface(LLVM::LLVMFuncOp function,
                                     SymbolTable &symbols, bool littleEndian) {
   OpBuilder builder(function.getContext());
   Location location = function.getLoc();
+  auto module = function->getParentOfType<ModuleOp>();
+  std::optional<NativeSleepNote> note = getCommonSleepNote(function);
+  if (note)
+    function.walk([](LLVM::CallOp call) {
+      if (callsNativeRuntime(call,
+                             NativeRuntimeEntry::ContextNoteGeneratedSleep))
+        call.erase();
+    });
   auto originalType = function.getFunctionType();
   bool status = !isa<LLVM::LLVMVoidType>(originalType.getReturnType());
   SmallVector<Type> arguments(originalType.getParams()), results;
@@ -1095,6 +1163,8 @@ materializeNativeEvalValueInterface(LLVM::LLVMFuncOp function,
           LLVM::ExtractValueOp::create(builder, location, call.getResult(),
                                        ArrayRef<int64_t>{field++}),
           lane.plane, Value(), lane.begin, 1);
+  if (note)
+    note->create(builder, location, module);
   if (status)
     LLVM::ReturnOp::create(builder, location,
                            LLVM::ExtractValueOp::create(builder, location,
@@ -1104,7 +1174,7 @@ materializeNativeEvalValueInterface(LLVM::LLVMFuncOp function,
     LLVM::ReturnOp::create(builder, location, ValueRange{});
   for (auto &lane : lanes)
     lane.accesses.clear();
-  return NativeEvalValueInterface{body, std::move(lanes), result, status};
+  return NativeEvalValueInterface{body, std::move(lanes), result, status, note};
 }
 
 // Outlining a closed computation must not force a canonical round trip.
@@ -1133,7 +1203,7 @@ LogicalResult materializeNativeEvalValueCalls(
   for (auto &[caller, budget] : callers) {
     SmallVector<LLVM::CallOp> calls;
     caller.walk([&](LLVM::CallOp call) { calls.push_back(call); });
-    NativeStateFootprint callerAccesses{true, {}, {}};
+    NativeStateFootprint callerAccesses{true, false, {}, {}};
     caller.walk([&](Operation *operation) {
       auto access = getNativeMemoryAccess(operation);
       if (!access)
@@ -1155,7 +1225,8 @@ LogicalResult materializeNativeEvalValueCalls(
         auto definition = symbols.lookup<LLVM::LLVMFuncOp>(*call.getCallee());
         auto footprint = footprints.find(*call.getCallee());
         if (isNativeEvalValueCall(call, definition) &&
-            footprint != footprints.end() && footprint->second.exact)
+            footprint != footprints.end() &&
+            (footprint->second.exact || footprint->second.noted))
           nativeCalls.emplace_back(call, &footprint->second);
       }
     for (auto call : calls) {
@@ -1174,14 +1245,16 @@ LogicalResult materializeNativeEvalValueCalls(
         auto footprint = footprints.find(callee.getSymName());
         Type originalResult = callee.getFunctionType().getReturnType();
         bool status = !isa<LLVM::LLVMVoidType>(originalResult);
-        if (footprint == footprints.end() || !footprint->second.exact ||
+        if (footprint == footprints.end() ||
+            !(footprint->second.exact ||
+              (footprint->second.noted && getCommonSleepNote(callee))) ||
             (status && (!isa<IntegerType>(originalResult) ||
                         cast<IntegerType>(originalResult).getWidth() > 64))) {
           rejected.insert(callee);
           continue;
         }
         SmallVector<NativeEvalValueLane> ranges;
-        NativeStateFootprint cuts{true, {}, {}};
+        NativeStateFootprint cuts{true, false, {}, {}};
         auto planeArray = [&](schedule::StatePlane plane) {
           return dyn_cast_or_null<LLVM::LLVMArrayType>(
               globalTypes.lookup(schedule::getStatePlaneGlobalName(plane)));
@@ -1366,6 +1439,8 @@ LogicalResult materializeNativeEvalValueCalls(
           if (owner)
             store.setOwnerAttr(owner);
         }
+      if (interface.note)
+        interface.note->create(builder, call.getLoc(), module);
       if (interface.returnsStatus)
         call.getResult().replaceAllUsesWith(LLVM::ExtractValueOp::create(
             builder, call.getLoc(), replacement.getResult(),
