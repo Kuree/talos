@@ -306,7 +306,13 @@ getRandomConstraintPath(Operation *expression,
     return failure();
   }
 
-  uint64_t relativeOffset = 0;
+  // The place of the selected bits in the base, which a bad index can put
+  // outside of it.
+  constexpr unsigned placeWidth = 128;
+  auto place = [](int64_t value) {
+    return APInt(placeWidth, static_cast<uint64_t>(value), /*isSigned=*/true);
+  };
+  APInt relativeOffset(placeWidth, 0);
   if (member) {
     auto packedOffset = expression->getAttrOfType<IntegerAttr>("packed_offset");
     if (!packedOffset || packedOffset.getValue().isNegative() ||
@@ -316,7 +322,7 @@ getRandomConstraintPath(Operation *expression,
              "member metadata";
       return failure();
     }
-    relativeOffset = packedOffset.getValue().getZExtValue();
+    relativeOffset = packedOffset.getValue().zextOrTrunc(placeWidth);
   } else {
     if (children.size() != (element ? 2u : 3u)) {
       emitError(getSemanticLocation(expression))
@@ -341,15 +347,20 @@ getRandomConstraintPath(Operation *expression,
         return failure();
       bool signedIndex =
           sourceType && isSignedSemanticType(sourceType.getValue());
-      if (!parsed->unknown.isZero() ||
-          (signedIndex ? !parsed->value.isSignedIntN(64)
-                       : parsed->value.getActiveBits() > 63)) {
+      if (!parsed->unknown.isZero()) {
         sim::mark<sim::metadata::RandomEvaluationError>(expression);
         return std::optional<int64_t>{};
       }
+      // No declared bound is as far away as these.
+      constexpr int64_t limit = int64_t{1} << 62;
+      if (signedIndex)
+        return std::optional<int64_t>(
+            parsed->value.isNegative()
+                ? -static_cast<int64_t>(
+                      parsed->value.abs().getLimitedValue(limit))
+                : static_cast<int64_t>(parsed->value.getLimitedValue(limit)));
       return std::optional<int64_t>(
-          signedIndex ? parsed->value.getSExtValue()
-                      : static_cast<int64_t>(parsed->value.getZExtValue()));
+          static_cast<int64_t>(parsed->value.getLimitedValue(limit)));
     };
     FailureOr<std::optional<int64_t>> first = parseKnownIndex(children[1]);
     if (failed(first))
@@ -376,20 +387,12 @@ getRandomConstraintPath(Operation *expression,
     int64_t left = layout->left, right = layout->right;
     unsigned elementWidth = layout->elementWidth;
     bool descending = left >= right;
-    auto physicalOffset = [&](int64_t index) -> std::optional<uint64_t> {
-      APInt selected(65, static_cast<uint64_t>(index), true);
-      APInt boundary(65, static_cast<uint64_t>(right), true);
-      APInt ordinal = descending ? selected - boundary : boundary - selected;
-      if (ordinal.isNegative() || ordinal.getActiveBits() > 64)
-        return std::nullopt;
-      APInt scaled = ordinal * APInt(65, elementWidth);
-      if (scaled.getActiveBits() > 64)
-        return std::nullopt;
-      return scaled.getZExtValue();
+    auto physicalOffset = [&](int64_t index) {
+      APInt ordinal = descending ? place(index) - place(right)
+                                 : place(right) - place(index);
+      return ordinal * place(elementWidth);
     };
-    std::optional<uint64_t> low = physicalOffset(**first);
-    if (!low)
-      return evaluationError();
+    APInt low = physicalOffset(**first);
     if (element) {
       if (*resultWidth != elementWidth) {
         emitError(getSemanticLocation(expression))
@@ -406,13 +409,10 @@ getRandomConstraintPath(Operation *expression,
           (**base).precise = false;
           return base;
         }
-        std::optional<uint64_t> other = physicalOffset(**second);
-        if (!other)
-          return evaluationError();
-        uint64_t high = std::max(*low, *other);
-        *low = std::min(*low, *other);
-        uint64_t selectedWidth = high - *low + elementWidth;
-        if (*resultWidth != selectedWidth) {
+        APInt other = physicalOffset(**second);
+        APInt high = llvm::APIntOps::smax(low, other);
+        low = llvm::APIntOps::smin(low, other);
+        if (high - low + elementWidth != *resultWidth) {
           emitError(getSemanticLocation(expression))
               << "constraint function ordering range selection width is "
                  "inconsistent";
@@ -439,21 +439,30 @@ getRandomConstraintPath(Operation *expression,
             (!descending && range.getSelectionKind() ==
                                 semantic::SVRangeSelectionKind::IndexedUp);
         if (baseNamesHighBit && *resultWidth > elementWidth) {
-          uint64_t adjustment = *resultWidth - elementWidth;
-          if (*low < adjustment) {
-            return evaluationError();
-          }
-          *low -= adjustment;
+          low -= *resultWidth - elementWidth;
         }
       }
     }
-    relativeOffset = *low;
+    relativeOffset = low;
   }
-  if (relativeOffset > (*base)->width ||
-      *resultWidth > (*base)->width - relativeOffset)
-    return evaluationError();
-  (*base)->offset += relativeOffset;
-  (*base)->width = *resultWidth;
+  APInt end = relativeOffset + *resultWidth;
+  APInt baseWidth = place((*base)->width);
+  if (relativeOffset.isNegative() || end.sgt(baseWidth)) {
+    FailureOr<Type> source = queryNormalizedSemanticType(children.front());
+    if (failed(source) || !sim::getPackedWidth(*source) ||
+        !isa<IntegerType>(sim::getPackedScalarType(*source)))
+      return evaluationError();
+    // Bits of a two-state vector that do not exist read as 0 (11.5.1), which is
+    // no error. The path names those that exist.
+    relativeOffset = llvm::APIntOps::smin(
+        llvm::APIntOps::smax(relativeOffset, place(0)), baseWidth);
+    end = llvm::APIntOps::smax(llvm::APIntOps::smin(end, baseWidth),
+                               relativeOffset);
+    (*base)->precise = false;
+    (*base)->isPartial = true;
+  }
+  (*base)->offset += relativeOffset.getZExtValue();
+  (*base)->width = static_cast<unsigned>((end - relativeOffset).getZExtValue());
   return base;
 }
 
@@ -957,11 +966,11 @@ LogicalResult freezeRandomConstraintPriorityInputs(
             return;
           if (*path) {
             const RandomConstraintPath &valuePath = **path;
-            auto selectedType = hasFunctionCalls && !valuePath.precise
+            bool isExact = valuePath.precise || valuePath.isPartial;
+            auto selectedType = hasFunctionCalls && !isExact
                                     ? queryNormalizedSemanticType(nested)
                                     : FailureOr<Type>(failure());
-            if (hasFunctionCalls && !valuePath.precise &&
-                succeeded(selectedType) &&
+            if (hasFunctionCalls && !isExact && succeeded(selectedType) &&
                 getRandomPropertyWidth(*selectedType) &&
                 !sim::has<sim::metadata::RandomEvaluationError>(nested)) {
               Operation *selection = nested;
@@ -1063,12 +1072,12 @@ LogicalResult freezeRandomConstraintPriorityInputs(
                 APInt::getLowBitsSet(orderingWidth, valuePath.width)
                     .shl(randomPropertyOffsets[valuePath.property] +
                          valuePath.offset);
-            if (!valuePath.precise) {
+            if (!isExact) {
               (inFunctionArgument ? impreciseArguments
                                   : impreciseNonArguments) = true;
               if (!imprecisePath)
                 imprecisePath = nested;
-            } else {
+            } else if (valuePath.width != 0) {
               uint64_t globalOffset =
                   randomPropertyOffsets[valuePath.property] + valuePath.offset;
               if (globalOffset >= randomPropertyOffset ||

@@ -5,8 +5,9 @@
 // IEEE 1800-2023 11.5.1, 18.4, 18.5.12 and 18.8: variable indexed
 // part-selects preserve value, X and Z planes in ascending and descending
 // dimensions. Frozen array elements retain their own masks through a nested
-// range. Unknown, partial and wide out-of-bounds addresses remain errors
-// across casts; state guards and block modes can discard those errors.
+// range. Unknown and partial addresses of four-state vectors remain errors
+// across casts; state guards and block modes can discard those errors. A wide
+// address out of the bounds of a two-state vector reads 0.
 // CHECK: variable packed range planes PASS
 
 typedef bit [3:0] B4;
@@ -118,7 +119,7 @@ module top;
     if (!w.randomize() || w.out != 10)
       $fatal(1, "wide range high index");
     w.index = (96'h1 << 65) | 4;
-    if (w.randomize() || w.out != 10 || w.x != 8'd165)
+    if (!w.randomize() || w.out != 0 || w.x != 8'd165)
       $fatal(1, "wide range index truncated");
     $display("variable packed range planes PASS");
     $finish;

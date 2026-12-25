@@ -589,7 +589,7 @@ struct RandomArithmetic::Impl {
         !fourState(selection)) {
       auto count = constant(selectedOperands[2]);
       if (count && !count->isZero() && count->getActiveBits() <= 32)
-        otherElements = count->getSExtValue() - 1;
+        otherElements = static_cast<int64_t>(count->getZExtValue()) - 1;
       up =
           range.getSelectionKind() == semantic::SVRangeSelectionKind::IndexedUp;
     }

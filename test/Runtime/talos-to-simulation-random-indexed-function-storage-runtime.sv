@@ -6,12 +6,14 @@
 // and unpacked array slices are function actuals/targets whose
 // exact window is ordered before the call. A result constraint that
 // contradicts the sampled window fails about half the draws and rolls the
-// object back. Unknown or out-of-bounds window indices make randomize() fail.
+// object back. An unknown window index makes randomize() fail; bits of a window
+// that are out of the bounds of a two-state vector are 0.
 // CHECK: up window ordered 1
 // CHECK-NEXT: array slice ordered 1
 // CHECK-NEXT: slice target ordered 1
 // CHECK-NEXT: unsigned index ordered 1
-// CHECK-NEXT: invalid windows fail 1
+// CHECK-NEXT: unknown window fails 1
+// CHECK-NEXT: partial window ordered 1
 
 function automatic bit lo_clear(bit [1:0] w);
   return !w[0];
@@ -125,12 +127,23 @@ module top;
     valid = 1;
     bd.i = 4'bx001;  // unknown index
     repeat (8) valid &= !bd.randomize();
-    bd.i = 4'd7;  // window v[8:7] leaves the vector
-    repeat (8) valid &= !bd.randomize();
-    bd.i = 4'd6;  // v[7:6] is the last legal window and can succeed
-    valid &= bd.randomize() || bd.randomize() || bd.randomize() ||
-             bd.randomize() || bd.randomize() || bd.randomize();
-    if (!valid) $fatal(1, "invalid windows");
-    $display("invalid windows fail 1");
+    if (!valid) $fatal(1, "unknown window");
+    $display("unknown window fails 1");
+
+    bd.i = 4'd7;  // window v[8:7], where v[8] does not exist and is 0
+    ok = 0;
+    repeat (64)
+      if (bd.randomize()) begin
+        ok++;
+        valid &= bd.x == !bd.v[7];
+      end
+    bd.i = 4'd8;  // no bit of the window exists, so lo_clear is 1
+    repeat (64)
+      if (bd.randomize()) begin
+        ok++;
+        valid &= bd.x == 1;
+      end
+    if (!valid || ok < 40) $fatal(1, "partial window %0d", ok);
+    $display("partial window ordered 1");
   end
 endmodule

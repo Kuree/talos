@@ -21,6 +21,9 @@ struct RandomConstraintPath {
   unsigned width;
   bool precise;
   bool isState;
+  // The selection reaches out of a two-state vector. The path names the bits
+  // that exist, so that its width is not that of the selection.
+  bool isPartial = false;
 };
 
 /// Logical bit-stream width of packed integral values and fixed unpacked

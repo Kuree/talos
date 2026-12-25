@@ -767,8 +767,39 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
         requireSafeRead(guardOr(safeValues.front().random, active));
       }
     }
+    // Bits of a two-state vector that do not exist read as 0 (11.5.1), so any
+    // known address of one is good. An element that an unpacked array does not
+    // have is an error (18.5.12), and so is an x (18.3), which bits of a
+    // four-state vector that do not exist read as.
+    bool readsTwoStateVector = false;
+    if (isa<semantic::SVElementSelectExpressionOp,
+            semantic::SVRangeSelectExpressionOp>(expression) &&
+        !safeValues.empty()) {
+      Type base = safeValues[0].value.getType();
+      readsTwoStateVector = sim::getPackedWidth(base) &&
+                            isa<IntegerType>(sim::getPackedScalarType(base));
+    }
+    for (size_t operand = 1; readsTwoStateVector && operand < safeValues.size();
+         ++operand) {
+      FailureOr<Value> index = unit.toArrayIndex(
+          safeValues[operand].value,
+          UnitLowering::isSignedNode(inputs[operand]), location);
+      if (failed(index))
+        return failure();
+      auto logic = dyn_cast<sim::LogicType>((*index).getType());
+      if (!logic)
+        continue;
+      Value bits = sim::SimLogicToBitsOp::create(
+          builder, location, builder.getIntegerType(logic.getWidth()), *index);
+      Value restored =
+          sim::SimLogicFromBitsOp::create(builder, location, logic, bits);
+      Value known = sim::SimLogicCompareOp::create(
+          builder, location, builder.getI1Type(), sim::CompareKind::CaseEq,
+          *index, restored);
+      requireSafeAddress(safeValues[operand], known);
+    }
     if (isa<semantic::SVElementSelectExpressionOp>(expression) &&
-        safeValues.size() == 2) {
+        safeValues.size() == 2 && !readsTwoStateVector) {
       Type baseType = safeValues[0].value.getType();
       Value left, right;
       if (auto array = dyn_cast<sim::UnpackedArrayType>(baseType)) {
@@ -857,7 +888,7 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       }
     }
     if (isa<semantic::SVRangeSelectExpressionOp>(expression) &&
-        safeValues.size() == 3 &&
+        safeValues.size() == 3 && !readsTwoStateVector &&
         !sim::has<sim::metadata::RandomEvaluationError>(expression)) {
       auto requireFixedIndex = [&](unsigned operand, int64_t first,
                                    int64_t last) -> LogicalResult {
@@ -2124,6 +2155,7 @@ FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
     SmallVector<std::pair<uint64_t, Value>> choices;
   };
   SmallVector<SelectionStep> steps;
+  uint64_t readWidth = *resultWidth;
   for (Operation *path : llvm::reverse(paths)) {
     auto parts = getChildren(path);
     auto parentWidth = widthOf(parts.front()), childWidth = widthOf(path);
@@ -2136,8 +2168,6 @@ FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
       steps.push_back(std::move(step));
       continue;
     }
-    if (*childWidth > *parentWidth)
-      return failure();
     bool dynamicWindow = window && !getConstantSpelling(parts[1]);
     if (!isa<semantic::SVElementSelectExpressionOp>(path) && !dynamicWindow) {
       // Treat the immediate parent as a standalone variable to resolve a
@@ -2154,7 +2184,9 @@ FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
         steps.push_back(std::move(step));
         continue;
       }
-      if (!(**relative).precise || (**relative).width != *childWidth) {
+      if ((**relative).isPartial && path == source) {
+        readWidth = (**relative).width;
+      } else if (!(**relative).precise || (**relative).width != *childWidth) {
         emitError(getSemanticLocation(path))
             << "constraint function selection mask requires a constant "
                "range or a state-selected element";
@@ -2162,7 +2194,7 @@ FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
       }
       step.choices.push_back({(**relative).offset, guardConstant(true)});
     } else {
-      if (!window || window->width != *childWidth)
+      if (!window || window->width != *childWidth || *childWidth > *parentWidth)
         return failure();
       if (dependsOnCandidate(parts[1])) {
         emitError(getSemanticLocation(parts[1]))
@@ -2222,10 +2254,10 @@ FailureOr<Value> RandomizeLowering::selectedStorageInputs(Operation *source) {
     }
     --remainingStorageMaskOperations;
     if (depth == steps.size()) {
-      if (offset > totalWidth || *resultWidth > totalWidth - offset)
+      if (offset > totalWidth || readWidth > totalWidth - offset)
         return failure();
       return constantAssignment(
-          APInt::getBitsSet(assignmentWidth, offset, offset + *resultWidth));
+          APInt::getBitsSet(assignmentWidth, offset, offset + readWidth));
     }
     Value mask = constantAssignment64(0);
     for (auto [relative, enabled] : steps[depth].choices) {
