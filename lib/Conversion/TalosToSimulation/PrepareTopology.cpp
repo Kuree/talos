@@ -285,32 +285,73 @@ Operation *getPortActualLValue(semantic::SVPortConnectionOp connection) {
   return actual;
 }
 
+/// Whether `expression` is a parameter or selects from one. It then has a value
+/// and no storage that an alias could name. `findSymbol` finds a symbol by the
+/// last part of a reference.
+static bool
+readsParameter(Operation *expression,
+               llvm::function_ref<Operation *(StringAttr)> findSymbol) {
+  while (isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(expression)) {
+    SmallVector<Operation *> children = getChildren(expression);
+    if (children.empty())
+      return false;
+    expression = children.front();
+  }
+  auto reference =
+      expression->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+  return reference && isa_and_present<semantic::SVParameterSymbolOp>(
+                          findSymbol(reference.getLeafReference()));
+}
+
 LogicalResult expandModportExpressions(ModuleOp module) {
   // IEEE 1800-2023 25.5.4: a modport expression names an expression of the
   // interface's items, and a use through an interface port or a virtual
-  // interface denotes that expression in the selected instance. A single
-  // storage view becomes an alias; any other expression, such as a
-  // concatenation, is expanded at each use so reads and writes reach every
-  // item it spans.
-  llvm::DenseMap<StringAttr, semantic::SVModportPortSymbolOp> expressionPorts;
+  // interface denotes that expression in the selected instance. Through an
+  // interface port a single storage view becomes an alias. Any other
+  // expression, such as a concatenation, is expanded at each use so reads and
+  // writes reach every item it spans, and through a virtual interface every
+  // expression is: the ports have a name space of their own, so that the
+  // interface can have another item with the name of the port.
+  llvm::DenseMap<StringAttr, semantic::SVModportPortSymbolOp> expressionPorts,
+      viewPorts;
   llvm::DenseMap<StringAttr, Operation *> symbols;
+  SmallVector<semantic::SVModportPortSymbolOp> ports;
   module.walk([&](Operation *operation) {
     if (auto name = operation->getAttrOfType<StringAttr>(
             SymbolTable::getSymbolAttrName()))
       symbols[name] = operation;
-    auto port = dyn_cast<semantic::SVModportPortSymbolOp>(operation);
-    Operation *expression =
-        port ? getSingleRegionRoot(port.getBody()) : nullptr;
-    if (expression && failed(getStaticStorageView(expression)))
-      expressionPorts[port.getSymNameAttr()] = port;
+    if (auto port = dyn_cast<semantic::SVModportPortSymbolOp>(operation);
+        port && getSingleRegionRoot(port.getBody()))
+      ports.push_back(port);
   });
-  if (expressionPorts.empty())
+  auto referencedSymbol = [&](Operation *operation) -> Operation * {
+    auto reference =
+        operation->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    return reference ? symbols.lookup(reference.getLeafReference()) : nullptr;
+  };
+  for (semantic::SVModportPortSymbolOp port : ports) {
+    Operation *expression = getSingleRegionRoot(port.getBody());
+    bool isView = succeeded(getStaticStorageView(expression)) &&
+                  !readsParameter(expression, [&](StringAttr name) {
+                    return symbols.lookup(name);
+                  });
+    (isView ? viewPorts : expressionPorts)[port.getSymNameAttr()] = port;
+  }
+  if (expressionPorts.empty() && viewPorts.empty())
     return success();
   auto referencedPort = [&](Operation *operation) {
     auto reference =
         operation->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-    return reference ? expressionPorts.lookup(reference.getLeafReference())
-                     : semantic::SVModportPortSymbolOp{};
+    if (!reference)
+      return semantic::SVModportPortSymbolOp{};
+    StringAttr leaf = reference.getLeafReference();
+    if (auto port = expressionPorts.lookup(leaf))
+      return port;
+    return isa<semantic::SVMemberAccessExpressionOp>(operation)
+               ? viewPorts.lookup(leaf)
+               : semantic::SVModportPortSymbolOp{};
   };
   SmallVector<Operation *> uses;
   module.walk([&](Operation *operation) {
@@ -329,6 +370,16 @@ LogicalResult expandModportExpressions(ModuleOp module) {
     OpBuilder builder(use);
     Operation *expanded = builder.clone(*getSingleRegionRoot(port.getBody()));
     factory.renumber(expanded);
+    // Messages name the place of the use, not that of the modport.
+    static constexpr StringRef sourceAttributes[] = {
+        "source_range", "original_source_range", "source_file",
+        "source_end_line", "source_end_column"};
+    expanded->walk([&](Operation *nested) {
+      nested->setLoc(use->getLoc());
+      for (StringRef attribute : sourceAttributes)
+        if (Attribute value = use->getAttr(attribute))
+          nested->setAttr(attribute, value);
+    });
     // Through a virtual interface the expression names the items of the
     // interface definition; each is selected from the same receiver.
     auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(use);
@@ -345,10 +396,11 @@ LogicalResult expandModportExpressions(ModuleOp module) {
           items.push_back(nested);
       });
     for (Operation *item : items) {
-      auto reference = item->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-      Operation *symbol =
-          reference ? symbols.lookup(reference.getLeafReference()) : nullptr;
-      if (!symbol || !interfaceBody->isProperAncestor(symbol))
+      Operation *symbol = referencedSymbol(item);
+      // A parameter is the same in every instance that the handle can hold.
+      if (!symbol || !interfaceBody->isProperAncestor(symbol) ||
+          isa<semantic::SVParameterSymbolOp, semantic::SVEnumValueSymbolOp>(
+              symbol))
         continue;
       auto name = symbol->getAttrOfType<StringAttr>("name");
       if (symbol->getParentOp() != interfaceBody || !name)
@@ -360,6 +412,15 @@ LogicalResult expandModportExpressions(ModuleOp module) {
       for (StringRef attribute : {"is_signed", "referenced_path",
                                   "referenced_symbol", "semantic_type"})
         if (Attribute value = item->getAttr(attribute))
+          attributes.push_back(itemBuilder.getNamedAttr(attribute, value));
+      for (StringRef attribute : sourceAttributes)
+        if (Attribute value = item->getAttr(attribute))
+          attributes.push_back(itemBuilder.getNamedAttr(attribute, value));
+      // The modport, which the handle has to select, and the direction hold for
+      // each item of the expression.
+      for (StringRef attribute :
+           {"virtual_interface_access_direction", "virtual_interface_modport"})
+        if (Attribute value = member->getAttr(attribute))
           attributes.push_back(itemBuilder.getNamedAttr(attribute, value));
       Operation *access = factory.create(
           itemBuilder, item->getLoc(),
@@ -1166,7 +1227,9 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
       return;
     if (Operation *expression = getSingleRegionRoot(port.getBody())) {
       if (FailureOr<StaticStorageView> view = getStaticStorageView(expression);
-          succeeded(view)) {
+          succeeded(view) && !readsParameter(expression, [&](StringAttr name) {
+            return symbols.lookup(name);
+          })) {
         result.interfaceAliases[path] = view->path;
         if (!view->identity || view->offset != 0 || view->packedOffset != 0 ||
             !view->indices.empty() || view->rootType != view->viewType)
