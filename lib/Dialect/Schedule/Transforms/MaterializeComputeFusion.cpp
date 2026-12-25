@@ -1119,13 +1119,17 @@ static std::optional<HandoffEvalBodies> materializeHandoffEvalBodies(
   // A continuation inherits the constants its handoff passed, such as the
   // flag of a source-ordered cut that skips the virtual re-arm. Fold the
   // branches they decide: storage analyses see no fact in an unreachable
-  // block, and would take its accesses for runtime state.
+  // block, and would take its accesses for runtime state. Identical blocks
+  // stay apart, as in buildKernelSimplification: merging them can select
+  // between two variables, and such a store is runtime state as well.
+  GreedyRewriteConfig config;
+  config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
   for (EvalBodyShell &shell : built) {
     RewritePatternSet patterns(context);
     cf::BranchOp::getCanonicalizationPatterns(patterns, context);
     cf::CondBranchOp::getCanonicalizationPatterns(patterns, context);
     (void)applyReachablePatternsGreedily(shell.body.getOperation(),
-                                         std::move(patterns));
+                                         std::move(patterns), config);
   }
   for (sim::SimSuspendDelayOp handoff : handoffs)
     schedule::set<schedule::Field::EvalHandoffBody>(
