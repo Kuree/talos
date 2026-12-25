@@ -2250,7 +2250,8 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
     return true;
   const talos_rt_static_fanout_entry *begin =
       context->nativeScheduleFanoutEntries;
-  uint64_t lo = 0, hi = 0, blockLow = 0;
+  // No bit in front of `changedLow` has changed.
+  uint64_t lo = 0, hi = 0, changedLow = publishedLow;
   const talos_rt_context::NativeFanoutWindow *blocks = nullptr;
   if constexpr (ProjectedClock || ProjectedSignal) {
     // The generated edge already scheduled its direct readers and updated
@@ -2269,13 +2270,12 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
               : std::pair<uint64_t, uint64_t>{0, bitWidth};
       if (low == high)
         return true;
-      std::tie(lo, hi) = fanoutWindowRows(context, staticID, publishedLow + low,
-                                          publishedLow + high);
+      changedLow = publishedLow + low;
+      std::tie(lo, hi) =
+          fanoutWindowRows(context, staticID, changedLow, publishedLow + high);
       if (hi - lo > kFanoutShortWalk &&
-          !context->nativeFanoutWindows[staticID].blockEnds.empty()) {
+          !context->nativeFanoutWindows[staticID].blockEnds.empty())
         blocks = &context->nativeFanoutWindows[staticID];
-        blockLow = publishedLow + low;
-      }
     }
   }
   if (lo == hi)
@@ -2318,14 +2318,14 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
         begin + ((ProjectedClock || ProjectedSignal)
                      ? context->nativeScheduleRuntimeFanoutIndices[position]
                      : position);
-    uint64_t overlapLow = std::max(publishedLow, entry->low_bit);
+    uint64_t overlapLow = std::max(changedLow, entry->low_bit);
     uint64_t overlapHigh =
         std::min(publishedEnd, entry->low_bit + entry->bit_width);
     if (overlapLow >= overlapHigh) {
       if constexpr (!ProjectedClock && !ProjectedSignal)
         if (blocks)
           position = nextFanoutRow(context, *blocks, staticID, position + 1, hi,
-                                   blockLow) -
+                                   changedLow) -
                      1;
       continue;
     }

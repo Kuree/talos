@@ -9335,6 +9335,29 @@ TEST(Scheduler, RuntimeFanoutVisitsTheRowsOfTheChangedBits) {
   publish(0, width);
   publish(width, 8);
 
+  // The same for a store of the whole object that changes one element of it.
+  for (uint32_t row : {0u, 64u, 1000u, elements}) {
+    std::vector<uint8_t> changed((width + 7) / 8 + 8), none(changed.size());
+    uint64_t bit = rows[row].low_bit;
+    changed[bit / 8] = 1u << (bit % 8);
+    context->signalDiagnostics.aotFanoutEntries = 0;
+    {
+      NativeAOTMutexScope locked(context);
+      EXPECT_TRUE(talos_rt_publish_signal_transition_batch_unlocked(
+          context,
+          talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0),
+          width, changed.data(), none.data(), none.data()));
+    }
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+    for (size_t slot = 0; slot != rows.size(); ++slot)
+      EXPECT_EQ(std::exchange(context->scheduledProcesses[slot].signalTriggered,
+                              false),
+                slot == row || slot == whole)
+          << "row " << slot << ", bit " << bit;
+    EXPECT_LE(context->signalDiagnostics.aotFanoutEntries, 18u)
+        << "bit " << bit;
+  }
+
   context->scheduledProcesses.clear();
   context->scheduledProcessIndices.clear();
   talos_rt_v1_context_destroy(context);
