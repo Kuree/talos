@@ -78,13 +78,15 @@ FailureOr<SmallVector<NativePeriodicClock>> buildNativePeriodicClockPlan(
                       rhs.getStaticState(), rhs.getBitOffset(),
                       rhs.getActorSlot()};
   });
-  DenseSet<std::pair<uint32_t, uint64_t>> physicalBits;
+  // Several processes may assign one variable (IEEE 1800-2023 6.5). None of
+  // them is then the clock of the bit: each inverts what the others leave, so
+  // that all stay with the ordinary scheduler.
+  DenseMap<std::pair<uint32_t, uint64_t>, unsigned> writers;
   for (const NativePeriodicClock &clock : clocks)
-    if (!physicalBits.insert({clock.getStaticState(), clock.getBitOffset()})
-             .second)
-      return module.emitError(
-                 "multiple periodic generators drive the same physical bit"),
-             failure();
+    ++writers[{clock.getStaticState(), clock.getBitOffset()}];
+  llvm::erase_if(clocks, [&](const NativePeriodicClock &clock) {
+    return writers.lookup({clock.getStaticState(), clock.getBitOffset()}) != 1;
+  });
   return clocks;
 }
 
