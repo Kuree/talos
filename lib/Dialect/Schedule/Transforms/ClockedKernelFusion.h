@@ -572,7 +572,8 @@ private:
     mlir::StringAttr function;
     uint32_t block;
     schedule::ComputeEffectKind kind;
-    /// An intra-assignment delayed NBA, which may land in any NBA region.
+    /// The write lands at another time than its block runs, in any slot and
+    /// phase: a delayed one, or one that a wait's condition makes at its event.
     bool deferred = false;
   };
   llvm::DenseMap<uint64_t, llvm::SmallVector<Writer>> writers;
@@ -695,6 +696,8 @@ private:
   llvm::DenseSet<std::pair<mlir::StringAttr, uint32_t>> endingFragments;
   llvm::SmallVector<uint64_t> finalReads;
   bool unknownFinalRead = false;
+  /// The condition or the event expression of some wait may end the simulation.
+  bool conditionEnds = false;
 
   // Every root of each clock alias class.
   llvm::DenseMap<uint64_t, llvm::SmallVector<uint64_t>> classMembers;

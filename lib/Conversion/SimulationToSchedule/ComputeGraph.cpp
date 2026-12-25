@@ -154,10 +154,11 @@ bool effectLess(const ComputeEffect &lhs, const ComputeEffect &rhs) {
 
 /// What an operation reads besides what it watches, such as an iff condition,
 /// is read when its event happens, not when the operation runs (IEEE 1800-2023
-/// 9.4.2.3). The trigger of the read says so.
-void markEventReads(MutableArrayRef<ComputeEffect> effects) {
+/// 9.4.2.3). What the condition or the event expression changes, by a function
+/// that it calls (13.4), changes then too. The trigger of the effect says so.
+void markEventEffects(MutableArrayRef<ComputeEffect> effects) {
   for (ComputeEffect &effect : effects)
-    if (effect.kind == schedule::ComputeEffectKind::Read)
+    if (effect.kind != schedule::ComputeEffectKind::Watch)
       effect.trigger = schedule::ComputeTriggerKind::Event;
 }
 
@@ -645,7 +646,7 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
     if (llvm::any_of(recorded, [](const ComputeEffect &effect) {
           return effect.kind == schedule::ComputeEffectKind::Watch;
         }))
-      markEventReads(recorded);
+      markEventEffects(recorded);
   };
   if (onlyBlock)
     for (Operation &operation : *onlyBlock)
@@ -1337,7 +1338,7 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
            analysis.functions[evaluator->second].summary)
         effects.push_back(substituteObserverEffect(effect, binding, info));
     }
-    markEventReads(MutableArrayRef(effects).drop_front(first));
+    markEventEffects(MutableArrayRef(effects).drop_front(first));
   }
   for (sim::SimProcessEventPendingOp query :
        block.getOps<sim::SimProcessEventPendingOp>()) {

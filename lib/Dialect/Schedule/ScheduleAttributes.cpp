@@ -55,9 +55,8 @@ LogicalResult ComputeEffectAttr::verify(
   if (width != 0 && low > UINT64_MAX - width)
     return emitError() << "effect packed range overflows";
   bool watches = effect == ComputeEffectKind::Watch;
-  bool eventRead =
-      effect == ComputeEffectKind::Read && trigger == ComputeTriggerKind::Event;
-  if (!eventRead && watches != (trigger != ComputeTriggerKind::None))
+  bool atEvent = !watches && trigger == ComputeTriggerKind::Event;
+  if (!atEvent && watches != (trigger != ComputeTriggerKind::None))
     return emitError() << "watch effects require exactly one trigger kind";
   // Timed continuous assignments are writers for legality checking, but
   // only the runtime calendar publishes their storage and net effects. The

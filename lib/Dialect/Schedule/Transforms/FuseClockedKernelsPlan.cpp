@@ -118,8 +118,12 @@ public:
   LogicalResult initialize(Operation *) override {
     for (uint64_t root : config.changed)
       mark(rootState(root));
-    for (auto &[block, info] : config.phases.getBlockInfos())
+    for (auto &[block, info] : config.phases.getBlockInfos()) {
+      // Any event may evaluate a condition again after the kernel.
+      for (uint64_t root : info.eventWakes)
+        mark(rootState(root));
       visitBlock(block, info);
+    }
     return success();
   }
   LogicalResult visit(ProgramPoint *point) override {
@@ -758,9 +762,11 @@ void ClockedKernelFusion::planKernel(
       }
     }
     // An activation that may follow the kernel and end the simulation lets
-    // final procedures read a direct store before its NBA would apply.
+    // final procedures read a direct store before its NBA would apply. So does
+    // a condition that ends it when an event evaluates the condition.
     // Members cannot end it: body fusion admits no finish, fatal or stop.
-    if (llvm::any_of(endingFragments, [&](const auto &fragment) {
+    if (conditionEnds ||
+        llvm::any_of(endingFragments, [&](const auto &fragment) {
           return !memberNames.contains(fragment.first) &&
                  fragment.first != rootInitializer.getSymNameAttr() &&
                  mayFollow(fragment.first, fragment.second);
@@ -788,9 +794,10 @@ void ClockedKernelFusion::planKernel(
     // delayed one may land in any region. A blocking write that may follow
     // the kernel would be overwritten by the NBA but not by the store.
     auto conflicts = [&](const Writer &write) {
+      if (write.deferred)
+        return true;
       if (write.kind == schedule::ComputeEffectKind::NBA)
-        return write.deferred ||
-               meetsPhases(write.function, write.block, edgeKernelPhases);
+        return meetsPhases(write.function, write.block, edgeKernelPhases);
       return mayFollow(write.function, write.block);
     };
     DenseSet<uint64_t> eligible;

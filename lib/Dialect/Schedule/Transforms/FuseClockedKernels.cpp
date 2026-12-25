@@ -956,11 +956,14 @@ void ClockedKernelFusion::collectWriters() {
          fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
       if (effect.getTarget() == schedule::ComputeTargetKind::Local)
         continue;
+      bool deferred =
+          effect.getDeferred() ||
+          effect.getTrigger() == schedule::ComputeTriggerKind::Event;
       std::optional<SmallVector<uint64_t>> roots =
           effectRoots(function, effect);
       if (isWrite(effect.getEffect()) && !roots) {
-        unknownWriters.push_back({function, fragment.getBlock(),
-                                  effect.getEffect(), effect.getDeferred()});
+        unknownWriters.push_back(
+            {function, fragment.getBlock(), effect.getEffect(), deferred});
         continue;
       }
       bool reads = effect.getEffect() == schedule::ComputeEffectKind::Read ||
@@ -973,8 +976,8 @@ void ClockedKernelFusion::collectWriters() {
         if (reads)
           readRoots.insert(root);
         if (isWrite(effect.getEffect()))
-          writers[root].push_back({function, fragment.getBlock(),
-                                   effect.getEffect(), effect.getDeferred()});
+          writers[root].push_back(
+              {function, fragment.getBlock(), effect.getEffect(), deferred});
         if (effect.getEffect() == schedule::ComputeEffectKind::Watch)
           watchers[root].push_back(function);
       }
@@ -1309,6 +1312,11 @@ void ClockedKernelFusion::buildObserverModels() {
 }
 
 void ClockedKernelFusion::findEndingFragments() {
+  design.walk([&](sim::SimObserverBindOp binding) {
+    auto evaluator = symbols->lookup<sim::SimFuncOp>(binding.getEvaluator());
+    conditionEnds |= !evaluator || evaluator.isExternal() ||
+                     EndsSimulationAnalysis::ends(endingSolver, evaluator);
+  });
   for (Attribute attribute : nodes) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
     if (!fragment)

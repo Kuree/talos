@@ -136,6 +136,9 @@ public:
     /// Roots changed by blocking writes and drives or triggered, which wake
     /// waiters in the writer's phase; `anyRoot` when unresolved.
     llvm::SmallVector<uint64_t, 2> wakes;
+    /// The same for what the conditions of the block's waits change, which
+    /// happens at the events of the waits and not when the block runs.
+    llvm::SmallVector<uint64_t, 2> eventWakes;
     /// (destination, source) of the function's proven copies.
     llvm::SmallVector<std::pair<uint64_t, uint64_t>, 1> copies;
   };

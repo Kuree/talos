@@ -808,10 +808,13 @@ ActivationPhaseAnalysis::ActivationPhaseAnalysis(
            kind == schedule::ComputeEffectKind::Trigger)) {
         std::optional<SmallVector<uint64_t>> roots =
             facts.effectRoots(name, effect);
+        auto &wakes = effect.getTrigger() == schedule::ComputeTriggerKind::Event
+                          ? summary.eventWakes
+                          : summary.wakes;
         if (roots)
-          llvm::append_range(summary.wakes, *roots);
+          llvm::append_range(wakes, *roots);
         else
-          summary.wakes.push_back(anyRoot);
+          wakes.push_back(anyRoot);
       }
       if (!isWriteEffect(effect.getEffect()) ||
           effect.getTarget() == schedule::ComputeTargetKind::Local)
@@ -824,9 +827,11 @@ ActivationPhaseAnalysis::ActivationPhaseAnalysis(
                    pair.first;
           }))
         continue;
-      // A delayed update of any kind lands in a later time slot.
+      // A delayed update of any kind lands in a later time slot, and one that
+      // a condition makes happens at the event the condition belongs to.
       auto update = BlockInfo::Update::Same;
-      if (effect.getDeferred())
+      if (effect.getDeferred() ||
+          effect.getTrigger() == schedule::ComputeTriggerKind::Event)
         update = BlockInfo::Update::Any;
       else if (effect.getEffect() == schedule::ComputeEffectKind::NBA)
         update = BlockInfo::Update::AfterNBA;
