@@ -1280,8 +1280,15 @@ talos_rt_status buildDisplay(talos_rt_context *context, std::string &output,
       talos_rt_status status = formatSequence(
           context, output, std::string_view(bytes, static_cast<size_t>(size)),
           items, itemCount, index, environment, timeFormat, error, &warnings);
-      if (status != TALOS_RT_OK)
+      if (status != TALOS_RT_OK) {
+        // The format of $sformat and $sformatf can be a value that the source
+        // text doesn't show (IEEE 1800-2023 21.3.3).
+        constexpr uint64_t shown = 200;
+        error += " in the format string \"";
+        error.append(bytes, static_cast<size_t>(std::min(size, shown)));
+        error += size > shown ? "...\"" : "\"";
         return status;
+      }
       // IEEE 1800-2017 21.2.1: arguments left after a format string are
       // ordinary output-list items and use the task's default radix. A
       // designated $sformat/$sformatf string owns format substitutions, but

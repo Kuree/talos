@@ -987,8 +987,7 @@ static bool formattedOutputMayReadNetStrength(ValueRange items,
       ++itemIndex;
       continue;
     }
-    bool explicitFormat = (flags & (TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT |
-                                    TALOS_RT_OUTPUT_ITEM_FORMAT)) != 0;
+    bool explicitFormat = (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0;
     if (isa<talos::sim::StringType>(item.getType()) && explicitFormat)
       return true;
     if (!isa<talos::sim::BytesType>(item.getType()) ||

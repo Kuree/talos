@@ -819,6 +819,12 @@ captureMetadata(::mlir::OpBuilder &builder, sim::CaptureKind kind,
 /// anything whose width the compiler cannot know.
 ::std::optional<uint64_t> fixedBitStreamWidth(::mlir::Type type);
 
+/// Appends the conversion letter, in lower case, of each format specifier in
+/// `format` that takes an argument (IEEE 1800-2023 21.2.1.1). Returns false
+/// where `format` has an invalid specifier, which ends the walk.
+bool parseOutputConversions(llvm::StringRef format,
+                            llvm::SmallVectorImpl<char> &result);
+
 } // namespace talos::simlowering
 
 #endif // TALOS_LIB_CONVERSION_TALOSTOSIMULATION_DETAIL_H

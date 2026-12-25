@@ -313,8 +313,7 @@ NoBarrierAnalysis::NoBarrierAnalysis(
 // $fwrite and $fdisplay to a file descriptor or a multichannel descriptor only
 // append to that channel's stream at the call (IEEE 1800-2023 21.3.1, 21.3.2),
 // and the evaluator writes them like the runtime display. A string item (IEEE
-// 1800-2023 6.16) is read in place, also as a dynamic format (21.2.1.1): the
-// evaluator formats it with the runtime display's formatter. Keep other
+// 1800-2023 6.16) is read in place. Keep other
 // managed values, literal strength queries and the $monitor/$fmonitor
 // callback, whose output depends on the monitor's state (21.2.3), on the
 // checkpoint route.
@@ -324,23 +323,13 @@ static bool isDirectOutputDisplay(sim::SimDisplayOp display) {
   if (auto function = display->getParentOfType<sim::SimFuncOp>();
       function && sim::has<sim::metadata::PersistentMonitor>(function))
     return false;
-  // A string item carries STRING, and FORMAT when it may act as a format
-  // (LowerUnitDisplaySystemCalls); no other item carries either flag. Such a
-  // format may query a strength (%v) at run time, which only the runtime
-  // display resolves for a net (its handle is no direct output argument).
   constexpr uint32_t allowed =
       TALOS_RT_OUTPUT_ITEM_SIGNED | TALOS_RT_OUTPUT_ITEM_OMITTED |
       TALOS_RT_OUTPUT_ITEM_REAL | TALOS_RT_OUTPUT_ITEM_NET |
-      TALOS_RT_OUTPUT_ITEM_STRING | TALOS_RT_OUTPUT_ITEM_FORMAT;
-  bool dynamicFormat = false, net = false;
-  for (int32_t flags : display.getItemFlags()) {
+      TALOS_RT_OUTPUT_ITEM_STRING;
+  for (int32_t flags : display.getItemFlags())
     if (uint32_t(flags) & ~allowed)
       return false;
-    dynamicFormat |= (uint32_t(flags) & TALOS_RT_OUTPUT_ITEM_FORMAT) != 0;
-    net |= (uint32_t(flags) & TALOS_RT_OUTPUT_ITEM_NET) != 0;
-  }
-  if (dynamicFormat && net)
-    return false;
   for (Value item : display.getItems()) {
     if (isa<sim::BytesType>(item.getType())) {
       auto literal = item.getDefiningOp<sim::SimBytesConstantOp>();

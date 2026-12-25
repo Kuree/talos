@@ -682,6 +682,46 @@ FailureOr<Value> UnitLowering::lowerEnumFormatName(Value receiver,
   return result;
 }
 
+/// The bytes of a string that lowering made from a constant, such as a cast of
+/// a literal or a parameter.
+static std::optional<std::string> getConstantText(Value string) {
+  if (auto literal = string.getDefiningOp<sim::SimStringLiteralOp>())
+    return literal.getValue().str();
+  auto conversion = string.getDefiningOp<sim::SimStringFromPackedOp>();
+  if (!conversion)
+    return std::nullopt;
+  // A packed array, as an untyped parameter with a string is, comes from its
+  // bits.
+  Value input = conversion.getInput();
+  if (auto flatten = input.getDefiningOp<sim::SimPackedFlattenOp>())
+    if (auto aggregate =
+            flatten.getInput().getDefiningOp<sim::SimPackedUnflattenOp>();
+        aggregate && aggregate.getInput().getType() == input.getType())
+      input = aggregate.getInput();
+  // Four-state bits fold to a value and an unknown plane.
+  Attribute constant = foldConstantValue(input);
+  if (auto planes = dyn_cast_or_null<ArrayAttr>(constant)) {
+    auto unknown =
+        planes.size() == 2 ? dyn_cast<IntegerAttr>(planes[1]) : IntegerAttr{};
+    if (!unknown || !unknown.getValue().isZero())
+      return std::nullopt;
+    constant = planes[0];
+  }
+  auto integer = dyn_cast_or_null<IntegerAttr>(constant);
+  if (!integer)
+    return std::nullopt;
+  APInt bits = integer.getValue();
+  // IEEE 1800-2023 6.16: the first character is in the most significant byte,
+  // and a zero byte is no character of a string.
+  std::string text;
+  for (unsigned byte = llvm::divideCeil(bits.getBitWidth(), 8); byte-- != 0;) {
+    unsigned width = std::min(8u, bits.getBitWidth() - 8 * byte);
+    if (uint64_t character = bits.extractBitsAsZExtValue(width, 8 * byte))
+      text.push_back(static_cast<char>(character));
+  }
+  return text;
+}
+
 FailureOr<UnitLowering::LoweredOutputList>
 UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
                                    bool interpretLiteralsAsFormats,
@@ -690,10 +730,12 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
   output.sourceValues.resize(operations.size());
   Type stringType = sim::StringType::get(function.getContext());
   auto getStringLiteral = [&](Operation *child) {
+    // A cast is an expression, also one of a literal.
     Operation *spelling = child;
     while (isa<semantic::SVConversionExpressionOp>(spelling)) {
+      BoolAttr implicit = spelling->getAttrOfType<BoolAttr>("is_implicit");
       SmallVector<Operation *> convertedChildren = getChildren(spelling);
-      if (convertedChildren.size() != 1)
+      if (!implicit || !implicit.getValue() || convertedChildren.size() != 1)
         break;
       spelling = convertedChildren.front();
     }
@@ -703,77 +745,6 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
   // This lets ordinary/default aggregate output keep its old single pattern
   // string, and lets literal %u or %z build only the representation that can
   // actually be selected. A dynamic format conservatively keeps all three.
-  auto parseConversions = [](StringRef format,
-                             SmallVectorImpl<char> &result) -> bool {
-    auto parseUnsigned = [&](size_t &position) -> bool {
-      uint64_t value = 0;
-      size_t start = position;
-      while (position < format.size() &&
-             std::isdigit(static_cast<unsigned char>(format[position]))) {
-        value = value * 10 + static_cast<unsigned>(format[position] - '0');
-        if (value > std::numeric_limits<uint32_t>::max())
-          return false;
-        ++position;
-      }
-      return position != start;
-    };
-    for (size_t position = 0; position < format.size();) {
-      if (format[position++] != '%')
-        continue;
-      if (position < format.size() && format[position] == '%') {
-        ++position;
-        continue;
-      }
-      bool left = false;
-      bool zero = false;
-      while (position < format.size()) {
-        if (format[position] == '-' && !left) {
-          left = true;
-          ++position;
-        } else if (format[position] == '0' && !zero) {
-          zero = true;
-          ++position;
-        } else {
-          break;
-        }
-      }
-      bool width = false;
-      if (position < format.size() &&
-          std::isdigit(static_cast<unsigned char>(format[position]))) {
-        if (!parseUnsigned(position))
-          return false;
-        width = true;
-      }
-      bool precision = false;
-      if (position < format.size() && format[position] == '.') {
-        ++position;
-        precision = true;
-        if (position < format.size() &&
-            std::isdigit(static_cast<unsigned char>(format[position])) &&
-            !parseUnsigned(position))
-          return false;
-      }
-      if (position == format.size())
-        return false;
-      char specifier = format[position++];
-      char spec = static_cast<char>(
-          std::tolower(static_cast<unsigned char>(specifier)));
-      bool integer = spec == 'b' || spec == 'o' || spec == 'd' || spec == 'h' ||
-                     spec == 'x';
-      bool floating = spec == 'e' || spec == 'f' || spec == 'g';
-      bool widthAllowed = integer || floating || spec == 's' || spec == 't';
-      bool nonConsuming = spec == 'm' || spec == 'l';
-      bool recognized = widthAllowed || nonConsuming || spec == 'c' ||
-                        spec == 'v' || spec == 'u' || spec == 'z' ||
-                        spec == 'p';
-      if (!recognized || ((width || left) && !widthAllowed && spec != 'p') ||
-          (precision && !floating))
-        return false;
-      if (!nonConsuming)
-        result.push_back(spec);
-    }
-    return true;
-  };
   SmallVector<char> pendingConversions;
   unsigned pendingConversion = 0;
   bool dynamicFormatOwnsRemainder = false;
@@ -807,7 +778,8 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       if (unconsumed) {
         pendingConversions.clear();
         pendingConversion = 0;
-        (void)parseConversions(literal.getConstantValue(), pendingConversions);
+        (void)parseOutputConversions(literal.getConstantValue(),
+                                     pendingConversions);
       }
       continue;
     }
@@ -844,6 +816,16 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
           format = sim::SimStringFromPackedOp::create(
               builder, getSemanticLocation(child), stringType, *packed);
         }
+      }
+      // IEEE 1800-2023 21.3.3: any expression can be the format. One with a
+      // constant value says, as a literal does, which conversion prints each
+      // argument.
+      if (std::optional<std::string> text = getConstantText(format)) {
+        output.items.push_back(sim::SimBytesConstantOp::create(
+            builder, getSemanticLocation(child), builder.getStringAttr(*text)));
+        output.flags.push_back(TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT);
+        (void)parseOutputConversions(*text, pendingConversions);
+        continue;
       }
       output.items.push_back(format);
       output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING |
@@ -920,17 +902,10 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
         output.flags.push_back(0);
         continue;
       }
+      // IEEE 1800-2023 21.2.1: % specifies a format in a string literal
+      // argument only. The value of a string expression is printed as it is.
       output.items.push_back(*value);
-      // Unconsumed strings in a display output list are format strings just
-      // like literal byte strings. A string consumed by an earlier format
-      // conversion is never inspected by the runtime, so marking every
-      // dynamic string here preserves both cases without statically parsing
-      // a runtime value.
-      output.flags.push_back(
-          TALOS_RT_OUTPUT_ITEM_STRING |
-          (interpretLiteralsAsFormats ? TALOS_RT_OUTPUT_ITEM_FORMAT : 0));
-      if (unconsumed && interpretLiteralsAsFormats)
-        dynamicFormatOwnsRemainder = true;
+      output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
     } else if (isa<sim::UnpackedArrayType>((*value).getType()) &&
                isByteArrayType((*value).getType()) &&
                consumingSpecifier != 'p') {

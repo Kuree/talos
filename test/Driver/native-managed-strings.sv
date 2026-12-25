@@ -64,7 +64,7 @@ module native_managed_strings;
     choice = ambiguous ? text : copy;
     $display("ambiguous-string-len=%0d", choice.len());
     format = "dynamic=%s";
-    $display(format, text);
+    $display("%s", $sformatf(format, text));
 
     numeric = "1_23tail";
     parsed_decimal = numeric.atoi();

@@ -123,7 +123,7 @@ module attributes {
 // CHECK-DAG: %[[EMPTY_LITERAL:.*]] = arith.constant 0 : i8
 // CHECK: %[[DECIMAL:.*]] = simulation.string.output_format {{.*}} radix = <decimal> flags = [0, 1] <{library_cell = "work.swrite_test", scope = "swrite_test"
 // CHECK-NEXT: simulation.ref.store %[[DECIMAL]]
-// CHECK: %[[HEX:.*]] = simulation.string.output_format {{.*}} radix = <hex> flags = [1, 2, 136] <{library_cell = "work.swrite_test", scope = "swrite_test"
+// CHECK: %[[HEX:.*]] = simulation.string.output_format {{.*}} radix = <hex> flags = [1, 2, 8] <{library_cell = "work.swrite_test", scope = "swrite_test"
 // CHECK-NEXT: %[[PACKED:.*]] = simulation.string.to_packed %[[HEX]] : (!simulation.string) -> i128
 // CHECK: %[[BYTES:.*]] = simulation.string.output_format {{.*}} radix = <decimal> flags = [0, 0] <{library_cell = "work.swrite_test", scope = "swrite_test"
 // CHECK: %[[BYTE0:.*]] = simulation.string.getc %[[BYTES]], {{.*}} : (!simulation.string, i64) -> i8

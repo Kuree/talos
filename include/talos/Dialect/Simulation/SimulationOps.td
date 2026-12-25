@@ -4364,7 +4364,7 @@ def SimDisplayOp : SimOp<"display", [
     | 4 | Managed container. |
     | 5 | Designated format for `string.output_format`. |
     | 6 | Managed class handle. |
-    | 7 | Managed string used as an output-list format. |
+    | 7 | Not used. |
     | 8 | Virtual-interface handle. |
     | 9 | Process handle. |
     | 10 | Packed enum value followed by its mnemonic string. |

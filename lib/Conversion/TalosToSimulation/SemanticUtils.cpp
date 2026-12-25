@@ -4172,4 +4172,74 @@ DictionaryAttr captureMetadata(OpBuilder &builder, sim::CaptureKind kind,
   return builder.getDictionaryAttr(values);
 }
 
+bool parseOutputConversions(StringRef format, SmallVectorImpl<char> &result) {
+  auto parseUnsigned = [&](size_t &position) -> bool {
+    uint64_t value = 0;
+    size_t start = position;
+    while (position < format.size() &&
+           std::isdigit(static_cast<unsigned char>(format[position]))) {
+      value = value * 10 + static_cast<unsigned>(format[position] - '0');
+      if (value > std::numeric_limits<uint32_t>::max())
+        return false;
+      ++position;
+    }
+    return position != start;
+  };
+  for (size_t position = 0; position < format.size();) {
+    if (format[position++] != '%')
+      continue;
+    if (position < format.size() && format[position] == '%') {
+      ++position;
+      continue;
+    }
+    bool left = false;
+    bool zero = false;
+    while (position < format.size()) {
+      if (format[position] == '-' && !left) {
+        left = true;
+        ++position;
+      } else if (format[position] == '0' && !zero) {
+        zero = true;
+        ++position;
+      } else {
+        break;
+      }
+    }
+    bool width = false;
+    if (position < format.size() &&
+        std::isdigit(static_cast<unsigned char>(format[position]))) {
+      if (!parseUnsigned(position))
+        return false;
+      width = true;
+    }
+    bool precision = false;
+    if (position < format.size() && format[position] == '.') {
+      ++position;
+      precision = true;
+      if (position < format.size() &&
+          std::isdigit(static_cast<unsigned char>(format[position])) &&
+          !parseUnsigned(position))
+        return false;
+    }
+    if (position == format.size())
+      return false;
+    char specifier = format[position++];
+    char spec =
+        static_cast<char>(std::tolower(static_cast<unsigned char>(specifier)));
+    bool integer =
+        spec == 'b' || spec == 'o' || spec == 'd' || spec == 'h' || spec == 'x';
+    bool floating = spec == 'e' || spec == 'f' || spec == 'g';
+    bool widthAllowed = integer || floating || spec == 's' || spec == 't';
+    bool nonConsuming = spec == 'm' || spec == 'l';
+    bool recognized = widthAllowed || nonConsuming || spec == 'c' ||
+                      spec == 'v' || spec == 'u' || spec == 'z' || spec == 'p';
+    if (!recognized || ((width || left) && !widthAllowed && spec != 'p') ||
+        (precision && !floating))
+      return false;
+    if (!nonConsuming)
+      result.push_back(spec);
+  }
+  return true;
+}
+
 } // namespace talos::simlowering

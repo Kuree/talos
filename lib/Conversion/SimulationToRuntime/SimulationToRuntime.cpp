@@ -197,8 +197,7 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
       arguments.push_back(runtime::RTArgumentManagedStringOp::create(
           rewriter, loc, runtime::ArgumentType::get(rewriter.getContext()),
           converted.front(),
-          (flags & (TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT |
-                    TALOS_RT_OUTPUT_ITEM_FORMAT)) != 0,
+          (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0,
           (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0));
       continue;
     }

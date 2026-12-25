@@ -1332,6 +1332,49 @@ void SemanticInventory::run() {
         }
       };
 
+  // IEEE 1800-2023 21.2.1: % specifies a format in string literal arguments
+  // only. A string parameter that looks like the format of the arguments after
+  // it is printed as it is, and the source says nothing of that.
+  llvm::DenseSet<Location> warnedFormats;
+  auto warnAboutParameterFormats = [&](semantic::SVCallExpressionOp call) {
+    SmallVector<Operation *> arguments = getChildren(call);
+    SmallVector<char> conversions;
+    size_t consumed = 0;
+    for (auto [index, argument] : llvm::enumerate(arguments)) {
+      if (consumed < conversions.size()) {
+        ++consumed;
+        continue;
+      }
+      if (auto literal = dyn_cast<semantic::SVStringLiteralOp>(argument)) {
+        conversions.clear();
+        consumed = 0;
+        (void)parseOutputConversions(literal.getConstantValue(), conversions);
+        continue;
+      }
+      auto type = argument->getAttrOfType<TypeAttr>("semantic_type");
+      auto reference =
+          argument->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      if (index + 1 == arguments.size() || !type || !reference ||
+          !isa<semantic::StringType>(type.getValue()))
+        continue;
+      auto parameter = dyn_cast_or_null<semantic::SVParameterSymbolOp>(
+          validated.symbols.lookup(reference.getLeafReference()));
+      auto value = parameter
+                       ? parameter->getAttrOfType<StringAttr>("constant_value")
+                       : StringAttr{};
+      SmallVector<char> ignored;
+      if (!value)
+        continue;
+      (void)parseOutputConversions(value.getValue(), ignored);
+      Location location = getSemanticLocation(argument);
+      if (!ignored.empty() && warnedFormats.insert(location).second)
+        emitWarning(location)
+            << "'%' in the value of " << parameter.getName().value_or("")
+            << " is printed as it is; only string literals are formats (IEEE "
+               "1800-2023 21.2.1); use $sformatf for a format in a variable";
+    }
+  };
+
   semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
     bool outputCall =
         call.getIsSystemCall() &&
@@ -1350,6 +1393,9 @@ void SemanticInventory::run() {
                    true)
             .Default(false);
     if (outputCall) {
+      if (!call.getCalleeName().starts_with("$sformat") &&
+          call.getCalleeName() != "$psprintf")
+        warnAboutParameterFormats(call);
       // IEEE 1800-2017 21.2.1.7: %p renders a valid enumeration value by
       // its declared mnemonic. Preserve both the packed value and a compact
       // name selection; ordinary numeric conversions continue to use the

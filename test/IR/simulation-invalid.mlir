@@ -170,7 +170,7 @@ module {
       %fd = arith.constant 1 : i32
       %value = arith.constant 0 : i8
       // expected-error @+1 {{packed integer items may only carry the signed flag}}
-      simulation.display %ctx to %fd(%value) newline = false radix = <decimal> flags = [128] : i8
+      simulation.display %ctx to %fd(%value) newline = false radix = <decimal> flags = [8] : i8
       simulation.return
     }
   }

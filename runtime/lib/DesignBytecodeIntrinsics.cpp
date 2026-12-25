@@ -5994,20 +5994,15 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         if (layout.kind != TALOS_RT_DBREG_STRING || layout.size != 8 ||
             (itemFlags != TALOS_RT_OUTPUT_ITEM_STRING &&
              itemFlags != (TALOS_RT_OUTPUT_ITEM_STRING |
-                           TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) &&
-             itemFlags !=
-                 (TALOS_RT_OUTPUT_ITEM_STRING | TALOS_RT_OUTPUT_ITEM_FORMAT)))
+                           TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT)))
           return TALOS_RT_INVALID_BYTECODE;
         arguments.push_back(
             {TALOS_RT_ARG_MANAGED_STRING,
              static_cast<talos_rt_arg_flags>(
-                 ((itemFlags & (TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT |
-                                TALOS_RT_OUTPUT_ITEM_FORMAT))
-                      ? talos_rt_arg_flags{TALOS_RT_ARG_FORMAT_STRING}
-                      : talos_rt_arg_flags{0}) |
-                 ((itemFlags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT)
-                      ? talos_rt_arg_flags{TALOS_RT_ARG_DESIGNATED_FORMAT}
-                      : talos_rt_arg_flags{0})),
+                 (itemFlags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT)
+                     ? TALOS_RT_ARG_FORMAT_STRING |
+                           TALOS_RT_ARG_DESIGNATED_FORMAT
+                     : 0),
              0, frame.data + layout.offset, nullptr});
       } else if ((itemFlags & TALOS_RT_OUTPUT_ITEM_CONTAINER) != 0) {
         if (layout.kind != TALOS_RT_DBREG_MANAGED || layout.size != 8 ||

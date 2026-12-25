@@ -40,7 +40,7 @@ module top;
     $display("effects %v", vi[index(1)].v[index(3)][b][c++]);
     $display("counts %0d %0d", calls, c);
     a = 4999;
-    $display(format, vector[a], i.v[index(3)][0][2], b);
+    $display("%s", $sformatf(format, vector[a], i.v[index(3)][0][2], b));
     $display("counts %0d", calls);
   end
 endmodule
