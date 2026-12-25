@@ -14551,6 +14551,70 @@ TEST(Scheduler, GuardedNBAClaimsPreserveGeneratedLastWriteOrder) {
   talos_rt_v1_context_destroy(context);
 }
 
+// Generated code that the runtime goes on running after the generated schedule
+// was given up still claims a slot of it. The assignment goes to the ordinary
+// queue, in order with the others (IEEE 1800-2023 4.6(b), 10.4.2).
+TEST(Scheduler, GuardedNBAClaimAfterDeoptimizationIsQueuedInOrder) {
+  AOTTestState state;
+  talos_rt_generated_nba_accumulator_256 generated{};
+  const talos_rt_static_nba_root roots[] = {
+      {17, 1, 256, &generated, nullptr, 0},
+  };
+  std::array<uint8_t, 32> valuePlane{};
+  std::array<uint8_t, 32> unknownPlane{};
+  uint32_t specializationFast = 0;
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_NBA |
+               TALOS_RT_NATIVE_SCHEDULE_GUARDED_SPECIALIZATION;
+  plan.state_value = valuePlane.data();
+  plan.state_unknown = unknownPlane.data();
+  plan.state_bit_count = 256;
+  plan.nba_roots = roots;
+  plan.nba_root_count = std::size(roots);
+  plan.nba_commit = aotCommitOneNBARoot;
+  plan.specialization_fast = &specializationFast;
+
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 256;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, valuePlane.data(),
+                                                 unknownPlane.data(), 256),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 256),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  context->nativeScheduleDeoptimized = true;
+
+  auto claim = [&](uint64_t offset, uint64_t width, uint64_t value,
+                   uint64_t unknown) {
+    return talos_rt_v1_static_nba_claim(context, 0, valuePlane.data(),
+                                        unknownPlane.data(), 256, offset, width,
+                                        value, unknown);
+  };
+  const uint8_t ordinary = 0x7f, known = 0;
+  ASSERT_EQ(claim(0, 8, 0x11, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_nba(context, valuePlane.data(),
+                                      unknownPlane.data(), 256,
+                                      talos_rt_v1_native_state_static_handle(1),
+                                      8, 0, &ordinary, &known),
+            TALOS_RT_OK);
+  // The last write of the low bits wins, and its X and Z bits arrive.
+  ASSERT_EQ(claim(0, 4, 0x2, 0x3), TALOS_RT_OK);
+  ASSERT_EQ(claim(200, 8, 0x5a, 0), TALOS_RT_OK);
+  EXPECT_EQ(claim(250, 8, 0, 0), TALOS_RT_LAYOUT_MISMATCH);
+  EXPECT_EQ(generated.valid, 0u);
+  EXPECT_EQ(valuePlane[0], 0u);
+  EXPECT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(valuePlane[0], 0x72u);
+  EXPECT_EQ(unknownPlane[0], 0x03u);
+  EXPECT_EQ(valuePlane[25], 0x5au);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, GeneratedNBA256SnapshotPreservesReactiveCommitRegion) {
   AOTTestState state;
   talos_rt_generated_nba_accumulator_256 generated{};

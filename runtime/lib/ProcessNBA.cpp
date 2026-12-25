@@ -4221,6 +4221,29 @@ extern "C" talos_rt_status talos_rt_v1_static_nba_claim(
     talos_rt_context *context, uint32_t rootIndex, uint8_t *valuePlane,
     uint8_t *unknownPlane, uint64_t planeBitCount, uint64_t rootOffset,
     uint64_t bitWidth, uint64_t value, uint64_t unknown) {
+  // Once the generated schedule is given up nobody commits its slots any more.
+  // The queue of the runtime keeps the order of the assignments (IEEE
+  // 1800-2023 4.6(b), 10.4.2).
+  if (context && context->nativeSchedulePlan &&
+      context->nativeScheduleDeoptimized) {
+    if (rootIndex >= context->nativeScheduleNBARootCount || bitWidth == 0 ||
+        bitWidth > 64)
+      return TALOS_RT_INVALID_ARGUMENT;
+    if (context->schedulerStatus != TALOS_RT_OK)
+      return context->schedulerStatus;
+    const talos_rt_static_nba_root &root =
+        context->nativeScheduleNBARoots[rootIndex];
+    if (rootOffset > root.bit_width || bitWidth > root.bit_width - rootOffset)
+      return TALOS_RT_LAYOUT_MISMATCH;
+    uint64_t rootHandle = talos_rt_stable_handle_encode(
+        TALOS_RT_STABLE_HANDLE_STATIC, root.static_state, 0);
+    return schedulerNBA(
+        context, valuePlane, unknownPlane, planeBitCount,
+        nativeHandleOffset(rootHandle, static_cast<int64_t>(rootOffset)),
+        bitWidth, 0, reinterpret_cast<const uint8_t *>(&value),
+        unknownPlane ? reinterpret_cast<const uint8_t *>(&unknown) : nullptr,
+        NBAPayload::Packed);
+  }
   return stageStaticNBAPacked(context, rootIndex, valuePlane, unknownPlane,
                               planeBitCount, rootOffset, bitWidth, value,
                               unknown, true);
