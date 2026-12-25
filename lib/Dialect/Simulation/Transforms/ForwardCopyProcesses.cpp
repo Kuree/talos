@@ -775,19 +775,14 @@ summarize(sim::SimFuncOp function,
         if (auto literal = item.getDefiningOp<sim::SimBytesConstantOp>())
           strength |= literal.getValue().contains("%v") ||
                       literal.getValue().contains("%V");
-      // Each flag entry consumes one operand, none when omitted, and the
-      // packed value plus the net handle for a net item.
+      // The last operand of a net item is its handle.
       ArrayRef<int32_t> flags = display.getItemFlags();
       unsigned operand = 2; // after context and descriptor
       for (auto [flag, bits] : llvm::enumerate(flags)) {
-        if (bits & TALOS_RT_OUTPUT_ITEM_OMITTED)
+        operand += talos_rt_output_item_operands(bits);
+        if (!(bits & TALOS_RT_OUTPUT_ITEM_NET))
           continue;
-        if (!(bits & TALOS_RT_OUTPUT_ITEM_NET)) {
-          ++operand;
-          continue;
-        }
-        unsigned handle = operand + 1;
-        operand += 2;
+        unsigned handle = operand - 1;
         if (handle >= op->getNumOperands())
           break;
         if (std::optional<Access> target = access(op, op->getOperand(handle))) {

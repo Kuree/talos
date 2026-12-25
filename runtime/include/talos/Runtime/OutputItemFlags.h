@@ -39,4 +39,15 @@ enum {
   TALOS_RT_OUTPUT_ITEM_ALL = (1u << 14) - 1
 };
 
+// How many physical operands the item with these flags has.
+static inline uint32_t
+talos_rt_output_item_operands(talos_rt_output_item_flags flags) {
+  if ((flags & TALOS_RT_OUTPUT_ITEM_OMITTED) != 0)
+    return 0;
+  if ((flags & TALOS_RT_OUTPUT_ITEM_RAW_AGGREGATE) != 0)
+    return 3;
+  return 1 + ((flags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0 ? 1 : 0) +
+         ((flags & TALOS_RT_OUTPUT_ITEM_NET) != 0 ? 1 : 0);
+}
+
 #endif // TALOS_RUNTIME_OUTPUTITEMFLAGS_H

@@ -976,17 +976,14 @@ static bool formattedOutputMayReadNetStrength(ValueRange items,
 
   unsigned itemIndex = 0;
   for (int32_t flags : itemFlags) {
-    if ((flags & TALOS_RT_OUTPUT_ITEM_OMITTED) != 0)
-      continue;
-    if (itemIndex == items.size())
+    unsigned operands = talos_rt_output_item_operands(flags);
+    if (operands > items.size() - itemIndex)
       return true;
-    mlir::Value item = items[itemIndex++];
-    if ((flags & (TALOS_RT_OUTPUT_ITEM_ENUM | TALOS_RT_OUTPUT_ITEM_NET)) != 0) {
-      if (itemIndex == items.size())
-        return true;
-      ++itemIndex;
+    itemIndex += operands;
+    // An item of several operands is no format.
+    if (operands != 1)
       continue;
-    }
+    mlir::Value item = items[itemIndex - 1];
     bool explicitFormat = (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0;
     if (isa<talos::sim::StringType>(item.getType()) && explicitFormat)
       return true;
