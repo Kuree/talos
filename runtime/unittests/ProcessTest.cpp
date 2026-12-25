@@ -9381,21 +9381,25 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_vpi_startup(context, nullptr, 0), TALOS_RT_OK);
 
-  // The generated edge selects bit 3. A frame and an independent dynamic
-  // waiter both need its rising edge. Another continuation is not armed. The
-  // last row describes the wait of the subscriber, which the runtime owns: the
-  // row must not wake it a second time (IEEE 1800-2023 9.4.2).
+  // The generated edge selects bit 3. A frame waits for a change of it, and an
+  // independent dynamic waiter for its rising edge. Another continuation is not
+  // armed. The unranked row describes the wait of the subscriber, which the
+  // runtime owns: the row must not wake it a second time (IEEE
+  // 1800-2023 9.4.2).
   uint64_t ready = 0;
   talos_rt_native_clock_kernel kernel{
       1, TALOS_RT_WAIT_EDGE_BOTH, 3, 1, &ready, 1, 0, nullptr};
   constexpr uint32_t ranked =
       TALOS_RT_FANOUT_RUNTIME | TALOS_RT_FANOUT_RANKED_WAIT;
   const talos_rt_static_fanout_entry rows[] = {
-      {1, 0, 1, TALOS_RT_WAIT_EDGE_BOTH, 0, TALOS_RT_FANOUT_DIRECT, 3, 1, 0, 0},
-      {1, 1, 1, TALOS_RT_WAIT_EDGE_POSEDGE, 1, ranked, 3, 1, 0, 0},
-      {1, 1, 2, TALOS_RT_WAIT_EDGE_POSEDGE, 2, ranked, 3, 1, 0, 0},
+      {1, 1, 1, TALOS_RT_WAIT_EDGE_CHANGE, 1, ranked, 3, 1, 0, 0},
+      {1, 1, 2, TALOS_RT_WAIT_EDGE_CHANGE, 2, ranked, 3, 1, 0, 0},
       {1, 2, 1, TALOS_RT_WAIT_EDGE_POSEDGE, 3, TALOS_RT_FANOUT_RUNTIME, 3, 1, 0,
+       0},
+      {1, 0, 1, TALOS_RT_WAIT_EDGE_BOTH, 0, TALOS_RT_FANOUT_DIRECT, 3, 1, 0,
        0}};
+  const talos_rt_static_fanout_entry undescribed[] = {rows[0], rows[1],
+                                                      rows[3]};
   talos_rt_native_schedule_plan plan{};
   plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
                TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC |
@@ -9410,7 +9414,7 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
   context->nativeScheduleFanoutEntries = rows;
   context->nativeScheduleFanoutEntryCount = std::size(rows);
   context->nativeScheduleIngressMask = TALOS_RT_FANOUT_ROUTE_MASK;
-  context->nativeScheduleRuntimeFanoutIndices = {1, 2, 3};
+  context->nativeScheduleRuntimeFanoutIndices = {0, 1, 2};
   context->nativeScheduleNodes = {{0, 1, UINT32_MAX},
                                   {1, 1, UINT32_MAX},
                                   {1, 2, UINT32_MAX},
@@ -9428,6 +9432,7 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
     process.token = context->scheduledProcesses.size();
     process.suspendKind = TALOS_RT_SUSPEND_EDGE;
   }
+  context->scheduledProcesses[1].suspendKind = TALOS_RT_SUSPEND_CHANGE;
   indexFanoutOwnedWaitsUnlocked(context, &plan, rows, std::size(rows));
   struct {
     talos_rt_wait_record_v1 wait;
@@ -9457,8 +9462,15 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
     // The entry for a clock whose waits all have rows wakes the subscriber too,
     // also if no row describes its wait.
     context->observedWriters.reset();
-    for (size_t rowCount : {4, 3}) {
-      indexFanoutOwnedWaitsUnlocked(context, &plan, rows, rowCount);
+    for (bool described : {true, false}) {
+      SCOPED_TRACE(described);
+      const talos_rt_static_fanout_entry *installed =
+          described ? rows : undescribed;
+      const uint64_t count =
+          described ? std::size(rows) : std::size(undescribed);
+      context->nativeScheduleFanoutEntries = installed;
+      context->nativeScheduleFanoutEntryCount = count;
+      indexFanoutOwnedWaitsUnlocked(context, &plan, installed, count);
       context->nativeScheduleReadyNodes.clear();
       context->scheduledProcesses[1].signalTriggered = false;
       subscriber.signalLatch->triggered = false;
@@ -9467,9 +9479,12 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
       EXPECT_FALSE(context->scheduledProcesses[2].signalTriggered);
       EXPECT_TRUE(subscriber.signalLatch->triggered);
       EXPECT_EQ(ready, 0u);
-      // It waits for the other edge.
+      // The falling edge is a change too, but no rising edge.
+      context->scheduledProcesses[1].signalTriggered = false;
       subscriber.signalLatch->triggered = false;
       talos_rt_v1_scheduler_periodic_routed_transition(context, 1, 3, 1, 0);
+      EXPECT_TRUE(context->scheduledProcesses[1].signalTriggered);
+      EXPECT_FALSE(context->scheduledProcesses[2].signalTriggered);
       EXPECT_FALSE(subscriber.signalLatch->triggered);
     }
     // A subscription that is not an ordinary wait takes the general walk.
@@ -9480,6 +9495,8 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
       EXPECT_TRUE(subscriber.signalLatch->triggered);
       watched.bitWidth = 1;
     }
+    context->nativeScheduleFanoutEntries = rows;
+    context->nativeScheduleFanoutEntryCount = std::size(rows);
     indexFanoutOwnedWaitsUnlocked(context, &plan, rows, std::size(rows));
     // A change that the loop does not publish itself visits every row. The one
     // that only describes a wait wakes nobody.

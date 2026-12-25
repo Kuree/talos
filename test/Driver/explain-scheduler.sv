@@ -9,7 +9,7 @@
 // file name, because the signature of a macOS executable contains it.
 // PLAIN-NOT: remark:
 // PLAIN-NOT: clock loop
-// CHECK: explain-scheduler.sv:[[#@LINE+11]]:{{[0-9]+}}: remark: no fast clock loop for the whole design: initial process in explain_scheduler.dut: waits for a condition, an event with iff or a list with a named event and a signal
+// CHECK: explain-scheduler.sv:[[#@LINE+11]]:{{[0-9]+}}: remark: no fast clock loop for the whole design: initial process in explain_scheduler.dut: waits for a condition, an event with iff or an event list containing a named event
 // CHECK-NOT: remark:
 module waiting(input bit clk, input bit go);
   int seen = 0;
