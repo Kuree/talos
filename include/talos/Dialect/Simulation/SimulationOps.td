@@ -6811,6 +6811,17 @@ def SimRealFromIntegerOp : SimOp<"real.from_integer", [Pure]> {
   let hasFolder = 1;
 }
 
+def SimRealHypotOp : SimOp<"real.hypot", [Pure]> {
+  let summary = "square root of the sum of two squares";
+  let description = [{
+    The C library function `hypot` (IEEE 1800-2023 20.8.2, Table 20-4): the
+    squares cannot overflow or underflow.
+  }];
+  let arguments = (ins F64:$x, F64:$y);
+  let results = (outs F64:$result);
+  let assemblyFormat = "$x `,` $y attr-dict";
+}
+
 def SimRealToIntegerOp : SimOp<"real.to_integer", [Pure]> {
   let summary = "round an IEEE double to a two-state integer";
   let arguments = (ins F64:$input, BoolAttr:$is_signed);

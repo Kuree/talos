@@ -1155,7 +1155,11 @@ enum {
   TALOS_RT_DB_NATIVE_INTERFACE_TASK_CALL = 68,
   // After a synchronous source publication, stop this activation if its
   // application requested $finish/$stop (IEEE 1800-2023 38.4).
-  TALOS_RT_DB_VPI_PUBLICATION_FENCE = 69
+  TALOS_RT_DB_VPI_PUBLICATION_FENCE = 69,
+  // Real math function (IEEE 1800-2023 20.8.2) of source0, and of source1 for
+  // a function with two arguments. Flags select the function; all registers
+  // are REAL64.
+  TALOS_RT_DB_FMATH = 70
 };
 
 // StoreState writes its exact post-resolution transition predicate to the
@@ -1229,6 +1233,32 @@ enum {
   TALOS_RT_DB_FCMP_LE = 3,
   TALOS_RT_DB_FCMP_GT = 4,
   TALOS_RT_DB_FCMP_GE = 5
+};
+
+// Each function is the C library function of the same name.
+typedef uint16_t talos_rt_design_float_math_kind;
+enum {
+  TALOS_RT_DB_FMATH_LOG = 0,
+  TALOS_RT_DB_FMATH_LOG10 = 1,
+  TALOS_RT_DB_FMATH_EXP = 2,
+  TALOS_RT_DB_FMATH_SQRT = 3,
+  TALOS_RT_DB_FMATH_FLOOR = 4,
+  TALOS_RT_DB_FMATH_CEIL = 5,
+  TALOS_RT_DB_FMATH_SIN = 6,
+  TALOS_RT_DB_FMATH_COS = 7,
+  TALOS_RT_DB_FMATH_TAN = 8,
+  TALOS_RT_DB_FMATH_ASIN = 9,
+  TALOS_RT_DB_FMATH_ACOS = 10,
+  TALOS_RT_DB_FMATH_ATAN = 11,
+  TALOS_RT_DB_FMATH_SINH = 12,
+  TALOS_RT_DB_FMATH_COSH = 13,
+  TALOS_RT_DB_FMATH_TANH = 14,
+  TALOS_RT_DB_FMATH_ASINH = 15,
+  TALOS_RT_DB_FMATH_ACOSH = 16,
+  TALOS_RT_DB_FMATH_ATANH = 17,
+  // The functions from here on have two arguments.
+  TALOS_RT_DB_FMATH_ATAN2 = 18,
+  TALOS_RT_DB_FMATH_HYPOT = 19
 };
 
 typedef uint16_t talos_rt_design_override_kind;
@@ -6827,6 +6857,9 @@ talos_rt_status talos_rt_v1_time_format(talos_rt_context *context,
 double talos_rt_v1_time_scan_scale(talos_rt_context *context, double value,
                                    uint64_t time_multiplier,
                                    int32_t time_precision);
+// The real math function `function` (a talos_rt_design_float_math_kind) of
+// `x`, and of `y` for a function with two arguments (IEEE 1800-2023 20.8.2).
+double talos_rt_v1_real_math(uint32_t function, double x, double y);
 talos_rt_status
 talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
                     uint32_t append_newline, talos_rt_radix default_radix,

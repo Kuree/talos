@@ -899,6 +899,7 @@ static_assert(TALOS_RT_DB_BITCAST == 59);
 static_assert(TALOS_RT_DB_POWER == 60);
 static_assert(TALOS_RT_DB_REPLICATE == 61);
 static_assert(TALOS_RT_DB_POPCOUNT == 62);
+static_assert(TALOS_RT_DB_FMATH == 70);
 static_assert(TALOS_RT_FRAGMENT_NATIVE == 0);
 static_assert(TALOS_RT_FRAGMENT_BYTECODE == 1);
 static_assert(TALOS_RT_BC_TYPE_NONE == 0);
@@ -1390,6 +1391,7 @@ ABI_FUNCTION(talos_rt_v1_display,
                                  uint64_t, const talos_rt_format_env_v1 *));
 ABI_FUNCTION(talos_rt_v1_time_scan_scale,
              double (*)(talos_rt_context *, double, uint64_t, int32_t));
+ABI_FUNCTION(talos_rt_v1_real_math, double (*)(uint32_t, double, double));
 ABI_FUNCTION(talos_rt_v1_monitor_register,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint32_t));
 ABI_FUNCTION(talos_rt_v1_monitor_register_logical,

@@ -6,6 +6,7 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
+#include "mlir/Dialect/Math/IR/Math.h"
 #include "mlir/IR/BuiltinTypes.h"
 
 using namespace mlir;
@@ -35,6 +36,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
   bool hasNetDelayEvaluator = false;
   bool hasContinuousUpdate = false;
   bool hasSDFAnnotate = false;
+  bool hasRealMath = false;
   module.walk([&](Operation *op) {
     inheritsHome |= schedule::has<schedule::Field::InheritHome>(op);
     guardedVisibility |=
@@ -46,6 +48,9 @@ void declareNativeRuntimeABI(ModuleOp module) {
     hasContinuousUpdate |= isa<sim::SimContinuousUpdateOp>(op);
     hasNetDelayEvaluator |= isa<sim::SimNetAttachDelayEvaluatorOp>(op);
     hasSDFAnnotate |= isa<sim::SimSDFAnnotateOp>(op);
+    hasRealMath |=
+        isa<math::AsinhOp, math::AcoshOp, math::AtanhOp, sim::SimRealHypotOp>(
+            op);
   });
   if (inheritsHome)
     declareNativeRuntime(module, Entry::NbaCommitRegion);
@@ -53,6 +58,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
     declareNativeRuntime(module, Entry::StaticNbaSpecializationGuardWrite);
   if (hasSDFAnnotate)
     declareNativeRuntime(module, Entry::SDFAnnotate);
+  if (hasRealMath)
+    declareNativeRuntime(module, Entry::RealMath);
   if (hasSDFLog)
     declareNativeRuntime(module, Entry::SDFAnnotationLog);
   if (hasUPFAssertionControl)

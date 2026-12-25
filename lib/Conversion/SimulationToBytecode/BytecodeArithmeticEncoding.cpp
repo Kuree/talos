@@ -4,10 +4,40 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
 
 namespace talos::bytecode {
+
+/// The real math function (IEEE 1800-2023 20.8.2) that `operation` computes.
+static std::optional<uint16_t> getRealMathFunction(Operation *operation) {
+  if (operation->getNumResults() != 1 ||
+      !operation->getResult(0).getType().isF64())
+    return std::nullopt;
+  return llvm::TypeSwitch<Operation *, std::optional<uint16_t>>(operation)
+      .Case([](math::LogOp) { return TALOS_RT_DB_FMATH_LOG; })
+      .Case([](math::Log10Op) { return TALOS_RT_DB_FMATH_LOG10; })
+      .Case([](math::ExpOp) { return TALOS_RT_DB_FMATH_EXP; })
+      .Case([](math::SqrtOp) { return TALOS_RT_DB_FMATH_SQRT; })
+      .Case([](math::FloorOp) { return TALOS_RT_DB_FMATH_FLOOR; })
+      .Case([](math::CeilOp) { return TALOS_RT_DB_FMATH_CEIL; })
+      .Case([](math::SinOp) { return TALOS_RT_DB_FMATH_SIN; })
+      .Case([](math::CosOp) { return TALOS_RT_DB_FMATH_COS; })
+      .Case([](math::TanOp) { return TALOS_RT_DB_FMATH_TAN; })
+      .Case([](math::AsinOp) { return TALOS_RT_DB_FMATH_ASIN; })
+      .Case([](math::AcosOp) { return TALOS_RT_DB_FMATH_ACOS; })
+      .Case([](math::AtanOp) { return TALOS_RT_DB_FMATH_ATAN; })
+      .Case([](math::SinhOp) { return TALOS_RT_DB_FMATH_SINH; })
+      .Case([](math::CoshOp) { return TALOS_RT_DB_FMATH_COSH; })
+      .Case([](math::TanhOp) { return TALOS_RT_DB_FMATH_TANH; })
+      .Case([](math::AsinhOp) { return TALOS_RT_DB_FMATH_ASINH; })
+      .Case([](math::AcoshOp) { return TALOS_RT_DB_FMATH_ACOSH; })
+      .Case([](math::AtanhOp) { return TALOS_RT_DB_FMATH_ATANH; })
+      .Case([](math::Atan2Op) { return TALOS_RT_DB_FMATH_ATAN2; })
+      .Case([](sim::SimRealHypotOp) { return TALOS_RT_DB_FMATH_HYPOT; })
+      .Default([](Operation *) { return std::nullopt; });
+}
 
 std::optional<LogicalResult>
 Encoder::encodeArithmeticOperation(FunctionPlan &plan, Operation *operation) {
@@ -197,6 +227,13 @@ Encoder::encodeArithmeticOperation(FunctionPlan &plan, Operation *operation) {
   }
   if (auto op = dyn_cast<math::PowFOp>(operation))
     return binary(FPow, op.getResult(), op.getLhs(), op.getRhs());
+  if (std::optional<uint16_t> function = getRealMathFunction(operation)) {
+    emit({FMath, *function, reg(plan, operation->getResult(0)),
+          reg(plan, operation->getOperand(0)),
+          operation->getNumOperands() == 2 ? reg(plan, operation->getOperand(1))
+                                           : 0});
+    return success();
+  }
   if (auto op = dyn_cast<math::CtPopOp>(operation)) {
     emit({PopCount, 0, reg(plan, op.getResult()), reg(plan, op.getOperand())});
     return success();

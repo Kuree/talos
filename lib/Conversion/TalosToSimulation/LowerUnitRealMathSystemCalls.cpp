@@ -2,7 +2,6 @@
 
 #include "LowerUnit.h"
 
-#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Math/IR/Math.h"
 
 using namespace mlir;
@@ -22,7 +21,7 @@ UnitLowering::lowerRealMathSystemCall(semantic::SVCallExpressionOp op) {
     return convert(value, *type, true, location);
   };
 
-  // IEEE 1800-2017 Table 20-4 pairs each real math function with the C library
+  // IEEE 1800-2023 Table 20-4 pairs each real math function with the C library
   // function whose behavior it takes. Every one-argument entry has the same
   // shape -- read the argument as a real, apply the operation, hand the result
   // back in the call's own type -- so only the operation differs.
@@ -160,11 +159,8 @@ UnitLowering::lowerRealMathSystemCall(semantic::SVCallExpressionOp op) {
                 getSemanticLocation(children[1]));
     if (failed(realY))
       return failure();
-    Value xSquared = arith::MulFOp::create(builder, location, *realX, *realX);
-    Value ySquared = arith::MulFOp::create(builder, location, *realY, *realY);
-    Value sum = arith::AddFOp::create(builder, location, xSquared, ySquared);
     Value result =
-        math::SqrtOp::create(builder, location, builder.getF64Type(), sum);
+        sim::SimRealHypotOp::create(builder, location, *realX, *realY);
     return convertResult(result);
   }
 

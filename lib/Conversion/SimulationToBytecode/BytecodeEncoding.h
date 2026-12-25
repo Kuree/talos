@@ -488,6 +488,7 @@ enum Opcode : uint16_t {
   FExt = TALOS_RT_DB_FEXT,
   FTrunc = TALOS_RT_DB_FTRUNC,
   FPow = TALOS_RT_DB_FPOW,
+  FMath = TALOS_RT_DB_FMATH,
   VirtualTaskCall = TALOS_RT_DB_VIRTUAL_TASK_CALL,
   FrameRoot = TALOS_RT_DB_FRAME_ROOT,
   InterfaceCall = TALOS_RT_DB_INTERFACE_CALL,

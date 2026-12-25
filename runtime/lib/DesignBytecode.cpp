@@ -2861,6 +2861,54 @@ std::optional<uint64_t> continuationPC(const Image &image,
                                        const Function &function,
                                        uint32_t continuation);
 
+/// A real math function (IEEE 1800-2023 20.8.2).
+static double realMath(talos_rt_design_float_math_kind function, double x,
+                       double y) {
+  switch (function) {
+  case TALOS_RT_DB_FMATH_LOG:
+    return std::log(x);
+  case TALOS_RT_DB_FMATH_LOG10:
+    return std::log10(x);
+  case TALOS_RT_DB_FMATH_EXP:
+    return std::exp(x);
+  case TALOS_RT_DB_FMATH_SQRT:
+    return std::sqrt(x);
+  case TALOS_RT_DB_FMATH_FLOOR:
+    return std::floor(x);
+  case TALOS_RT_DB_FMATH_CEIL:
+    return std::ceil(x);
+  case TALOS_RT_DB_FMATH_SIN:
+    return std::sin(x);
+  case TALOS_RT_DB_FMATH_COS:
+    return std::cos(x);
+  case TALOS_RT_DB_FMATH_TAN:
+    return std::tan(x);
+  case TALOS_RT_DB_FMATH_ASIN:
+    return std::asin(x);
+  case TALOS_RT_DB_FMATH_ACOS:
+    return std::acos(x);
+  case TALOS_RT_DB_FMATH_ATAN:
+    return std::atan(x);
+  case TALOS_RT_DB_FMATH_SINH:
+    return std::sinh(x);
+  case TALOS_RT_DB_FMATH_COSH:
+    return std::cosh(x);
+  case TALOS_RT_DB_FMATH_TANH:
+    return std::tanh(x);
+  case TALOS_RT_DB_FMATH_ASINH:
+    return std::asinh(x);
+  case TALOS_RT_DB_FMATH_ACOSH:
+    return std::acosh(x);
+  case TALOS_RT_DB_FMATH_ATANH:
+    return std::atanh(x);
+  case TALOS_RT_DB_FMATH_ATAN2:
+    return std::atan2(x, y);
+  case TALOS_RT_DB_FMATH_HYPOT:
+    return std::hypot(x, y);
+  }
+  __builtin_unreachable();
+}
+
 /// The context's validated image when `entry` names one of its functions,
 /// without validatedImage's consistency checks: context creation validated
 /// that image against this same, immutable execution descriptor. Otherwise
@@ -3227,6 +3275,13 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       }
       break;
     }
+    case TALOS_RT_DB_FMATH:
+      writeDouble(instruction.destination,
+                  realMath(instruction.flags, readDouble(instruction.source0),
+                           instruction.flags < TALOS_RT_DB_FMATH_ATAN2
+                               ? 0.0
+                               : readDouble(instruction.source1)));
+      break;
     case TALOS_RT_DB_FNEG: {
       Layout destination = layout(instruction.destination);
       if (destination.kind == TALOS_RT_DBREG_REAL32)
@@ -6615,6 +6670,10 @@ talos_rt_status talos_rt_execute_design_export_task(
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_BYTECODE; }
+}
+
+extern "C" double talos_rt_v1_real_math(uint32_t function, double x, double y) {
+  return realMath(static_cast<talos_rt_design_float_math_kind>(function), x, y);
 }
 
 static talos_rt_status executeDesignBytecode(

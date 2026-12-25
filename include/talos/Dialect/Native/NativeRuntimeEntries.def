@@ -1362,6 +1362,10 @@ TALOS_NATIVE_RUNTIME(StringConcatMany, talos_rt_v1_string_concat_many,
                      SIG(I32, Ptr, Ptr, I64, Ptr), EvalInline)
 TALOS_NATIVE_RUNTIME(StringCreate, talos_rt_v1_string_create,
                      SIG(I32, Ptr, Ptr, I64, Ptr), EvalInline)
+TALOS_NATIVE_RUNTIME(RealMath, talos_rt_v1_real_math, SIG(F64, I32, F64, F64),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet | QueueStable | QueueCaptureOnly |
+                         HandoffQuiet)
 TALOS_NATIVE_RUNTIME(StringsCreateAt, talos_rt_v1_strings_create_at,
                      SIG(I32, Ptr, Ptr, I64, Ptr, I64), EvalInline)
 TALOS_NATIVE_RUNTIME(StringFormatInteger, talos_rt_v1_string_format_integer,

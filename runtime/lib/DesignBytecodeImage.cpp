@@ -2215,6 +2215,7 @@ bool validateInitialization(const Image &image, const Function &function,
     case TALOS_RT_DB_FEXT:
     case TALOS_RT_DB_FTRUNC:
     case TALOS_RT_DB_FPOW:
+    case TALOS_RT_DB_FMATH:
       if (!defineDestination())
         return false;
       break;
@@ -2369,6 +2370,11 @@ bool validateInitialization(const Image &image, const Function &function,
     case TALOS_RT_DB_FCOMPARE:
     case TALOS_RT_DB_FPOW:
       valid = sources({instruction.source0, instruction.source1});
+      break;
+    case TALOS_RT_DB_FMATH:
+      valid = sources({instruction.source0}) &&
+              (instruction.flags < TALOS_RT_DB_FMATH_ATAN2 ||
+               sources({instruction.source1}));
       break;
     case TALOS_RT_DB_OVERRIDE_STATE:
       valid = sources({instruction.source0, instruction.source1}) &&
@@ -2684,6 +2690,21 @@ bool validateFunctionCode(const Image &image, uint32_t functionIndex,
         return reject(__LINE__, "invalid instruction encoding or operands",
                       functionIndex, pc, instruction.opcode);
       break;
+    case TALOS_RT_DB_FMATH: {
+      auto real = [&](uint32_t index) {
+        return reg(index) &&
+               layoutAt(image, function, index).kind == TALOS_RT_DBREG_REAL64;
+      };
+      if (instruction.flags > TALOS_RT_DB_FMATH_HYPOT || instruction.source2 ||
+          instruction.auxiliary || instruction.immediate ||
+          !real(instruction.destination) || !real(instruction.source0) ||
+          (instruction.flags < TALOS_RT_DB_FMATH_ATAN2
+               ? instruction.source1 != 0
+               : !real(instruction.source1)))
+        return reject(__LINE__, "invalid instruction encoding or operands",
+                      functionIndex, pc, instruction.opcode);
+      break;
+    }
     case TALOS_RT_DB_FNEG:
       if (instruction.flags || instruction.source1 || instruction.source2 ||
           instruction.auxiliary || instruction.immediate ||

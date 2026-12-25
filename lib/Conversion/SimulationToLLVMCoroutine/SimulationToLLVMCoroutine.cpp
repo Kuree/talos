@@ -54,6 +54,7 @@
 #include "mlir/Conversion/ControlFlowToLLVM/ControlFlowToLLVM.h"
 #include "mlir/Conversion/FuncToLLVM/ConvertFuncToLLVM.h"
 #include "mlir/Conversion/LLVMCommon/LoweringOptions.h"
+#include "mlir/Conversion/LLVMCommon/Pattern.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
 #include "mlir/Conversion/MathToLLVM/MathToLLVM.h"
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
@@ -63,7 +64,6 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/Math/IR/Math.h"
-#include "mlir/Dialect/Math/Transforms/Passes.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -5352,17 +5352,52 @@ static void populateSimulationCoroutineBodyToLLVMPatterns(
   populateFuncToLLVMConversionPatterns(converter, patterns, symbolTables);
 }
 
+namespace {
+/// Calls the runtime for a real math function without an LLVM intrinsic.
+template <typename OpTy>
+class RealMathCallLowering final : public ConvertOpToLLVMPattern<OpTy> {
+public:
+  using ConvertOpToLLVMPattern<OpTy>::ConvertOpToLLVMPattern;
+
+  LogicalResult
+  matchAndRewrite(OpTy op, typename OpTy::Adaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (!op.getType().isF64())
+      return failure();
+    uint32_t function = TALOS_RT_DB_FMATH_HYPOT;
+    if constexpr (std::is_same_v<OpTy, math::AsinhOp>)
+      function = TALOS_RT_DB_FMATH_ASINH;
+    else if constexpr (std::is_same_v<OpTy, math::AcoshOp>)
+      function = TALOS_RT_DB_FMATH_ACOSH;
+    else if constexpr (std::is_same_v<OpTy, math::AtanhOp>)
+      function = TALOS_RT_DB_FMATH_ATANH;
+    ValueRange operands = adaptor.getOperands();
+    Value selector =
+        LLVM::ConstantOp::create(rewriter, op.getLoc(), rewriter.getI32Type(),
+                                 rewriter.getI32IntegerAttr(function));
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        op, TypeRange{rewriter.getF64Type()},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::RealMath),
+        ValueRange{selector, operands.front(), operands.back()});
+    return success();
+  }
+};
+} // namespace
+
 static void populateNativeBodyPatterns(const LLVMTypeConverter &converter,
                                        RewritePatternSet &patterns) {
   populateContextRuntimeToLLVMConversionPattern(patterns, converter);
   arith::populateArithToLLVMConversionPatterns(converter, patterns);
   cf::populateControlFlowToLLVMConversionPatterns(converter, patterns);
   populateMathToLLVMConversionPatterns(converter, patterns);
-  // Every IEEE 1800-2017 Table 20-4 real math function reaches an LLVM
-  // intrinsic through the patterns above except the inverse hyperbolics, which
-  // have none. Name those three so the math dialect's own expansions supply
-  // them, and so the expansions that would displace an intrinsic stay out.
-  math::populateExpansionPatterns(patterns, {"asinh", "acosh", "atanh"});
+  // Every other function of IEEE 1800-2023 Table 20-4 reaches an LLVM
+  // intrinsic through the patterns above. The expansions of the math dialect
+  // for these overflow or lose all digits where the C function does not.
+  patterns.add<RealMathCallLowering<math::AsinhOp>,
+               RealMathCallLowering<math::AcoshOp>,
+               RealMathCallLowering<math::AtanhOp>,
+               RealMathCallLowering<sim::SimRealHypotOp>>(converter);
   populateSCFToControlFlowConversionPatterns(patterns);
 }
 

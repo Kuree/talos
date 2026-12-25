@@ -126,7 +126,6 @@ add_mlir_library(TalosSimulationToLLVMCoroutine
   MLIRLLVMIRTransforms
   MLIRMathDialect
   MLIRMathToLLVM
-  MLIRMathTransforms
   MLIRPass
   MLIRSCFDialect
   MLIRSCFToControlFlow

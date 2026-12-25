@@ -31,10 +31,7 @@
 // CHECK: simulation.display {{.*}}(%[[ATAN2_RESULT]])
 // CHECK: %[[HYPOT_X:.*]] = simulation.real.from_integer
 // CHECK: %[[HYPOT_Y:.*]] = simulation.real.from_integer
-// CHECK: %[[HYPOT_X_SQUARED:.*]] = arith.mulf %[[HYPOT_X]], %[[HYPOT_X]] : f64
-// CHECK: %[[HYPOT_Y_SQUARED:.*]] = arith.mulf %[[HYPOT_Y]], %[[HYPOT_Y]] : f64
-// CHECK: %[[HYPOT_SUM:.*]] = arith.addf %[[HYPOT_X_SQUARED]], %[[HYPOT_Y_SQUARED]] : f64
-// CHECK: %[[HYPOT_RESULT:.*]] = math.sqrt %[[HYPOT_SUM]] : f64
+// CHECK: %[[HYPOT_RESULT:.*]] = simulation.real.hypot %[[HYPOT_X]], %[[HYPOT_Y]]
 // CHECK: simulation.display {{.*}}(%[[HYPOT_RESULT]])
 // IEEE 1800-2017 20.15.1 defines $random as a signed 32-bit integer.
 // CHECK: %[[ITOR_INPUT:.*]] = simulation.random.legacy
