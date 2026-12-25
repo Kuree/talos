@@ -176,6 +176,11 @@ public:
   const llvm::DenseSet<mlir::Operation *> &getRuntimeOwnedFanoutActors() const {
     return runtimeOwnedFanoutActors;
   }
+  /// Initial procedures whose end status() or await() can observe (IEEE
+  /// 1800-2023 9.7). The activation that ends one must run in the runtime.
+  const llvm::DenseSet<mlir::Operation *> &getObservedEndActors() const {
+    return observedEndActors;
+  }
   const llvm::DenseSet<mlir::Operation *> &
   getNegativeTimingFanoutActors() const {
     return negativeTimingFanoutActors;
@@ -201,6 +206,7 @@ private:
   llvm::DenseMap<mlir::Operation *, CheckpointCause> runtimeCheckpointCauses;
   llvm::DenseSet<mlir::Operation *> runtimeOwnedFanoutActors;
   llvm::DenseSet<mlir::Operation *> negativeTimingFanoutActors;
+  llvm::DenseSet<mlir::Operation *> observedEndActors;
 };
 
 } // namespace talos::analysis

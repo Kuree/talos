@@ -1244,7 +1244,11 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       bool evalBody = function != actor;
       if (inlineWordImports && evalBody)
         markInlineWordImports(function);
-      bool runtimeLocal = false;
+      // IEEE 1800-2023 9.7: only the runtime can end a process for status()
+      // and await().
+      bool observedEnd =
+          aotEligibility.getObservedEndActors().contains(actor.getOperation());
+      bool runtimeLocal = observedEnd;
       Operation *runtimeOperation = nullptr;
       SmallVector<sim::SimFuncOp> pending{function};
       llvm::SmallPtrSet<Operation *, 8> visited;
@@ -1567,7 +1571,12 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             if (found != runtimeStateBlockers.end())
               llvm::append_range(blockers, found->second);
           }
-          if (blockers.empty())
+          if (observedEnd)
+            native::reportFallback(module,
+                                   {"checkpoint", "process-end-observed",
+                                    actor.getSymName(), actor.getLoc(),
+                                    std::nullopt, function.getSymName().str()});
+          else if (blockers.empty())
             native::reportFallback(
                 module, {"checkpoint", "runtime-state-access",
                          actor.getSymName(), actor.getLoc(), std::nullopt,
@@ -1583,8 +1592,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           llvm::errs() << "talos eval checkpoint admission: actor="
                        << *aotActorSlotFor(actor)
                        << " function=" << actor.getSymName()
-                       << " body=" << function.getSymName()
-                       << " reason=runtime-state-access";
+                       << " body=" << function.getSymName() << " reason="
+                       << (observedEnd ? "process-end-observed"
+                                       : "runtime-state-access");
           if (runtimeOperation)
             llvm::errs() << " operation=" << runtimeOperation->getName()
                          << " source=" << runtimeOperation->getLoc();

@@ -101,6 +101,13 @@ public:
     llvm::sort(checkpoints);
     for (auto [name, cause] : checkpoints)
       llvm::errs() << "  checkpoint @" << name << " cause=" << cause << "\n";
+    SmallVector<StringRef> observedEnds;
+    for (Operation *operation : analysis.getObservedEndActors())
+      if (auto function = dyn_cast<talos::sim::SimFuncOp>(operation))
+        observedEnds.push_back(function.getSymName());
+    llvm::sort(observedEnds);
+    for (StringRef name : observedEnds)
+      llvm::errs() << "  observed end @" << name << "\n";
     markAllAnalysesPreserved();
   }
 };

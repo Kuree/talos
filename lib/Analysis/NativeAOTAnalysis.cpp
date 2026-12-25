@@ -1735,6 +1735,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
                    sim::SimClassVirtualCallOp, sim::SimClassVirtualTaskCallOp,
                    sim::SimDPICallOp, sim::SimCallOp, sim::SimTaskCallOp,
                    sim::SimClassDirectCallOp, sim::SimProcessCurrentOp,
+                   sim::SimProcessStatusOp, sim::SimSuspendAwaitOp,
                    sim::SimStorageDeclOp, sim::SimPassSwitchDeclOp>(operation);
       });
   DenseMap<StringRef, unsigned> rootSpawnCounts;
@@ -2351,6 +2352,30 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
                    /*includeRoot=*/true, sources);
     excludeSpawnTargets(sources, "subprocess of a process handle source is "
                                  "runtime-owned");
+  }
+  // IEEE 1800-2023 9.7: status() tells whether a process has finished, and
+  // await() returns when it has. Generated code that runs an initial procedure
+  // to its end keeps that fact to itself, so while either is used, a procedure
+  // that can finish and that a handle can name must finish in the runtime.
+  // Processes that join, wait fork and disable fork see are spawned
+  // dynamically and belong to the runtime in any case.
+  if (llvm::any_of(inventory, [](Operation *operation) {
+        return isa<sim::SimProcessStatusOp, sim::SimSuspendAwaitOp>(operation);
+      })) {
+    SmallVector<Operation *> seeds, reachingCalls;
+    for (Operation *current : inventory)
+      if (isa<sim::SimProcessCurrentOp>(current))
+        if (auto function = current->getParentOfType<sim::SimFuncOp>())
+          seeds.push_back(function.getOperation());
+    llvm::SmallDenseSet<Operation *> sources;
+    callerClosure(seeds, sources, reachingCalls, /*includeRoot=*/false);
+    for (sim::SimFuncOp function : functions)
+      if (sources.contains(function.getOperation()) &&
+          function.getEntryKind() == sim::EntryKind::Initial &&
+          llvm::any_of(function.getBody(), [](Block &block) {
+            return isa<sim::SimReturnOp>(block.getTerminator());
+          }))
+        result.observedEndActors.insert(function.getOperation());
   }
   // $exit kills every process of the calling program instance (24.7), so
   // every program-owned actor and what it spawns is runtime-owned.
