@@ -1005,6 +1005,13 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
             succeeded(lowered)
                 ? unit.toPackedScalar(*lowered, getSemanticLocation(weight))
                 : FailureOr<Value>(failure());
+        // The call fails before the solver runs if a weight is x or z.
+        if (succeeded(scalar))
+          if (auto logic = dyn_cast<sim::LogicType>((*scalar).getType()))
+            scalar = sim::SimLogicToBitsOp::create(
+                         builder, location,
+                         builder.getIntegerType(logic.getWidth()), *scalar)
+                         .getResult();
         if (failed(scalar) || !isa<IntegerType>((*scalar).getType())) {
           emitError(getSemanticLocation(weight))
               << "dist weights must be packed integral values";
