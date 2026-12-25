@@ -1300,8 +1300,7 @@ LogicalResult lowerPackedSimulationOperations(
         return WalkResult::interrupt();
       }
       if (!plan->empty()) {
-        std::string name =
-            "__talos_element_pattern_" + std::to_string(create.getTypeId());
+        std::string name = getElementPatternGlobalName(create.getTypeId());
         native::set<native::ContainerPatternPlanGlobal>(
             operation, StringAttr::get(context, name));
         std::string bytes = encodeUnsignedPlan(*plan);
@@ -1395,6 +1394,21 @@ LogicalResult lowerPackedSimulationOperations(
                               create.getTypeId(), create.getTraceOffsets(),
                               create.getTraceKinds())))
         return WalkResult::interrupt();
+      auto reservePattern = [&](Type element,
+                                uint64_t typeID) -> LogicalResult {
+        std::optional<SmallVector<uint64_t>> plan =
+            sim::getFixedArrayPatternPlan(element);
+        if (!plan)
+          return create.emitOpError("container pattern has no stable layout");
+        return plan->empty()
+                   ? success()
+                   : reserveByteGlobal(create.getLoc(),
+                                       getElementPatternGlobalName(typeID),
+                                       encodeUnsignedPlan(*plan));
+      };
+      if (failed(reservePattern(create.getResult().getType().getElementType(),
+                                create.getTypeId())))
+        return WalkResult::interrupt();
       if (create.getKeyKind() != sim::AssocKeyKind::Element)
         return WalkResult::advance();
       // An element key also needs its own descriptor trace and its equality
@@ -1409,7 +1423,8 @@ LogicalResult lowerPackedSimulationOperations(
       }
       if (failed(reserveTrace(create.getLoc(), "__talos_element_trace_",
                               descriptor->typeID, descriptor->traceOffsets,
-                              descriptor->traceKinds)))
+                              descriptor->traceKinds)) ||
+          failed(reservePattern(key, descriptor->typeID)))
         return WalkResult::interrupt();
       return reserve(getAssocKeyPlanGlobalName(descriptor->typeID),
                      encodeUnsignedPlan(*plan));

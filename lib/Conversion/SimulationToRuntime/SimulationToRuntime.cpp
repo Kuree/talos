@@ -215,8 +215,8 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
           (flags & TALOS_RT_OUTPUT_ITEM_PATTERN) != 0));
       continue;
     }
-    if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-            sourceType)) {
+    if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType,
+            sim::BoxType>(sourceType)) {
       if (converted.size() != 1)
         return rewriter.notifyMatchFailure(
             op, "managed container output item did not convert 1:1");

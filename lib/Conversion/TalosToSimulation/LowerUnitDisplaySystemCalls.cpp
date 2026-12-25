@@ -74,6 +74,22 @@ bool needsSourcePattern(Type type) {
   return false;
 }
 
+/// Whether a container of type `type` holds handles that are bare integers to
+/// the runtime, whose null value it cannot tell from 0. The messages of a
+/// mailbox are not part of its handle.
+bool holdsIdentityHandles(Type type) {
+  return type
+      .walk<WalkOrder::PreOrder>([](Type nested) {
+        if (isa<sim::MailboxType>(nested))
+          return WalkResult::skip();
+        return isa<sim::ProcessType, sim::VirtualInterfaceType,
+                   sim::CovergroupHandleType>(nested)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 /// Whether `conversion` can print a value of type `type` as far as that is an
 /// unpacked aggregate: %p prints any, %s an array of characters, and %u and %z
 /// a structure or union (IEEE 1800-2023 21.2.1.1, 21.2.1.6, 21.2.1.7).
@@ -319,7 +335,7 @@ FailureOr<Value> UnitLowering::formatAssignmentPattern(Value value,
       return success();
     }
     if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(type)) {
-      if (needsSourcePattern(source)) {
+      if (needsSourcePattern(source) || holdsIdentityHandles(type)) {
         FailureOr<Value> rendered =
             formatContainerPattern(element, source, enumFormats, location);
         if (failed(rendered))
@@ -407,6 +423,62 @@ FailureOr<Value> UnitLowering::formatAssignmentPattern(Value value,
       items.push_back(element);
       flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING |
                       TALOS_RT_OUTPUT_ITEM_STRING_LITERAL);
+      return success();
+    }
+    if (isa<sim::BoxType>(type)) {
+      // The index of an associative array with a wildcard index type keeps its
+      // own width in an array of one element (IEEE 1800-2023 7.8.1).
+      Value array = sim::SimStringOutputFormatOp::create(
+          builder, location, sim::StringType::get(function.getContext()),
+          function.getBody().front().getArgument(0),
+          ValueRange{sim::SimBytesConstantOp::create(builder, location, "%p"),
+                     element},
+          sim::Radix::Decimal,
+          ArrayRef<int32_t>{TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT,
+                            TALOS_RT_OUTPUT_ITEM_CONTAINER},
+          lexicalScope, StringAttr{}, timeMultiplier,
+          designTimePrecisionExponent());
+      Type i64 = builder.getI64Type();
+      Value two = arith::ConstantOp::create(builder, location, i64,
+                                            builder.getI64IntegerAttr(2));
+      Value size =
+          sim::SimStringLengthOp::create(builder, location, i64, array);
+      Value last = arith::SubIOp::create(builder, location, size, two);
+      appendRendered(sim::SimStringSubstrOp::create(
+          builder, location, array.getType(), array, two, last));
+      return success();
+    }
+    if (isa<sim::CovergroupHandleType>(type)) {
+      Type stringType = sim::StringType::get(function.getContext());
+      Value null = sim::SimCovergroupNullOp::create(builder, location, type);
+      Value isNull = sim::SimCovergroupEqualOp::create(
+          builder, location, builder.getI1Type(), element, null);
+      Value nullText = sim::SimStringLiteralOp::create(builder, location,
+                                                       stringType, "null");
+      Value otherText = sim::SimStringLiteralOp::create(
+          builder, location, stringType, "covergroup");
+      appendRendered(arith::SelectOp::create(builder, location, isNull,
+                                             nullText, otherText));
+      return success();
+    }
+    if (isa<sim::MailboxType, sim::SemaphoreType>(type)) {
+      // These are classes (IEEE 1800-2023 15.3, 15.4), and print as the
+      // runtime prints them in a container.
+      Type stringType = sim::StringType::get(function.getContext());
+      Value null = createNullValue(builder, location, type);
+      Value isNull =
+          isa<sim::MailboxType>(type)
+              ? sim::SimMailboxEqualOp::create(builder, location, element, null)
+                    .getResult()
+              : sim::SimSemaphoreEqualOp::create(builder, location, element,
+                                                 null)
+                    .getResult();
+      Value nullText = sim::SimStringLiteralOp::create(builder, location,
+                                                       stringType, "null");
+      Value otherText = sim::SimStringLiteralOp::create(builder, location,
+                                                        stringType, "<object>");
+      appendRendered(arith::SelectOp::create(builder, location, isNull,
+                                             nullText, otherText));
       return success();
     }
     if (isa<sim::ChandleType, sim::EventType>(type)) {
@@ -947,11 +1019,13 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
                              !sourceAggregate.getIsUnion();
       bool render =
           packedStructure ||
-          isa<sim::StringType, sim::ChandleType, sim::EventType>(
+          isa<sim::StringType, sim::ChandleType, sim::EventType,
+              sim::CovergroupHandleType, sim::MailboxType, sim::SemaphoreType>(
               rendered.getType()) ||
           (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
                rendered.getType()) &&
-           needsSourcePattern(sourceType));
+           (needsSourcePattern(sourceType) ||
+            holdsIdentityHandles(rendered.getType())));
       if (consumingSpecifier == '?' &&
           isa<sim::StringType>(rendered.getType())) {
         // The runtime prints the string itself, or the literal for %p.

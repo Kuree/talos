@@ -4072,11 +4072,8 @@ FailureOr<Value> UnitLowering::convert(Value value, Type targetType,
         describeContainerElement(value.getType(), location);
     if (failed(descriptor))
       return failure();
-    if (sourceSigned) {
-      descriptor->flags |= sim::ElementFlags::Signed;
-      descriptor->typeID = getStableTypeID(
-          value.getType(), static_cast<uint32_t>(descriptor->flags));
-    }
+    // IEEE 1800-2023 7.8.1: a wildcard index is unsigned, so the box does not
+    // record the sign of the index as written.
     Type arrayType =
         sim::DynamicArrayType::get(function.getContext(), value.getType());
     Value one = arith::ConstantIntOp::create(builder, location, 1, 64);

@@ -582,9 +582,31 @@ std::string talos_rt_pattern_integer_text(uint64_t width, bool isSigned,
   return knownDecimal(view);
 }
 
+std::string talos_rt_pattern_real_text(double value) {
+  std::string text;
+  (void)formatFloat(text, value, 'f', FormatOptions{});
+  return text;
+}
+
 namespace {
 
-std::string scalarPattern(const talos_rt_arg_v1 &argument) {
+std::optional<uint32_t>
+realtimeFractionDigits(const talos_rt_format_env_v1 *environment) {
+  if (!environment || environment->time_multiplier == 0)
+    return std::nullopt;
+  uint64_t multiplier = environment->time_multiplier;
+  uint32_t digits = 0;
+  while (multiplier > 1 && multiplier % 10 == 0) {
+    multiplier /= 10;
+    ++digits;
+  }
+  if (multiplier != 1)
+    return std::nullopt;
+  return digits;
+}
+
+std::string scalarPattern(const talos_rt_arg_v1 &argument,
+                          const talos_rt_format_env_v1 *environment) {
   LogicView view;
   if (getLogicView(argument, view))
     return talos_rt_pattern_integer_text(view.width, view.isSigned, view.value,
@@ -596,11 +618,18 @@ std::string scalarPattern(const talos_rt_arg_v1 &argument) {
       size <= std::numeric_limits<size_t>::max())
     return std::string(bytes, static_cast<size_t>(size));
   if (argument.kind == TALOS_RT_ARG_REAL && argument.data) {
-    char buffer[64];
-    int length = std::snprintf(buffer, sizeof(buffer), "%g",
-                               *static_cast<const double *>(argument.data));
-    if (length > 0 && static_cast<size_t>(length) < sizeof(buffer))
-      return std::string(buffer, static_cast<size_t>(length));
+    double real = *static_cast<const double *>(argument.data);
+    if ((argument.flags & TALOS_RT_ARG_REAL_TIME) != 0)
+      if (std::optional<uint32_t> digits =
+              realtimeFractionDigits(environment)) {
+        // %p of $realtime keeps the precision of its unformatted output.
+        FormatOptions options;
+        options.precision = *digits;
+        std::string text;
+        (void)formatFloat(text, real, 'f', options);
+        return text;
+      }
+    return talos_rt_pattern_real_text(real);
   }
   return {};
 }
@@ -1003,7 +1032,7 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
       }
       std::string value;
       talos_rt_status status = talos_rt_container_pattern(
-          container, (argument.flags & TALOS_RT_ARG_SIGNED) != 0, value, 0);
+          container, (argument.flags & TALOS_RT_ARG_SIGNED) != 0, value);
       if (status != TALOS_RT_OK)
         return status;
       return formatStringValue(output, value, options);
@@ -1067,7 +1096,7 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
           literal, std::string_view(bytes, static_cast<size_t>(size)));
       return formatStringValue(output, literal, options);
     }
-    std::string value = scalarPattern(argument);
+    std::string value = scalarPattern(argument, environment);
     if (value.empty() && argument.kind != TALOS_RT_ARG_STRING &&
         argument.kind != TALOS_RT_ARG_MANAGED_STRING)
       return TALOS_RT_ARGUMENT_MISMATCH;
@@ -1273,21 +1302,6 @@ char defaultSpecifier(const talos_rt_arg_v1 &argument, talos_rt_radix radix) {
   default:
     return 0;
   }
-}
-
-std::optional<uint32_t>
-realtimeFractionDigits(const talos_rt_format_env_v1 *environment) {
-  if (!environment || environment->time_multiplier == 0)
-    return std::nullopt;
-  uint64_t multiplier = environment->time_multiplier;
-  uint32_t digits = 0;
-  while (multiplier > 1 && multiplier % 10 == 0) {
-    multiplier /= 10;
-    ++digits;
-  }
-  if (multiplier != 1)
-    return std::nullopt;
-  return digits;
 }
 
 talos_rt_status buildDisplay(talos_rt_context *context, std::string &output,

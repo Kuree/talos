@@ -1393,8 +1393,11 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     return sentinel(1, matchable);
   }
   case TALOS_RT_INTRINSIC_V1_ASSOC_CREATE: {
-    bool elementKey = site.inputCount == 17;
-    if (!elementKey && site.inputCount != 9)
+    // The pattern plans of the elements and of an element key can follow.
+    bool patterns = site.inputCount == 11 || site.inputCount == 19;
+    uint32_t inputCount = site.inputCount - (patterns ? 2 : 0);
+    bool elementKey = inputCount == 17;
+    if (!elementKey && inputCount != 9)
       return TALOS_RT_INVALID_BYTECODE;
     std::array<std::optional<uint64_t>, 14> inputs;
     for (uint32_t index = 0; index != 6; ++index)
@@ -1446,6 +1449,17 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
           static_cast<uint32_t>(*inputs[2]), *inputs[3], *inputs[4], *inputs[5],
           slots.data(), slots.size(), static_cast<uint32_t>(*inputs[6]),
           *inputs[7], &result);
+    }
+    for (uint32_t index = 0; patterns && status == TALOS_RT_OK && index != 2;
+         ++index) {
+      std::optional<ByteSpan> pattern =
+          readByteSpan(image, frame, inputRegister(inputCount + index));
+      if (!pattern || (pattern->size != 0 && index == 1 && !elementKey))
+        return TALOS_RT_INVALID_BYTECODE;
+      if (pattern->size != 0)
+        status = talos_rt_v1_element_type_attach_pattern(
+            lane, *inputs[index == 0 ? 0 : 8],
+            reinterpret_cast<const uint8_t *>(pattern->data), pattern->size);
     }
     return status == TALOS_RT_OK && !writeManaged(outputRegister(0), result)
                ? TALOS_RT_INVALID_BYTECODE

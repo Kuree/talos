@@ -276,7 +276,7 @@ void talos_rt_append_string_literal(std::string &output, std::string_view text);
 // the integral ones print as signed decimals.
 talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
                                            bool signedElements,
-                                           std::string &output, unsigned depth);
+                                           std::string &output);
 
 // Append the characters of a managed dynamic array or queue of 8-bit
 // integral elements, as %s formats an unpacked array of byte (IEEE 1800-2023
@@ -5522,6 +5522,9 @@ TALOS_RT_FEATURE_HELPER talos_rt_status talos_rt_feature_guarded(
 std::string talos_rt_pattern_integer_text(uint64_t width, bool isSigned,
                                           const uint64_t *value,
                                           const uint64_t *unknown);
+
+// The same for a real value: the default %f of $display (21.2.1.1).
+std::string talos_rt_pattern_real_text(double value);
 
 talos_rt_status makeBuffer(std::string_view source, talos_rt_buffer_v1 *output);
 bool validBytes(const void *data, uint64_t size);

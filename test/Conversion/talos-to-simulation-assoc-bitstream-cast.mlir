@@ -182,7 +182,7 @@ module {
 // Wildcard indices lower to a boxed integral key; bit-stream export reuses the
 // runtime's deterministic key ordering and remains one bulk operation.
 // CHECK: simulation.container.create
-// CHECK-SAME: bit_width = 16 : i64{{.*}}element_flags = #simulation.element_flags<signed>
+// CHECK-SAME: bit_width = 16 : i64{{.*}}element_flags = #simulation.element_flags<none>
 // CHECK: simulation.box.pack
 // CHECK: simulation.assoc.create {{.*}}key_kind = #simulation.assoc_key_kind<wildcard>
 // CHECK: simulation.assoc.write

@@ -1950,7 +1950,7 @@ TEST_F(RuntimeTest, FormatsRemainingScalarFormsAndEmptyStrings) {
              {letter.arg(), realArg(real), realArg(real), realArg(real),
               realArg(real), stringArg(pattern), emptyString});
   EXPECT_EQ(status, TALOS_RT_OK);
-  EXPECT_EQ(output, "A|1.2e+01|1.2E+01|12.5|12.5|pattern|[]");
+  EXPECT_EQ(output, "A|1.2e+01|1.2E+01|12.5|12.500000|pattern|[]");
 
   double padded = 3.25;
   auto [paddingStatus, paddingOutput] =

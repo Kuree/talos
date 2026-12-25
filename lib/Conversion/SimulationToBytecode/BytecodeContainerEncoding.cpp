@@ -534,6 +534,26 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
                                                descriptor->traceKinds)),
            emitBytesConstant(plan, planBytes)});
     }
+    // Where %p needs them, the pattern plans of the elements and of an element
+    // key follow; either can be empty.
+    SmallVector<uint8_t> patterns[2];
+    Type patternTypes[2] = {op.getResult().getType().getElementType(),
+                            op.getKeyKind() == sim::AssocKeyKind::Element
+                                ? op.getResult().getType().getKeyType()
+                                : Type{}};
+    for (auto [type, bytes] : llvm::zip_equal(patternTypes, patterns)) {
+      if (!type)
+        continue;
+      std::optional<SmallVector<uint64_t>> pattern =
+          sim::getFixedArrayPatternPlan(type);
+      if (!pattern)
+        return op.emitOpError("container pattern has no stable layout");
+      for (uint64_t word : *pattern)
+        append64(bytes, word);
+    }
+    if (!patterns[0].empty() || !patterns[1].empty())
+      for (ArrayRef<uint8_t> bytes : patterns)
+        inputs.push_back(emitBytesConstant(plan, bytes));
     return emitIntrinsicRegisters(plan, kIntrinsicAssocCreate, inputs,
                                   {reg(plan, op.getResult())});
   }

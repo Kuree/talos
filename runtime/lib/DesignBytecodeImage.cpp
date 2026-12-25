@@ -1568,17 +1568,21 @@ bool validIntrinsic(const Image &image, const Function &function,
            site.outputCount == 2 &&
            (numeric(input(0)) || floating(input(0)) || managed(input(0))) &&
            bytes(input(1)) && string(output(0)) && twoStateBits(output(1), 1);
-  case TALOS_RT_INTRINSIC_V1_ASSOC_CREATE:
+  case TALOS_RT_INTRINSIC_V1_ASSOC_CREATE: {
     // An element-keyed array also carries its key's element descriptor, trace
-    // and equality plan.
-    if (signature.flags != 0 ||
-        (site.inputCount != 9 && site.inputCount != 17) ||
-        site.outputCount != 1 || !managed(output(0)))
+    // and equality plan. The pattern plans of the elements and of the key can
+    // follow.
+    bool patterns = site.inputCount == 11 || site.inputCount == 19;
+    uint32_t inputCount = site.inputCount - (patterns ? 2 : 0);
+    if (signature.flags != 0 || (inputCount != 9 && inputCount != 17) ||
+        site.outputCount != 1 || !managed(output(0)) ||
+        (patterns &&
+         (!bytes(input(inputCount)) || !bytes(input(inputCount + 1)))))
       return false;
     for (uint32_t index = 0; index != 6; ++index)
       if (!twoStateBits(input(index), 64))
         return false;
-    if (site.inputCount == 17) {
+    if (inputCount == 17) {
       for (uint32_t index = 9; index != 15; ++index)
         if (!twoStateBits(input(index), 64))
           return false;
@@ -1587,6 +1591,7 @@ bool validIntrinsic(const Image &image, const Function &function,
     }
     return bytes(input(6)) && twoStateBits(input(7), 64) &&
            twoStateBits(input(8), 64);
+  }
   case TALOS_RT_INTRINSIC_V1_ASSOC_READ:
     return signature.flags == 0 && site.inputCount == 2 &&
            site.outputCount == 1 && managed(input(0)) && assocKey(input(1)) &&

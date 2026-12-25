@@ -6,19 +6,19 @@
 // 21.2.3). A NaN that stays in an aggregate is no change, a new one is; so is
 // another event in it, and a change far inside a long array.
 
-// CHECK: 0 s '{a:0, r:0}
+// CHECK: 0 s '{a:0, r:0.000000}
 // CHECK-NEXT: 1 s '{a:0, r:nan}
 // CHECK-NEXT: 3 s '{a:4, r:nan}
-// CHECK-NEXT: 4 s '{a:4, r:0}
-// CHECK-NEXT: 6 q '{1}
+// CHECK-NEXT: 4 s '{a:4, r:0.000000}
+// CHECK-NEXT: 6 q '{1.000000}
 // CHECK-NEXT: 7 q '{nan}
 // CHECK-NEXT: 9 q '{}
-// CHECK-NEXT: 10 rr '{0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
-// CHECK-NEXT: 11 rr '{0, 0, 0, 0, 0, 0, 0, 0, 0, nan}
-// CHECK-NEXT: 13 rr '{2, 0, 0, 0, 0, 0, 0, 0, 0, nan}
+// CHECK-NEXT: 10 rr '{0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000}
+// CHECK-NEXT: 11 rr '{0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, nan}
+// CHECK-NEXT: 13 rr '{2.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, 0.000000, nan}
 // CHECK-NEXT: 14 t '{a:1}
 // CHECK-NEXT: 15 t '{r:nan}
-// CHECK-NEXT: 17 t '{r:2}
+// CHECK-NEXT: 17 t '{r:2.000000}
 // CHECK-NEXT: 18 es '{a:0, e:event}
 // CHECK-NEXT: 19 es '{a:0, e:event}
 // CHECK-NEXT: 21 es '{a:0, e:null}

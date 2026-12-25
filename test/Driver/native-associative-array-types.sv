@@ -112,8 +112,8 @@ module native_associative_array_types;
   // CHECK-NEXT: int key read=xx exists=0 size=1
   // CHECK-NEXT: bit key read=0 exists=0 size=3
   // CHECK-NEXT: logic='{-2:
-  // CHECK-SAME: real='{"pi":3.25}
-  // CHECK-SAME: short='{1:1.5}
+  // CHECK-SAME: real='{"pi":3.250000}
+  // CHECK-SAME: short='{1:1.500000}
   // CHECK-SAME: string='{1:"hello"}
   // CHECK-NEXT: dynamic='{3:'{
   // CHECK-SAME: copied='{3:'{

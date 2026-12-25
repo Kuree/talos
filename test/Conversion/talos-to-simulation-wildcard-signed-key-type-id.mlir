@@ -1,7 +1,8 @@
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
-// A signed value boxed as a wildcard associative-array key must not reuse the
-// ordinary container descriptor ID for the same lowered storage type.
+// IEEE 1800-2023 7.8.1: an index of a wildcard type is unsigned. The box of a
+// signed one has no signed flag, and so the descriptor and ID of any other
+// container of the same lowered storage type.
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !queue = !talos.queue<!int, 0>
@@ -121,6 +122,9 @@ module {
   }
 }
 
-// CHECK: simulation.container.create {{.*}}element_flags = #simulation.element_flags<none>{{.*}}type_id = [[PLAIN:[0-9]+]] : i64
-// CHECK-NOT: simulation.container.create {{.*}}element_flags = #simulation.element_flags<signed>{{.*}}type_id = [[PLAIN]] : i64
-// CHECK: simulation.container.create {{.*}}element_flags = #simulation.element_flags<signed>
+// CHECK-NOT: element_flags<signed>
+// CHECK: simulation.container.create {{.*}}bit_width = 32 : i64{{.*}}element_flags = #simulation.element_flags<none>{{.*}}type_id = [[PLAIN:[0-9]+]] : i64
+// CHECK-NOT: element_flags<signed>
+// CHECK: simulation.container.create {{.*}}bit_width = 32 : i64{{.*}}container_kind = #simulation.container_kind<dynamic_array>, element_flags = #simulation.element_flags<none>{{.*}}type_id = [[PLAIN]] : i64
+// CHECK-NOT: element_flags<signed>
+// CHECK: simulation.box.pack

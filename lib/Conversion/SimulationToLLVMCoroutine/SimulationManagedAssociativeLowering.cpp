@@ -47,6 +47,10 @@ std::string getArrayUniqueKeyPlanGlobalName(uint64_t typeID) {
   return "__talos_array_unique_key_plan_" + std::to_string(typeID);
 }
 
+std::string getElementPatternGlobalName(uint64_t typeID) {
+  return "__talos_element_pattern_" + std::to_string(typeID);
+}
+
 std::string getAssocKeyPlanGlobalName(uint64_t typeID) {
   return "__talos_assoc_key_plan_" + std::to_string(typeID);
 }
@@ -273,6 +277,38 @@ public:
                              arguments)
             .getResult();
     reportManagedStatus(rewriter, op.getLoc(), context, status);
+    // %p prints elements and element keys that are fixed arrays by the plan of
+    // their type (IEEE 1800-2023 21.2.1.6).
+    auto attachPattern = [&](Type element, uint64_t typeID) -> LogicalResult {
+      std::optional<SmallVector<uint64_t>> plan =
+          sim::getFixedArrayPatternPlan(element);
+      if (!plan)
+        return failure();
+      if (plan->empty())
+        return success();
+      Value pattern = LLVM::AddressOfOp::create(
+          rewriter, op.getLoc(), pointer, getElementPatternGlobalName(typeID));
+      SmallVector<Value> operands{lane, c64(typeID), pattern,
+                                  c64(plan->size() * sizeof(uint64_t))};
+      Value attached =
+          LLVM::CallOp::create(
+              rewriter, op.getLoc(), TypeRange{i32},
+              SymbolRefAttr::get(
+                  rewriter.getContext(),
+                  getNativeRuntimeSymbol(
+                      NativeRuntimeEntry::ElementTypeAttachPattern)),
+              operands)
+              .getResult();
+      reportManagedStatus(rewriter, op.getLoc(), context, attached);
+      return success();
+    };
+    sim::AssocArrayType type = op.getResult().getType();
+    if (failed(attachPattern(type.getElementType(), op.getTypeId())))
+      return failure();
+    if (op.getKeyKind() == sim::AssocKeyKind::Element &&
+        failed(attachPattern(type.getKeyType(),
+                             sim::getStableStorageTypeID(type.getKeyType()))))
+      return failure();
     Value result =
         LLVM::LoadOp::create(rewriter, op.getLoc(), pointer, output, 8);
     rewriter.replaceOp(op, managedObjectHandle(rewriter, op.getLoc(), result));
@@ -577,7 +613,7 @@ public:
           assocKeyFieldGEP(rewriter, op.getLoc(), key, AssocKeyField::String),
           8);
       keyValues.push_back(loaded);
-    } else if (isa<sim::ClassHandleType>(array.getKeyType())) {
+    } else if (isa<sim::ClassHandleType, sim::BoxType>(array.getKeyType())) {
       keyValues.push_back(LLVM::LoadOp::create(
           rewriter, op.getLoc(), i64,
           assocKeyFieldGEP(rewriter, op.getLoc(), key, AssocKeyField::Value),

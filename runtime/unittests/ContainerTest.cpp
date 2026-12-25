@@ -1022,6 +1022,142 @@ TEST_F(ManagedValueTest, FormatsFixedArrayElementsAsNestedPatterns) {
             TALOS_RT_INVALID_ARGUMENT);
 }
 
+// IEEE 1800-2023 21.2.1.6: the elements of a container that are fixed arrays
+// print value by value, whatever the values are, and strings are string
+// literals. That holds for associative arrays and their element keys too.
+TEST_F(ManagedValueTest, FormatsFixedArrayLeavesOfEveryKind) {
+  auto plan = [](uint64_t kind, uint64_t size, uint64_t width) {
+    std::vector<uint64_t> words{TALOS_RT_CONTAINER_PATTERN_PLAN_VERSION,
+                                1,
+                                kind,
+                                0,
+                                size,
+                                width,
+                                2,
+                                size};
+    std::vector<uint8_t> bytes;
+    for (uint64_t word : words)
+      for (unsigned byte = 0; byte != sizeof(word); ++byte)
+        bytes.push_back(static_cast<uint8_t>(word >> (byte * 8)));
+    return bytes;
+  };
+  auto text = [&](talos_rt_object_v1 *container) {
+    talos_rt_arg_v1 argument{TALOS_RT_ARG_MANAGED_CONTAINER, 0, 0, &container,
+                             nullptr};
+    talos_rt_format_env_v1 environment{};
+    environment.time_multiplier = 1;
+    talos_rt_buffer_v1 output{};
+    EXPECT_EQ(talos_rt_v1_format(context, "%p", 2, &argument, 1, &environment,
+                                 &output),
+              TALOS_RT_OK);
+    std::string result(reinterpret_cast<const char *>(output.data),
+                       output.size);
+    talos_rt_v1_buffer_release(&output);
+    return result;
+  };
+  auto printed = [&](uint64_t typeID, uint32_t kind, uint64_t width,
+                     uint32_t slotKind, std::array<uint64_t, 2> value) {
+    std::vector<uint8_t> pattern = plan(kind, 8, width);
+    const talos_rt_element_trace_slot_v1 slots[] = {{0, slotKind, 0},
+                                                    {8, slotKind, 0}};
+    talos_rt_object_v1 *array = nullptr;
+    EXPECT_EQ(talos_rt_v1_container_create_typed_pattern(
+                  lane, TALOS_RT_CONTAINER_DYNAMIC_ARRAY, typeID,
+                  TALOS_RT_ELEMENT_AGGREGATE, 0, 16, 8, 128,
+                  slotKind ? slots : nullptr, slotKind ? 2 : 0, pattern.data(),
+                  pattern.size(), 1, 0, &array),
+              TALOS_RT_OK);
+    if (!array)
+      return std::string();
+    EXPECT_EQ(talos_rt_v1_container_write(lane, array, 0, value.data(), nullptr),
+              TALOS_RT_OK);
+    return text(array);
+  };
+  talos_rt_string_v1 quoted = 0;
+  ASSERT_EQ(talos_rt_v1_string_create(lane, "a\"b", 3, &quoted), TALOS_RT_OK);
+  EXPECT_EQ(printed(1801, TALOS_RT_ELEMENT_STRING, 0,
+                    TALOS_RT_MANAGED_SLOT_STRING, {quoted, 0}),
+            "'{'{\"a\\\"b\", \"\"}}");
+  std::array<uint64_t, 2> reals{};
+  // All digits of the default %f count, or close values look the same.
+  const double numbers[] = {1234567.0, -1234568.5};
+  std::memcpy(reals.data(), numbers, sizeof(numbers));
+  EXPECT_EQ(printed(1802, TALOS_RT_ELEMENT_REAL, 64, 0, reals),
+            "'{'{1234567.000000, -1234568.500000}}");
+  EXPECT_EQ(printed(1803, TALOS_RT_ELEMENT_CLASS_HANDLE, 0,
+                    TALOS_RT_MANAGED_SLOT_CLASS, {0, 0}),
+            "'{'{null, null}}");
+  EXPECT_EQ(printed(1804, TALOS_RT_ELEMENT_CONTAINER_HANDLE, 0,
+                    TALOS_RT_MANAGED_SLOT_CONTAINER, {0, 0}),
+            "'{'{'{}, '{}}}");
+  EXPECT_EQ(printed(1805, TALOS_RT_ELEMENT_EVENT, 0, 0, {UINT64_MAX, 3}),
+            "'{'{null, <event:3>}}");
+
+  talos_rt_object_v1 *keyed = nullptr;
+  ASSERT_EQ(talos_rt_v1_assoc_create_typed(
+                lane, 1806, TALOS_RT_ELEMENT_AGGREGATE, 0, 8, 1, 64, nullptr, 0,
+                TALOS_RT_ASSOC_KEY_UNSIGNED, 32, &keyed),
+            TALOS_RT_OK);
+  std::vector<uint8_t> pattern = plan(TALOS_RT_ELEMENT_BITS, 4, 32);
+  EXPECT_EQ(talos_rt_v1_element_type_attach_pattern(lane, 1807, pattern.data(),
+                                                    pattern.size()),
+            TALOS_RT_INVALID_DESIGN);
+  std::vector<uint8_t> wide = plan(TALOS_RT_ELEMENT_BITS, 8, 64);
+  EXPECT_EQ(talos_rt_v1_element_type_attach_pattern(lane, 1806, wide.data(),
+                                                    wide.size()),
+            TALOS_RT_INVALID_ARGUMENT);
+  for (unsigned repeat = 0; repeat != 2; ++repeat)
+    EXPECT_EQ(talos_rt_v1_element_type_attach_pattern(
+                  lane, 1806, pattern.data(), pattern.size()),
+              TALOS_RT_OK);
+  talos_rt_assoc_key_v1 key{};
+  key.kind = TALOS_RT_ASSOC_KEY_UNSIGNED;
+  key.width = 32;
+  key.value = 7;
+  const uint32_t value[] = {3, 4};
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, keyed, &key, value, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(text(keyed), "'{7:'{3, 4}}");
+}
+
+// The nesting of containers has no limit but the type of the outermost one
+// (IEEE 1800-2023 7.4, 21.2.1.6).
+TEST_F(ManagedValueTest, FormatsDeeplyNestedContainers) {
+  constexpr unsigned depth = 40;
+  talos_rt_object_v1 *nested = nullptr;
+  for (unsigned level = 0; level != depth; ++level) {
+    talos_rt_gc_root_v1 root{};
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &nested), TALOS_RT_OK);
+    talos_rt_object_v1 *outer = nullptr;
+    ASSERT_EQ(talos_rt_v1_container_create_typed(
+                  lane, TALOS_RT_CONTAINER_DYNAMIC_ARRAY, 1810,
+                  TALOS_RT_ELEMENT_CONTAINER_HANDLE, 0, 8, 8, 0, nullptr, 0, 1,
+                  0, &outer),
+              TALOS_RT_OK);
+    talos_rt_managed_word_v1 word = talos_rt_managed_word_from_object(nested);
+    ASSERT_EQ(talos_rt_v1_container_write(lane, outer, 0, &word, nullptr),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
+    nested = outer;
+  }
+  std::string expected;
+  for (unsigned level = 0; level != depth + 1; ++level)
+    expected += "'{";
+  expected.append(depth + 1, '}');
+  talos_rt_arg_v1 argument{TALOS_RT_ARG_MANAGED_CONTAINER, 0, 0, &nested,
+                           nullptr};
+  talos_rt_format_env_v1 environment{};
+  environment.time_multiplier = 1;
+  talos_rt_buffer_v1 output{};
+  ASSERT_EQ(
+      talos_rt_v1_format(context, "%p", 2, &argument, 1, &environment, &output),
+      TALOS_RT_OK);
+  EXPECT_EQ(
+      std::string(reinterpret_cast<const char *>(output.data), output.size),
+      expected);
+  talos_rt_v1_buffer_release(&output);
+}
+
 TEST_F(ManagedValueTest, SeededBoundedRandomIsRepeatableAndBounded) {
   std::vector<uint64_t> first;
   std::vector<uint64_t> second;

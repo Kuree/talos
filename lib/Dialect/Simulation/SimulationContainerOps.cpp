@@ -704,10 +704,20 @@ std::optional<SmallVector<uint64_t>> getFixedArrayPatternPlan(Type type) {
     flags = fourState ? TALOS_RT_ELEMENT_FOUR_STATE : 0;
     valueSize = (*width + 7) / 8;
     bitWidth = *width;
+  } else if (isa<MailboxType, SemaphoreType>(leaf)) {
+    // These are classes (IEEE 1800-2023 15.3, 15.4), not containers.
+    kind = TALOS_RT_ELEMENT_CLASS_HANDLE;
+    valueSize = sizeof(uint64_t);
   } else {
+    std::optional<ElementDescriptor> descriptor = getElementDescriptor(leaf);
     // Other aggregate leaves need richer per-leaf metadata. Keep their
     // established representation until such a complete plan is available.
-    return SmallVector<uint64_t>{};
+    if (!descriptor || descriptor->kind == ElementKind::Aggregate)
+      return SmallVector<uint64_t>{};
+    kind = static_cast<uint32_t>(descriptor->kind);
+    flags = static_cast<uint32_t>(descriptor->flags);
+    valueSize = descriptor->valueSize;
+    bitWidth = descriptor->bitWidth;
   }
 
   SmallVector<uint64_t> plan{TALOS_RT_CONTAINER_PATTERN_PLAN_VERSION,

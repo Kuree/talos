@@ -2284,6 +2284,9 @@ ABI_FUNCTION(talos_rt_v1_element_type_validate,
 ABI_FUNCTION(talos_rt_v1_element_type_register,
              talos_rt_status (*)(talos_rt_context *,
                                  const talos_rt_element_type_v1 *));
+ABI_FUNCTION(talos_rt_v1_element_type_attach_pattern,
+             talos_rt_status (*)(talos_rt_gc_lane_v1 *, uint64_t,
+                                 const uint8_t *, uint64_t));
 ABI_FUNCTION(talos_rt_v1_element_type_define_default,
              talos_rt_status (*)(talos_rt_context *, uint64_t, const uint8_t *,
                                  uint64_t, const uint64_t *, uint64_t));

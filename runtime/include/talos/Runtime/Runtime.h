@@ -3005,6 +3005,14 @@ talos_rt_status talos_rt_v1_element_type_define_default(
 talos_rt_status talos_rt_v1_element_type_define_string_defaults(
     talos_rt_context *context, uint64_t type_id, const uint64_t *table,
     uint64_t words);
+// Give the element type `type_id`, which a container of this context already
+// has, the pattern plan with which %p prints its elements that are fixed arrays
+// (IEEE 1800-2023 21.2.1.6). It is the plan of
+// talos_rt_v1_container_create_typed_pattern, for the values and element keys
+// of an associative array.
+talos_rt_status talos_rt_v1_element_type_attach_pattern(
+    talos_rt_gc_lane_v1 *lane, uint64_t type_id, const uint8_t *pattern,
+    uint64_t pattern_size);
 
 // Register one 64-bit-aligned class managed-word slot in the pointer-free
 // design state. This is used by the bytecode tier; the backing state allocation

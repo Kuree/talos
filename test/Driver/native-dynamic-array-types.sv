@@ -34,7 +34,7 @@ module native_dynamic_array_types;
   // would unformatted", which 21.2.1 makes the default decimal format of
   // $display; an element with only some bits unknown reports X, as %d does.
   // CHECK: strings='{"a", "b", "b"} unique='{"b", "a"}
-  // CHECK-NEXT: reals='{1, 1, 2, 3} min='{1}
+  // CHECK-NEXT: reals='{1.000000, 1.000000, 2.000000, 3.000000} min='{1.000000}
   // CHECK-NEXT: logics='{3, X, 2} unique='{3, X, 2}
   // CHECK-NEXT: equality unknown=1 case=1 mismatch=0
 endmodule

@@ -506,6 +506,9 @@ mlir::Value makeNativeAssocKey(mlir::OpBuilder &builder,
 /// The byte global holding the equality plan of element key type `typeID`.
 std::string getArrayUniqueKeyPlanGlobalName(uint64_t typeID);
 std::string getAssocKeyPlanGlobalName(uint64_t typeID);
+/// The byte global with the plan by which %p prints elements of the fixed array
+/// type `typeID`.
+std::string getElementPatternGlobalName(uint64_t typeID);
 mlir::Value zeroNativeValue(mlir::OpBuilder &builder, mlir::Location location,
                             mlir::Type type);
 

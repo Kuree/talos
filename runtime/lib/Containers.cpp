@@ -4851,14 +4851,9 @@ void talos_rt_append_string_literal(std::string &output,
 
 talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
                                            bool signedElements,
-                                           std::string &output,
-                                           unsigned depth) {
+                                           std::string &output) {
   if (!container) {
     output += "'{}";
-    return TALOS_RT_OK;
-  }
-  if (depth >= 32) {
-    output += "<recursive-container>";
     return TALOS_RT_OK;
   }
   ContainerHeader snapshot;
@@ -4911,6 +4906,86 @@ talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
     return TALOS_RT_OK;
   };
 
+  // Appends one value: an element, or a leaf of an element that is a fixed
+  // array.
+  auto appendValue = [&](uint32_t kind, uint32_t flags, uint64_t bitWidth,
+                         size_t size, const uint8_t *data,
+                         const uint8_t *unknownData) -> talos_rt_status {
+    switch (kind) {
+    case TALOS_RT_ELEMENT_BITS:
+    case TALOS_RT_ELEMENT_LOGIC:
+      // An element reads the same as any other singular value in a pattern.
+      std::fill(valueWords.begin(), valueWords.end(), 0);
+      std::fill(unknownWords.begin(), unknownWords.end(), 0);
+      std::memcpy(valueWords.data(), data, size);
+      if (unknownData)
+        std::memcpy(unknownWords.data(), unknownData, size);
+      output += talos_rt_pattern_integer_text(
+          bitWidth, signedElements || (flags & TALOS_RT_ELEMENT_SIGNED) != 0,
+          valueWords.data(),
+          unknownWords.empty() ? nullptr : unknownWords.data());
+      return TALOS_RT_OK;
+    case TALOS_RT_ELEMENT_REAL: {
+      double real = 0.0;
+      if (size == sizeof(double))
+        std::memcpy(&real, data, sizeof(real));
+      else if (size == sizeof(float)) {
+        float shortReal = 0.0f;
+        std::memcpy(&shortReal, data, sizeof(shortReal));
+        real = shortReal;
+      } else {
+        return TALOS_RT_INVALID_DESIGN;
+      }
+      output += talos_rt_pattern_real_text(real);
+      return TALOS_RT_OK;
+    }
+    case TALOS_RT_ELEMENT_STRING: {
+      talos_rt_string_v1 string = 0;
+      if (size != sizeof(string))
+        return TALOS_RT_INVALID_DESIGN;
+      std::memcpy(&string, data, sizeof(string));
+      return appendString(string);
+    }
+    case TALOS_RT_ELEMENT_CLASS_HANDLE: {
+      talos_rt_managed_word_v1 word = 0;
+      if (size != sizeof(word))
+        return TALOS_RT_INVALID_DESIGN;
+      std::memcpy(&word, data, sizeof(word));
+      talos_rt_object_v1 *object = talos_rt_object_from_managed_word(word);
+      if (word != talos_rt_managed_word_from_object(object))
+        return TALOS_RT_INVALID_HANDLE;
+      output += object ? "<object>" : "null";
+      return TALOS_RT_OK;
+    }
+    case TALOS_RT_ELEMENT_CONTAINER_HANDLE: {
+      talos_rt_managed_word_v1 word = 0;
+      if (size != sizeof(word))
+        return TALOS_RT_INVALID_DESIGN;
+      std::memcpy(&word, data, sizeof(word));
+      talos_rt_object_v1 *nested = talos_rt_object_from_managed_word(word);
+      if (word != talos_rt_managed_word_from_object(nested))
+        return TALOS_RT_INVALID_HANDLE;
+      return talos_rt_container_pattern(nested, signedElements, output);
+    }
+    case TALOS_RT_ELEMENT_EVENT: {
+      uint64_t event = UINT64_MAX;
+      if (size != sizeof(event))
+        return TALOS_RT_INVALID_DESIGN;
+      std::memcpy(&event, data, sizeof(event));
+      if (event == UINT64_MAX)
+        output += "null";
+      else {
+        output += "<event:";
+        output += std::to_string(event);
+        output.push_back('>');
+      }
+      return TALOS_RT_OK;
+    }
+    default:
+      return TALOS_RT_INVALID_DESIGN;
+    }
+  };
+
   auto appendFixedArrayPattern = [&]() -> talos_rt_status {
     if (!aggregatePattern)
       return TALOS_RT_INVALID_DESIGN;
@@ -4958,16 +5033,14 @@ talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
         }
         continue;
       }
-      std::fill(valueWords.begin(), valueWords.end(), 0);
-      std::fill(unknownWords.begin(), unknownWords.end(), 0);
-      std::memcpy(valueWords.data(), value.data() + offset, leafSize);
-      if ((leafFlags & TALOS_RT_ELEMENT_FOUR_STATE) != 0)
-        std::memcpy(unknownWords.data(), unknown.data() + offset, leafSize);
-      output += talos_rt_pattern_integer_text(
-          leafWidth,
-          signedElements || (leafFlags & TALOS_RT_ELEMENT_SIGNED) != 0,
-          valueWords.data(),
-          unknownWords.empty() ? nullptr : unknownWords.data());
+      talos_rt_status leafStatus = appendValue(
+          static_cast<uint32_t>(plan[2]), static_cast<uint32_t>(leafFlags),
+          leafWidth, leafSize, value.data() + offset,
+          (leafFlags & TALOS_RT_ELEMENT_FOUR_STATE) != 0
+              ? unknown.data() + offset
+              : nullptr);
+      if (leafStatus != TALOS_RT_OK)
+        return leafStatus;
     }
     return TALOS_RT_OK;
   };
@@ -5080,12 +5153,14 @@ talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
           if (keyStatus != TALOS_RT_OK)
             return keyStatus;
         } else if (snapshot.keyKind == TALOS_RT_ASSOC_KEY_CLASS) {
-          output += std::to_string(slot->integral);
+          // IEEE 1800-2023 7.8.3, 21.2.1.6: an index can be null.
+          output +=
+              slot->integral == 0 ? "null" : std::to_string(slot->integral);
         } else if (snapshot.keyKind == TALOS_RT_ASSOC_KEY_ELEMENT) {
           // A stored element key is a one-element array; print its element.
           std::string key;
           talos_rt_status keyStatus =
-              talos_rt_container_pattern(slot->object, false, key, depth + 1);
+              talos_rt_container_pattern(slot->object, false, key);
           if (keyStatus != TALOS_RT_OK)
             return keyStatus;
           if (key.size() < 3 || key.compare(0, 2, "'{") != 0 ||
@@ -5136,106 +5211,33 @@ talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
     }
     if (status != TALOS_RT_OK)
       return status;
-    switch (snapshot.element->kind) {
-    case TALOS_RT_ELEMENT_BITS:
-    case TALOS_RT_ELEMENT_LOGIC:
-      // An element reads the same as any other singular value in a pattern.
-      std::fill(valueWords.begin(), valueWords.end(), 0);
-      std::fill(unknownWords.begin(), unknownWords.end(), 0);
-      std::memcpy(valueWords.data(), value.data(), valueSize);
-      if (!unknownWords.empty())
-        std::memcpy(unknownWords.data(), unknown.data(), valueSize);
-      output += talos_rt_pattern_integer_text(
-          snapshot.element->bit_width,
-          signedElements ||
-              (snapshot.element->flags & TALOS_RT_ELEMENT_SIGNED) != 0,
-          valueWords.data(),
-          unknownWords.empty() ? nullptr : unknownWords.data());
-      break;
-    case TALOS_RT_ELEMENT_REAL: {
-      double real = 0.0;
-      if (valueSize == sizeof(double))
-        std::memcpy(&real, value.data(), sizeof(real));
-      else if (valueSize == sizeof(float)) {
-        float shortReal = 0.0f;
-        std::memcpy(&shortReal, value.data(), sizeof(shortReal));
-        real = shortReal;
-      } else {
-        return TALOS_RT_INVALID_DESIGN;
-      }
-      char buffer[64];
-      int length = std::snprintf(buffer, sizeof(buffer), "%g", real);
-      if (length <= 0 || static_cast<size_t>(length) >= sizeof(buffer))
-        return TALOS_RT_OUT_OF_RESOURCES;
-      output.append(buffer, static_cast<size_t>(length));
-      break;
-    }
-    case TALOS_RT_ELEMENT_STRING: {
-      talos_rt_string_v1 string = 0;
-      if (valueSize != sizeof(string))
-        return TALOS_RT_INVALID_DESIGN;
-      std::memcpy(&string, value.data(), sizeof(string));
-      status = appendString(string);
+    if (snapshot.element->kind != TALOS_RT_ELEMENT_AGGREGATE) {
+      // A mailbox or semaphore is a class (IEEE 1800-2023 15.3, 15.4), whose
+      // null handle is no empty container.
+      const talos_rt_trace_layout_v1 *trace = snapshot.element->trace;
+      bool builtinClass =
+          snapshot.element->kind == TALOS_RT_ELEMENT_CONTAINER_HANDLE &&
+          trace && trace->entry_count == 1 &&
+          (trace->entries[0].slot_kind == TALOS_RT_MANAGED_SLOT_MAILBOX ||
+           trace->entries[0].slot_kind == TALOS_RT_MANAGED_SLOT_SEMAPHORE);
+      status = appendValue(
+          builtinClass ? TALOS_RT_ELEMENT_CLASS_HANDLE : snapshot.element->kind,
+          snapshot.element->flags, snapshot.element->bit_width, valueSize,
+          value.data(), unknown.empty() ? nullptr : unknown.data());
       if (status != TALOS_RT_OK)
         return status;
-      break;
-    }
-    case TALOS_RT_ELEMENT_CLASS_HANDLE: {
-      talos_rt_managed_word_v1 word = 0;
-      if (valueSize != sizeof(word))
-        return TALOS_RT_INVALID_DESIGN;
-      std::memcpy(&word, value.data(), sizeof(word));
-      talos_rt_object_v1 *object = talos_rt_object_from_managed_word(word);
-      if (word != talos_rt_managed_word_from_object(object))
-        return TALOS_RT_INVALID_HANDLE;
-      output += object ? "<object>" : "null";
-      break;
-    }
-    case TALOS_RT_ELEMENT_CONTAINER_HANDLE: {
-      talos_rt_managed_word_v1 word = 0;
-      if (valueSize != sizeof(word))
-        return TALOS_RT_INVALID_DESIGN;
-      std::memcpy(&word, value.data(), sizeof(word));
-      talos_rt_object_v1 *nested = talos_rt_object_from_managed_word(word);
-      if (word != talos_rt_managed_word_from_object(nested))
-        return TALOS_RT_INVALID_HANDLE;
-      status =
-          talos_rt_container_pattern(nested, signedElements, output, depth + 1);
+    } else if (aggregatePattern) {
+      status = appendFixedArrayPattern();
       if (status != TALOS_RT_OK)
         return status;
-      break;
-    }
-    case TALOS_RT_ELEMENT_EVENT: {
-      uint64_t event = UINT64_MAX;
-      if (valueSize != sizeof(event))
-        return TALOS_RT_INVALID_DESIGN;
-      std::memcpy(&event, value.data(), sizeof(event));
-      if (event == UINT64_MAX)
-        output += "null";
-      else {
-        output += "<event:";
-        output += std::to_string(event);
-        output.push_back('>');
+    } else {
+      output += "'h";
+      for (size_t position = value.size(); position != 0; --position) {
+        static constexpr char digits[] = "0123456789abcdef";
+        uint8_t byte = value[position - 1];
+        output.push_back(digits[byte >> 4]);
+        output.push_back(digits[byte & 15]);
       }
-      break;
-    }
-    case TALOS_RT_ELEMENT_AGGREGATE:
-      if (aggregatePattern) {
-        status = appendFixedArrayPattern();
-        if (status != TALOS_RT_OK)
-          return status;
-      } else {
-        output += "'h";
-        for (size_t position = value.size(); position != 0; --position) {
-          static constexpr char digits[] = "0123456789abcdef";
-          uint8_t byte = value[position - 1];
-          output.push_back(digits[byte >> 4]);
-          output.push_back(digits[byte & 15]);
-        }
-      }
-      break;
-    default:
-      return TALOS_RT_INVALID_DESIGN;
     }
   }
   output.push_back('}');
@@ -5331,17 +5333,34 @@ static bool validateContainerPatternPlan(uint32_t elementKind,
   uint64_t leafFlags = readContainerPatternWord(bytes, 3);
   uint64_t leafSize = readContainerPatternWord(bytes, 4);
   uint64_t leafWidth = readContainerPatternWord(bytes, 5);
-  if ((leafKind != TALOS_RT_ELEMENT_BITS &&
-       leafKind != TALOS_RT_ELEMENT_LOGIC) ||
-      (leafFlags & ~(TALOS_RT_ELEMENT_FOUR_STATE | TALOS_RT_ELEMENT_SIGNED)) !=
-          0 ||
-      leafSize == 0 || leafWidth == 0 || leafSize > UINT64_MAX / 8 ||
-      leafWidth > leafSize * 8 ||
-      ((leafKind == TALOS_RT_ELEMENT_LOGIC) !=
-       ((leafFlags & TALOS_RT_ELEMENT_FOUR_STATE) != 0)) ||
-      (((leafFlags & TALOS_RT_ELEMENT_FOUR_STATE) != 0) !=
-       ((elementFlags & TALOS_RT_ELEMENT_FOUR_STATE) != 0)))
+  switch (leafKind) {
+  case TALOS_RT_ELEMENT_BITS:
+  case TALOS_RT_ELEMENT_LOGIC:
+    if ((leafFlags &
+         ~(TALOS_RT_ELEMENT_FOUR_STATE | TALOS_RT_ELEMENT_SIGNED)) != 0 ||
+        leafSize == 0 || leafWidth == 0 || leafSize > UINT64_MAX / 8 ||
+        leafWidth > leafSize * 8 ||
+        ((leafKind == TALOS_RT_ELEMENT_LOGIC) !=
+         ((leafFlags & TALOS_RT_ELEMENT_FOUR_STATE) != 0)) ||
+        (((leafFlags & TALOS_RT_ELEMENT_FOUR_STATE) != 0) !=
+         ((elementFlags & TALOS_RT_ELEMENT_FOUR_STATE) != 0)))
+      return false;
+    break;
+  case TALOS_RT_ELEMENT_REAL:
+    if (leafFlags != 0 ||
+        (leafSize != sizeof(float) && leafSize != sizeof(double)))
+      return false;
+    break;
+  case TALOS_RT_ELEMENT_STRING:
+  case TALOS_RT_ELEMENT_CLASS_HANDLE:
+  case TALOS_RT_ELEMENT_CONTAINER_HANDLE:
+  case TALOS_RT_ELEMENT_EVENT:
+    if (leafFlags != 0 || leafSize != sizeof(uint64_t))
+      return false;
+    break;
+  default:
     return false;
+  }
   uint64_t span = leafSize;
   for (uint64_t dimension = dimensionCount; dimension != 0; --dimension) {
     uint64_t index =
@@ -5377,6 +5396,27 @@ elementHandleSlotKind(uint32_t elementKind,
   if (elementKind == TALOS_RT_ELEMENT_CONTAINER_HANDLE)
     return TALOS_RT_MANAGED_SLOT_CONTAINER;
   return 0;
+}
+
+static std::shared_ptr<const std::vector<uint64_t>>
+decodePattern(const uint8_t *bytes, uint64_t byteCount) {
+  auto decoded =
+      std::make_shared<std::vector<uint64_t>>(byteCount / sizeof(uint64_t));
+  for (uint64_t word = 0; word != decoded->size(); ++word)
+    (*decoded)[word] = readContainerPatternWord(bytes, word);
+  return decoded;
+}
+
+/// Whether `owned` has the pattern plan `bytes`.
+static bool samePattern(const OwnedElementTypeDescriptor &owned,
+                        const uint8_t *bytes, uint64_t byteCount) {
+  uint64_t wordCount = byteCount / sizeof(uint64_t);
+  if (!owned.pattern || owned.pattern->size() != wordCount)
+    return false;
+  for (uint64_t word = 0; word != wordCount; ++word)
+    if ((*owned.pattern)[word] != readContainerPatternWord(bytes, word))
+      return false;
+  return true;
 }
 
 // Whether an interned descriptor is exactly the one this request would build:
@@ -5420,15 +5460,34 @@ static bool internedElementMatches(
         return false;
     }
   }
-  if (patternByteCount == 0)
-    return true;
-  uint64_t patternWordCount = patternByteCount / sizeof(uint64_t);
-  if (!owned.pattern || owned.pattern->size() != patternWordCount)
-    return false;
-  for (uint64_t word = 0; word != patternWordCount; ++word)
-    if ((*owned.pattern)[word] != readContainerPatternWord(patternBytes, word))
-      return false;
-  return true;
+  return patternByteCount == 0 ||
+         samePattern(owned, patternBytes, patternByteCount);
+}
+
+extern "C" talos_rt_status talos_rt_v1_element_type_attach_pattern(
+    talos_rt_gc_lane_v1 *lane, uint64_t typeID, const uint8_t *patternBytes,
+    uint64_t patternByteCount) {
+  if (!lane || !patternBytes || patternByteCount == 0)
+    return TALOS_RT_INVALID_ARGUMENT;
+  talos_rt_context *context = talos_rt_managed_lane_context(lane);
+  TALOS_RT_TRY {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto found = context->managedOwnedElementTypes.find(typeID);
+    if (found == context->managedOwnedElementTypes.end())
+      return TALOS_RT_INVALID_DESIGN;
+    OwnedElementTypeDescriptor &owned = *found->second;
+    if (owned.pattern)
+      return samePattern(owned, patternBytes, patternByteCount)
+                 ? TALOS_RT_OK
+                 : TALOS_RT_INVALID_DESIGN;
+    if (!validateContainerPatternPlan(
+            owned.descriptor.kind, owned.descriptor.flags,
+            owned.descriptor.value_size, patternBytes, patternByteCount))
+      return TALOS_RT_INVALID_ARGUMENT;
+    owned.pattern = decodePattern(patternBytes, patternByteCount);
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
 }
 
 static talos_rt_status internElementType(
@@ -5516,14 +5575,6 @@ static talos_rt_status internElementType(
   if (talos_rt_v1_element_type_validate(&owned->descriptor) != TALOS_RT_OK)
     return TALOS_RT_INVALID_ARGUMENT;
 
-  uint64_t patternWordCount = patternByteCount / sizeof(uint64_t);
-  auto decodePattern = [&]() {
-    auto decoded = std::make_shared<std::vector<uint64_t>>(patternWordCount);
-    for (uint64_t word = 0; word != patternWordCount; ++word)
-      (*decoded)[word] = readContainerPatternWord(patternBytes, word);
-    return std::shared_ptr<const std::vector<uint64_t>>(std::move(decoded));
-  };
-
   const talos_rt_element_type_v1 *element = nullptr;
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
@@ -5551,20 +5602,16 @@ static talos_rt_status internElementType(
         if (existing == context->managedOwnedElementTypes.end())
           return TALOS_RT_INVALID_DESIGN;
         if (!existing->second->pattern)
-          existing->second->pattern = decodePattern();
-        else {
-          if (existing->second->pattern->size() != patternWordCount)
-            return TALOS_RT_INVALID_DESIGN;
-          for (uint64_t word = 0; word != patternWordCount; ++word)
-            if ((*existing->second->pattern)[word] !=
-                readContainerPatternWord(patternBytes, word))
-              return TALOS_RT_INVALID_DESIGN;
-        }
+          existing->second->pattern =
+              decodePattern(patternBytes, patternByteCount);
+        else if (!samePattern(*existing->second, patternBytes,
+                              patternByteCount))
+          return TALOS_RT_INVALID_DESIGN;
       }
       element = found->second;
     } else {
       if (patternByteCount != 0)
-        owned->pattern = decodePattern();
+        owned->pattern = decodePattern(patternBytes, patternByteCount);
       auto [stored, inserted] = context->managedOwnedElementTypes.try_emplace(
           typeID, std::move(owned));
       if (!inserted)

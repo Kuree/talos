@@ -1288,7 +1288,9 @@ static LogicalResult verifyOutputItems(Operation *operation, ValueRange items,
     if (!isa<BytesType, StringType, DynamicArrayType, QueueType, AssocArrayType,
              ClassHandleType, VirtualInterfaceType, ProcessType, IntegerType,
              LogicType>(item.getType()) &&
-        !item.getType().isF64())
+        !item.getType().isF64() &&
+        !(isa<BoxType>(item.getType()) &&
+          (flags & TALOS_RT_OUTPUT_ITEM_CONTAINER) != 0))
       return operation->emitOpError(
           "items must be literal bytes, packed integers, or f64 reals; "
           "managed strings, containers, class handles, and virtual-interface "
@@ -1297,7 +1299,8 @@ static LogicalResult verifyOutputItems(Operation *operation, ValueRange items,
       return operation->emitOpError(
           "display item flags contain an unknown bit");
     if ((flags & TALOS_RT_OUTPUT_ITEM_CONTAINER) != 0 &&
-        !isa<DynamicArrayType, QueueType, AssocArrayType>(item.getType()))
+        !isa<DynamicArrayType, QueueType, AssocArrayType, BoxType>(
+            item.getType()))
       return operation->emitOpError(
           "container display flags require a container operand");
     if ((flags & TALOS_RT_OUTPUT_ITEM_CLASS) != 0 &&
@@ -1344,7 +1347,7 @@ static LogicalResult verifyOutputItems(Operation *operation, ValueRange items,
         return operation->emitOpError(
             "managed string items require the string flag and may also carry "
             "the format, literal or pattern flag");
-    } else if (isa<DynamicArrayType, QueueType, AssocArrayType>(
+    } else if (isa<DynamicArrayType, QueueType, AssocArrayType, BoxType>(
                    item.getType())) {
       if ((flags &
            ~(TALOS_RT_OUTPUT_ITEM_SIGNED | TALOS_RT_OUTPUT_ITEM_PATTERN)) !=

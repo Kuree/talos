@@ -713,6 +713,9 @@ TALOS_NATIVE_RUNTIME(DumpTimescale, talos_rt_v1_dump_timescale,
                      SIG(I32, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(DumpVars, talos_rt_v1_dump_vars,
                      SIG(I32, Ptr, I64, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(ElementTypeAttachPattern,
+                     talos_rt_v1_element_type_attach_pattern,
+                     SIG(I32, Ptr, I64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(ElementTypeDefineDefault,
                      talos_rt_v1_element_type_define_default,
                      SIG(I32, Ptr, I64, Ptr, I64, Ptr, I64), None)
