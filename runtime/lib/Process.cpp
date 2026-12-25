@@ -6517,6 +6517,16 @@ static talos_rt_status evaluateSelectedWait(
   return waits ? recordSlotProgress(context) : TALOS_RT_OK;
 }
 
+/// The compiled schedule runs a selected process as one of its nodes, which it
+/// creates when it is first entered. The runtime's loop can call the generated
+/// coordinator before that, whose drain before the NBA commit then runs the
+/// process from the runtime's queue, as that loop does (IEEE 1800-2023 4.5).
+static bool runsAsNativeNode(const talos_rt_context &context,
+                             const ScheduledProcess &process) {
+  return process.aotActorSlot != UINT32_MAX &&
+         !context.nativeScheduleNodes.empty();
+}
+
 template <typename Readmit>
 static talos_rt_status
 executeSelectedAOT(talos_rt_context *context, size_t selectedIndex,
@@ -6605,7 +6615,7 @@ drainSimpleWaiters(talos_rt_context *context,
     if (!BeforeNBA && process.queuedRegion == TALOS_RT_REGION_OBSERVED)
       talos_rt_observed_region_passed_unlocked(context);
     talos_rt_status status;
-    if (process.aotActorSlot != UINT32_MAX) {
+    if (runsAsNativeNode(*context, process)) {
       status = executeSelectedAOT(context, *index, false, readmit);
     } else {
       bool resumed = consumeDescriptorWaitUnlocked(context, *index);
@@ -8042,7 +8052,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
         if (!context->schedulerRunningFinals &&
             isReactiveSchedulerRegion(candidate.queuedRegion))
           setSchedulerDrainingReactive(context, true);
-        if (options.nativePlan && candidate.aotActorSlot != UINT32_MAX) {
+        if (options.nativePlan && runsAsNativeNode(*context, candidate)) {
           // The executor owns its frame/action ABI. Selection, updates, and
           // subsequent reactivation remain in this loop (1800-2023 4.5).
           talos_rt_status status = executeSelectedAOT(
