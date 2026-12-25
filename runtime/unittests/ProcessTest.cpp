@@ -1706,6 +1706,16 @@ TEST(RuntimeInternals, ResumeOverridesRequireExecutableHomeRegions) {
   uint32_t nba = TALOS_RT_ACTION_RESUME_REGION_VALID |
                  (TALOS_RT_REGION_NBA << TALOS_RT_ACTION_RESUME_REGION_SHIFT);
   EXPECT_FALSE(talos_rt_valid_resume_action_flags(nba));
+
+  // A zero delay that names its home region is a handoff. A `#0` of the source
+  // names none (IEEE 1800-2023 4.4.2.3).
+  uint32_t active = TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_ACTIVE);
+  EXPECT_TRUE(talos_rt_is_active_handoff(TALOS_RT_REGION_ACTIVE,
+                                         TALOS_RT_SUSPEND_DELAY, 0, active));
+  EXPECT_FALSE(talos_rt_is_active_handoff(TALOS_RT_REGION_ACTIVE,
+                                          TALOS_RT_SUSPEND_DELAY, 0, 0));
+  EXPECT_FALSE(talos_rt_is_active_handoff(TALOS_RT_REGION_ACTIVE,
+                                          TALOS_RT_SUSPEND_DELAY, 5, active));
 }
 
 TEST(RuntimeInternals, PostObservedResumesTheHomeIterationAfterObserved) {
@@ -5664,6 +5674,58 @@ TEST(Scheduler, UnstartedPostponedActorsDoNotPreemptActiveResumes) {
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{10, 200}));
   EXPECT_EQ(schedulerResumeCount, 1u);
+  talos_rt_v1_context_destroy(context);
+}
+
+talos_rt_status handoffExecute(talos_rt_process_instance_v1 *instance) {
+  // 1 hands off to 10, which a signal wakes. Before that 1 starts 100.
+  static SchedulerFixture started(100);
+  if (instance->continuation != 0)
+    return schedulerExecute(instance);
+  EXPECT_EQ(talos_rt_v1_scheduler_add(instance->context,
+                                      makeSchedulerInstance(started), 0),
+            TALOS_RT_OK);
+  talos_rt_v1_scheduler_signal(instance->context, schedulerWaitHandle,
+                               schedulerWaitWidth, TALOS_RT_SIGNAL_CHANGE);
+  instance->native_handle = instance;
+  *reinterpret_cast<talos_rt_wait_record_v1 *>(instance->frame) = {
+      TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, 0, 0};
+  *instance->action = {
+      TALOS_RT_FRAGMENT_SUSPEND,
+      TALOS_RT_SUSPEND_DELAY,
+      1,
+      TALOS_RT_ACTION_FRAME_WAIT_RECORD |
+          TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_ACTIVE),
+      0,
+      48};
+  return TALOS_RT_OK;
+}
+
+TEST(Scheduler, ActiveHandoffWaitsWithItsPeersForUnstartedActors) {
+  // IEEE 1800-2023 4.7: signal resumptions follow a process that has not
+  // started. An Active handoff to such a resumption stays behind it.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  SchedulerFixture peer(10), handoff(1);
+  handoff.descriptor.native_execute = handoffExecute;
+  schedulerWaitKind = TALOS_RT_SUSPEND_CHANGE;
+  schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
+  schedulerWaitHandle = 16;
+  schedulerWaitWidth = 1;
+  schedulerResumeCount = 0;
+  schedulerOrder.clear();
+  const uint32_t continuation = 1, peerRank = 1, handoffRank = 2;
+  ASSERT_EQ(talos_rt_v1_scheduler_add_planned(context,
+                                              makeSchedulerInstance(peer), 0, 0,
+                                              &continuation, &peerRank, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  ASSERT_EQ(
+      talos_rt_v1_scheduler_add_planned(context, makeSchedulerInstance(handoff),
+                                        0, 0, &continuation, &handoffRank, 1),
+      TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{100, 10, 1}));
   talos_rt_v1_context_destroy(context);
 }
 

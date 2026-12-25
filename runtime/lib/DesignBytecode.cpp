@@ -8318,8 +8318,8 @@ inspectDesignTaskReadiness(talos_rt_context *context,
                             task.signalLatch->triggered);
   auto finish = [&](bool ready) {
     result.runnable = ready && !task.terminated && !task.explicitlySuspended;
-    if (result.runnable && result.signalTriggered &&
-        task.queuedRegion >= unstartedActorRegion && !task.urgent &&
+    if (result.runnable && task.queuedRegion >= unstartedActorRegion &&
+        (result.signalTriggered || task.atActiveHandoff()) && !task.urgent &&
         !task.prioritySignal)
       result.runnable = false;
     return TALOS_RT_OK;
@@ -9420,6 +9420,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           finalizeStatus = TALOS_RT_INVALID_BYTECODE;
           break;
         }
+        task.activeHandoff = talos_rt_is_active_handoff(
+            task.homeRegion, action.suspend_kind, wait->payload, action.flags);
         if (task.postObserved())
           context->postObservedResumptions.push_back(task.id);
         if (action.suspend_kind == TALOS_RT_SUSPEND_EVENT) {

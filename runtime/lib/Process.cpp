@@ -1684,7 +1684,8 @@ bool talos_rt_current_time_queue_pending_unlocked(talos_rt_context *context) {
                         (process.signalLatch && process.signalLatch->triggered);
     bool runnable = nativeProcessReadyImpl<false>(*context, process);
     if (runnable && process.queuedRegion >= unstartedActorRegion &&
-        signalResume && !process.urgent && !process.prioritySignal)
+        (signalResume || process.atActiveHandoff()) && !process.urgent &&
+        !process.prioritySignal)
       runnable = false;
     if (!runnable)
       continue;
@@ -5541,6 +5542,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
           scheduled.homeRegion, action.suspend_kind, delayPayload, action.flags,
           scheduled.queuedRegion, scheduled.observedResumption))
     return TALOS_RT_INVALID_ARGUMENT;
+  scheduled.activeHandoff = talos_rt_is_active_handoff(
+      scheduled.homeRegion, action.suspend_kind, delayPayload, action.flags);
   if (scheduled.postObserved())
     context->postObservedResumptions.push_back(kNativeLogicalProcessTag |
                                                scheduled.token);
@@ -7187,7 +7190,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
             candidate.signalTriggered ||
             (candidate.signalLatch && candidate.signalLatch->triggered);
         if (runnable && candidate.queuedRegion >= unstartedActorRegion &&
-            signalResume && !candidate.urgent && !candidate.prioritySignal)
+            (signalResume || candidate.atActiveHandoff()) &&
+            !candidate.urgent && !candidate.prioritySignal)
           runnable = false;
         if (!runnable)
           return std::nullopt;

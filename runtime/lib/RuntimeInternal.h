@@ -693,6 +693,18 @@ talos_rt_next_queued_region(uint32_t homeRegion, uint32_t suspendKind,
          queuedRegion == homeRegion + 1;
 }
 
+/// Whether a suspension is an Active handoff: a zero delay that resumes in the
+/// home region itself, behind the processes that the compiler ordered before
+/// it. A `#0` of the source resumes in the inactive region instead.
+inline bool talos_rt_is_active_handoff(uint32_t homeRegion,
+                                       uint32_t suspendKind,
+                                       uint64_t delayPayload,
+                                       uint32_t actionFlags) {
+  return suspendKind == TALOS_RT_SUSPEND_DELAY && delayPayload == 0 &&
+         (actionFlags & kResumeActionFlags) ==
+             TALOS_RT_ACTION_RESUME_REGION(homeRegion);
+}
+
 inline uint32_t talos_rt_commit_region(uint32_t homeRegion) {
   return talos_rt_is_mutable_home_region(homeRegion) ? homeRegion + 2
                                                      : UINT32_MAX;
@@ -817,6 +829,14 @@ struct ScheduledProcess {
   ObservedResumption observedResumption = ObservedResumption::Ordinary;
   bool postObserved() const {
     return observedResumption == ObservedResumption::Post;
+  }
+  // Meaningful while the process waits for a delay: the delay is an Active
+  // handoff. While a new process has not started, signal resumptions of its
+  // region wait. The processes that a handoff is for may be among them, so it
+  // waits too (IEEE 1800-2023 4.7).
+  bool activeHandoff = false;
+  bool atActiveHandoff() const {
+    return started && suspendKind == TALOS_RT_SUSPEND_DELAY && activeHandoff;
   }
   // See kFinalProcedureOrderingRegion.
   bool finalProcedure = false;
@@ -1452,6 +1472,11 @@ struct ScheduledDesignTask {
   ObservedResumption observedResumption = ObservedResumption::Ordinary;
   bool postObserved() const {
     return observedResumption == ObservedResumption::Post;
+  }
+  // See ScheduledProcess::activeHandoff.
+  bool activeHandoff = false;
+  bool atActiveHandoff() const {
+    return started && suspendKind == TALOS_RT_SUSPEND_DELAY && activeHandoff;
   }
   uint64_t insertionSequence = 0;
   uint64_t waitSequence = 0;
