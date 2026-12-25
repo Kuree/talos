@@ -2482,9 +2482,15 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
     // that the exact signal wait is still armed before publishing a checkpoint;
     // the common calendar makes that check when it publishes a change.
     if (metadataDesign) {
+      // One without an exit, such as initial forever, never finishes.
+      auto canReturn = [](sim::SimFuncOp actor) {
+        return llvm::any_of(actor.getBody(), [](Block &block) {
+          return isa<sim::SimReturnOp>(block.getTerminator());
+        });
+      };
       llvm::SmallDenseSet<uint32_t, 8> initialSlots;
       for (auto actor : metadataDesign.getOps<sim::SimFuncOp>())
-        if (actor.getEntryKind() == sim::EntryKind::Initial)
+        if (actor.getEntryKind() == sim::EntryKind::Initial && canReturn(actor))
           if (auto slot = aotActorSlotFor(actor))
             initialSlots.insert(*slot);
       llvm::SmallDenseSet<unsigned, 8> guarded;

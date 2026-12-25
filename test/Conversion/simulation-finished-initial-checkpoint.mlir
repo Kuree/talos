@@ -19,6 +19,13 @@
 // CHECK-NEXT: %[[OK:.+]] = llvm.mlir.constant(0 : i32)
 // CHECK-NEXT: llvm.return %[[OK]]
 
+// An initial procedure without an exit always waits again, so nothing asks.
+//   initial forever begin @(n); -> e; end
+// CHECK-LABEL: llvm.func @__talos_direct_fragment_5_{{[0-9]+}}.__talos_execute(
+// CHECK-NOT: signal_wait_armed
+// CHECK: llvm.mlir.addressof @__talos_eval_checkpoint_callback_v1
+// CHECK-NOT: signal_wait_armed
+
 //   initial begin @(posedge clock); @(posedge clock); -> e; end
 // CHECK-LABEL: llvm.func @__talos_direct_fragment_4_{{[0-9]+}}.__talos_execute(
 // CHECK: llvm.call @talos_rt_v1_scheduler_signal_wait_armed(
@@ -36,6 +43,7 @@ module attributes {
     simulation.code_unit.decl 3 in 0 always hierarchy "finished_initial.count"
     simulation.code_unit.decl 4 in 0 initial hierarchy "finished_initial.once"
     simulation.code_unit.decl 5 in 0 initial hierarchy "finished_initial.twice"
+    simulation.code_unit.decl 6 in 0 initial hierarchy "finished_initial.endless"
     simulation.storage.decl 0 in 0 : i1 design
     simulation.storage.decl 1 in 0 : i4 design
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
@@ -47,6 +55,7 @@ module attributes {
       %b = simulation.spawn @count(%ctx, %clock, %n) : !simulation.context, !simulation.ref<i1>, !simulation.ref<i4> -> !simulation.process
       %c = simulation.spawn @once(%ctx, %n, %e) : !simulation.context, !simulation.ref<i4>, !simulation.event -> !simulation.process
       %d = simulation.spawn @twice(%ctx, %clock, %e) : !simulation.context, !simulation.ref<i1>, !simulation.event -> !simulation.process
+      %f = simulation.spawn @endless(%ctx, %n, %e) : !simulation.context, !simulation.ref<i4>, !simulation.event -> !simulation.process
       simulation.return
     }
     simulation.func @clock(
@@ -92,6 +101,19 @@ module attributes {
     ^resume:
       simulation.event.trigger %e nonblocking = false
       simulation.return
+    }
+    simulation.func @endless(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %n: !simulation.ref<i4> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
+        %e: !simulation.event {simulation.capture_kind = 6 : i32, simulation.descriptor_id = 0 : i64})
+        <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
+      cf.br ^wait
+    ^wait:
+      simulation.suspend.change %n to ^resume
+          <{site = #schedule.continuation<id = 7>}> : !simulation.ref<i4>
+    ^resume:
+      simulation.event.trigger %e nonblocking = false
+      cf.br ^wait
     }
     simulation.func @twice(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
