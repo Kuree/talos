@@ -248,6 +248,11 @@ private:
   resolveConstraintHelperReceiver(semantic::SVCallExpressionOp call,
                                   semantic::SVSubroutineSymbolOp target,
                                   mlir::Operation *receiver);
+  /// The number of base classes of the class that declares a constraint block,
+  /// and the place of the block in that class. Blocks of one object that come
+  /// later here have the higher priority (IEEE 1800-2023 18.5.13.1).
+  ::llvm::DenseMap<::mlir::Operation *, std::pair<size_t, size_t>>
+      constraintDeclarationOrder;
   void collectEffectiveConstraints(
       mlir::ArrayRef<semantic::SVClassTypeOp> hierarchy,
       mlir::SmallVectorImpl<EffectiveConstraintGroup> &groups);

@@ -2399,7 +2399,22 @@ bool DesignPreparation::freezeRandomizeContract(
   // bodies, which assign soft priorities, by a post-order walk of the
   // contained-object handle paths, then the container's own blocks. Plans
   // are collected with sibling handles in declaration order.
-  SmallVector<unsigned> executableGroupOrder;
+  SmallVector<std::pair<unsigned, semantic::SVConstraintBlockSymbolOp>>
+      executableBlocks;
+  auto appendObjectBlocks = [&](auto &&groupIndices) {
+    // A block that overrides another one keeps its mode bit, but is declared
+    // later.
+    size_t first = executableBlocks.size();
+    for (unsigned groupIndex : groupIndices)
+      for (semantic::SVConstraintBlockSymbolOp block :
+           constraintGroups[groupIndex])
+        executableBlocks.push_back({groupIndex, block});
+    llvm::stable_sort(MutableArrayRef(executableBlocks).drop_front(first),
+                      [&](const auto &left, const auto &right) {
+                        return constraintDeclarationOrder.lookup(left.second) <
+                               constraintDeclarationOrder.lookup(right.second);
+                      });
+  };
   {
     struct PathNode {
       llvm::SmallDenseMap<Attribute, unsigned, 4> children;
@@ -2435,12 +2450,10 @@ bool DesignPreparation::freezeRandomizeContract(
         continue;
       }
       for (unsigned planIndex : nodes[node].plans)
-        llvm::append_range(
-            executableGroupOrder,
+        appendObjectBlocks(
             nestedObjectPlans[planIndex].globalConstraintIndices);
     }
-    for (unsigned index = 0; index != containerGroupCount; ++index)
-      executableGroupOrder.push_back(index);
+    appendObjectBlocks(llvm::seq(0u, containerGroupCount));
   }
   if (constraintGroups.size() > 64) {
     emitError(getSemanticLocation(call))
@@ -2462,31 +2475,28 @@ bool DesignPreparation::freezeRandomizeContract(
   // source declaration order, with every derived declaration after all base
   // declarations and contained objects before their container. Keep those
   // two orderings deliberately separate.
-  for (unsigned groupIndex : executableGroupOrder) {
-    const EffectiveConstraintGroup &group = constraintGroups[groupIndex];
-    for (semantic::SVConstraintBlockSymbolOp constraint : group) {
-      if (constraint.getIsPure().value_or(false)) {
-        emitError(getSemanticLocation(constraint))
-            << "effective pure constraint block has no concrete "
-               "implementation";
-        invalid = true;
-        continue;
+  for (auto [groupIndex, constraint] : executableBlocks) {
+    if (constraint.getIsPure().value_or(false)) {
+      emitError(getSemanticLocation(constraint))
+          << "effective pure constraint block has no concrete "
+             "implementation";
+      invalid = true;
+      continue;
+    }
+    bool foundBody = false;
+    for (Operation *child : getChildren(constraint))
+      if (isa<semantic::SVConstraintListOp>(child)) {
+        foundBody = true;
+        constraintRoots.push_back(child);
+        constraintRootIndices[child].push_back(groupIndex);
       }
-      bool foundBody = false;
-      for (Operation *child : getChildren(constraint))
-        if (isa<semantic::SVConstraintListOp>(child)) {
-          foundBody = true;
-          constraintRoots.push_back(child);
-          constraintRootIndices[child].push_back(groupIndex);
-        }
-      // IEEE 1800-2023 18.5.1: bound external bodies behave like ordinary
-      // bodies. An undefined implicit prototype is an empty constraint;
-      // an explicit extern prototype must have a resolved body.
-      if (!foundBody && constraint.getIsExplicitExtern().value_or(false)) {
-        emitError(getSemanticLocation(constraint))
-            << "explicit extern constraint block has no resolved body";
-        invalid = true;
-      }
+    // IEEE 1800-2023 18.5.1: bound external bodies behave like ordinary
+    // bodies. An undefined implicit prototype is an empty constraint;
+    // an explicit extern prototype must have a resolved body.
+    if (!foundBody && constraint.getIsExplicitExtern().value_or(false)) {
+      emitError(getSemanticLocation(constraint))
+          << "explicit extern constraint block has no resolved body";
+      invalid = true;
     }
   }
   auto referencedConstant = [&](Operation *value) -> std::optional<StringRef> {

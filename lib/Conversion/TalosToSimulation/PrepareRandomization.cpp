@@ -308,11 +308,12 @@ void DesignPreparation::collectEffectiveConstraints(
     ArrayRef<semantic::SVClassTypeOp> hierarchy,
     SmallVectorImpl<EffectiveConstraintGroup> &groups) {
   llvm::StringMap<unsigned> namedIndices;
-  for (semantic::SVClassTypeOp classType : hierarchy) {
-    for (Operation *member : getChildren(classType)) {
+  for (auto [depth, classType] : llvm::enumerate(hierarchy)) {
+    for (auto [position, member] : llvm::enumerate(getChildren(classType))) {
       auto constraint = dyn_cast<semantic::SVConstraintBlockSymbolOp>(member);
       if (!constraint)
         continue;
+      constraintDeclarationOrder[constraint] = {depth, position};
       std::optional<StringRef> name = constraint.getName();
       if (!name) {
         groups.push_back({constraint});
