@@ -651,6 +651,78 @@ TEST_F(RandSolveWideTest, SelectsBestSoftPriorityAfterCompleteTraversal) {
   EXPECT_EQ(assignment[1], 0u);
 }
 
+// IEEE 1800-2023 18.6.1: 0 says that there is no solution, which a search that
+// stops without one does not know.
+TEST_F(RandSolveWideTest, UnfinishedSearchWithoutASolutionIsNoAnswer) {
+  std::vector<uint8_t> bytes =
+      program(65, 0,
+              {{TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 65},
+               {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 65, 0, 0, 0, {3, 0}},
+               {TALOS_RT_RANDOM_EQ_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1, 0,
+                TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1}},
+              0);
+  uint64_t state = 67;
+  auto solve = [&](uint64_t mutableBits, uint64_t attempts, uint32_t &success) {
+    uint64_t mutableMask[] = {mutableBits, 0};
+    uint64_t assignment[] = {0, 0};
+    uint64_t start[] = {0, 0};
+    success = 0;
+    return talos_rt_v1_random_solve_wide_modes_state(
+        context, bytes.data(), bytes.size(), start, mutableMask, 2, 0, attempts,
+        state, 13, nullptr, 0, nullptr, 0, assignment, &success, &state);
+  };
+  uint32_t success;
+  EXPECT_EQ(solve(3, 2, success), TALOS_RT_OUT_OF_RESOURCES);
+  EXPECT_EQ(solve(3, 4, success), TALOS_RT_OK);
+  EXPECT_EQ(success, 1u);
+  EXPECT_EQ(solve(1, 2, success), TALOS_RT_OK);
+  EXPECT_EQ(success, 0u);
+}
+
+// IEEE 1800-2023 18.5.9, 18.6.1: the assignments left without a soft
+// constraint that cannot hold have the same probability, and a search that
+// stops before it has seen them all does not report that there is none.
+TEST_F(RandSolveWideTest, DiscardedSoftLeavesAUniformChoice) {
+  std::vector<uint8_t> bytes =
+      program(65, 0,
+              {{TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 65},
+               {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 65, 0, 0, 0, {2, 0}},
+               {TALOS_RT_RANDOM_NE_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1, 0,
+                TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1},
+               {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 1, 0, 0, 0, {0}},
+               {TALOS_RT_RANDOM_END_SOFT_V1, 1, 0,
+                TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1, 0}},
+              TALOS_RT_RANDOM_PROGRAM_HAS_SOFT);
+  uint64_t mutableMask[] = {3, 0};
+  uint64_t assignment[] = {0, 0};
+  uint32_t success = 0;
+  uint64_t state = 67;
+  unsigned counts[4] = {};
+  for (uint64_t index = 0; index != 1200; ++index) {
+    uint64_t start[] = {index % 4, 0};
+    ASSERT_EQ(talos_rt_v1_random_solve_wide_modes_state(
+                  context, bytes.data(), bytes.size(), start, mutableMask, 2, 0,
+                  4, state, 13, nullptr, 0, nullptr, 0, assignment, &success,
+                  &state),
+              TALOS_RT_OK);
+    ASSERT_EQ(success, 1u);
+    ASSERT_LT(assignment[0], 4u);
+    ++counts[assignment[0]];
+  }
+  EXPECT_EQ(counts[2], 0u);
+  for (unsigned value : {0, 1, 3})
+    EXPECT_NEAR(counts[value], 400, 80);
+
+  uint64_t start[] = {0, 0};
+  EXPECT_EQ(talos_rt_v1_random_solve_wide_modes_state(
+                context, bytes.data(), bytes.size(), start, mutableMask, 2, 0,
+                2, state, 13, nullptr, 0, nullptr, 0, assignment, &success,
+                &state),
+            TALOS_RT_OUT_OF_RESOURCES);
+}
+
 TEST_F(RandSolveWideTest, DisableSoftUsesLiveConstraintMask) {
   std::vector<uint8_t> bytes =
       program(65, 0,
@@ -679,7 +751,8 @@ TEST_F(RandSolveWideTest, DisableSoftUsesLiveConstraintMask) {
     EXPECT_EQ(success, 1u);
     EXPECT_EQ(assignment[0], disabled == 0 ? 2u : 1u);
     EXPECT_EQ(assignment[1], 0u);
-    EXPECT_EQ(nextState, 67u);
+    // The search draws among equally good candidates before it finds this one.
+    EXPECT_EQ(nextState == 67u, disabled == 0);
   }
 }
 

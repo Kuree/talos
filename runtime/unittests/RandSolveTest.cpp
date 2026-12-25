@@ -605,9 +605,81 @@ TEST_F(RandSolveTest, DropsUnsatisfiableSoftOnlyAfterCompleteSearch) {
   success = 1;
   EXPECT_EQ(talos_rt_v1_random_solve(context, bytes.data(), bytes.size(), 4, 4,
                                      captures, 2, &assignment, &success),
-            TALOS_RT_OK);
+            TALOS_RT_OUT_OF_RESOURCES);
   EXPECT_EQ(success, 0u);
   EXPECT_EQ(assignment, 0u);
+}
+
+// IEEE 1800-2023 18.6.1: 0 says that there is no solution, which a search that
+// stops without one does not know.
+TEST_F(RandSolveTest, UnfinishedSearchWithoutASolutionIsNoAnswer) {
+  std::vector<uint8_t> bytes =
+      program(2, 0,
+              {{TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 2},
+               {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 2, 0, 0, 3},
+               {TALOS_RT_RANDOM_EQ_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1},
+               {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 2},
+               {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 2, 0, 0, 1},
+               {TALOS_RT_RANDOM_NE_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1}},
+              false);
+  uint64_t state = 1;
+  auto solve = [&](uint64_t start, uint64_t mutableMask, uint64_t attempts,
+                   uint32_t &success) {
+    uint64_t assignment = 0;
+    success = 0;
+    return talos_rt_v1_random_solve_modes_state(
+        context, bytes.data(), bytes.size(), start, mutableMask, 0, attempts,
+        state, 5, nullptr, 0, &assignment, &success, &state);
+  };
+  uint32_t success;
+  EXPECT_EQ(solve(0, 3, 2, success), TALOS_RT_OUT_OF_RESOURCES);
+  EXPECT_EQ(solve(0, 3, 4, success), TALOS_RT_OK);
+  EXPECT_EQ(success, 1u);
+  // All values of the only bit that the call chooses.
+  EXPECT_EQ(solve(0, 1, 2, success), TALOS_RT_OK);
+  EXPECT_EQ(success, 0u);
+}
+
+// IEEE 1800-2023 18.5.9, 18.6.1: the assignments left without a soft
+// constraint that cannot hold have the same probability, and a search that
+// stops after it has found one of them does not report that there is none.
+TEST_F(RandSolveTest, DiscardedSoftLeavesAUniformChoice) {
+  std::vector<uint8_t> bytes =
+      program(2, 0,
+              {{TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 2},
+               {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 2, 0, 0, 2},
+               {TALOS_RT_RANDOM_NE_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1},
+               {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 1, 0, 0, 0},
+               {TALOS_RT_RANDOM_END_SOFT_V1, 1}},
+              true);
+  talos_rt_random_state_v1 state;
+  talos_rt_v1_random_state_seed(&state, 9, 5);
+  unsigned counts[4] = {};
+  for (unsigned index = 0; index != 1200; ++index) {
+    uint64_t assignment = 0;
+    uint32_t success = 0;
+    ASSERT_EQ(talos_rt_v1_random_solve_modes_state(
+                  context, bytes.data(), bytes.size(), index % 4, 3, 0, 4,
+                  state.state, state.increment, nullptr, 0, &assignment,
+                  &success, &state.state),
+              TALOS_RT_OK);
+    ASSERT_EQ(success, 1u);
+    ++counts[assignment];
+  }
+  EXPECT_EQ(counts[2], 0u);
+  for (unsigned value : {0, 1, 3})
+    EXPECT_NEAR(counts[value], 400, 80);
+
+  uint64_t assignment = 0;
+  uint32_t success = 0;
+  EXPECT_EQ(talos_rt_v1_random_solve_modes_state(
+                context, bytes.data(), bytes.size(), 0, 3, 0, 2, state.state,
+                state.increment, nullptr, 0, &assignment, &success,
+                &state.state),
+            TALOS_RT_OUT_OF_RESOURCES);
 }
 
 TEST_F(RandSolveTest, MaskedSolvePreservesFixedAssignmentBits) {
@@ -1324,7 +1396,7 @@ TEST_F(RandSolveTest, SolveBeforeRefusesIncompleteDomainTraversal) {
                 context, bytes.data(), bytes.size(), 0, (uint64_t{1} << 21) - 1,
                 0, 1, state.state, state.increment, nullptr, 0, &assignment,
                 &success, &nextState),
-            TALOS_RT_OK);
+            TALOS_RT_OUT_OF_RESOURCES);
   EXPECT_EQ(success, 0u);
 }
 

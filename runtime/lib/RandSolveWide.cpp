@@ -1516,7 +1516,9 @@ static talos_rt_status randomSolveWideModesImpl(
 
     WideValue candidate = start;
     WideValue best(program.aggregateWidth);
-    bool hasBest = false;
+    // The number of the assignments found so far that satisfy the same soft
+    // constraints as the best one.
+    uint64_t bestCount = 0;
     std::vector<uint8_t> bestSoft(program.softCount, 0);
     std::vector<uint8_t> soft(program.softCount, 1);
     std::vector<WideValue> stack;
@@ -1535,11 +1537,24 @@ static talos_rt_status randomSolveWideModesImpl(
         *outRngState = randomState.state;
         return TALOS_RT_OK;
       }
-      if (hard && program.hasSoft &&
-          (!hasBest || compareSoft(soft, bestSoft) > 0)) {
-        best = candidate;
-        bestSoft = soft;
-        hasBest = true;
+      if (hard) {
+        int comparison = bestCount == 0 ? 1 : compareSoft(soft, bestSoft);
+        if (comparison > 0) {
+          best = candidate;
+          bestSoft = soft;
+          bestCount = 1;
+        } else if (comparison == 0) {
+          // Each of the best assignments has the same probability (IEEE
+          // 1800-2023 18.5.9): the last of n replaces the choice in one case
+          // out of n.
+          uint64_t choice = 0;
+          talos_rt_status status = talos_rt_v1_random_state_bounded(
+              &randomState, ++bestCount, &choice);
+          if (status != TALOS_RT_OK)
+            return status;
+          if (choice == 0)
+            best = candidate;
+        }
       }
       if (!advanceMutable(candidate, ordinaryMutableMask)) {
         for (size_t index = 0; index != program.domainGroups.size(); ++index) {
@@ -1560,7 +1575,12 @@ static talos_rt_status randomSolveWideModesImpl(
         }
       }
     }
-    if (program.hasSoft && complete && hasBest) {
+    // A search that ended before it has seen every assignment tells neither
+    // that there is no solution, which 0 says (18.6.1), nor which soft
+    // constraints cannot hold.
+    if (!complete)
+      return talos::runtime::reportSolverExhausted();
+    if (bestCount != 0) {
       std::copy(best.words.begin(), best.words.end(), outAssignmentWords);
       *outSuccess = 1;
     }

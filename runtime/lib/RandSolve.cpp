@@ -1100,7 +1100,9 @@ randomSolveModesImpl(talos_rt_context *context, const uint8_t *program,
     };
     uint64_t candidate = materializeCandidate(candidateIndex);
     uint64_t hardFallback = 0;
-    bool hasHardFallback = false;
+    // The number of the assignments found so far that satisfy the same soft
+    // constraints as the best one.
+    uint64_t hardFallbackCount = 0;
     std::vector<uint8_t> bestSoft(softCount, 0);
     std::vector<uint8_t> soft(softCount, 1);
     std::vector<uint64_t> solveCandidates;
@@ -1181,7 +1183,7 @@ randomSolveModesImpl(talos_rt_context *context, const uint8_t *program,
       if (hard && activeDist) {
         uint64_t weight = 0;
         if (!candidateDistWeight(candidate, weight))
-          return TALOS_RT_OK;
+          return talos::runtime::reportSolverExhausted();
         int comparison =
             weightedCandidateGroups.empty() ? 1 : compareSoft(soft, bestSoft);
         if (weight != 0 && (!encodedSoft || comparison >= 0)) {
@@ -1217,11 +1219,23 @@ randomSolveModesImpl(talos_rt_context *context, const uint8_t *program,
           solveCandidates.push_back(candidate);
         }
       } else if (hard) {
-        bool better = !hasHardFallback || compareSoft(soft, bestSoft) > 0;
-        if (better) {
+        int comparison =
+            hardFallbackCount == 0 ? 1 : compareSoft(soft, bestSoft);
+        if (comparison > 0) {
           hardFallback = candidate;
           bestSoft = soft;
-          hasHardFallback = true;
+          hardFallbackCount = 1;
+        } else if (comparison == 0 && randomState) {
+          // Each of the best assignments has the same probability (IEEE
+          // 1800-2023 18.5.9): the last of n replaces the choice in one case
+          // out of n.
+          uint64_t choice = 0;
+          talos_rt_status status = talos_rt_v1_random_state_bounded(
+              randomState, ++hardFallbackCount, &choice);
+          if (status != TALOS_RT_OK)
+            return status;
+          if (choice == 0)
+            hardFallback = candidate;
         }
       }
       ++candidateIndex;
@@ -1229,13 +1243,18 @@ randomSolveModesImpl(talos_rt_context *context, const uint8_t *program,
         candidateIndex = 0;
       candidate = materializeCandidate(candidateIndex);
     }
+    // A search that ended before it has seen every assignment tells neither
+    // that there is no solution, which 0 says (18.6.1), nor which soft
+    // constraints cannot hold or how probable a solution is.
+    if (!complete)
+      return talos::runtime::reportSolverExhausted();
     if (activeDist) {
-      if (!complete || weightedCandidateGroups.empty())
+      if (weightedCandidateGroups.empty())
         return TALOS_RT_OK;
       uint64_t totalWeight = 0;
       for (const WeightedCandidateGroup &group : weightedCandidateGroups) {
         if (totalWeight > UINT64_MAX - group.weight)
-          return TALOS_RT_OK;
+          return talos::runtime::reportSolverExhausted();
         totalWeight += group.weight;
       }
       uint64_t selected = 0;
@@ -1261,10 +1280,7 @@ randomSolveModesImpl(talos_rt_context *context, const uint8_t *program,
       return TALOS_RT_INVALID_ARGUMENT;
     }
     if (activeSolveBefore) {
-      // Conditional solve-order probabilities require the complete enabled
-      // finite domain. Returning exhaustion for a larger bounded search is
-      // preferable to silently changing the source-level distribution.
-      if (!complete || solveCandidates.empty())
+      if (solveCandidates.empty())
         return TALOS_RT_OK;
 
       auto chooseIndex = [&](uint64_t bound,
@@ -1305,9 +1321,9 @@ randomSolveModesImpl(talos_rt_context *context, const uint8_t *program,
       *outSuccess = 1;
       return TALOS_RT_OK;
     }
-    // Soft constraints are dropped only after a complete finite-domain
-    // traversal proves the lexicographically best enabled priority set.
-    if (encodedSoft && complete && hasHardFallback) {
+    // The best assignment satisfies the lexicographically best set of the soft
+    // constraints.
+    if (hardFallbackCount != 0) {
       *outAssignment = hardFallback;
       *outSuccess = 1;
     }
