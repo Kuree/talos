@@ -152,6 +152,15 @@ bool effectLess(const ComputeEffect &lhs, const ComputeEffect &rhs) {
   return lhs.deferred < rhs.deferred;
 }
 
+/// What an operation reads besides what it watches, such as an iff condition,
+/// is read when its event happens, not when the operation runs (IEEE 1800-2023
+/// 9.4.2.3). The trigger of the read says so.
+void markEventReads(MutableArrayRef<ComputeEffect> effects) {
+  for (ComputeEffect &effect : effects)
+    if (effect.kind == schedule::ComputeEffectKind::Read)
+      effect.trigger = schedule::ComputeTriggerKind::Event;
+}
+
 void normalizeEffects(SmallVectorImpl<ComputeEffect> &effects) {
   llvm::sort(effects, effectLess);
   effects.erase(std::unique(effects.begin(), effects.end()), effects.end());
@@ -386,6 +395,7 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
                                                 bool includeForces = true) {
   SmallVector<ComputeEffect> effects;
   auto visit = [&](Operation *operation) {
+    size_t first = effects.size();
     llvm::TypeSwitch<Operation *>(operation)
         .Case<sim::SimRefLoadOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Read,
@@ -612,6 +622,11 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
                              effect.getValue(), effects);
           }
         });
+    auto recorded = MutableArrayRef(effects).drop_front(first);
+    if (llvm::any_of(recorded, [](const ComputeEffect &effect) {
+          return effect.kind == schedule::ComputeEffectKind::Watch;
+        }))
+      markEventReads(recorded);
   };
   if (onlyBlock)
     for (Operation &operation : *onlyBlock)
@@ -1286,6 +1301,7 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
     for (Value observer : observe.getConditions())
       if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
         bindings.insert(binding);
+    size_t first = effects.size();
     for (Operation *operation : bindings) {
       auto binding = cast<sim::SimObserverBindOp>(operation);
       auto evaluator = analysis.functionIndex.find(binding.getEvaluator());
@@ -1298,6 +1314,7 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
            analysis.functions[evaluator->second].summary)
         effects.push_back(substituteObserverEffect(effect, binding, info));
     }
+    markEventReads(MutableArrayRef(effects).drop_front(first));
   }
   for (sim::SimProcessEventPendingOp query :
        block.getOps<sim::SimProcessEventPendingOp>()) {

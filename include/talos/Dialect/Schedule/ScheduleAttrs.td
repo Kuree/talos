@@ -55,6 +55,9 @@ def NBACommitLayoutAttr : ScheduleAttr<"NBACommitLayout", "nba_commit_layout"> {
       OptionalParameter<"::talos::schedule::NBABankLayoutAttr">:$bank);
   let assemblyFormat = "`<` struct(params) `>`";
 }
+// The trigger of a watch is the change that ends the wait. A read with the
+// trigger `event` is made when the event that the same fragment watches
+// happens, as by an iff condition; every other read, when the fragment runs.
 def SimComputeEffectAttr : ScheduleAttr<"ComputeEffect", "effect"> {
   let parameters = (ins EnumParameter<SimComputeEffectKind>:$effect,
       EnumParameter<SimComputeResourceKind>:$resource,
