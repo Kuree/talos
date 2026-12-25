@@ -985,6 +985,40 @@ void ClockedKernelFusion::collectWriters() {
   }
 }
 
+void ClockedKernelFusion::collectFragmentAccesses() {
+  for (Attribute attribute : nodes) {
+    auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
+    if (!fragment)
+      continue;
+    StringAttr name = fragment.getFunction().getAttr();
+    if (name == rootInitializer.getSymNameAttr())
+      continue;
+    if (auto function = symbols->lookup<sim::SimFuncOp>(name))
+      if (function.getEntryKind() == sim::EntryKind::Final)
+        continue;
+    FragmentAccesses accesses{name, fragment.getBlock()};
+    for (auto effect :
+         fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
+      if (effect.getTarget() == schedule::ComputeTargetKind::Local)
+        continue;
+      std::optional<SmallVector<uint64_t>> roots = effectRoots(name, effect);
+      auto add = [&](SmallVectorImpl<uint64_t> &list, bool &unknown) {
+        if (roots)
+          llvm::append_range(list, *roots);
+        else
+          unknown = true;
+      };
+      if (effect.getEffect() == schedule::ComputeEffectKind::Watch)
+        add(accesses.watched, accesses.unknownWatch);
+      else if (effect.getTrigger() == schedule::ComputeTriggerKind::Event)
+        add(accesses.atEvent, accesses.unknownAtEvent);
+      if (isAccess(effect.getEffect()))
+        add(accesses.accessed, accesses.unknown);
+    }
+    fragmentAccesses.push_back(std::move(accesses));
+  }
+}
+
 void ClockedKernelFusion::formClockClasses() {
   // Clock alias classes: roots connected by proven copies, which change
   // in exactly the phases of their source.
@@ -1490,6 +1524,7 @@ void ClockedKernelFusion::run() {
   if (!phases->isValid())
     return bail("phase analysis");
   collectWriters();
+  collectFragmentAccesses();
   formClockClasses();
   indexRootTypes();
   collectMembers();

@@ -461,6 +461,7 @@ private:
   /// accesses of unresolved targets, from the graph's fragments; an ordinary
   /// callee's effects count through its callers' fragments only.
   void collectWriters();
+  void collectFragmentAccesses();
 
   /// Joins the roots that proven copies connect into clock alias classes.
   void formClockClasses();
@@ -582,6 +583,17 @@ private:
   bool unknownRead = false;
   // Writes of an unresolved target may update any root.
   llvm::SmallVector<Writer> unknownWriters;
+  /// What each fragment accesses, except those of the root initializer and of
+  /// final procedures: every kernel's plan asks for it.
+  struct FragmentAccesses {
+    mlir::StringAttr function;
+    uint32_t block;
+    /// The roots its waits watch, those accessed at their events and those
+    /// accessed at all; a flag stands for a target that is not resolved.
+    llvm::SmallVector<uint64_t, 1> watched, atEvent, accessed;
+    bool unknownWatch = false, unknownAtEvent = false, unknown = false;
+  };
+  llvm::SmallVector<FragmentAccesses, 0> fragmentAccesses;
   /// The roots an effect of a function's fragment accesses, if they are known.
   std::optional<llvm::SmallVector<uint64_t>>
   effectRoots(mlir::StringAttr function, schedule::ComputeEffectAttr effect);

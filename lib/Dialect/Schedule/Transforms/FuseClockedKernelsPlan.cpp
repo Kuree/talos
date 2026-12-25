@@ -692,14 +692,23 @@ void ClockedKernelFusion::planKernel(
     // moment its NBAs would apply, or among them. The edge that starts the
     // kernel is before it, also for the other waits of that very root; an
     // alias of it changes later.
+    // In a kernel with several events, such as posedge clk or posedge rst, the
+    // clock counts as one that may follow, also for the edge of the clock: when
+    // rst changes in the time slot of a clock edge, the NBA of clk lands after
+    // a kernel that rst started and among its NBAs. The phases do not tell that
+    // the two never share a slot, so @(posedge clk iff gate) keeps the NBA of
+    // gate in such a design (9.4.2.3).
+    auto landsWithNBAs = [&](const Writer &write) {
+      return write.kind == schedule::ComputeEffectKind::NBA &&
+             (write.deferred ||
+              meetsPhases(write.function, write.block, edgeKernelPhases));
+    };
+    bool unknownLands = llvm::any_of(unknownWriters, landsWithNBAs);
     auto eventMayFollow = [&](uint64_t root) {
-      auto landsWithNBAs = [&](const Writer &write) {
-        return write.kind == schedule::ComputeEffectKind::NBA &&
-               (write.deferred ||
-                meetsPhases(write.function, write.block, edgeKernelPhases));
-      };
-      if (llvm::any_of(writers.lookup(root), landsWithNBAs) ||
-          llvm::any_of(unknownWriters, landsWithNBAs))
+      if (unknownLands)
+        return true;
+      if (auto found = writers.find(root);
+          found != writers.end() && llvm::any_of(found->second, landsWithNBAs))
         return true;
       if (root == classRoot && !multiEvent)
         return false;
@@ -708,58 +717,29 @@ void ClockedKernelFusion::planKernel(
     };
     // (d) Accesses by activations that may follow the kernel.
     SmallVector<uint64_t> seeds(clockRoots);
-    for (Attribute attribute : nodes) {
-      auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
-      if (!fragment)
+    for (const FragmentAccesses &fragment : fragmentAccesses) {
+      if (memberNames.contains(fragment.function) ||
+          model.hasEnded(fragment.function))
         continue;
-      StringAttr name = fragment.getFunction().getAttr();
-      if (memberNames.contains(name) ||
-          name == rootInitializer.getSymNameAttr())
-        continue;
-      if (auto function = symbols->lookup<sim::SimFuncOp>(name))
-        if (function.getEntryKind() == sim::EntryKind::Final)
-          continue;
       // What a wait reads when its event happens (9.4.2.3) is read then, in
       // whatever phase its process began to wait.
-      SmallVector<uint64_t> eventReads;
-      bool follows = false, unknownEventRead = false;
-      for (auto effect :
-           fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
-        bool watches = effect.getEffect() == schedule::ComputeEffectKind::Watch;
-        if ((!watches &&
-             effect.getTrigger() != schedule::ComputeTriggerKind::Event) ||
-            effect.getTarget() == schedule::ComputeTargetKind::Local)
-          continue;
-        std::optional<SmallVector<uint64_t>> roots = effectRoots(name, effect);
-        if (watches)
-          follows |= !roots || llvm::any_of(*roots, eventMayFollow);
-        else if (roots)
-          llvm::append_range(eventReads, *roots);
-        else
-          unknownEventRead = true;
-      }
-      if (follows && !model.hasEnded(name)) {
-        if (unknownEventRead) {
+      if ((!fragment.atEvent.empty() || fragment.unknownAtEvent) &&
+          (fragment.unknownWatch ||
+           llvm::any_of(fragment.watched, eventMayFollow))) {
+        if (fragment.unknownAtEvent) {
           refuse("unknown event access");
           return std::nullopt;
         }
-        llvm::append_range(seeds, eventReads);
+        llvm::append_range(seeds, fragment.atEvent);
       }
-      if (!mayFollow(name, fragment.getBlock()) || isTransparent(name) ||
-          model.hasEnded(name))
+      if (!mayFollow(fragment.function, fragment.block) ||
+          isTransparent(fragment.function))
         continue;
-      for (auto effect :
-           fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
-        if (!isAccess(effect.getEffect()) ||
-            effect.getTarget() == schedule::ComputeTargetKind::Local)
-          continue;
-        std::optional<SmallVector<uint64_t>> roots = effectRoots(name, effect);
-        if (!roots) {
-          refuse("unknown event access");
-          return std::nullopt;
-        }
-        llvm::append_range(seeds, *roots);
+      if (fragment.unknown) {
+        refuse("unknown event access");
+        return std::nullopt;
       }
+      llvm::append_range(seeds, fragment.accessed);
     }
     // An activation that may follow the kernel and end the simulation lets
     // final procedures read a direct store before its NBA would apply. So does
