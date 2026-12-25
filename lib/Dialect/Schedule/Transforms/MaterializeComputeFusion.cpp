@@ -883,6 +883,27 @@ static std::optional<HandoffEvalBodies> materializeHandoffEvalBodies(
           })
           .wasInterrupted())
     return reject("nba");
+  // An operation that only the runtime runs, such as an imported function or
+  // $strobe, runs in the original process. That process has its own frame and
+  // does not know that the activation is suspended at a handoff.
+  SmallVector<sim::SimFuncOp> pending{function};
+  DenseSet<Operation *> reached;
+  while (!pending.empty()) {
+    sim::SimFuncOp current = pending.pop_back_val();
+    if (!reached.insert(current).second)
+      continue;
+    WalkResult walk = current.walk([&](Operation *operation) {
+      if (auto call = dyn_cast<sim::SimCallOp>(operation))
+        if (auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee()))
+          pending.push_back(callee);
+      return sim::isColdRuntimeCheckpoint(operation) &&
+                     !analysis::isDirectOutput(operation)
+                 ? WalkResult::interrupt()
+                 : WalkResult::advance();
+    });
+    if (walk.wasInterrupted())
+      return reject("runtime-operation");
+  }
   // One eval owner per resumed block.
   SmallVector<std::pair<Block *, uint32_t>> entries;
   for (sim::SimSuspendDelayOp handoff : handoffs) {
