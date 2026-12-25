@@ -1907,7 +1907,11 @@ public:
                     llvmConstant(rewriter, location, i32, staticRoot->second),
                     detail::createStatePlaneAddress(
                         rewriter, location, schedule::StatePlane::Value),
-                    LLVM::ZeroOp::create(rewriter, location, pointer),
+                    adaptor.getValue().size() == 2
+                        ? detail::createStatePlaneAddress(
+                              rewriter, location, schedule::StatePlane::Unknown)
+                        : LLVM::ZeroOp::create(rewriter, location, pointer)
+                              .getResult(),
                     llvmConstant(rewriter, location, i64, stateBitCount),
                     llvmConstant(rewriter, location, i64,
                                  static_cast<uint64_t>(decoded.offset)),
