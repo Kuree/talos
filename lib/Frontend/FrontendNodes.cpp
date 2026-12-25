@@ -1867,6 +1867,7 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
   if constexpr (std::same_as<T, slang::ast::ProceduralBlockSymbol> ||
                 std::same_as<T, slang::ast::ContinuousAssignSymbol> ||
                 std::same_as<T, slang::ast::PrimitiveInstanceSymbol> ||
+                std::same_as<T, slang::ast::CovergroupType> ||
                 std::same_as<T, slang::ast::SubroutineSymbol>) {
     slang::TimeScale scale;
     if (const slang::ast::Scope *scope = node.getParentScope())

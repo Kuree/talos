@@ -723,6 +723,11 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
     std::string path = getHierarchyName(formal).str();
     saved.push_back({path, values.lookup(path), lvalues.lookup(path),
                      coverageInputs.lookup(path)});
+    // IEEE 1800-2023 13.5.3: an omitted default belongs to the declaration, and
+    // an explicit actual to the caller.
+    std::optional<DeclarationTimeScale> defaultScale;
+    if (defaulted && (*defaulted)[index])
+      defaultScale.emplace(*this, covergroup);
     if (formal.getDirection() == semantic::SVArgumentDirection::Ref) {
       FailureOr<Value> destination = lowerExpression(actual, true);
       if (failed(destination))
@@ -836,6 +841,9 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
         coverageInputs.erase(entry.path);
     }
   });
+
+  // So do the bins and options of the covergroup.
+  DeclarationTimeScale timeScale(*this, covergroup);
 
   struct ConstructorExpression {
     Operation *expression = nullptr;
@@ -2044,6 +2052,7 @@ LogicalResult materializeCovergroupClockingSamplers(
     SymbolTable::setSymbolVisibility(sampler, SymbolTable::Visibility::Private);
 
     UnitLowering nested(sampler, loweringInputs);
+    UnitLowering::DeclarationTimeScale timeScale(nested, covergroup);
 
     SmallVector<semantic::SVSignalEventControlOp> events;
     if (auto event = dyn_cast<semantic::SVSignalEventControlOp>(control))
@@ -2428,6 +2437,9 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
     if (defaulted && (*defaulted)[index] && classOwner)
       thisObject = classOwner;
     llvm::scope_exit restoreActualThis([&] { thisObject = savedThisObject; });
+    std::optional<DeclarationTimeScale> defaultScale;
+    if (defaulted && (*defaulted)[index])
+      defaultScale.emplace(*this, covergroup);
 
     Value boundValue;
     if (formal.getDirection() == semantic::SVArgumentDirection::Ref) {
@@ -2562,6 +2574,35 @@ FailureOr<Value> UnitLowering::lowerCovergroupSample(
                               defaultResultOrdinals);
 }
 
+UnitLowering::DeclarationTimeScale::DeclarationTimeScale(UnitLowering &lowering,
+                                                         Operation *declaration)
+    : function(lowering.function),
+      scale(sim::get<sim::metadata::DelayScale>(function)),
+      quantum(sim::get<sim::metadata::DelayQuantum>(function)) {
+  auto unit = declaration->getAttrOfType<IntegerAttr>("time_unit_fs");
+  auto precision = declaration->getAttrOfType<IntegerAttr>("time_precision_fs");
+  IntegerAttr designPrecision =
+      lowering.designOp ? lowering.designOp.getTimePrecisionFsAttr() : nullptr;
+  if (!unit || !precision || !designPrecision)
+    return;
+  Builder builder(function.getContext());
+  uint64_t tick = designPrecision.getValue().getZExtValue();
+  sim::set<sim::metadata::DelayScale>(
+      function,
+      builder.getI64IntegerAttr(unit.getValue().getZExtValue() / tick));
+  sim::set<sim::metadata::DelayQuantum>(
+      function,
+      builder.getI64IntegerAttr(precision.getValue().getZExtValue() / tick));
+}
+
+UnitLowering::DeclarationTimeScale::~DeclarationTimeScale() {
+  // A unit without a time scale of its own keeps that of the declaration.
+  if (scale)
+    sim::set<sim::metadata::DelayScale>(function, scale);
+  if (quantum)
+    sim::set<sim::metadata::DelayQuantum>(function, quantum);
+}
+
 FailureOr<Value>
 UnitLowering::emitCovergroupSample(semantic::SVCovergroupTypeOp covergroup,
                                    Value handle, Value classOwner,
@@ -2576,6 +2617,8 @@ UnitLowering::emitCovergroupSample(semantic::SVCovergroupTypeOp covergroup,
   if (classOwner)
     thisObject = classOwner;
   llvm::scope_exit restoreThisObject([&] { thisObject = savedThisObject; });
+
+  DeclarationTimeScale timeScale(*this, covergroup);
 
   Value context = function.getBody().front().getArgument(0);
   Value enabled = sim::SimCovergroupSampleEnabledOp::create(

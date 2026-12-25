@@ -754,6 +754,22 @@ private:
                         semantic::SVCovergroupTypeOp covergroup,
                         ::mlir::Value handle, ::mlir::Value classOwner = {},
                         bool dispatchInheritance = true);
+  /// While it lives, the unit has the time scale of the scope of `declaration`
+  /// instead of its own: an expression of a declaration uses the time unit
+  /// where it stands, also in a unit of another module (IEEE
+  /// 1800-2023 3.14.2.2).
+  struct DeclarationTimeScale {
+    DeclarationTimeScale(UnitLowering &lowering,
+                         ::mlir::Operation *declaration);
+    ~DeclarationTimeScale();
+    DeclarationTimeScale(const DeclarationTimeScale &) = delete;
+    DeclarationTimeScale &operator=(const DeclarationTimeScale &) = delete;
+
+  private:
+    sim::SimFuncOp function;
+    ::mlir::IntegerAttr scale;
+    ::mlir::IntegerAttr quantum;
+  };
   ::mlir::FailureOr<::mlir::Value>
   emitCovergroupSample(semantic::SVCovergroupTypeOp covergroup,
                        ::mlir::Value handle, ::mlir::Value classOwner,

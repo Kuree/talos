@@ -152,7 +152,8 @@ void DesignPreparation::indexSemanticDesign() {
   // The root while the walk is inside it.
   Operation *insideRoot = nullptr;
   SmallVector<semantic::SVClassTypeOp> classTypes;
-  SmallVector<semantic::SVInstanceBodySymbolOp> instanceBodies;
+  // The instances and covergroups, whose time scales count as well.
+  SmallVector<Operation *> timedScopes;
   SmallVector<semantic::SVCallExpressionOp> randomizeHookCalls;
   module->walk([&](Operation *op, const WalkStage &stage) {
     if (stage.isBeforeAllRegions()) {
@@ -180,8 +181,9 @@ void DesignPreparation::indexSemanticDesign() {
             explicitDelayedSources.insert(source.getValue());
         }
         if (!compileTimeOnly) {
-          if (auto body = dyn_cast<semantic::SVInstanceBodySymbolOp>(op))
-            instanceBodies.push_back(body);
+          if (isa<semantic::SVInstanceBodySymbolOp,
+                  semantic::SVCovergroupTypeOp>(op))
+            timedScopes.push_back(op);
           if (isSourceUnit(op, parent.inCodeUnit))
             sourceUnits.push_back(op);
         }
@@ -321,8 +323,8 @@ void DesignPreparation::indexSemanticDesign() {
     // use a different precision.
     accumulateTimeScale(unit, "code unit");
   }
-  for (semantic::SVInstanceBodySymbolOp body : instanceBodies)
-    accumulateTimeScale(body, "simulation scope");
+  for (Operation *scope : timedScopes)
+    accumulateTimeScale(scope, "simulation scope");
   // IEEE 1800-2023 3.14.3: a precision declared where no elaborated scope
   // uses it, such as in the compilation unit or a package, still refines the
   // global precision that 1step and $root report.
