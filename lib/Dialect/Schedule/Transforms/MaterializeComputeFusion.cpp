@@ -12,6 +12,7 @@
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
 #include "talos/Analysis/NBAInfluenceAnalysis.h"
+#include "talos/Analysis/ObserverWriteAnalysis.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/SimulationCopyProcessAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
@@ -1905,6 +1906,7 @@ uint64_t localizeActivationStorage(
     sim::SimFuncOp function, sim::SimFuncOp canonical,
     const PrivateStaticAccessIndex &accessIndex,
     const analysis::HandleDataflowAnalysis &designHandles,
+    const analysis::ObserverWriteAnalysis &observers,
     DenseMap<Operation *, analysis::HandleFacts> &watchFacts) {
   // Ordinary function calls cannot suspend. A callee that reaches a candidate
   // through its own capture or a reference operand makes that root shared in
@@ -2169,7 +2171,7 @@ uint64_t localizeActivationStorage(
               cast<sim::SimRefLoadOp>(operation).getReference());
           return root && forwardOnly.contains(*root);
         },
-        &designHandles);
+        &designHandles, &observers);
   }
   return localized;
 }
@@ -2184,6 +2186,7 @@ uint64_t localizePrivateEvalStorage(sim::SimDesignOp design) {
   // every eval body.
   analysis::HandleDataflowAnalysis designHandles(design);
   designHandles.prepare(design);
+  analysis::ObserverWriteAnalysis observers(design, designHandles);
   uint64_t localized = 0;
   for (sim::SimFuncOp canonical :
        design.getBody().front().getOps<sim::SimFuncOp>())
@@ -2192,7 +2195,8 @@ uint64_t localizePrivateEvalStorage(sim::SimDesignOp design) {
           function &&
           schedule::has<schedule::Field::EvalBorrowedCaptures>(function))
         localized += localizeActivationStorage(function, canonical, accessIndex,
-                                               designHandles, watchFacts);
+                                               designHandles, observers,
+                                               watchFacts);
   return localized;
 }
 
@@ -3000,6 +3004,7 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     FusionInputIndex &inputIndex, schedule::ComputeFusionAttr fusion,
     schedule::ComputeGraphAttr graph,
     const analysis::HandleDataflowAnalysis &provenance,
+    const analysis::ObserverWriteAnalysis &observers,
     const CombinationalFusionAnalysis &combinational,
     const ConvexActivationGraph &contractions,
     const DenseMap<int64_t, int64_t> &resumeTargets,
@@ -3753,7 +3758,8 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
         return bail("region: kernel simplification");
       if (graph.getVpi() == schedule::ComputeVPIMode::Off) {
         analysis::forwardSourceMemoryLoads(kernel, /*canonicalWrites=*/true,
-                                           /*canForward=*/{}, &provenance);
+                                           /*canForward=*/{}, &provenance,
+                                           &observers);
         if (failed(simplifyKernel(kernel)))
           return bail("region: kernel forwarding simplification");
       }
@@ -5827,6 +5833,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
   // immutable driver-to-net index while deriving fresh per-body value facts.
   analysis::HandleDataflowAnalysis provenance(design);
   provenance.prepare(design);
+  analysis::ObserverWriteAnalysis observers(design, provenance);
   DenseSet<uint64_t> controlTargets;
   // Foreign code can reach a named block only through a context export
   // (IEEE 1800-2023 35.5.3); a transparent export closure disables nothing.
@@ -6192,7 +6199,8 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
         (!evalScheduler || primitiveContinuous || fusion.getInterleaved())) {
       fused = materializeStraightLineKernel(
           design, symbols, codeUnits, inputIndex, fusion, graph, provenance,
-          combinational, contractions, firstResumeTargets, spawnsByCallee,
+          observers, combinational, contractions, firstResumeTargets,
+          spawnsByCallee,
           [&](sim::SimFuncOp kernel) {
             return runPipeline(kernelSimplification, kernel);
           },

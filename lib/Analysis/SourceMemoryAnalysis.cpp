@@ -7,7 +7,9 @@
 #include "mlir/IR/Dominance.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Analysis/ObserverWriteAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 using namespace mlir;
@@ -70,8 +72,11 @@ class MemoryDataflow final
     : public OrderedDenseForwardDataFlowAnalysis<MemoryLattice> {
 public:
   MemoryDataflow(DataFlowSolver &solver, const DenseMap<Value, Range> &ranges,
-                 bool canonicalWrites, DominanceInfo &dominance)
+                 const DenseSet<Value> &sharedLocals,
+                 const ObserverWriteAnalysis *observers, bool canonicalWrites,
+                 DominanceInfo &dominance)
       : OrderedDenseForwardDataFlowAnalysis(solver), ranges(ranges),
+        sharedLocals(sharedLocals), observers(observers),
         canonicalWrites(canonicalWrites), dominance(dominance) {}
   LogicalResult visitOperation(Operation *op, const MemoryLattice &before,
                                MemoryLattice *after) override {
@@ -112,6 +117,8 @@ public:
           next.erase(range);
         if (local || canonicalWrites)
           next[key->second] = Names{store.getValue()};
+        if (!local || sharedLocals.contains(identity))
+          forgetObserverWrites(next);
       }
     } else if (auto allocation = dyn_cast<sim::SimRefAllocOp>(op)) {
       if (auto key = ranges.find(allocation.getResult()); key != ranges.end())
@@ -152,26 +159,74 @@ public:
   }
 
 private:
+  /// IEEE 1800-2023 9.4.2, 9.4.3: a store that others can see may make the
+  /// runtime evaluate the expressions of waits before it returns, and these may
+  /// write.
+  void forgetObserverWrites(Memory &memory) const {
+    if (!observers || !observers->any())
+      return;
+    SmallVector<Range> remove;
+    for (const auto &entry : memory) {
+      const auto &[identity, root, low, width, type, local] = entry.first;
+      bool mayWrite =
+          local ? observers->mayWriteUnknown() &&
+                      sharedLocals.contains(identity)
+                : observers->mayWrite(schedule::ComputeResourceKind::Storage,
+                                      root);
+      if (mayWrite)
+        remove.push_back(entry.first);
+    }
+    for (const Range &range : remove)
+      memory.erase(range);
+  }
   void setToEntryState(MemoryLattice *state) override {
     propagateIfChanged(state, state->merge(Memory{}));
   }
   const DenseMap<Value, Range> &ranges;
+  /// The local slots that something else holds a reference to.
+  const DenseSet<Value> &sharedLocals;
+  const ObserverWriteAnalysis *observers;
   bool canonicalWrites;
   DominanceInfo &dominance;
 };
+/// Whether anything but a load, a store or a selection uses `reference`.
+static bool isShared(Value reference) {
+  return llvm::any_of(reference.getUses(), [](OpOperand &use) {
+    Operation *user = use.getOwner();
+    if (isa<sim::SimRefSubelementOp, sim::SimRefArrayElementOp,
+            sim::SimRefExtractOp, sim::SimRefDynExtractOp>(user))
+      return isShared(user->getResult(0));
+    if (auto store = dyn_cast<sim::SimRefStoreOp>(user))
+      return use.get() != store.getReference();
+    return !isa<sim::SimRefLoadOp, sim::SimRefReleaseOwnerOp>(user);
+  });
+}
 } // namespace
 SourceMemoryAnalysis::SourceMemoryAnalysis(
     sim::SimFuncOp function, bool canonicalWrites,
-    const HandleDataflowAnalysis *designHandles) {
+    const HandleDataflowAnalysis *designHandles,
+    const ObserverWriteAnalysis *observers) {
   auto handles = designHandles
                      ? designHandles->analyze(function)
                      : HandleDataflowAnalysis(function).analyze(function);
+  std::optional<ObserverWriteAnalysis> ownObservers;
+  auto design = function->getParentOfType<sim::SimDesignOp>();
+  if (!observers && design) {
+    ownObservers.emplace(design, designHandles
+                                     ? *designHandles
+                                     : HandleDataflowAnalysis(design));
+    observers = &*ownObservers;
+  }
   DenseMap<Value, Range> ranges;
+  DenseSet<Value> sharedLocals;
   auto collect = [&](Value reference) {
     Type type = cast<sim::RefType>(reference.getType()).getElementType();
     if (reference.getDefiningOp<sim::SimRefAllocOp>()) {
       // An exact local slot, never an invalid or partially clipped selector.
-      ranges.try_emplace(reference, reference, 0, 0, 1, type, true);
+      if (ranges.try_emplace(reference, reference, 0, 0, 1, type, true)
+              .second &&
+          observers && observers->any() && isShared(reference))
+        sharedLocals.insert(reference);
       return;
     }
     auto fact = handles.facts.find(reference);
@@ -212,7 +267,8 @@ SourceMemoryAnalysis::SourceMemoryAnalysis(
   DominanceInfo dominance(function);
   solver.load<dataflow::DeadCodeAnalysis>();
   solver.load<dataflow::SparseConstantPropagation>();
-  solver.load<MemoryDataflow>(ranges, canonicalWrites, dominance);
+  solver.load<MemoryDataflow>(ranges, sharedLocals, observers, canonicalWrites,
+                              dominance);
   if (failed(solver.initializeAndRun(function)))
     return;
   function.walk([&](sim::SimRefLoadOp load) {
@@ -304,8 +360,10 @@ SourceMemoryAnalysis::SourceMemoryAnalysis(
 uint64_t
 forwardSourceMemoryLoads(sim::SimFuncOp function, bool canonicalWrites,
                          llvm::function_ref<bool(Operation *)> canForward,
-                         const HandleDataflowAnalysis *designHandles) {
-  SourceMemoryAnalysis memory(function, canonicalWrites, designHandles);
+                         const HandleDataflowAnalysis *designHandles,
+                         const ObserverWriteAnalysis *observers) {
+  SourceMemoryAnalysis memory(function, canonicalWrites, designHandles,
+                              observers);
   DominanceInfo dominance(function);
   SmallVector<sim::SimRefLoadOp> loads;
   function.walk([&](sim::SimRefLoadOp load) { loads.push_back(load); });

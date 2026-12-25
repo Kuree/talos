@@ -17,6 +17,7 @@
 #include "talos/Analysis/DemandedBitAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/LogicBitAnalysis.h"
+#include "talos/Analysis/ObserverWriteAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PrivateStorageAnalysis.h"
@@ -774,10 +775,12 @@ struct TalosSimSimplifyBodiesPass
     // drivers or nets, so the driver index above still serves every function.
     SmallVector<sim::SimFuncOp> functions(
         design.getBody().front().getOps<sim::SimFuncOp>());
+    analysis::ObserverWriteAnalysis observers(design, provenance);
     parallelFor(design.getContext(), 0, functions.size(), [&](size_t index) {
       sim::SimFuncOp function = functions[index];
       analysis::forwardSourceMemoryLoads(function, canonicalWrites,
-                                         /*canForward=*/{}, &provenance);
+                                         /*canForward=*/{}, &provenance,
+                                         &observers);
       LogicBitAnalysis bits(function);
       analysis::DemandedBitAnalysis demanded(function);
       SmallVector<Operation *> constants;

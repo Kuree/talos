@@ -12,9 +12,11 @@ class SimFuncOp;
 }
 namespace talos::analysis {
 class HandleDataflowAnalysis;
+class ObserverWriteAnalysis;
 /// Dense must-value analysis over source-ordered reference accesses. Equal
 /// values survive CFG joins; may-alias writes, calls, observers, suspensions,
-/// overrides and external boundaries kill the relevant snapshot. Canonical
+/// overrides and external boundaries kill the relevant snapshot, and a store
+/// what the expressions of waits may write while it is published. Canonical
 /// write forwarding requires a closed mutation/override contract.
 class SourceMemoryAnalysis {
 public:
@@ -30,9 +32,11 @@ public:
     mlir::OpFoldResult offset;
   };
   /// \p designHandles, when given, indexes the function's design, so a
-  /// caller visiting many functions indexes the design once.
+  /// caller visiting many functions indexes the design once. The same goes for
+  /// \p observers, what the expressions of the design's waits may write.
   SourceMemoryAnalysis(sim::SimFuncOp function, bool canonicalWrites = false,
-                       const HandleDataflowAnalysis *designHandles = nullptr);
+                       const HandleDataflowAnalysis *designHandles = nullptr,
+                       const ObserverWriteAnalysis *observers = nullptr);
   mlir::Value getForwarded(mlir::Operation *load) const {
     return forwarded.lookup(load);
   }
@@ -66,6 +70,7 @@ private:
 uint64_t forwardSourceMemoryLoads(
     sim::SimFuncOp function, bool canonicalWrites,
     llvm::function_ref<bool(mlir::Operation *)> canForward = {},
-    const HandleDataflowAnalysis *designHandles = nullptr);
+    const HandleDataflowAnalysis *designHandles = nullptr,
+    const ObserverWriteAnalysis *observers = nullptr);
 } // namespace talos::analysis
 #endif

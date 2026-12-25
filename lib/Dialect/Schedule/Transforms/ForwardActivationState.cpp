@@ -10,12 +10,17 @@
 // them through the state planes, where a wide load of bytes several narrower
 // stores just wrote cannot be forwarded by the CPU.
 //
+// The runtime evaluates the expressions of waits that write while it publishes
+// a change (ObserverWriteAnalysis): what they may write is read again after a
+// write or an event trigger.
+//
 //===----------------------------------------------------------------------===//
 
 #include "../../../Conversion/SimulationToSchedule/NativePipeline.h"
 #include "talos/Analysis/ContributionMirrorAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Analysis/ObserverWriteAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
 #include "talos/Analysis/PersistentIntMap.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -131,6 +136,8 @@ struct StateForwardingFacts {
     // Each function pass derives its own handles, which reads only that
     // function, so the derivation runs in parallel with the forwarding.
     handles = std::make_unique<analysis::HandleDataflowAnalysis>(design);
+    observers =
+        std::make_unique<analysis::ObserverWriteAnalysis>(design, *handles);
   }
 
   /// Net of every driver, and of the contribution mirrors among them, whose
@@ -141,6 +148,8 @@ struct StateForwardingFacts {
   /// Whether any net's bits may be known.
   bool netsKnown = true;
   std::unique_ptr<analysis::HandleDataflowAnalysis> handles;
+  /// What the expressions of waits may write during a publication.
+  std::unique_ptr<analysis::ObserverWriteAnalysis> observers;
 };
 
 std::optional<uint64_t> packedWidth(Type type) {
@@ -197,7 +206,29 @@ private:
                        fact->second.low + fact->second.width));
   }
 
+  /// What is known after `op`. IEEE 1800-2023 9.4.2, 9.4.3: an operation that
+  /// changes state or triggers an event may make the runtime evaluate the
+  /// expressions of waits before it returns, and these may write.
   State transfer(Operation *op, const State &in) const {
+    State out = transferAlone(op, in);
+    if (!design.observers->any() || isMemoryEffectFree(op) ||
+        isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op))
+      return out;
+    SmallVector<uint64_t> keys;
+    out.forEach([&](uint64_t key, const Bits &) {
+      if (design.observers->mayWrite(
+              key & 1 ? schedule::ComputeResourceKind::Net
+                      : schedule::ComputeResourceKind::Storage,
+              key >> 1))
+        keys.push_back(key);
+    });
+    for (uint64_t key : keys)
+      out.erase(key);
+    return out;
+  }
+
+  /// The same without what the expressions of waits write.
+  State transferAlone(Operation *op, const State &in) const {
     // A suspension ends the activation: other processes, the scheduler and
     // the runtime may change any state before the next one.
     if (sim::isSuspensionOp(op))
