@@ -578,7 +578,9 @@ void DesignDescriptorMaterializer::emitDescriptors() {
       // rules of IEEE 1800-2017 6.5 do not count as competing drivers.
       if (op->getParentOfType<semantic::SVSubroutineSymbolOp>())
         sim::mark<sim::metadata::SubroutineStorage>(declaration);
-      if (getInterfaceMemberOwner(op))
+      if (getInterfaceMemberOwner(op) ||
+          (getInterfaceLocalOwner(op) &&
+           portAliases.virtualMembers.contains(getInstanceMemberPath(op))))
         sim::set<sim::metadata::VirtualInterfaceMember>(
             declaration, builder.getStringAttr(getInstanceMemberPath(op)));
       return;

@@ -407,8 +407,9 @@ LogicalResult expandModportExpressions(ModuleOp module) {
         return use->emitError("virtual interface modport expression may only "
                               "name items declared directly in the interface");
       OpBuilder itemBuilder(item);
-      SmallVector<NamedAttribute> attributes{
-          itemBuilder.getNamedAttr("member_name", name)};
+      SmallVector<NamedAttribute> attributes{itemBuilder.getNamedAttr(
+          "member_name",
+          itemBuilder.getStringAttr(getInstanceMemberPath(symbol)))};
       for (StringRef attribute : {"is_signed", "referenced_path",
                                   "referenced_symbol", "semantic_type"})
         if (Attribute value = item->getAttr(attribute))
@@ -621,7 +622,8 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
 
   // A virtual interface selects the event of the instance it holds when the
   // access runs (IEEE 1800-2023 25.9), so such events live in cells.
-  llvm::StringSet<> virtualEventMembers, virtualMembers;
+  llvm::StringSet<> virtualEventMembers;
+  llvm::StringSet<> &virtualMembers = result.virtualMembers;
   SmallVector<Operation *> interfaceEvents;
 
   // Fold alias, port, and event-cell collection into one semantic-tree walk.

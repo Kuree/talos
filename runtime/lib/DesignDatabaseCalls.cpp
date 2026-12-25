@@ -416,15 +416,22 @@ bool design::validateCodeUnitScopes(
   return true;
 }
 
-// A member that a generate block declares is named by its path in the
-// interface, such as `g[0].f`, and its declaration and calls by the last name.
+// A member is named by its path in the interface, such as `g[0].f` for one that
+// a generate block declares, and its declaration and calls by the last name.
+// The path spells an escaped name with its backslash and the space that ends it
+// (IEEE 1800-2023 5.6.1).
 static bool namesInterfaceMember(std::string_view member,
                                  std::string_view name) {
-  if (name.empty() || member.size() < name.size() ||
-      member.substr(member.size() - name.size()) != name)
-    return false;
-  member.remove_suffix(name.size());
-  return member.empty() || member.back() == '.';
+  auto consume = [&member](std::string_view suffix) {
+    if (member.size() < suffix.size() ||
+        member.substr(member.size() - suffix.size()) != suffix)
+      return false;
+    member.remove_suffix(suffix.size());
+    return true;
+  };
+  const bool escaped = consume(" ");
+  return !name.empty() && consume(name) && (!escaped || consume("\\")) &&
+         (member.empty() || member.back() == '.');
 }
 
 // Interface targets come from declaration-owned nominal membership, not a

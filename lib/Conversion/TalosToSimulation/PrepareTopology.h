@@ -62,6 +62,8 @@ struct PreparedPortAliases {
   llvm::StringMap<std::string> interfaceAliases;
   llvm::StringMap<StaticStorageView> interfaceViews;
   llvm::StringSet<> eventCellPaths;
+  // The interface members that accesses through virtual interfaces name.
+  llvm::StringSet<> virtualMembers;
   llvm::StringSet<> valueInputPorts;
   mlir::SmallVector<ir::SVPortConnectionOp> connections;
   llvm::DenseSet<mlir::Operation *> isolationConnections;

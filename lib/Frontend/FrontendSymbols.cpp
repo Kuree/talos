@@ -610,8 +610,18 @@ SlangASTImporter::qualifyClassAndProgramPath(const slang::ast::Symbol &symbol,
 
 std::string
 SlangASTImporter::getInterfaceMemberPath(const slang::ast::Symbol &symbol) {
+  using slang::ast::SymbolKind;
+  // A port of a modport without an expression is the item that it names.
+  if (const auto *port = symbol.as_if<slang::ast::ModportPortSymbol>();
+      port && port->internalSymbol && !port->explicitConnection)
+    return getInterfaceMemberPath(*port->internalSymbol);
   const slang::ast::Scope *scope = symbol.getParentScope();
-  if (scope && scope->asSymbol().kind == slang::ast::SymbolKind::GenerateBlock)
+  SymbolKind kind = scope ? scope->asSymbol().kind : SymbolKind::Unknown;
+  // The names from the interface to the member, each spelled as IEEE 1800-2023
+  // 5.6.1 has it: the static variable b of a subroutine or named block f, the
+  // member b and the member \f.b differ (23.6, 25.9).
+  if (kind == SymbolKind::InstanceBody || kind == SymbolKind::GenerateBlock ||
+      kind == SymbolKind::Subroutine || kind == SymbolKind::StatementBlock)
     if (const slang::ast::InstanceBodySymbol *body =
             scope->getContainingInstance()) {
       std::string path = getSymbolPaths(symbol).authored;

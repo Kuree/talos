@@ -3315,9 +3315,11 @@ StringRef getInstanceMemberPath(Operation *op) {
   auto body = op->getParentOfType<semantic::SVInstanceBodySymbolOp>();
   // The path that the source shows: declarations that share it, such as those
   // of two generate blocks of which one is instantiated, have private ones.
+  // Each name in it is spelled as IEEE 1800-2023 5.6.1 has it, an escaped one
+  // with its backslash and its space, so that the member \f.b of the interface
+  // is not the variable b of its subroutine f.
   StringRef path = getDisplayHierarchyName(op);
-  if (body && op->getParentOp() != body &&
-      path.consume_front(getDisplayHierarchyName(body)) &&
+  if (body && path.consume_front(getDisplayHierarchyName(body)) &&
       path.consume_front(".") && !path.empty())
     return path;
   return getDebugName(op);
@@ -3333,6 +3335,16 @@ semantic::SVInstanceBodySymbolOp getInterfaceMemberOwner(Operation *op) {
                  !isCompileTimeOnlyInstanceMember(body)
              ? body
              : semantic::SVInstanceBodySymbolOp{};
+}
+
+semantic::SVInstanceBodySymbolOp getInterfaceLocalOwner(Operation *op) {
+  Operation *outer = op;
+  while (
+      isa_and_nonnull<semantic::SVSubroutineSymbolOp,
+                      semantic::SVStatementBlockSymbolOp>(outer->getParentOp()))
+    outer = outer->getParentOp();
+  return outer == op ? semantic::SVInstanceBodySymbolOp{}
+                     : getInterfaceMemberOwner(outer);
 }
 
 StringRef getVirtualInterfaceCalleeMember(semantic::SVCallExpressionOp call) {

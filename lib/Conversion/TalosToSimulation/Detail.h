@@ -680,6 +680,10 @@ bool isRandomizeAlternative(semantic::SVCallExpressionOp call);
 /// or null.
 semantic::SVInstanceBodySymbolOp getInterfaceMemberOwner(::mlir::Operation *op);
 
+/// The same for a variable that a subroutine or a named block of the interface
+/// declares, and null for one that the interface declares itself.
+semantic::SVInstanceBodySymbolOp getInterfaceLocalOwner(::mlir::Operation *op);
+
 /// The interface member, as getInstanceMemberPath spells it, that a call
 /// through a virtual interface names.
 ::mlir::StringRef

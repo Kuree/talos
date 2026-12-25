@@ -36,11 +36,14 @@ LogicalResult verifySignature(Operation *op, FunctionType signature,
           "formal direction must be input, output, inout, or ref");
   return success();
 }
-/// Whether \p name is the source name of \p member, which a generate block's
-/// member qualifies with its path in the interface, such as `g[0].f`.
+/// Whether \p name is the source name of \p member, which its path in the
+/// interface may qualify, such as `g[0].f`. A path spells an escaped name with
+/// its backslash and the space that ends it (IEEE 1800-2023 5.6.1).
 bool namesMember(SimVPIInterfaceMemberDeclOp member, StringRef name) {
   StringRef path = member.getName();
-  return path.consume_back(name) && (path.empty() || path.ends_with("."));
+  bool escaped = path.consume_back(" ");
+  return path.consume_back(name) && (!escaped || path.consume_back("\\")) &&
+         (path.empty() || path.ends_with("."));
 }
 LogicalResult verifyNominal(Operation *op, FlatSymbolRefAttr reference,
                             SymbolTableCollection &symbols) {

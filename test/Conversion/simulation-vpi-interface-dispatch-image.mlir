@@ -3,7 +3,8 @@
 // RUN:   --gtest_filter=GeneratedDesignDatabase.InterfaceCallDispatch
 // IEEE 1800-2023 37.43: a frame identifies the actual invocation. Nominal
 // interface membership and declaration-owned extern providers prove targets
-// independently of the executable dispatch branch list.
+// independently of the executable dispatch branch list. The path of a member
+// spells an escaped name as in 5.6.1, its declaration has the bare name.
 #bus = #simulation.vpi_type<kind = virtual_interface, isSigned = false, isFourState = false, name = "bus", symbol = @bus, modport = "", range = [], children = [], childNames = []>
 #other = #simulation.vpi_type<kind = virtual_interface, isSigned = false, isFourState = false, name = "bus#(2)", symbol = @other, modport = "", range = [], children = [], childNames = []>
 #different = #simulation.vpi_type<kind = virtual_interface, isSigned = false, isFourState = false, name = "different", symbol = @different, modport = "", range = [], children = [], childNames = []>
@@ -41,8 +42,8 @@ module attributes {
     simulation.code_unit.decl 57 in 5 function hierarchy "second.bus.g" debug "g"
     simulation.code_unit.decl 60 in 0 function hierarchy "$unit.invoke" debug "invoke"
     simulation.code_unit.decl 64 in 4 initial hierarchy "second.initial"
-    simulation.code_unit.decl 70 in 2 task hierarchy "top.bus.h" debug "h"
-    simulation.code_unit.decl 71 in 5 task hierarchy "second.bus.h" debug "h"
+    simulation.code_unit.decl 70 in 2 task hierarchy "top.bus.gen[0].\\h+ " debug "h+"
+    simulation.code_unit.decl 71 in 5 task hierarchy "second.bus.gen[0].\\h+ " debug "h+"
     simulation.code_unit.decl 72 in 3 task hierarchy "top.provider.first" debug "first"
     simulation.code_unit.decl 73 in 3 task hierarchy "top.provider.second" debug "second"
     simulation.code_unit.decl 74 in 2 task hierarchy "top.bus.j" debug "j"
@@ -53,7 +54,7 @@ module attributes {
     simulation.vpi_interface_member.decl @f of @bus name "f" function signature () -> i32 directions []
     simulation.vpi_interface_member.decl @g of @bus name "g" function signature (i32) -> i32 directions [3] <{is_extern}>
     simulation.vpi_interface_member.decl @empty of @other name "f" function signature () -> i32 directions []
-    simulation.vpi_interface_member.decl @h of @bus name "h" task signature () -> () directions [] <{is_extern}>
+    simulation.vpi_interface_member.decl @h of @bus name "gen[0].\\h+ " task signature () -> () directions [] <{is_extern}>
     simulation.vpi_interface_member.decl @j of @bus name "j" task signature () -> () directions [] <{is_extern}>
     simulation.vpi_interface_member.decl @different_f of @different name "f" function signature (i64) -> i32 directions [1] <{is_extern}>
     simulation.vpi_interface_member.decl @dpi_f of @dpi name "dpi_f" function signature () -> i32 directions []
@@ -80,7 +81,7 @@ module attributes {
     simulation.vpi_callable.decl 90 signature (i64) -> i32 directions [1]
     simulation.statement.decl 11 in 44 scope 1 type 60
     simulation.statement_site.decl 111 on 11 phase 0
-    simulation.vpi_call.decl @forkjoin id 15 in 44 scope 1 type 60 name "h" statement 11 within 11 <{is_indirect}>
+    simulation.vpi_call.decl @forkjoin id 15 in 44 scope 1 type 60 name "h+" statement 11 within 11 <{is_indirect}>
     simulation.vpi_call.decl @different_call id 16 in 44 scope 1 type 19 name "f" <{is_indirect}>
     simulation.vpi_call.decl @extern_task id 17 in 44 scope 1 type 60 name "j" <{is_indirect}>
     simulation.vpi_call.decl @dpi_f_call id 18 in 44 scope 1 type 19 name "dpi_f" <{is_indirect}>

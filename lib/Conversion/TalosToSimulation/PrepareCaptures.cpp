@@ -662,6 +662,19 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   auto isWriteOnly = [&](Operation *reference) {
     return isWriteOnlyReferenceUse(reference, copiesInOutActual);
   };
+  // The key of an access through a virtual interface to a variable of a
+  // subroutine of an interface.
+  auto getInterfaceLocalKey =
+      [](Operation *variable) -> std::optional<std::string> {
+    auto body = getInterfaceLocalOwner(variable);
+    if (!body)
+      return std::nullopt;
+    std::string key;
+    llvm::raw_string_ostream(key)
+        << body->getAttr("virtual_interface_identity") << "\n"
+        << getInstanceMemberPath(variable);
+    return key;
+  };
   // The arguments of static subroutines by the path of their variable, for
   // the uses that name only the path.
   llvm::StringMap<Operation *> staticFormals;
@@ -670,6 +683,23 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       for (Operation *formal : getChildren(unit.source))
         if (isStaticFormal(formal))
           staticFormals[getHierarchyName(formal)] = formal;
+  // Those of the subroutines of interfaces by the key of an access through a
+  // virtual interface.
+  llvm::StringMap<SmallVector<Operation *, 2>> interfaceFormals;
+  for (const auto &entry : staticFormals)
+    if (auto key = getInterfaceLocalKey(entry.second))
+      interfaceFormals[*key].push_back(entry.second);
+  // The return variables of the functions of interfaces by the same key.
+  llvm::StringSet<> interfaceReturnVariables;
+  for (const PreparedUnit &unit : analysisUnits.units) {
+    auto function = dyn_cast<semantic::SVSubroutineSymbolOp>(unit.source);
+    if (!function || !function.getReturnVariablePath())
+      continue;
+    for (Operation *variable : getChildren(function))
+      if (getHierarchyName(variable) == *function.getReturnVariablePath())
+        if (auto key = getInterfaceLocalKey(variable))
+          interfaceReturnVariables.insert(*key);
+  }
   // A use of such an argument by other code than the subroutine itself, which
   // includes a process or a postponed display that the subroutine starts.
   struct FormalUse {
@@ -1223,6 +1253,14 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       } else if (auto member =
                      dyn_cast<semantic::SVMemberAccessExpressionOp>(nested)) {
         if (!sim::has<sim::metadata::StaticClassProperty>(member)) {
+          // Any instance of the interface may be the one that it names (25.9).
+          if (!interfaceFormals.empty())
+            if (auto key = getVirtualInterfaceMemberKey(member))
+              for (Operation *formal : interfaceFormals.lookup(*key))
+                formalUses.push_back({formal, nested, unit.source,
+                                      !isWriteOnly(nested) ||
+                                          isProceduralContinuousUse(nested) ||
+                                          selectsThroughHandle(nested)});
           if (isWrittenReferenceUse(nested))
             result.mayPublishSchedulerState.insert(unit.source);
           return;
@@ -1945,6 +1983,15 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       std::optional<std::string> key = getVirtualInterfaceMemberKey(access);
       if (!key)
         return;
+      // A function whose code doesn't name its return variable returns no value
+      // that other code gives to it (13.4.1).
+      if (interfaceReturnVariables.contains(*key)) {
+        emitError(getSemanticLocation(access))
+            << "the return variable of a static function can't be named "
+               "through a virtual interface";
+        invalid = true;
+        return;
+      }
       if (isWrittenReferenceUse(access)) {
         (getWriteExtent(access) == WriteExtent::Whole
              ? result.virtualInterfaceWholeWrittenMembers
@@ -1957,6 +2004,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (!isWriteOnly(access))
         recordMemberRead(*key);
     });
+  if (invalid)
+    return failure();
 
   // An extern fork/join stub is a compile-time-generated task whose body calls
   // every provider concurrently. Model those synthetic edges before capture
@@ -2276,7 +2325,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // of other code, so it neither names the argument of a static function nor
   // calls a function whose argument other code names.
   llvm::DenseMap<Operation *, Operation *> sampledBy;
-  if (!formalUses.empty()) {
+  if (!sampledCalls.empty() || !sampledConstructions.empty() ||
+      sampledForeignCall) {
     llvm::DenseMap<Operation *, SmallVector<Operation *>> overrides;
     for (auto [method, overridden] : virtualOverrideEdges)
       overrides[overridden].push_back(method);
@@ -2321,6 +2371,52 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (result.mayRunForeignCode.contains(source))
         reachExports(call);
     }
+  }
+  // Nor does it name a static variable of a subroutine or a named block of an
+  // interface through a virtual interface (25.9).
+  if (!sampledCovergroups.empty()) {
+    llvm::StringMap<Operation *> interfaceLocals;
+    for (const auto &entry : semanticSymbols)
+      if (isa<semantic::SVVariableSymbolOp, semantic::SVFormalArgumentSymbolOp>(
+              entry.second))
+        if (auto key = getInterfaceLocalKey(entry.second))
+          interfaceLocals.try_emplace(*key, entry.second);
+    bool refused = false;
+    auto checkAccess = [&](Operation *sample,
+                           semantic::SVMemberAccessExpressionOp access) {
+      auto key = getVirtualInterfaceMemberKey(access);
+      Operation *variable = key ? interfaceLocals.lookup(*key) : nullptr;
+      if (!variable)
+        return;
+      InFlightDiagnostic diagnostic =
+          emitError(getSemanticLocation(access))
+          << "a covergroup sample can't name the variable '"
+          << getInstanceMemberPath(variable)
+          << "' of a static subroutine or a named block through a virtual "
+             "interface";
+      if (sample)
+        diagnostic.attachNote(getSemanticLocation(sample))
+            << "the sample calls the function here";
+      refused = true;
+    };
+    if (!interfaceLocals.empty()) {
+      for (Operation *covergroup : sampledCovergroups)
+        walkSampledCode(
+            cast<semantic::SVCovergroupTypeOp>(covergroup),
+            [&](Operation *expression) {
+              if (auto access = dyn_cast<semantic::SVMemberAccessExpressionOp>(
+                      expression))
+                checkAccess(nullptr, access);
+            });
+      for (const PreparedUnit &unit : analysisUnits.units)
+        if (Operation *sample = sampledBy.lookup(unit.source))
+          walkExecutedCode(unit,
+                           [&](semantic::SVMemberAccessExpressionOp access) {
+                             checkAccess(sample, access);
+                           });
+    }
+    if (refused)
+      return failure();
   }
   // Those whose value code outside of the subroutine can observe.
   llvm::DenseSet<Operation *> observedFormals;
