@@ -504,7 +504,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   PreparedUnits analysisUnits = units;
   SymbolTableCollection sourceSymbols;
   llvm::DenseMap<Operation *, Operation *> constructorSources;
-  llvm::DenseMap<Operation *, SmallVector<Operation *>> propertyInitializers;
+  llvm::DenseMap<Operation *, SmallVector<Operation *>> constructorCode;
   llvm::StringMap<semantic::SVClassTypeOp> classesBySymbol;
   llvm::DenseMap<Type, semantic::SVCovergroupTypeOp> covergroupsByType;
   llvm::DenseMap<Type, SmallVector<semantic::SVCovergroupTypeOp>>
@@ -536,17 +536,20 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       constructorSources[classType] = constructor;
 
     for (Operation *child : getChildren(classType)) {
-      auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(child);
-      if (!property ||
-          property.getLifetime() == semantic::SVVariableLifetime::Static ||
-          getChildren(property).empty())
-        continue;
-      propertyInitializers[classType].push_back(property);
       // Instance-property initializers execute in the constructor, but Slang
       // keeps them on their declarations. Analyze each declaration as a
       // synthetic zero-time source so its direct and transitive captures can
-      // participate in the same closure as ordinary code units.
-      analysisUnits.units.push_back({property,
+      // participate in the same closure as ordinary code units. The same holds
+      // for the call of the base constructor with the arguments of `extends`
+      // (IEEE 1800-2023 8.17), which is a member of the class.
+      auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(child);
+      if (property ? property.getLifetime() ==
+                             semantic::SVVariableLifetime::Static ||
+                         getChildren(property).empty()
+                   : !isa<semantic::SVCallExpressionOp>(child))
+        continue;
+      constructorCode[classType].push_back(child);
+      analysisUnits.units.push_back({child,
                                      0,
                                      sim::EntryKind::Function,
                                      {},
@@ -1941,13 +1944,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (found != classesBySymbol.end())
         addEdge(constructor, constructorSources.lookup(found->second));
     }
-    for (Operation *property : propertyInitializers[classType]) {
-      addEdge(constructor, property);
-      // Property initializers are cloned into the constructor rather than
-      // called as independent units. Their bindings must therefore be present
-      // on the constructor that lowers the cloned expression.
-      mergeDescriptorCaptures(constructor, property);
-      mergeConstantCaptures(constructor, property);
+    for (Operation *code : constructorCode[classType]) {
+      addEdge(constructor, code);
+      // This code is cloned into the constructor rather than called as an
+      // independent unit. Its bindings must therefore be present on the
+      // constructor that lowers the cloned expression.
+      mergeDescriptorCaptures(constructor, code);
+      mergeConstantCaptures(constructor, code);
     }
   }
 
