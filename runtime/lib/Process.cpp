@@ -2741,6 +2741,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
                          : 0;
     if (process.parent != 0)
       context->logicalProcessParentsWithChildren.insert(process.parent);
+    process.forked = talos_rt_forks_unlocked(context);
     // A detached waiter carries out an action of the thread that spawned it,
     // such as a pending assignment, and is no thread of its program: it
     // neither keeps the program running nor ends with it (IEEE 1800-2023
@@ -5622,6 +5623,9 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
     return TALOS_RT_INVALID_ARGUMENT;
   scheduled.activeHandoff = talos_rt_is_active_handoff(
       scheduled.homeRegion, action.suspend_kind, delayPayload, action.flags);
+  if (scheduled.activeHandoff)
+    talos_rt_record_active_handoff(context,
+                                   kNativeLogicalProcessTag | scheduled.token);
   if (scheduled.postObserved())
     context->postObservedResumptions.push_back(kNativeLogicalProcessTag |
                                                scheduled.token);

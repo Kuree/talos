@@ -841,13 +841,18 @@ struct ScheduledProcess {
     return observedResumption == ObservedResumption::Post;
   }
   // Meaningful while the process waits for a delay: the delay is an Active
-  // handoff. While a new process has not started, signal resumptions of its
-  // region wait. The processes that a handoff is for may be among them, so it
-  // waits too (IEEE 1800-2023 4.7).
+  // handoff. While a procedure of the design has not started, signal
+  // resumptions of its region wait. The processes that a handoff is for may be
+  // among them, so it waits too (IEEE 1800-2023 4.7).
   bool activeHandoff = false;
   bool atActiveHandoff() const {
     return started && suspendKind == TALOS_RT_SUSPEND_DELAY && activeHandoff;
   }
+  // Another process than the root created this one while the design ran. While
+  // a process is at an Active handoff, this one takes the place that its rank
+  // gives it and holds nothing back: it may write what the body of the other
+  // has read (IEEE 1800-2023 4.7, 9.4.2).
+  bool forked = false;
   // See kFinalProcedureOrderingRegion.
   bool finalProcedure = false;
   bool started = false;
@@ -1483,6 +1488,8 @@ struct ScheduledDesignTask {
   bool atActiveHandoff() const {
     return started && suspendKind == TALOS_RT_SUSPEND_DELAY && activeHandoff;
   }
+  // See ScheduledProcess::forked.
+  bool forked = false;
   uint64_t insertionSequence = 0;
   uint64_t waitSequence = 0;
   talos_rt_random_state_v1 random{};
@@ -3379,6 +3386,9 @@ struct talos_rt_context {
   bool scheduledFinalProcessPresent = false;
   std::unordered_set<uint64_t> unstartedActiveActors;
   std::unordered_set<uint64_t> unstartedFinalActors;
+  // The processes that have stopped at an Active handoff. One that has gone on
+  // stays here until the next query.
+  std::vector<uint64_t> activeHandoffActors;
   talos::runtime::FlatU64Map<SignalValueSnapshot> signalValueSnapshots;
   using SignalSubscriptionBucketMap =
       std::unordered_map<SignalSubscriptionBucketKey,
@@ -4512,6 +4522,64 @@ void talos_rt_park_termination_wait_unlocked(talos_rt_context *context,
 void talos_rt_unpark_termination_waiters_unlocked(
     talos_rt_context *context) noexcept;
 
+// Whether a process that is created now is one that another than the root
+// forks. The root creates the procedures of the design.
+inline bool talos_rt_forks_unlocked(const talos_rt_context *context) {
+  uint64_t creator = context->activeLogicalProcessToken;
+  if ((creator & TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG) == 0)
+    return creator != 0;
+  auto indexed = context->scheduledProcessIndices.find(
+      creator & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG);
+  return indexed != context->scheduledProcessIndices.end() &&
+         indexed->second < context->scheduledProcesses.size() &&
+         !context->scheduledProcesses[indexed->second].rootProcess;
+}
+
+// Whether the logical process waits at an Active handoff.
+inline bool talos_rt_at_active_handoff(const talos_rt_context *context,
+                                       uint64_t logicalToken) {
+  if ((logicalToken & TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG) != 0) {
+    uint64_t token = logicalToken & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG;
+    auto indexed = context->scheduledProcessIndices.find(token);
+    if (indexed == context->scheduledProcessIndices.end() ||
+        indexed->second >= context->scheduledProcesses.size())
+      return false;
+    const ScheduledProcess &process =
+        context->scheduledProcesses[indexed->second];
+    return process.instance && process.token == token &&
+           !process.explicitlySuspended && process.atActiveHandoff();
+  }
+  auto indexed = context->scheduledDesignTaskIndices.find(logicalToken);
+  if (indexed == context->scheduledDesignTaskIndices.end() ||
+      indexed->second >= context->scheduledDesignTasks.size())
+    return false;
+  const ScheduledDesignTask &task =
+      context->scheduledDesignTasks[indexed->second];
+  return !task.terminated && task.id == logicalToken &&
+         !task.explicitlySuspended && task.atActiveHandoff();
+}
+
+inline bool talos_rt_active_handoff_pending(const talos_rt_context *context) {
+  return std::any_of(context->activeHandoffActors.begin(),
+                     context->activeHandoffActors.end(),
+                     [&](uint64_t logicalToken) {
+                       return talos_rt_at_active_handoff(context, logicalToken);
+                     });
+}
+
+inline void talos_rt_record_active_handoff(talos_rt_context *context,
+                                           uint64_t logicalToken) {
+  auto &actors = context->activeHandoffActors;
+  actors.erase(std::remove_if(actors.begin(), actors.end(),
+                              [&](uint64_t other) {
+                                return other == logicalToken ||
+                                       !talos_rt_at_active_handoff(context,
+                                                                   other);
+                              }),
+               actors.end());
+  actors.push_back(logicalToken);
+}
+
 // The earliest home region holding an actor that has never run, or UINT32_MAX
 // when every actor of this phase has started. A never-started actor takes its
 // first activation ahead of signal resumptions in its own region, but it must
@@ -4522,11 +4590,13 @@ void talos_rt_unpark_termination_waiters_unlocked(
 inline uint32_t talos_rt_unstarted_actor_region(talos_rt_context *context,
                                                 uint32_t phase) {
   auto &actors = talos_rt_unstarted_actors(context, phase);
+  const bool handoff =
+      !actors.empty() && talos_rt_active_handoff_pending(context);
   uint32_t earliest = UINT32_MAX;
   for (auto actor = actors.begin(); actor != actors.end();) {
     uint64_t logicalToken = *actor;
     bool pending = false;
-    bool explicitlySuspended = false;
+    bool explicitlySuspended = false, forked = false;
     uint32_t homeRegion = TALOS_RT_REGION_ACTIVE;
     if ((logicalToken & TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG) != 0) {
       uint64_t token = logicalToken & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG;
@@ -4538,6 +4608,7 @@ inline uint32_t talos_rt_unstarted_actor_region(talos_rt_context *context,
         pending = process.instance && process.token == token &&
                   process.phase == phase && !process.started;
         explicitlySuspended = process.explicitlySuspended;
+        forked = process.forked;
         homeRegion = process.homeRegion;
       }
     } else {
@@ -4549,6 +4620,7 @@ inline uint32_t talos_rt_unstarted_actor_region(talos_rt_context *context,
         pending = !task.terminated && task.id == logicalToken &&
                   task.phase == phase && !task.started;
         explicitlySuspended = task.explicitlySuspended;
+        forked = task.forked;
         homeRegion = task.homeRegion;
       }
     }
@@ -4559,7 +4631,8 @@ inline uint32_t talos_rt_unstarted_actor_region(talos_rt_context *context,
     // An externally suspended actor remains live and unstarted, but it must
     // not hold back runnable actors in its home region. Keep its token in the
     // inventory so clearing explicit suspension restores bootstrap ordering.
-    if (explicitlySuspended) {
+    // Nor does a forked one while a process is at an Active handoff.
+    if (explicitlySuspended || (forked && handoff)) {
       ++actor;
       continue;
     }
@@ -4579,10 +4652,12 @@ talos_rt_peek_unstarted_actor_region(const talos_rt_context *context,
                                      uint32_t phase) {
   const auto &actors = phase == 0 ? context->unstartedActiveActors
                                   : context->unstartedFinalActors;
+  const bool handoff =
+      !actors.empty() && talos_rt_active_handoff_pending(context);
   uint32_t earliest = UINT32_MAX;
   for (uint64_t logicalToken : actors) {
     bool pending = false;
-    bool explicitlySuspended = false;
+    bool explicitlySuspended = false, forked = false;
     uint32_t homeRegion = TALOS_RT_REGION_ACTIVE;
     if ((logicalToken & TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG) != 0) {
       uint64_t token = logicalToken & ~TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG;
@@ -4594,6 +4669,7 @@ talos_rt_peek_unstarted_actor_region(const talos_rt_context *context,
         pending = process.instance && process.token == token &&
                   process.phase == phase && !process.started;
         explicitlySuspended = process.explicitlySuspended;
+        forked = process.forked;
         homeRegion = process.homeRegion;
       }
     } else {
@@ -4605,10 +4681,11 @@ talos_rt_peek_unstarted_actor_region(const talos_rt_context *context,
         pending = !task.terminated && task.id == logicalToken &&
                   task.phase == phase && !task.started;
         explicitlySuspended = task.explicitlySuspended;
+        forked = task.forked;
         homeRegion = task.homeRegion;
       }
     }
-    if (!pending || explicitlySuspended)
+    if (!pending || explicitlySuspended || (forked && handoff))
       continue;
     if (homeRegion == TALOS_RT_REGION_ACTIVE)
       return TALOS_RT_REGION_ACTIVE;

@@ -3683,6 +3683,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
           }
       if ((signature.flags & TALOS_RT_INTRINSIC_SPAWN_DETACHED_CONTROLS) == 0)
         task.controls = context->activeControls;
+      task.forked = talos_rt_forks_unlocked(context);
       task.insertionSequence = context->nextProcessInsertionSequence++;
       task.observedEpoch = context->schedulerEpoch;
       for (const auto &[automaticID, count] : retainedAutomaticStates)

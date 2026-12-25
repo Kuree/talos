@@ -1779,6 +1779,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
           return TALOS_RT_INVALID_ARGUMENT;
         scheduled.activeHandoff = talos_rt_is_active_handoff(
             scheduled.homeRegion, action.suspend_kind, delay, action.flags);
+        if (scheduled.activeHandoff)
+          talos_rt_record_active_handoff(context, kNativeLogicalProcessTag |
+                                                      scheduled.token);
         if (scheduled.postObserved())
           context->postObservedResumptions.push_back(kNativeLogicalProcessTag |
                                                      scheduled.token);
@@ -1973,6 +1976,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
       scheduled.activeHandoff =
           talos_rt_is_active_handoff(scheduled.homeRegion, action.suspend_kind,
                                      delayPayload, action.flags);
+      if (scheduled.activeHandoff)
+        talos_rt_record_active_handoff(context, kNativeLogicalProcessTag |
+                                                    scheduled.token);
       if (scheduled.postObserved())
         context->postObservedResumptions.push_back(kNativeLogicalProcessTag |
                                                    scheduled.token);

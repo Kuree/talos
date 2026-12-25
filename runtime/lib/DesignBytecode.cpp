@@ -9422,6 +9422,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         }
         task.activeHandoff = talos_rt_is_active_handoff(
             task.homeRegion, action.suspend_kind, wait->payload, action.flags);
+        if (task.activeHandoff)
+          talos_rt_record_active_handoff(context, task.id);
         if (task.postObserved())
           context->postObservedResumptions.push_back(task.id);
         if (action.suspend_kind == TALOS_RT_SUSPEND_EVENT) {

@@ -5678,12 +5678,18 @@ TEST(Scheduler, UnstartedPostponedActorsDoNotPreemptActiveResumes) {
 }
 
 talos_rt_status handoffExecute(talos_rt_process_instance_v1 *instance) {
-  // 1 hands off to 10, which a signal wakes. Before that 1 starts 100.
-  static SchedulerFixture started(100);
+  // 1 hands off to 10, which a signal wakes. Before that 1 starts 100, which
+  // goes after both, and 101, which goes before them.
+  static SchedulerFixture late(100), early(101);
   if (instance->continuation != 0)
     return schedulerExecute(instance);
-  EXPECT_EQ(talos_rt_v1_scheduler_add(instance->context,
-                                      makeSchedulerInstance(started), 0),
+  EXPECT_EQ(talos_rt_v1_scheduler_add_planned(instance->context,
+                                              makeSchedulerInstance(late), 0, 3,
+                                              nullptr, nullptr, 0),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_scheduler_add_planned(instance->context,
+                                              makeSchedulerInstance(early), 0,
+                                              0, nullptr, nullptr, 0),
             TALOS_RT_OK);
   talos_rt_v1_scheduler_signal(instance->context, schedulerWaitHandle,
                                schedulerWaitWidth, TALOS_RT_SIGNAL_CHANGE);
@@ -5701,9 +5707,11 @@ talos_rt_status handoffExecute(talos_rt_process_instance_v1 *instance) {
   return TALOS_RT_OK;
 }
 
-TEST(Scheduler, ActiveHandoffWaitsWithItsPeersForUnstartedActors) {
+TEST(Scheduler, ActiveHandoffKeepsTheRanksOfForkedActors) {
   // IEEE 1800-2023 4.7: signal resumptions follow a process that has not
-  // started. An Active handoff to such a resumption stays behind it.
+  // started. During an Active handoff the ranks decide: the process that it is
+  // for goes first, and a forked one that may write what the interrupted body
+  // has read goes last (9.4.2).
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
   SchedulerFixture peer(10), handoff(1);
@@ -5725,7 +5733,7 @@ TEST(Scheduler, ActiveHandoffWaitsWithItsPeersForUnstartedActors) {
                                         0, 0, &continuation, &handoffRank, 1),
       TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{100, 10, 1}));
+  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{101, 10, 1, 100}));
   talos_rt_v1_context_destroy(context);
 }
 
