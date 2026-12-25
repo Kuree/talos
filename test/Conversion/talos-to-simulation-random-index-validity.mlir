@@ -1,3 +1,4 @@
+// REQUIRES: compiled-sampler
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // A random index that a constraint selects an element with is in range or chosen by

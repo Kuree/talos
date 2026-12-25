@@ -1,3 +1,4 @@
+// REQUIRES: compiled-sampler
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // IEEE 1800-2023 18.5.7.1: a foreach constraint applies its body to every

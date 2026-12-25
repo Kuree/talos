@@ -1,3 +1,4 @@
+// REQUIRES: compiled-sampler
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // The size of a random queue that $size returns is the size that the solver

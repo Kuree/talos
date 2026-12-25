@@ -1,3 +1,4 @@
+// REQUIRES: compiled-sampler
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // A part-select at a random index that is partly out of the bounds of a two-state

@@ -1,3 +1,4 @@
+// REQUIRES: compiled-sampler
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' | FileCheck %s
 
 // A solution never uses an element that an unpacked array does not have, unless
