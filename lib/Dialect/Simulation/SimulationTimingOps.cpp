@@ -1227,16 +1227,21 @@ static LogicalResult verifyOutputItems(Operation *operation, ValueRange items,
       return operation->emitOpError("item flags require more display operands");
     Value item = items[itemIndex++];
     if ((flags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0) {
-      if (flags != TALOS_RT_OUTPUT_ITEM_ENUM &&
-          flags != (TALOS_RT_OUTPUT_ITEM_ENUM | TALOS_RT_OUTPUT_ITEM_SIGNED))
+      bool net = (flags & TALOS_RT_OUTPUT_ITEM_NET) != 0;
+      if ((flags & ~(TALOS_RT_OUTPUT_ITEM_SIGNED | TALOS_RT_OUTPUT_ITEM_NET)) !=
+          TALOS_RT_OUTPUT_ITEM_ENUM)
         return operation->emitOpError(
-            "enum display items may only also carry the signed flag");
+            "enum display items may only also carry the signed and net flags");
       if (!isa<IntegerType, LogicType>(item.getType()) ||
           itemIndex == items.size() ||
           !isa<StringType>(items[itemIndex].getType()))
         return operation->emitOpError(
             "enum display items require a packed value and mnemonic string");
       ++itemIndex;
+      if (net && (itemIndex == items.size() ||
+                  !isa<NetType>(items[itemIndex++].getType())))
+        return operation->emitOpError(
+            "enum display items with the net flag require a net handle");
       continue;
     }
     if ((flags & TALOS_RT_OUTPUT_ITEM_NET) != 0) {
@@ -1319,13 +1324,15 @@ static LogicalResult verifyOutputItems(Operation *operation, ValueRange items,
           flags != (TALOS_RT_OUTPUT_ITEM_STRING |
                     TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) &&
           flags != (TALOS_RT_OUTPUT_ITEM_STRING |
-                    TALOS_RT_OUTPUT_ITEM_STRING_LITERAL))
+                    TALOS_RT_OUTPUT_ITEM_STRING_LITERAL) &&
+          flags != (TALOS_RT_OUTPUT_ITEM_STRING | TALOS_RT_OUTPUT_ITEM_PATTERN))
         return operation->emitOpError(
             "managed string items require the string flag and may also carry "
-            "the format flag or the literal flag");
+            "the format, literal or pattern flag");
     } else if (isa<DynamicArrayType, QueueType, AssocArrayType>(
                    item.getType())) {
-      if ((flags & ~TALOS_RT_OUTPUT_ITEM_SIGNED) !=
+      if ((flags &
+           ~(TALOS_RT_OUTPUT_ITEM_SIGNED | TALOS_RT_OUTPUT_ITEM_PATTERN)) !=
           TALOS_RT_OUTPUT_ITEM_CONTAINER)
         return operation->emitOpError(
             "managed container items require the container flag and may also "

@@ -526,7 +526,7 @@ public:
         unknown = *stored;
       }
       Value descriptor =
-          LLVM::ZeroOp::create(rewriter, location, abi.enumArgument);
+          LLVM::ZeroOp::create(rewriter, location, abi.netArgument);
       descriptor = insertStructValue(
           rewriter, location, descriptor,
           llvmIntegerConstant(rewriter, location, abi.i64, width), 0);
@@ -544,8 +544,10 @@ public:
           insertStructValue(rewriter, location, descriptor, unknown, 4);
       descriptor =
           insertStructValue(rewriter, location, descriptor, operands.back(), 5);
+      descriptor = insertStructValue(rewriter, location, descriptor,
+                                     operands[operands.size() - 2], 6);
       FailureOr<Value> descriptorAddress = allocateAtFunctionEntry(
-          operation, rewriter, abi, abi.enumArgument, 1, abi.alignments.i64);
+          operation, rewriter, abi, abi.netArgument, 1, abi.alignments.i64);
       if (failed(descriptorAddress))
         return failure();
       LLVM::StoreOp::create(rewriter, location, descriptor, *descriptorAddress,
@@ -665,7 +667,9 @@ public:
                        ? runtime::ArgumentFlags::DesignatedFormat
                        : runtime::ArgumentFlags::None) |
                   (op.getStringLiteral() ? runtime::ArgumentFlags::StringLiteral
-                                         : runtime::ArgumentFlags::None)),
+                                         : runtime::ArgumentFlags::None) |
+                  (op.getPattern() ? runtime::ArgumentFlags::Pattern
+                                   : runtime::ArgumentFlags::None)),
           1);
       argument = insertStructValue(rewriter, location, argument, *data, 3);
       rewriter.replaceOp(operation, argument);
@@ -685,12 +689,16 @@ public:
           llvmEnumConstant(rewriter, location, abi.i32,
                            runtime::ArgumentKind::ManagedContainer),
           0);
-      if (cast<runtime::RTArgumentManagedContainerOp>(operation).getIsSigned())
-        argument =
-            insertStructValue(rewriter, location, argument,
-                              llvmEnumConstant(rewriter, location, abi.i32,
-                                               runtime::ArgumentFlags::Signed),
-                              1);
+      auto container = cast<runtime::RTArgumentManagedContainerOp>(operation);
+      runtime::ArgumentFlags flags = runtime::ArgumentFlags::None;
+      if (container.getIsSigned())
+        flags = flags | runtime::ArgumentFlags::Signed;
+      if (container.getPattern())
+        flags = flags | runtime::ArgumentFlags::Pattern;
+      if (flags != runtime::ArgumentFlags::None)
+        argument = insertStructValue(
+            rewriter, location, argument,
+            llvmEnumConstant(rewriter, location, abi.i32, flags), 1);
       argument = insertStructValue(rewriter, location, argument, *data, 3);
       rewriter.replaceOp(operation, argument);
       return success();

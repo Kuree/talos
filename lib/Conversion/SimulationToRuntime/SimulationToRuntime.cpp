@@ -109,7 +109,8 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
           rewriter, loc, runtime::ArgumentType::get(rewriter.getContext())));
       continue;
     }
-    if ((flags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0) {
+    if ((flags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0 &&
+        (flags & TALOS_RT_OUTPUT_ITEM_NET) == 0) {
       if (itemIndex + 1 >= op.getItems().size())
         return rewriter.notifyMatchFailure(
             op, "enum output item has no packed value and mnemonic");
@@ -135,6 +136,14 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
             op, "net output item has no packed value and handle");
       ValueRange converted = adaptor.getItems()[itemIndex];
       Type sourceType = op.getItems()[itemIndex++].getType();
+      Value name;
+      if ((flags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0) {
+        ValueRange convertedName = adaptor.getItems()[itemIndex++];
+        if (convertedName.size() != 1 || itemIndex >= op.getItems().size())
+          return rewriter.notifyMatchFailure(
+              op, "net output item has no pattern string and handle");
+        name = convertedName.front();
+      }
       ValueRange convertedHandle = adaptor.getItems()[itemIndex];
       Type handleType = op.getItems()[itemIndex++].getType();
       if (!isa<IntegerType, sim::LogicType>(sourceType) ||
@@ -153,9 +162,11 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
             (flags & TALOS_RT_OUTPUT_ITEM_SIGNED) != 0));
         continue;
       }
+      if (!name)
+        name = arith::ConstantIntOp::create(rewriter, loc, 0, 64);
       arguments.push_back(runtime::RTArgumentNetOp::create(
           rewriter, loc, runtime::ArgumentType::get(rewriter.getContext()),
-          converted.front(), unknown, convertedHandle.front(),
+          converted.front(), unknown, name, convertedHandle.front(),
           (flags & TALOS_RT_OUTPUT_ITEM_SIGNED) != 0));
       continue;
     }
@@ -199,7 +210,8 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
           converted.front(),
           (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0,
           (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0,
-          (flags & TALOS_RT_OUTPUT_ITEM_STRING_LITERAL) != 0));
+          (flags & TALOS_RT_OUTPUT_ITEM_STRING_LITERAL) != 0,
+          (flags & TALOS_RT_OUTPUT_ITEM_PATTERN) != 0));
       continue;
     }
     if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
@@ -209,7 +221,8 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
             op, "managed container output item did not convert 1:1");
       arguments.push_back(runtime::RTArgumentManagedContainerOp::create(
           rewriter, loc, runtime::ArgumentType::get(rewriter.getContext()),
-          converted.front(), (flags & TALOS_RT_OUTPUT_ITEM_SIGNED) != 0));
+          converted.front(), (flags & TALOS_RT_OUTPUT_ITEM_SIGNED) != 0,
+          (flags & TALOS_RT_OUTPUT_ITEM_PATTERN) != 0));
       continue;
     }
     if (isa<sim::ClassHandleType>(sourceType)) {

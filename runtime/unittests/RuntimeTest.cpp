@@ -564,7 +564,8 @@ TEST(RuntimeABI, StableScalarLayout) {
   EXPECT_EQ(sizeof(talos_rt_enum_arg_v1), abiPtr(40u, 32u));
   EXPECT_EQ(offsetof(talos_rt_enum_arg_v1, value), 16u);
   EXPECT_EQ(offsetof(talos_rt_enum_arg_v1, name), abiPtr(32u, 24u));
-  EXPECT_EQ(sizeof(talos_rt_net_arg_v1), abiPtr(40u, 32u));
+  EXPECT_EQ(sizeof(talos_rt_net_arg_v1), abiPtr(48u, 40u));
+  EXPECT_EQ(offsetof(talos_rt_net_arg_v1, name), abiPtr(40u, 32u));
   EXPECT_EQ(offsetof(talos_rt_net_arg_v1, native_state), 12u);
   EXPECT_EQ(offsetof(talos_rt_net_arg_v1, value), 16u);
   EXPECT_EQ(offsetof(talos_rt_net_arg_v1, handle), abiPtr(32u, 24u));
@@ -5945,6 +5946,28 @@ TEST_F(ManagedHeapTest, FormatsEnumsWithNamesAndPackedFallbacks) {
             TALOS_RT_OK);
   EXPECT_EQ(output.str(), "ELARGE|f00d|ELARGE");
 
+  // IEEE 1800-2023 21.2.1.6, 21.2.1.7: only %p prints the pattern of a packed
+  // structure.
+  ASSERT_EQ(
+      talos_rt_v1_string_create(lane, "'{a:65, b:66}", 13, &enumeration.name),
+      TALOS_RT_OK);
+  value = UINT64_C(0x4142);
+  RuntimeBuffer structureOutput;
+  ASSERT_EQ(talos_rt_v1_format(context, "%p|%0h|%s", 9, named, std::size(named),
+                               nullptr, structureOutput.out()),
+            TALOS_RT_OK);
+  EXPECT_EQ(structureOutput.str(), "'{a:65, b:66}|4142|  AB");
+
+  // A net carries that text beside its handle.
+  talos_rt_net_arg_v1 net{16, 0, 0, &value, nullptr, 0, enumeration.name};
+  talos_rt_arg_v1 netArgument{TALOS_RT_ARG_NET, 0, 0, &net, nullptr};
+  const talos_rt_arg_v1 nets[] = {netArgument, netArgument};
+  RuntimeBuffer netOutput;
+  ASSERT_EQ(talos_rt_v1_format(context, "%p|%0h", 6, nets, std::size(nets),
+                               nullptr, netOutput.out()),
+            TALOS_RT_OK);
+  EXPECT_EQ(netOutput.str(), "'{a:65, b:66}|4142");
+
   enumeration.name = 0;
   value = 17;
   RuntimeBuffer fallbackOutput;
@@ -5985,10 +6008,15 @@ TEST_F(ManagedHeapTest, FormatsRawAggregateRepresentationsWithoutTextLoss) {
   EXPECT_EQ(rawOutput.str().size(), 6u);
 
   RuntimeBuffer patternOutput;
-  ASSERT_EQ(talos_rt_v1_format(context, "%s", 2, &argument, 1, nullptr,
+  ASSERT_EQ(talos_rt_v1_format(context, "%p", 2, &argument, 1, nullptr,
                                patternOutput.out()),
             TALOS_RT_OK);
-  EXPECT_EQ(patternOutput.str(), "P Q");
+  EXPECT_EQ(patternOutput.str(), pattern);
+  // IEEE 1800-2023 21.2.1.7: a structure is no string.
+  RuntimeBuffer stringOutput;
+  EXPECT_EQ(talos_rt_v1_format(context, "%s", 2, &argument, 1, nullptr,
+                               stringOutput.out()),
+            TALOS_RT_ARGUMENT_MISMATCH);
 
   uint64_t packed = 1;
   talos_rt_arg_v1 packedArgument{TALOS_RT_ARG_LOGIC, 0, 1, &packed, nullptr};

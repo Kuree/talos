@@ -5863,13 +5863,16 @@ enum {
   // unformatted rendering. Explicit format conversions remain unchanged.
   TALOS_RT_ARG_REAL_TIME = 1u << 3,
   // %p prints a managed string as a string literal, with quotes and escapes.
-  TALOS_RT_ARG_STRING_LITERAL = 1u << 4
+  TALOS_RT_ARG_STRING_LITERAL = 1u << 4,
+  // Only %p can print the operand, a managed string that is its assignment
+  // pattern or a container; every other conversion is a type mismatch.
+  TALOS_RT_ARG_PATTERN = 1u << 5
 };
 
-// Runtime-only pairing of an enum's executable packed representation with
-// the compiler-selected mnemonic. Keeping the pair in one logical format
-// argument lets dynamic format strings choose %p or a numeric conversion
-// without a runtime enum-table lookup.
+// Runtime-only pairing of the packed value of an enum, packed structure or
+// string literal with the text that %p prints for it, such as the name of the
+// enum value. %s prints the name as well, but not a pattern; every other
+// conversion prints the value.
 typedef struct talos_rt_enum_arg_v1 {
   uint64_t width;
   uint32_t flags;
@@ -5879,9 +5882,7 @@ typedef struct talos_rt_enum_arg_v1 {
   talos_rt_string_v1 name;
 } talos_rt_enum_arg_v1;
 
-// Runtime-only pairing of a direct net read with its stable net handle. This
-// deliberately has the same ABI layout as talos_rt_enum_arg_v1 so native
-// lowering can share the compact stack descriptor materializer.
+// Runtime-only pairing of a direct net read with its stable net handle.
 typedef struct talos_rt_net_arg_v1 {
   uint64_t width;
   uint32_t flags;
@@ -5892,6 +5893,8 @@ typedef struct talos_rt_net_arg_v1 {
   const uint64_t *value;
   const uint64_t *unknown;
   uint64_t handle;
+  // What %p prints. The empty string stands for the value.
+  talos_rt_string_v1 name;
 } talos_rt_net_arg_v1;
 
 // Compiler-built renderings of a recursively integral unpacked struct or

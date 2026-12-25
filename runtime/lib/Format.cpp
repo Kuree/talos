@@ -101,17 +101,21 @@ bool getLogicView(const talos_rt_arg_v1 &argument, LogicView &view) {
   return false;
 }
 
-bool getEnumName(const talos_rt_arg_v1 &argument, char scratch[8],
-                 const char *&data, uint64_t &size) {
+// The text that %p prints for an enum or net argument, or nothing.
+bool getValueName(const talos_rt_arg_v1 &argument, char scratch[8],
+                  const char *&data, uint64_t &size) {
   data = "";
   size = 0;
   LogicView ignored;
-  if (argument.kind != TALOS_RT_ARG_ENUM || !getLogicView(argument, ignored))
+  if ((argument.kind != TALOS_RT_ARG_ENUM &&
+       argument.kind != TALOS_RT_ARG_NET) ||
+      !getLogicView(argument, ignored))
     return false;
-  const auto *enumeration =
-      static_cast<const talos_rt_enum_arg_v1 *>(argument.data);
-  return talos_rt_v1_string_view(enumeration->name, scratch, &data, &size) ==
-         TALOS_RT_OK;
+  talos_rt_string_v1 name =
+      argument.kind == TALOS_RT_ARG_ENUM
+          ? static_cast<const talos_rt_enum_arg_v1 *>(argument.data)->name
+          : static_cast<const talos_rt_net_arg_v1 *>(argument.data)->name;
+  return talos_rt_v1_string_view(name, scratch, &data, &size) == TALOS_RT_OK;
 }
 
 bool getStringBytes(const talos_rt_arg_v1 &argument, char scratch[8],
@@ -719,7 +723,13 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
     return TALOS_RT_INVALID_ARGUMENT;
   char spec =
       static_cast<char>(std::tolower(static_cast<unsigned char>(specifier)));
+  // An unpacked aggregate prints with %p alone, except for %u and %z of a raw
+  // one and %s of an array of bytes (IEEE 1800-2023 21.2.1.1, 21.2.1.7).
+  if ((argument.flags & TALOS_RT_ARG_PATTERN) != 0 && spec != 'p')
+    return TALOS_RT_ARGUMENT_MISMATCH;
   if (argument.kind == TALOS_RT_ARG_RAW_AGGREGATE) {
+    if (spec != 'u' && spec != 'z' && spec != 'p')
+      return TALOS_RT_ARGUMENT_MISMATCH;
     if (argument.flags != 0 || argument.size != 0 || argument.unknown ||
         !argument.data)
       return TALOS_RT_INVALID_ARGUMENT;
@@ -734,8 +744,7 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
                                    nullptr};
     // The compiler has already emitted each scalar raw record independently;
     // copying the selected managed string preserves that padding and keeps a
-    // dynamic conversion O(total bytes). Every non-raw conversion delegates
-    // to the prior assignment-pattern string behavior.
+    // dynamic conversion O(total bytes).
     if (spec == 'u' || spec == 'z') {
       char scratch[8];
       const char *bytes = nullptr;
@@ -837,24 +846,29 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
     return TALOS_RT_OK;
   }
   case 's':
+    // With a format made at run time, %s prints the name of an enum value, as
+    // an extension. The pattern of a packed structure or string literal is for
+    // %p alone (IEEE 1800-2023 21.2.1.6, 21.2.1.7); no name starts like one.
     if (argument.kind == TALOS_RT_ARG_ENUM) {
       char scratch[8];
       const char *bytes = nullptr;
       uint64_t size = 0;
-      if (!getEnumName(argument, scratch, bytes, size) ||
+      if (!getValueName(argument, scratch, bytes, size) ||
           size > std::numeric_limits<size_t>::max())
         return TALOS_RT_INVALID_ARGUMENT;
-      if (size != 0)
-        return formatStringValue(
-            output, std::string_view(bytes, static_cast<size_t>(size)), options);
-      if (!getLogicView(argument, view))
-        return TALOS_RT_ARGUMENT_MISMATCH;
-      std::string numeric;
-      if (std::optional<char> symbol = decimalUnknown(view))
-        numeric.assign(1, *symbol);
-      else
-        numeric = knownDecimal(view);
-      return formatStringValue(output, numeric, options);
+      std::string_view name(bytes, static_cast<size_t>(size));
+      if (!name.empty() && name.front() != '\'' && name.front() != '"')
+        return formatStringValue(output, name, options);
+      if (name.empty()) {
+        if (!getLogicView(argument, view))
+          return TALOS_RT_ARGUMENT_MISMATCH;
+        std::string numeric;
+        if (std::optional<char> symbol = decimalUnknown(view))
+          numeric.assign(1, *symbol);
+        else
+          numeric = knownDecimal(view);
+        return formatStringValue(output, numeric, options);
+      }
     }
     // IEEE 1800-2023 21.2.1.7 also takes an unpacked array of byte, such as
     // a dynamic array or queue.
@@ -956,11 +970,12 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
       return TALOS_RT_ARGUMENT_MISMATCH;
     return appendRaw(output, view, spec == 'z');
   case 'p': {
-    if (argument.kind == TALOS_RT_ARG_ENUM) {
+    if (argument.kind == TALOS_RT_ARG_ENUM ||
+        argument.kind == TALOS_RT_ARG_NET) {
       char scratch[8];
       const char *bytes = nullptr;
       uint64_t size = 0;
-      if (!getEnumName(argument, scratch, bytes, size) ||
+      if (!getValueName(argument, scratch, bytes, size) ||
           size > std::numeric_limits<size_t>::max())
         return TALOS_RT_INVALID_ARGUMENT;
       if (size != 0)
@@ -1209,6 +1224,8 @@ talos_rt_status formatSequence(talos_rt_context *context, std::string &output,
 }
 
 char defaultSpecifier(const talos_rt_arg_v1 &argument, talos_rt_radix radix) {
+  if ((argument.flags & TALOS_RT_ARG_PATTERN) != 0)
+    return 'p';
   switch (argument.kind) {
   case TALOS_RT_ARG_LOGIC:
   case TALOS_RT_ARG_TIME:
@@ -1220,11 +1237,11 @@ char defaultSpecifier(const talos_rt_arg_v1 &argument, talos_rt_radix radix) {
                                            : 'd';
   case TALOS_RT_ARG_STRING:
   case TALOS_RT_ARG_MANAGED_STRING:
-  case TALOS_RT_ARG_RAW_AGGREGATE:
     return 's';
   case TALOS_RT_ARG_REAL:
     return 'f';
   case TALOS_RT_ARG_MANAGED_CONTAINER:
+  case TALOS_RT_ARG_RAW_AGGREGATE:
     return 'p';
   case TALOS_RT_ARG_MANAGED_OBJECT:
   case TALOS_RT_ARG_VIRTUAL_INTERFACE:
@@ -1267,7 +1284,7 @@ talos_rt_status buildDisplay(talos_rt_context *context, std::string &output,
     constexpr uint32_t validFlags =
         TALOS_RT_ARG_SIGNED | TALOS_RT_ARG_FORMAT_STRING |
         TALOS_RT_ARG_DESIGNATED_FORMAT | TALOS_RT_ARG_REAL_TIME |
-        TALOS_RT_ARG_STRING_LITERAL;
+        TALOS_RT_ARG_STRING_LITERAL | TALOS_RT_ARG_PATTERN;
     if ((item.flags & ~validFlags) != 0 ||
         ((item.flags & TALOS_RT_ARG_DESIGNATED_FORMAT) != 0 &&
          ((item.flags & TALOS_RT_ARG_FORMAT_STRING) == 0 || index != 1)) ||

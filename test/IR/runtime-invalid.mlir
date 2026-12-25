@@ -108,6 +108,17 @@ func.func @bad_literal_managed_string(%value: i64) {
 
 // -----
 
+func.func @bad_pattern_managed_string(%value: i64) {
+  // expected-error @+1 {{a pattern is neither a format string nor a literal}}
+  %argument = runtime.argument.managed_string %value
+      <{designated_format = false, is_format_string = false, string_literal,
+        pattern}> :
+      (i64) -> !runtime.arg
+  return
+}
+
+// -----
+
 func.func @bad_designated_managed_string(%value: i64) {
   // expected-error @+1 {{designated format must also be a format string}}
   %argument = runtime.argument.managed_string %value

@@ -922,6 +922,9 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerByteArrayString(::mlir::Value value, ::mlir::Location location,
                        bool preserveNulls = false);
+  /// A new dynamic array with the elements of the unpacked array `array`.
+  ::mlir::FailureOr<::mlir::Value>
+  copyToDynamicArray(::mlir::Value array, ::mlir::Location location);
   /// lowerByteArrayString for a dynamic array or queue, which the runtime
   /// renders in one pass.
   ::mlir::FailureOr<::mlir::Value>

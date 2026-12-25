@@ -471,6 +471,56 @@ TEST_F(ManagedValueTest, FormatsStringLiteralArguments) {
   talos_rt_v1_buffer_release(&output);
 }
 
+// IEEE 1800-2023 21.2.1.1, 21.2.1.7, 21.3.3: the pattern of an unpacked
+// aggregate is for %p, and an array of bytes also for %s. Every other
+// conversion is a type mismatch, not a number made from the text.
+TEST_F(ManagedValueTest, PrintsAggregatesOnlyWithTheirConversions) {
+  constexpr std::string_view text = "'{'{a:7}}";
+  talos_rt_string_v1 pattern = 0;
+  ASSERT_EQ(talos_rt_v1_string_create(lane, text.data(), text.size(), &pattern),
+            TALOS_RT_OK);
+  talos_rt_raw_aggregate_arg_v1 raw{pattern, pattern, pattern};
+  talos_rt_object_v1 *empty = nullptr;
+  talos_rt_object_v1 *bytes = nullptr;
+  ASSERT_EQ(talos_rt_v1_container_create_typed(
+                lane, TALOS_RT_CONTAINER_DYNAMIC_ARRAY, 779,
+                TALOS_RT_ELEMENT_BITS, TALOS_RT_ELEMENT_SIGNED, 1, 1, 8,
+                nullptr, 0, 2, 0, &bytes),
+            TALOS_RT_OK);
+  const int8_t values[] = {'A', 'B'};
+  for (int64_t index = 0; index != 2; ++index)
+    ASSERT_EQ(talos_rt_v1_container_write(lane, bytes, index, &values[index],
+                                          nullptr),
+              TALOS_RT_OK);
+  const struct {
+    talos_rt_arg_v1 argument;
+    const char *accepted;
+  } cases[] = {{{TALOS_RT_ARG_MANAGED_STRING, TALOS_RT_ARG_PATTERN, 0, &pattern,
+                 nullptr},
+                "p"},
+               {{TALOS_RT_ARG_RAW_AGGREGATE, 0, 0, &raw, nullptr}, "puz"},
+               {{TALOS_RT_ARG_MANAGED_CONTAINER, TALOS_RT_ARG_SIGNED, 0, &bytes,
+                 nullptr},
+                "ps"},
+               {{TALOS_RT_ARG_MANAGED_CONTAINER, TALOS_RT_ARG_PATTERN, 0,
+                 &empty, nullptr},
+                "p"}};
+  talos_rt_format_env_v1 environment{};
+  environment.time_multiplier = 1;
+  for (const auto &test : cases)
+    for (char specifier : std::string_view("pdhobcsveftuz")) {
+      SCOPED_TRACE(specifier);
+      const char format[] = {'%', specifier};
+      talos_rt_buffer_v1 output{};
+      EXPECT_EQ(talos_rt_v1_format(context, format, sizeof(format),
+                                   &test.argument, 1, &environment, &output),
+                std::strchr(test.accepted, specifier)
+                    ? TALOS_RT_OK
+                    : TALOS_RT_ARGUMENT_MISMATCH);
+      talos_rt_v1_buffer_release(&output);
+    }
+}
+
 TEST_F(ManagedValueTest, FormatsByteContainersAsStrings) {
   // IEEE 1800-2023 21.2.1.7: %s also takes an unpacked array of byte, in
   // index order. As in a string assigned from the array, NUL is dropped.

@@ -4367,10 +4367,11 @@ def SimDisplayOp : SimOp<"display", [
     | 7 | Managed string that `%p` prints as a string literal. |
     | 8 | Virtual-interface handle. |
     | 9 | Process handle. |
-    | 10 | Packed enum value followed by its mnemonic string. |
+    | 10 | Packed value followed by the string that `%p` prints, such as the name of an enum value. |
     | 11 | Packed net value followed by its net handle for `%v`. |
     | 12 | Three managed strings: assignment pattern, two-state raw bytes, and four-state raw bytes. |
     | 13 | Direct `$realtime` result, retaining call-site precision. |
+    | 14 | Managed string with the assignment pattern of an operand that only `%p` prints. |
 
     `scope` and `library_cell` carry the elaborated call-site information used
     by `%m` and `%l`. `scope` is the authored spelling of the scope path,

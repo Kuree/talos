@@ -137,7 +137,9 @@ module attributes {
 // CHECK: %[[DYNAMIC_FORMAT:.*]] = simulation.ref.load {{.*}} : !simulation.ref<!simulation.string> -> !simulation.string
 // A non-format string literal remains its packed value. In particular, the
 // empty literal is one null byte, so %s renders one space while %0s trims it.
-// CHECK: %[[SFORMAT:.*]] = simulation.string.output_format {{.*}}(%[[DYNAMIC_FORMAT]], %{{.*}}, %[[EMPTY_LITERAL]]) radix = <decimal> flags = [40, 1, 0] <{library_cell = "work.swrite_test", scope = "swrite_test"
+// The text that %p prints for it follows, as the format is known only when it
+// runs.
+// CHECK: %[[SFORMAT:.*]] = simulation.string.output_format {{.*}}(%[[DYNAMIC_FORMAT]], %{{.*}}, %[[EMPTY_LITERAL]], %{{.*}}) radix = <decimal> flags = [40, 1, 1024] <{library_cell = "work.swrite_test", scope = "swrite_test"
 // CHECK-NEXT: simulation.ref.store %[[SFORMAT]]
 // CHECK: %[[LITERAL_SFORMAT:.*]] = simulation.string.output_format {{.*}}(%{{.*}}, %{{.*}}) radix = <decimal> flags = [32, 1] <{library_cell = "work.swrite_test", scope = "swrite_test"
 // CHECK-NEXT: simulation.ref.store %[[LITERAL_SFORMAT]]

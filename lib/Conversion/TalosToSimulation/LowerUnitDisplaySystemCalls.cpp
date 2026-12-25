@@ -74,6 +74,27 @@ bool needsSourcePattern(Type type) {
   return false;
 }
 
+/// Whether `conversion` can print a value of type `type` as far as that is an
+/// unpacked aggregate: %p prints any, %s an array of characters, and %u and %z
+/// a structure or union (IEEE 1800-2023 21.2.1.1, 21.2.1.6, 21.2.1.7).
+bool canConvertAggregate(Type type, char conversion) {
+  if (conversion == 'p')
+    return true;
+  auto isCharacter = [](Type element) {
+    return sim::getPackedScalarType(element) &&
+           sim::getPackedWidth(element) == 8u;
+  };
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return conversion == 's' && isCharacter(array.getElementType());
+  if (auto array = dyn_cast<sim::DynamicArrayType>(type))
+    return conversion == 's' && isCharacter(array.getElementType());
+  if (auto queue = dyn_cast<sim::QueueType>(type))
+    return conversion == 's' && isCharacter(queue.getElementType());
+  if (isa<sim::UnpackedStructType, sim::UnpackedUnionType>(type))
+    return conversion == 'u' || conversion == 'z';
+  return !isa<sim::AssocArrayType>(type);
+}
+
 /// The flags of an output item that is a container of source type `type`.
 int32_t getContainerItemFlags(Type type) {
   return TALOS_RT_OUTPUT_ITEM_CONTAINER |
@@ -749,6 +770,9 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
   SmallVector<char> pendingConversions;
   unsigned pendingConversion = 0;
   bool dynamicFormatOwnsRemainder = false;
+  // Whether the format is a constant that is no literal: the frontend checks
+  // the types of the arguments only against a literal.
+  bool constantFormat = false;
 
   for (auto [index, child] : llvm::enumerate(operations)) {
     bool isFormat = designatedFormat && index == *designatedFormat;
@@ -826,6 +850,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
             builder, getSemanticLocation(child), builder.getStringAttr(*text)));
         output.flags.push_back(TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT);
         (void)parseOutputConversions(*text, pendingConversions);
+        constantFormat = true;
         continue;
       }
       output.items.push_back(format);
@@ -834,10 +859,55 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       dynamicFormatOwnsRemainder = true;
       continue;
     }
+    if (constantFormat && consumingSpecifier &&
+        !canConvertAggregate((*value).getType(), consumingSpecifier)) {
+      emitError(getSemanticLocation(child))
+          << "argument type does not match format specifier '%"
+          << StringRef(&consumingSpecifier, 1) << "'";
+      return failure();
+    }
     auto semanticTypeAttr = child->getAttrOfType<TypeAttr>("semantic_type");
     Type sourceType = semanticTypeAttr ? semanticTypeAttr.getValue() : Type{};
+    // With a format that is no literal, a pattern is for %p alone: any other
+    // conversion of the operand is the type error that the frontend reports for
+    // a literal format (IEEE 1800-2023 21.2.1.1, 21.3.3).
+    bool uncheckedConversion =
+        consumingSpecifier == '?' ||
+        (constantFormat && consumingSpecifier && consumingSpecifier != 'p');
+    int32_t patternFlags =
+        TALOS_RT_OUTPUT_ITEM_STRING |
+        (uncheckedConversion ? TALOS_RT_OUTPUT_ITEM_PATTERN : 0);
+    // The net that %v of the operand shows the strength of, or null. A value
+    // derived from a net, as by arithmetic, is no net (21.2.1.4).
+    auto findNet = [&](Value scalar) -> FailureOr<Value> {
+      if (auto read = (*value).getDefiningOp<sim::SimNetReadOp>())
+        return read.getNet();
+      if (consumingSpecifier == 'v' || consumingSpecifier == '?')
+        return lowerStrengthNet(child, scalar);
+      return Value{};
+    };
+    // Adds a packed value with the text that %p prints for it. As an extension,
+    // %v of a run-time format shows the strength of the net of a structure or
+    // enum of one bit.
+    auto appendNamedValue = [&](Value scalar, Value name) -> LogicalResult {
+      int32_t flags = TALOS_RT_OUTPUT_ITEM_ENUM |
+                      (isSignedNode(child) ? TALOS_RT_OUTPUT_ITEM_SIGNED : 0);
+      output.items.append({scalar, name});
+      if (consumingSpecifier == '?' &&
+          sim::getPackedWidth(scalar.getType()) == 1u) {
+        FailureOr<Value> net = findNet(scalar);
+        if (failed(net))
+          return failure();
+        if (*net) {
+          output.items.push_back(*net);
+          flags |= TALOS_RT_OUTPUT_ITEM_NET;
+        }
+      }
+      output.flags.push_back(flags);
+      return success();
+    };
     ArrayAttr enumFormats = sim::get<sim::metadata::EnumFormats>(child);
-    if (consumingSpecifier == 'p') {
+    if (consumingSpecifier == 'p' || consumingSpecifier == '?') {
       // IEEE 1800-2023 21.2.1.6 formats a singular %p operand as an element
       // of an assignment pattern: a packed structure prints as a named
       // pattern, a string or string literal in quotes and a null chandle or
@@ -855,6 +925,14 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
           (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
                rendered.getType()) &&
            needsSourcePattern(sourceType));
+      if (consumingSpecifier == '?' &&
+          isa<sim::StringType>(rendered.getType())) {
+        // The runtime prints the string itself, or the literal for %p.
+        output.items.push_back(rendered);
+        output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING |
+                               TALOS_RT_OUTPUT_ITEM_STRING_LITERAL);
+        continue;
+      }
       if (getStringLiteral(child)) {
         FailureOr<Value> packed =
             toPackedScalar(rendered, getSemanticLocation(child));
@@ -865,12 +943,26 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
         render = true;
       }
       if (render) {
+        // With a format that only the run shows, the item carries its packed
+        // value for the other conversions.
+        FailureOr<Value> scalar = Value{};
+        if (consumingSpecifier == '?' &&
+            sim::getPackedScalarType((*value).getType())) {
+          scalar = toPackedScalar(*value, getSemanticLocation(child));
+          if (failed(scalar))
+            return failure();
+        }
         FailureOr<Value> pattern = formatAssignmentPattern(
             rendered, sourceType, enumFormats, getSemanticLocation(child));
         if (failed(pattern))
           return failure();
+        if (*scalar) {
+          if (failed(appendNamedValue(*scalar, *pattern)))
+            return failure();
+          continue;
+        }
         output.items.push_back(*pattern);
-        output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
+        output.flags.push_back(patternFlags);
         continue;
       }
     }
@@ -908,8 +1000,21 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       output.items.push_back(*value);
       output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
     } else if (isa<sim::UnpackedArrayType>((*value).getType()) &&
+               uncheckedConversion &&
+               canConvertAggregate((*value).getType(), 's') &&
+               !needsSourcePattern(sourceType)) {
+      // The runtime prints a container of characters as text or, with %p, as a
+      // pattern. A byte of an enum has a name and is no character. As an
+      // extension, a character is any value of 8 bits, and not only a byte.
+      FailureOr<Value> bytes =
+          copyToDynamicArray(*value, getSemanticLocation(child));
+      if (failed(bytes))
+        return failure();
+      output.items.push_back(*bytes);
+      output.flags.push_back(getContainerItemFlags(sourceType));
+    } else if (isa<sim::UnpackedArrayType>((*value).getType()) &&
                isByteArrayType((*value).getType()) &&
-               consumingSpecifier != 'p') {
+               consumingSpecifier != 'p' && !uncheckedConversion) {
       // An unpacked array of bytes prints as the string of its bytes, except
       // with %p: an unpacked array prints as an assignment pattern of its
       // elements (IEEE 1800-2023 21.2.1.6).
@@ -921,8 +1026,13 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
     } else if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
                    (*value).getType())) {
+      // An empty container has no element whose type the runtime could check.
       output.items.push_back(*value);
-      output.flags.push_back(getContainerItemFlags(sourceType));
+      output.flags.push_back(
+          getContainerItemFlags(sourceType) |
+          (uncheckedConversion && !canConvertAggregate((*value).getType(), 's')
+               ? TALOS_RT_OUTPUT_ITEM_PATTERN
+               : 0));
     } else if (isa<sim::ClassHandleType>((*value).getType())) {
       // IEEE 1800-2017 21.2.1.7 gives class handles singular assignment-
       // pattern formatting: null is spelled "null" and non-null rendering is
@@ -958,7 +1068,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       if (failed(pattern))
         return failure();
       output.items.push_back(*pattern);
-      output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
+      output.flags.push_back(patternFlags);
     } else if ((consumingSpecifier == 'u' || consumingSpecifier == 'z' ||
                 consumingSpecifier == '?') &&
                isa<sim::UnpackedStructType, sim::UnpackedUnionType>(
@@ -972,7 +1082,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
         if (failed(pattern))
           return failure();
         output.items.push_back(*pattern);
-        output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
+        output.flags.push_back(patternFlags);
         continue;
       }
       Value pattern;
@@ -998,7 +1108,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       if (failed(pattern))
         return failure();
       output.items.push_back(*pattern);
-      output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
+      output.flags.push_back(patternFlags);
     } else if (auto enumValues =
                    sim::get<sim::metadata::EnumFormatValues>(child);
                enumValues &&
@@ -1016,11 +1126,8 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
             << "formatted enum has malformed frozen inventory";
         return failure();
       }
-      output.items.push_back(*scalar);
-      output.items.push_back(*name);
-      output.flags.push_back(
-          TALOS_RT_OUTPUT_ITEM_ENUM |
-          (isSignedNode(child) ? TALOS_RT_OUTPUT_ITEM_SIGNED : 0));
+      if (failed(appendNamedValue(*scalar, *name)))
+        return failure();
     } else {
       auto semanticType = child->getAttrOfType<TypeAttr>("semantic_type");
       if (semanticType && isa<semantic::EnumType>(semanticType.getValue()) &&
@@ -1035,20 +1142,11 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
         return failure();
       output.items.push_back(*scalar);
       int32_t flags = isSignedNode(child) ? TALOS_RT_OUTPUT_ITEM_SIGNED : 0;
-      // Preserve the identity of a direct net read for IEEE 1800-2017 %v.
-      // Arithmetic derived from a net is a value, not a net, and therefore
-      // intentionally keeps the ordinary packed-argument representation.
-      Value net;
-      if (auto read = (*value).getDefiningOp<sim::SimNetReadOp>())
-        net = read.getNet();
-      else if (consumingSpecifier == 'v' || consumingSpecifier == '?') {
-        FailureOr<Value> selected = lowerStrengthNet(child, *scalar);
-        if (failed(selected))
-          return failure();
-        net = *selected;
-      }
-      if (net) {
-        output.items.push_back(net);
+      FailureOr<Value> net = findNet(*scalar);
+      if (failed(net))
+        return failure();
+      if (*net) {
+        output.items.push_back(*net);
         flags |= TALOS_RT_OUTPUT_ITEM_NET;
       }
       output.flags.push_back(flags);
@@ -1191,6 +1289,33 @@ FailureOr<Value> UnitLowering::lowerByteArrayString(Value value,
   return sim::SimStringFromPackedOp::create(builder, location, stringType,
                                             packed)
       .getResult();
+}
+
+FailureOr<Value> UnitLowering::copyToDynamicArray(Value array,
+                                                  Location location) {
+  Type element = cast<sim::UnpackedArrayType>(array.getType()).getElementType();
+  FailureOr<ContainerElementDescriptor> descriptor =
+      describeContainerElement(element, location);
+  if (failed(descriptor))
+    return failure();
+  unsigned count = sim::getAggregateNumElements(array.getType());
+  Value size = arith::ConstantIntOp::create(builder, location, count, 64);
+  Value container = sim::SimContainerCreateOp::create(
+      builder, location,
+      sim::DynamicArrayType::get(function.getContext(), element), size,
+      descriptor->typeID, descriptor->kind, descriptor->flags,
+      descriptor->valueSize, descriptor->alignment, descriptor->bitWidth,
+      builder.getDenseI64ArrayAttr(descriptor->traceOffsets),
+      builder.getDenseI32ArrayAttr(descriptor->traceKinds),
+      sim::ContainerKind::DynamicArray, 0);
+  for (unsigned ordinal = 0; ordinal != count; ++ordinal) {
+    Value index = arith::ConstantIntOp::create(builder, location, ordinal, 64);
+    Value value = sim::SimAggregateExtractOp::create(builder, location, element,
+                                                     array, ordinal);
+    sim::SimContainerWriteOp::create(builder, location, container, index,
+                                     value);
+  }
+  return container;
 }
 
 FailureOr<Value> UnitLowering::lowerByteContainerString(Value container,

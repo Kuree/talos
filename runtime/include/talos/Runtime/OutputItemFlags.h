@@ -22,12 +22,14 @@ enum {
   TALOS_RT_OUTPUT_ITEM_STRING_LITERAL = 1u << 7,
   TALOS_RT_OUTPUT_ITEM_VIRTUAL_INTERFACE = 1u << 8,
   TALOS_RT_OUTPUT_ITEM_PROCESS = 1u << 9,
-  // One logical enum item is carried as two physical operands: its packed
-  // value followed by its precomputed mnemonic string.
+  // An enum, or with a run-time format a packed structure or string literal, is
+  // carried as two physical operands: its packed value, followed by the text
+  // that %p prints. An empty text stands for the value.
   TALOS_RT_OUTPUT_ITEM_ENUM = 1u << 10,
   // One logical direct-net item is carried as its packed value followed by
   // the net handle. The handle is consulted only by the %v strength format;
-  // every other conversion uses the packed snapshot normally.
+  // every other conversion uses the packed snapshot normally. Together with
+  // TALOS_RT_OUTPUT_ITEM_ENUM, the text for %p stands between the two.
   TALOS_RT_OUTPUT_ITEM_NET = 1u << 11,
   // One recursively integral unpacked aggregate is carried as three managed
   // strings: its assignment-pattern rendering, followed by its independently
@@ -36,7 +38,12 @@ enum {
   // A real value produced directly by $realtime keeps the invoking scope's
   // time precision when it is displayed without an explicit conversion.
   TALOS_RT_OUTPUT_ITEM_REAL_TIME = 1u << 13,
-  TALOS_RT_OUTPUT_ITEM_ALL = (1u << 14) - 1
+  // Only %p can print the operand: a managed string that is its assignment
+  // pattern, or a container whose elements are no characters. With any other
+  // conversion of a run-time format, the type of the operand is wrong (IEEE
+  // 1800-2023 21.2.1.1, 21.3.3).
+  TALOS_RT_OUTPUT_ITEM_PATTERN = 1u << 14,
+  TALOS_RT_OUTPUT_ITEM_ALL = (1u << 15) - 1
 };
 
 // How many physical operands the item with these flags has.

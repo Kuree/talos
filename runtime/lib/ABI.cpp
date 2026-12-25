@@ -471,6 +471,15 @@ ABI_OFFSET(talos_rt_enum_arg_v1, value, 16);
 ABI_OFFSET(talos_rt_enum_arg_v1, unknown, ABI_PTR(24, 20));
 ABI_OFFSET(talos_rt_enum_arg_v1, name, ABI_PTR(32, 24));
 
+ABI_SIZE_ALIGN(talos_rt_net_arg_v1, ABI_PTR(48, 40), 8);
+ABI_OFFSET(talos_rt_net_arg_v1, width, 0);
+ABI_OFFSET(talos_rt_net_arg_v1, flags, 8);
+ABI_OFFSET(talos_rt_net_arg_v1, native_state, 12);
+ABI_OFFSET(talos_rt_net_arg_v1, value, 16);
+ABI_OFFSET(talos_rt_net_arg_v1, unknown, ABI_PTR(24, 20));
+ABI_OFFSET(talos_rt_net_arg_v1, handle, ABI_PTR(32, 24));
+ABI_OFFSET(talos_rt_net_arg_v1, name, ABI_PTR(40, 32));
+
 ABI_SIZE_ALIGN(talos_rt_raw_aggregate_arg_v1, 24, 8);
 ABI_OFFSET(talos_rt_raw_aggregate_arg_v1, pattern, 0);
 ABI_OFFSET(talos_rt_raw_aggregate_arg_v1, two_state, 8);
@@ -991,6 +1000,7 @@ static_assert(TALOS_RT_ARG_SIGNED == 1);
 static_assert(TALOS_RT_ARG_FORMAT_STRING == 2);
 static_assert(TALOS_RT_ARG_DESIGNATED_FORMAT == 4);
 static_assert(TALOS_RT_ARG_STRING_LITERAL == 16);
+static_assert(TALOS_RT_ARG_PATTERN == 32);
 static_assert(TALOS_RT_ARGUMENT_VALUE_BITS == 0);
 static_assert(TALOS_RT_ARGUMENT_VALUE_CLASS == 1);
 static_assert(TALOS_RT_ARGUMENT_VALUE_STRING == 2);

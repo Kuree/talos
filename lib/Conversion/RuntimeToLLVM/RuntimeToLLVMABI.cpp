@@ -91,6 +91,8 @@ ABITypes::ABITypes(MLIRContext *context, ABIAlignments alignments,
           context, {i32, i32, i64, pointer, pointer})),
       enumArgument(LLVM::LLVMStructType::getLiteral(
           context, {i64, i32, i32, pointer, pointer, i64})),
+      netArgument(LLVM::LLVMStructType::getLiteral(
+          context, {i64, i32, i32, pointer, pointer, i64, i64})),
       rawAggregateArgument(
           LLVM::LLVMStructType::getLiteral(context, {i64, i64, i64})),
       formatEnvironment(LLVM::LLVMStructType::getLiteral(

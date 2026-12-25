@@ -94,8 +94,11 @@ def RTArgumentEnumOp : RTOp<"argument.enum", [MemoryEffects<[MemAlloc]>]> {
 
 def RTArgumentNetOp : RTOp<"argument.net", [MemoryEffects<[MemAlloc]>]> {
   let summary = "package a packed net value and its handle for formatting";
+  let description = [{
+    `%p` prints the managed string `name`, or the value where that is empty.
+  }];
   let arguments = (ins AnyInteger:$value, Optional<AnyInteger>:$unknown,
-                       I64:$handle, BoolAttr:$is_signed);
+                       I64:$name, I64:$handle, BoolAttr:$is_signed);
   let results = (outs RTArgumentType:$result);
   let hasVerifier = 1;
 }
@@ -136,11 +139,12 @@ def RTArgumentManagedStringOp
     : RTOp<"argument.managed_string", [MemoryEffects<[MemAlloc]>]> {
   let summary = "package a managed string as a formatting argument";
   let description = [{
-    With `string_literal`, `%p` prints the string with quotes and escapes.
+    With `string_literal`, `%p` prints the string with quotes and escapes. With
+    `pattern`, no other conversion prints it.
   }];
   let arguments = (ins I64:$value, BoolAttr:$is_format_string,
                        DefaultValuedAttr<BoolAttr, "false">:$designated_format,
-                       UnitAttr:$string_literal);
+                       UnitAttr:$string_literal, UnitAttr:$pattern);
   let results = (outs RTArgumentType:$result);
   let hasVerifier = 1;
 }
@@ -150,10 +154,13 @@ def RTArgumentManagedContainerOp
   let summary = "package a managed container for formatting";
   let description = [{
     `is_signed` says that the singular elements of the container are signed.
+    With `pattern`, no other conversion than `%p` prints it, as its elements are
+    no characters.
   }];
-  let arguments = (ins I64:$value, UnitAttr:$is_signed);
+  let arguments = (ins I64:$value, UnitAttr:$is_signed, UnitAttr:$pattern);
   let results = (outs RTArgumentType:$result);
-  let assemblyFormat = "$value (`signed` $is_signed^)? attr-dict";
+  let assemblyFormat =
+      "$value (`signed` $is_signed^)? (`pattern` $pattern^)? attr-dict";
 }
 
 def RTArgumentManagedObjectOp

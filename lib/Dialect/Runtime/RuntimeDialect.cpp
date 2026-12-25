@@ -339,6 +339,7 @@ RT_ENUM_EQ(ArgumentFlags, Signed, TALOS_RT_ARG_SIGNED);
 RT_ENUM_EQ(ArgumentFlags, FormatString, TALOS_RT_ARG_FORMAT_STRING);
 RT_ENUM_EQ(ArgumentFlags, DesignatedFormat, TALOS_RT_ARG_DESIGNATED_FORMAT);
 RT_ENUM_EQ(ArgumentFlags, StringLiteral, TALOS_RT_ARG_STRING_LITERAL);
+RT_ENUM_EQ(ArgumentFlags, Pattern, TALOS_RT_ARG_PATTERN);
 RT_ENUM_EQ(ArgumentFlags, RealTime, TALOS_RT_ARG_REAL_TIME);
 #undef RT_ENUM_EQ
 
@@ -502,6 +503,8 @@ LogicalResult RTArgumentManagedStringOp::verify() {
     return emitOpError("designated format must also be a format string");
   if (getStringLiteral() && getIsFormatString())
     return emitOpError("a format string cannot be printed as a literal");
+  if (getPattern() && (getIsFormatString() || getStringLiteral()))
+    return emitOpError("a pattern is neither a format string nor a literal");
   return verifyLocalConsumers<RTArgumentArrayOp>(
       *this, getResult(), "stack-backed managed string format argument");
 }
