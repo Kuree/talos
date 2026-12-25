@@ -4754,6 +4754,22 @@ talos_rt_clone_traced_containers(talos_rt_gc_lane_v1 *lane, uint8_t *image,
   return TALOS_RT_OK;
 }
 
+// Characters run from the left bound to the right bound, which an associative
+// array does not have.
+static bool isByteSequence(const ContainerHeader &header) {
+  const talos_rt_element_type_v1 *element = header.element;
+  return header.kind != TALOS_RT_CONTAINER_ASSOCIATIVE_ARRAY && element &&
+         (element->kind == TALOS_RT_ELEMENT_BITS ||
+          element->kind == TALOS_RT_ELEMENT_LOGIC) &&
+         element->bit_width == 8;
+}
+
+bool talos_rt_container_holds_bytes(talos_rt_object_v1 *container) {
+  ContainerHeader snapshot;
+  return !container || (snapshotHeader(container, snapshot) == TALOS_RT_OK &&
+                        isByteSequence(snapshot));
+}
+
 template <bool PreserveNulls>
 static talos_rt_status byteContainerText(talos_rt_object_v1 *container,
                                          std::string &output) {
@@ -4763,14 +4779,9 @@ static talos_rt_status byteContainerText(talos_rt_object_v1 *container,
   talos_rt_status status = snapshotHeader(container, snapshot);
   if (status != TALOS_RT_OK)
     return status;
-  // Characters run from the left bound to the right bound, which an
-  // associative array does not have.
-  const talos_rt_element_type_v1 *element = snapshot.element;
-  if (snapshot.kind == TALOS_RT_CONTAINER_ASSOCIATIVE_ARRAY || !element ||
-      (element->kind != TALOS_RT_ELEMENT_BITS &&
-       element->kind != TALOS_RT_ELEMENT_LOGIC) ||
-      element->bit_width != 8)
+  if (!isByteSequence(snapshot))
     return TALOS_RT_ARGUMENT_MISMATCH;
+  const talos_rt_element_type_v1 *element = snapshot.element;
   if (element->value_size != 1)
     return TALOS_RT_INVALID_DESIGN;
   bool fourState = element->flags & TALOS_RT_ELEMENT_FOUR_STATE;

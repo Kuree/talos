@@ -7,6 +7,7 @@
 #include "gtest/gtest.h"
 
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <set>
@@ -547,6 +548,13 @@ TEST_F(ManagedValueTest, FormatsByteContainersAsStrings) {
       std::string(reinterpret_cast<const char *>(output.data), output.size),
       "[  hi]");
   talos_rt_v1_buffer_release(&output);
+  // It is text too where no conversion is given (21.2.1.1).
+  testing::internal::CaptureStdout();
+  EXPECT_EQ(talos_rt_v1_display(context, 1, 0, TALOS_RT_RADIX_HEX, &argument, 1,
+                                &environment),
+            TALOS_RT_OK);
+  std::fflush(stdout);
+  EXPECT_EQ(testing::internal::GetCapturedStdout(), "hi");
 
   // Wider elements are not characters.
   talos_rt_object_v1 *words = nullptr;

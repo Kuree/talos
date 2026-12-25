@@ -1240,7 +1240,14 @@ char defaultSpecifier(const talos_rt_arg_v1 &argument, talos_rt_radix radix) {
     return 's';
   case TALOS_RT_ARG_REAL:
     return 'f';
-  case TALOS_RT_ARG_MANAGED_CONTAINER:
+  case TALOS_RT_ARG_MANAGED_CONTAINER: {
+    // IEEE 1800-2023 21.2.1.1: an array of bytes is a character string.
+    talos_rt_object_v1 *container = nullptr;
+    return getManagedContainer(argument, container) == TALOS_RT_OK &&
+                   talos_rt_container_holds_bytes(container)
+               ? 's'
+               : 'p';
+  }
   case TALOS_RT_ARG_RAW_AGGREGATE:
     return 'p';
   case TALOS_RT_ARG_MANAGED_OBJECT:

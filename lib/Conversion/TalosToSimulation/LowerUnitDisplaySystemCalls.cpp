@@ -1030,7 +1030,8 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       output.items.push_back(*value);
       output.flags.push_back(
           getContainerItemFlags(sourceType) |
-          (uncheckedConversion && !canConvertAggregate((*value).getType(), 's')
+          (consumingSpecifier != 'p' &&
+                   !canConvertAggregate((*value).getType(), 's')
                ? TALOS_RT_OUTPUT_ITEM_PATTERN
                : 0));
     } else if (isa<sim::ClassHandleType>((*value).getType())) {
