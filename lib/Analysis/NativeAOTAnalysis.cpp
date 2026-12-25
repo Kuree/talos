@@ -616,6 +616,14 @@ std::optional<ClockTrace> traceClock(sim::SimFuncOp function, Value clock,
 /// assignment that keeps the level is no event of the bit.
 std::optional<std::pair<uint64_t, uint64_t>>
 getRecurrence(const ClockTrace &trace, size_t entry) {
+  // Only what repeats goes on for ever: the changes in front of the cycle prove
+  // nothing. The cycle ends at the level that it starts from, so it has a
+  // change exactly when one of its assignments leaves that level.
+  if (llvm::all_of(ArrayRef(trace.events).drop_front(trace.cycleStart),
+                   [&](const ClockEvent &event) {
+                     return event.level == trace.events.back().level;
+                   }))
+    return std::nullopt;
   SmallVector<ClockEvent> changes{trace.events[entry]};
   auto append = [&](ClockEvent event) {
     if (event.level == changes.back().level)
