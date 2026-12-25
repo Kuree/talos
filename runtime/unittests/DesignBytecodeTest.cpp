@@ -18406,6 +18406,8 @@ TEST_P(BoundaryDepositTest, ChangingDepositPublishesOnceToArmedReceiver) {
   context->nativeScheduleFanoutEntryCount = 1;
   context->nativeScheduleActors = {&actor};
   context->nativeScheduleActorIndices = {0};
+  plan.actor_capacity = 1;
+  indexFanoutOwnedWaitsUnlocked(context, &plan, &rising, 1);
   auto &receiver = context->scheduledProcesses.emplace_back();
   receiver.instance = &actor;
   receiver.started = true;

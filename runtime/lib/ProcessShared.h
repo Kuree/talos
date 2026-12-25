@@ -281,7 +281,10 @@ void indexFanoutOwnedWaitsUnlocked(talos_rt_context *context,
                                    const talos_rt_native_schedule_plan *plan,
                                    const talos_rt_static_fanout_entry *entries,
                                    uint64_t count);
-// Whether static fanout of the installed plan wakes the process's signal wait.
+// Whether static fanout of the installed plan wakes the wait that an actor
+// holds at `continuation`, or the signal wait of a process.
+bool talos_rt_static_fanout_owns_continuation_unlocked(
+    const talos_rt_context *context, uint32_t actorSlot, uint32_t continuation);
 bool talos_rt_static_fanout_owns_wait_unlocked(const talos_rt_context *context,
                                                const ScheduledProcess &process);
 bool storeNativeScheduleStateUnlocked(

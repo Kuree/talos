@@ -9382,15 +9382,19 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
   ASSERT_EQ(talos_rt_v1_vpi_startup(context, nullptr, 0), TALOS_RT_OK);
 
   // The generated edge selects bit 3. A frame and an independent dynamic
-  // waiter both need its rising edge. Another continuation is not armed.
+  // waiter both need its rising edge. Another continuation is not armed. The
+  // last row describes the wait of the subscriber, which the runtime owns: the
+  // row must not wake it a second time (IEEE 1800-2023 9.4.2).
   uint64_t ready = 0;
   talos_rt_native_clock_kernel kernel{
       1, TALOS_RT_WAIT_EDGE_BOTH, 3, 1, &ready, 1, 0, nullptr};
+  constexpr uint32_t ranked =
+      TALOS_RT_FANOUT_RUNTIME | TALOS_RT_FANOUT_RANKED_WAIT;
   const talos_rt_static_fanout_entry rows[] = {
       {1, 0, 1, TALOS_RT_WAIT_EDGE_BOTH, 0, TALOS_RT_FANOUT_DIRECT, 3, 1, 0, 0},
-      {1, 1, 1, TALOS_RT_WAIT_EDGE_POSEDGE, 1, TALOS_RT_FANOUT_RUNTIME, 3, 1, 0,
-       0},
-      {1, 1, 2, TALOS_RT_WAIT_EDGE_POSEDGE, 2, TALOS_RT_FANOUT_RUNTIME, 3, 1, 0,
+      {1, 1, 1, TALOS_RT_WAIT_EDGE_POSEDGE, 1, ranked, 3, 1, 0, 0},
+      {1, 1, 2, TALOS_RT_WAIT_EDGE_POSEDGE, 2, ranked, 3, 1, 0, 0},
+      {1, 2, 1, TALOS_RT_WAIT_EDGE_POSEDGE, 3, TALOS_RT_FANOUT_RUNTIME, 3, 1, 0,
        0}};
   talos_rt_native_schedule_plan plan{};
   plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
@@ -9401,16 +9405,18 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
   plan.state_bit_count = 64;
   plan.clock_kernels = &kernel;
   plan.clock_kernel_count = 1;
+  plan.actor_capacity = 3;
   context->nativeSchedulePlan = &plan;
   context->nativeScheduleFanoutEntries = rows;
   context->nativeScheduleFanoutEntryCount = std::size(rows);
   context->nativeScheduleIngressMask = TALOS_RT_FANOUT_ROUTE_MASK;
-  context->nativeScheduleRuntimeFanoutIndices = {1, 2};
-  context->nativePeriodicRuntimeFanoutRanges = {{0, 0}, {0, 2}};
-  context->nativeScheduleNodes = {
-      {0, 1, UINT32_MAX}, {1, 1, UINT32_MAX}, {1, 2, UINT32_MAX}};
-  context->nativeScheduleReadyNodes.resize(3);
-  talos_rt_process_instance_v1 actors[2]{};
+  context->nativeScheduleRuntimeFanoutIndices = {1, 2, 3};
+  context->nativeScheduleNodes = {{0, 1, UINT32_MAX},
+                                  {1, 1, UINT32_MAX},
+                                  {1, 2, UINT32_MAX},
+                                  {2, 1, UINT32_MAX}};
+  context->nativeScheduleReadyNodes.resize(4);
+  talos_rt_process_instance_v1 actors[3]{};
   for (auto &actor : actors) {
     actor.continuation = 1;
     context->nativeScheduleActors.push_back(&actor);
@@ -9422,6 +9428,7 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
     process.token = context->scheduledProcesses.size();
     process.suspendKind = TALOS_RT_SUSPEND_EDGE;
   }
+  indexFanoutOwnedWaitsUnlocked(context, &plan, rows, std::size(rows));
   struct {
     talos_rt_wait_record_v1 wait;
     talos_rt_wait_entry_v1 entry;
@@ -9443,11 +9450,53 @@ TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {
     EXPECT_EQ(ready, 0u);
     EXPECT_EQ(context->nativeScheduleReadyNodes.findFirst(), 1u);
     EXPECT_TRUE(context->scheduledProcesses[1].signalTriggered);
+    EXPECT_FALSE(context->scheduledProcesses[2].signalTriggered);
     EXPECT_TRUE(subscriber.signalLatch->triggered);
     EXPECT_EQ(context->nativePollCandidates.count(3), 1u);
 
-    // A write to a different root leaves the same indexed delivery.
+    // The entry for a clock whose waits all have rows wakes the subscriber too,
+    // also if no row describes its wait.
     context->observedWriters.reset();
+    for (size_t rowCount : {4, 3}) {
+      indexFanoutOwnedWaitsUnlocked(context, &plan, rows, rowCount);
+      context->nativeScheduleReadyNodes.clear();
+      context->scheduledProcesses[1].signalTriggered = false;
+      subscriber.signalLatch->triggered = false;
+      talos_rt_v1_scheduler_periodic_routed_transition(context, 1, 3, 0, 1);
+      EXPECT_TRUE(context->scheduledProcesses[1].signalTriggered);
+      EXPECT_FALSE(context->scheduledProcesses[2].signalTriggered);
+      EXPECT_TRUE(subscriber.signalLatch->triggered);
+      EXPECT_EQ(ready, 0u);
+      // It waits for the other edge.
+      subscriber.signalLatch->triggered = false;
+      talos_rt_v1_scheduler_periodic_routed_transition(context, 1, 3, 1, 0);
+      EXPECT_FALSE(subscriber.signalLatch->triggered);
+    }
+    // A subscription that is not an ordinary wait takes the general walk.
+    {
+      SignalSubscription &watched = *subscriber.signalSubscriptions.front();
+      watched.bitWidth = 2;
+      talos_rt_v1_scheduler_periodic_routed_transition(context, 1, 3, 0, 1);
+      EXPECT_TRUE(subscriber.signalLatch->triggered);
+      watched.bitWidth = 1;
+    }
+    indexFanoutOwnedWaitsUnlocked(context, &plan, rows, std::size(rows));
+    // A change that the loop does not publish itself visits every row. The one
+    // that only describes a wait wakes nobody.
+    {
+      const uint8_t yes = 1, no = 0;
+      context->scheduledProcesses[1].signalTriggered = false;
+      EXPECT_TRUE(publishStaticAOTSignalTransitionUnlocked(
+          context, watch.entry.stable_id, 1, &yes, &yes, &no, nullptr));
+      EXPECT_TRUE(context->scheduledProcesses[1].signalTriggered);
+      EXPECT_FALSE(context->scheduledProcesses[2].signalTriggered);
+      EXPECT_EQ(ready, 1u);
+      ready = 0;
+      context->nativeScheduleClockIngressPending = false;
+    }
+    context->signalDiagnostics.aotFanoutEntries = 2;
+
+    // A write to a different root leaves the same indexed delivery.
     context->nativeScheduleDirtyRootsPresent = true;
     context->nativeScheduleTransientDirtyRoots.insert(2);
     value[0] = 0;
@@ -20193,6 +20242,34 @@ TEST(Scheduler, WakeupCheckReportsTwoDeliverers) {
   testing::internal::CaptureStderr();
   EXPECT_FALSE(talos_rt_check_wakeups_unlocked(context));
   EXPECT_NE(testing::internal::GetCapturedStderr().find("two deliverers"),
+            std::string::npos);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_LIFECYCLE);
+}
+
+TEST(Scheduler, WakeupCheckReportsRowsThatDoNotSuffice) {
+  // Rows alone publish a change right only while the signal has no
+  // subscription (IEEE 1800-2023 9.4.2).
+  YieldTestDesign design(/*timeZero=*/false);
+  ASSERT_EQ(design.status, TALOS_RT_OK);
+  auto *context = design.context;
+  NativeAOTContextScope active(context);
+  NativeAOTMutexScope locked(context);
+  context->wakeupCheck.reset(new WakeupCheck);
+  auto &process = context->scheduledProcesses.front();
+  talos_rt_stable_handle_v1 signal{};
+  ASSERT_TRUE(talos_rt_stable_handle_decode(
+      talos::process::waitEntries(talos::process::currentWait(process))[0]
+          .stable_id,
+      &signal));
+  talos_rt_check_rows_suffice_unlocked(context, signal.id);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  ASSERT_TRUE(subscribeDirectWait(context, process));
+  talos_rt_check_rows_suffice_unlocked(context, signal.id + 1);
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  testing::internal::CaptureStderr();
+  talos_rt_check_rows_suffice_unlocked(context, signal.id);
+  EXPECT_NE(testing::internal::GetCapturedStderr().find(
+                "does not reach its subscriptions"),
             std::string::npos);
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_LIFECYCLE);
 }

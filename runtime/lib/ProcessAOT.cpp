@@ -679,14 +679,28 @@ void publishNativeKnownnessChangeUnlocked(
   publish(recovered, plan->promotion_recheck_range);
 }
 
+static bool fanoutIndexOwnsWait(const talos_rt_context *context,
+                                uint32_t actorSlot, uint32_t continuation) {
+  const auto &starts = context->nativeScheduleOwnedWaitStarts;
+  if (size_t{actorSlot} + 1 >= starts.size())
+    return false;
+  const auto waits = context->nativeScheduleOwnedWaits.begin();
+  return std::binary_search(waits + starts[actorSlot],
+                            waits + starts[actorSlot + 1], continuation);
+}
+
 void indexFanoutOwnedWaitsUnlocked(talos_rt_context *context,
                                    const talos_rt_native_schedule_plan *plan,
                                    const talos_rt_static_fanout_entry *entries,
                                    uint64_t count) {
   auto &starts = context->nativeScheduleOwnedWaitStarts;
   auto &waits = context->nativeScheduleOwnedWaits;
+  auto &indices = context->nativePeriodicOwnedFanoutIndices;
+  auto &ranges = context->nativePeriodicRuntimeFanoutRanges;
   starts.assign(size_t{plan->actor_capacity} + 1, 0);
   waits.clear();
+  indices.clear();
+  ranges.clear();
   if (!(plan->flags & (TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
                        TALOS_RT_NATIVE_SCHEDULE_GUARDED_FANOUT)))
     return;
@@ -710,6 +724,23 @@ void indexFanoutOwnedWaitsUnlocked(talos_rt_context *context,
     ++starts[size_t{slot} + 1];
   }
   std::partial_sum(starts.begin(), starts.end(), starts.begin());
+
+  if (!(plan->flags & TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC))
+    return;
+  ranges.resize(context->nativeScheduleStaticStateIndex.size());
+  for (uint64_t index = 0; index != count; ++index) {
+    const talos_rt_static_fanout_entry &entry = entries[index];
+    if (fanoutRoute(entry) != TALOS_RT_FANOUT_RUNTIME ||
+        !fanoutIndexOwnsWait(context, entry.actor_slot, entry.continuation))
+      continue;
+    if (entry.static_state >= ranges.size())
+      ranges.resize(size_t{entry.static_state} + 1);
+    auto &[first, last] = ranges[entry.static_state];
+    if (first == last)
+      first = indices.size();
+    indices.push_back(index);
+    last = indices.size();
+  }
 }
 
 // Whether static fanout wakes the wait an actor holds at `continuation`, so
@@ -717,23 +748,18 @@ void indexFanoutOwnedWaitsUnlocked(talos_rt_context *context,
 // of the plan until it is given up, whoever publishes a change: generated code
 // sets the ready bit of the row, and the runtime walks the same rows
 // (wakeStaticFanoutUnlocked).
-static bool staticFanoutOwnsWaitUnlocked(const talos_rt_context *context,
-                                         uint32_t actorSlot,
-                                         uint32_t continuation) {
-  const auto &starts = context->nativeScheduleOwnedWaitStarts;
-  if (context->nativeScheduleDeoptimized ||
-      size_t{actorSlot} + 1 >= starts.size())
-    return false;
-  const auto waits = context->nativeScheduleOwnedWaits.begin();
-  return std::binary_search(waits + starts[actorSlot],
-                            waits + starts[actorSlot + 1], continuation);
+bool talos_rt_static_fanout_owns_continuation_unlocked(
+    const talos_rt_context *context, uint32_t actorSlot,
+    uint32_t continuation) {
+  return !context->nativeScheduleDeoptimized &&
+         fanoutIndexOwnsWait(context, actorSlot, continuation);
 }
 
 bool talos_rt_static_fanout_owns_wait_unlocked(
     const talos_rt_context *context, const ScheduledProcess &process) {
   return process.aotActorSlot != UINT32_MAX && process.instance &&
-         staticFanoutOwnsWaitUnlocked(context, process.aotActorSlot,
-                                      process.instance->continuation);
+         talos_rt_static_fanout_owns_continuation_unlocked(
+             context, process.aotActorSlot, process.instance->continuation);
 }
 
 static void splitNativePublicationImageUnlocked(talos_rt_context *context) {
@@ -1074,7 +1100,8 @@ talos_rt_status armStartedNativeAOTActorsUnlocked(talos_rt_context *context) {
     // static fanout when it owns this continuation, otherwise an ordinary
     // runtime subscription (executeAOTNode's suspend path).
     const bool ownsStaticWait =
-        staticFanoutOwnsWaitUnlocked(context, slot, start->continuation);
+        talos_rt_static_fanout_owns_continuation_unlocked(context, slot,
+                                                          start->continuation);
     if (!ownsStaticWait &&
         !talos_rt_register_signal_wait_unlocked(
             context, currentWait(scheduled), scheduled.signalSubscriptions,
@@ -1572,7 +1599,8 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
                               &action);
   talos_rt_status status = TALOS_RT_OK;
   auto ownsStaticSignalWait = [&](uint32_t continuation) {
-    return staticFanoutOwnsWaitUnlocked(context, actorSlot, continuation);
+    return talos_rt_static_fanout_owns_continuation_unlocked(context, actorSlot,
+                                                             continuation);
   };
   // Whether a change has woken the actor at `continuation`. A different
   // returned continuation does not inherit the old node's publication.
@@ -4778,6 +4806,7 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   context->scalarNBAFanoutMasks.clear();
   context->packedNBAChanges.reset();
   context->nativeScheduleRuntimeFanoutIndices.clear();
+  context->nativePeriodicOwnedFanoutIndices.clear();
   context->nativePeriodicFanoutByActor.clear();
   context->nativePeriodicRuntimeFanoutRanges.clear();
   context->nativeScheduleReadyNodes.resize(0);

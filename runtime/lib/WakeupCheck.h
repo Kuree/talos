@@ -45,4 +45,10 @@ private:
 void talos_rt_check_runtime_wake_unlocked(talos_rt_context *context,
                                           const ScheduledProcess &process);
 
+// A change of the static signal `staticState` is about to reach only the waits
+// that have a row in the plan. That is an error if the signal has a
+// subscription, which this change would not wake (IEEE 1800-2023 9.4.2).
+void talos_rt_check_rows_suffice_unlocked(talos_rt_context *context,
+                                          uint32_t staticState);
+
 #endif

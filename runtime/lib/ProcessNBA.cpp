@@ -18,6 +18,7 @@
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
+#include "WakeupCheck.h"
 #include "talos/Runtime/ClockKernelReadySet.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
@@ -5771,6 +5772,8 @@ extern "C" talos_rt_status talos_rt_v1_static_nba_commit_batch(
     if (!changed)
       continue;
     *outChanged = 1;
+    if (context->wakeupCheck) [[unlikely]]
+      talos_rt_check_rows_suffice_unlocked(context, root.static_state);
     for (uint64_t f = first; f != last; ++f) {
       const auto &entry = context->nativeScheduleFanoutEntries[f];
       if (entry.low_bit >= root.bit_width || !entry.bit_width)

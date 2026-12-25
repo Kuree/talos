@@ -2316,7 +2316,7 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
   for (uint64_t position = lo; position != hi; ++position) {
     const auto *entry =
         begin + ((ProjectedClock || ProjectedSignal)
-                     ? context->nativeScheduleRuntimeFanoutIndices[position]
+                     ? context->nativePeriodicOwnedFanoutIndices[position]
                      : position);
     uint64_t overlapLow = std::max(changedLow, entry->low_bit);
     uint64_t overlapHigh =
@@ -2386,6 +2386,16 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
         (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
       continue;
+    // A direct row owns its wait. Another one may only describe a wait that the
+    // runtime owns: that wait has a subscription, which also knows its
+    // condition (IEEE 1800-2023 9.4.2.3). The index of a projected edge or
+    // signal has no such row.
+    const bool direct =
+        UseClockIngress && (entry->reserved & ingressMask) == ingressValue;
+    if constexpr (!ProjectedClock && !ProjectedSignal)
+      if (!direct && !talos_rt_static_fanout_owns_continuation_unlocked(
+                         context, slot, entry->continuation))
+        continue;
     if (!published) {
       if (context->nextSchedulerSequence == 0) {
         context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
@@ -2399,7 +2409,7 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
       published = true;
     }
     if constexpr (UseClockIngress) {
-      if ((entry->reserved & ingressMask) == ingressValue) {
+      if (direct) {
         const auto &kernel =
             context->nativeSchedulePlan->clock_kernels[entry->kernel];
         if (context->saif)
@@ -4357,6 +4367,118 @@ static bool publishPeriodicDirectWaits(talos_rt_context *context,
   return true;
 }
 
+// Wake the processes of the marked subscriptions for an edge of a clock.
+static void
+wakeDirectWaits(talos_rt_context *context,
+                const std::vector<SignalSubscriptionBucketEntry> &bucket,
+                uint64_t woken) {
+  ++context->nextSchedulerSequence;
+  if (context->signalDiagnosticsEnabled)
+    ++context->signalDiagnostics.publications;
+  // As in publishSignalOccurrenceUnlocked.
+  const bool fullyStatic = !context->nativeScheduleStopAtCleanBoundary &&
+                           !context->nativeScheduleDeoptimized &&
+                           (context->nativeSchedulePlan->flags &
+                            TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC);
+  TALOS_RT_TRY {
+    for (; woken; woken &= woken - 1) {
+      SignalSubscription &sub = *bucket[__builtin_ctzll(woken)].subscription;
+      if (context->signalDiagnosticsEnabled)
+        ++context->signalDiagnostics.subscribersExamined;
+      // IEEE 1800-2023 9.4.2.3: the condition is evaluated when the event
+      // happens.
+      if (sub.conditional() &&
+          !talos_rt_iff_condition_true_unlocked(context, *sub.latch))
+        continue;
+      const ScheduledProcess *process =
+          sub.outsideStaticFanout
+              ? nullptr
+              : findScheduledProcess(context, sub.waiterToken);
+      // The prepared loop runs some processes itself for this edge.
+      if (process && process->instance &&
+          loopRunsCopy(context, /*ownEdge=*/true, process->aotActorSlot,
+                       process->instance->continuation))
+        continue;
+      sub.latch->triggered = true;
+      if (fullyStatic && !sub.outsideStaticFanout) {
+        if (!process || process->aotActorSlot == UINT32_MAX ||
+            !markNativeAOTActorReadyUnlocked(context, process->aotActorSlot)) {
+          context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
+          return;
+        }
+        continue;
+      }
+      talos_rt_record_native_ready_publication_unlocked(
+          context, sub.waiterToken,
+          context->nativePollCandidates.insert(sub.waiterToken).second);
+    }
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+  }
+}
+
+// Static fanout has published the edge of a clock. Wake the waits for it that
+// the runtime owns, if all of them are ordinary waits of processes for this
+// one bit. Otherwise nothing has happened yet, and the result is false.
+static bool wakeRoutedDirectWaits(talos_rt_context *context, uint32_t stateID,
+                                  uint64_t handle, bool rising) {
+  const auto *pages = talos_rt_static_signal_bucket_pages(
+      context, TALOS_RT_STABLE_HANDLE_STATIC, stateID);
+  if (!pages)
+    return false;
+  if (pages->empty())
+    return true;
+  if (pages->size() != 1 || pages->front().bucket->size() > 64)
+    return false;
+  const auto &bucket = *pages->front().bucket;
+  const uint32_t other =
+      rising ? TALOS_RT_WAIT_EDGE_NEGEDGE : TALOS_RT_WAIT_EDGE_POSEDGE;
+  uint64_t woken = 0, mark = 1;
+  for (const auto &entry : bucket) {
+    const SignalSubscription *sub = entry.subscription;
+    if (!sub || sub->target != SignalSubscription::NativeDirectWait ||
+        sub->stableID != handle || sub->bitWidth != 1)
+      return false;
+    if (sub->edge != other) {
+      if (!sub->latch || !sub->waiterToken ||
+          sub->edge > TALOS_RT_WAIT_EDGE_BOTH)
+        return false;
+      if (sub->latch->armed && !sub->latch->triggered &&
+          (!sub->suppressActiveSelf ||
+           context->activeLogicalProcessToken !=
+               (kNativeLogicalProcessTag | sub->waiterToken)))
+        woken |= mark;
+    }
+    mark <<= 1;
+  }
+  if (!woken)
+    return true;
+  if (context->wakeupCheck || context->saif || !context->nextSchedulerSequence)
+    return false;
+  wakeDirectWaits(context, bucket, woken);
+  return true;
+}
+
+// The same for any subscriptions of the clock.
+static void publishRoutedSubscriptions(talos_rt_context *context,
+                                       uint64_t handle, uint64_t oldValue,
+                                       uint64_t newValue) {
+  ContextTransaction transaction(context);
+  TALOS_RT_TRY {
+    const uint8_t changed = 1, posedge = newValue != 0, negedge = oldValue != 0,
+                  known = 0;
+    (void)publishSignalTransitionBatchImpl<true>(
+        context, handle, 1, &changed, &posedge, &negedge, 0, nullptr,
+        reinterpret_cast<const uint8_t *>(&oldValue), &known,
+        reinterpret_cast<const uint8_t *>(&newValue), &known);
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+  }
+  TALOS_RT_CATCH_ALL { context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT; }
+}
+
 // A prepared periodic step stores all its proven scalar copies before its
 // Active consumers run (IEEE 1800-2023 4.4.2.2, 4.9.1). The runtime still
 // publishes the edge to every other sensitive process, including Observed.
@@ -4391,12 +4513,21 @@ static void publishPeriodicTransition(talos_rt_context *context,
       !context->exactEvents && context->stateValue.shared() &&
       context->signalValueSnapshots.empty() && !context->overridesActive() &&
       nativeStaticSpecializationEnvironmentClean(context)) {
-    // This clock has only exact runtime fanout entries. The projected clock
-    // has already updated the shared image. No computed predicate observes
-    // its intermediate publication (1800-2023 4.4.2, 9.4.2).
+    // The projected clock has already updated the shared image. No computed
+    // predicate observes its intermediate publication (1800-2023 4.4.2, 9.4.2).
     uint8_t changed = 1, posedge = newValue != 0, negedge = oldValue != 0;
-    delivered = publishStaticAOTSignalTransitionUnlockedImpl<false, true>(
-        context, handle, 1, &changed, &posedge, &negedge, nullptr, false);
+    const auto &ranges = context->nativePeriodicRuntimeFanoutRanges;
+    if (staticState < ranges.size() &&
+        ranges[staticState].first == ranges[staticState].second)
+      delivered = canUseStaticAOTFanout(context);
+    else
+      delivered = publishStaticAOTSignalTransitionUnlockedImpl<false, true>(
+          context, handle, 1, &changed, &posedge, &negedge, nullptr, false);
+    // The rows wake the waits that they own. A wait that the runtime owns has
+    // a subscription (IEEE 1800-2023 9.4.2).
+    if (delivered && context->schedulerStatus == TALOS_RT_OK &&
+        !wakeRoutedDirectWaits(context, staticState, handle, newValue != 0))
+      publishRoutedSubscriptions(context, handle, oldValue, newValue);
     if (delivered && ++context->schedulerEpoch == 0)
       context->schedulerEpoch = 1;
   }
@@ -4594,6 +4725,8 @@ static void schedulerStaticTransition(talos_rt_context *context,
           reinterpret_cast<const uint8_t *>(&newValue),
           reinterpret_cast<const uint8_t *>(&newUnknown)))
     return;
+  if (context->wakeupCheck) [[unlikely]]
+    talos_rt_check_rows_suffice_unlocked(context, staticState);
   // Generated Eval bodies publish their statically indexed actor ingress
   // locally. The retained v1 callback exists only for runtime-owned observers
   // such as covergroup clock events; do not enqueue the same native fanout a

@@ -3534,10 +3534,6 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
       context->nativeScheduleFanoutRanges.assign(
           context->nativeScheduleStaticStateIndex.size(),
           {fanoutEntryCount, fanoutEntryCount});
-      context->nativePeriodicRuntimeFanoutRanges.clear();
-      if (plan->flags & TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC)
-        context->nativePeriodicRuntimeFanoutRanges.resize(
-            context->nativeScheduleFanoutRanges.size());
       for (uint64_t index = 0; index != fanoutEntryCount; ++index) {
         const talos_rt_static_fanout_entry &entry = fanoutEntries[index];
         if (entry.static_state < context->nativeScheduleFanoutRanges.size()) {
@@ -3551,19 +3547,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
           context->nativeScheduleStaticStateFanoutEdges[entry.static_state] |=
               static_cast<uint8_t>(uint32_t{1} << entry.edge);
         if ((entry.reserved & TALOS_RT_FANOUT_ROUTE_MASK) ==
-            TALOS_RT_FANOUT_RUNTIME) {
-          uint64_t position =
-              context->nativeScheduleRuntimeFanoutIndices.size();
+            TALOS_RT_FANOUT_RUNTIME)
           context->nativeScheduleRuntimeFanoutIndices.push_back(index);
-          if (entry.static_state <
-              context->nativePeriodicRuntimeFanoutRanges.size()) {
-            auto &range =
-                context->nativePeriodicRuntimeFanoutRanges[entry.static_state];
-            if (range.first == range.second)
-              range.first = position;
-            range.second = position + 1;
-          }
-        }
       }
       indexNativeFanoutWindows(*context, fanoutEntries);
       if ((plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&

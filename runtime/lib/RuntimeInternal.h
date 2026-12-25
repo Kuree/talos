@@ -3240,6 +3240,10 @@ struct talos_rt_context {
   // The other entries, sorted by root, actor and continuation. An exclusive
   // clock loop looks up the owner of each live clock wait as it is entered.
   std::vector<uint64_t> nativePeriodicFanoutByActor;
+  // The entries routed to the runtime whose waits static fanout owns, and
+  // their range for each root. The others only describe a wait that has a
+  // subscription.
+  std::vector<uint64_t> nativePeriodicOwnedFanoutIndices;
   std::vector<std::pair<uint64_t, uint64_t>> nativePeriodicRuntimeFanoutRanges;
   uint32_t nativeScheduleMinimumActivatedNode = UINT32_MAX;
   bool nativeScheduleClockIngressPending = false;

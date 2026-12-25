@@ -30,6 +30,7 @@
 #include "WakeupCheck.h"
 #include "ProcessObservers.h"
 #include "ProcessShared.h"
+#include "ProcessSignals.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 
@@ -301,6 +302,20 @@ void talos_rt_check_runtime_wake_unlocked(talos_rt_context *context,
                "talos: internal error: at time %" PRIu64 " process %" PRIu64
                " is woken twice for one change\n",
                context->schedulerTime, process.token);
+  context->wakeupCheck->reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+}
+
+void talos_rt_check_rows_suffice_unlocked(talos_rt_context *context,
+                                          uint32_t staticState) {
+  if (context->wakeupCheck->reported ||
+      !staticSignalObjectWatched(context, staticState))
+    return;
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64
+               " a change of signal %" PRIu32
+               " does not reach its subscriptions\n",
+               context->schedulerTime, staticState);
   context->wakeupCheck->reported = true;
   context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
 }
