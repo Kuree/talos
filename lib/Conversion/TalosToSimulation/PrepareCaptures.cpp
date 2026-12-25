@@ -198,12 +198,18 @@ static bool isStorageBaseUse(Operation *lvalue, Operation *reference) {
 
 /// Whether a use only stores to its storage. An actual of an inout formal is
 /// an argument assignment too, but the formal copies it in (IEEE 1800-2023
-/// 13.5.1), which `copiesIn` tells.
+/// 13.5.1), which `copiesIn` tells. A trigger of an event does not read its
+/// triggered state (15.5.1).
 static bool isWriteOnlyReferenceUse(
     Operation *reference,
     llvm::function_ref<bool(semantic::SVAssignmentExpressionOp)> copiesIn) {
   for (Operation *ancestor = reference->getParentOp(); ancestor;
        ancestor = ancestor->getParentOp()) {
+    if (isa<semantic::SVEventTriggerStatementOp>(ancestor)) {
+      Operation *event = getChildren(ancestor).front();
+      return containsNestedOperation(event, reference) &&
+             isStorageBaseUse(event, reference);
+    }
     auto assignment = dyn_cast<semantic::SVAssignmentExpressionOp>(ancestor);
     if (!assignment)
       continue;
