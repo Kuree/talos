@@ -760,6 +760,33 @@ static std::string spellReal(double value) {
   return text;
 }
 
+/// Whether `expression` is a constant 0 of any width.
+static bool isZeroConstant(Operation *expression,
+                           ReferencedConstant referencedConstant) {
+  // Widening a constant or changing its sign keeps a 0.
+  auto type = expression->getAttrOfType<TypeAttr>("semantic_type");
+  std::optional<uint64_t> width =
+      type ? getSemanticPackedWidth(type.getValue()) : std::nullopt;
+  if (!width || *width == 0)
+    return false;
+  if (*width <= 64) {
+    auto value = evaluateRandomConstantOperand(expression, referencedConstant);
+    return value && value->isZero();
+  }
+  std::optional<StringRef> spelling = getConstantSpelling(expression);
+  if (!spelling)
+    spelling = referencedConstant(expression);
+  if (spelling) {
+    auto value = parseSVInteger(*spelling, static_cast<unsigned>(*width),
+                                getSemanticLocation(expression));
+    return succeeded(value) && value->unknown.isZero() && value->value.isZero();
+  }
+  SmallVector<Operation *> operands = getChildren(expression);
+  return isa<semantic::SVConversionExpressionOp>(expression) &&
+         operands.size() == 1 &&
+         isZeroConstant(operands[0], referencedConstant);
+}
+
 /// Warn about an item that no value of the shortreal `value` can equal, as the
 /// comparison converts the value to real (11.3.1).
 static void warnUnreachableItem(Operation *value, Operation *item, double low,
@@ -840,12 +867,15 @@ LogicalResult indexRealDistributions(ArrayRef<Operation *> roots,
     };
     SmallVector<Operation *> children = getChildren(dist);
     ArrayRef<int64_t> weighted = dist.getItemHasWeight();
-    SmallVector<Operation *> items;
+    SmallVector<Operation *> items, weights;
     size_t next = 1;
     for (int64_t hasWeight : weighted) {
       if (next >= children.size())
         break;
       items.push_back(children[next]);
+      weights.push_back(hasWeight && next + 1 < children.size()
+                            ? children[next + 1]
+                            : nullptr);
       next += hasWeight ? 2 : 1;
     }
     if (items.size() != weighted.size() || next > children.size()) {
@@ -863,7 +893,9 @@ LogicalResult indexRealDistributions(ArrayRef<Operation *> roots,
         return failure();
       }
       auto itemBounds = evaluateRealDistItem(item, referencedConstant);
-      if (itemBounds)
+      // An item with the weight 0 is not meant to occur (18.5.3).
+      if (itemBounds && !(weights[index] &&
+                          isZeroConstant(weights[index], referencedConstant)))
         warnUnreachableItem(children.front(), item, itemBounds->first,
                             itemBounds->second, warnedItems);
       // One item takes every value, whatever its bounds are.

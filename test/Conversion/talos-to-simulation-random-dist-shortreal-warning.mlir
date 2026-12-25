@@ -1,11 +1,12 @@
+// REQUIRES: compiled-sampler
 // RUN: talos-opt %s '--lower-talos-to-sim=opt-level=0' -verify-diagnostics -o /dev/null
 
 // The items of a distribution compare as reals, so 0.1 is no value of a shortreal
 // (IEEE 1800-2023 11.3.1, 18.5.3). Such an item gets one warning, however many calls
-// use the constraint.
+// use the constraint. One with the weight 0 is not meant to occur, so it gets none.
 //
 //   module top;
-//     class C; rand shortreal s, t; constraint c { s dist {0.1 := 5, 0.5 := 1}; t dist {0.5 := 1, [0.1:0.10000000001] :/ 5}; } endclass
+//     class C; rand shortreal s, t; constraint c { s dist {0.1 := 5, 0.5 := 1, 0.3 := 0}; t dist {0.5 := 1, [0.1:0.10000000001] :/ 5}; } endclass
 //     C c = new; int ok;
 //     initial begin ok = c.randomize(); ok = c.randomize(); end
 //   endmodule
@@ -25,7 +26,7 @@ module attributes {coverage.language_version = 2023 : i32} {
           talos.sv.symbol.constraint_block @s8.c <{hierarchical_name = "top.C::c", name = "c", node_id = 8 : i64}> {
             talos.sv.constraint.list <{item_count = 2 : i64, node_id = 9 : i64}> {
               talos.sv.constraint.expression <{is_soft = false, node_id = 10 : i64}> {
-                talos.sv.expression.dist <{default_weight_kind = 0 : i64, has_default_weight = false, item_count = 2 : i64, item_has_weight = array<i64: 1, 1>, item_weight_kinds = array<i64: 0, 0>, node_id = 11 : i64, semantic_type = !t1}> {
+                talos.sv.expression.dist <{default_weight_kind = 0 : i64, has_default_weight = false, item_count = 3 : i64, item_has_weight = array<i64: 1, 1, 1>, item_weight_kinds = array<i64: 0, 0, 0>, node_id = 11 : i64, semantic_type = !t1}> {
                   talos.sv.expression.conversion <{node_id = 12 : i64, semantic_type = !talos.real}> {
                     talos.sv.expression.named_value <{node_id = 13 : i64, referenced_path = "top.C::s", referenced_symbol = @s1.$root::@s3.top::@s4.top::@s5.C::@s6.s, semantic_type = !talos.shortreal}> {}
                   }
@@ -34,6 +35,8 @@ module attributes {coverage.language_version = 2023 : i32} {
                   talos.sv.expression.integer_literal <{constant_value = "5", node_id = 15 : i64, semantic_type = !t0}> {}
                   talos.sv.expression.real_literal <{constant_value = "0.5", node_id = 16 : i64, semantic_type = !talos.real}> {}
                   talos.sv.expression.integer_literal <{constant_value = "1", node_id = 17 : i64, semantic_type = !t0}> {}
+                  talos.sv.expression.real_literal <{constant_value = "0.29999999999999999", node_id = 100 : i64, semantic_type = !talos.real}> {}
+                  talos.sv.expression.integer_literal <{constant_value = "0", node_id = 101 : i64, semantic_type = !t0}> {}
                 }
               }
               talos.sv.constraint.expression <{is_soft = false, node_id = 18 : i64}> {
