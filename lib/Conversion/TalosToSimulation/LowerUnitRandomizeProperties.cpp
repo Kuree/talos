@@ -285,11 +285,8 @@ LogicalResult RandomizeLowering::planProperties() {
                                        objectType.getClassName()),
               receiver, elementModeField);
         else
-          elementModeReference = sim::SimContextStorageOp::create(
-              builder, location,
-              sim::RefType::get(function.getContext(), bitmapType),
-              function.getBody().front().getArgument(0),
-              builder.getI64IntegerAttr(*elementModeStorage));
+          elementModeReference = unit.staticRandomizationMode(
+              *elementModeStorage, bitmapType, location);
       }
     }
     if (referencePath && !elementBindings &&
@@ -695,9 +692,9 @@ LogicalResult RandomizeLowering::planProperties() {
         sim::SimManagedLoadOp::create(builder, location, i64, stateReference);
     increment = sim::SimManagedLoadOp::create(builder, location, i64,
                                               incrementReference);
-    mode = sim::SimManagedLoadOp::create(builder, location, i64, modeReference);
-    constraintMode = sim::SimManagedLoadOp::create(builder, location, i64,
-                                                   constraintModeReference);
+    mode = unit.loadRandomizationMode(modeReference, location);
+    constraintMode =
+        unit.loadRandomizationMode(constraintModeReference, location);
   }
   return success();
 }
@@ -881,8 +878,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
       Value currentModeReference =
           sim::SimClassFieldRefOp::create(builder, location, modeReferenceType,
                                           currentObject, currentModeField);
-      Value currentMode = sim::SimManagedLoadOp::create(builder, location, i64,
-                                                        currentModeReference);
+      Value currentMode =
+          unit.loadRandomizationMode(currentModeReference, location);
       Value edgeModeBit =
           arith::AndIOp::create(builder, location, currentMode,
                                 constant64(uint64_t{1} << element.modeIndex));
@@ -1008,8 +1005,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
             function.getContext(), i64, currentType.getClassName());
         Value currentModeReference = sim::SimClassFieldRefOp::create(
             builder, location, modeReferenceType, object, currentModeField);
-        Value currentMode = sim::SimManagedLoadOp::create(
-            builder, location, i64, currentModeReference);
+        Value currentMode =
+            unit.loadRandomizationMode(currentModeReference, location);
         Value edgeModeBit =
             arith::AndIOp::create(builder, location, currentMode,
                                   constant64(uint64_t{1} << element.modeIndex));
@@ -1164,8 +1161,7 @@ LogicalResult RandomizeLowering::planNestedObjects() {
           function.getContext(), i64, concreteType.getClassName());
       Value modeReference = sim::SimClassFieldRefOp::create(
           builder, location, modeReferenceType, object, currentModeField);
-      Value objectMode =
-          sim::SimManagedLoadOp::create(builder, location, i64, modeReference);
+      Value objectMode = unit.loadRandomizationMode(modeReference, location);
       Value edgeModeBit =
           arith::AndIOp::create(builder, location, objectMode,
                                 constant64(uint64_t{1} << element.modeIndex));
@@ -1212,8 +1208,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
         function.getContext(), i64, concreteType.getClassName());
     Value nestedModeReference = sim::SimClassFieldRefOp::create(
         builder, location, nestedModeReferenceType, object, nestedModeField);
-    Value nestedMode = sim::SimManagedLoadOp::create(builder, location, i64,
-                                                     nestedModeReference);
+    Value nestedMode =
+        unit.loadRandomizationMode(nestedModeReference, location);
     Value mappedMode = arith::AndIOp::create(builder, location, constraintMode,
                                              constant64(~globalMask));
     for (auto [localIndex, globalIndex] :
@@ -1246,8 +1242,6 @@ LogicalResult RandomizeLowering::planNestedObjects() {
         builder, location, nullNestedConstraintMask, inactiveMask);
   }
   if (staticConstraintStorages) {
-    Value context = function.getBody().front().getArgument(0);
-    Type referenceType = sim::RefType::get(function.getContext(), i64);
     for (auto [index, storage] :
          llvm::enumerate(staticConstraintStorages.asArrayRef())) {
       if (storage < 0)
@@ -1255,11 +1249,8 @@ LogicalResult RandomizeLowering::planNestedObjects() {
       uint64_t bit = uint64_t{1} << index;
       constraintMode = arith::AndIOp::create(builder, location, constraintMode,
                                              constant64(~bit));
-      Value reference = sim::SimContextStorageOp::create(
-          builder, location, referenceType, context,
-          builder.getI64IntegerAttr(storage));
-      Value staticMode =
-          sim::SimRefLoadOp::create(builder, location, i64, reference);
+      Value staticMode = unit.loadRandomizationMode(
+          unit.staticRandomizationMode(storage, i64, location), location);
       Value disabled =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                 staticMode, constant64(0));
@@ -1499,8 +1490,8 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
                                                   elementType, slot);
               Value childModeRef =
                   elementFieldReference(object, i64, elementModeField);
-              Value childMode = sim::SimManagedLoadOp::create(
-                  builder, location, i64, childModeRef);
+              Value childMode =
+                  unit.loadRandomizationMode(childModeRef, location);
               Value childDisabled = arith::AndIOp::create(
                   builder, location, childMode,
                   constant64(uint64_t{1}
@@ -1626,8 +1617,6 @@ LogicalResult RandomizeLowering::planElements() {
                                          constant64(propertyModeMask));
   if (!checkerOnly &&
       !sim::has<sim::metadata::RandomizeExplicitProperties>(op)) {
-    Value context = function.getBody().front().getArgument(0);
-    Type referenceType = sim::RefType::get(function.getContext(), i64);
     for (const Property &property : planned) {
       uint64_t bit = uint64_t{1} << property.modeIndex;
       if (!property.randomModeStorage) {
@@ -1648,11 +1637,10 @@ LogicalResult RandomizeLowering::planElements() {
       }
       relevantMode = arith::AndIOp::create(builder, location, relevantMode,
                                            constant64(~bit));
-      Value reference = sim::SimContextStorageOp::create(
-          builder, location, referenceType, context,
-          builder.getI64IntegerAttr(*property.randomModeStorage));
-      Value staticMode =
-          sim::SimRefLoadOp::create(builder, location, i64, reference);
+      Value staticMode = unit.loadRandomizationMode(
+          unit.staticRandomizationMode(*property.randomModeStorage, i64,
+                                       location),
+          location);
       Value ownMode = arith::AndIOp::create(
           builder, location, staticMode, constant64(property.staticModeMask));
       Value disabled = arith::CmpIOp::create(

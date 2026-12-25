@@ -138,9 +138,10 @@ std::optional<std::string>
 getVirtualInterfaceClockingSampleKey(mlir::Operation *operation);
 
 /// Analyze explicit unit captures and close descriptor captures over direct
-/// calls and virtual method families.
+/// calls and virtual method families. `design` holds the constraint templates
+/// that randomize() calls name.
 mlir::FailureOr<PreparedCaptures> analyzeCodeUnitCaptures(
-    const PreparedUnits &units,
+    sim::SimDesignOp design, const PreparedUnits &units,
     const llvm::StringMap<DescriptorInfo> &descriptors,
     const llvm::StringMap<mlir::Operation *> &semanticSymbols,
     mlir::ArrayRef<ir::SVClassTypeOp> classSources);

@@ -1286,12 +1286,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       return failure();
     }
     Type i64 = builder.getI64Type();
-    auto staticModeReference = [&](uint64_t storage) -> Value {
-      Type referenceType = sim::RefType::get(function.getContext(), i64);
-      Value context = function.getBody().front().getArgument(0);
-      return sim::SimContextStorageOp::create(
-          builder, location, referenceType, context,
-          builder.getI64IntegerAttr(storage));
+    auto staticModeReference = [&](uint64_t storage) {
+      return staticRandomizationMode(storage, i64, location);
     };
 
     SmallVector<Value> loweredIndices;
@@ -1338,7 +1334,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                                          builder.getBoolAttr(false))
             .getResult();
       }
-      Value mode = sim::SimRefLoadOp::create(builder, location, i64, reference);
+      Value mode = loadRandomizationMode(reference, location);
       Value enabled = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, mode, zero);
       FailureOr<Type> resultType = getNormalizedSemanticType(op);
@@ -1437,10 +1433,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         bitmapReference = sim::SimClassFieldRefOp::create(
             builder, location, refType, loweredReceiver, arrayModeField);
       } else {
-        bitmapReference = sim::SimContextStorageOp::create(
-            builder, location,
-            sim::RefType::get(function.getContext(), bitmapType),
-            function.getBody().front().getArgument(0), arrayModeStorage);
+        bitmapReference = staticRandomizationMode(
+            arrayModeStorage.getValue().getZExtValue(), bitmapType, location);
       }
       auto bitmapConstant = [&](APInt value) -> Value {
         return arith::ConstantOp::create(
@@ -1805,12 +1799,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       return failure();
     }
     Type i64 = builder.getI64Type();
-    auto staticModeReference = [&](uint64_t storage) -> Value {
-      Type referenceType = sim::RefType::get(function.getContext(), i64);
-      Value context = function.getBody().front().getArgument(0);
-      return sim::SimContextStorageOp::create(
-          builder, location, referenceType, context,
-          builder.getI64IntegerAttr(storage));
+    auto staticModeReference = [&](uint64_t storage) {
+      return staticRandomizationMode(storage, i64, location);
     };
     auto staticStorageAttr =
         sim::get<sim::metadata::ConstraintModeStaticStorage>(op);
@@ -1844,7 +1834,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                                          builder.getBoolAttr(false))
             .getResult();
       }
-      Value mode = sim::SimRefLoadOp::create(builder, location, i64, reference);
+      Value mode = loadRandomizationMode(reference, location);
       Value enabled = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, mode,
           arith::ConstantOp::create(builder, location, i64,
@@ -1942,8 +1932,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                                        builder.getBoolAttr(false))
           .getResult();
     }
-    Value mode =
-        sim::SimManagedLoadOp::create(builder, location, i64, reference);
+    Value mode = loadRandomizationMode(reference, location);
     Value bit = arith::ConstantOp::create(
         builder, location, i64,
         builder.getIntegerAttr(i64, APInt(64, blockBit)));

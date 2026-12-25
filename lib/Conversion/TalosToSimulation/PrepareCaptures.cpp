@@ -495,7 +495,7 @@ getMergedFormalVariable(Operation *operation) {
 }
 
 FailureOr<PreparedCaptures>
-analyzeCodeUnitCaptures(const PreparedUnits &units,
+analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                         const llvm::StringMap<DescriptorInfo> &descriptors,
                         const llvm::StringMap<Operation *> &semanticSymbols,
                         ArrayRef<semantic::SVClassTypeOp> classSources) {
@@ -781,6 +781,32 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
     ReadWindows &windows = readWindows[source][path];
     if (!llvm::is_contained(windows, window))
       windows.push_back(window);
+  };
+  // The name of the variable, or of the part of one, that randomize() reads
+  // without an expression for it. Of several names for it any will do, as they
+  // share the storage. Without a width it is all of the storage.
+  llvm::DenseMap<uint64_t, SmallVector<StringRef>> storagePaths;
+  auto findStoragePath = [&](uint64_t id, uint64_t low,
+                             std::optional<unsigned> width) {
+    if (storagePaths.empty()) {
+      for (const auto &descriptor : descriptors)
+        if (descriptor.second.kind == DescriptorInfo::Kind::Storage)
+          storagePaths[descriptor.second.id].push_back(descriptor.getKey());
+      for (auto &paths : storagePaths)
+        llvm::sort(paths.second);
+    }
+    StringRef found;
+    for (StringRef path : storagePaths.lookup(id)) {
+      const DescriptorInfo &storage = descriptors.find(path)->second;
+      if (storage.packedViewOffset != low ||
+          (width && sim::getPackedWidth(storage.type) != *width))
+        continue;
+      if (isContextResolvableStorage(storage))
+        return path;
+      if (found.empty())
+        found = path;
+    }
+    return found;
   };
   for (const PreparedUnit &unit : analysisUnits.units) {
     auto recordPathRead = [&](Operation *reader, StringRef path) {
@@ -1400,6 +1426,75 @@ analyzeCodeUnitCaptures(const PreparedUnits &units,
       if (rewroteProperties)
         sim::set<sim::metadata::RandomProperties>(
             call, ArrayAttr::get(call.getContext(), rewrittenProperties));
+    });
+
+    // A call that takes the constraints of its class from the template of the
+    // class has no copy of them. They are read all the same whenever the unit
+    // runs, so a wait or an event control that evaluates it depends on them
+    // (IEEE 1800-2023 9.4.2, 9.4.3), but not as reads of the unit itself
+    // (9.2.2.2.1).
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
+      auto symbol = sim::get<sim::metadata::RandomizeConstraintTemplate>(call);
+      if (!symbol)
+        return;
+      auto constraints =
+          sourceSymbols.lookupSymbolIn<sim::SimRandomConstraintTemplateOp>(
+              design, symbol);
+      if (!constraints) {
+        emitError(getSemanticLocation(call))
+            << "randomize constraint template does not resolve: " << symbol;
+        invalid = true;
+        return;
+      }
+      ArrayAttr references = constraints.getReferencesAttr();
+      if (!references)
+        return;
+      for (auto reference :
+           references.getAsRange<sim::RandomValueReferenceAttr>()) {
+        if (reference.getKind() != sim::RandomValueReferenceKind::Storage)
+          continue;
+        StringRef path =
+            findStoragePath(reference.getStorage().getValue().getZExtValue(),
+                            reference.getLow(), reference.getWidth());
+        if (path.empty()) {
+          emitError(getSemanticLocation(call))
+              << "randomize constraint reads a variable without a storage "
+                 "descriptor";
+          invalid = true;
+          continue;
+        }
+        result.readDescriptors[unit.source].insert(path);
+      }
+    });
+
+    // So are the modes that all objects of a class share, by randomize() and by
+    // the method that returns one of them (18.8, 18.9).
+    walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
+      auto recordMode = [&](uint64_t storage) {
+        StringRef path = findStoragePath(storage, /*low=*/0, std::nullopt);
+        if (!path.empty())
+          result.readDescriptors[unit.source].insert(path);
+      };
+      bool isRandomize = sim::has<sim::metadata::Randomize>(call);
+      if (!isRandomize && getChildren(call).size() != 1)
+        return;
+      if (auto storages =
+              sim::get<sim::metadata::ConstraintModeStaticStorages>(call))
+        for (int64_t storage : storages.asArrayRef())
+          if (storage >= 0)
+            recordMode(storage);
+      if (auto properties = sim::get<sim::metadata::RandomProperties>(call))
+        for (auto property : properties.getAsRange<sim::RandomPropertyAttr>())
+          for (std::optional<uint64_t> storage :
+               {property.getModeStorage(), property.getElementModeStorage()})
+            if (storage)
+              recordMode(*storage);
+      for (IntegerAttr storage :
+           {sim::get<sim::metadata::ConstraintModeStaticStorage>(call),
+            sim::get<sim::metadata::RandModeStaticStorage>(call),
+            sim::get<sim::metadata::RandModeArrayStorage>(call)})
+        if (storage)
+          recordMode(storage.getValue().getZExtValue());
     });
 
     walkSampledCovergroups(unit, [&](semantic::SVCovergroupTypeOp covergroup) {

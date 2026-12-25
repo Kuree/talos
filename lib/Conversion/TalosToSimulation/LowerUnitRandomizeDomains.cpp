@@ -456,8 +456,8 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
               function.getContext(), i64, concreteType.getClassName());
           Value modeReference = sim::SimClassFieldRefOp::create(
               builder, location, modeReferenceType, object, objectModeField);
-          Value objectMode = sim::SimManagedLoadOp::create(builder, location,
-                                                           i64, modeReference);
+          Value objectMode =
+              unit.loadRandomizationMode(modeReference, location);
           Value edgeModeBit = arith::AndIOp::create(
               builder, location, objectMode,
               constant64(uint64_t{1} << element.modeIndex));
@@ -507,8 +507,8 @@ LogicalResult RandomizeLowering::planPropertyDomains() {
             function.getContext(), i64, concreteType.getClassName());
         Value childModeReference = sim::SimClassFieldRefOp::create(
             builder, location, modeReferenceType, object, objectModeField);
-        Value childMode = sim::SimManagedLoadOp::create(builder, location, i64,
-                                                        childModeReference);
+        Value childMode =
+            unit.loadRandomizationMode(childModeReference, location);
         Value childModeBit = arith::AndIOp::create(
             builder, location, childMode,
             constant64(uint64_t{1} << property.nestedModeIndex));

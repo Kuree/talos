@@ -362,13 +362,16 @@ FailureOr<Value> RandomizeLowering::materializeTemplateReference(
       return failure();
     }
     Type referenceType = sim::RefType::get(function.getContext(), storageType);
-    Value storageReference = sim::SimContextStorageOp::create(
-        builder, valueOp.getLoc(), referenceType,
-        function.getBody().front().getArgument(0),
-        builder.getI64IntegerAttr(storageID));
-    Value loaded = sim::SimRefLoadOp::create(builder, valueOp.getLoc(),
-                                             storageType, storageReference);
-    return sliceTemplateValue(loaded, reference.getLow(), reference.getWidth(),
+    // A wait whose condition makes this call depends on what the constraint
+    // reads (IEEE 1800-2023 9.4.3), so the handle has to be available where the
+    // process suspends.
+    Value storageReference = unit.getVirtualInterfaceHandle(
+        storageID, referenceType, valueOp.getLoc());
+    FailureOr<Value> loaded =
+        unit.loadReference(storageReference, valueOp.getLoc());
+    if (failed(loaded))
+      return failure();
+    return sliceTemplateValue(*loaded, reference.getLow(), reference.getWidth(),
                               valueOp.getLoc());
   }
   }

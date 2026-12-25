@@ -2507,6 +2507,33 @@ bool UnitLowering::observesBuiltinState() {
          calleeBodyReadsAreSensitive(/*task=*/false);
 }
 
+Value UnitLowering::staticRandomizationMode(uint64_t storage, Type type,
+                                            Location location) {
+  Type referenceType = sim::RefType::get(function.getContext(), type);
+  // What a wait depends on has to be available where it suspends.
+  if (observesBuiltinState())
+    return getVirtualInterfaceHandle(storage, referenceType, location);
+  return sim::SimContextStorageOp::create(
+      builder, location, referenceType,
+      function.getBody().front().getArgument(0),
+      builder.getI64IntegerAttr(storage));
+}
+
+Value UnitLowering::loadRandomizationMode(Value reference, Location location) {
+  bool observes = observesBuiltinState();
+  if (auto managed = dyn_cast<sim::ManagedRefType>(reference.getType())) {
+    if (observes)
+      recordManagedRead(reference, location);
+    return sim::SimManagedLoadOp::create(builder, location,
+                                         managed.getElementType(), reference);
+  }
+  if (observes)
+    recordSensitivity(reference);
+  return sim::SimRefLoadOp::create(
+      builder, location,
+      cast<sim::RefType>(reference.getType()).getElementType(), reference);
+}
+
 void UnitLowering::recordCoverageRead(Location location) {
   if (!observesBuiltinState())
     return;

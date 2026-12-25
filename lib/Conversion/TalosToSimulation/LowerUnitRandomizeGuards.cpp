@@ -1594,9 +1594,8 @@ FailureOr<Value> RandomizeLowering::namesContainerObject(Operation *member) {
     cf::CondBranchOp::create(builder, location, candidate, element,
                              ValueRange{}, next, ValueRange{candidate});
     unit.setCurrent(element);
-    Value modes = sim::SimManagedLoadOp::create(
-        builder, location, i64,
-        elementFieldReference(handle->value, i64, modeField));
+    Value modes = unit.loadRandomizationMode(
+        elementFieldReference(handle->value, i64, modeField), location);
     cf::BranchOp::create(
         builder, location, next,
         ValueRange{enabled(modes, container.getElementModeIndex())});

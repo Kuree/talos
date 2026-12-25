@@ -1394,6 +1394,14 @@ private:
   /// is a dependency of a wait. A method call adds nothing to always_comb
   /// (9.2.2.2.1) or @* (9.4.2.2).
   bool observesBuiltinState();
+  /// The design storage of a rand_mode() or constraint_mode() that the objects
+  /// of a class share.
+  ::mlir::Value staticRandomizationMode(uint64_t storage, ::mlir::Type type,
+                                        ::mlir::Location location);
+  /// Reads a mode through `reference`. A wait depends on it, as it decides what
+  /// randomize() returns.
+  ::mlir::Value loadRandomizationMode(::mlir::Value reference,
+                                      ::mlir::Location location);
   /// Records a read of the functional coverage of the design.
   void recordCoverageRead(::mlir::Location location);
   /// Records a capture that a called function reads, with the dynamic arrays

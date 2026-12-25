@@ -114,7 +114,15 @@ RandomizeLowering::lowerSharedHelper(semantic::SVCallExpressionOp alternative,
 FailureOr<Value>
 RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
                                     Value loweredReceiver, Type resultType) {
-  if (sim::has<sim::metadata::RandomizeHelper>(alternative))
+  // A plan stays where what it reads is watched, as in a wait, an event control
+  // or an always_comb procedure: the values to watch are those of this
+  // function.
+  bool watchesReads = unit.observedDependencies ||
+                      function.getEntryKind() == sim::EntryKind::Observer;
+  // An always_comb procedure and @* do not watch what the constraints of the
+  // class read (IEEE 1800-2023 9.2.2.2.1, 9.4.2.2), but a wait does (9.4.3).
+  if (sim::has<sim::metadata::RandomizeHelper>(alternative) &&
+      !(watchesReads && unit.methodBodyReadsAreSensitive()))
     return lowerSharedHelper(alternative, loweredReceiver, resultType);
   // An array of objects needs a plan for each combination of the classes of its
   // elements. The time and memory of the passes on one function grow faster
@@ -125,10 +133,6 @@ RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
            llvm::any_of(plan.getPath(),
                         llvm::IsaPred<sim::RandomArrayElementAttr>);
   };
-  // A plan stays where what it reads is watched, as in an event control or an
-  // always_comb procedure: the values to watch are those of this function.
-  bool watchesReads = unit.observedDependencies ||
-                      function.getEntryKind() == sim::EntryKind::Observer;
   if (!plans || !sim::has<sim::metadata::Randomize>(alternative) ||
       llvm::none_of(plans.getAsRange<sim::RandomNestedSelectionAttr>(),
                     selectsElement) ||

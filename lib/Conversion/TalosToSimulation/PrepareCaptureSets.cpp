@@ -386,7 +386,7 @@ void DesignPreparation::computeCaptureSets() {
   // delay cells they allocate are not yet descriptors here; no unit names one,
   // and none starts with the automatic-local prefix the analysis reserves.
   FailureOr<PreparedCaptures> analyzedCaptures = analyzeCodeUnitCaptures(
-      preparedUnits, descriptors, semanticSymbols, classSources);
+      design, preparedUnits, descriptors, semanticSymbols, classSources);
   if (failed(analyzedCaptures))
     return abort();
   preparedCaptures = std::move(*analyzedCaptures);
