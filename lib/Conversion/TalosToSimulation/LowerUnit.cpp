@@ -6913,6 +6913,15 @@ LogicalResult UnitLowering::writeGateOutput(Operation *output, Value value,
   return success();
 }
 LogicalResult UnitLowering::lowerStatement(Operation *op) {
+  LogicalResult result = lowerStatementBody(op);
+  if (succeeded(result))
+    failedStatement.reset();
+  else if (!failedStatement)
+    failedStatement = getSemanticLocation(op);
+  return result;
+}
+
+LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
   if (op == checkerSampledStatement) {
     checkerSampledStatement = nullptr;
     checkerSampledControl->walk([&](Operation *nested) {
@@ -9941,8 +9950,12 @@ private:
     // their stores before their value/ref producers after cloning the roots.
     for (Operation *source : llvm::reverse(sourceRoots))
       source->erase();
-    if (failed(result))
+    if (failed(result)) {
+      if (lowering.failedStatement)
+        sim::set<sim::metadata::FailedStatement>(function,
+                                                 *lowering.failedStatement);
       return failure();
+    }
     outlines = std::move(lowering.outlines);
     sim::mark<sim::metadata::Lowered>(function);
     return success();

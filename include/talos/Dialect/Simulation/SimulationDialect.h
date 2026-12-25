@@ -773,6 +773,7 @@ using DescriptorRootType = TalosSimulationDialect::DescriptorRootTypeAttrHelper;
 using FlushedPrivateSlot = TalosSimulationDialect::FlushedPrivateSlotAttrHelper;
 using GcPollFree = TalosSimulationDialect::GcPollFreeAttrHelper;
 using HierarchicalName = TalosSimulationDialect::HierarchicalNameAttrHelper;
+using FailedStatement = TalosSimulationDialect::FailedStatementAttrHelper;
 using DisplayPaths = TalosSimulationDialect::DisplayPathsAttrHelper;
 using Rematerialized = TalosSimulationDialect::RematerializedAttrHelper;
 using VpiAnchor = TalosSimulationDialect::VpiAnchorAttrHelper;

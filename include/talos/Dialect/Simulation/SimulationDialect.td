@@ -705,6 +705,9 @@ def TalosSimulationDialect : Dialect {
     // Marks a call into compiled code that cannot reach a GC poll.
     "::mlir::UnitAttr":$gc_poll_free,
     "::mlir::StringAttr":$hierarchical_name,
+    // Code unit that could not be lowered: the innermost statement that failed,
+    // for a compile that ends without another error.
+    "::mlir::LocationAttr":$failed_statement,
     // Design: the authored spelling of each compiler path with private
     // components (ClassPath.h), keyed by that path, as the frontend recorded
     // it. Design images name reflected objects by this spelling.

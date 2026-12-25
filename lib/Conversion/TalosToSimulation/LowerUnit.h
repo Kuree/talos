@@ -62,6 +62,8 @@ public:
   ::mlir::LogicalResult lower(::mlir::ArrayRef<::mlir::Operation *> roots);
 
   UnitOutlines outlines;
+  /// Where the innermost statement that failed stands, if any did.
+  std::optional<::mlir::Location> failedStatement;
 
   friend class ConcurrentAssertionLowering;
   friend class RandomizeLowering;
@@ -954,6 +956,7 @@ private:
   ::mlir::LogicalResult lowerPortConnection(semantic::SVPortConnectionOp op);
 
   ::mlir::LogicalResult lowerStatement(::mlir::Operation *op);
+  ::mlir::LogicalResult lowerStatementBody(::mlir::Operation *op);
   ::mlir::LogicalResult
   lowerSequence(::mlir::ArrayRef<::mlir::Operation *> operations);
   ::mlir::LogicalResult

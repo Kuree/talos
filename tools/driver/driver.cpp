@@ -1507,10 +1507,16 @@ static int executeCompilation(const InputArgList &args,
   talos::driver::PassFailureRecord passFailure;
   auto reportSilentFailure = [&] {
     std::string pass = passFailure.get();
-    if (!reportedError && !pass.empty())
-      emitDriverError("the design uses something that the compiler does not "
-                      "support, but pass '" +
-                      Twine(pass) + "' did not report what it is");
+    if (reportedError || pass.empty())
+      return;
+    std::string message = "the design uses something that the compiler does "
+                          "not support, but pass '" +
+                          pass + "' did not report what it is";
+    Location location = passFailure.getLocation(&context);
+    if (isa<UnknownLoc>(location))
+      emitDriverError(message);
+    else
+      emitError(location) << message;
   };
 
   frontendOptions.enableUPF = args.hasArg(OPT_upf);
