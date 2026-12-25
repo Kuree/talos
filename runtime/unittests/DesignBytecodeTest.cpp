@@ -9886,6 +9886,42 @@ TEST(DesignBytecode, SharesCollapsedTriregChargeByDeclaredStrength) {
   talos_rt_v1_context_destroy(context);
 }
 
+// IEEE 1800-2023 28.8: a tran passes the value of a tri0, tri1 or supply net on
+// from the start, also where no driver changes in the simulation.
+TEST(DesignBytecode, PullsReachNetsBehindSwitchesAtTheStart) {
+  struct Case {
+    uint8_t resolution;
+    bool value;
+  };
+  for (Case pull :
+       {Case{5, false}, Case{6, true}, Case{7, false}, Case{8, true}}) {
+    Fixture fixture;
+    fixture.bytecode = makeConnectedDriverBytecode();
+    size_t stateOffset = get64(fixture.bytecode, 168);
+    put32(fixture.bytecode, stateOffset + 4,
+          1u | resolutionFlags(pull.resolution, false));
+    size_t connectivity = get64(fixture.bytecode, 184);
+    fixture.bytecode[connectivity + 24] = pull.resolution;
+    fixture.bytecode[connectivity + 26] = 8;       // a pass switch
+    put32(fixture.bytecode, connectivity + 28, 1); // with its number
+    put64(fixture.bytecode, 32, imageChecksum(fixture.bytecode));
+    fixture.execution.bytecode = fixture.bytecode.data();
+    fixture.execution.bytecode_size = fixture.bytecode.size();
+    fixture.execution.state_bit_count = 195;
+    fixture.execution.checksum = imageChecksum(fixture.bytecode);
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    for (uint64_t bit : {0, 65}) {
+      uint64_t mask = uint64_t{1} << (bit % 64);
+      EXPECT_EQ((context->stateUnknown[bit / 64] & mask) != 0, false);
+      EXPECT_EQ((context->stateValue[bit / 64] & mask) != 0, pull.value);
+    }
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(DesignBytecode, IntegerPolarityBanks) {
   constexpr uint64_t width = 65; // net, low bank, high bank, ordinary driver
   Fixture fixture;

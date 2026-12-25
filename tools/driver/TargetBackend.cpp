@@ -1043,6 +1043,7 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
   bool hasInertialDriver = false;
   bool hasContinuousUpdate = false;
   bool hasPassSwitch = false;
+  bool hasPulledNet = false;
   bool hasClockOccurrenceCondition = false;
   bool hasEventSnapshots = false;
   module.walk([&](mlir::Operation *operation) {
@@ -1052,8 +1053,14 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
     if (auto enqueue = mlir::dyn_cast<talos::sim::SimNBAEnqueueOp>(operation))
       hasDriverNBA |=
           mlir::isa<talos::sim::DriverType>(enqueue.getDestination().getType());
-    if (auto net = mlir::dyn_cast<talos::sim::SimNetDeclOp>(operation))
+    if (auto net = mlir::dyn_cast<talos::sim::SimNetDeclOp>(operation)) {
       hasDelayedNet |= static_cast<bool>(net.getPropagationDelays());
+      using Resolution = talos::sim::NetResolutionKind;
+      hasPulledNet |=
+          llvm::is_contained({Resolution::Tri0, Resolution::Tri1,
+                              Resolution::Supply0, Resolution::Supply1},
+                             net.getResolutionKind());
+    }
     if (auto update =
             mlir::dyn_cast<talos::sim::SimContinuousUpdateOp>(operation)) {
       // Inertial comparisons read canonical state even in a native-only
@@ -1080,7 +1087,10 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
                            hasContinuousUpdate || hasDriverNBA ||
                            hasDelayedNet || hasInertialDriver ||
                            hasClockOccurrenceCondition || hasEventSnapshots;
-  bool resolveInitialDrivers = hasInertialDriver;
+  // A switch passes the value of a tri0, tri1 or supply net on from the start
+  // (IEEE 1800-2023 28.8). The initial planes hold each net's own value only.
+  bool resolveInitialDrivers =
+      hasInertialDriver || (hasPassSwitch && hasPulledNet);
   ::talos::schedule::set<::talos::schedule::Field::NativeScheduler>(
       module, talos::schedule::NativeSchedulerModeAttr::get(module.getContext(),
                                                             nativeScheduler));

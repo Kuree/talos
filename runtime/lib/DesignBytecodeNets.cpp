@@ -1894,6 +1894,10 @@ bool resolveDrivenNets(const Image &image, talos_rt_context *context,
                            false);
 }
 
+// Resolves the nets whose first value isn't that of the net alone: those with a
+// driver that starts at X, and those that switches join to a tri0, tri1 or
+// supply net, which drives them also where no driver changes in the whole
+// simulation (IEEE 1800-2023 28.8).
 static bool resolveInitialDriverNets(const Image &image,
                                      talos_rt_context *context,
                                      bool useNativeState, bool &changed) {
@@ -1901,7 +1905,13 @@ static bool resolveInitialDriverNets(const Image &image,
   if (!cache)
     return false;
   std::vector<uint64_t> roots;
-  std::unordered_set<uint64_t> seen;
+  for (const auto &[root, component] : cache->passComponentByRoot) {
+    uint8_t resolution = cache->resolutionByRoot.at(root);
+    if (resolution >= 5 && resolution != 9)
+      roots.push_back(root);
+  }
+  std::sort(roots.begin(), roots.end());
+  std::unordered_set<uint64_t> seen(roots.begin(), roots.end());
   for (uint64_t index = 0; index != image.stateDescriptorCount; ++index) {
     CaptureRecord driver = captureAt(image, index);
     if (driver.function != kDriverStateDescriptor ||
