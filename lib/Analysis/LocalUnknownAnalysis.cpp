@@ -119,11 +119,11 @@ public:
 /// operand bit makes arithmetic, relations, reductions and logical operators
 /// X. `input(index)` is the operand's mask, or none while it is unsolved,
 /// which makes the result unsolved as well. Loads, net reads and calls are
-/// not transferred here.
+/// not transferred here. Clears `modeled` for an operation without a rule.
 std::optional<APInt>
-transferMayUnknown(Operation *op, unsigned width,
-                   llvm::function_ref<std::optional<APInt>(unsigned)> input,
-                   llvm::function_ref<bool(Operation *)> inRange) {
+transferModeled(Operation *op, unsigned width,
+                llvm::function_ref<std::optional<APInt>(unsigned)> input,
+                llvm::function_ref<bool(Operation *)> inRange, bool &modeled) {
   using namespace bits;
   const APInt all = APInt::getAllOnes(width), none = APInt(width, 0);
   auto allIf = [&](bool unknown) { return unknown ? all : none; };
@@ -184,17 +184,6 @@ transferMayUnknown(Operation *op, unsigned width,
     }
     return mask;
   };
-  // Known operands give a known result (11.4) except at the X/Z generators
-  // below: X/Z constants and defaults, invalid selections, zero divisors.
-  if (!isa<sim::SimLogicConstantOp, sim::SimAggregateDefaultOp,
-           sim::SimLogicDynExtractOp, sim::SimArrayDynExtractOp,
-           sim::SimLogicBinaryOp>(op)) {
-    std::optional<bool> any = anyUnknown(logicOperands());
-    if (!any)
-      return std::nullopt;
-    if (!*any)
-      return none;
-  }
   return llvm::TypeSwitch<Operation *, std::optional<APInt>>(op)
       .Case<sim::SimLogicConstantOp>(
           [&](auto constant) -> std::optional<APInt> {
@@ -495,7 +484,40 @@ transferMayUnknown(Operation *op, unsigned width,
               return std::nullopt;
             return bits->getBitWidth() == width ? *bits : all;
           })
-      .Default([&](Operation *) -> std::optional<APInt> { return all; });
+      // Any other operation may take its result from elsewhere: a field of an
+      // object, a reference formal, an element of a queue, a parsed string.
+      .Default([&](Operation *) -> std::optional<APInt> {
+        modeled = false;
+        return all;
+      });
+}
+
+/// The may-X/Z bits of the one result of `op` (transferModeled).
+std::optional<APInt>
+transferMayUnknown(Operation *op, unsigned width,
+                   llvm::function_ref<std::optional<APInt>(unsigned)> input,
+                   llvm::function_ref<bool(Operation *)> inRange) {
+  bool modeled = true;
+  std::optional<APInt> mask =
+      transferModeled(op, width, input, inRange, modeled);
+  // Known operands of a modeled operation give a known result (11.4), also
+  // where its rule is coarser, except at the X/Z generators: X/Z constants and
+  // defaults, invalid selections, zero divisors.
+  if (!mask || !modeled ||
+      isa<sim::SimLogicConstantOp, sim::SimAggregateDefaultOp,
+          sim::SimLogicDynExtractOp, sim::SimArrayDynExtractOp,
+          sim::SimLogicBinaryOp>(op))
+    return mask;
+  for (unsigned index = 0; index != op->getNumOperands(); ++index) {
+    if (!hasUnknownPlane(op->getOperand(index).getType()))
+      continue;
+    std::optional<APInt> bits = input(index);
+    if (!bits)
+      return std::nullopt;
+    if (!bits->isZero())
+      return mask;
+  }
+  return APInt(width, 0);
 }
 
 /// The width of the mask of a value of `type`, or none when it has no
