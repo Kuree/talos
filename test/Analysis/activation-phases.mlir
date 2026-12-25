@@ -381,3 +381,115 @@ module {
     // CHECK: s0 changes {-|-}
   }
 }
+
+// -----
+
+// A delayed update lands in any later slot and phase, whoever makes it: a
+// delayed assignment to a variable or a net (10.3.3), a net with a delay of its
+// own and what is connected to it (28.16, 23.3.3), and the terminals of a
+// switch (28.8).
+!bit = !simulation.logic<1>
+!ref = !simulation.ref<!bit>
+!net = !simulation.net<!bit>
+!drv = !simulation.driver<!bit>
+module {
+  simulation.design @timed {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !bit design
+    simulation.net.decl 0 in 0 : !bit design
+    simulation.net.decl 1 in 0 : !bit design <{propagation_delays = array<i64: 3, 3, 3>}>
+    simulation.net.decl 2 in 0 : !bit design
+    simulation.net.decl 3 in 0 : !bit design
+    simulation.net.decl 4 in 0 : !bit design
+    simulation.net.decl 5 in 0 : !bit design
+    simulation.net.connect.decl 0 in 0 1[0] to 2[0] width 1 reversed = false
+    simulation.net.pass.decl 0 in 0 3[0] to 4[0] width 1 reversed = false
+    simulation.driver.decl 0 in 0 drives 0 : !bit design
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 continuous hierarchy "variable"
+    simulation.code_unit.decl 3 in 0 continuous hierarchy "net"
+    simulation.code_unit.decl 4 in 0 initial hierarchy "on_variable"
+    simulation.code_unit.decl 5 in 0 initial hierarchy "on_net"
+    simulation.code_unit.decl 6 in 0 initial hierarchy "on_slow"
+    simulation.code_unit.decl 7 in 0 initial hierarchy "on_joined"
+    simulation.code_unit.decl 8 in 0 initial hierarchy "on_switch"
+    simulation.code_unit.decl 9 in 0 continuous hierarchy "resolver"
+    simulation.code_unit.decl 10 in 0 initial hierarchy "on_resolved"
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %v = simulation.context.storage %ctx[0] : !ref
+      %n0 = simulation.context.net %ctx[0] : !net
+      %n1 = simulation.context.net %ctx[1] : !net
+      %n2 = simulation.context.net %ctx[2] : !net
+      %n3 = simulation.context.net %ctx[3] : !net
+      %n5 = simulation.context.net %ctx[5] : !net
+      %p0 = simulation.spawn @variable(%ctx, %v) : !simulation.context, !ref -> !simulation.process
+      %p1 = simulation.spawn @net(%ctx) : !simulation.context -> !simulation.process
+      %q0 = simulation.spawn @on_variable(%ctx, %v) : !simulation.context, !ref -> !simulation.process
+      %q1 = simulation.spawn @on_net(%ctx, %n0) : !simulation.context, !net -> !simulation.process
+      %q2 = simulation.spawn @on_slow(%ctx, %n1) : !simulation.context, !net -> !simulation.process
+      %q3 = simulation.spawn @on_joined(%ctx, %n2) : !simulation.context, !net -> !simulation.process
+      %q4 = simulation.spawn @on_switch(%ctx, %n3) : !simulation.context, !net -> !simulation.process
+      %p2 = simulation.spawn @resolver(%ctx, %n0, %n5) : !simulation.context, !net, !net -> !simulation.process
+      %q5 = simulation.spawn @on_resolved(%ctx, %n5) : !simulation.context, !net -> !simulation.process
+      simulation.return
+    }
+    // CHECK-LABEL: phases timed valid=1
+    simulation.func @variable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %v: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
+      %one = simulation.logic.constant true, false : !bit
+      %delay = simulation.time.constant 5
+      simulation.continuous.update %one to %v after %delay site 2 : 0 <{defer_resolution = false, raw_drivers = array<i1: false>}> : !bit to !ref
+      simulation.return
+    }
+    simulation.func @net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 7 : i32, code_unit_id = 3 : i64}> {
+      %d = simulation.context.driver %ctx[0] : !drv
+      %one = simulation.logic.constant true, false : !bit
+      %delay = simulation.time.constant 5
+      simulation.driver.drive_inertial %d = %one after[%delay, %delay, %delay] site 3 : 0 vector = false : !drv, !bit
+      simulation.return
+    }
+    // CHECK: @on_variable: ^0{1|-} ^1{any|any}
+    simulation.func @on_variable(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
+      simulation.suspend.change %s to ^after : !ref
+    ^after:
+      simulation.return
+    }
+    // CHECK: @on_net: ^0{1|-} ^1{any|any}
+    simulation.func @on_net(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !net {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
+      simulation.suspend.change %s to ^after : !net
+    ^after:
+      simulation.return
+    }
+    // CHECK: @on_slow: ^0{1|-} ^1{any|any}
+    simulation.func @on_slow(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !net {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
+      simulation.suspend.change %s to ^after : !net
+    ^after:
+      simulation.return
+    }
+    // CHECK: @on_joined: ^0{1|-} ^1{any|any}
+    simulation.func @on_joined(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !net {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 1 : i32, code_unit_id = 7 : i64}> {
+      simulation.suspend.change %s to ^after : !net
+    ^after:
+      simulation.return
+    }
+    // CHECK: @on_switch: ^0{1|-} ^1{any|any}
+    simulation.func @on_switch(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !net {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 1 : i32, code_unit_id = 8 : i64}> {
+      simulation.suspend.change %s to ^after : !net
+    ^after:
+      simulation.return
+    }
+    // The value of a user-defined net follows its drivers (6.6.7).
+    simulation.func @resolver(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %n: !net {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64}, %s: !net {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 7 : i32, code_unit_id = 9 : i64}> {
+      cf.br ^resolve
+    ^resolve:
+      %v = simulation.net.read %n : !net -> !bit
+      simulation.net.write %s = %v : !net, !bit
+      simulation.suspend.change %n to ^resolve : !net
+    }
+    // CHECK: @on_resolved: ^0{1|-} ^1{any|any}
+    simulation.func @on_resolved(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %s: !net {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 5 : i64}) <{entry_kind = 1 : i32, code_unit_id = 10 : i64}> {
+      simulation.suspend.change %s to ^after : !net
+    ^after:
+      simulation.return
+    }
+  }
+}

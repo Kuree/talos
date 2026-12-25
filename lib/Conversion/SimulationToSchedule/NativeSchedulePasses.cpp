@@ -109,8 +109,9 @@ bool assertionInputsAreCopies(
         inputDrivers.try_emplace(driver.netId, &driver);
         drivers.insert(driver.id);
       }
-    // The graph's immediate drives omit delayed contributions and direct
-    // resolved-net stores. Reject either if it can reach a predicate input.
+    // A delayed contribution and a direct store of a resolved net are no copy
+    // that a predicate can read through. Reject either if it can reach a
+    // predicate input.
     auto complete = design.walk([&](Operation *op) {
       if (auto write = dyn_cast<sim::SimNetWriteOp>(op)) {
         auto owner = write->getParentOfType<sim::SimFuncOp>();

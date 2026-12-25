@@ -429,6 +429,25 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
           appendEffect(info, schedule::ComputeEffectKind::Drive, op.getDriver(),
                        effects);
         })
+        // A gate, a net or a module path with a delay changes its output in a
+        // later time step (IEEE 1800-2023 28.16, 30.4, 32.3).
+        .Case<sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
+              sim::SimDriverDriveDelayedNetOp>([&](auto op) {
+          appendEffect(info, schedule::ComputeEffectKind::Drive, op.getDriver(),
+                       effects, schedule::ComputeTriggerKind::None,
+                       /*deferred=*/true);
+        })
+        .Case<sim::SimDriverDriveInertialStrengthPairOp,
+              sim::SimDriverDriveInertialPathStrengthPairOp>([&](auto op) {
+          for (Value driver : {op.getLowDriver(), op.getHighDriver()})
+            appendEffect(info, schedule::ComputeEffectKind::Drive, driver,
+                         effects, schedule::ComputeTriggerKind::None,
+                         /*deferred=*/true);
+        })
+        .Case<sim::SimNetWriteOp>([&](auto op) {
+          appendEffect(info, schedule::ComputeEffectKind::Write, op.getNet(),
+                       effects);
+        })
         .Case<sim::SimDriverDriveChangedOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Drive, op.getDriver(),
                        effects);
@@ -892,12 +911,14 @@ struct ProgramAnalysis {
 
   void expandConnectivity(SmallVectorImpl<ComputeEffect> &effects) const {
     SmallVector<ComputeEffect> expanded;
-    DenseMap<unsigned, DenseSet<std::pair<uint64_t, uint64_t>>>
+    DenseMap<std::pair<unsigned, unsigned>,
+             DenseSet<std::pair<uint64_t, uint64_t>>>
         expandedComponents;
     for (const ComputeEffect &effect : effects) {
       if (effect.target.resource != schedule::ComputeResourceKind::Net ||
           !effect.target.descriptor || effect.target.width == 0 ||
-          !isActiveProducer(effect)) {
+          (effect.kind != schedule::ComputeEffectKind::Write &&
+           effect.kind != schedule::ComputeEffectKind::Drive)) {
         expanded.push_back(effect);
         continue;
       }
@@ -920,7 +941,9 @@ struct ProgramAnalysis {
             connectivity.getComponent(source);
         ::talos::analysis::NetBit canonical =
             component.empty() ? source : component.front();
-        auto &seen = expandedComponents[static_cast<unsigned>(effect.kind)];
+        auto &seen =
+            expandedComponents[{static_cast<unsigned>(effect.kind),
+                                static_cast<unsigned>(effect.deferred)}];
         if (!seen.insert({canonical.net, canonical.offset}).second)
           continue;
         if (component.empty())

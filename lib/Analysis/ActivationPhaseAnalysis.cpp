@@ -3,6 +3,7 @@
 #include "talos/Analysis/ActivationPhaseAnalysis.h"
 #include "talos/Analysis/ActivationMemoryAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
+#include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PeriodicClock.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
@@ -89,7 +90,9 @@ struct ActivationPhaseAnalysis::Shared {
   /// Functions entered only through spawns and task calls this analysis
   /// models; every other entry may occur in any phase.
   DenseSet<StringAttr> modeledStarts;
-  DenseSet<uint64_t> exportWriters;
+  /// Roots that may change in any phase without a write that a fragment
+  /// records: by the context import, or by the propagation of a net.
+  DenseSet<uint64_t> unseenWriters;
   DenseMap<StringAttr, SmallVector<sim::SimTaskCallOp>> taskCalls;
   /// All direct entries supplying reference formals, including fork captures.
   /// A spawned process keeps the supplied reference; it does not turn a
@@ -258,7 +261,7 @@ public:
   LogicalResult initialize(Operation *) override {
     // The context import can arrive in any slot phase. This also covers a
     // context import reached through a call with no modeled graph edge.
-    for (uint64_t root : shared.exportWriters) {
+    for (uint64_t root : shared.unseenWriters) {
       PhaseState *state = rootState(root);
       propagateIfChanged(state, state->merge(Phases::any()));
     }
@@ -412,6 +415,40 @@ private:
 
   const ActivationPhaseAnalysis::Shared &shared;
 };
+
+/// Adds the nets that change without a drive of theirs at that time: those with
+/// a delay of their own, which SDF or VPI may replace when it is zero, or with
+/// a charge that decays (IEEE 1800-2023 28.16), and the terminals of switches,
+/// which follow the other terminal and the control (28.8, 28.9). What is
+/// connected to them changes with them.
+void addNetsThatChangeUnwritten(sim::SimDesignOp design,
+                                DenseSet<uint64_t> &roots) {
+  SmallVector<uint64_t> nets;
+  for (auto net : design.getOps<sim::SimNetDeclOp>())
+    if (auto delays = net.getPropagationDelays())
+      if (llvm::any_of(*delays, [](int64_t delay) { return delay != -1; }))
+        nets.push_back(net.getId());
+  for (auto pass : design.getOps<sim::SimPassSwitchDeclOp>())
+    llvm::append_values(nets, pass.getLhsNetId(), pass.getRhsNetId());
+  if (nets.empty())
+    return;
+  NetConnectivityAnalysis connectivity(design);
+  auto add = [&](uint64_t net) {
+    roots.insert(ActivationMemoryAnalysis::getRoot(
+                     schedule::ComputeResourceKind::Net, net)
+                     .value_or(anyRoot));
+  };
+  DenseSet<uint64_t> seen;
+  for (uint64_t net : nets) {
+    if (!seen.insert(net).second)
+      continue;
+    add(net);
+    for (uint64_t bit = 0, width = connectivity.getNetWidth(net).value_or(0);
+         bit != width; ++bit)
+      for (NetBit member : connectivity.getComponent({net, bit}))
+        add(member.net);
+  }
+}
 
 /// Successors of `block` over executable edges. A branch whose constant
 /// operands select one successor takes only that edge, as
@@ -604,7 +641,7 @@ matchCopy(sim::SimFuncOp function, const HandleFacts &facts) {
 } // namespace
 
 void ActivationPhaseAnalysis::findCopies(Shared &facts) {
-  if (facts.exportWriters.contains(anyRoot))
+  if (facts.unseenWriters.contains(anyRoot))
     return;
   // Every writer of every root; an unresolved write could reach any root.
   DenseMap<uint64_t, DenseSet<StringAttr>> writers;
@@ -640,8 +677,8 @@ void ActivationPhaseAnalysis::findCopies(Shared &facts) {
     auto [source, destination] = *copy;
     // A foreign write to either endpoint invalidates the edge proof. Its
     // activation is outside the HDL writer inventory below.
-    if (facts.exportWriters.contains(source) ||
-        facts.exportWriters.contains(destination))
+    if (facts.unseenWriters.contains(source) ||
+        facts.unseenWriters.contains(destination))
       continue;
     auto destinationWriters = writers.find(destination);
     if (destinationWriters == writers.end() ||
@@ -711,11 +748,13 @@ ActivationPhaseAnalysis::ActivationPhaseAnalysis(
     for (auto effect : writes.getAsRange<schedule::ComputeEffectAttr>()) {
       auto root = ActivationMemoryAnalysis::getRoot(effect.getResource(),
                                                     effect.getDescriptor());
-      facts.exportWriters.insert(root.value_or(anyRoot));
+      facts.unseenWriters.insert(root.value_or(anyRoot));
     }
   } else {
-    facts.exportWriters.insert(anyRoot);
+    facts.unseenWriters.insert(anyRoot);
   }
+
+  addNetsThatChangeUnwritten(design, facts.unseenWriters);
 
   // Each function's blocks summarize from its own body; the solve below
   // joins them across processes through roots, starts and returns.
@@ -785,10 +824,12 @@ ActivationPhaseAnalysis::ActivationPhaseAnalysis(
                    pair.first;
           }))
         continue;
+      // A delayed update of any kind lands in a later time slot.
       auto update = BlockInfo::Update::Same;
-      if (effect.getEffect() == schedule::ComputeEffectKind::NBA)
-        update = effect.getDeferred() ? BlockInfo::Update::Any
-                                      : BlockInfo::Update::AfterNBA;
+      if (effect.getDeferred())
+        update = BlockInfo::Update::Any;
+      else if (effect.getEffect() == schedule::ComputeEffectKind::NBA)
+        update = BlockInfo::Update::AfterNBA;
       std::optional<SmallVector<uint64_t>> roots =
           facts.effectRoots(name, effect);
       if (!roots) {

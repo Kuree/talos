@@ -60,11 +60,14 @@ LogicalResult ComputeEffectAttr::verify(
   if (!eventRead && watches != (trigger != ComputeTriggerKind::None))
     return emitError() << "watch effects require exactly one trigger kind";
   // Timed continuous assignments are writers for legality checking, but
-  // only the runtime calendar publishes their storage and net effects.
-  bool continuous = (effect == ComputeEffectKind::Write &&
-                     resource == ComputeResourceKind::Storage) ||
-                    (effect == ComputeEffectKind::Drive &&
-                     resource == ComputeResourceKind::Net);
+  // only the runtime calendar publishes their storage and net effects. The
+  // target may be unresolved, as a net of a real type is.
+  bool unresolved = resource == ComputeResourceKind::Unknown;
+  bool continuous =
+      (effect == ComputeEffectKind::Write &&
+       (unresolved || resource == ComputeResourceKind::Storage)) ||
+      (effect == ComputeEffectKind::Drive &&
+       (unresolved || resource == ComputeResourceKind::Net));
   if (deferred && effect != ComputeEffectKind::NBA &&
       effect != ComputeEffectKind::Trigger && !continuous)
     return emitError()

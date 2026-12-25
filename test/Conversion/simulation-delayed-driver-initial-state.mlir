@@ -1,5 +1,6 @@
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=NATIVE
 // RUN: talos-opt %s --encode-talos-sim-to-bytecode --test-talos-print-bytecode=state=true -o /dev/null 2>&1 | FileCheck %s --check-prefix=BYTECODE
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph))' | FileCheck %s --check-prefix=GRAPH
 
 // IEEE 1800-2017 4.9.1, 6.7.1, 10.3.3, and 30.5: a net and an ordinary
 // continuous-assignment contribution start at Z while the time-zero
@@ -140,3 +141,14 @@ module attributes {
 // BYTECODE: state 10: kind=driver flags=2953 value=40 target=24 width=1
 // BYTECODE: state 11: kind=driver flags=16569 value=56 target=48 width=1
 // BYTECODE: state 12: kind=driver flags=19337 value=64 target=48 width=1
+
+// The graph records each delayed drive as one that takes effect later (IEEE
+// 1800-2023 28.16, 30.4), and on both banks of a strength pair.
+// GRAPH: simulation.func @delayed
+// GRAPH-SAME: effect = drive, resource = net, target = descriptor, descriptor = 0, {{[^>]*}}deferred = true
+// GRAPH: simulation.func @path
+// GRAPH-SAME: effect = drive, resource = net, target = descriptor, descriptor = 0, {{[^>]*}}deferred = true
+// GRAPH: simulation.func @strength
+// GRAPH-SAME: effect = drive, resource = net, target = descriptor, descriptor = 1, {{[^>]*}}deferred = true
+// GRAPH: simulation.func @path_strength
+// GRAPH-SAME: effect = drive, resource = net, target = descriptor, descriptor = 2, {{[^>]*}}deferred = true
