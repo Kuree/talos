@@ -5886,8 +5886,9 @@ TEST_F(RuntimeTest, DesignatedFormatContinuesWithUnformattedArguments) {
                                 extra.data(), extra.size(), nullptr),
             TALOS_RT_OK);
   std::string warnings = testing::internal::GetCapturedStderr();
+  // IEEE 1800-2023 21.3.3 asks for a warning in both cases.
   EXPECT_NE(warnings.find("not enough arguments"), std::string::npos);
-  EXPECT_EQ(warnings.find("extra argument"), std::string::npos);
+  EXPECT_NE(warnings.find("too many arguments"), std::string::npos);
 
   ASSERT_EQ(talos_rt_v1_file_flush(context, descriptor), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_file_rewind(context, descriptor), TALOS_RT_OK);

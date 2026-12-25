@@ -1327,10 +1327,14 @@ talos_rt_status buildDisplay(talos_rt_context *context, std::string &output,
         error += size > shown ? "...\"" : "\"";
         return status;
       }
-      // IEEE 1800-2017 21.2.1: arguments left after a format string are
-      // ordinary output-list items and use the task's default radix. A
-      // designated $sformat/$sformatf string owns format substitutions, but
-      // does not discard the remaining list once its substitutions end.
+      // IEEE 1800-2023 21.2.1.1: arguments left after a format string are
+      // ordinary output-list items and use the task's default radix. The format
+      // of $sformat and $sformatf is the only one of its call, and more
+      // arguments than it has conversions are worth a warning (21.3.3). What
+      // happens with them is open: they print as those of $display do.
+      if ((item.flags & TALOS_RT_ARG_DESIGNATED_FORMAT) != 0 &&
+          index < itemCount)
+        warnings.push_back("too many arguments for format string");
       continue;
     }
     if ((item.flags & TALOS_RT_ARG_REAL_TIME) != 0) {
