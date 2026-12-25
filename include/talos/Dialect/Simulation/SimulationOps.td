@@ -1644,10 +1644,14 @@ def SimCoverageControlInstanceOp
   }];
 }
 
+// Samples and hits of coverage points count where an observer runs too. The
+// queries of what they counted therefore write the coverage resource, so that
+// one query never stands for a later one.
 def SimCoverageQueryDefinitionOp
     : SimOp<"coverage.query_definition", [
         MemoryEffects<[MemRead<SimHeapResource>,
-                       MemRead<SimCoverageResource>]>
+                       MemRead<SimCoverageResource>,
+                       MemWrite<SimCoverageResource>]>
       ]> {
   let summary = "query code coverage selected by module definition";
   let arguments = (ins SimContextType:$execution_context, I32:$metric, I32:$scope,
@@ -1662,7 +1666,8 @@ def SimCoverageQueryDefinitionOp
 def SimCoverageQueryInstanceOp
     : SimOp<"coverage.query_instance", [
         DeclareOpInterfaceMethods<SymbolUserOpInterface>,
-        MemoryEffects<[MemRead<SimCoverageResource>]>
+        MemoryEffects<[MemRead<SimCoverageResource>,
+                       MemWrite<SimCoverageResource>]>
       ]> {
   let summary = "query code coverage selected by elaborated instance";
   let arguments = (ins SimContextType:$execution_context, I32:$metric, I32:$scope,
@@ -1974,7 +1979,8 @@ def SimCovergroupSetTypeStringOptionOp
 
 def SimCovergroupInstanceQueryOp : SimOp<"covergroup.instance_query", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
-    MemoryEffects<[MemRead<SimCoverageResource>]>
+    MemoryEffects<[MemRead<SimCoverageResource>,
+                   MemWrite<SimCoverageResource>]>
   ]> {
   let summary = "query per-instance covergroup or functional-item coverage";
   let arguments = (ins SimContextType:$execution_context,
@@ -1990,7 +1996,8 @@ def SimCovergroupInstanceQueryOp : SimOp<"covergroup.instance_query", [
 
 def SimCovergroupTypeQueryOp : SimOp<"covergroup.type_query", [
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
-    MemoryEffects<[MemRead<SimCoverageResource>]>
+    MemoryEffects<[MemRead<SimCoverageResource>,
+                   MemWrite<SimCoverageResource>]>
   ]> {
   let summary = "query cumulative covergroup or functional-item coverage";
   let arguments = (ins SimContextType:$execution_context,
@@ -2005,7 +2012,8 @@ def SimCovergroupTypeQueryOp : SimOp<"covergroup.type_query", [
 }
 
 def SimFunctionalCoverageGetOp : SimOp<"coverage.functional_get", [
-    MemoryEffects<[MemRead<SimCoverageResource>]>
+    MemoryEffects<[MemRead<SimCoverageResource>,
+                   MemWrite<SimCoverageResource>]>
   ]> {
   let summary = "query global functional coverage";
   let arguments = (ins SimContextType:$execution_context);

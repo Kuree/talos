@@ -199,6 +199,11 @@ bool mayWrite(Operation *operation) {
     return llvm::none_of(*operation->getBlock(), [](Operation &other) {
       return isa<sim::SimFatalOp>(other);
     });
+  // These only state that they count samples in order.
+  if (isa<sim::SimCoverageQueryDefinitionOp, sim::SimCoverageQueryInstanceOp,
+          sim::SimCovergroupInstanceQueryOp, sim::SimCovergroupTypeQueryOp,
+          sim::SimFunctionalCoverageGetOp>(operation))
+    return false;
   // Bookkeeping of the activation or the evaluation, and fresh strings.
   if (isa<sim::SimRefReleaseOwnerOp, sim::SimStatusCheckOp,
           sim::SimTerminationRequestedOp, sim::SimControlEnterOp,
