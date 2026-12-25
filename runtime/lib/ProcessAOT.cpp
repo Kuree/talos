@@ -4015,6 +4015,55 @@ private:
 };
 } // namespace
 
+/// Prepares the ready bits of generated code for a fallback of the whole plan.
+/// The coordinator still takes them from the scheduler loop, except for a
+/// process whose activation the runtime runs: the coordinator can only return
+/// a checkpoint for it, which the plan entry handled so far. Such a process
+/// gets its wake as from any other change of what it waits for (IEEE 1800-2023
+/// 9.4.2).
+static void
+adoptGeneratedWakesUnlocked(talos_rt_context *context,
+                            const talos_rt_native_schedule_plan *plan) {
+  for (uint64_t index = 0; index != plan->merged_fragment_count; ++index) {
+    const talos_rt_native_merged_fragment &fragment =
+        plan->merged_fragments[index];
+    if (fragment.kernel >= plan->clock_kernel_count ||
+        fragment.actor_slot >= context->nativeScheduleActors.size())
+      continue;
+    const talos_rt_native_clock_kernel &kernel =
+        plan->clock_kernels[fragment.kernel];
+    if (!kernel.ingress_mask || fragment.bit / 64 >= kernel.ingress_word_count)
+      continue;
+    uint64_t &word = kernel.ingress_mask[fragment.bit / 64];
+    const uint64_t bit = uint64_t{1} << (fragment.bit % 64);
+    if (!(word & bit))
+      continue;
+    if (!(fragment.flags & TALOS_RT_MERGED_FRAGMENT_CHECKPOINT)) {
+      context->nativeScheduleClockIngressPending = true;
+      continue;
+    }
+    word &= ~bit;
+    talos_rt_process_instance_v1 *actor =
+        context->nativeScheduleActors[fragment.actor_slot];
+    size_t process = context->nativeScheduleActorIndices[fragment.actor_slot];
+    if (!actor || actor->continuation != fragment.continuation ||
+        process >= context->scheduledProcesses.size())
+      continue;
+    ScheduledProcess &scheduled = context->scheduledProcesses[process];
+    if (scheduled.instance != actor || !scheduled.started ||
+        signalWaitWoken(scheduled) ||
+        (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+         scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
+      continue;
+    scheduled.signalTriggered = true;
+    if (scheduled.signalLatch)
+      scheduled.signalLatch->triggered = true;
+    context->nativePollCandidates.insert(scheduled.token);
+    if (++context->schedulerSelectionGeneration == 0)
+      context->schedulerSelectionGeneration = 1;
+  }
+}
+
 // This is the cold runtime boundary around a generated run-until invocation.
 // Keeping it out of its caller prevents checkpoint/deoptimization state from
 // extending live ranges through the generated hot loop after whole-program
@@ -4585,6 +4634,10 @@ deoptimizeNativeSchedule:
                                           plan->state_unknown,
                                           plan->state_bit_count)))
       return TALOS_RT_LAYOUT_MISMATCH;
+  }
+  {
+    ContextMutexLock lock(context);
+    adoptGeneratedWakesUnlocked(context, plan);
   }
   talos_rt_aot_deopt_snapshot snapshot{};
   {
