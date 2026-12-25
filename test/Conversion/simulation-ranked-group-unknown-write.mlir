@@ -1,5 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' -o %t.mlir 2>&1 | FileCheck %s --check-prefix=TRACE
 // RUN: FileCheck %s < %t.mlir
+// RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{native.check_wakeups}"},simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s
 
 // A chain of continuous assignments is one group with one test of X and Z at
 // its entry. The second one divides 9 by a known value and gives X where that
@@ -8,6 +9,7 @@
 // TRACE: talos group proof cuts: 1
 // TRACE: talos ranked groups: candidates=3 groups=2
 
+// The notes of --debug-check-wakeups write no signal and cut no group.
 // CHECK-DAG: llvm.func @__talos_eval_ranked_group_0({{.*}}schedule.eval.control_flow_dataflow{{.*}}schedule.eval.ranked_members = array<i32: 1, 2>
 // CHECK-DAG: llvm.func @__talos_eval_ranked_group_1({{.*}}schedule.eval.ranked_members = array<i32: 3>
 

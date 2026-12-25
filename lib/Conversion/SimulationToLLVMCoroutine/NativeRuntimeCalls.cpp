@@ -43,4 +43,22 @@ bool callsNativeRuntime(mlir::Operation *op, NativeRuntimeEntry entry) {
   return call && call.getCallee() == getNativeRuntimeSymbol(entry);
 }
 
+bool isPartOfSleepNote(mlir::Operation *op) {
+  auto isNote = [](mlir::Operation *op) {
+    return callsNativeRuntime(op,
+                              NativeRuntimeEntry::ContextNoteGeneratedSleep);
+  };
+  auto usedOnlyBy = [](mlir::Operation *op, auto &&accept) {
+    return !op->use_empty() && llvm::all_of(op->getUsers(), accept);
+  };
+  if (llvm::isa<mlir::LLVM::ConstantOp, mlir::LLVM::LoadOp>(op))
+    return usedOnlyBy(op, isNote);
+  // The address of the global that holds the context.
+  if (llvm::isa<mlir::LLVM::AddressOfOp>(op))
+    return usedOnlyBy(op, [&](mlir::Operation *user) {
+      return llvm::isa<mlir::LLVM::LoadOp>(user) && usedOnlyBy(user, isNote);
+    });
+  return isNote(op);
+}
+
 } // namespace talos::detail

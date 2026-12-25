@@ -1,6 +1,7 @@
 //===- NativeUnknownWrites.cpp - Where native code may write X/Z ----------===//
 
 #include "NativeUnknownWrites.h"
+#include "NativeRuntimeCalls.h"
 #include "NativeStateAccess.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -194,6 +195,10 @@ NativeUnknownWrites::getLocal(Operation *function) {
             schedule::NativeReadyReadOp, schedule::NativeReadyWordLoadOp,
             schedule::NativeReadyWordStoreOp, schedule::NativeMaskLoadOp,
             schedule::NativeMaskStoreOp>(operation))
+      return;
+    // The note reads the state and writes none.
+    if (callsNativeRuntime(operation,
+                           NativeRuntimeEntry::ContextNoteGeneratedSleep))
       return;
     if (auto call = dyn_cast<CallOpInterface>(operation)) {
       auto callee =

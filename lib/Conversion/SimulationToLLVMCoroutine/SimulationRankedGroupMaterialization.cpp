@@ -1,6 +1,7 @@
 //===- SimulationRankedGroupMaterialization.cpp - Shared ranked sweeps
 //-----===//
 
+#include "NativeRuntimeCalls.h"
 #include "NativeStateAccess.h"
 #include "NativeUnknownWrites.h"
 #include "SimulationAOTPlanning.h"
@@ -114,6 +115,9 @@ planNativeRankedGroups(ModuleOp module, const NativeEvalCoordinatorPlan &plan,
     uint64_t cost = 0;
     SmallVector<Attribute, 2> masks;
     function.walk([&](Operation *op) {
+      // The note returns no status either.
+      if (isPartOfSleepNote(op))
+        return;
       // A wake counts 2, as it did when its LLVM form computed the set's
       // address at the wake. Action lowering and lower-native-ready-words
       // now share one address per function; the 2 keeps the plans

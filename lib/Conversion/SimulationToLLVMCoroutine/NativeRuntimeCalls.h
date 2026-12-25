@@ -23,6 +23,10 @@ bool hasNativeRuntimeEffect(mlir::Operation *op, native_runtime::Effect effect);
 using ::talos::hasNativeRuntimeEffect;
 /// Whether `op` is an LLVM call of `entry`; false for a null `op`.
 bool callsNativeRuntime(mlir::Operation *op, NativeRuntimeEntry entry);
+/// Whether `op` is a note of --debug-check-wakeups or only computes the
+/// arguments of one. Budgets do not count it, since the check is to look at the
+/// code that the design has without it.
+bool isPartOfSleepNote(mlir::Operation *op);
 
 } // namespace talos::detail
 

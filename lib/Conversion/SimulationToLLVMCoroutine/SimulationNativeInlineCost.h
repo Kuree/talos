@@ -4,6 +4,7 @@
 #ifndef TALOS_LIB_CONVERSION_SIMULATIONTOLLVMCOROUTINE_NATIVE_INLINE_COST_H
 #define TALOS_LIB_CONVERSION_SIMULATIONTOLLVMCOROUTINE_NATIVE_INLINE_COST_H
 
+#include "NativeRuntimeCalls.h"
 #include "SimulationEvalReadySet.h"
 
 namespace talos::detail {
@@ -39,6 +40,8 @@ inline mlir::FlatSymbolRefAttr getNativeWordGlobal(mlir::Operation *operation) {
 /// share its GEPs in the LLVM form (lower-native-ready-words); each is still
 /// charged them here, an over-count that only makes a budget stricter.
 inline uint64_t nativeLoweredSize(mlir::Operation *operation) {
+  if (isPartOfSleepNote(operation))
+    return 0;
   auto wordSize = [](mlir::Value dynamicWord, uint64_t staticWord) {
     return uint64_t{1} + bool(dynamicWord) + (staticWord != 0);
   };
