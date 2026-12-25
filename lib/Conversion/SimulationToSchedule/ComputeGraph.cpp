@@ -325,6 +325,23 @@ private:
 // Descriptor SSA facts
 //===----------------------------------------------------------------------===//
 
+/// A direct call of a zero-time function: a simulation.call, or the call of a
+/// class method, whose callee has the context as its first argument.
+struct DirectCall {
+  StringRef callee;
+  OperandRange actuals;
+  /// The argument of the callee that gets the first of `actuals`.
+  unsigned firstFormal;
+};
+
+std::optional<DirectCall> getDirectCall(Operation *operation) {
+  if (auto call = dyn_cast<sim::SimCallOp>(operation))
+    return DirectCall{call.getCallee(), call->getOperands(), 0};
+  if (auto call = dyn_cast<sim::SimClassDirectCallOp>(operation))
+    return DirectCall{call.getCallee(), call->getOperands(), 1};
+  return std::nullopt;
+}
+
 struct FunctionInfo {
   explicit FunctionInfo(sim::SimFuncOp function) : function(function) {}
   /// Op handles have value semantics, so hand out a mutable copy: a const
@@ -335,7 +352,7 @@ struct FunctionInfo {
   DenseMap<Value, HandleFact> provenance;
   SmallVector<ComputeEffect> baseEffects;
   SmallVector<ComputeEffect> summary;
-  SmallVector<sim::SimCallOp> calls;
+  SmallVector<DirectCall> calls;
   SmallVector<sim::SimTaskCallOp> taskCalls;
   bool inExportClosure = false;
   SmallVector<sim::SimObserverBindOp> observerBindings;
@@ -620,7 +637,7 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
         })
         .Default([&](Operation *op) {
           if (!info.inExportClosure ||
-              isa<sim::SimFuncOp, sim::SimCallOp, sim::SimDPICallOp>(op))
+              isa<sim::SimFuncOp, sim::SimDPICallOp>(op) || getDirectCall(op))
             return;
           // A fork can execute design writes independently of the export
           // activation. The export summary has no capture substitution for
@@ -658,7 +675,8 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
 }
 
 /// Rewrite a callee effect on formal `n` into the caller's own address space.
-ComputeEffect substituteEffect(const ComputeEffect &effect, sim::SimCallOp call,
+ComputeEffect substituteEffect(const ComputeEffect &effect,
+                               const DirectCall &call,
                                const FunctionInfo &caller) {
   if (!effect.target.formal)
     return effect;
@@ -671,10 +689,11 @@ ComputeEffect substituteEffect(const ComputeEffect &effect, sim::SimCallOp call,
   if (effect.kind == schedule::ComputeEffectKind::NBA ||
       (effect.kind == schedule::ComputeEffectKind::Trigger && effect.deferred))
     return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
-  unsigned index = *effect.target.formal;
-  if (index >= call.getNumOperands())
+  unsigned formal = *effect.target.formal;
+  if (formal < call.firstFormal ||
+      formal - call.firstFormal >= call.actuals.size())
     return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
-  auto actual = caller.provenance.find(call.getOperand(index));
+  auto actual = caller.provenance.find(call.actuals[formal - call.firstFormal]);
   if (actual == caller.provenance.end())
     return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
   HandleFact target = effect.target.dynamic || actual->second.dynamic
@@ -1058,8 +1077,11 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
       sim::SimFuncOp function = pending.pop_back_val();
       if (!exportClosure.insert(function).second)
         continue;
-      function.walk([&](sim::SimCallOp call) {
-        if (auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee()))
+      function.walk([&](Operation *operation) {
+        std::optional<DirectCall> call = getDirectCall(operation);
+        if (!call)
+          return;
+        if (auto callee = symbols.lookup<sim::SimFuncOp>(call->callee))
           pending.push_back(callee);
       });
     }
@@ -1094,8 +1116,8 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
         auto targets = pendingTargets.find(query);
         if (targets != pendingTargets.end())
           info.pendingTargets.insert({query, targets->second});
-      } else if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
-        info.calls.push_back(call);
+      } else if (std::optional<DirectCall> call = getDirectCall(operation)) {
+        info.calls.push_back(*call);
       } else if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
         info.taskCalls.push_back(call);
       } else if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(operation)) {
@@ -1141,8 +1163,8 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
 
   SmallVector<SmallVector<unsigned>> callsFrom(analysis.functions.size());
   for (unsigned caller = 0; caller != analysis.functions.size(); ++caller) {
-    for (sim::SimCallOp call : analysis.functions[caller].calls) {
-      auto callee = analysis.functionIndex.find(call.getCallee());
+    for (const DirectCall &call : analysis.functions[caller].calls) {
+      auto callee = analysis.functionIndex.find(call.callee);
       if (callee != analysis.functionIndex.end())
         callsFrom[caller].push_back(callee->second);
     }
@@ -1241,8 +1263,8 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
         FunctionInfo &info = analysis.functions[caller];
         SmallVector<ComputeEffect> nextEffects = info.baseEffects;
         SmallVector<unsigned> nextSpawns = directSpawns[caller];
-        for (sim::SimCallOp call : info.calls) {
-          auto callee = analysis.functionIndex.find(call.getCallee());
+        for (const DirectCall &call : info.calls) {
+          auto callee = analysis.functionIndex.find(call.callee);
           if (callee == analysis.functionIndex.end() ||
               callComponent[callee->second] == callComponent[caller]) {
             nextEffects.push_back({schedule::ComputeEffectKind::Read});
@@ -1305,8 +1327,11 @@ SmallVector<ComputeEffect>
 collectFragmentEffects(const ProgramAnalysis &analysis,
                        const FunctionInfo &info, Block &block) {
   SmallVector<ComputeEffect> effects = collectDirectEffects(info, &block);
-  for (sim::SimCallOp call : block.getOps<sim::SimCallOp>()) {
-    auto callee = analysis.functionIndex.find(call.getCallee());
+  for (Operation &operation : block) {
+    std::optional<DirectCall> call = getDirectCall(&operation);
+    if (!call)
+      continue;
+    auto callee = analysis.functionIndex.find(call->callee);
     if (callee == analysis.functionIndex.end()) {
       effects.push_back({schedule::ComputeEffectKind::Read});
       effects.push_back({schedule::ComputeEffectKind::Write});
@@ -1314,7 +1339,7 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
     }
     for (const ComputeEffect &effect :
          analysis.functions[callee->second].summary)
-      effects.push_back(substituteEffect(effect, call, info));
+      effects.push_back(substituteEffect(effect, *call, info));
   }
   for (sim::SimSuspendObserveOp observe :
        block.getOps<sim::SimSuspendObserveOp>()) {
@@ -2052,8 +2077,11 @@ void ComputeGraphBuilder::buildControlEdges() {
       if (callee != analysis.functionIndex.end())
         spawned.push_back(callee->second);
     }
-    for (sim::SimCallOp call : fragment.block->getOps<sim::SimCallOp>()) {
-      auto callee = analysis.functionIndex.find(call.getCallee());
+    for (Operation &operation : *fragment.block) {
+      std::optional<DirectCall> call = getDirectCall(&operation);
+      if (!call)
+        continue;
+      auto callee = analysis.functionIndex.find(call->callee);
       if (callee != analysis.functionIndex.end())
         llvm::append_range(spawned, analysis.functions[callee->second].spawns);
     }

@@ -1,6 +1,6 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph))' | FileCheck %s
 
-// A class method call in an exported function can write any storage, and the
+// A virtual method call in an exported function can write any storage, and the
 // operation names no reference for it. The C code called by the initial process
 // can reach the function, so its summary has a write of an unknown target.
 
@@ -19,6 +19,12 @@ module attributes {dpi.has_exports} {
     }
     simulation.class.decl @Node id 1 <{
       is_abstract = false, is_final = false, is_interface = false
+    }>
+    simulation.class.method @Node_touch of @Node slot 0 signature_id 7
+        implemented_by @touch :
+        (!simulation.context, !simulation.class_handle<@Node>) -> () <{
+      is_final = false, is_pure = false, is_static = false, is_task = false,
+      is_virtual = true
     }>
 
     simulation.func private @touch(
@@ -58,8 +64,8 @@ module attributes {dpi.has_exports} {
         } {
       %node = simulation.class.alloc %ctx :
           !simulation.context -> !simulation.class_handle<@Node>
-      simulation.class.direct_call @touch %node() :
-          (!simulation.class_handle<@Node>) -> ()
+      simulation.class.virtual_call %node [@Node_touch] slot 0
+          signature_id 7 () : (!simulation.class_handle<@Node>) -> ()
       simulation.return
     }
   }
