@@ -2492,25 +2492,29 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
     if (failed(ownership))
       return failure();
     evalOwnership = std::move(*ownership);
-    // A periodic edge can select a checkpoint even after its initial actor
-    // has finished (IEEE 1800-2023 9.2.1, lrm-2023.txt:14011-14013). Check
-    // that the exact signal wait is still armed before publishing it; the
-    // common calendar ordinarily makes that check when it publishes an edge.
-    if (!periodicClocks.empty()) {
+    // An initial procedure executes once (IEEE 1800-2023 9.2.1), but generated
+    // code selects the owner of its wait at every later change of the signal,
+    // too, whether the signal is a clock or written by another process. Check
+    // that the exact signal wait is still armed before publishing a checkpoint;
+    // the common calendar makes that check when it publishes a change.
+    if (metadataDesign) {
       llvm::SmallDenseSet<uint32_t, 8> initialSlots;
       for (auto actor : metadataDesign.getOps<sim::SimFuncOp>())
         if (actor.getEntryKind() == sim::EntryKind::Initial)
           if (auto slot = aotActorSlotFor(actor))
             initialSlots.insert(*slot);
       llvm::SmallDenseSet<unsigned, 8> guarded;
-      for (auto [index, entry] : llvm::enumerate(staticFanoutPlan.entries)) {
+      const size_t entryCount = staticFanoutPlan.entries.size();
+      for (size_t index = 0; index != 2 * entryCount; ++index) {
+        // A clock and an ordinary writer can select different owners.
         const NativeEvalFanoutOwner &owner =
-            evalOwnership.periodicFanoutOwners[index];
+            index < entryCount
+                ? evalOwnership.fanoutOwners[index]
+                : evalOwnership.periodicFanoutOwners[index - entryCount];
+        const auto &entry = staticFanoutPlan.entries[index % entryCount];
         if (owner.kind != NativeEvalFanoutOwnerKind::Direct ||
             !initialSlots.contains(entry.actor_slot) ||
             !(*directFragments)[owner.directFragment].runtimeCheckpoint ||
-            !watchesPeriodicSource(*stateLayout, periodicClocks,
-                                   sourceCalendarAliases(), entry) ||
             !guarded.insert(owner.directFragment).second)
           continue;
         const NativeDirectFragment &checkpoint =
@@ -2518,7 +2522,7 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
         auto wrapper = evalSymbols.lookupSymbolIn<LLVM::LLVMFuncOp>(
             module, FlatSymbolRefAttr::get(context, checkpoint.wrapper));
         if (!wrapper)
-          return module.emitError("periodic checkpoint wrapper is missing");
+          return module.emitError("checkpoint wrapper is missing");
         auto query = NativeRuntimeEntry::SchedulerSignalWaitArmed;
         declareNativeRuntime(module, query);
         Block &start = wrapper.getBody().front();
