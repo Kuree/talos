@@ -59,14 +59,11 @@ endmodule
 
 // The constant formats
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK: simulation.bytes.constant "\22%p\22"
-// CHECK: simulation.string.output_format {{.*}}flags = [32, 8]
+// CHECK: simulation.string.output_format {{.*}}flags = [32, 136]
 // CHECK-LABEL: simulation.func private @unit_2(
-// CHECK: simulation.bytes.constant "\22%p\22"
-// CHECK: simulation.string.output_format {{.*}}flags = [32, 8]
+// CHECK: simulation.string.output_format {{.*}}flags = [32, 136]
 // CHECK-LABEL: simulation.func private @unit_3(
-// CHECK: simulation.bytes.constant "\22%p\22"
-// CHECK: simulation.string.output_format {{.*}}flags = [32, 8]
+// CHECK: simulation.string.output_format {{.*}}flags = [32, 136]
 // CHECK-LABEL: simulation.func private @unit_5(
 // CHECK: simulation.display {{.*}}flags = [8, 1]
 // CHECK: simulation.display {{.*}}flags = [0, 0, 1]

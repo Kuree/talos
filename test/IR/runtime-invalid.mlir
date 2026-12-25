@@ -98,6 +98,16 @@ func.func @bad_designated_bytes(%value: !runtime.bytes) {
 
 // -----
 
+func.func @bad_literal_managed_string(%value: i64) {
+  // expected-error @+1 {{a format string cannot be printed as a literal}}
+  %argument = runtime.argument.managed_string %value
+      <{designated_format = false, is_format_string = true, string_literal}> :
+      (i64) -> !runtime.arg
+  return
+}
+
+// -----
+
 func.func @bad_designated_managed_string(%value: i64) {
   // expected-error @+1 {{designated format must also be a format string}}
   %argument = runtime.argument.managed_string %value

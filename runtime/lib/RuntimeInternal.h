@@ -265,6 +265,10 @@ struct OwnedElementTypeDescriptor {
   std::shared_ptr<const ElementDefault> elementDefault;
 };
 
+// Append `text` as a string literal (IEEE 1800-2023 5.9), with quotes and
+// escapes, as %p prints a string in a pattern (21.2.1.6).
+void talos_rt_append_string_literal(std::string &output, std::string_view text);
+
 // Append an IEEE-style recursive assignment-pattern representation of a
 // managed sequential container. This is shared by display formatting while
 // keeping the container storage layout private to Containers.cpp. The

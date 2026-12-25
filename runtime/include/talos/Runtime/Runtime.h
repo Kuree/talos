@@ -5861,7 +5861,9 @@ enum {
   TALOS_RT_ARG_DESIGNATED_FORMAT = 1u << 2,
   // A direct $realtime result uses scope time precision for its default
   // unformatted rendering. Explicit format conversions remain unchanged.
-  TALOS_RT_ARG_REAL_TIME = 1u << 3
+  TALOS_RT_ARG_REAL_TIME = 1u << 3,
+  // %p prints a managed string as a string literal, with quotes and escapes.
+  TALOS_RT_ARG_STRING_LITERAL = 1u << 4
 };
 
 // Runtime-only pairing of an enum's executable packed representation with

@@ -198,7 +198,8 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
           rewriter, loc, runtime::ArgumentType::get(rewriter.getContext()),
           converted.front(),
           (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0,
-          (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0));
+          (flags & TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) != 0,
+          (flags & TALOS_RT_OUTPUT_ITEM_STRING_LITERAL) != 0));
       continue;
     }
     if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(

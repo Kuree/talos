@@ -24,7 +24,7 @@
 //   endmodule
 
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK: %[[QUOTED:.*]] = simulation.bytes.constant "\22%p\22"
+// CHECK: %[[QUOTED:.*]] = simulation.bytes.constant "%p"
 // CHECK: %[[ELEMENT:.*]] = simulation.bytes.constant "'{e:%p}"
 // CHECK: %[[PACKED:.*]] = simulation.bytes.constant "'{a:%p, b:%p}"
 // CHECK: %[[P:.*]] = simulation.string.output_format %arg0(%[[PACKED]], %{{.*}}, %{{.*}}) radix = <decimal> flags = [32, 0, 0]
@@ -33,8 +33,8 @@
 // CHECK: simulation.string.literal "ONE"
 // CHECK: simulation.string.output_format %arg0(%{{.*}}, %{{.*}}, %{{.*}}) radix = <decimal> flags = [32, 1025]
 // CHECK: %[[Q:.*]] = simulation.string.concat %{{.*}}, %{{.*}} : (!simulation.string, !simulation.string) -> !simulation.string
-// CHECK: %[[S:.*]] = simulation.string.output_format %arg0(%{{.*}}, %{{.*}}) radix = <decimal> flags = [32, 8]
-// CHECK: %[[LIT:.*]] = simulation.string.output_format %arg0(%{{.*}}, %{{.*}}) radix = <decimal> flags = [32, 8]
+// CHECK: %[[S:.*]] = simulation.string.output_format %arg0(%{{.*}}, %{{.*}}) radix = <decimal> flags = [32, 136]
+// CHECK: %[[LIT:.*]] = simulation.string.output_format %arg0(%{{.*}}, %{{.*}}) radix = <decimal> flags = [32, 136]
 // CHECK: simulation.chandle.equal
 // CHECK: simulation.string.literal "null"
 // CHECK: %[[H:.*]] = arith.select

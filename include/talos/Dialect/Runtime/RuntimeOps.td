@@ -135,8 +135,12 @@ def RTArgumentBytesOp : RTOp<"argument.bytes", [Pure]> {
 def RTArgumentManagedStringOp
     : RTOp<"argument.managed_string", [MemoryEffects<[MemAlloc]>]> {
   let summary = "package a managed string as a formatting argument";
+  let description = [{
+    With `string_literal`, `%p` prints the string with quotes and escapes.
+  }];
   let arguments = (ins I64:$value, BoolAttr:$is_format_string,
-                       DefaultValuedAttr<BoolAttr, "false">:$designated_format);
+                       DefaultValuedAttr<BoolAttr, "false">:$designated_format,
+                       UnitAttr:$string_literal);
   let results = (outs RTArgumentType:$result);
   let hasVerifier = 1;
 }

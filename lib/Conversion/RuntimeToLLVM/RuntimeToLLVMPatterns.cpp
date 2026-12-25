@@ -657,13 +657,15 @@ public:
           0);
       argument = insertStructValue(
           rewriter, location, argument,
-          llvmEnumConstant(rewriter, location, abi.i32,
-                           (op.getIsFormatString()
-                                ? runtime::ArgumentFlags::FormatString
-                                : runtime::ArgumentFlags::None) |
-                               (op.getDesignatedFormat()
-                                    ? runtime::ArgumentFlags::DesignatedFormat
-                                    : runtime::ArgumentFlags::None)),
+          llvmEnumConstant(
+              rewriter, location, abi.i32,
+              (op.getIsFormatString() ? runtime::ArgumentFlags::FormatString
+                                      : runtime::ArgumentFlags::None) |
+                  (op.getDesignatedFormat()
+                       ? runtime::ArgumentFlags::DesignatedFormat
+                       : runtime::ArgumentFlags::None) |
+                  (op.getStringLiteral() ? runtime::ArgumentFlags::StringLiteral
+                                         : runtime::ArgumentFlags::None)),
           1);
       argument = insertStructValue(rewriter, location, argument, *data, 3);
       rewriter.replaceOp(operation, argument);

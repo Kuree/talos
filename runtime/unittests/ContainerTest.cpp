@@ -447,6 +447,30 @@ TEST_F(ManagedValueTest, FormatsManagedStringArguments) {
   talos_rt_v1_buffer_release(&output);
 }
 
+// IEEE 1800-2023 21.2.1.6: a string in a structure prints as a string literal.
+// A literal writes a carriage return as a number, for it has no escape of its
+// own (Table 5-1).
+TEST_F(ManagedValueTest, FormatsStringLiteralArguments) {
+  constexpr std::string_view text = "a\"b\\c\n\t\r";
+  talos_rt_string_v1 value = 0;
+  ASSERT_EQ(talos_rt_v1_string_create(lane, text.data(), text.size(), &value),
+            TALOS_RT_OK);
+  talos_rt_arg_v1 arguments[2] = {
+      {TALOS_RT_ARG_MANAGED_STRING, TALOS_RT_ARG_STRING_LITERAL, 0, &value,
+       nullptr},
+      {TALOS_RT_ARG_MANAGED_STRING, 0, 0, &value, nullptr}};
+  talos_rt_format_env_v1 environment{};
+  environment.time_multiplier = 1;
+  talos_rt_buffer_v1 output{};
+  ASSERT_EQ(talos_rt_v1_format(context, "%p|%p", 5, arguments, 2, &environment,
+                               &output),
+            TALOS_RT_OK);
+  EXPECT_EQ(
+      std::string(reinterpret_cast<const char *>(output.data), output.size),
+      R"("a\"b\\c\n\t\x0d"|)" + std::string(text));
+  talos_rt_v1_buffer_release(&output);
+}
+
 TEST_F(ManagedValueTest, FormatsByteContainersAsStrings) {
   // IEEE 1800-2023 21.2.1.7: %s also takes an unpacked array of byte, in
   // index order. As in a string assigned from the array, NUL is dropped.

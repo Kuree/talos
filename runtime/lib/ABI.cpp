@@ -990,6 +990,7 @@ static_assert(TALOS_RT_ARG_RAW_AGGREGATE == 12);
 static_assert(TALOS_RT_ARG_SIGNED == 1);
 static_assert(TALOS_RT_ARG_FORMAT_STRING == 2);
 static_assert(TALOS_RT_ARG_DESIGNATED_FORMAT == 4);
+static_assert(TALOS_RT_ARG_STRING_LITERAL == 16);
 static_assert(TALOS_RT_ARGUMENT_VALUE_BITS == 0);
 static_assert(TALOS_RT_ARGUMENT_VALUE_CLASS == 1);
 static_assert(TALOS_RT_ARGUMENT_VALUE_STRING == 2);

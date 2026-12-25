@@ -32,5 +32,5 @@ module {
   }
 }
 
-// CHECK: %[[FORMAT:.*]] = simulation.bytes.constant "'{'{label:\22%p\22, code:%p}, '{label:\22%p\22, code:%p}}"
-// CHECK: simulation.string.output_format %{{.*}}(%[[FORMAT]], %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}})
+// CHECK: %[[FORMAT:.*]] = simulation.bytes.constant "'{'{label:%p, code:%p}, '{label:%p, code:%p}}"
+// CHECK: simulation.string.output_format %{{.*}}(%[[FORMAT]], %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}) radix = <decimal> flags = [32, 136, 0, 136, 0]

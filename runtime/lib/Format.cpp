@@ -1025,6 +1025,19 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
       std::string value = "process@" + std::to_string(identity);
       return formatStringValue(output, value, options);
     }
+    if ((argument.flags & TALOS_RT_ARG_STRING_LITERAL) != 0) {
+      char scratch[8];
+      const char *bytes = nullptr;
+      uint64_t size = 0;
+      if (argument.kind != TALOS_RT_ARG_MANAGED_STRING ||
+          !getStringBytes(argument, scratch, bytes, size) ||
+          size > std::numeric_limits<size_t>::max())
+        return TALOS_RT_INVALID_ARGUMENT;
+      std::string literal;
+      talos_rt_append_string_literal(
+          literal, std::string_view(bytes, static_cast<size_t>(size)));
+      return formatStringValue(output, literal, options);
+    }
     std::string value = scalarPattern(argument);
     if (value.empty() && argument.kind != TALOS_RT_ARG_STRING &&
         argument.kind != TALOS_RT_ARG_MANAGED_STRING)
@@ -1253,7 +1266,8 @@ talos_rt_status buildDisplay(talos_rt_context *context, std::string &output,
     const talos_rt_arg_v1 &item = items[index++];
     constexpr uint32_t validFlags =
         TALOS_RT_ARG_SIGNED | TALOS_RT_ARG_FORMAT_STRING |
-        TALOS_RT_ARG_DESIGNATED_FORMAT | TALOS_RT_ARG_REAL_TIME;
+        TALOS_RT_ARG_DESIGNATED_FORMAT | TALOS_RT_ARG_REAL_TIME |
+        TALOS_RT_ARG_STRING_LITERAL;
     if ((item.flags & ~validFlags) != 0 ||
         ((item.flags & TALOS_RT_ARG_DESIGNATED_FORMAT) != 0 &&
          ((item.flags & TALOS_RT_ARG_FORMAT_STRING) == 0 || index != 1)) ||

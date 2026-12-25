@@ -382,9 +382,10 @@ FailureOr<Value> UnitLowering::formatAssignmentPattern(Value value,
       return success();
     }
     if (isa<sim::StringType>(type)) {
-      format.append("\"%p\"");
+      format.append("%p");
       items.push_back(element);
-      flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
+      flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING |
+                      TALOS_RT_OUTPUT_ITEM_STRING_LITERAL);
       return success();
     }
     if (isa<sim::ChandleType, sim::EventType>(type)) {

@@ -333,9 +333,12 @@ def RTArgumentFlagFormatString :
 def RTArgumentFlagDesignatedFormat :
     I32BitEnumAttrCaseBit<"DesignatedFormat", 2, "designated_format">;
 def RTArgumentFlagRealTime : I32BitEnumAttrCaseBit<"RealTime", 3, "real_time">;
+def RTArgumentFlagStringLiteral :
+    I32BitEnumAttrCaseBit<"StringLiteral", 4, "string_literal">;
 def RTArgumentFlags : I32BitEnumAttr<"ArgumentFlags", "runtime argument flags", [
   RTArgumentFlagNone, RTArgumentFlagSigned, RTArgumentFlagFormatString,
-  RTArgumentFlagDesignatedFormat, RTArgumentFlagRealTime
+  RTArgumentFlagDesignatedFormat, RTArgumentFlagRealTime,
+  RTArgumentFlagStringLiteral
 ]> {
   let cppNamespace = "::talos::runtime";
   let genSpecializedAttr = 0;

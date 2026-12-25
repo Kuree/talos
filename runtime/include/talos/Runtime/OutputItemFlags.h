@@ -17,7 +17,9 @@ enum {
   TALOS_RT_OUTPUT_ITEM_CONTAINER = 1u << 4,
   TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT = 1u << 5,
   TALOS_RT_OUTPUT_ITEM_CLASS = 1u << 6,
-  // Bit 7 is not used.
+  // %p prints the managed string as a string literal, as in a structure
+  // (IEEE 1800-2023 21.2.1.6, 5.9).
+  TALOS_RT_OUTPUT_ITEM_STRING_LITERAL = 1u << 7,
   TALOS_RT_OUTPUT_ITEM_VIRTUAL_INTERFACE = 1u << 8,
   TALOS_RT_OUTPUT_ITEM_PROCESS = 1u << 9,
   // One logical enum item is carried as two physical operands: its packed
@@ -34,7 +36,7 @@ enum {
   // A real value produced directly by $realtime keeps the invoking scope's
   // time precision when it is displayed without an explicit conversion.
   TALOS_RT_OUTPUT_ITEM_REAL_TIME = 1u << 13,
-  TALOS_RT_OUTPUT_ITEM_ALL = ((1u << 14) - 1) & ~(1u << 7)
+  TALOS_RT_OUTPUT_ITEM_ALL = (1u << 14) - 1
 };
 
 #endif // TALOS_RUNTIME_OUTPUTITEMFLAGS_H

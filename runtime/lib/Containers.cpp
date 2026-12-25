@@ -4807,6 +4807,37 @@ extern "C" talos_rt_status talos_rt_v1_string_scan_source_container(
   return createString(lane, input.data(), input.size(), outString);
 }
 
+void talos_rt_append_string_literal(std::string &output,
+                                    std::string_view text) {
+  output.push_back('"');
+  for (unsigned char character : text) {
+    switch (character) {
+    case '\\':
+      output += "\\\\";
+      break;
+    case '"':
+      output += "\\\"";
+      break;
+    case '\n':
+      output += "\\n";
+      break;
+    case '\t':
+      output += "\\t";
+      break;
+    default:
+      if (character >= 0x20 && character < 0x7f)
+        output.push_back(static_cast<char>(character));
+      else {
+        static constexpr char digits[] = "0123456789abcdef";
+        output += "\\x";
+        output.push_back(digits[character >> 4]);
+        output.push_back(digits[character & 15]);
+      }
+    }
+  }
+  output.push_back('"');
+}
+
 talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
                                            bool signedElements,
                                            std::string &output,
@@ -4864,37 +4895,8 @@ talos_rt_status talos_rt_container_pattern(talos_rt_object_v1 *container,
         size > std::numeric_limits<size_t>::max())
       return stringStatus == TALOS_RT_OK ? TALOS_RT_OUT_OF_RESOURCES
                                          : stringStatus;
-    output.push_back('"');
-    for (size_t index = 0; index != static_cast<size_t>(size); ++index) {
-      unsigned char character = static_cast<unsigned char>(bytes[index]);
-      switch (character) {
-      case '\\':
-        output += "\\\\";
-        break;
-      case '"':
-        output += "\\\"";
-        break;
-      case '\n':
-        output += "\\n";
-        break;
-      case '\r':
-        output += "\\r";
-        break;
-      case '\t':
-        output += "\\t";
-        break;
-      default:
-        if (character >= 0x20 && character < 0x7f)
-          output.push_back(static_cast<char>(character));
-        else {
-          static constexpr char digits[] = "0123456789abcdef";
-          output += "\\x";
-          output.push_back(digits[character >> 4]);
-          output.push_back(digits[character & 15]);
-        }
-      }
-    }
-    output.push_back('"');
+    talos_rt_append_string_literal(
+        output, std::string_view(bytes, static_cast<size_t>(size)));
     return TALOS_RT_OK;
   };
 

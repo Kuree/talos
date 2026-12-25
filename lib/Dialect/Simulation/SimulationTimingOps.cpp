@@ -1317,10 +1317,12 @@ static LogicalResult verifyOutputItems(Operation *operation, ValueRange items,
     if (isa<StringType>(item.getType())) {
       if (flags != TALOS_RT_OUTPUT_ITEM_STRING &&
           flags != (TALOS_RT_OUTPUT_ITEM_STRING |
-                    TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT))
+                    TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT) &&
+          flags != (TALOS_RT_OUTPUT_ITEM_STRING |
+                    TALOS_RT_OUTPUT_ITEM_STRING_LITERAL))
         return operation->emitOpError(
             "managed string items require the string flag and may also carry "
-            "the format flag");
+            "the format flag or the literal flag");
     } else if (isa<DynamicArrayType, QueueType, AssocArrayType>(
                    item.getType())) {
       if ((flags & ~TALOS_RT_OUTPUT_ITEM_SIGNED) !=
