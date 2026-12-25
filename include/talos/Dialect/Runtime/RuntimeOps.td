@@ -155,12 +155,15 @@ def RTArgumentManagedContainerOp
   let description = [{
     `is_signed` says that the singular elements of the container are signed.
     With `pattern`, no other conversion than `%p` prints it, as its elements are
-    no characters.
+    no characters. `%p` prints the managed string `name` instead of the elements
+    where that is given.
   }];
-  let arguments = (ins I64:$value, UnitAttr:$is_signed, UnitAttr:$pattern);
+  let arguments = (ins I64:$value, Optional<I64>:$name, UnitAttr:$is_signed,
+                       UnitAttr:$pattern);
   let results = (outs RTArgumentType:$result);
   let assemblyFormat =
-      "$value (`signed` $is_signed^)? (`pattern` $pattern^)? attr-dict";
+      "$value (`name` $name^)? (`signed` $is_signed^)? (`pattern` $pattern^)? "
+      "attr-dict";
 }
 
 def RTArgumentManagedObjectOp

@@ -1967,6 +1967,22 @@ module {
 // -----
 
 module {
+  simulation.design @container_without_pattern {
+    simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.container_without_pattern.bad.9000001"
+    simulation.scope.decl 0
+    simulation.func @bad(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 9000001 : i64}> {
+      %fd = arith.constant 1 : i32
+      %value = arith.constant 0 : i8
+      // expected-error @+1 {{container display items with the enum flag require a container and a pattern string}}
+      simulation.display %ctx to %fd(%value) newline = false radix = <decimal> flags = [1040] : i8
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+module {
   simulation.design @signed_literal_display {
     simulation.code_unit.decl 9000001 in 0 initial hierarchy "test.signed_literal_display.bad.9000001"
     simulation.scope.decl 0

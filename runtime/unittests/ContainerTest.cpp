@@ -505,7 +505,10 @@ TEST_F(ManagedValueTest, PrintsAggregatesOnlyWithTheirConversions) {
                 "ps"},
                {{TALOS_RT_ARG_MANAGED_CONTAINER, TALOS_RT_ARG_PATTERN, 0,
                  &empty, nullptr},
-                "p"}};
+                "p"},
+               {{TALOS_RT_ARG_MANAGED_CONTAINER, TALOS_RT_ARG_SIGNED, 0, &bytes,
+                 &pattern},
+                "ps"}};
   talos_rt_format_env_v1 environment{};
   environment.time_multiplier = 1;
   for (const auto &test : cases)
@@ -520,6 +523,17 @@ TEST_F(ManagedValueTest, PrintsAggregatesOnlyWithTheirConversions) {
                     : TALOS_RT_ARGUMENT_MISMATCH);
       talos_rt_v1_buffer_release(&output);
     }
+  // %p prints the text beside a container of enum values.
+  const talos_rt_arg_v1 named{TALOS_RT_ARG_MANAGED_CONTAINER, 0, 0, &bytes,
+                              &pattern};
+  talos_rt_buffer_v1 output{};
+  ASSERT_EQ(
+      talos_rt_v1_format(context, "%p", 2, &named, 1, &environment, &output),
+      TALOS_RT_OK);
+  EXPECT_EQ(std::string_view(reinterpret_cast<const char *>(output.data),
+                             output.size),
+            text);
+  talos_rt_v1_buffer_release(&output);
 }
 
 TEST_F(ManagedValueTest, FormatsByteContainersAsStrings) {

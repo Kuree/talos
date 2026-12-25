@@ -24,7 +24,8 @@ enum {
   TALOS_RT_OUTPUT_ITEM_PROCESS = 1u << 9,
   // An enum, or with a run-time format a packed structure or string literal, is
   // carried as two physical operands: its packed value, followed by the text
-  // that %p prints. An empty text stands for the value.
+  // that %p prints. An empty text stands for the value. With
+  // TALOS_RT_OUTPUT_ITEM_CONTAINER, the first operand is a container.
   TALOS_RT_OUTPUT_ITEM_ENUM = 1u << 10,
   // One logical direct-net item is carried as its packed value followed by
   // the net handle. The handle is consulted only by the %v strength format;

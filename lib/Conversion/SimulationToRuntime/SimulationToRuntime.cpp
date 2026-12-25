@@ -110,7 +110,8 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
       continue;
     }
     if ((flags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0 &&
-        (flags & TALOS_RT_OUTPUT_ITEM_NET) == 0) {
+        (flags & (TALOS_RT_OUTPUT_ITEM_NET | TALOS_RT_OUTPUT_ITEM_CONTAINER)) ==
+            0) {
       if (itemIndex + 1 >= op.getItems().size())
         return rewriter.notifyMatchFailure(
             op, "enum output item has no packed value and mnemonic");
@@ -219,9 +220,17 @@ buildOutputList(Op op, Adaptor &adaptor, ConversionPatternRewriter &rewriter) {
       if (converted.size() != 1)
         return rewriter.notifyMatchFailure(
             op, "managed container output item did not convert 1:1");
+      Value name;
+      if ((flags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0) {
+        if (itemIndex == op.getItems().size() ||
+            adaptor.getItems()[itemIndex].size() != 1)
+          return rewriter.notifyMatchFailure(
+              op, "managed container output item has no pattern string");
+        name = adaptor.getItems()[itemIndex++].front();
+      }
       arguments.push_back(runtime::RTArgumentManagedContainerOp::create(
           rewriter, loc, runtime::ArgumentType::get(rewriter.getContext()),
-          converted.front(), (flags & TALOS_RT_OUTPUT_ITEM_SIGNED) != 0,
+          converted.front(), name, (flags & TALOS_RT_OUTPUT_ITEM_SIGNED) != 0,
           (flags & TALOS_RT_OUTPUT_ITEM_PATTERN) != 0));
       continue;
     }

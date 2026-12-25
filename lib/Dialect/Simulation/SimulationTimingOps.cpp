@@ -1226,6 +1226,21 @@ static LogicalResult verifyOutputItems(Operation *operation, ValueRange items,
     if (itemIndex == items.size())
       return operation->emitOpError("item flags require more display operands");
     Value item = items[itemIndex++];
+    if ((flags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0 &&
+        (flags & TALOS_RT_OUTPUT_ITEM_CONTAINER) != 0) {
+      if ((flags & ~TALOS_RT_OUTPUT_ITEM_SIGNED) !=
+          (TALOS_RT_OUTPUT_ITEM_ENUM | TALOS_RT_OUTPUT_ITEM_CONTAINER))
+        return operation->emitOpError("container display items with the enum "
+                                      "flag may only also carry the "
+                                      "signed flag");
+      if (!isa<DynamicArrayType, QueueType, AssocArrayType>(item.getType()) ||
+          itemIndex == items.size() ||
+          !isa<StringType>(items[itemIndex++].getType()))
+        return operation->emitOpError("container display items with the enum "
+                                      "flag require a container and "
+                                      "a pattern string");
+      continue;
+    }
     if ((flags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0) {
       bool net = (flags & TALOS_RT_OUTPUT_ITEM_NET) != 0;
       if ((flags & ~(TALOS_RT_OUTPUT_ITEM_SIGNED | TALOS_RT_OUTPUT_ITEM_NET)) !=

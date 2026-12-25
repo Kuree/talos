@@ -4,8 +4,9 @@
 // only the run shows. An argument then keeps what %p needs to print it as with
 // a literal format: a string is printed as a literal (flag 128), a packed
 // structure, enum or string literal comes with the text of its pattern (1024),
-// and an array of bytes is an array, not its text (16). The pattern of any other
-// aggregate, also of an array of enums that are bytes, is for %p alone (16384).
+// and an array of bytes is an array, not its text (16); one of enums that are
+// bytes comes with its pattern as well (1040). The pattern of any other aggregate
+// is for %p alone (16384).
 // So is an array whose elements are no characters, which can be empty (16400).
 // As an extension, the net of a structure of one bit keeps its strength (2048).
 module top;
@@ -50,7 +51,8 @@ endmodule
 // CHECK-LABEL: simulation.func private @unit_8(
 // CHECK: simulation.string.output_format {{.*}}flags = [40, 16392]
 // CHECK-LABEL: simulation.func private @unit_9(
-// CHECK: simulation.string.output_format {{.*}}flags = [40, 16392]
+// CHECK: %[[LETTERS:.*]] = simulation.string.output_format {{.*}}flags = [32, {{.*}}]
+// CHECK: simulation.string.output_format {{.*}}, %[[LETTERS]]) radix = <decimal> flags = [40, 1041]
 // CHECK-LABEL: simulation.func private @unit_10(
 // CHECK: simulation.string.output_format {{.*}}flags = [40, 3072]
 // CHECK-LABEL: simulation.func private @unit_11(

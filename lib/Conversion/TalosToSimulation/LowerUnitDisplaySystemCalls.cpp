@@ -907,6 +907,33 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       return success();
     };
     ArrayAttr enumFormats = sim::get<sim::metadata::EnumFormats>(child);
+    if (uncheckedConversion &&
+        isa<sim::UnpackedArrayType, sim::DynamicArrayType, sim::QueueType>(
+            (*value).getType()) &&
+        canConvertAggregate((*value).getType(), 's')) {
+      // The runtime prints a container of characters as text or, with %p, as a
+      // pattern. As an extension, a character is any value of 8 bits, and not
+      // only a byte. %p prints the names of enum elements, which the item
+      // carries beside the container.
+      Location itemLocation = getSemanticLocation(child);
+      FailureOr<Value> characters = *value;
+      if (isa<sim::UnpackedArrayType>((*value).getType()))
+        characters = copyToDynamicArray(*value, itemLocation);
+      if (failed(characters))
+        return failure();
+      int32_t flags = getContainerItemFlags(sourceType);
+      output.items.push_back(*characters);
+      if (consumingSpecifier == '?' && needsSourcePattern(sourceType)) {
+        FailureOr<Value> pattern = formatAssignmentPattern(
+            *value, sourceType, enumFormats, itemLocation);
+        if (failed(pattern))
+          return failure();
+        output.items.push_back(*pattern);
+        flags |= TALOS_RT_OUTPUT_ITEM_ENUM;
+      }
+      output.flags.push_back(flags);
+      continue;
+    }
     if (consumingSpecifier == 'p' || consumingSpecifier == '?') {
       // IEEE 1800-2023 21.2.1.6 formats a singular %p operand as an element
       // of an assignment pattern: a packed structure prints as a named
@@ -999,19 +1026,6 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       // argument only. The value of a string expression is printed as it is.
       output.items.push_back(*value);
       output.flags.push_back(TALOS_RT_OUTPUT_ITEM_STRING);
-    } else if (isa<sim::UnpackedArrayType>((*value).getType()) &&
-               uncheckedConversion &&
-               canConvertAggregate((*value).getType(), 's') &&
-               !needsSourcePattern(sourceType)) {
-      // The runtime prints a container of characters as text or, with %p, as a
-      // pattern. A byte of an enum has a name and is no character. As an
-      // extension, a character is any value of 8 bits, and not only a byte.
-      FailureOr<Value> bytes =
-          copyToDynamicArray(*value, getSemanticLocation(child));
-      if (failed(bytes))
-        return failure();
-      output.items.push_back(*bytes);
-      output.flags.push_back(getContainerItemFlags(sourceType));
     } else if (isa<sim::UnpackedArrayType>((*value).getType()) &&
                isByteArrayType((*value).getType()) &&
                consumingSpecifier != 'p' && !uncheckedConversion) {

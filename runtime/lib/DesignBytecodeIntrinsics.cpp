@@ -5895,7 +5895,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       uint32_t reg = inputRegister(physical++);
       Layout layout = layoutAt(image, frame.function, reg);
       if ((itemFlags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0 &&
-          (itemFlags & TALOS_RT_OUTPUT_ITEM_NET) == 0) {
+          (itemFlags &
+           (TALOS_RT_OUTPUT_ITEM_NET | TALOS_RT_OUTPUT_ITEM_CONTAINER)) == 0) {
         if (itemFlags != TALOS_RT_OUTPUT_ITEM_ENUM &&
             itemFlags !=
                 (TALOS_RT_OUTPUT_ITEM_ENUM | TALOS_RT_OUTPUT_ITEM_SIGNED))
@@ -6026,16 +6027,27 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       } else if ((itemFlags & TALOS_RT_OUTPUT_ITEM_CONTAINER) != 0) {
         if (layout.kind != TALOS_RT_DBREG_MANAGED || layout.size != 8 ||
             (itemFlags &
-             ~(TALOS_RT_OUTPUT_ITEM_SIGNED | TALOS_RT_OUTPUT_ITEM_PATTERN)) !=
-                TALOS_RT_OUTPUT_ITEM_CONTAINER)
+             ~(TALOS_RT_OUTPUT_ITEM_SIGNED | TALOS_RT_OUTPUT_ITEM_PATTERN |
+               TALOS_RT_OUTPUT_ITEM_ENUM)) != TALOS_RT_OUTPUT_ITEM_CONTAINER)
           return TALOS_RT_INVALID_BYTECODE;
+        const uint64_t *name = nullptr;
+        if ((itemFlags & TALOS_RT_OUTPUT_ITEM_ENUM) != 0) {
+          if (physical >= site.inputCount)
+            return TALOS_RT_INVALID_BYTECODE;
+          Layout nameLayout =
+              layoutAt(image, frame.function, inputRegister(physical++));
+          if (nameLayout.kind != TALOS_RT_DBREG_STRING || nameLayout.size != 8)
+            return TALOS_RT_INVALID_BYTECODE;
+          name = reinterpret_cast<const uint64_t *>(frame.data +
+                                                    nameLayout.offset);
+        }
         talos_rt_arg_flags containerFlags = 0;
         if ((itemFlags & TALOS_RT_OUTPUT_ITEM_SIGNED) != 0)
           containerFlags |= TALOS_RT_ARG_SIGNED;
         if ((itemFlags & TALOS_RT_OUTPUT_ITEM_PATTERN) != 0)
           containerFlags |= TALOS_RT_ARG_PATTERN;
         arguments.push_back({TALOS_RT_ARG_MANAGED_CONTAINER, containerFlags, 0,
-                             frame.data + layout.offset, nullptr});
+                             frame.data + layout.offset, name});
       } else if ((itemFlags & TALOS_RT_OUTPUT_ITEM_CLASS) != 0) {
         if (layout.kind != TALOS_RT_DBREG_MANAGED || layout.size != 8 ||
             itemFlags != TALOS_RT_OUTPUT_ITEM_CLASS)

@@ -5827,7 +5827,8 @@ enum {
   // data points to one talos_rt_string_v1 word; size must be zero.
   TALOS_RT_ARG_MANAGED_STRING = 5,
   // data points to one talos_rt_managed_word_v1 naming a sequential
-  // container; size must be zero.
+  // container; size must be zero. unknown is null or points to the
+  // talos_rt_string_v1 word of the text that %p prints for it.
   TALOS_RT_ARG_MANAGED_CONTAINER = 6,
   // data points to one talos_rt_managed_word_v1 naming a class object; size
   // must be zero. This representation is accepted by %p.

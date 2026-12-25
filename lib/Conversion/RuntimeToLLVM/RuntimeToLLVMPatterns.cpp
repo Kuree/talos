@@ -700,6 +700,15 @@ public:
             rewriter, location, argument,
             llvmEnumConstant(rewriter, location, abi.i32, flags), 1);
       argument = insertStructValue(rewriter, location, argument, *data, 3);
+      if (container.getName()) {
+        FailureOr<Value> name = allocateAtFunctionEntry(
+            operation, rewriter, abi, abi.i64, 1, abi.alignments.i64);
+        if (failed(name))
+          return failure();
+        LLVM::StoreOp::create(rewriter, location, operands[1], *name,
+                              abi.alignments.i64);
+        argument = insertStructValue(rewriter, location, argument, *name, 4);
+      }
       rewriter.replaceOp(operation, argument);
       return success();
     }

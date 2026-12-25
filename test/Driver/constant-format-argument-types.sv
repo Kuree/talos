@@ -33,11 +33,17 @@ module top;
   assign net = 1'b1;
   byte b[2] = '{65, 66};
   localparam string both = "%p %s";
-  string pattern = "%p", strength = "%v";
+  string pattern = "%p", strength = "%v", text = "%s";
+  typedef enum byte {CYAN = 67, DUN = 68} letter;
+  letter letters[2] = '{CYAN, DUN}, queue[$] = '{DUN};
   initial #1 begin
     $display("%s", $sformatf(both, b, b));
     $display("%s %s", $sformatf(pattern, net), $sformatf(strength, net));
+    $display("%s %s", $sformatf(text, letters), $sformatf(pattern, letters));
+    $display("%s %s", $sformatf(text, queue), $sformatf(pattern, queue));
   end
 endmodule
 // VALID: '{65, 66} AB
 // VALID-NEXT: '{valid:1} St1
+// VALID-NEXT: CD '{CYAN, DUN}
+// VALID-NEXT: D '{DUN}

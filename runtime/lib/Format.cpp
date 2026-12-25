@@ -703,7 +703,7 @@ talos_rt_status formatOverriddenTime(std::string &output, long double ticks,
 
 talos_rt_status getManagedContainer(const talos_rt_arg_v1 &argument,
                                     talos_rt_object_v1 *&container) {
-  if (argument.size != 0 || !argument.data || argument.unknown)
+  if (argument.size != 0 || !argument.data)
     return TALOS_RT_INVALID_ARGUMENT;
   talos_rt_managed_word_v1 word = 0;
   std::memcpy(&word, argument.data, sizeof(word));
@@ -987,6 +987,20 @@ talos_rt_status formatArgument(talos_rt_context *context, std::string &output,
       if (talos_rt_status status = getManagedContainer(argument, container);
           status != TALOS_RT_OK)
         return status;
+      if (argument.unknown) {
+        char scratch[8];
+        const char *bytes = nullptr;
+        uint64_t size = 0;
+        talos_rt_string_v1 name = 0;
+        std::memcpy(&name, argument.unknown, sizeof(name));
+        if (talos_rt_v1_string_view(name, scratch, &bytes, &size) !=
+                TALOS_RT_OK ||
+            size > std::numeric_limits<size_t>::max())
+          return TALOS_RT_INVALID_ARGUMENT;
+        return formatStringValue(
+            output, std::string_view(bytes, static_cast<size_t>(size)),
+            options);
+      }
       std::string value;
       talos_rt_status status = talos_rt_container_pattern(
           container, (argument.flags & TALOS_RT_ARG_SIGNED) != 0, value, 0);
@@ -1241,9 +1255,11 @@ char defaultSpecifier(const talos_rt_arg_v1 &argument, talos_rt_radix radix) {
   case TALOS_RT_ARG_REAL:
     return 'f';
   case TALOS_RT_ARG_MANAGED_CONTAINER: {
-    // IEEE 1800-2023 21.2.1.1: an array of bytes is a character string.
+    // IEEE 1800-2023 21.2.1.1: an array of bytes is a character string, but not
+    // one of enum values, which has a text for %p.
     talos_rt_object_v1 *container = nullptr;
-    return getManagedContainer(argument, container) == TALOS_RT_OK &&
+    return !argument.unknown &&
+                   getManagedContainer(argument, container) == TALOS_RT_OK &&
                    talos_rt_container_holds_bytes(container)
                ? 's'
                : 'p';
