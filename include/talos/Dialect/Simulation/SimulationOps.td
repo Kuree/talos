@@ -100,7 +100,7 @@ def SimVPIDefinitionDeclOp : SimOp<"vpi_definition.decl", [
   let assemblyFormat = [{
     $sym_name `type` $vpi_kind `name` $definition_name
     (`definition_loc` $definition_loc^)?
-    (`primitive_type` $primitive_type^)? attr-dict
+    (`primitive_type` $primitive_type^)? prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }

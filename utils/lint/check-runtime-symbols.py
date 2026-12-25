@@ -19,6 +19,9 @@ allowed = {
     # The driver exports this runtime query to VPI applications; generated
     # code never calls it.
     ("tools/driver/TargetBackend.cpp", "talos_rt_v1_vpi_object_model"),
+    # A constant, not a function: generated code loads the offset of the finish
+    # latch from it instead of a call of the query.
+    ("tools/driver/TargetBackend.cpp", "talos_rt_v1_scheduler_finish_offset"),
 }
 errors = []
 for directory in ("lib", "include", "tools"):

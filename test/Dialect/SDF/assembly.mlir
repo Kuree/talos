@@ -20,9 +20,9 @@ module {
       // CHECK: sdf.path_delay absolute iopath
       // CHECK-SAME: to #sdf.port
       // CHECK-SAME: delays [#sdf.delay_value<form = scalar, typ = <"1.25">>]
-      // CHECK-SAME: pulse_fields = array<i1: true>
+      // CHECK-SAME: <{error_limits = [#{{.*}}], pulse_fields = array<i1: true>, reject_limits = [#{{.*}}]}>
       sdf.path_delay absolute iopath #posedge_a to #z delays [#delay]
-        {error_limits = [#delay], pulse_fields = array<i1: true>, reject_limits = [#empty]}
+        <{error_limits = [#delay], pulse_fields = array<i1: true>, reject_limits = [#empty]}>
       // CHECK: sdf.path_delay increment cond
       // CHECK-SAME: when #sdf.condition
       // CHECK-SAME: delays [#sdf.delay_value<form = empty>]

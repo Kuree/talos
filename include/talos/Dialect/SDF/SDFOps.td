@@ -68,7 +68,7 @@ def SDFPathDelayOp : SDFOp<"path_delay", [HasParent<"SDFCellOp">]> {
       OptionalAttr<SDFDelayValueArrayAttr>:$error_limits);
   let assemblyFormat = [{
     $mode $kind qualified($input) `to` qualified($output)
-    (`when` qualified($condition)^)? `delays` $delays attr-dict
+    (`when` qualified($condition)^)? `delays` $delays prop-dict attr-dict
   }];
   let hasVerifier = 1;
 }
