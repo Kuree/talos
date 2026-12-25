@@ -1747,7 +1747,7 @@ bool talos_rt_current_time_queue_pending_unlocked(talos_rt_context *context) {
       GeneratedNBAStorage generated(
           context->nativeScheduleNBARoots[root].generated_accumulator,
           context->twoState());
-      if (generated && hasGeneratedNBAStages(*generated) &&
+      if (generatedNBAStagePending(context, root) &&
           generated->exec_region < TALOS_RT_REGION_POSTPONED)
         return true;
     }

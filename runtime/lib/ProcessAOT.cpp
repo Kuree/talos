@@ -3891,7 +3891,7 @@ talos_rt_v1_scheduler_snapshot_aot(talos_rt_context *context,
       GeneratedNBAStorage generated(
           context->nativeScheduleNBARoots[root].generated_accumulator,
           context->twoState());
-      if (!generated || !hasGeneratedNBAStages(*generated))
+      if (!generatedNBAStagePending(context, root))
         continue;
       if (talos_rt_status status = materializeGeneratedNBAAccumulatorUnlocked(
               context, root, generated->exec_region);
@@ -4934,10 +4934,7 @@ static void setObservedNBAFanout(talos_rt_context *context, uint32_t state,
   fanout |= watchFanout;
   // A staged generated scalar can otherwise bypass the transition decision
   // via the static-only commit. The barrier releases this slow route.
-  GeneratedNBAStorage generated(
-      context->nativeScheduleNBARoots[root].generated_accumulator,
-      context->twoState());
-  if (generated && hasGeneratedNBAStages(generated)) {
+  if (generatedNBAStagePending(context, root)) {
     context->staticNBASlowRoots[root] = 1;
     context->staticNBASlowRootsPresent = true;
   }

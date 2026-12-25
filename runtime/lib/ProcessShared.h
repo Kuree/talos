@@ -682,6 +682,8 @@ struct StaticNBARootLookup {
 };
 
 bool hasGeneratedNBAStages(const GeneratedNBAStorage &generated);
+bool generatedNBAStagePending(const talos_rt_context *context,
+                              uint32_t rootIndex);
 bool hasGeneratedNBASlots(const talos_rt_static_nba_root &root);
 void markStaticNBAAccumulatorPending(talos_rt_context *context,
                                      uint32_t rootIndex,

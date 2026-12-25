@@ -13407,7 +13407,8 @@ TEST(Scheduler, DeoptimizedNBACommitDoesNotReenterGeneratedBarrier) {
 
 // IEEE 1800-2023 4.6(b), 10.4.2: generated code that keeps only the dirty bit
 // of a root also takes a stage of the runtime for a pending value. When it
-// stops, it hands over what the root's generated accumulator holds.
+// stops, it hands over what the root's generated accumulator holds. A write
+// of an earlier time slot is not pending, whatever its mask says.
 TEST(Scheduler, RuntimeNBAStageIsPendingInGeneratedAccumulator) {
   enum Entry { Claim, Site, Wide };
   for (bool twoState : {false, true})
@@ -13448,10 +13449,14 @@ TEST(Scheduler, RuntimeNBAStageIsPendingInGeneratedAccumulator) {
                   TALOS_RT_OK);
         ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),
                   TALOS_RT_OK);
-        // The value of an earlier time slot.
+        // The value of an earlier time slot, with the fields that a stage of
+        // the outer loop kept: its update has taken place.
         GeneratedNBAStorage generated(&storage, twoState);
         generated->value[0] = ~uint64_t{0xa} & 0xf;
         generated->unknown[0] = 0xf;
+        generated->write_mask[0] = fixedMask;
+        generated->valid = 1;
+        generated->exec_region = TALOS_RT_REGION_NBA;
         const uint64_t low = fixedMask == 0xf ? 0 : 1;
         const uint64_t width = fixedMask == 0xf ? 4 : 2;
         const uint64_t staged = (0xa & fixedMask) >> low;
@@ -13482,6 +13487,8 @@ TEST(Scheduler, RuntimeNBAStageIsPendingInGeneratedAccumulator) {
           ASSERT_EQ(context->schedulerStatus, TALOS_RT_OK);
           ASSERT_EQ(dirty, 1u);
           EXPECT_EQ(generated->value[0] & fixedMask, 0xa & fixedMask);
+          // The bits were written once. Only that write can change them.
+          EXPECT_EQ(context->staticNBAAccumulators[0].transient[0], 0u);
           EXPECT_EQ(generated->unknown[0] & fixedMask, 0u);
           // The coordinator stops.
           generated->write_mask[0] = fixedMask;

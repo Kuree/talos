@@ -68,6 +68,25 @@ bool hasGeneratedNBAStages(const GeneratedNBAStorage &generated) {
   return generated.valid != 0;
 }
 
+// Whether the generated accumulator of a root holds a write that has not taken
+// place. Generated code commits the roots whose bits are written at every
+// site by their dirty bit alone and leaves the mask and validity that some of
+// its stages keep (evalCompactNBAMetadata). Both stay set after the update
+// then, which must not be made a second time (IEEE 1800-2023 4.6(b), 10.4.2).
+bool generatedNBAStagePending(const talos_rt_context *context,
+                              uint32_t rootIndex) {
+  GeneratedNBAStorage generated(
+      context->nativeScheduleNBARoots[rootIndex].generated_accumulator,
+      context->twoState());
+  if (!generated || !hasGeneratedNBAStages(*generated))
+    return false;
+  const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
+  uint32_t word = rootIndex / 64;
+  if (!plan || !plan->nba_dirty_roots || word >= plan->nba_dirty_word_count)
+    return true;
+  return plan->nba_dirty_roots[word] >> (rootIndex % 64) & 1;
+}
+
 static const talos_rt_generated_nba_slot *
 wholeChangeBank(const talos_rt_static_nba_root &root) {
   return root.generated_slot_count == 1 && (root.generated_slots[0].bit_width &
@@ -4057,6 +4076,14 @@ talos_rt_status materializeGeneratedNBAAccumulatorUnlocked(
                                 context->twoState());
   if (!generated || !hasGeneratedNBAStages(*generated))
     return TALOS_RT_OK;
+  if (!generatedNBAStagePending(context, rootIndex)) {
+    // Not a write of this time slot any more. The caller may set the dirty
+    // bit next, so the fields must not outlive this check.
+    std::fill_n(generated->write_mask.data(), (root.bit_width + 63) / 64,
+                uint64_t{0});
+    generated->valid = 0;
+    return TALOS_RT_OK;
+  }
   std::optional<uint64_t> stageCount =
       root.bit_width <= TALOS_RT_SCALAR_NBA_MAX_BITS
           ? std::optional<uint64_t>{1}
