@@ -735,6 +735,7 @@ using StaticInitializer = TalosSimulationDialect::StaticInitializerAttrHelper;
 using StaticNetConstant = TalosSimulationDialect::StaticNetConstantAttrHelper;
 using StaticSiteId = TalosSimulationDialect::StaticSiteIdAttrHelper;
 using SubroutineStorage = TalosSimulationDialect::SubroutineStorageAttrHelper;
+using StaticArguments = TalosSimulationDialect::StaticArgumentsAttrHelper;
 using ThisArgument = TalosSimulationDialect::ThisArgumentAttrHelper;
 using TypeOptionItemQualifier =
     TalosSimulationDialect::TypeOptionItemQualifierAttrHelper;

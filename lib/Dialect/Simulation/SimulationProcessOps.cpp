@@ -2124,6 +2124,38 @@ SmallVector<DestructurableMemorySlot> SimRefAllocOp::getDestructurableSlots() {
   return {DestructurableMemorySlot{{getResult(), elementType}, *elements}};
 }
 
+bool containsSequentialContainer(Type type) {
+  if (isa<DynamicArrayType, QueueType, AssocArrayType>(type))
+    return true;
+  if (auto array = dyn_cast<UnpackedArrayType>(type))
+    return containsSequentialContainer(array.getElementType());
+  if (isa<UnpackedStructType>(type))
+    for (unsigned index = 0, count = getAggregateNumElements(type);
+         index != count; ++index)
+      if (containsSequentialContainer(getAggregateElementType(type, index)))
+        return true;
+  return false;
+}
+
+Value cloneSequentialValue(OpBuilder &builder, Location location, Value value) {
+  Type type = value.getType();
+  if (isa<DynamicArrayType, QueueType, AssocArrayType>(type))
+    return SimContainerCloneOp::create(builder, location, type, value);
+  if (!containsSequentialContainer(type))
+    return value;
+
+  SmallVector<Value> elements;
+  unsigned count = getAggregateNumElements(type);
+  elements.reserve(count);
+  for (unsigned index = 0; index < count; ++index) {
+    Type elementType = getAggregateElementType(type, index);
+    Value element = SimAggregateExtractOp::create(builder, location,
+                                                  elementType, value, index);
+    elements.push_back(cloneSequentialValue(builder, location, element));
+  }
+  return SimAggregateConstructOp::create(builder, location, type, elements);
+}
+
 Value materializeDefaultValue(OpBuilder &builder, Location location,
                               Type type) {
   if (isAggregateType(type))

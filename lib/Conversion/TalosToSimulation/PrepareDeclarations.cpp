@@ -149,6 +149,46 @@ SymbolRefAttr getSemanticSymbolPath(Operation *operation) {
   return SymbolRefAttr::get(names.front(), nested);
 }
 
+/// A call of `baseConstructor` by the constructor of a derived class, still
+/// without its arguments. `defaulted` has 1 for each one that is the default.
+semantic::SVCallExpressionOp
+createBaseConstructorCall(SemanticOpFactory &factory, OpBuilder &at,
+                          Location location,
+                          semantic::SVSubroutineSymbolOp baseConstructor,
+                          ArrayRef<int64_t> defaulted) {
+  Builder &builder = factory.builder;
+  MLIRContext *context = builder.getContext();
+  return cast<semantic::SVCallExpressionOp>(factory.create(
+      at, location, semantic::SVCallExpressionOp::getOperationName(),
+      {builder.getNamedAttr("argument_count",
+                            builder.getI64IntegerAttr(defaulted.size())),
+       builder.getNamedAttr("callee_name", builder.getStringAttr("new")),
+       builder.getNamedAttr("constraint_restrictions",
+                            builder.getArrayAttr({})),
+       builder.getNamedAttr("defaulted_arguments",
+                            builder.getDenseI64ArrayAttr(defaulted)),
+       builder.getNamedAttr("has_inline_constraints",
+                            builder.getBoolAttr(false)),
+       builder.getNamedAttr("has_iterator_expression",
+                            builder.getBoolAttr(false)),
+       builder.getNamedAttr("has_output_arguments", builder.getBoolAttr(false)),
+       builder.getNamedAttr("has_this_class", builder.getBoolAttr(false)),
+       builder.getNamedAttr("is_signed", builder.getBoolAttr(false)),
+       builder.getNamedAttr("is_super_class", builder.getBoolAttr(true)),
+       builder.getNamedAttr("is_system_call", builder.getBoolAttr(false)),
+       builder.getNamedAttr(
+           "referenced_path",
+           builder.getStringAttr(getHierarchyName(baseConstructor))),
+       builder.getNamedAttr("referenced_symbol",
+                            getSemanticSymbolPath(baseConstructor)),
+       builder.getNamedAttr("semantic_type",
+                            TypeAttr::get(semantic::VoidType::get(context))),
+       builder.getNamedAttr(
+           "subroutine_kind",
+           semantic::SVSubroutineKindAttr::get(
+               context, baseConstructor.getSubroutineKind()))}));
+}
+
 } // namespace
 
 LogicalResult normalizeDefaultedConstructors(ModuleOp module) {
@@ -276,37 +316,9 @@ LogicalResult normalizeDefaultedConstructors(ModuleOp module) {
     }
     OpBuilder callBuilder =
         OpBuilder::atBlockEnd(&superCall->getRegion(0).front());
-    Operation *call = factory.create(
-        callBuilder, location, semantic::SVCallExpressionOp::getOperationName(),
-        {builder.getNamedAttr("argument_count",
-                              builder.getI64IntegerAttr(forwarded.size())),
-         builder.getNamedAttr("callee_name", builder.getStringAttr("new")),
-         builder.getNamedAttr("constraint_restrictions",
-                              builder.getArrayAttr({})),
-         builder.getNamedAttr("defaulted_arguments",
-                              builder.getDenseI64ArrayAttr(
-                                  SmallVector<int64_t>(forwarded.size(), 0))),
-         builder.getNamedAttr("has_inline_constraints",
-                              builder.getBoolAttr(false)),
-         builder.getNamedAttr("has_iterator_expression",
-                              builder.getBoolAttr(false)),
-         builder.getNamedAttr("has_output_arguments",
-                              builder.getBoolAttr(false)),
-         builder.getNamedAttr("has_this_class", builder.getBoolAttr(false)),
-         builder.getNamedAttr("is_signed", builder.getBoolAttr(false)),
-         builder.getNamedAttr("is_super_class", builder.getBoolAttr(true)),
-         builder.getNamedAttr("is_system_call", builder.getBoolAttr(false)),
-         builder.getNamedAttr(
-             "referenced_path",
-             builder.getStringAttr(getHierarchyName(baseConstructor))),
-         builder.getNamedAttr("referenced_symbol",
-                              getSemanticSymbolPath(baseConstructor)),
-         builder.getNamedAttr("semantic_type",
-                              TypeAttr::get(semantic::VoidType::get(context))),
-         builder.getNamedAttr(
-             "subroutine_kind",
-             semantic::SVSubroutineKindAttr::get(
-                 context, baseConstructor.getSubroutineKind()))});
+    Operation *call = createBaseConstructorCall(
+        factory, callBuilder, location, baseConstructor,
+        SmallVector<int64_t>(forwarded.size(), 0));
     OpBuilder argument = OpBuilder::atBlockEnd(&call->getRegion(0).front());
     for (semantic::SVFormalArgumentSymbolOp formal : forwarded) {
       auto type = formal->getAttrOfType<TypeAttr>("semantic_type");
@@ -326,6 +338,81 @@ LogicalResult normalizeDefaultedConstructors(ModuleOp module) {
     }
   }
   return success();
+}
+
+semantic::SVSubroutineSymbolOp
+constructorSourceFor(semantic::SVClassTypeOp classType) {
+  for (Operation *child : getChildren(classType)) {
+    semantic::SVSubroutineSymbolOp method = getClassMethod(child);
+    if (method && method.getIsConstructor().value_or(false))
+      return method;
+  }
+  return semantic::SVSubroutineSymbolOp{};
+}
+
+LogicalResult normalizeArgumentDefaults(ModuleOp module) {
+  llvm::StringMap<semantic::SVClassTypeOp> classes;
+  module.walk([&](semantic::SVClassTypeOp classType) {
+    classes[classType.getSymName()] = classType;
+  });
+  std::optional<SemanticOpFactory> factory;
+  bool invalid = false;
+  module.walk([&](semantic::SVClassTypeOp classType) {
+    std::optional<Type> baseType = classType.getBaseClass();
+    auto handle = baseType ? dyn_cast<semantic::ClassHandleType>(*baseType)
+                           : semantic::ClassHandleType{};
+    semantic::SVClassTypeOp base =
+        handle ? classes.lookup(handle.getClassName().getLeafReference())
+               : semantic::SVClassTypeOp{};
+    semantic::SVSubroutineSymbolOp baseConstructor =
+        base ? constructorSourceFor(base) : semantic::SVSubroutineSymbolOp{};
+    if (!baseConstructor)
+      return;
+    SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
+    for (Operation *member : getChildren(baseConstructor))
+      if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(member))
+        formals.push_back(formal);
+    if (formals.empty() ||
+        llvm::any_of(getChildren(classType),
+                     llvm::IsaPred<semantic::SVCallExpressionOp>))
+      return;
+    if (semantic::SVSubroutineSymbolOp constructor =
+            constructorSourceFor(classType))
+      if (constructor
+              ->walk([](semantic::SVNewClassExpressionOp construct) {
+                return construct.getIsSuperClass() ? WalkResult::interrupt()
+                                                   : WalkResult::advance();
+              })
+              .wasInterrupted())
+        return;
+    if (!llvm::all_of(formals, [](Operation *formal) {
+          return getChildren(formal).size() == 1;
+        })) {
+      emitError(getSemanticLocation(classType))
+          << "implicit constructor call requires a default for every formal of "
+             "the base constructor";
+      invalid = true;
+      return;
+    }
+    if (!factory)
+      factory.emplace(module);
+    OpBuilder atEnd = OpBuilder::atBlockEnd(&classType->getRegion(0).back());
+    semantic::SVCallExpressionOp call = createBaseConstructorCall(
+        *factory, atEnd, classType.getLoc(), baseConstructor,
+        SmallVector<int64_t>(formals.size(), 1));
+    OpBuilder arguments = OpBuilder::atBlockEnd(&call->getRegion(0).front());
+    for (semantic::SVFormalArgumentSymbolOp formal : formals)
+      factory->renumber(arguments.clone(*getChildren(formal).front()));
+  });
+  // The formals of a covergroup and of a production keep their defaults.
+  module.walk([](semantic::SVFormalArgumentSymbolOp formal) {
+    if (!isa<semantic::SVSubroutineSymbolOp>(formal->getParentOp()) ||
+        formal->getParentOfType<semantic::SVCovergroupTypeOp>())
+      return;
+    for (Operation *value : getChildren(formal))
+      value->erase();
+  });
+  return success(!invalid);
 }
 
 LogicalResult rewriteBuiltinBaseClasses(ModuleOp module) {

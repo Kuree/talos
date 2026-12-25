@@ -29,20 +29,6 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
-static bool containsSequentialContainer(Type type) {
-  if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(type))
-    return true;
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
-    return containsSequentialContainer(array.getElementType());
-  if (isa<sim::UnpackedStructType>(type))
-    for (unsigned index = 0, count = sim::getAggregateNumElements(type);
-         index != count; ++index)
-      if (containsSequentialContainer(
-              sim::getAggregateElementType(type, index)))
-        return true;
-  return false;
-}
-
 // Whether a value of `type` is exactly the bits of its storage: it holds no
 // handle, event or tag of a tagged unpacked union, which those bits leave out.
 static bool holdsOnlyBits(Type type) {
@@ -3829,7 +3815,7 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     if (!nonblocking && base.kind == CapturedLValue::Kind::Reference &&
         isa<sim::RefType>(base.reference.getType()) &&
         !isa<sim::UnpackedUnionType>(base.type) &&
-        !containsSequentialContainer(destination.type) &&
+        !sim::containsSequentialContainer(destination.type) &&
         (!sim::isManagedHandleType(destination.type) ||
          isa<sim::StringType>(destination.type))) {
       // A fixed aggregate member backed by ordinary storage is itself a

@@ -759,13 +759,28 @@ void DesignPreparation::materializeCodeUnits() {
               copyOut, IntegerAttr{}, copyIn,
               isRef ? FlatSymbolRefAttr{}
                     : sim::get<sim::metadata::VpiLocal>(formal)));
-          if (reflectsFormals && isStaticFormal(formal)) {
+          bool shared = !directTask &&
+                        preparedCaptures.sharedFormals.contains(formal) &&
+                        llvm::none_of(captures, [&](const auto &capture) {
+                          return capture.first == getHierarchyName(formal) &&
+                                 usesContextStorage(unit.source, capture);
+                        });
+          if ((reflectsFormals || shared) && isStaticFormal(formal)) {
             auto storage = descriptors.find(getHierarchyName(formal));
             if (storage != descriptors.end() &&
-                isContextResolvableStorage(storage->second))
+                isContextResolvableStorage(storage->second)) {
               formalBindings.push_back(sim::DescriptorBindingAttr::get(
                   context, builder.getStringAttr(getHierarchyName(formal)),
                   storage->second.id, sim::RefType::get(context, *type)));
+            } else if (shared) {
+              emitError(getSemanticLocation(formal))
+                  << "a reference to the argument '"
+                  << formal.getName().value_or("")
+                  << "' of a static function from outside of the function is "
+                     "not supported for this type";
+              invalid = true;
+              continue;
+            }
           }
           if (directTask && copyOut) {
             unsigned destinationArgument = reordered.size();
@@ -1596,70 +1611,44 @@ void DesignPreparation::materializeCodeUnits() {
             sim::mark<sim::metadata::ClassSuper>(cloned);
           } else if (semantic::SVSubroutineSymbolOp baseConstructor =
                          constructorSourceFor(base->second)) {
-            SmallVector<Operation *> defaults;
-            bool defaultsValid = true;
-            for (Operation *member : getChildren(baseConstructor)) {
-              auto formal =
-                  dyn_cast<semantic::SVFormalArgumentSymbolOp>(member);
-              if (!formal)
-                continue;
-              SmallVector<Operation *> initializer = getChildren(formal);
-              if (initializer.size() != 1) {
-                emitError(getSemanticLocation(subroutine))
-                    << "implicit base constructor call requires a default "
-                       "for every formal";
-                invalid = true;
-                defaultsValid = false;
-                break;
-              }
-              defaults.push_back(initializer.front());
-            }
-            if (defaultsValid) {
-              OperationState callState(
-                  getSemanticLocation(subroutine),
-                  semantic::SVCallExpressionOp::getOperationName());
-              callState.addAttribute(
-                  "node_id", builder.getI64IntegerAttr(subroutine.getNodeId()));
-              callState.addAttribute(
-                  "semantic_type",
-                  TypeAttr::get(semantic::VoidType::get(context)));
-              callState.addAttribute("callee_name",
-                                     builder.getStringAttr("new"));
-              callState.addAttribute("is_system_call",
-                                     builder.getBoolAttr(false));
-              callState.addAttribute(
-                  "subroutine_kind",
-                  semantic::SVSubroutineKindAttr::get(
-                      context, baseConstructor.getSubroutineKind()));
-              callState.addAttribute(
-                  "argument_count", builder.getI64IntegerAttr(defaults.size()));
-              callState.addAttribute("has_this_class",
-                                     builder.getBoolAttr(false));
-              callState.addAttribute("is_super_class",
-                                     builder.getBoolAttr(true));
-              callState.addAttribute("has_output_arguments",
-                                     builder.getBoolAttr(false));
-              callState.addAttribute(
-                  "referenced_path",
-                  builder.getStringAttr(getHierarchyName(baseConstructor)));
-              callState.addAttribute("has_iterator_expression",
-                                     builder.getBoolAttr(false));
-              callState.addAttribute("has_inline_constraints",
-                                     builder.getBoolAttr(false));
-              callState.addAttribute("constraint_restrictions",
-                                     builder.getArrayAttr({}));
-              SmallVector<int64_t> defaulted(defaults.size(), 1);
-              callState.addAttribute("defaulted_arguments",
-                                     builder.getDenseI64ArrayAttr(defaulted));
-              callState.addRegion();
-              auto call = cast<semantic::SVCallExpressionOp>(
-                  bodyBuilder.create(callState));
-              call.getBody().emplaceBlock();
-              OpBuilder argumentBuilder =
-                  OpBuilder::atBlockEnd(&call.getBody().front());
-              for (Operation *argument : defaults)
-                argumentBuilder.clone(*argument);
-            }
+            // normalizeArgumentDefaults has written a call with arguments.
+            OperationState callState(
+                getSemanticLocation(subroutine),
+                semantic::SVCallExpressionOp::getOperationName());
+            callState.addAttribute(
+                "node_id", builder.getI64IntegerAttr(subroutine.getNodeId()));
+            callState.addAttribute(
+                "semantic_type",
+                TypeAttr::get(semantic::VoidType::get(context)));
+            callState.addAttribute("callee_name", builder.getStringAttr("new"));
+            callState.addAttribute("is_system_call",
+                                   builder.getBoolAttr(false));
+            callState.addAttribute(
+                "subroutine_kind",
+                semantic::SVSubroutineKindAttr::get(
+                    context, baseConstructor.getSubroutineKind()));
+            callState.addAttribute("argument_count",
+                                   builder.getI64IntegerAttr(0));
+            callState.addAttribute("has_this_class",
+                                   builder.getBoolAttr(false));
+            callState.addAttribute("is_super_class", builder.getBoolAttr(true));
+            callState.addAttribute("has_output_arguments",
+                                   builder.getBoolAttr(false));
+            callState.addAttribute(
+                "referenced_path",
+                builder.getStringAttr(getHierarchyName(baseConstructor)));
+            callState.addAttribute("has_iterator_expression",
+                                   builder.getBoolAttr(false));
+            callState.addAttribute("has_inline_constraints",
+                                   builder.getBoolAttr(false));
+            callState.addAttribute("constraint_restrictions",
+                                   builder.getArrayAttr({}));
+            callState.addAttribute("defaulted_arguments",
+                                   builder.getDenseI64ArrayAttr({}));
+            callState.addRegion();
+            auto call = cast<semantic::SVCallExpressionOp>(
+                bodyBuilder.create(callState));
+            call.getBody().emplaceBlock();
           } else if (FlatSymbolRefAttr baseConstructor =
                          constructorSymbolFor(base->second)) {
             Type baseReceiverType = sim::ClassHandleType::get(

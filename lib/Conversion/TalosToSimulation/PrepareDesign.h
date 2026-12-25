@@ -544,11 +544,6 @@ bool isWrittenResolutionReference(mlir::Operation *reference);
 /// zero.
 uint32_t getStableDPIID(mlir::StringRef cIdentifier);
 
-/// The constructor that `classType` itself declares (a direct method or a
-/// prototype), or null.
-semantic::SVSubroutineSymbolOp
-constructorSourceFor(semantic::SVClassTypeOp classType);
-
 } // namespace talos::simlowering
 
 #endif // TALOS_LIB_CONVERSION_TALOSTOSIMULATION_PREPAREDESIGN_H

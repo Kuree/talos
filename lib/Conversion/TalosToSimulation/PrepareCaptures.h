@@ -100,6 +100,14 @@ struct PreparedCaptures {
       calleeWrittenProperties;
   llvm::DenseSet<mlir::Operation *> indirectRefTasks;
   llvm::DenseSet<mlir::Operation *> contextStorageSources;
+  // The arguments of static subroutines that code outside of the subroutine
+  // names, as in f.b, or a process or postponed display that the subroutine
+  // starts, and the other arguments of these subroutines. The subroutine uses
+  // their static variables (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).
+  llvm::DenseSet<mlir::Operation *> sharedFormals;
+  // For each code unit that writes such an argument where other code can
+  // observe it, itself or in a function it calls, one of these arguments.
+  llvm::DenseMap<mlir::Operation *, mlir::Operation *> observedArguments;
   // Transitive code-unit summary used where reentrant scheduler publication
   // is semantically observable, such as covergroup event-instant evaluation.
   llvm::DenseSet<mlir::Operation *> mayPublishSchedulerState;

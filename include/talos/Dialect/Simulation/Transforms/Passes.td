@@ -164,6 +164,21 @@ def TalosSimThreadSuspensionPass
   ];
 }
 
+def TalosSimPrivateArgumentCopiesPass
+    : Pass<"talos-sim-private-argument-copies", "talos::sim::SimDesignOp"> {
+  let summary = "Give callers that must not write private arguments of static functions";
+  let description = [{
+    A call of a static function stores its arguments in their static variables
+    where other code can see them (IEEE 1800-2023 13.4.2). A postponed display
+    (4.4.2.9) and the delay evaluator of a net must not write. They call private
+    implementations, in which the argument is a local variable. The pass refuses
+    a call in which other code than the function itself can use the variable. It
+    leaves no function marked, so that the verifier refuses any that remains where
+    nothing may be written.
+  }];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+}
+
 def TalosSimResolveCallerRegionsPass
     : Pass<"talos-sim-resolve-caller-regions", "talos::sim::SimDesignOp"> {
   let summary = "Resolve the executing thread's region for subroutines and their procedural children";

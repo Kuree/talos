@@ -470,6 +470,51 @@ static semantic::SVSubroutineSymbolOp getOwningSubroutine(Operation *nested) {
   return {};
 }
 
+/// Whether a force or a procedural continuous assignment holds the variable
+/// that `reference` names, or follows it (IEEE 1800-2023 10.6).
+static bool isProceduralContinuousUse(Operation *reference) {
+  return reference
+             ->getParentOfType<semantic::SVProceduralAssignStatementOp>() !=
+         nullptr;
+}
+
+/// Whether `reference` names a handle and the expression around it the object,
+/// so that a write of the object reads the handle.
+static bool selectsThroughHandle(Operation *reference) {
+  for (Operation *base = reference;
+       isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                       semantic::SVElementSelectExpressionOp>(
+           base->getParentOp());
+       base = base->getParentOp()) {
+    std::optional<Type> type = queryNormalizedSemanticType(base);
+    if (type && isa<sim::ClassHandleType>(*type))
+      return true;
+  }
+  return false;
+}
+
+static bool copiesOut(Operation *formal) {
+  auto direction =
+      cast<semantic::SVFormalArgumentSymbolOp>(formal).getDirection();
+  return direction == semantic::SVArgumentDirection::Out ||
+         direction == semantic::SVArgumentDirection::InOut;
+}
+
+/// Whether a display that runs at the end of the time slot, or of a later one,
+/// reads `reference` (IEEE 1800-2023 21.2.2, 21.2.3).
+static bool isPostponedDisplayUse(Operation *reference) {
+  for (Operation *parent = reference->getParentOp(); parent;
+       parent = parent->getParentOp())
+    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(parent);
+        call && call.getIsSystemCall()) {
+      StringRef name = call.getCalleeName();
+      if (name.starts_with("$strobe") || name.starts_with("$fstrobe") ||
+          name.starts_with("$monitor") || name.starts_with("$fmonitor"))
+        return true;
+    }
+  return false;
+}
+
 static bool isRandSequenceFormal(Operation *operation) {
   return isa_and_nonnull<semantic::SVFormalArgumentSymbolOp>(operation) &&
          operation->getParentOfType<semantic::SVRandSeqProductionSymbolOp>();
@@ -617,6 +662,26 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   auto isWriteOnly = [&](Operation *reference) {
     return isWriteOnlyReferenceUse(reference, copiesInOutActual);
   };
+  // The arguments of static subroutines by the path of their variable, for
+  // the uses that name only the path.
+  llvm::StringMap<Operation *> staticFormals;
+  for (const PreparedUnit &unit : analysisUnits.units)
+    if (isa<semantic::SVSubroutineSymbolOp>(unit.source))
+      for (Operation *formal : getChildren(unit.source))
+        if (isStaticFormal(formal))
+          staticFormals[getHierarchyName(formal)] = formal;
+  // A use of such an argument by other code than the subroutine itself, which
+  // includes a process or a postponed display that the subroutine starts.
+  struct FormalUse {
+    Operation *formal;
+    Operation *use;
+    Operation *unit;
+    // Whether the use observes the value.
+    bool observed;
+    // Whether it is a process or a postponed display of the subroutine.
+    bool own = false;
+  };
+  SmallVector<FormalUse> formalUses;
   for (const PreparedUnit &unit : analysisUnits.units) {
     auto module = unit.source->getParentOfType<ModuleOp>();
     if (!module || !sourceModules.insert(module).second)
@@ -769,6 +834,20 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                                [&](semantic::SVCovergroupTypeOp covergroup) {
                                  visitCovergroupFamily(covergroup, visitItems);
                                });
+  };
+
+  // Visits the code that a sample of a covergroup can run. The default of an
+  // argument is evaluated in the call that omits it, which has a copy of it
+  // (IEEE 1800-2023 13.5.3).
+  auto isArgumentDefault = [](Operation *nested) {
+    return bool(nested->getParentOfType<semantic::SVFormalArgumentSymbolOp>());
+  };
+  auto walkSampledCode = [&](semantic::SVCovergroupTypeOp covergroup,
+                             auto &&visit) {
+    covergroup->walk([&](Operation *nested) {
+      if (!isArgumentDefault(nested))
+        visit(nested);
+    });
   };
 
   // Visits the covergroups whose expressions a unit evaluates.
@@ -1052,6 +1131,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           result.descriptors[unit.source].push_back(
               {path.getValue().str(), descriptor->second});
         recordRead(nested, path.getValue());
+        if (Operation *formal = staticFormals.lookup(path.getValue()))
+          formalUses.push_back(
+              {formal, nested, unit.source, /*observed=*/true});
         return;
       }
       if (nested->hasAttr(clockingVariableAttrName)) {
@@ -1070,6 +1152,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             recordRead(nested, path.getValue());
           if (written)
             writtenDescriptors[unit.source].insert(path.getValue());
+          // The sampler of the clocking block reads its clock and the source
+          // of an input, whichever unit names the clocking variable.
+          if (Operation *formal = staticFormals.lookup(path.getValue()))
+            formalUses.push_back({formal, nested, unit.source,
+                                  !isWriteOnly(nested) ||
+                                      pathName != clockingSourcePathAttrName});
         };
         bool written = isWrittenReferenceUse(nested);
         // A published clocking input changes only when its sampler writes
@@ -1177,8 +1265,22 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               referencedSymbol);
       if (!functionFormal)
         functionFormal = getMergedFormalVariable(referencedSymbol);
+      // An argument of a static subroutine is a variable of the design for the
+      // code outside of the subroutine. A process that the subroutine forks and
+      // a $strobe or $monitor of it can read it after a later call.
+      bool staticFormal = functionFormal && isStaticFormal(functionFormal);
+      bool foreignFormal =
+          staticFormal &&
+          !getOwningSubroutine(functionFormal)->isAncestor(nested);
+      if (foreignFormal || (staticFormal && (isForked(nested, unit.source) ||
+                                             isPostponedDisplayUse(nested))))
+        formalUses.push_back({functionFormal, nested, unit.source,
+                              !foreignFormal || !isWriteOnly(nested) ||
+                                  isProceduralContinuousUse(nested) ||
+                                  selectsThroughHandle(nested),
+                              !foreignFormal});
       if (unit.entryKind == sim::EntryKind::Function && functionFormal &&
-          !isRandSequenceFormal(referencedSymbol)) {
+          !foreignFormal && !isRandSequenceFormal(referencedSymbol)) {
         // An input formal is a function-local value, but writes through ref,
         // output, and inout formals escape to the caller. Clocking-event
         // primary and iff evaluators cannot permit those scheduler-visible
@@ -1539,6 +1641,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           continue;
         }
         result.readDescriptors[unit.source].insert(path);
+        if (Operation *formal = staticFormals.lookup(path))
+          formalUses.push_back({formal, call, unit.source, /*observed=*/true});
       }
     });
 
@@ -1573,8 +1677,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     });
 
     walkSampledCovergroups(unit, [&](semantic::SVCovergroupTypeOp covergroup) {
-      covergroup->walk<WalkOrder::PreOrder>(
-          [&](Operation *nested) { collectBinding(nested); });
+      covergroup->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+        if (!isArgumentDefault(nested))
+          collectBinding(nested);
+      });
     });
     walkConstructedBins(unit,
                         [&](Operation *nested) { collectBinding(nested); });
@@ -1638,37 +1744,57 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
            hasWritableReference(candidates.front()->source);
   };
   // A call of super.f() runs that method whatever class the object has (8.15).
+  // These are the callees that the caller doesn't also call otherwise.
   llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
+  llvm::DenseSet<std::pair<Operation *, Operation *>> dispatchedCalls;
   // The calls that a unit makes only to solve the constraints of a class or to
   // sample a covergroup.
   llvm::DenseSet<std::pair<Operation *, Operation *>> objectCalls;
+  // The constructed covergroups, the subroutines that their expressions call,
+  // as super.f() or not, each with one of the calls, the objects that they
+  // construct, and a call of theirs that runs foreign code.
+  llvm::SetVector<Operation *> sampledCovergroups;
+  llvm::MapVector<llvm::PointerIntPair<Operation *, 1, bool>, Operation *>
+      sampledCalls;
+  SmallVector<semantic::SVNewClassExpressionOp> sampledConstructions;
+  Operation *sampledForeignCall = nullptr;
   for (const PreparedUnit &unit : analysisUnits.units) {
     llvm::SmallDenseSet<Operation *> targets;
+    Operation *caller = unit.source;
     auto recordCall = [&](semantic::SVCallExpressionOp call) {
+      const bool isSuper = call.getIsSuperClass() && !call.getHasThisClass();
       auto addTarget = [&](Operation *target) {
-        recordForkedCall(call, unit.source, target);
+        if (caller != unit.source) {
+          sampledCalls.try_emplace({target, isSuper}, call);
+          return false;
+        }
+        recordForkedCall(call, caller, target);
         return targets.insert(target).second;
       };
       Operation *target =
           analysisUnits.resolveDirectCallee(call, semanticSymbols);
       if (target && addTarget(target))
-        callEdges[unit.source].push_back(target);
+        callEdges[caller].push_back(target);
       if (target)
-        conditionalCalls.erase({unit.source, target});
-      if (target && call.getIsSuperClass() && !call.getHasThisClass())
-        superCalls.insert({unit.source, target});
+        conditionalCalls.erase({caller, target});
+      if (target && !isSuper) {
+        dispatchedCalls.insert({caller, target});
+        superCalls.erase({caller, target});
+      } else if (target && !dispatchedCalls.contains({caller, target})) {
+        superCalls.insert({caller, target});
+      }
       SmallVector<const PreparedVirtualInterfaceCallee *> candidates =
           analysisUnits.resolveVirtualInterfaceCallees(call);
       for (const PreparedVirtualInterfaceCallee *candidate : candidates) {
         if (addTarget(candidate->source))
-          callEdges[unit.source].push_back(candidate->source);
+          callEdges[caller].push_back(candidate->source);
         if (candidates.size() > 1)
-          uncertainCalls.insert({unit.source, candidate->source});
+          uncertainCalls.insert({caller, candidate->source});
       }
       if (hasWritableReference(target) ||
           (!candidates.empty() &&
            hasWritableReference(candidates.front()->source)))
-        result.passesWritableReference.insert(unit.source);
+        result.passesWritableReference.insert(caller);
       // A resolved subroutine runs foreign code only through its own calls,
       // which the closure below propagates; a built-in system call or method
       // runs none.
@@ -1681,8 +1807,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                      subroutine.getIsDpiContext().value_or(false)
                : !target && candidates.empty() && !call.getIsSystemCall() &&
                      !call.getIsBuiltinMethod());
-      if (foreign)
-        result.mayRunForeignCode.insert(unit.source);
+      if (foreign && caller == unit.source)
+        result.mayRunForeignCode.insert(caller);
+      else if (foreign)
+        sampledForeignCall = call;
       auto findHook = [&](sim::RandomizeHookAttr hook) -> Operation * {
         return hook
                    ? semanticSymbols.lookup(hook.getSource().getLeafReference())
@@ -1691,8 +1819,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       auto addRandomizeHook = [&](sim::RandomizeHookAttr hook) {
         Operation *source = findHook(hook);
         if (source && addTarget(source)) {
-          callEdges[unit.source].push_back(source);
-          conditionalCalls.insert({unit.source, source});
+          callEdges[caller].push_back(source);
+          conditionalCalls.insert({caller, source});
         }
       };
       addRandomizeHook(sim::get<sim::metadata::RandomPreHook>(call));
@@ -1702,7 +1830,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
            sim::has<sim::metadata::RandomizeNestedDispatch>(call)) &&
           !isRandomizeAlternative(call)) {
         SmallVector<SmallVector<Operation *>> &classes =
-            randomizeHooks[unit.source].emplace_back();
+            randomizeHooks[caller].emplace_back();
         for (semantic::SVCallExpressionOp plan : getRandomizePlans(call)) {
           SmallVector<Operation *> &hooks = classes.emplace_back();
           for (auto step = plan;;
@@ -1735,7 +1863,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     // A unit that samples a covergroup calls the functions that its
     // coverpoints name (IEEE 1800-2023 19.5).
     walkSampledCovergroups(unit, [&](semantic::SVCovergroupTypeOp covergroup) {
-      covergroup->walk(recordCall);
+      walkSampledCode(covergroup, [&](Operation *nested) {
+        if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested))
+          recordCall(call);
+      });
     });
     walkConstructedBins(unit, [&](Operation *nested) {
       if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested))
@@ -1744,6 +1875,33 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     for (Operation *target :
          ArrayRef<Operation *>(callEdges[unit.source]).drop_front(ownCalls))
       objectCalls.insert({unit.source, target});
+    // What a covergroup can call and name at a sample. A unit can construct it
+    // before another one samples it, or an event does.
+    walkConstructedCovergroups(unit, [&](semantic::SVCovergroupTypeOp group) {
+      visitCovergroupFamily(group, [&](semantic::SVCovergroupTypeOp member) {
+        while (member && sampledCovergroups.insert(member)) {
+          caller = member;
+          walkSampledCode(member, [&](Operation *expression) {
+            if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression))
+              recordCall(call);
+            if (auto construct =
+                    dyn_cast<semantic::SVNewClassExpressionOp>(expression))
+              sampledConstructions.push_back(construct);
+            for (StringRef path : {StringRef("referenced_path"),
+                                   StringRef(clockingSourcePathAttrName),
+                                   StringRef(clockingEventPathAttrName),
+                                   StringRef(clockingEventRawPathAttrName)})
+              if (auto value = expression->getAttrOfType<StringAttr>(path))
+                if (Operation *formal = staticFormals.lookup(value.getValue()))
+                  formalUses.push_back(
+                      {formal, expression, caller, /*observed=*/true});
+          });
+          auto base = cov::get<cov::BaseGroup>(member);
+          member = base ? covergroupsByType.lookup(base.getValue())
+                        : semantic::SVCovergroupTypeOp{};
+        }
+      });
+    });
     if (hasImplicitProcess)
       walkExecutedCode(unit, [&](Operation *expression) {
         if (!isa<semantic::SVNamedValueExpressionOp,
@@ -2113,6 +2271,164 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     }
   }
 
+  // What the expressions of covergroups can run (IEEE 1800-2023 19.5), each
+  // with the call in a covergroup that leads to it. A sample runs at any point
+  // of other code, so it neither names the argument of a static function nor
+  // calls a function whose argument other code names.
+  llvm::DenseMap<Operation *, Operation *> sampledBy;
+  if (!formalUses.empty()) {
+    llvm::DenseMap<Operation *, SmallVector<Operation *>> overrides;
+    for (auto [method, overridden] : virtualOverrideEdges)
+      overrides[overridden].push_back(method);
+    SmallVector<Operation *> pending;
+    llvm::DenseSet<Operation *> dispatched;
+    // The object of a call may have any class that overrides the method.
+    auto reach = [&](Operation *target, Operation *call, bool dispatches) {
+      SmallVector<Operation *> methods{target};
+      for (size_t index = 0; index != methods.size(); ++index) {
+        Operation *method = methods[index];
+        if (sampledBy.try_emplace(method, call).second)
+          pending.push_back(method);
+        if (dispatches && dispatched.insert(method).second)
+          llvm::append_range(methods, overrides.lookup(method));
+      }
+    };
+    // Foreign code can call each exported function (35.5.3).
+    bool reachesExports = false;
+    auto reachExports = [&](Operation *call) {
+      if (std::exchange(reachesExports, true))
+        return;
+      for (const PreparedUnit &unit : analysisUnits.units)
+        if (unit.source->hasAttr("dpi_export_c_identifier"))
+          reach(unit.source, call, /*dispatches=*/false);
+    };
+    for (auto [callee, call] : sampledCalls)
+      reach(callee.getPointer(), call, /*dispatches=*/!callee.getInt());
+    // This runs the initializers of the properties too, also without an own
+    // constructor of the class (8.7).
+    for (semantic::SVNewClassExpressionOp construct : sampledConstructions)
+      if (semantic::SVClassTypeOp classType = resolveClass(construct))
+        if (Operation *constructor = constructorSources.lookup(classType))
+          reach(constructor, construct, /*dispatches=*/false);
+    if (sampledForeignCall)
+      reachExports(sampledForeignCall);
+    while (!pending.empty()) {
+      Operation *source = pending.pop_back_val();
+      Operation *call = sampledBy.lookup(source);
+      for (Operation *target : callEdges.lookup(source))
+        reach(target, call,
+              /*dispatches=*/!superCalls.contains({source, target}));
+      if (result.mayRunForeignCode.contains(source))
+        reachExports(call);
+    }
+  }
+  // Those whose value code outside of the subroutine can observe.
+  llvm::DenseSet<Operation *> observedFormals;
+  llvm::DenseSet<Operation *> refusedFormals;
+  for (const FormalUse &use : formalUses) {
+    Operation *subroutine = use.formal->getParentOp();
+    auto owner = cast<semantic::SVSubroutineSymbolOp>(subroutine);
+    auto sampled = sampledBy.find(use.unit);
+    bool inCovergroup =
+        use.use->getParentOfType<semantic::SVCovergroupTypeOp>() != nullptr;
+    if (use.own) {
+      if (sampled != sampledBy.end())
+        continue;
+    } else if (inCovergroup || sampled != sampledBy.end()) {
+      // A task whose body names its argument keeps it in the variable, which a
+      // coverpoint can read.
+      if (inCovergroup &&
+          !use.use->getParentOfType<semantic::SVSignalEventControlOp>() &&
+          owner.getSubroutineKind() == semantic::SVSubroutineKind::Task &&
+          llvm::any_of(result.descriptors[subroutine],
+                       [&](const auto &capture) {
+                         return capture.first == getHierarchyName(use.formal);
+                       }))
+        continue;
+      if (refusedFormals.insert(use.formal).second) {
+        InFlightDiagnostic diagnostic =
+            emitError(getSemanticLocation(use.use))
+            << "a covergroup sample can't name the argument '"
+            << getDebugName(use.formal) << "' of the static subroutine '"
+            << getDisplayHierarchyName(subroutine) << "'";
+        if (!inCovergroup)
+          diagnostic.attachNote(getSemanticLocation(sampled->second))
+              << "the sample calls the function here";
+      }
+      continue;
+    } else if (auto call = sampledBy.find(subroutine);
+               call != sampledBy.end()) {
+      if (refusedFormals.insert(use.formal).second) {
+        InFlightDiagnostic diagnostic =
+            emitError(getSemanticLocation(call->second))
+            << "a covergroup sample can't call the static function '"
+            << getDisplayHierarchyName(subroutine)
+            << "', because other code names its argument '"
+            << getDebugName(use.formal) << "'";
+        diagnostic.attachNote(getSemanticLocation(use.use))
+            << "the argument is named here";
+      }
+      continue;
+    }
+    result.sharedFormals.insert(use.formal);
+    if (use.observed)
+      observedFormals.insert(use.formal);
+  }
+  if (!refusedFormals.empty())
+    return failure();
+  // One such argument makes all arguments of its subroutine variables of the
+  // design, inputs and outputs. Calls that overlap or recur then use the same
+  // variable for each of them (6.21, 13.4.2).
+  for (const PreparedUnit &unit : analysisUnits.units)
+    if (isa<semantic::SVSubroutineSymbolOp>(unit.source)) {
+      SmallVector<Operation *> formals =
+          llvm::filter_to_vector(getChildren(unit.source), isStaticFormal);
+      if (llvm::any_of(formals, [&](Operation *formal) {
+            return result.sharedFormals.contains(formal);
+          }))
+        result.sharedFormals.insert_range(formals);
+    }
+  // A call writes the arguments that others can use. A task has their storage
+  // already if its body names them. It copies an output or inout from its
+  // variable when it returns, which a call that overlaps can have written
+  // (IEEE 1800-2023 13.3.1, 13.5.1).
+  for (const PreparedUnit &unit : analysisUnits.units) {
+    if (!isa<semantic::SVSubroutineSymbolOp>(unit.source))
+      continue;
+    for (Operation *formal : getChildren(unit.source)) {
+      bool shared = result.sharedFormals.contains(formal);
+      if (!shared && (unit.entryKind != sim::EntryKind::Task ||
+                      !isStaticFormal(formal) || !copiesOut(formal)))
+        continue;
+      StringRef path = getHierarchyName(formal);
+      auto descriptor = descriptors.find(path);
+      if (descriptor == descriptors.end()) {
+        if (!shared)
+          continue;
+        emitError(getSemanticLocation(formal))
+            << "a reference to the argument '"
+            << cast<semantic::SVFormalArgumentSymbolOp>(formal)
+                   .getName()
+                   .value_or("")
+            << "' of a static subroutine from outside of the subroutine is not "
+               "supported for this type";
+        return failure();
+      }
+      writtenDescriptors[unit.source].insert(path);
+      result.wholeWrittenDescriptors[unit.source].insert(path);
+      auto &captured = result.descriptors[unit.source];
+      if (unit.entryKind == sim::EntryKind::Task &&
+          llvm::none_of(captured, [&](const auto &capture) {
+            return capture.first == path;
+          }))
+        captured.push_back({path.str(), descriptor->second});
+      if (observedFormals.contains(formal)) {
+        result.mayPublishSchedulerState.insert(unit.source);
+        result.observedArguments.try_emplace(unit.source, formal);
+      }
+    }
+  }
+
   for (const PreparedUnit &unit : analysisUnits.units)
     if (unit.entryKind == sim::EntryKind::Function ||
         unit.entryKind == sim::EntryKind::Task)
@@ -2432,6 +2748,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (result.mayPublishSchedulerState.contains(source) &&
           result.mayPublishSchedulerState.insert(destination).second)
         changed = true;
+      if (Operation *formal = result.observedArguments.lookup(source))
+        result.observedArguments.try_emplace(destination, formal);
       if (result.mayRunForeignCode.contains(source) &&
           result.mayRunForeignCode.insert(destination).second)
         changed = true;

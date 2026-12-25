@@ -132,16 +132,6 @@ uint32_t getStableDPIID(StringRef cIdentifier) {
   return result == 0 ? 1 : result;
 }
 
-semantic::SVSubroutineSymbolOp
-constructorSourceFor(semantic::SVClassTypeOp classType) {
-  for (Operation *child : getChildren(classType)) {
-    semantic::SVSubroutineSymbolOp method = getClassMethod(child);
-    if (method && method.getIsConstructor().value_or(false))
-      return method;
-  }
-  return semantic::SVSubroutineSymbolOp{};
-}
-
 std::optional<uint64_t> getUnsigned64(IntegerAttr attribute) {
   if (!attribute || attribute.getValue().isNegative() ||
       attribute.getValue().getActiveBits() > 64)

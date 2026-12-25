@@ -158,6 +158,19 @@ bool isStartupEntryKind(EntryKind kind);
 /// actors at startup.
 bool isUrgentStartupActor(EntryKind kind, EventRegion homeRegion);
 
+/// The descriptor of the variable that an argument of `function` captures.
+std::optional<uint64_t> getCapturedDescriptor(SimFuncOp function,
+                                              unsigned index);
+
+/// The descriptor of the variable that `reference` names whole or in part, or
+/// none if this is not known.
+std::optional<uint64_t> getNamedDescriptor(::mlir::Value reference);
+
+/// Whether `operation` stores in a static variable that holds an argument of
+/// its function. talos-sim-private-argument-copies gives a caller that must not
+/// write a private variable instead.
+bool writesStaticArgument(::mlir::Operation *operation);
+
 /// Reserved priority wakeups: detached internal assertion or power observers.
 bool isPrioritySignalResumeActor(SimFuncOp function);
 
@@ -187,6 +200,15 @@ inline constexpr auto computedEventStartupAttrName =
 /// Number of ordinary wait entries required by a suspension operation.
 /// Computed-observer waits use their own variable-sized record.
 uint32_t getWaitEntryCount(::mlir::Operation *operation);
+
+/// Whether a value of `type` is or has a queue, dynamic array or associative
+/// array.
+bool containsSequentialContainer(::mlir::Type type);
+
+/// A copy of `value` that shares no such container with it.
+::mlir::Value cloneSequentialValue(::mlir::OpBuilder &builder,
+                                   ::mlir::Location location,
+                                   ::mlir::Value value);
 
 /// Materializes the default value of \p type at \p location, or returns a
 /// null value for a type without one.

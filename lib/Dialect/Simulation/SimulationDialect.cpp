@@ -298,6 +298,47 @@ bool hasLateInlineMetadata(SimDesignOp design) {
   return containsLateInlineMetadata(design);
 }
 
+std::optional<uint64_t> getCapturedDescriptor(SimFuncOp function,
+                                              unsigned index) {
+  auto id = function.getArgAttrOfType<IntegerAttr>(
+      index, metadata::DescriptorId::getNameStr());
+  return id ? std::optional<uint64_t>(id.getValue().getZExtValue())
+            : std::nullopt;
+}
+
+std::optional<uint64_t> getNamedDescriptor(Value reference) {
+  while (Operation *source = reference.getDefiningOp()) {
+    if (auto storage = dyn_cast<SimContextStorageOp>(source))
+      return storage.getId();
+    if (!isPure(source) || source->getNumOperands() == 0 ||
+        !isa<RefType>(source->getOperand(0).getType()))
+      return std::nullopt;
+    reference = source->getOperand(0);
+  }
+  auto argument = cast<BlockArgument>(reference);
+  auto function = dyn_cast<SimFuncOp>(argument.getOwner()->getParentOp());
+  if (!function || !argument.getOwner()->isEntryBlock())
+    return std::nullopt;
+  return getCapturedDescriptor(function, argument.getArgNumber());
+}
+
+bool writesStaticArgument(Operation *operation) {
+  Value target;
+  if (auto store = dyn_cast<SimRefStoreOp>(operation))
+    target = store.getReference();
+  else if (auto copy = dyn_cast<SimRefCopyOp>(operation))
+    target = copy.getDestination();
+  auto function =
+      target ? operation->getParentOfType<SimFuncOp>() : SimFuncOp{};
+  auto arguments =
+      function ? get<metadata::StaticArguments>(function) : DenseI64ArrayAttr{};
+  if (!arguments)
+    return false;
+  std::optional<uint64_t> id = getNamedDescriptor(target);
+  return id &&
+         llvm::is_contained(arguments.asArrayRef(), static_cast<int64_t>(*id));
+}
+
 LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
   SmallVector<SimFuncOp> pending{root};
   // The methods a virtual call may select have its signature.
@@ -337,6 +378,9 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
               SimEventTriggerOp, SimSuspendDelayOp, SimTaskCallOp,
               SimClassVirtualTaskCallOp, SimProcessControlOp,
               SimProcessSetRandomStateOp, SimRandomSetStateOp>(operation)) {
+        // talos-sim-private-argument-copies replaces these.
+        if (writesStaticArgument(operation))
+          return WalkResult::advance();
         operation->emitOpError(
             "is not permitted in a read-only postponed code unit");
         return WalkResult::interrupt();
@@ -918,8 +962,9 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::StaticClassReceiver, metadata::EmptyRandomizeHook,
       metadata::StaticInitializer, metadata::StaticNetConstant,
       metadata::StaticSiteId, metadata::SubroutineStorage,
-      metadata::ThisArgument, metadata::TypeOptionItemQualifier,
-      metadata::VirtualInterfaceCallees, metadata::VirtualInterfaceClockEvents,
+      metadata::StaticArguments, metadata::ThisArgument,
+      metadata::TypeOptionItemQualifier, metadata::VirtualInterfaceCallees,
+      metadata::VirtualInterfaceClockEvents,
       metadata::VirtualInterfaceClockingOutput, metadata::VirtualInterfacePorts,
       metadata::ClockingSampleBlock, metadata::VirtualInterfaceMember,
       metadata::VirtualInterfaceParentMember,
@@ -988,6 +1033,8 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
   }
   if (name == InternalState::getNameStr() && !isa<SimStorageDeclOp>(operation))
     return error() << "belongs on a storage declaration";
+  if (name == StaticArguments::getNameStr() && !isa<SimFuncOp>(operation))
+    return error() << "belongs on a function";
   if (name == DisplayPaths::getNameStr()) {
     if (!isa<SimDesignOp>(operation))
       return error() << "belongs on a simulation design";

@@ -71,20 +71,6 @@ static std::optional<unsigned> getOverrideBitWidth(Type type) {
   return analysis::getSimulationStorageBitWidth(type);
 }
 
-static bool containsSequentialContainer(Type type) {
-  if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(type))
-    return true;
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
-    return containsSequentialContainer(array.getElementType());
-  if (isa<sim::UnpackedStructType>(type))
-    for (unsigned index = 0, count = sim::getAggregateNumElements(type);
-         index != count; ++index)
-      if (containsSequentialContainer(
-              sim::getAggregateElementType(type, index)))
-        return true;
-  return false;
-}
-
 static_assert(sameEventRegionEncoding(ir::EventRegion::Preponed,
                                       sim::EventRegion::Preponed) &&
                   sameEventRegionEncoding(ir::EventRegion::PreActive,
@@ -376,6 +362,8 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
   // already holds. The formal-local binding is seen before the descriptor
   // binding that names that location, so record the decision on the way past.
   llvm::StringSet<> withoutCopyIn;
+  // The variables that hold the arguments of this function.
+  SmallVector<int64_t> staticArguments;
   for (Attribute attr : bindings) {
     if (auto descriptor = dyn_cast<sim::DescriptorBindingAttr>(attr)) {
       StringRef path = descriptor.getPath().getValue();
@@ -383,12 +371,17 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
           builder, function.getLoc(), descriptor.getType(),
           function.getBody().front().getArgument(0),
           descriptor.getDescriptor());
-      if ((function.getEntryKind() == sim::EntryKind::Task ||
-           function.getEntryKind() == sim::EntryKind::Function) &&
-          !withoutCopyIn.contains(path)) {
-        Value local = values.lookup(path);
-        if (local && local != storage && isa<sim::RefType>(local.getType()) &&
-            local.getType() == storage.getType()) {
+      const bool isFunction =
+          function.getEntryKind() == sim::EntryKind::Function;
+      Value local =
+          isFunction || function.getEntryKind() == sim::EntryKind::Task
+              ? values.lookup(path)
+              : Value{};
+      if (local && local != storage && isa<sim::RefType>(local.getType()) &&
+          local.getType() == storage.getType()) {
+        if (isFunction)
+          staticArguments.push_back(descriptor.getDescriptor());
+        if (!withoutCopyIn.contains(path)) {
           Value initial = sim::SimRefLoadOp::create(
               builder, function.getLoc(),
               cast<sim::RefType>(local.getType()).getElementType(), local);
@@ -560,6 +553,9 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
     lvalues[path] = local;
     bindVPILocal(localBinding.getVpiLocal(), local, function.getLoc());
   }
+  if (!staticArguments.empty())
+    sim::set<sim::metadata::StaticArguments>(
+        function, builder.getDenseI64ArrayAttr(staticArguments));
 }
 
 void UnitLowering::bindVPILocal(FlatSymbolRefAttr declaration, Value reference,
@@ -964,23 +960,7 @@ FailureOr<Value> UnitLowering::captureCoverageAggregate(Value value,
 }
 
 Value UnitLowering::cloneSequentialValue(Value value, Location location) {
-  Type type = value.getType();
-  if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(type))
-    return sim::SimContainerCloneOp::create(builder, location, type, value);
-  if (!containsSequentialContainer(type))
-    return value;
-
-  SmallVector<Value> elements;
-  unsigned count = sim::getAggregateNumElements(type);
-  elements.reserve(count);
-  for (unsigned index = 0; index < count; ++index) {
-    Type elementType = sim::getAggregateElementType(type, index);
-    Value element = sim::SimAggregateExtractOp::create(
-        builder, location, elementType, value, index);
-    elements.push_back(cloneSequentialValue(element, location));
-  }
-  return sim::SimAggregateConstructOp::create(builder, location, type,
-                                              elements);
+  return sim::cloneSequentialValue(builder, location, value);
 }
 
 /// Whether the queues, dynamic arrays and associative arrays in `value` are
@@ -988,7 +968,7 @@ Value UnitLowering::cloneSequentialValue(Value value, Location location) {
 /// here and since only filled (a container or associative-array write copies
 /// the element it stores), and an aggregate holds each such operand once.
 static bool holdsOwnSequentialContainers(Value value, unsigned holders) {
-  if (!containsSequentialContainer(value.getType()))
+  if (!sim::containsSequentialContainer(value.getType()))
     return true;
   unsigned uses = 0;
   for (OpOperand &use : value.getUses()) {
@@ -7465,28 +7445,7 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
                    << "dynamic override evaluator result type changed from "
                    << *overrideValueType << " to " << current.getType(),
                failure();
-      std::function<Value(Value)> cloneEvaluatorValue =
-          [&](Value value) -> Value {
-        Type type = value.getType();
-        if (isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
-                type))
-          return sim::SimContainerCloneOp::create(updateBuilder, location, type,
-                                                  value);
-        if (!containsSequentialContainer(type))
-          return value;
-        SmallVector<Value> elements;
-        unsigned count = sim::getAggregateNumElements(type);
-        elements.reserve(count);
-        for (unsigned index = 0; index != count; ++index) {
-          Type childType = sim::getAggregateElementType(type, index);
-          Value child = sim::SimAggregateExtractOp::create(
-              updateBuilder, location, childType, value, index);
-          elements.push_back(cloneEvaluatorValue(child));
-        }
-        return sim::SimAggregateConstructOp::create(updateBuilder, location,
-                                                    type, elements);
-      };
-      current = cloneEvaluatorValue(current);
+      current = sim::cloneSequentialValue(updateBuilder, location, current);
       FailureOr<SmallVector<Value>> currentParts =
           splitOverrideValue(updateBuilder, current);
       if (failed(currentParts))

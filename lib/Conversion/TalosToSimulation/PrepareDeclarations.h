@@ -59,10 +59,21 @@ ir::SVClassTypeOp getOwningClass(mlir::Operation *member);
 /// Return the executable method behind either a direct method or prototype.
 ir::SVSubroutineSymbolOp getClassMethod(mlir::Operation *member);
 
+/// The constructor that `classType` itself declares (a direct method or a
+/// prototype), or null.
+ir::SVSubroutineSymbolOp constructorSourceFor(ir::SVClassTypeOp classType);
+
 /// IEEE 1800-2023 8.17: make each constructor whose argument list uses
 /// `default` forward the expanded arguments through an explicit super.new,
 /// including the implicit constructor of `extends Base(default)`.
 mlir::LogicalResult normalizeDefaultedConstructors(mlir::ModuleOp module);
+
+/// Leaves the default of an argument only where it is evaluated (IEEE 1800-2023
+/// 13.5.3): in the calls that omit the argument, which have a copy of it, and
+/// not in the declaration of the subroutine, whose code doesn't evaluate it.
+/// The call of a base constructor that the source leaves out gets its place, as
+/// if `extends` had the arguments (8.7, 8.17).
+mlir::LogicalResult normalizeArgumentDefaults(mlir::ModuleOp module);
 
 /// IEEE 1800-2023 15.2: semaphore and mailbox are built-in classes that can
 /// be base classes. Their objects are runtime handles rather than class

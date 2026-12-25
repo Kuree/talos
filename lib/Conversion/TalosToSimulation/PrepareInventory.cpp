@@ -509,7 +509,8 @@ void SemanticInventory::run() {
     return WalkResult::advance();
   });
   if (failed(normalizeDefaultedConstructors(module)) ||
-      failed(rewriteBuiltinBaseClasses(module))) {
+      failed(rewriteBuiltinBaseClasses(module)) ||
+      failed(normalizeArgumentDefaults(module))) {
     signalPassFailure();
     return;
   }
