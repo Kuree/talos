@@ -217,13 +217,58 @@ inline bool computedWaitNamesBlock(talos_rt_computed_wait_record_v1 &wait) {
   return false;
 }
 
-// Queues `waiter`, logical process `logical`, to resume at the end of the
-// Observed region of this time step if its wait says so, and else after it.
+// A clause occurred: the waiter resumes and owes no other evaluation.
+inline void forgetOwedEvaluations(talos_rt_computed_wait_record_v1 &wait) {
+  talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
+  for (uint32_t index = 0; clauses && index != wait.clause_count; ++index)
+    clauses[index].flags &= ~kComputedClauseOwed;
+}
+
+inline uint64_t getLogicalProcess(const ScheduledProcess &process) {
+  return TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | process.token;
+}
+inline uint64_t getLogicalProcess(const ScheduledDesignTask &task) {
+  return task.id;
+}
+inline void addPollCandidate(talos_rt_context *context,
+                             const ScheduledProcess &process) {
+  context->nativePollCandidates.insert(process.token);
+}
+inline void addPollCandidate(talos_rt_context *context,
+                             const ScheduledDesignTask &task) {
+  context->designPollCandidates.insert(task.id);
+}
+inline void removePollCandidate(talos_rt_context *context,
+                                const ScheduledProcess &process) {
+  context->nativePollCandidates.erase(process.token);
+}
+inline void removePollCandidate(talos_rt_context *context,
+                                const ScheduledDesignTask &task) {
+  context->designPollCandidates.erase(task.id);
+}
+
+// Has the scheduler run `waiter` in the region that it is queued in. Selecting
+// a waiter takes it from the candidates, so one that waits on after it ran for
+// an evaluation needs this as well.
 template <typename Waiter>
-inline void deferToBlockEvent(talos_rt_context *context, Waiter &waiter,
-                              uint64_t logical) {
-  talos_rt_note_block_event_waiter_unlocked(context, logical);
+inline void wakeWaiter(talos_rt_context *context, Waiter &waiter) {
   waiter.signalTriggered = true;
+  context->prioritySignalPending |= waiter.prioritySignal;
+  TALOS_RT_TRY { addPollCandidate(context, waiter); }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+  }
+  if (++context->schedulerSelectionGeneration == 0)
+    context->schedulerSelectionGeneration = 1;
+}
+
+// Queues `waiter` to resume at the end of the Observed region of this time step
+// if its wait says so, and else after it.
+template <typename Waiter>
+inline void deferToBlockEvent(talos_rt_context *context, Waiter &waiter) {
+  const uint64_t logical = getLogicalProcess(waiter);
+  talos_rt_note_block_event_waiter_unlocked(context, logical);
+  wakeWaiter(context, waiter);
   if (waiter.observedResumption == ObservedResumption::End ||
       (waiter.postObserved() &&
        waiter.queuedRegion == TALOS_RT_REGION_OBSERVED))
@@ -240,20 +285,101 @@ template <typename Waiter> inline void resumeBeforeBlockEvent(Waiter &waiter) {
   waiter.observedResumption = ObservedResumption::Ordinary;
 }
 
-// The clocking event of a clocking block clause of `waiter` occurred. The
-// clause remembers it, and the waiter resumes at the block event unless another
-// clause has woken it already. A suspended waiter resumes there if resume() is
-// called before then.
+// Whether `waiter`, which waits on `wait`, is queued to resume at a clocking
+// block event, before which another clause may still occur.
 template <typename Waiter>
-inline void noteClockingEvent(talos_rt_context *context, Waiter &waiter,
-                              uint64_t logical,
-                              talos_rt_computed_clause_v1 &clause) {
-  clause.flags |= TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING;
-  if (waiter.explicitlySuspended ||
-      (waiter.signalTriggered && !waiter.postObserved()))
-    talos_rt_note_block_event_waiter_unlocked(context, logical);
+inline bool isQueuedForBlockEvent(const Waiter &waiter,
+                                  talos_rt_computed_wait_record_v1 &wait) {
+  return waiter.postObserved() && computedWaitAwaitsBlockEvent(wait);
+}
+
+// Whether `waiter` has been woken to resume from `wait`, not only to make the
+// evaluations that it owes or at a block event to come. Nothing that happens
+// before it runs changes that. The clocking events that it waits for are still
+// noted, as a resume() after a suspend() begins the wait again (9.7).
+template <typename Waiter>
+inline bool isWokenToResume(const Waiter &waiter,
+                            talos_rt_computed_wait_record_v1 &wait) {
+  return waiter.signalTriggered && !isQueuedForBlockEvent(waiter, wait) &&
+         !computedWaitOwesEvaluation(wait);
+}
+
+// Who evaluates the clauses of a waiter: a change that reaches it while it
+// waits, or the waiter itself, which was woken for that and then waits on
+// (waitOn) unless a clause resumes it.
+enum class ClauseEvaluator { Change, Waiter };
+
+// IEEE 1800-2023 9.4.2, 9.4.2.1, 14.10: clause `index` of `wait`, on which
+// `waiter` waits, has occurred, and its iff condition holds. Returns whether
+// the waiter resumes (resumeFromWait). The clocking event of a clocking block
+// clause does not resume it yet: the block event is to come in the Observed
+// region, and another clause may occur before. The clause remembers it, also
+// for a suspended waiter, which resumes there if resume() is called before
+// then. A waiter that is suspended or woken already misses (`misses`) what else
+// occurs.
+template <typename Waiter>
+inline bool clauseOccurred(talos_rt_context *context, Waiter &waiter,
+                           talos_rt_computed_wait_record_v1 &wait,
+                           uint32_t index, bool misses,
+                           ClauseEvaluator evaluator) {
+  talos_rt_computed_clause_v1 &clause = computedWaitClauses(wait)[index];
+  if (clause.flags & TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT) {
+    clause.flags |= TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT_PENDING;
+    if (evaluator == ClauseEvaluator::Waiter || waiter.explicitlySuspended ||
+        (waiter.signalTriggered && !waiter.postObserved()))
+      talos_rt_note_block_event_waiter_unlocked(context,
+                                                getLogicalProcess(waiter));
+    else
+      deferToBlockEvent(context, waiter);
+    return false;
+  }
+  return !misses;
+}
+
+// `waiter` resumes from `wait`: it makes none of the evaluations that it owed,
+// and does not wait for a block event that is to come.
+template <typename Waiter>
+inline void resumeFromWait(talos_rt_context *context, Waiter &waiter,
+                           talos_rt_computed_wait_record_v1 &wait) {
+  if (context->saif)
+    talos_rt_saif_wake_unlocked(context, getLogicalProcess(waiter));
+  if (isQueuedForBlockEvent(waiter, wait))
+    resumeBeforeBlockEvent(waiter);
+  if (context->waitersEvaluateObservers)
+    forgetOwedEvaluations(wait);
+}
+
+// Wakes `waiter`, which waits on `wait`, for the evaluations that it owes (4.5:
+// the update schedules its evaluation event). It makes them before a block
+// event that it is queued for, as a clause may occur.
+template <typename Waiter>
+inline void wakeToEvaluate(talos_rt_context *context, Waiter &waiter,
+                           talos_rt_computed_wait_record_v1 &wait) {
+  const bool queued = isQueuedForBlockEvent(waiter, wait);
+  if (waiter.signalTriggered && !queued)
+    return;
+  if (queued)
+    resumeBeforeBlockEvent(waiter);
+  wakeWaiter(context, waiter);
+}
+
+// `waiter`, which no clause of `wait` has resumed, waits on: for changes, for
+// the evaluations that it still owes, or for a block event to come.
+template <typename Waiter>
+inline void waitOn(talos_rt_context *context, Waiter &waiter,
+                   talos_rt_computed_wait_record_v1 &wait) {
+  waiter.signalTriggered = false;
+  if (waiter.signalLatch) {
+    waiter.signalLatch->triggered = false;
+    waiter.signalLatch->affected = false;
+    waiter.signalLatch->armed = true;
+  }
+  if (computedWaitOwesEvaluation(wait))
+    wakeToEvaluate(context, waiter, wait);
+  else if (computedWaitAwaitsBlockEvent(wait))
+    deferToBlockEvent(context, waiter);
   else
-    deferToBlockEvent(context, waiter, logical);
+    removePollCandidate(context, waiter);
 }
 
 inline void forgetPendingBlockEvents(talos_rt_computed_wait_record_v1 &wait) {
@@ -313,13 +439,6 @@ testsConditionWhenRun(const talos_rt_execution_descriptor_v1 *execution,
          clauses[0].primary_observer < wait.observer_count &&
          testsConditionWhenRun(execution, clauses[0],
                                observers[clauses[0].primary_observer]);
-}
-
-// A clause occurred: the waiter resumes and owes no other evaluation.
-inline void forgetOwedEvaluations(talos_rt_computed_wait_record_v1 &wait) {
-  talos_rt_computed_clause_v1 *clauses = computedWaitClauses(wait);
-  for (uint32_t index = 0; clauses && index != wait.clause_count; ++index)
-    clauses[index].flags &= ~kComputedClauseOwed;
 }
 
 // IEEE 1800-2023 9.4.2: whether the new value of `clause`'s primary observer
@@ -444,6 +563,16 @@ inline bool watchesExtraRead(const ComputedWaitExtraReads &extras,
   return observerIndex < extras.size() &&
          std::binary_search(extras[observerIndex].begin(),
                             extras[observerIndex].end(), token);
+}
+
+// `scheduled` begins the computed wait `wait` in a time step in which the
+// clocking event of a clocking block clause has occurred, and the block event
+// is still to come.
+template <typename Scheduled>
+void awaitBlockEventFromBegin(talos_rt_context *context, Scheduled &scheduled,
+                              talos_rt_computed_wait_record_v1 &wait) {
+  if (computedWaitAwaitsBlockEvent(wait))
+    deferToBlockEvent(context, scheduled);
 }
 
 } // namespace talos::runtime

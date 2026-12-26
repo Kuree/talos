@@ -318,15 +318,6 @@ bool owesComputedEvaluation(talos_rt_context *context,
   return wait && computedWaitOwesEvaluation(*wait);
 }
 
-// Whether a clocking block event is to resume `task` after the Observed region
-// (deferToBlockEvent).
-bool awaitsBlockEvent(ScheduledDesignTask &task) {
-  if (!task.postObserved())
-    return false;
-  talos_rt_computed_wait_record_v1 *wait = currentComputedWait(task);
-  return wait && computedWaitAwaitsBlockEvent(*wait);
-}
-
 // Whether a publication may still change when woken `task` resumes.
 bool stillObserves(talos_rt_context *context, ScheduledDesignTask &task) {
   if (owesComputedEvaluation(context, task))
@@ -401,16 +392,23 @@ bool talos_rt_resensitize_design_computed_wait_unlocked(
   bool satisfied = false, killed = false;
   if (!resampleStaleClauses(context, taskID, &satisfied, &killed))
     return false;
-  if ((!satisfied && !blockEventAhead) || killed)
+  if (killed)
     return true;
   task = findDesignTask(context, taskID);
   if (task && currentComputedWait(*task) == wait) {
-    if (!satisfied && computedWaitNamesBlock(*wait))
-      deferToBlockEvent(context, *task, taskID);
-    task->signalTriggered = true;
-    context->prioritySignalPending |= task->prioritySignal;
+    if (satisfied) {
+      resumeFromWait(context, *task, *wait);
+      wakeWaiter(context, *task);
+      return true;
+    }
+    if (!blockEventAhead)
+      return true;
+    if (computedWaitNamesBlock(*wait))
+      deferToBlockEvent(context, *task);
+    else
+      wakeWaiter(context, *task);
     if (context->saif)
-      talos_rt_saif_wake_unlocked(context, taskID);
+      talos_rt_saif_wake_unlocked(context, getLogicalProcess(*task));
   }
   return true;
 }
@@ -424,6 +422,11 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
   if (!wait || !computedWaitOwesEvaluation(*wait))
     return TALOS_RT_OK;
   result = ComputedWaitRetest::Wait;
+  // A clocking block event that it waits for, if the Observed region has
+  // passed: a program evaluates after that.
+  const bool blockEventOccurred =
+      computedWaitAwaitsBlockEvent(*wait) &&
+      !talos_rt_block_event_ahead_unlocked(context, taskID);
   // Take the evaluations it owes out of the record.
   std::vector<uint32_t> owedEvaluations(wait->clause_count);
   if (talos_rt_computed_clause_v1 *clauses = computedWaitClauses(*wait))
@@ -499,11 +502,15 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
         break;
       occurrence = computedConditionHolds(value, unknown);
     }
-    if (occurrence) {
+    if (occurrence &&
+        clauseOccurred(context, *task, *wait, clauseIndex,
+                       /*misses=*/false, ClauseEvaluator::Waiter)) {
       result = ComputedWaitRetest::Resume;
       break;
     }
   }
+  if (!failed && !killed && blockEventOccurred)
+    result = ComputedWaitRetest::Resume;
   if (failed)
     return context->schedulerStatus != TALOS_RT_OK ? context->schedulerStatus
                                                    : TALOS_RT_INVALID_FRAME;
@@ -522,8 +529,7 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
     return TALOS_RT_OK;
   }
   if (result == ComputedWaitRetest::Resume) {
-    if (context->saif)
-      talos_rt_saif_wake_unlocked(context, taskID);
+    resumeFromWait(context, *task, *wait);
     return TALOS_RT_OK;
   }
   // It waits again at the same event control, for writes after its own.
@@ -537,20 +543,8 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
       return TALOS_RT_OK;
     }
   }
-  if (computedWaitAwaitsBlockEvent(*currentComputedWait(*task))) {
-    deferToBlockEvent(context, *task, taskID);
-    if (++context->schedulerSelectionGeneration == 0)
-      context->schedulerSelectionGeneration = 1;
-    return TALOS_RT_OK;
-  }
-  task->signalTriggered = false;
-  if (task->signalLatch) {
-    task->signalLatch->triggered = false;
-    task->signalLatch->affected = false;
-    task->signalLatch->armed = true;
-  }
-  context->designPollCandidates.erase(taskID);
-  return TALOS_RT_OK;
+  waitOn(context, *task, *currentComputedWait(*task));
+  return context->schedulerStatus;
 }
 
 bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
@@ -682,8 +676,10 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
     const uint64_t staleMarks = context->computedStaleMarks;
     bool resumed = false;
     bool owes = false;
+    const bool onlyNotesBlockEvents =
+        task->explicitlySuspended || isWokenToResume(*task, *wait);
     const bool missesOccurrences =
-        task->explicitlySuspended && computedWaitNamesBlock(*wait);
+        onlyNotesBlockEvents && computedWaitNamesBlock(*wait);
     auto owe = [&](uint32_t clauseIndex, uint32_t evaluation) {
       if (talos_rt_computed_clause_v1 *current = computedWaitClauses(*wait))
         current[clauseIndex].flags |= evaluation;
@@ -702,6 +698,10 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       talos_rt_computed_observer_v1 primary =
           observers[clause.primary_observer];
       if (!primaryAffected(clause.primary_observer))
+        continue;
+      // Nothing that happens before it runs changes that it resumes.
+      if (onlyNotesBlockEvents && !task->explicitlySuspended &&
+          (clause.flags & TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT) == 0)
         continue;
       bool eventTriggered =
           dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT;
@@ -744,68 +744,21 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
         occurrence = computedConditionHolds(value, unknown);
       }
       if (occurrence &&
-          (clause.flags & TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT) != 0) {
-        TALOS_RT_TRY {
-          noteClockingEvent(context, *task, taskID,
-                            computedWaitClauses(*wait)[clauseIndex]);
-          context->designPollCandidates.insert(taskID);
-        }
-        TALOS_RT_CATCH(const std::bad_alloc &) {
-          context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
-          return false;
-        }
-        if (++context->schedulerSelectionGeneration == 0)
-          context->schedulerSelectionGeneration = 1;
-        continue;
-      }
-      // What a suspended waiter misses does not change what it waits for.
-      if (missesOccurrences)
-        continue;
-      if (occurrence) {
-        if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
-            updated && !updated->terminated) {
-          if (context->saif)
-            talos_rt_saif_wake_unlocked(context, taskID);
-          // The waiter resumes: it makes none of the evaluations it owed.
-          if (deferring)
-            if (talos_rt_computed_wait_record_v1 *record =
-                    currentComputedWait(*updated))
-              forgetOwedEvaluations(*record);
-          owes = false;
-          resumed = true;
-          if (awaitsBlockEvent(*updated))
-            resumeBeforeBlockEvent(*updated);
-          updated->signalTriggered = true;
-          context->prioritySignalPending |= updated->prioritySignal;
-          TALOS_RT_TRY { context->designPollCandidates.insert(taskID); }
-          TALOS_RT_CATCH(const std::bad_alloc &) {
-            context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
-            return false;
-          }
-          if (++context->schedulerSelectionGeneration == 0)
-            context->schedulerSelectionGeneration = 1;
-        }
+          clauseOccurred(context, *task, *wait, clauseIndex, missesOccurrences,
+                         ClauseEvaluator::Change)) {
+        resumeFromWait(context, *task, *wait);
+        wakeWaiter(context, *task);
+        owes = false;
+        resumed = true;
         break;
       }
     }
-    // Wake the waiter to make the evaluations it owes (4.5: the update
-    // schedules its evaluation event).
     if (owes && !missesOccurrences)
       if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
-          updated && !updated->terminated &&
-          (!updated->signalTriggered || awaitsBlockEvent(*updated))) {
-        if (awaitsBlockEvent(*updated))
-          resumeBeforeBlockEvent(*updated);
-        updated->signalTriggered = true;
-        context->prioritySignalPending |= updated->prioritySignal;
-        TALOS_RT_TRY { context->designPollCandidates.insert(taskID); }
-        TALOS_RT_CATCH(const std::bad_alloc &) {
-          context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
-          return false;
-        }
-        if (++context->schedulerSelectionGeneration == 0)
-          context->schedulerSelectionGeneration = 1;
-      }
+          updated && !updated->terminated)
+        if (talos_rt_computed_wait_record_v1 *record =
+                currentComputedWait(*updated))
+          wakeToEvaluate(context, *updated, *record);
     if (!resumed && context->computedStaleMarks != staleMarks &&
         !resampleStaleClauses(context, taskID))
       return false;

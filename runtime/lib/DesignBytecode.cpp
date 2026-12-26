@@ -8977,6 +8977,11 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                 talos_rt_count_design_task_run_unlocked(context, *found);
             status != TALOS_RT_OK)
           return status;
+      // Before the evaluations that it owes: what they do belongs to its
+      // region, after the Observed region of this time step.
+      if (!context->schedulerRunningFinals &&
+          isReactiveSchedulerRegion(found->queuedRegion))
+        setSchedulerDrainingReactive(context, true);
       // IEEE 1800-2023 4.5, 9.4.3: a waiter woken to evaluate the condition of
       // its wait statement, or an event expression that may control a process,
       // evaluates it now, as itself, and runs only if the condition is true or
@@ -9017,9 +9022,6 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           readyCohort->valid = false;
       }
       task = std::move(context->scheduledDesignTasks[selectedIndex]);
-      if (!context->schedulerRunningFinals &&
-          isReactiveSchedulerRegion(task.queuedRegion))
-        setSchedulerDrainingReactive(context, true);
       bool resuming = task.started && task.suspendKind != TALOS_RT_SUSPEND_NONE;
       if (!task.started)
         talos_rt_unregister_unstarted_actor(context, task.phase, task.id);
@@ -9218,8 +9220,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                   context, computed, task.id, true, task.signalSubscriptions,
                   task.signalLatch, task.computedExtraReads))
             finalizeStatus = context->schedulerStatus;
-          else if (talos::runtime::computedWaitAwaitsBlockEvent(*computed))
-            talos::runtime::deferToBlockEvent(context, task, task.id);
+          else
+            talos::runtime::awaitBlockEventFromBegin(context, task, *computed);
           break;
         }
         if (action.payload > task.scratchOffset ||

@@ -5713,10 +5713,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
           scheduled.signalSubscriptions, scheduled.signalLatch,
           scheduled.computedExtraReads))
     return context->schedulerStatus;
-  if (action.suspend_kind == TALOS_RT_SUSPEND_OBSERVER &&
-      computedWaitAwaitsBlockEvent(*computedWait(scheduled)))
-    deferToBlockEvent(context, scheduled,
-                      kNativeLogicalProcessTag | scheduled.token);
+  if (action.suspend_kind == TALOS_RT_SUSPEND_OBSERVER)
+    awaitBlockEventFromBegin(context, scheduled, *computedWait(scheduled));
   bool sameSignalWait =
       wait && talos_rt_is_clock_occurrence_wait_flags(wait->flags)
           ? talos_rt_same_clock_occurrence_wait_unlocked(context, wait,
