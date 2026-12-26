@@ -962,6 +962,43 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       plan.runtimeWatches[decoded.id].push_back({fact.low, width, false});
     return true;
   };
+  // Binds the shared variables that the wait at the end of `block` reads while
+  // it sleeps. Automatic variables are no part of the plan, and the runtime
+  // itself reports an event or a change of an object.
+  auto bindConditionReads = [&](sim::SimFuncOp function, Block &block) {
+    Operation *wait = block.getTerminator();
+    SmallVector<Value> reads;
+    auto collect = [&](Value value) {
+      if (auto binding = value.getDefiningOp<sim::SimObserverBindOp>())
+        llvm::append_range(reads, binding.getDependencies());
+      else
+        reads.push_back(value);
+    };
+    if (auto iff = dyn_cast<sim::SimSuspendEdgeIffOp>(wait))
+      collect(iff.getCondition());
+    else if (auto clocks = dyn_cast<sim::SimSuspendClockSetOp>(wait))
+      llvm::for_each(clocks.getConditions(), collect);
+    else if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(wait)) {
+      llvm::for_each(observe.getPrimaries(), collect);
+      llvm::for_each(observe.getConditions(), collect);
+    }
+    if (reads.empty())
+      return true;
+    analysis::HandleFacts provenance = analysis::deriveHandleFacts(function);
+    return llvm::all_of(reads, [&](Value read) {
+      if (isa<sim::EventType, sim::ManagedWatchType>(read.getType()))
+        return true;
+      auto fact = provenance.find(read);
+      const bool automatic =
+          fact != provenance.end() &&
+          (fact->second.resource == schedule::ComputeResourceKind::Local ||
+           (fact->second.formal &&
+            function.getArgAttr(
+                *fact->second.formal,
+                sim::metadata::AutomaticReferenceCapture::getNameStr())));
+      return automatic || bindRuntimeRead(provenance, read);
+    });
+  };
   analysis::ComputeGraphBlockIndex graphBlocks;
   for (auto [fragmentIndex, node] : llvm::enumerate(graph.getNodes())) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
@@ -973,12 +1010,20 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       if (effect.getEffect() == schedule::ComputeEffectKind::Watch)
         watches.push_back(effect);
     }
-    if (watches.empty())
-      continue;
     sim::SimFuncOp function =
         symbols.lookup<sim::SimFuncOp>(fragment.getFunction().getValue());
     Block *block =
         function ? graphBlocks.lookup(function, fragment.getBlock()) : nullptr;
+    if (watches.empty()) {
+      // An event expression of automatic variables alone has no Watch. The
+      // runtime still tests the condition when the event happens, and a
+      // computed wait subscribes to all that it reads (IEEE 1800-2023
+      // 9.4.2.3), so writes of those variables have to reach it, too.
+      if (block && !bindConditionReads(function, *block))
+        disableExactFanout("condition of a wait is not statically bound",
+                           function, block->getTerminator(), "dynamic-wait");
+      continue;
+    }
     auto actor =
         function ? actorSlots.find(function.getOperation()) : actorSlots.end();
     if (!function || !block)
@@ -1067,15 +1112,13 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
               function, block->getTerminator(), "covergroup-clock");
         continue;
       }
-      // IEEE 1800-2023 9.4.2.3: the runtime tests the condition of an `iff`
+      // IEEE 1800-2023 9.4.2.3: the runtime tests the condition of a wait
       // when the event happens, so a write of the condition has to reach it
-      // before a later event does.
-      if (auto wait =
-              dyn_cast<sim::SimSuspendEdgeIffOp>(block->getTerminator());
-          wait && !bindRuntimeRead(analysis::deriveHandleFacts(function),
-                                   wait.getCondition())) {
-        disableExactFanout("condition of an iff is not statically bound",
-                           function, wait, "dynamic-wait");
+      // before a later event does. The graph has the condition as a Read, and
+      // the wait can belong to a process that the runtime owns.
+      if (!bindConditionReads(function, *block)) {
+        disableExactFanout("condition of a wait is not statically bound",
+                           function, block->getTerminator(), "dynamic-wait");
         continue;
       }
       // Every runtime-owned input still requires publication, including

@@ -7,7 +7,7 @@
 // for a `ref` argument of a task. Generated code cannot tell the runtime each
 // change of an unknown variable, so the plan has no static fanout (IEEE
 // 1800-2023 9.4.2.3, 13.5.2).
-// CHECK: static fanout disabled: condition of an iff is not statically bound in conditional
+// CHECK: static fanout disabled: condition of a wait is not statically bound in conditional
 // PLAN-NOT: @__talos_aot_static_fanout_v1
 
 module attributes {
