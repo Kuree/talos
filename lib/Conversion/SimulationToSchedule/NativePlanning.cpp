@@ -886,9 +886,11 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       processSuccessors[edge.getSource()].push_back(edge.getTarget());
   }
   // What each wait that the fanout owns watches, by slot and continuation.
-  std::map<std::pair<uint32_t, uint32_t>,
-           SmallVector<schedule::ComputeEffectAttr>>
-      ownedWatches;
+  struct OwnedWait {
+    SmallVector<schedule::ComputeEffectAttr> watches;
+    uint32_t flags;
+  };
+  std::map<std::pair<uint32_t, uint32_t>, OwnedWait> ownedWatches;
   auto disableExactFanout = [&](StringRef reason, sim::SimFuncOp function,
                                 Operation *wait, StringRef id) {
     sim::reportProcessFallback(module, "fanout-disabled", id, function,
@@ -1220,14 +1222,23 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       return terminator->emitError(
                  "static fanout suspension has no continuation metadata"),
              failure();
+    const bool suppressActiveSelf =
+        ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
+            terminator) ||
+        ::talos::schedule::has<schedule::metadata::topLevelWildcardWait>(
+            terminator);
+    const uint32_t flags =
+        (suppressActiveSelf ? TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF : 0) |
+        (rankedWait ? TALOS_RT_FANOUT_RANKED_WAIT : 0);
     // Waits that resume in one block share its continuation, by which alone a
     // row finds the process asleep: the rows of one arm of a branch would also
-    // end the wait of the other.
-    auto [owned, first] =
-        ownedWatches.try_emplace({actor->second, site.getId()}, watches);
-    if (!first && (owned->second.size() != watches.size() ||
+    // end the wait of the other. The rows of equal waits are the same.
+    auto [owned, first] = ownedWatches.try_emplace(
+        {actor->second, site.getId()}, OwnedWait{watches, flags});
+    if (!first && (owned->second.flags != flags ||
+                   owned->second.watches.size() != watches.size() ||
                    !llvm::all_of(watches, [&](schedule::ComputeEffectAttr w) {
-                     return llvm::is_contained(owned->second, w);
+                     return llvm::is_contained(owned->second.watches, w);
                    }))) {
       disableExactFanout("waits that differ resume at one place", function,
                          terminator, "unsupported-wait");
@@ -1245,6 +1256,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     llvm::sort(fragments);
     fragments.erase(std::unique(fragments.begin(), fragments.end()),
                     fragments.end());
+    if (!first)
+      continue;
     // IEEE 1800-2023 4.3, 9.2.2.2.1, 10.3.2: the complete, exclusive outputs of
     // a repeatable activation already hold the values its live input lanes
     // compute, so running it after a change outside those lanes is not
@@ -1327,15 +1340,6 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
                            block->getTerminator(), "unsupported-wait");
         continue;
       }
-      bool suppressActiveSelf =
-          ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
-              terminator) ||
-          ::talos::schedule::has<schedule::metadata::topLevelWildcardWait>(
-              terminator);
-      uint32_t flags =
-          suppressActiveSelf ? TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF : 0;
-      if (rankedWait)
-        flags |= TALOS_RT_FANOUT_RANKED_WAIT;
       // IEEE 1800-2017 9.4.2 defines a vector edge event in terms of the
       // expression's least significant bit. Keep the full watched range for
       // ordinary change sensitivity, but encode edge-sensitive fanout as its
