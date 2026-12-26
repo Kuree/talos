@@ -1,3 +1,4 @@
+// REQUIRES: native-elf
 // RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/converge-limit-callback.c -I%resource_dir/include -o %t.so
 // RUN: talos --vpi=full -O3 %s %t.so -o %t.exe
 // RUN: not %t.exe --converge-limit=100 +synch 2>&1 | FileCheck %s --check-prefix=SYNCH
