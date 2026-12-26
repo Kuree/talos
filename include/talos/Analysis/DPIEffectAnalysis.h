@@ -5,10 +5,16 @@
 #define TALOS_ANALYSIS_DPIEFFECTANALYSIS_H
 
 #include "llvm/ADT/SmallVector.h"
+#include <cstdint>
 
 namespace mlir {
 class ArrayAttr;
+class ModuleOp;
 class Operation;
+}
+
+namespace talos::runtime {
+enum class ExecutionFlags : uint32_t;
 }
 
 namespace talos::sim {
@@ -37,6 +43,10 @@ bool mayRunForeignDesignCode(mlir::Operation *operation,
 class DPIEffectAnalysis {
 public:
   explicit DPIEffectAnalysis(sim::SimDesignOp design);
+
+  /// Whether no foreign caller can enter this executable's exports.
+  static bool exportsAreUnreachable(mlir::ModuleOp module,
+                                    runtime::ExecutionFlags flags);
 
   /// The exported instances a context import can enter through C.
   static llvm::SmallVector<sim::SimFuncOp, 0>

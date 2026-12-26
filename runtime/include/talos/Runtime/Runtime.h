@@ -500,6 +500,9 @@ typedef struct talos_rt_handle_v1 {
 #define TALOS_RT_EXECUTION_TWO_STATE (UINT32_C(1) << 11)
 // A native read executable has source publication paths for watched writers.
 #define TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS (UINT32_C(1) << 12)
+// The closed executable has export descriptors but no foreign entry into
+// them (IEEE 1800-2023 35.5.3). Requires DPI_EXPORTS and VPI off.
+#define TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS (UINT32_C(1) << 13)
 
 // Executable scheduler-queue ordinals. PLI callbacks use separate scheduler
 // checkpoints; Preponed sampling uses a slot-boundary hook.
@@ -3957,7 +3960,7 @@ talos_rt_status talos_rt_v1_vpi_frame_unwind(talos_rt_context *context,
 // exact generated fanout and control execute between runtime handoff points.
 #define TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND UINT32_C(2048)
 // The compiler retained every runtime-observed writer at a checkpoint and
-// excluded Inactive delays, language observers, stateful DPI exports, and
+// excluded Inactive delays, language observers, callable stateful exports, and
 // coverage. Constant-query exports require their additional certificate below.
 // Live VPI observation or intervention revokes the runtime proof. Exact
 // generated fanout may run while the shared scheduler owns the calendar,

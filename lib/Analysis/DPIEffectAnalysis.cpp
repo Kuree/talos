@@ -4,6 +4,8 @@
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
+#include "talos/Dialect/Native/NativeDialect.h"
+#include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationResources.h"
@@ -126,6 +128,35 @@ bool exportClosuresAreTransparent(sim::SimDesignOp design) {
 }
 
 } // namespace
+
+bool DPIEffectAnalysis::exportsAreUnreachable(ModuleOp module,
+                                              runtime::ExecutionFlags flags) {
+  using Flags = runtime::ExecutionFlags;
+  // A host can register and invoke an import through the runtime API. Only
+  // the generated main owns its context exclusively. Other interfaces, in
+  // particular VPI callbacks, have simulator-defined access (35.5.3).
+  // Keep the VPI contract even when the driver elided a read link's
+  // reflection tables after finding no application.
+  if (!native::has<native::ClosedExecutable>(module) ||
+      module.lookupSymbol("main") || native::has<native::StartupVpi>(module) ||
+      native::has<native::NoVPIApplication>(module) ||
+      native::has<native::ReadableEvalState>(module) ||
+      runtime::bitEnumContainsAny(flags, Flags::VPIRead | Flags::VPIWrite))
+    return false;
+  auto designs = module.getOps<sim::SimDesignOp>();
+  if (!llvm::hasSingleElement(designs))
+    return false;
+  auto graph = (*designs.begin()).getComputeGraphAttr();
+  if (!graph || graph.getVpi() != schedule::ComputeVPIMode::Off)
+    return false;
+
+  // Only a context import call installs the active scope required by
+  // export_call. A declaration installs no scope. svSetScope can select
+  // any instance, so check every call site (IEEE 1800-2023 35.5.3, 35.8).
+  return !anyNested<Operation *>(module, [](Operation *op) {
+    return mayRunForeignDesignCode(op, /*contextOnly=*/true);
+  });
+}
 
 SmallVector<sim::SimFuncOp, 0>
 DPIEffectAnalysis::getReachableExports(sim::SimDesignOp design) {

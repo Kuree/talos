@@ -1556,6 +1556,8 @@ static int executeCompilation(const InputArgList &args,
       return true;
     if (args.hasArg(OPT_mlir_timing))
       errs() << "talos VPI: no reachable reader in native link\n";
+    // Remember that this is a read link even when it needs no reflection.
+    noVPIApplication = true;
     vpiMode = "off";
     return false;
   };

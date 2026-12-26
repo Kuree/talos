@@ -7580,6 +7580,19 @@ TEST(Scheduler, AOTStaticEvalIslandIsDistinctFromFullyStatic) {
   execution.flags = TALOS_RT_EXECUTION_DPI_EXPORTS;
   EXPECT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),
             TALOS_RT_INVALID_ARGUMENT);
+  execution.flags |= TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS;
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  talos_rt_v1_context_destroy(context);
+  // The proof says something about exports, so there must be exports.
+  execution.flags = TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS;
+  EXPECT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_INVALID_DESIGN);
+  execution.flags = 0;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  execution.flags = TALOS_RT_EXECUTION_DPI_EXPORTS;
   plan.flags |= TALOS_RT_NATIVE_SCHEDULE_CONSTANT_QUERY_EXPORTS;
   plan.flags &= ~TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
   EXPECT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),

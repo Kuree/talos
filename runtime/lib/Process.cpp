@@ -3264,6 +3264,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
         (plan->flags & TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS)) &&
        !(context->execution->flags & TALOS_RT_EXECUTION_COVERAGE_SCHEMA) &&
        (!(context->execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS) ||
+        (context->execution->flags &
+         TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS) ||
         (plan->flags & TALOS_RT_NATIVE_SCHEDULE_CONSTANT_QUERY_EXPORTS)));
   runtimeCalendarEvalValid &=
       !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS) ||

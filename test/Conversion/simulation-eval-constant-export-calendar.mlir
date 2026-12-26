@@ -1,9 +1,14 @@
 // RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph{vpi=full},talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph{vpi=full},talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),talos-sim-materialize-dpi-exports,encode-talos-sim-to-bytecode{vpi=full},convert-talos-sim-processes-to-llvm-coroutines)' -o %t.mlir 2> %t.log
 // RUN: FileCheck %s --check-prefix=PLAN < %t.log && FileCheck %s --check-prefix=IR < %t.mlir
+// RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph{vpi=read},talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph{vpi=read},talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),talos-sim-materialize-dpi-exports,encode-talos-sim-to-bytecode{vpi=read},convert-talos-sim-processes-to-llvm-coroutines)' -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph{vpi=off},talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph{vpi=off},talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),talos-sim-materialize-dpi-exports,encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' -o %t.off 2>&1 | FileCheck %s --check-prefix=OFF
+// RUN: FileCheck %s --check-prefix=SHARED < %t.off
 
-// Only constant queries can use the shared calendar with DPI exports. A read
-// of live design state and an effectful export keep the conservative calendar.
-// Context imports and live VPI guards are unchanged (IEEE 1800-2023 35.5.3).
+// With VPI read or full, only the constant query admits a shared calendar.
+// With VPI off no foreign caller can enter even the reader or the writer
+// (IEEE 1800-2023 35.5.3). All three keep their export descriptors.
+// OFF-COUNT-3: dpi-exports=0 constant-query-exports=0 coverage=0 eligible=1
+// SHARED-COUNT-3: module attributes {{.*}}dpi_exports|unreachable_dpi_exports{{.*}}schedule.eval.runtime_calendar
 // PLAN: dpi-exports=1 constant-query-exports=1 coverage=0 eligible=1
 // PLAN: dpi-exports=1 constant-query-exports=0 coverage=0 eligible=0
 // PLAN: dpi-exports=1 constant-query-exports=0 coverage=0 eligible=0

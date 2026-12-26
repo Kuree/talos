@@ -1,5 +1,6 @@
 //===- EmbeddedDesign.cpp - Materialize embedded simulation design --------===//
 
+#include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/ManagedCollectionAnalysis.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/TaskActivationAnalysis.h"
@@ -1057,6 +1058,16 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
   uint64_t stateBits = 0;
   if (!exports.empty())
     executionFlags = executionFlags | runtime::ExecutionFlags::DPIExports;
+  // Native and fallback bodies can differ. Both must exclude foreign entry.
+  // Keep the actual descriptors and their DPIExports bit in every tier.
+  constexpr auto unreachable = runtime::ExecutionFlags::UnreachableDPIExports;
+  bool bytecodeSafe =
+      !bytecode || runtime::bitEnumContainsAny(executionFlags, unreachable);
+  executionFlags = runtime::bitEnumSet(
+      executionFlags, unreachable,
+      !exports.empty() && bytecodeSafe &&
+          analysis::DPIEffectAnalysis::exportsAreUnreachable(module,
+                                                             executionFlags));
   if (classBitstream)
     executionFlags = executionFlags | runtime::ExecutionFlags::ClassBitstream;
   if (coverageSchema)

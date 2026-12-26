@@ -213,8 +213,7 @@ unsigned specializeSingleProcessQueues(sim::SimDesignOp design) {
   }
   auto module = design->getParentOfType<ModuleOp>();
   if (slots.empty() ||
-      runtime::bitEnumContainsAny(runtime::getExecutionFlags(module),
-                                  runtime::ExecutionFlags::DPIExports))
+      runtime::hasCallableDPIExports(runtime::getExecutionFlags(module)))
     return 0;
   SymbolTable symbols(design);
   // The graph supplies the logical owner; its effects are aggregated by

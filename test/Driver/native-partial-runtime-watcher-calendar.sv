@@ -8,12 +8,15 @@
 
 // The always block waits at runtime (each change forks a process, so it runs
 // on the lower tier), and the generated body of `assign ptr_n` writes the
-// root it watches. A stateful DPI export keeps the calendar in the generated loop,
+// root it watches. A stateful DPI export that the context import could call
+// (35.5.3; it doesn't run here) keeps the calendar in the generated loop,
 // which may advance time before a runtime-woken waiter runs; every event of
 // a time slot runs first (IEEE 1800-2023 4.5, 9.4.2). So that writer
 // publishes through a runtime checkpoint, not the runtime-calendar bridge.
 module native_partial_runtime_watcher_calendar;
   int changes = 0;
+  import "DPI-C" context function int atoi(string s);
+  initial if ($test$plusargs("call_host")) void'(atoi("1"));
   export "DPI-C" function host_period;
   function int host_period();
     return 10 + changes;
@@ -40,6 +43,6 @@ module native_partial_runtime_watcher_calendar;
   end
 endmodule
 
-// TIER: checkpoint admission: {{.*}} reason=runtime-state-access {{.*}}:31:10
+// TIER: checkpoint admission: {{.*}} reason=runtime-state-access {{.*}}:34:10
 // TIER-NOT: error
 // CHECK: ptr_r=1 changes=7

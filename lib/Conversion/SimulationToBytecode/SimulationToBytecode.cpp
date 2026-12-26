@@ -14,6 +14,7 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationProcessFrameAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
+#include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
 #include "talos/Runtime/Runtime.h"
@@ -1183,8 +1184,13 @@ public:
     };
     runtime::set<runtime::BytecodeImage>(
         module, builder.getDenseI8ArrayAttr(asI8(encoded->bytecode)));
-    runtime::setExecutionFlags(
-        module, static_cast<runtime::ExecutionFlags>(encoded->executionFlags));
+    // Freeze the proof with the bytecode before native rewrites can remove
+    // import sites from the remaining simulation IR.
+    auto flags = static_cast<runtime::ExecutionFlags>(encoded->executionFlags);
+    if (dpi::has<dpi::HasExports>(module) &&
+        analysis::DPIEffectAnalysis::exportsAreUnreachable(module, flags))
+      flags |= runtime::ExecutionFlags::UnreachableDPIExports;
+    runtime::setExecutionFlags(module, flags);
     runtime::set<runtime::StateBits>(
         module, builder.getI64IntegerAttr(encoded->stateBitCount));
     bool classBitstream = runtime::has<runtime::ClassBitstreamBlob>(module);

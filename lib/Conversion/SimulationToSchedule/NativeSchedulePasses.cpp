@@ -453,8 +453,12 @@ LogicalResult NativePipelineAnalysis::planState() {
       native::has<native::TwoState>(module) &&
       !sim::has<sim::metadata::SnapshotPublications>(module)) {
     analysis::DPIEffectAnalysis dpi(metadataDesign);
+    bool unreachable = runtime::bitEnumContainsAny(
+        runtime::getExecutionFlags(module),
+        runtime::ExecutionFlags::UnreachableDPIExports);
     stateLayout->closedTwoStateFrameStores =
-        !dpi.anyCallMayAccessDesign() && dpi.exportsAreTransparent();
+        !dpi.anyCallMayAccessDesign() &&
+        (unreachable || dpi.exportsAreTransparent());
   }
   stateLayout->directActivationReads =
       !vpi.allowsWrite() && vpi.requiresPublicationGuards() &&
@@ -791,8 +795,7 @@ LogicalResult NativePipelineAnalysis::planActors() {
       certifiedStaticSuperstep &&
       native::has<native::ReadableEvalState>(module) && !vpi.allowsWrite() &&
       native::has<native::ClosedExecutable>(module) &&
-      runtime::bitEnumContainsAny(runtime::getExecutionFlags(module),
-                                  runtime::ExecutionFlags::DPIExports) &&
+      runtime::hasCallableDPIExports(runtime::getExecutionFlags(module)) &&
       hasOnlyConstantDPIQueryExports(module);
   constantDPIQueryExports = readForeignCalendar;
   staticEvalIsland = certifiedStaticSuperstep &&
@@ -1076,9 +1079,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       }
     });
     runtime::ExecutionFlags flags = runtime::getExecutionFlags(module);
-    const bool hasDPIExports = runtime::bitEnumContainsAny(
-        flags, runtime::ExecutionFlags::DPIExports);
-    if (hasDPIExports && !constantDPIQueryExports)
+    const bool callableExports = runtime::hasCallableDPIExports(flags);
+    if (callableExports && !constantDPIQueryExports)
       constantDPIQueryExports = hasOnlyConstantDPIQueryExports(module);
     // IEEE 1800-2023 4.4, 4.6, 9.4.2: a runtime clock consumer prevents
     // exclusive calendar ownership, not execution of an independent closure.
@@ -1089,7 +1091,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // require an intervening Inactive region (LRM 4.4-4.5).
     bool canShare =
         cleanSuperstep && staticFanoutPlan.exact && assertionObservers &&
-        !hasInactiveDelay && (!hasDPIExports || constantDPIQueryExports) &&
+        !hasInactiveDelay && (!callableExports || constantDPIQueryExports) &&
         !runtime::bitEnumContainsAny(flags,
                                      runtime::ExecutionFlags::CoverageSchema);
     struct UnsharedCause {
@@ -1106,7 +1108,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     if (!assertionObservers)
       unsharedCauses.push_back({"wait-on-an-expression", unsharedObserver,
                                 unsharedObserver.getLoc()});
-    if (hasDPIExports && !constantDPIQueryExports)
+    if (callableExports && !constantDPIQueryExports)
       unsharedCauses.push_back({"exported-dpi-subroutine", {}, std::nullopt});
     if (runtime::bitEnumContainsAny(flags,
                                     runtime::ExecutionFlags::CoverageSchema))
@@ -1245,8 +1247,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                    << staticEvalIsland << " exact=" << staticFanoutPlan.exact
                    << " observers=" << hasObserver
                    << " inactive-delay=" << hasInactiveDelay
-                   << " dpi-exports="
-                   << hasDPIExports
+                   << " dpi-exports=" << callableExports
                    << " constant-query-exports=" << constantDPIQueryExports
                    << " coverage="
                    << runtime::bitEnumContainsAny(
@@ -1289,7 +1290,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // NBA prefixes, and designs with a foreign observation boundary on the
     // ordinary checkpoint path.
     bool inlineWordImports =
-        runtimeCalendar && !vpi.allowsRead() && !hasDPIExports &&
+        runtimeCalendar && !vpi.allowsRead() && !callableExports &&
         native::has<native::ClosedExecutable>(module) &&
         !metadataDesign
              .walk([](Operation *op) {

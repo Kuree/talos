@@ -125,6 +125,8 @@ static_assert(static_cast<uint32_t>(ExecutionFlags::WaveformMetadata) ==
               TALOS_RT_EXECUTION_WAVEFORM_METADATA);
 static_assert(static_cast<uint32_t>(ExecutionFlags::DPIExports) ==
               TALOS_RT_EXECUTION_DPI_EXPORTS);
+static_assert(static_cast<uint32_t>(ExecutionFlags::UnreachableDPIExports) ==
+              TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS);
 static_assert(static_cast<uint32_t>(ExecutionFlags::ClassBitstream) ==
               TALOS_RT_EXECUTION_CLASS_BITSTREAM);
 static_assert(static_cast<uint32_t>(ExecutionFlags::CoverageSchema) ==

@@ -368,13 +368,16 @@ def RTExecutionPolledCollection :
 def RTExecutionTwoState :
     I32BitEnumAttrCaseBit<"TwoState", 11, "two_state">;
 def RTExecutionPublishingWriters : I32BitEnumAttrCaseBit<"PublishingWriters", 12, "publishing_writers">;
+def RTExecutionUnreachableDPIExports :
+    I32BitEnumAttrCaseBit<"UnreachableDPIExports", 13, "unreachable_dpi_exports">;
 def RTExecutionFlags : I32BitEnumAttr<"ExecutionFlags",
     "execution descriptor capabilities", [
   RTExecutionNone, RTExecutionHasBytecode, RTExecutionHasDesignDatabase,
   RTExecutionVPIRead, RTExecutionVPIWrite, RTExecutionRequireBytecode,
   RTExecutionPreponedSnapshot, RTExecutionWaveformMetadata,
   RTExecutionDPIExports, RTExecutionClassBitstream, RTExecutionCoverageSchema,
-  RTExecutionPolledCollection, RTExecutionTwoState, RTExecutionPublishingWriters
+  RTExecutionPolledCollection, RTExecutionTwoState, RTExecutionPublishingWriters,
+  RTExecutionUnreachableDPIExports
 ]> {
   let cppNamespace = "::talos::runtime";
   let genSpecializedAttr = 0;

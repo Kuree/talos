@@ -52,6 +52,13 @@ using discardable::set;
 ExecutionFlags getExecutionFlags(mlir::Operation *module);
 void setExecutionFlags(mlir::Operation *module, ExecutionFlags flags);
 
+/// A foreign caller may enter an export during simulation. Descriptor and
+/// ABI consumers must use DPIExports even when the exports are unreachable.
+inline bool hasCallableDPIExports(ExecutionFlags flags) {
+  return bitEnumContainsAny(flags, ExecutionFlags::DPIExports) &&
+         !bitEnumContainsAny(flags, ExecutionFlags::UnreachableDPIExports);
+}
+
 /// The optional runtime libraries `module` links, or none.
 Features getFeatures(mlir::Operation *module);
 /// Require or release `features`; an empty set removes the attribute.

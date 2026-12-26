@@ -1494,10 +1494,14 @@ createContextForDesign(const talos_rt_execution_descriptor_v1 *execution,
           TALOS_RT_EXECUTION_DPI_EXPORTS | TALOS_RT_EXECUTION_CLASS_BITSTREAM |
           TALOS_RT_EXECUTION_COVERAGE_SCHEMA |
           TALOS_RT_EXECUTION_POLLED_COLLECTION | TALOS_RT_EXECUTION_TWO_STATE |
-          TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS;
+          TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS |
+          TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS;
       if (execution->version != TALOS_RT_VERSION ||
           execution->dpi_reserved != 0 ||
           (execution->flags & ~validFlags) != 0 ||
+          ((execution->flags & TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS) &&
+           (!(execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS) ||
+            (execution->flags & TALOS_RT_EXECUTION_VPI_READ))) ||
           ((execution->flags & TALOS_RT_EXECUTION_VPI_PUBLISHING_WRITERS) &&
            (!(execution->flags & TALOS_RT_EXECUTION_HAS_BYTECODE) ||
             !(execution->flags & TALOS_RT_EXECUTION_VPI_READ))) ||
