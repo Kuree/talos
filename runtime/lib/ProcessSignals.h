@@ -19,13 +19,14 @@ bool signalSubscriptionBucketRange(uint64_t stableID, uint64_t bitWidth,
 bool staticSignalObjectWatched(const talos_rt_context *context, uint32_t state);
 
 // An event is now in an index of its own under this object: a clocking event
-// that the runtime tracks, a wait that counts clock occurrences or
+// that the runtime tracks (`tracked`), a wait that counts clock occurrences or
 // an exact event (IEEE 1800-2023 9.4.2.3, 14.13, 19.3). These indexes are apart
 // from the subscriptions of ordinary waits, and the plan has no row for them.
 // From now on, until the plan is replaced, the commits of the object's NBAs
 // have to publish its changes.
 void talos_rt_note_event_index_unlocked(talos_rt_context *context,
-                                        uint32_t kind, uint32_t id);
+                                        uint32_t kind, uint32_t id,
+                                        bool tracked);
 // The same for all that is indexed when a plan is installed.
 void talos_rt_note_event_indexes_unlocked(talos_rt_context *context);
 

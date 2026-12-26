@@ -3626,6 +3626,8 @@ struct talos_rt_context {
   // Roots with TALOS_RT_STATIC_NBA_SEPARATE_EVENTS sites.
   std::vector<uint8_t> staticNBASeparateRoots;
   std::vector<uint8_t> staticNBARootHasFanout;
+  // A clocking event that the runtime tracks reads one of these roots.
+  bool clockingEventOnNBARoot = false;
   std::vector<uint8_t> nativeScheduleGeneratedNBAStageCounts;
   std::vector<uint64_t> nativeScheduleGeneratedNBAOffsets;
   bool nativeScheduleGeneratedBatchEligible = false;

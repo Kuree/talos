@@ -901,6 +901,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     plan.fragments.clear();
     plan.runtimeTransitionStates.clear();
     plan.runtimeWatches.clear();
+    plan.clockingEventStates.clear();
     plan.exact = false;
   };
   auto resumeClosure = [&](uint32_t suspension) {
@@ -955,7 +956,9 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     if (!bound || fact.low > bound->width || width > bound->width - fact.low)
       return false;
     plan.runtimeTransitionStates.insert(decoded.id);
-    if (!tracked)
+    if (tracked)
+      plan.clockingEventStates.insert(decoded.id);
+    else
       plan.runtimeWatches[decoded.id].push_back({fact.low, width, false});
     return true;
   };

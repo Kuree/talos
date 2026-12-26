@@ -66,6 +66,9 @@ struct NativeStaticFanoutPlan {
   // Members of runtimeTransitionStates whose only runtime observers are
   // static fanout entries left without a generated owner.
   llvm::DenseSet<uint32_t> runtimeRoutedTransitionStates;
+  // Members of runtimeTransitionStates that are the clock of a clocking event
+  // which the runtime tracks.
+  llvm::DenseSet<uint32_t> clockingEventStates;
   bool exact = false;
 };
 

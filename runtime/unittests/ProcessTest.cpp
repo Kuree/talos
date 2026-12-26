@@ -13159,7 +13159,8 @@ TEST(RuntimeInternals, PrivateNBABatchPreservesMasksTransientsAndFallback) {
     // clocking block alone (IEEE 1800-2023 14.11).
     context->staticNBARootHasFanout = {0, 0, 0};
     talos_rt_note_event_index_unlocked(context, TALOS_RT_STABLE_HANDLE_STATIC,
-                                       1);
+                                       1, /*tracked=*/true);
+    EXPECT_TRUE(context->clockingEventOnNBARoot);
     EXPECT_EQ(context->staticNBASlowRoots[0], 1u);
     context->staticNBASlowRoots[0] = 0;
     ASSERT_EQ(talos_rt_v1_static_nba_commit_batch(
@@ -22593,6 +22594,10 @@ TEST(Scheduler, ReadyBitsBecomeMarksForTheRestOfTheTimeStep) {
           TALOS_RT_OK);
       auto &owner = context->scheduledProcesses.front();
       EXPECT_TRUE(coordinatorMayRun(context));
+      // It commits without telling the runtime of a clocking event (14.11).
+      context->clockingEventOnNBARoot = true;
+      EXPECT_FALSE(coordinatorMayRun(context));
+      context->clockingEventOnNBARoot = false;
       design.ingress = 1;
       // Generated code has set the bit without a notice.
       EXPECT_FALSE(context->nativeScheduleClockIngressPending);

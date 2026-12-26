@@ -222,7 +222,9 @@ bool coordinatorMayRun(const talos_rt_context *context) {
          context->runtimeStepTime != context->schedulerTime &&
          ((context->nativeSchedulePlan->flags &
            TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) ||
-          canUseStaticAOTFanout(context));
+          // A coordinator with its own calendar publishes no NBA, so that the
+          // runtime would miss a clocking event (IEEE 1800-2023 14.11).
+          (!context->clockingEventOnNBARoot && canUseStaticAOTFanout(context)));
 }
 
 /// The waits that each ready bit stands for. A bit without a row of the fanout
@@ -5202,7 +5204,8 @@ static void setObservedNBAFanout(talos_rt_context *context, uint32_t state,
 }
 
 void talos_rt_note_event_index_unlocked(talos_rt_context *context,
-                                        uint32_t kind, uint32_t id) {
+                                        uint32_t kind, uint32_t id,
+                                        bool tracked) {
   const uint32_t count =
       std::min<uint64_t>(context->nativeScheduleNBARootCount,
                          context->staticNBARootHasFanout.size());
@@ -5214,19 +5217,26 @@ void talos_rt_note_event_index_unlocked(talos_rt_context *context,
     // The whole state image is one object: any variable can be meant.
     last = count;
   }
-  for (uint32_t root = first; root != last; ++root)
+  for (uint32_t root = first; root != last; ++root) {
     if (!(context->staticNBARootHasFanout[root] & kEventIndexedNBARoot))
       setNBARootFanout(context, root, kEventIndexedNBARoot);
+    context->clockingEventOnNBARoot |= tracked;
+  }
 }
 
 void talos_rt_note_event_indexes_unlocked(talos_rt_context *context) {
+  context->clockingEventOnNBARoot = false;
   if (context->clockOccurrences)
     for (const auto &[key, bucket] :
          context->clockOccurrences->subscriptionBuckets)
-      talos_rt_note_event_index_unlocked(context, key.kind, key.id);
+      talos_rt_note_event_index_unlocked(
+          context, key.kind, key.id,
+          std::any_of(bucket.begin(), bucket.end(), [](const auto &entry) {
+            return entry.subscription->waiterToken == 0;
+          }));
   if (context->exactEvents)
     for (const auto &[key, bucket] : context->exactEvents->subscriptionBuckets)
-      talos_rt_note_event_index_unlocked(context, key.kind, key.id);
+      talos_rt_note_event_index_unlocked(context, key.kind, key.id, false);
 }
 
 talos_rt_status

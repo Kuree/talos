@@ -306,7 +306,8 @@ bool appendClockOccurrenceSubscriptionUnlocked(
     if (page == indexedLast)
       break;
   }
-  talos_rt_note_event_index_unlocked(context, kind, objectID);
+  talos_rt_note_event_index_unlocked(context, kind, objectID,
+                                     /*tracked=*/waiterToken == 0);
   return true;
 }
 
@@ -1471,7 +1472,8 @@ talos_rt_status registerExactEvent(
             if (page == indexedLast)
               break;
           }
-          talos_rt_note_event_index_unlocked(context, kind, id);
+          talos_rt_note_event_index_unlocked(context, kind, id,
+                                             /*tracked=*/false);
         }
       }
       if (!storedClause->bucketSlots.empty() &&

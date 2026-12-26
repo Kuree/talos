@@ -1173,6 +1173,14 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       }
       staticEvalIsland |= runtimeCalendar;
     }
+    // A coordinator with its own calendar commits the NBAs without telling the
+    // runtime, which has to see each clocking event for a later `##0` or drive
+    // (IEEE 1800-2023 14.10, 14.11, 14.16).
+    if (canShare && !runtimeCalendar &&
+        llvm::any_of(staticFanoutPlan.clockingEventStates, [&](uint32_t state) {
+          return stateLayout->nbaHandles.contains(state);
+        }))
+      staticEvalIsland = runtimeCalendar = true;
     // A generated body that stops at an Active handoff keeps its operands in
     // generated code, so only the coordinator can run its rest (IEEE 1800-2023
     // 4.7). The runtime may call the coordinator at any point of a time step
