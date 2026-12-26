@@ -818,8 +818,16 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       (isForked(call, unit) ? uses->second.forkedCalls : uses->second.ownCalls)
           .insert(target);
   };
+  // Only the waiting process executes a clocking input's dynamic indices.
+  // Its observer takes their values, including the results of any calls
+  // (IEEE 1800-2023 14.15).
+  auto executedRoot = [](const PreparedUnit &unit) {
+    return unit.entryKind == sim::EntryKind::Observer
+               ? getObserverReads(unit.source).root
+               : unit.source;
+  };
   auto walkExecutedCode = [&](const PreparedUnit &unit, auto &&visit) {
-    unit.source->walk(visit);
+    executedRoot(unit)->walk(visit);
     for (Operation *initializer : localInitializers.lookup(unit.source))
       initializer->walk(visit);
   };
@@ -1071,6 +1079,23 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               {path->str(), *type, false, false});
         }
       }
+      auto reads = getObserverReads(unit.source);
+      for (auto [ordinal, index] : llvm::enumerate(reads.indices)) {
+        FailureOr<Type> type = getNormalizedSemanticType(index);
+        if (failed(type))
+          return failure();
+        // A waiting process can supply a two-state word directly or a
+        // private cell for wider or four-state values. Covergroup events
+        // outlive registration and require a persistent handle (19.3).
+        auto word = dyn_cast<IntegerType>(*type);
+        Type capture = *type;
+        if (covergroup)
+          capture = sim::DynamicArrayType::get(index->getContext(), *type);
+        else if (!word || word.getWidth() > 64)
+          capture = sim::RefType::get(index->getContext(), *type);
+        result.observerValues[unit.source].push_back(
+            {getClockingIndexPath(ordinal), capture});
+      }
       if (unit.observerResult == ObserverResult::Differs) {
         FailureOr<Type> type = getNormalizedSemanticType(unit.source);
         if (failed(type))
@@ -1172,9 +1197,9 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         return;
       }
       if (nested->hasAttr(clockingVariableAttrName)) {
-        auto captureDescriptor = [&](StringLiteral pathName, bool read,
-                                     bool written) {
-          auto path = nested->getAttrOfType<StringAttr>(pathName);
+        auto paths = getClockingVariablePaths(nested);
+        auto captureDescriptor = [&](StringAttr path, bool read, bool written,
+                                     bool source = false) {
           if (!path)
             return;
           auto descriptor = descriptors.find(path.getValue());
@@ -1190,18 +1215,15 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           // The sampler of the clocking block reads its clock and the source
           // of an input, whichever unit names the clocking variable.
           if (Operation *formal = staticFormals.lookup(path.getValue()))
-            formalUses.push_back({formal, nested, unit.source,
-                                  !isWriteOnly(nested) ||
-                                      pathName != clockingSourcePathAttrName});
+            formalUses.push_back(
+                {formal, nested, unit.source, !isWriteOnly(nested) || !source});
         };
         bool written = isWrittenReferenceUse(nested);
         // A published clocking input changes only when its sampler writes
         // the private sample storage. Every reader captures that storage so
         // all read sites share one sampler; an observer or function depends
         // on it instead of the raw source and clock the sampler watches.
-        auto publication = descriptors.end();
-        if (auto path = nested->getAttrOfType<StringAttr>("referenced_path"))
-          publication = descriptors.find(getClockingSamplePath(path));
+        auto publication = descriptors.find(paths.sample);
         bool published = publication != descriptors.end() &&
                          !isWriteOnly(nested);
         bool publicationDependency =
@@ -1214,16 +1236,14 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           if (publicationDependency)
             recordRead(nested, publication->getKey());
         }
-        captureDescriptor(clockingSourcePathAttrName,
-                          !publicationDependency &&
-                              !isWriteOnly(nested),
-                          written);
-        captureDescriptor(clockingEventPathAttrName, !publicationDependency,
+        captureDescriptor(paths.source,
+                          !publicationDependency && !isWriteOnly(nested),
+                          written, /*source=*/true);
+        captureDescriptor(paths.event, !publicationDependency,
                           /*written=*/false);
-        captureDescriptor(clockingEventRawPathAttrName, !publicationDependency,
+        captureDescriptor(paths.rawEvent, !publicationDependency,
                           /*written=*/false);
-        if (written &&
-            !nested->getAttrOfType<StringAttr>(clockingSourcePathAttrName)) {
+        if (written && !paths.source) {
           auto reference =
               nested->getAttrOfType<SymbolRefAttr>("referenced_symbol");
           auto symbol = reference
@@ -1237,27 +1257,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         }
         return;
       }
-      StringRef path;
-      SymbolRefAttr reference;
-      if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(nested)) {
-        path = named.getReferencedPath();
-        reference = named.getReferencedSymbol();
-      } else if (auto hierarchical =
-                     dyn_cast<semantic::SVHierarchicalValueExpressionOp>(
-                         nested)) {
-        path = hierarchical.getReferencedPath();
-        reference = hierarchical.getReferencedSymbol();
-      } else if (auto declaration =
-                     dyn_cast<semantic::SVVariableDeclStatementOp>(nested)) {
-        path = declaration.getReferencedPath();
-        reference = declaration.getReferencedSymbol();
-      } else if (auto pattern =
-                     dyn_cast<semantic::SVVariablePatternOp>(nested)) {
-        path = pattern.getReferencedPath();
-        reference = pattern.getReferencedSymbol();
-      } else if (auto member =
-                     dyn_cast<semantic::SVMemberAccessExpressionOp>(nested)) {
-        if (!sim::has<sim::metadata::StaticClassProperty>(member)) {
+      auto binding = getBindingReference(nested);
+      if (!binding) {
+        if (auto member =
+                dyn_cast<semantic::SVMemberAccessExpressionOp>(nested)) {
           // Any instance of the interface may be the one that it names (25.9).
           if (!interfaceFormals.empty())
             if (auto key = getVirtualInterfaceMemberKey(member))
@@ -1268,29 +1271,11 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                                           selectsThroughHandle(nested)});
           if (isWrittenReferenceUse(nested))
             result.mayPublishSchedulerState.insert(unit.source);
-          return;
         }
-        reference = member.getReferencedSymbol();
-        path = member.getReferencedPath();
-      } else if (auto instance =
-                     dyn_cast<semantic::SVAssertionInstanceExpressionOp>(
-                         nested)) {
-        auto type = instance->getAttrOfType<TypeAttr>("semantic_type");
-        if (!type || !isa<semantic::SequenceType>(type.getValue()))
-          return;
-        reference = instance.getReferencedSymbol();
-        path = instance.getReferencedPath();
-      } else if (nested->hasAttr(clockingBlockEventAttrName)) {
-        auto eventPath =
-            nested->getAttrOfType<StringAttr>(clockingEventPathAttrName);
-        reference =
-            nested->getAttrOfType<SymbolRefAttr>(clockingEventSymbolAttrName);
-        if (!eventPath || !reference)
-          return;
-        path = eventPath.getValue();
-      } else {
         return;
       }
+      StringRef path = binding->path;
+      SymbolRefAttr reference = binding->symbol;
       if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
           isFixedForeachCollectionUse(nested))
         return;
@@ -1579,8 +1564,15 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             [&](Operation *nested) { collectBinding(nested); });
       }
     } else {
-      unit.source->walk<WalkOrder::PreOrder>(
-          [&](Operation *nested) { collectBinding(nested); });
+      // Only the captured subtrees are supplied by the arming unit. The
+      // observer still needs constants in other dimensions and widths.
+      unit.source->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+        if (unit.entryKind == sim::EntryKind::Observer &&
+            sim::has<sim::metadata::ClockingIndex>(nested))
+          return WalkResult::skip();
+        collectBinding(nested);
+        return WalkResult::advance();
+      });
     }
 
     // Explicit randomize property names are compile-time selectors and are

@@ -663,7 +663,8 @@ void DesignPreparation::materializeCodeUnits() {
           sim::UnitArgumentKind::Direct, /*copyOut=*/false, IntegerAttr{},
           /*copyIn=*/true));
       if (value.path != displayedValuePath && value.path != latestValuePath &&
-          value.path != flippedBitPath)
+          value.path != flippedBitPath &&
+          !StringRef(value.path).starts_with(clockingIndexPrefix))
         observerThisArgument = argument;
     }
 

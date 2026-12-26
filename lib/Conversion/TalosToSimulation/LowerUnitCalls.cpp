@@ -229,19 +229,21 @@ LogicalResult UnitLowering::copyOutToActual(Operation *actual,
 bool UnitLowering::reportsCalleeReads(Operation *call) {
   for (Operation *node = call; node; node = node->getParentOp())
     if (sim::has<sim::metadata::ReportsManagedReads>(node))
-      return true;
+      return getObserverReads(node).root->isAncestor(call);
   return false;
 }
 
 bool UnitLowering::callsReportingSubroutine(Operation *root) {
   // A system function or built-in method reads its arguments, which the
   // expression's own reads cover.
-  return sim::has<sim::metadata::ReportsManagedReads>(root) &&
-         root->walk([](semantic::SVCallExpressionOp call) {
-               return call.getIsSystemCall() ? WalkResult::advance()
-                                             : WalkResult::interrupt();
-             })
-             .wasInterrupted();
+  if (!sim::has<sim::metadata::ReportsManagedReads>(root))
+    return false;
+  return getObserverReads(root)
+      .root->walk([](semantic::SVCallExpressionOp call) {
+        return call.getIsSystemCall() ? WalkResult::advance()
+                                      : WalkResult::interrupt();
+      })
+      .wasInterrupted();
 }
 
 void UnitLowering::beginCalleeReads(ArrayRef<Operation *> roots,

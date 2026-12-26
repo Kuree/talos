@@ -686,6 +686,37 @@ LogicalResult UnitLowering::emitPendingBlockEventWait(
   return success();
 }
 
+LogicalResult UnitLowering::ClockingIndices::capture(Operation *expression) {
+  llvm::SaveAndRestore<llvm::SetVector<Value> *> dependencies(
+      unit.observedDependencies, nullptr);
+  auto reads = getObserverReads(expression);
+  for (Operation *index : reads.indices) {
+    FailureOr<Value> value = unit.lowerExpression(index);
+    if (failed(value))
+      return failure();
+    Value capture = *value;
+    if (expression->getParentOfType<semantic::SVCovergroupTypeOp>()) {
+      auto box = unit.boxValue(capture, getSemanticLocation(index));
+      if (failed(box))
+        return failure();
+      capture = *box;
+    }
+    unit.observerCaptureOverrides[getClockingIndexPath(captured.size())] =
+        capture;
+    bool inserted = unit.expressionCaptures.try_emplace(index, *value).second;
+    captured.push_back(inserted ? index : nullptr);
+  }
+  return success();
+}
+
+UnitLowering::ClockingIndices::~ClockingIndices() {
+  for (auto [ordinal, index] : llvm::enumerate(captured)) {
+    unit.observerCaptureOverrides.erase(getClockingIndexPath(ordinal));
+    if (index)
+      unit.expressionCaptures.erase(index);
+  }
+}
+
 LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                              Block *continuation,
                                              ValueRange continuationOperands) {
@@ -851,6 +882,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         conditionIndices.push_back(-1);
         continue;
       }
+      ClockingIndices indices{*this, {}};
+      if (failed(indices.capture(children.front())))
+        return failure();
       SmallVector<Value> dynamicDependencies;
       FailureOr<Value> initial =
           evaluateInitial(children.front(), dynamicDependencies);

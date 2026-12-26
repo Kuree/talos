@@ -636,7 +636,10 @@ void DesignPreparation::computeCaptureSets() {
     if (!activeEventCalls.insert(source).second)
       return true;
     bool mayPublish = mayPublishSchedulerState.contains(source);
-    source->walk([&](semantic::SVCallExpressionOp call) {
+    // A clocking index runs during registration (14.15), outside the
+    // evaluator that runs synchronously at publication.
+    auto *root = getObserverReads(source).root;
+    root->walk([&](semantic::SVCallExpressionOp call) {
       if (mayPublish)
         return;
       if (call.getIsSystemCall()) {

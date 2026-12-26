@@ -24,25 +24,53 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
-void collectClockingCapturePaths(Operation *nested, StringRef path,
-                                 llvm::StringSet<> &referencedPaths) {
-  // A clocking variable also reads its clock, source, and published sample,
-  // and a cycle delay or clocking-block event waits on its clock; capture
-  // them as preparation does for the parent unit.
-  if (nested->hasAttr(clockingVariableAttrName)) {
-    for (StringLiteral name :
-         {clockingSourcePathAttrName, clockingEventPathAttrName,
-          clockingEventRawPathAttrName})
-      if (auto clockingPath = nested->getAttrOfType<StringAttr>(name))
-        referencedPaths.insert(clockingPath.getValue());
-    if (!path.empty())
-      referencedPaths.insert(getClockingSamplePath(path));
-  } else if (isa<semantic::SVCycleDelayControlOp>(nested) ||
-             nested->hasAttr(clockingBlockEventAttrName)) {
-    if (auto clockingPath =
-            nested->getAttrOfType<StringAttr>(clockingEventPathAttrName))
-      referencedPaths.insert(clockingPath.getValue());
+OutlineBindings::OutlineBindings(sim::SimFuncOp parent, Value receiver) {
+  auto bindings = sim::get<sim::metadata::Bindings>(parent);
+  if (bindings && receiver)
+    for (Attribute binding : bindings) {
+      auto arg = dyn_cast<sim::ArgumentBindingAttr>(binding);
+      if (arg && arg.getArgument() < parent.getNumArguments() &&
+          parent.getArgument(arg.getArgument()) == receiver)
+        thisPaths.insert(arg.getPath().getValue());
+    }
+}
+
+void OutlineBindings::collect(Operation *node) {
+  auto add = [&](StringRef path) {
+    if (path.empty())
+      return;
+    paths.insert(path);
+    usesThis |= thisPaths.contains(path);
+  };
+  // Include direct uses even if the observer takes only the resulting
+  // index, e.g. a sequence endpoint (9.4.4) or an explicit this (8.11).
+  if (auto leaf = sim::get<sim::metadata::InterconnectLeafPath>(node))
+    add(leaf.getValue());
+  else if (node->hasAttr(clockingVariableAttrName)) {
+    auto clocking = getClockingVariablePaths(node);
+    for (StringAttr path : {clocking.source, clocking.event, clocking.rawEvent})
+      if (path)
+        add(path.getValue());
+    add(clocking.sample);
+  } else if (isa<semantic::SVCycleDelayControlOp>(node) ||
+             node->hasAttr(clockingBlockEventAttrName)) {
+    if (auto path = node->getAttrOfType<StringAttr>(clockingEventPathAttrName))
+      add(path.getValue());
+  } else if (auto reference = getBindingReference(node)) {
+    add(reference->path);
   }
+  if (isa<semantic::SVNamedValueExpressionOp>(node))
+    usesThis |= sim::has<sim::metadata::ClassField>(node);
+  if (auto call = dyn_cast<semantic::SVCallExpressionOp>(node);
+      call && sim::has<sim::metadata::ClassInstance>(call)) {
+    auto formals = sim::get<sim::metadata::CalleeFormals>(call);
+    usesThis |= sim::has<sim::metadata::ClassSuper>(call) ||
+                (formals && getChildren(call).size() == formals.size());
+  }
+  forEachCalleeCapture(node, add);
+  if (auto captures = sim::get<sim::metadata::ObserverCaptures>(node))
+    for (auto capture : captures.getAsRange<StringAttr>())
+      add(capture.getValue());
 }
 
 LogicalResult UnitLowering::lowerWhile(Operation *op) {
@@ -1120,16 +1148,7 @@ UnitLowering::outlineForkBranch(
   for (auto [path, capture] : explicitCaptures)
     addCaptureValue(path, capture);
   ArrayAttr parentBindings = sim::get<sim::metadata::Bindings>(function);
-  llvm::StringSet<> thisBindingPaths;
-  if (parentBindings && thisObject)
-    for (Attribute attribute : parentBindings) {
-      auto argument = dyn_cast<sim::ArgumentBindingAttr>(attribute);
-      if (argument && argument.getArgument() < function.getNumArguments() &&
-          function.getArgument(argument.getArgument()) == thisObject)
-        thisBindingPaths.insert(argument.getPath().getValue());
-    }
-  llvm::StringSet<> referencedPaths;
-  bool branchUsesThis = false;
+  OutlineBindings references(function, thisObject);
   // The object may have a covergroup derived from the one that is named (IEEE
   // 1800-2023 19.4.1).
   auto collectCoveragePaths = [&](Operation *covergroup) {
@@ -1137,18 +1156,7 @@ UnitLowering::outlineForkBranch(
     family.insert(covergroup);
     for (unsigned index = 0; index < family.size(); ++index) {
       auto member = cast<semantic::SVCovergroupTypeOp>(family[index]);
-      member->walk([&](Operation *nested) {
-        if (auto path = nested->getAttrOfType<StringAttr>("referenced_path");
-            path && !path.getValue().empty())
-          referencedPaths.insert(path.getValue());
-        forEachCalleeCapture(nested, [&](StringRef capture) {
-          referencedPaths.insert(capture);
-        });
-        if (auto observerCaptures =
-                sim::get<sim::metadata::ObserverCaptures>(nested))
-          for (Attribute capture : observerCaptures)
-            referencedPaths.insert(cast<StringAttr>(capture).getValue());
-      });
+      member->walk([&](Operation *nested) { references.collect(nested); });
       for (Operation *derived :
            loweringInputs.getDerivedCovergroups(member.getSemanticType()))
         family.insert(derived);
@@ -1172,38 +1180,21 @@ UnitLowering::outlineForkBranch(
     // could accidentally make a later-region reread possible.
     if (expressionCaptureTrees.contains(nested))
       return;
-    StringRef path;
+    references.collect(nested);
     if (auto declaration =
-            dyn_cast<semantic::SVVariableDeclStatementOp>(nested)) {
-      path = declaration.getReferencedPath();
-      if (!path.empty())
-        branchDeclarations.insert(path);
-    } else if (auto named =
-                   dyn_cast<semantic::SVNamedValueExpressionOp>(nested)) {
-      path = named.getReferencedPath();
-      branchUsesThis |= sim::has<sim::metadata::ClassField>(named);
-    } else if (auto hierarchical =
-                   dyn_cast<semantic::SVHierarchicalValueExpressionOp>(nested))
-      path = hierarchical.getReferencedPath();
-    else if (auto member =
-                 dyn_cast<semantic::SVMemberAccessExpressionOp>(nested)) {
-      if (sim::has<sim::metadata::StaticClassProperty>(member))
-        path = member.getReferencedPath();
-    } else if (auto instance =
-                   dyn_cast<semantic::SVAssertionInstanceExpressionOp>(
-                       nested)) {
-      auto type = instance->getAttrOfType<TypeAttr>("semantic_type");
-      if (type && isa<semantic::SequenceType>(type.getValue()))
-        path = instance.getReferencedPath();
-    }
-    if (!path.empty())
-      referencedPaths.insert(path);
-    collectClockingPaths(nested, path, referencedPaths);
+            dyn_cast<semantic::SVVariableDeclStatementOp>(nested))
+      branchDeclarations.insert(declaration.getReferencedPath());
     if (nested->hasAttr(clockingVariableAttrName))
       collectNodeDriver(nested);
-    if (semantic::SVClockVarSymbolOp declaration =
-            getClockingOutputDeclaration(nested))
-      declaration->walk(collectNodeDriver);
+    // A drive also names the signals of its output expression.
+    if (auto declaration = getClockingOutputDeclaration(nested))
+      declaration->walk([&](Operation *expression) {
+        collectNodeDriver(expression);
+        if (auto path =
+                expression->getAttrOfType<StringAttr>("referenced_path");
+            path && !path.getValue().empty())
+          references.paths.insert(path.getValue());
+      });
     if (auto construct =
             dyn_cast<semantic::SVNewCovergroupExpressionOp>(nested))
       if (semantic::SVCovergroupTypeOp covergroup =
@@ -1218,25 +1209,9 @@ UnitLowering::outlineForkBranch(
           if (Operation *covergroup =
                   loweringInputs.getCovergroup(type.getValue()))
             collectCoveragePaths(covergroup);
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
-        call && sim::has<sim::metadata::ClassInstance>(call)) {
-      auto formals = sim::get<sim::metadata::CalleeFormals>(call);
-      bool superCall = sim::has<sim::metadata::ClassSuper>(call);
-      branchUsesThis |=
-          superCall || (formals && getChildren(call).size() == formals.size());
-    }
-    forEachCalleeCapture(
-        nested, [&](StringRef capture) { referencedPaths.insert(capture); });
-    if (auto observerCaptures =
-            sim::get<sim::metadata::ObserverCaptures>(nested))
-      for (Attribute capture : observerCaptures) {
-        StringRef path = cast<StringAttr>(capture).getValue();
-        referencedPaths.insert(path);
-        branchUsesThis |= thisBindingPaths.contains(path);
-      }
   });
   std::optional<unsigned> outlinedThisArgument;
-  if (branchUsesThis && thisObject) {
+  if (references.usesThis && thisObject) {
     outlinedThisArgument = inputs.size();
     inputs.push_back(thisObject.getType());
     captures.push_back(thisObject);
@@ -1244,7 +1219,7 @@ UnitLowering::outlineForkBranch(
     // Preserve the receiver's frozen path as an alias of the distinguished
     // `this` argument. Observer and callee capture inventories resolve by
     // path, while ordinary implicit member accesses use thisArgument.
-    for (const auto &entry : thisBindingPaths)
+    for (const auto &entry : references.thisPaths)
       if (capturedPaths.insert(entry.getKey()).second)
         bindings.push_back(sim::ArgumentBindingAttr::get(
             context, builder.getStringAttr(entry.getKey()),
@@ -1258,7 +1233,7 @@ UnitLowering::outlineForkBranch(
         continue;
       // Only pass bindings actually referenced by the branch or a direct
       // callee. This also excludes pattern variables from unrelated matches.
-      if (!referencedPaths.contains(path))
+      if (!references.paths.contains(path))
         continue;
       // An automatic declaration nested in this branch belongs to the child
       // process activation. Preserve its frozen type and lifetime contract so
@@ -1298,8 +1273,8 @@ UnitLowering::outlineForkBranch(
   // Foreach iterators and other lexical SSA bindings have no frozen function
   // binding entry. Capture any such path referenced by the branch explicitly.
   SmallVector<StringRef> lexicalPaths;
-  lexicalPaths.reserve(referencedPaths.size());
-  for (const auto &entry : referencedPaths)
+  lexicalPaths.reserve(references.paths.size());
+  for (const auto &entry : references.paths)
     if (!capturedPaths.contains(entry.getKey()))
       lexicalPaths.push_back(entry.getKey());
   llvm::sort(lexicalPaths);

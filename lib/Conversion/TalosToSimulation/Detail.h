@@ -249,6 +249,38 @@ inline constexpr ::mlir::StringLiteral builtinBaseFieldAttrName =
 inline std::string getClockingSamplePath(::llvm::StringRef clockVariable) {
   return (clockVariable + ".$sampled").str();
 }
+
+/// The storage named by a semantic node, shared by preparation and the
+/// helpers that inherit part of the containing unit's bindings.
+struct BindingReference {
+  ::llvm::StringRef path;
+  ::mlir::SymbolRefAttr symbol;
+};
+std::optional<BindingReference> getBindingReference(::mlir::Operation *node);
+
+/// A clockvar can also name its source, clock and published sample (14.13).
+struct ClockingVariablePaths {
+  ::mlir::StringAttr source, event, rawEvent;
+  std::string sample;
+};
+ClockingVariablePaths getClockingVariablePaths(::mlir::Operation *node);
+
+/// Freeze the boundary between arming the event and observing changes before
+/// cloning the primary into either unit (IEEE 1800-2023 14.15).
+void prepareClockingIndices(::mlir::Operation *primary);
+
+/// The nonconstant reads of an event observer lie under root.
+/// For a clocking input slice the wait supplies the dynamic indices in
+/// selection order, leaving only the input to observe (14.15).
+struct ObserverReads {
+  ::mlir::Operation *root;
+  ::mlir::SmallVector<::mlir::Operation *> indices;
+};
+ObserverReads getObserverReads(::mlir::Operation *expression);
+inline constexpr ::llvm::StringLiteral clockingIndexPrefix = "$clocking_index.";
+inline std::string getClockingIndexPath(unsigned ordinal) {
+  return (clockingIndexPrefix + ::llvm::Twine(ordinal)).str();
+}
 /// Name, within its interface, of that storage for an input `clockVariable` of
 /// the clocking block `block`, by which a virtual interface handle finds it in
 /// the instance it selects (25.9).

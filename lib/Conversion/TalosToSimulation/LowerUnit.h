@@ -46,9 +46,18 @@ lowerStringLiteralValue(::mlir::OpBuilder &builder,
                         ::mlir::Operation *operation, ::mlir::Type type,
                         ::mlir::Location location);
 
-void collectClockingCapturePaths(::mlir::Operation *nested,
-                                 ::llvm::StringRef path,
-                                 ::llvm::StringSet<> &referencedPaths);
+/// A node of an outlined body can use storage directly, through a call or
+/// through an observer. In particular, the body itself evaluates the indices
+/// of a clocking input when it arms an event (IEEE 1800-2023 14.15).
+struct OutlineBindings {
+  ::llvm::StringSet<> paths;
+  ::llvm::StringSet<> thisPaths;
+  bool usesThis = false;
+
+  OutlineBindings() = default;
+  OutlineBindings(sim::SimFuncOp parent, ::mlir::Value receiver);
+  void collect(::mlir::Operation *node);
+};
 
 /// Names the `file.epoch` at which an $fstrobe or $fmonitor was called in the
 /// process that displays for it.
@@ -393,11 +402,6 @@ private:
   /// expression rather than one signal, or null.
   semantic::SVClockVarSymbolOp
   getClockingOutputDeclaration(::mlir::Operation *clockingVariable);
-  /// Add to `referencedPaths` what `nested`, a node of a body to outline, names
-  /// through a clocking block: see collectClockingCapturePaths. A drive also
-  /// names the signals of its output expression.
-  void collectClockingPaths(::mlir::Operation *nested, ::llvm::StringRef path,
-                            ::llvm::StringSet<> &referencedPaths);
   ::mlir::LogicalResult lowerStaticClockingOutputAssignment(
       ::mlir::Operation *clockingVariable, ::mlir::Operation *destination,
       ::mlir::Value value, ::mlir::Location location,
@@ -1232,6 +1236,14 @@ private:
   ::mlir::LogicalResult lowerWait(semantic::SVWaitStatementOp op);
   ::mlir::LogicalResult
   lowerEventTrigger(semantic::SVEventTriggerStatementOp op);
+  /// Share the indices evaluated at @ between the initial read and the
+  /// observer binding of one event primary (IEEE 1800-2023 14.15).
+  struct ClockingIndices {
+    UnitLowering &unit;
+    ::mlir::SmallVector<::mlir::Operation *> captured;
+    ::mlir::LogicalResult capture(::mlir::Operation *expression);
+    ~ClockingIndices();
+  };
   /// Whether the observer of `expression` tells that its value differs from a
   /// given one, instead of its value.
   static bool observesDifference(::mlir::Operation *expression);

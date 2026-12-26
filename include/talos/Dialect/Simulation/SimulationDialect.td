@@ -616,6 +616,9 @@ def TalosSimulationDialect : Dialect {
     // It runs before the others of its region, so that a clocking event at that
     // edge finds the sample (IEEE 1800-2023 14.13).
     "::mlir::UnitAttr":$clocking_edge_sampler,
+    // The code arming the event evaluates this subtree once and supplies
+    // its result to the observer (IEEE 1800-2023 14.15).
+    "::mlir::UnitAttr":$clocking_index,
     "::mlir::StringAttr":$nba_event_hierarchy,
     "::mlir::FlatSymbolRefAttr":$observer,
     "::mlir::ArrayAttr":$observer_captures,

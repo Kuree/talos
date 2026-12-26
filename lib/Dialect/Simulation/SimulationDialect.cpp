@@ -952,7 +952,7 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::InitializeTypeOptionOwner, metadata::IsTask, metadata::Lowered,
       metadata::NbaEventAction, metadata::ClockingEdgeSampler,
       metadata::NbaEventCodeUnitId, metadata::NbaEventHierarchy,
-      metadata::Observer, metadata::ObserverCaptures,
+      metadata::ClockingIndex, metadata::Observer, metadata::ObserverCaptures,
       metadata::ObserverCoercedType, metadata::ObserverDependencies,
       metadata::ObserverReadsOnly, metadata::ObserverResult,
       metadata::Placeholder, metadata::PreparedInitializer,

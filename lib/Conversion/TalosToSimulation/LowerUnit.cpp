@@ -3356,17 +3356,33 @@ FailureOr<Value> UnitLowering::bindObserver(
     FailureOr<Value> value = resolve(path);
     if (failed(value))
       return failure();
-    // A fork branch holds a foreach iterator, of any key type, as a value
-    // (12.7.3); the observer reads it through a cell of the branch's own.
     auto inputs = callable ? callable->type.getInputs() : ArrayRef<Type>{};
     auto cell = index + 1 < inputs.size()
                     ? dyn_cast<sim::RefType>(inputs[index + 1])
                     : sim::RefType{};
     if (cell && cell.getElementType() == (*value).getType()) {
+      // Each activation can suspend at this @ only once at a time (14.15).
+      // Reuse its index cell on re-entry. A disable can bypass every
+      // release in a named block while the activation continues (9.6.2).
+      StringRef key = cast<StringAttr>(path).getValue();
+      if (key.starts_with(clockingIndexPrefix)) {
+        OpBuilder entry = OpBuilder::atBlockBegin(&function.getBody().front());
+        Value initial =
+            createDefaultValue(entry, location, cell.getElementType());
+        if (!initial)
+          return emitError(location) << "cannot initialize clocking index cell",
+                 failure();
+        Value storage =
+            sim::SimRefAllocOp::create(entry, location, cell, initial);
+        sim::SimRefStoreOp::create(builder, location, *value, storage);
+        captures.push_back(storage);
+        continue;
+      }
+      // A fork branch holds a foreach iterator, of any key type, as a value
+      // (12.7.3); the observer reads it through a cell of the branch's own.
       // The branch read the event's triggered state from the value, which
       // records no watch; the observer wakes when the event is triggered.
       auto readsTriggered = [&] {
-        auto key = dyn_cast<StringAttr>(path);
         WalkResult walked = expression->walk([&](semantic::SVCallExpressionOp
                                                      call) {
           SmallVector<Operation *> operands = getChildren(call);
@@ -3398,7 +3414,7 @@ FailureOr<Value> UnitLowering::bindObserver(
               dyn_cast_or_null<semantic::SVNamedValueExpressionOp>(operand);
           return call.getIsSystemCall() &&
                          call.getCalleeName() == "triggered" && named &&
-                         key && named.getReferencedPath() == key.getValue()
+                         named.getReferencedPath() == key
                      ? WalkResult::interrupt()
                      : WalkResult::advance();
         });
@@ -3432,7 +3448,8 @@ FailureOr<Value> UnitLowering::bindObserver(
   // selected one changes; it also runs when the interface handle changes. So
   // does a subroutine the expression calls (9.4.2).
   if (includeStaticDependencies) {
-    WalkResult walked = expression->walk([&](Operation *nested) {
+    Operation *root = getObserverReads(expression).root;
+    WalkResult walked = root->walk([&](Operation *nested) {
       if (isa<semantic::SVCallExpressionOp>(nested)) {
         if (auto keys =
                 sim::get<sim::metadata::CalleeVirtualInterfaceReads>(nested))
@@ -8466,6 +8483,25 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
           sim::SimRefStoreOp::create(builder, function.getLoc(),
                                      entry.getValue().current, snapshot);
       }
+    }
+    // The process that armed this observer evaluated each dynamic index
+    // once. Subsequent samples use those same values (IEEE 1800-2023 14.15).
+    auto reads = getObserverReads(roots.front());
+    for (auto [ordinal, index] : llvm::enumerate(reads.indices)) {
+      Value value = values.lookup(getClockingIndexPath(ordinal));
+      Location loc = getSemanticLocation(index);
+      if (!value)
+        return emitError(loc) << "clocking input index has no capture";
+      if (auto cell = dyn_cast<sim::RefType>(value.getType()))
+        value = sim::SimRefLoadOp::create(builder, loc, cell.getElementType(),
+                                          value);
+      else if (auto box = dyn_cast<sim::DynamicArrayType>(value.getType())) {
+        Value zero = arith::ConstantIntOp::create(builder, loc, 0, 64);
+        value = sim::SimContainerReadOp::create(builder, loc,
+                                                box.getElementType(), value,
+                                                zero);
+      }
+      expressionCaptures[index] = value;
     }
     // IEEE 1800-2023 9.4.2: an event expression or wait condition depends on
     // the managed values it reads now. Record them as the waiting process

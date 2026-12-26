@@ -1158,9 +1158,10 @@ UnitLowering::lowerNewCovergroup(semantic::SVNewCovergroupExpressionOp op,
       // (IEEE 1800-2023 19.5.4, 19.5.7).
       auto role = cov::get<cov::FunctionalExpressionRole>(expression);
       auto scalarType = dyn_cast<IntegerType>((*scalar).getType());
+      // An outlined fork branch has no enclosing module yet.
       if (scalarType && role && !toleranceRange &&
           native::has<native::TwoState>(
-              function->getParentOfType<ModuleOp>()) &&
+              designOp->getParentOfType<ModuleOp>()) &&
           llvm::is_contained(
               {static_cast<uint64_t>(
                    coverage::FunctionalExpressionRole::ValueAtomSingleton),
@@ -1637,19 +1638,9 @@ LogicalResult UnitLowering::deferCovergroupClockingSampler(
   const unsigned fixedArguments = classOwner ? 3 : 2;
   SmallVector<Attribute> bindings;
   SmallVector<Value> captures;
-  llvm::StringSet<> referencedPaths;
+  OutlineBindings references;
+  covergroup->walk([&](Operation *nested) { references.collect(nested); });
   llvm::StringSet<> primaryDependencyPaths;
-  covergroup->walk([&](Operation *nested) {
-    if (auto path = nested->getAttrOfType<StringAttr>("referenced_path");
-        path && !path.getValue().empty())
-      referencedPaths.insert(path.getValue());
-    forEachCalleeCapture(
-        nested, [&](StringRef capture) { referencedPaths.insert(capture); });
-    if (auto observerCaptures =
-            sim::get<sim::metadata::ObserverCaptures>(nested))
-      for (Attribute capture : observerCaptures)
-        referencedPaths.insert(cast<StringAttr>(capture).getValue());
-  });
   for (Operation *child : getChildren(covergroup)) {
     SmallVector<Operation *> controls;
     if (isa<semantic::SVSignalEventControlOp>(child))
@@ -1668,7 +1659,7 @@ LogicalResult UnitLowering::deferCovergroupClockingSampler(
         for (Attribute dependency : dependencies)
           primaryDependencyPaths.insert(
               cast<StringAttr>(dependency).getValue());
-      primary->walk([&](Operation *nested) {
+      getObserverReads(primary).root->walk([&](Operation *nested) {
         if (auto path = nested->getAttrOfType<StringAttr>("referenced_path");
             path && !path.getValue().empty())
           primaryDependencyPaths.insert(path.getValue());
@@ -1707,7 +1698,7 @@ LogicalResult UnitLowering::deferCovergroupClockingSampler(
       for (auto alias : aliases->second)
         paths.push_back(getHierarchyName(alias).str());
     for (StringRef path : paths) {
-      if (!referencedPaths.contains(path) || !boundPaths.insert(path).second)
+      if (!references.paths.contains(path) || !boundPaths.insert(path).second)
         continue;
       Value value = lvalues.lookup(path);
       if (!value)
@@ -1737,7 +1728,7 @@ LogicalResult UnitLowering::deferCovergroupClockingSampler(
   if (ArrayAttr parentBindings = sim::get<sim::metadata::Bindings>(function))
     for (Attribute binding : parentBindings) {
       StringRef path = sim::getUnitBindingPath(binding);
-      if (path.empty() || !referencedPaths.contains(path) ||
+      if (path.empty() || !references.paths.contains(path) ||
           boundPaths.contains(path))
         continue;
       if (isa<sim::DescriptorBindingAttr, sim::ConstantBindingAttr>(binding)) {
@@ -2067,6 +2058,9 @@ LogicalResult materializeCovergroupClockingSamplers(
     SmallVector<int32_t> conditionIndices;
     for (semantic::SVSignalEventControlOp event : events) {
       SmallVector<Operation *> children = getChildren(event);
+      UnitLowering::ClockingIndices indices{nested, {}};
+      if (failed(indices.capture(children.front())))
+        return failure();
       llvm::SetVector<Value> evaluatedDependencies;
       llvm::SetVector<Value> *savedDependencies = nested.observedDependencies;
       nested.observedDependencies = &evaluatedDependencies;

@@ -4617,19 +4617,6 @@ UnitLowering::getClockingOutputDeclaration(Operation *clockingVariable) {
       designOp->getParentOfType<ModuleOp>(), reference);
 }
 
-void UnitLowering::collectClockingPaths(Operation *nested, StringRef path,
-                                        llvm::StringSet<> &referencedPaths) {
-  collectClockingCapturePaths(nested, path, referencedPaths);
-  if (semantic::SVClockVarSymbolOp declaration =
-          getClockingOutputDeclaration(nested))
-    declaration->walk([&](Operation *expression) {
-      if (auto signal =
-              expression->getAttrOfType<StringAttr>("referenced_path");
-          signal && !signal.getValue().empty())
-        referencedPaths.insert(signal.getValue());
-    });
-}
-
 LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
     Operation *clockingVariable, Operation *destination, Value value,
     Location location, semantic::SVCycleDelayControlOp cycleDelay) {
@@ -7138,58 +7125,16 @@ LogicalResult UnitLowering::emitDetachedAction(
   // descriptors and constants need no spawn ABI slot; lexical values and
   // automatic references do.
   Operation *eventTree = repeated ? controlChildren[1] : control;
-  llvm::StringSet<> referencedPaths;
-  bool eventUsesThis = false;
-  ArrayAttr parentBindings = sim::get<sim::metadata::Bindings>(function);
-  llvm::StringSet<> thisBindingPaths;
-  if (parentBindings && thisObject)
-    for (Attribute attribute : parentBindings) {
-      auto argument = dyn_cast<sim::ArgumentBindingAttr>(attribute);
-      if (argument && argument.getArgument() < function.getNumArguments() &&
-          function.getArgument(argument.getArgument()) == thisObject)
-        thisBindingPaths.insert(argument.getPath().getValue());
-    }
-  eventTree->walk([&](Operation *nested) {
-    StringRef path;
-    if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(nested)) {
-      path = named.getReferencedPath();
-      eventUsesThis |= sim::has<sim::metadata::ClassField>(named);
-    } else if (auto hierarchical =
-                   dyn_cast<semantic::SVHierarchicalValueExpressionOp>(nested))
-      path = hierarchical.getReferencedPath();
-    else if (auto member =
-                 dyn_cast<semantic::SVMemberAccessExpressionOp>(nested)) {
-      if (sim::has<sim::metadata::StaticClassProperty>(member))
-        path = member.getReferencedPath();
-      eventUsesThis |= sim::has<sim::metadata::ClassField>(member);
-    }
-    if (!path.empty())
-      referencedPaths.insert(path);
-    collectClockingCapturePaths(nested, path, referencedPaths);
-    if (auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
-        call && sim::has<sim::metadata::ClassInstance>(call)) {
-      auto formals = sim::get<sim::metadata::CalleeFormals>(call);
-      bool superCall = sim::has<sim::metadata::ClassSuper>(call);
-      eventUsesThis |=
-          superCall || (formals && getChildren(call).size() == formals.size());
-    }
-    forEachCalleeCapture(
-        nested, [&](StringRef capture) { referencedPaths.insert(capture); });
-    if (auto observerCaptures =
-            sim::get<sim::metadata::ObserverCaptures>(nested))
-      for (Attribute capture : observerCaptures) {
-        StringRef path = cast<StringAttr>(capture).getValue();
-        referencedPaths.insert(path);
-        eventUsesThis |= thisBindingPaths.contains(path);
-      }
-  });
+  OutlineBindings references(function, thisObject);
+  eventTree->walk([&](Operation *nested) { references.collect(nested); });
 
+  ArrayAttr parentBindings = sim::get<sim::metadata::Bindings>(function);
   llvm::StringSet<> capturedPaths;
   std::optional<unsigned> outlinedThisArgument;
-  if (eventUsesThis && thisObject) {
+  if (references.usesThis && thisObject) {
     outlinedThisArgument = appendCapture(thisObject, sim::CaptureKind::Formal,
                                          /*retainReference=*/false);
-    for (const auto &entry : thisBindingPaths)
+    for (const auto &entry : references.thisPaths)
       if (capturedPaths.insert(entry.getKey()).second)
         bindings.push_back(sim::ArgumentBindingAttr::get(
             context, builder.getStringAttr(entry.getKey()),
@@ -7214,7 +7159,7 @@ LogicalResult UnitLowering::emitDetachedAction(
   if (parentBindings)
     for (Attribute attribute : parentBindings) {
       StringRef path = sim::getUnitBindingPath(attribute);
-      if (path.empty() || !referencedPaths.contains(path))
+      if (path.empty() || !references.paths.contains(path))
         continue;
       if (isa<sim::ConstantBindingAttr, sim::DescriptorBindingAttr>(
               attribute)) {
@@ -7225,7 +7170,7 @@ LogicalResult UnitLowering::emitDetachedAction(
       addPathCapture(path);
     }
   SmallVector<StringRef> lexicalPaths;
-  for (const auto &entry : referencedPaths)
+  for (const auto &entry : references.paths)
     if (!capturedPaths.contains(entry.getKey()))
       lexicalPaths.push_back(entry.getKey());
   llvm::sort(lexicalPaths);

@@ -706,6 +706,7 @@ using NbaEventCodeUnitId = TalosSimulationDialect::NbaEventCodeUnitIdAttrHelper;
 using NbaEventAction = TalosSimulationDialect::NbaEventActionAttrHelper;
 using ClockingEdgeSampler =
     TalosSimulationDialect::ClockingEdgeSamplerAttrHelper;
+using ClockingIndex = TalosSimulationDialect::ClockingIndexAttrHelper;
 using NbaEventHierarchy = TalosSimulationDialect::NbaEventHierarchyAttrHelper;
 using Observer = TalosSimulationDialect::ObserverAttrHelper;
 using ObserverCaptures = TalosSimulationDialect::ObserverCapturesAttrHelper;

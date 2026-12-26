@@ -1064,6 +1064,46 @@ std::optional<bool> foldConstantTruth(Value value) {
   return !integer.getValue().isZero();
 }
 
+std::optional<BindingReference> getBindingReference(Operation *node) {
+  if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(node))
+    return BindingReference{named.getReferencedPath(),
+                            named.getReferencedSymbol()};
+  if (auto hierarchical =
+          dyn_cast<semantic::SVHierarchicalValueExpressionOp>(node))
+    return BindingReference{hierarchical.getReferencedPath(),
+                            hierarchical.getReferencedSymbol()};
+  if (auto declaration = dyn_cast<semantic::SVVariableDeclStatementOp>(node))
+    return BindingReference{declaration.getReferencedPath(),
+                            declaration.getReferencedSymbol()};
+  if (auto pattern = dyn_cast<semantic::SVVariablePatternOp>(node))
+    return BindingReference{pattern.getReferencedPath(),
+                            pattern.getReferencedSymbol()};
+  if (auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(node);
+      member && sim::has<sim::metadata::StaticClassProperty>(member))
+    return BindingReference{member.getReferencedPath(),
+                            member.getReferencedSymbol()};
+  if (auto instance = dyn_cast<semantic::SVAssertionInstanceExpressionOp>(node);
+      instance && isa<semantic::SequenceType>(instance.getSemanticType()))
+    return BindingReference{instance.getReferencedPath(),
+                            instance.getReferencedSymbol()};
+  if (node->hasAttr(clockingBlockEventAttrName)) {
+    auto path = node->getAttrOfType<StringAttr>(clockingEventPathAttrName);
+    auto symbol =
+        node->getAttrOfType<SymbolRefAttr>(clockingEventSymbolAttrName);
+    if (path && symbol)
+      return BindingReference{path, symbol};
+  }
+  return std::nullopt;
+}
+
+ClockingVariablePaths getClockingVariablePaths(Operation *node) {
+  auto path = node->getAttrOfType<StringAttr>("referenced_path");
+  return {node->getAttrOfType<StringAttr>(clockingSourcePathAttrName),
+          node->getAttrOfType<StringAttr>(clockingEventPathAttrName),
+          node->getAttrOfType<StringAttr>(clockingEventRawPathAttrName),
+          path ? getClockingSamplePath(path) : std::string{}};
+}
+
 /// A procedural event can subscribe to a fixed select, even if the runtime
 /// value of its constant index is folded later. The two-state importer keeps
 /// Slang's four-state value for elaboration uses only. Prove invariance from
@@ -1081,6 +1121,50 @@ static bool isInvariantSelectIndex(Operation *index) {
     return false;
   auto children = getChildren(index);
   return !children.empty() && llvm::all_of(children, isInvariantSelectIndex);
+}
+
+static ObserverReads getClockingSlice(Operation *expression) {
+  // IEEE 1800-2023 14.15 applies to selects of the sampled value. Stop at
+  // the clockvar itself, before the receiver of a virtual interface access
+  // or the source expression of an input.
+  SmallVector<Operation *> indices;
+  Operation *base = expression;
+  while (!base->hasAttr(clockingVariableAttrName) &&
+         !base->hasAttr("virtual_interface_clocking")) {
+    auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(base);
+    bool element = isa<semantic::SVElementSelectExpressionOp>(base);
+    if (!range && !element && !isa<semantic::SVMemberAccessExpressionOp>(base))
+      return {expression, {}};
+    SmallVector<Operation *> children = getChildren(base);
+    if (children.empty())
+      return {expression, {}};
+    // Only the base of an indexed part select can be dynamic (11.5.1).
+    bool indexed = range && range.getSelectionKind() !=
+                                semantic::SVRangeSelectionKind::Simple;
+    if ((element || indexed) && children.size() >= 2)
+      indices.push_back(children[1]);
+    base = children.front();
+  }
+  std::reverse(indices.begin(), indices.end());
+  return {base, std::move(indices)};
+}
+
+void prepareClockingIndices(Operation *primary) {
+  // Copying parameter values into a code unit can expose more constants,
+  // particularly in two-state mode. Both copies must use the same ABI.
+  for (Operation *index : getClockingSlice(primary).indices)
+    if (!isInvariantSelectIndex(index))
+      sim::mark<sim::metadata::ClockingIndex>(index);
+}
+
+ObserverReads getObserverReads(Operation *expression) {
+  auto reads = getClockingSlice(expression);
+  llvm::erase_if(reads.indices, [](Operation *index) {
+    return !sim::has<sim::metadata::ClockingIndex>(index);
+  });
+  if (reads.indices.empty())
+    reads.root = expression;
+  return reads;
 }
 
 bool isIncrementOrDecrement(semantic::SVUnaryOperator kind) {

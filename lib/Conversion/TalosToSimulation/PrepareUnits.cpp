@@ -1528,6 +1528,9 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     sim::set<sim::metadata::ObserverResult>(
         candidate.expression,
         builder.getI32IntegerAttr(static_cast<uint32_t>(candidate.result)));
+    if (candidate.label == "primary" ||
+        candidate.label == "coverage_event_primary")
+      prepareClockingIndices(candidate.expression);
     if (candidate.label == "override_rhs")
       ::talos::schedule::set<::talos::schedule::Field::OverrideEvaluator>(
           candidate.expression, builder.getUnitAttr());
