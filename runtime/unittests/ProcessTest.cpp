@@ -12996,6 +12996,14 @@ TEST(RuntimeInternals, WritableNBADirectCommitRequiresCleanLockedBoundary) {
     context->activeComputedObserverWaiterCount = 1;
     EXPECT_EQ(talos_rt_v1_static_nba_direct_commit_guard(context), 0u);
     context->activeComputedObserverWaiterCount = 0;
+    // The runtime has to note the clocking events (IEEE 1800-2023 14.11). A
+    // plan that shares the calendar commits their clocks through it anyway.
+    context->clockingEventOnNBARoot = true;
+    EXPECT_EQ(talos_rt_v1_static_nba_direct_commit_guard(context), 0u);
+    plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+    EXPECT_FALSE(generatedCommitsHideClockingEvents(context));
+    plan.flags &= ~TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+    context->clockingEventOnNBARoot = false;
     fast = 0;
     EXPECT_EQ(talos_rt_v1_static_nba_direct_commit_guard(context), 0u);
     fast = 1;

@@ -217,14 +217,19 @@ void deriveGeneratedIngress(talos_rt_context *context) {
     context->nativeScheduleClockIngressPending = true;
 }
 
+bool generatedCommitsHideClockingEvents(const talos_rt_context *context) {
+  return context->clockingEventOnNBARoot &&
+         !(context->nativeSchedulePlan->flags &
+           TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL);
+}
+
 bool coordinatorMayRun(const talos_rt_context *context) {
   return !context->nativeScheduleDeoptimized &&
          context->runtimeStepTime != context->schedulerTime &&
          ((context->nativeSchedulePlan->flags &
            TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) ||
-          // A coordinator with its own calendar publishes no NBA, so that the
-          // runtime would miss a clocking event (IEEE 1800-2023 14.11).
-          (!context->clockingEventOnNBARoot && canUseStaticAOTFanout(context)));
+          (!generatedCommitsHideClockingEvents(context) &&
+           canUseStaticAOTFanout(context)));
 }
 
 /// The waits that each ready bit stands for. A bit without a row of the fanout

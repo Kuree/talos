@@ -1,5 +1,7 @@
 // RUN: talos -O0 --vpi=full %s -o %t && %t | FileCheck %s
 // RUN: talos -O3 --vpi=full %s -o %t && %t | FileCheck %s
+// RUN: talos -O0 --vpi=off %s -o %t && %t | FileCheck %s
+// RUN: talos -O3 --vpi=off %s -o %t && %t | FileCheck %s
 
 // In each time step q changes, and changes again after the Observed region: the
 // clocking block event has occurred and another one is pending. `##0` does not

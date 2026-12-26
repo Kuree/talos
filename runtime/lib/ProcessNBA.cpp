@@ -6614,6 +6614,7 @@ talos_rt_v1_static_nba_direct_commit_guard(talos_rt_context *context) {
   return (plan->flags & (TALOS_RT_NATIVE_SCHEDULE_CLEAN_SUPERSTEP |
                          TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND)) != 0 &&
          canUseStaticAOTFanout(context) &&
+         !generatedCommitsHideClockingEvents(context) &&
          !context->nativeScheduleExternalWritePending &&
          !context->nativeScheduleDirtyRootsPresent &&
          // A runtime capture can consume an earlier generated shadow, then

@@ -1175,7 +1175,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     }
     // A coordinator with its own calendar commits the NBAs without telling the
     // runtime, which has to see each clocking event for a later `##0` or drive
-    // (IEEE 1800-2023 14.10, 14.11, 14.16).
+    // (IEEE 1800-2023 14.10, 14.11, 14.16). Where the plan cannot share its
+    // calendar, the runtime does not run the coordinator while it tracks such
+    // an event, but executes those time steps itself.
     if (canShare && !runtimeCalendar &&
         llvm::any_of(staticFanoutPlan.clockingEventStates, [&](uint32_t state) {
           return stateLayout->nbaHandles.contains(state);

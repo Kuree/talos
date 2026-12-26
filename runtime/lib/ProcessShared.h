@@ -537,6 +537,11 @@ uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
 //===----------------------------------------------------------------------===//
 
 bool canUseStaticAOTFanout(const talos_rt_context *context);
+/// Whether an NBA that generated code commits may be a clocking event that the
+/// runtime has to note (IEEE 1800-2023 14.11). A plan that shares the calendar
+/// commits the clock of a clocking block through the runtime; any other
+/// publishes no NBA.
+bool generatedCommitsHideClockingEvents(const talos_rt_context *context);
 bool generatedActivePending(const talos_rt_context *context);
 /// Whether the generated coordinator may run now. If not, no ready bit may be
 /// left when the runtime selects, promotes or commits (IEEE 1800-2023 4.5).
