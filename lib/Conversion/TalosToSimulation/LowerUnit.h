@@ -1727,8 +1727,9 @@ private:
   // itself, not a clocking block's event (IEEE 1800-2023 14.10).
   bool isWokenByClockingEventOnly(::mlir::Block *block, ::mlir::Value clock,
                                   sim::EdgeKind edge) const;
-  // The descriptors and packed width under which the runtime tracks a clock
-  // from time zero (IEEE 1800-2023 14.10, 14.16).
+  // The descriptors and width under which the runtime tracks a clock from time
+  // zero (IEEE 1800-2023 14.10, 14.16): one bit for an edge, which only the
+  // least significant bit has (9.4.2), and otherwise the packed width.
   struct TrackedClock {
     ::llvm::SmallVector<int64_t> descriptors;
     unsigned width;
@@ -1736,12 +1737,14 @@ private:
   // Those of `clock`, the clock of a static clocking event named by `path`, or
   // nullopt when the runtime cannot track it.
   std::optional<TrackedClock> getTrackedClock(::mlir::Value clock,
+                                              sim::EdgeKind edge,
                                               ::mlir::StringAttr path) const;
   // Those of `clock`, the clock that `access` names through `interface`: it is
   // the clock member of whichever instance the handle selects, so each one is
   // tracked.
   std::optional<TrackedClock>
-  getTrackedVirtualClock(::mlir::Value clock, ::mlir::Operation *access,
+  getTrackedVirtualClock(::mlir::Value clock, sim::EdgeKind edge,
+                         ::mlir::Operation *access,
                          sim::VirtualInterfaceType interface);
   /// Declare an observer of `captures` that the caller gives a body.
   sim::SimFuncOp

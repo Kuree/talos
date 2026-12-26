@@ -59,8 +59,9 @@ sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
                                        : sim::EventRegion::Reactive);
 }
 
-/// The packed width of the variable or net `clock`.
-static std::optional<unsigned> getClockWidth(Value clock) {
+/// The number of low bits of the variable or net `clock` that `edge` watches:
+/// an edge is one of the least significant bit (IEEE 1800-2023 9.4.2).
+static std::optional<unsigned> getClockWidth(Value clock, sim::EdgeKind edge) {
   Type element;
   if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
     element = reference.getElementType();
@@ -68,14 +69,17 @@ static std::optional<unsigned> getClockWidth(Value clock) {
     element = net.getElementType();
   std::optional<unsigned> width =
       element ? sim::getPackedWidth(element) : std::nullopt;
-  return width && *width != 0 ? width : std::nullopt;
+  if (!width || *width == 0)
+    return std::nullopt;
+  return edge == sim::EdgeKind::Change ? *width : 1;
 }
 
 std::optional<UnitLowering::TrackedClock>
-UnitLowering::getTrackedClock(Value clock, StringAttr path) const {
+UnitLowering::getTrackedClock(Value clock, sim::EdgeKind edge,
+                              StringAttr path) const {
   if (!clock || !path)
     return std::nullopt;
-  std::optional<unsigned> width = getClockWidth(clock);
+  std::optional<unsigned> width = getClockWidth(clock, edge);
   auto descriptor = descriptorIDs.find(path.getValue());
   if (!width || descriptor == descriptorIDs.end())
     return std::nullopt;
@@ -83,11 +87,12 @@ UnitLowering::getTrackedClock(Value clock, StringAttr path) const {
 }
 
 std::optional<UnitLowering::TrackedClock>
-UnitLowering::getTrackedVirtualClock(Value clock, Operation *access,
+UnitLowering::getTrackedVirtualClock(Value clock, sim::EdgeKind edge,
+                                     Operation *access,
                                      sim::VirtualInterfaceType interface) {
   auto member =
       access->getAttrOfType<StringAttr>("virtual_interface_clock_member");
-  std::optional<unsigned> width = getClockWidth(clock);
+  std::optional<unsigned> width = getClockWidth(clock, edge);
   if (!interface || !member || !width)
     return std::nullopt;
   ensureVirtualInterfaceInventory();
@@ -1259,10 +1264,10 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         isWokenByClockingEventOnly(current, *handle, edge);
     auto trackBlockClock = [&] {
       return virtualInterface
-                 ? getTrackedVirtualClock(*handle, children.front(),
+                 ? getTrackedVirtualClock(*handle, edge, children.front(),
                                           dyn_cast<sim::VirtualInterfaceType>(
                                               virtualInterface.getType()))
-                 : getTrackedClock(*handle,
+                 : getTrackedClock(*handle, edge,
                                    children.front()->getAttrOfType<StringAttr>(
                                        clockingEventPathAttrName));
     };
@@ -1593,9 +1598,9 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     if (!member.atBlockEvent)
       continue;
     std::optional<TrackedClock> tracked =
-        virtualBlock
-            ? getTrackedVirtualClock(*handle, watched, interface)
-            : getTrackedClock(*handle, watched->getAttrOfType<StringAttr>(
+        virtualBlock ? getTrackedVirtualClock(*handle, edge, watched, interface)
+                     : getTrackedClock(*handle, edge,
+                                       watched->getAttrOfType<StringAttr>(
                                            clockingEventPathAttrName));
     if (tracked) {
       Value occurred = sim::SimClockingBlockEventPendingOp::create(
@@ -2127,7 +2132,7 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
                    function.getHomeRegion() == sim::EventRegion::Active &&
                    isWokenByClockingEventOnly(current, *clock, clockingEdge);
   std::optional<TrackedClock> trackedClock =
-      hasIff ? std::nullopt : getTrackedClock(*clock, clockPath);
+      hasIff ? std::nullopt : getTrackedClock(*clock, clockingEdge, clockPath);
   // The monitor of a clocking event with iff or an event list triggers the
   // clocking block event itself, in the Observed region (14.10), so that
   // event has occurred in this time step when it has been triggered.

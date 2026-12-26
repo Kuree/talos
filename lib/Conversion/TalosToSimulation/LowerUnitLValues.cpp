@@ -4900,9 +4900,12 @@ LogicalResult UnitLowering::emitClockingOutputDrive(
                              : sim::VirtualInterfaceType{};
     std::optional<TrackedClock> tracked =
         virtualInterface
-            ? getTrackedVirtualClock(clock, destination, interfaceType)
-            : getTrackedClock(clock, destination->getAttrOfType<StringAttr>(
-                                         clockingEventPathAttrName));
+            ? getTrackedVirtualClock(clock,
+                                     static_cast<sim::EdgeKind>(baseSignalEdge),
+                                     destination, interfaceType)
+            : getTrackedClock(clock, static_cast<sim::EdgeKind>(baseSignalEdge),
+                              destination->getAttrOfType<StringAttr>(
+                                  clockingEventPathAttrName));
     if (tracked) {
       trackedClockWidth = tracked->width;
       trackedClockDescriptors = std::move(tracked->descriptors);
