@@ -470,6 +470,9 @@ std::optional<bool> foldConstantTruth(::mlir::Value value);
 /// directly, without a computed observer.
 bool isAddressableExpression(::mlir::Operation *operation);
 bool isIncrementOrDecrement(semantic::SVUnaryOperator kind);
+/// Whether an expression is a const cast, whose sampled value is the current
+/// value of its operand (IEEE 1800-2023 16.5.1).
+bool isConstCast(::mlir::Operation *expression);
 
 /// Return the expression whose LSB is sampled for a frozen Clause 31.7
 /// predicate. Implicit context conversions are semantic scaffolding rather

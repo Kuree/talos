@@ -1090,6 +1090,11 @@ bool isIncrementOrDecrement(semantic::SVUnaryOperator kind) {
          kind == semantic::SVUnaryOperator::Postdecrement;
 }
 
+bool isConstCast(Operation *expression) {
+  auto constant = expression->getAttrOfType<BoolAttr>("is_const_cast");
+  return constant && constant.getValue();
+}
+
 bool isAddressableExpression(Operation *operation) {
   if (operation->hasAttr(clockingBlockEventAttrName))
     return operation->hasAttr(clockingEventPathAttrName);

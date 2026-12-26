@@ -5177,6 +5177,18 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
       for (const ActualSelector &selector : actualSelectors)
         if (selector.expression == op)
           return lowerActualSelector(selector);
+    // IEEE 1800-2023 16.5.1: the sampled value of a const cast, and its past
+    // value too, is the current value of its argument.
+    if (isConstCast(op) && (sampleAssertionValues || sampleAssertionDefaults ||
+                            clockedHistoryRead)) {
+      llvm::SaveAndRestore sampled(sampleAssertionValues, false);
+      llvm::SaveAndRestore defaults(sampleAssertionDefaults, false);
+      std::optional<ClockedHistoryRead> read =
+          std::exchange(clockedHistoryRead, std::nullopt);
+      FailureOr<Value> current = lowerExpression(op);
+      clockedHistoryRead = read;
+      return current;
+    }
     if (sampleAssertionValues && sim::get<sim::metadata::Observer>(op) &&
         readsDynamicContainerValue(op))
       return lowerSampledDynamicValue(op);
