@@ -1803,6 +1803,23 @@ struct ClockOccurrenceSubscription {
   uint64_t lastClockingOutputTime = 0;
   // context->observedRegionEpoch when that edge was recorded.
   uint64_t lastClockingOutputEpoch = 0;
+  // Whether the Observed region had passed for an earlier edge of that time.
+  bool clockingBlockEventOccurred = false;
+
+  /// Records a clocking event of a tracker (`waiterToken` 0) now.
+  void recordClockingOutput(uint64_t time, uint64_t epoch) {
+    clockingBlockEventOccurred = blockEventOccurred(time, epoch);
+    clockingOutputSeen = true;
+    lastClockingOutputTime = time;
+    lastClockingOutputEpoch = epoch;
+  }
+  /// Whether a clocking block event of this tracker has occurred in the time
+  /// step `time`: the Observed region passed after a clocking event (IEEE
+  /// 1800-2023 14.10).
+  bool blockEventOccurred(uint64_t time, uint64_t epoch) const {
+    return clockingOutputSeen && lastClockingOutputTime == time &&
+           (clockingBlockEventOccurred || lastClockingOutputEpoch != epoch);
+  }
   // Clause 31.5 state exists only for a noncanonical descriptor subscription.
   // Six standard transition classes fit in the frozen edge word; three packed
   // feature-local planes retain value, unknown, and initialization without

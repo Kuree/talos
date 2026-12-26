@@ -243,6 +243,38 @@ public:
   }
 };
 
+class ClockingBlockEventOccurredConversion final
+    : public OpConversionPattern<sim::SimClockingBlockEventOccurredOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult
+  matchAndRewrite(sim::SimClockingBlockEventOccurredOp operation,
+                  OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getClock().size() != 1)
+      return failure();
+    Location location = operation.getLoc();
+    Value occurred =
+        LLVM::CallOp::create(
+            rewriter, location, TypeRange{rewriter.getI32Type()},
+            getNativeRuntimeCallee(
+                rewriter.getContext(),
+                NativeRuntimeEntry::ClockingBlockEventOccurred),
+            ValueRange{
+                loadCurrentRuntimeContext(rewriter, location),
+                adaptor.getClock().front(),
+                llvmConstant(rewriter, location, rewriter.getI64Type(),
+                             operation.getWidth()),
+                llvmConstant(rewriter, location, rewriter.getI32Type(),
+                             static_cast<uint32_t>(operation.getEdge()))})
+            .getResult();
+    rewriter.replaceOpWithNewOp<LLVM::TruncOp>(operation, rewriter.getI1Type(),
+                                               occurred);
+    return success();
+  }
+};
+
 class WaitOrderFailedConversion final
     : public OpConversionPattern<sim::SimWaitOrderFailedOp> {
 public:
@@ -413,7 +445,8 @@ void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
   patterns.add<EventCreateConversion, AggregateCreateEventsConversion,
                EventTriggerConversion, EventTriggeredConversion,
                ClockingOutputTrackConversion, ClockingOutputCurrentConversion,
-               ClockingBlockEventPendingConversion, WaitOrderFailedConversion,
+               ClockingBlockEventPendingConversion,
+               ClockingBlockEventOccurredConversion, WaitOrderFailedConversion,
                ClockOccurrenceConsumeConversion, IdentityWatchConversion,
                ObserverManagedReadConversion, ObserverReadsBeginConversion,
                NoChangeUpdateConversion, EventEqualConversion>(

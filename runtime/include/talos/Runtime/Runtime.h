@@ -1466,6 +1466,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RETAIN = UINT32_C(0x00010261),
   TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RELEASE = UINT32_C(0x00010262),
   TALOS_RT_INTRINSIC_V1_DEFERRED_FLUSH = UINT32_C(0x00010263),
+  TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_OCCURRED = UINT32_C(0x00010264),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -5471,6 +5472,12 @@ uint32_t talos_rt_v1_clocking_block_event_pending(talos_rt_context *context,
                                                   uint64_t stable_id,
                                                   uint64_t bit_width,
                                                   uint32_t edge);
+// Nonzero when a clocking block event of the tracked edge has occurred in the
+// current time step. Another one may be pending as well.
+uint32_t talos_rt_v1_clocking_block_event_occurred(talos_rt_context *context,
+                                                   uint64_t stable_id,
+                                                   uint64_t bit_width,
+                                                   uint32_t edge);
 uint32_t talos_rt_v1_scheduler_wait_order_failed(talos_rt_context *context);
 // Consume one finalized clock-occurrence cohort for the active logical
 // process and exact compiler site. Zero means no complete cohort is pending.

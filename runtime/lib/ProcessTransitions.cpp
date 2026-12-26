@@ -832,9 +832,8 @@ bool recordClockOccurrenceUnlocked(
     talos_rt_context *context, ClockOccurrenceSubscription &subscription,
     const ClockConditionPublicationView *sample) {
   if (subscription.waiterToken == 0) {
-    subscription.clockingOutputSeen = true;
-    subscription.lastClockingOutputTime = context->schedulerTime;
-    subscription.lastClockingOutputEpoch = context->observedRegionEpoch;
+    subscription.recordClockingOutput(context->schedulerTime,
+                                      context->observedRegionEpoch);
     return true;
   }
   bool native = subscription.native;
@@ -1992,9 +1991,8 @@ bool recordStaticClockingOutputOccurrencesUnlocked(
       if (subscription->lastExaminedSequence == sequence)
         continue;
       subscription->lastExaminedSequence = sequence;
-      subscription->clockingOutputSeen = true;
-      subscription->lastClockingOutputTime = context->schedulerTime;
-      subscription->lastClockingOutputEpoch = context->observedRegionEpoch;
+      subscription->recordClockingOutput(context->schedulerTime,
+                                         context->observedRegionEpoch);
     }
     return true;
   };

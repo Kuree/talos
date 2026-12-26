@@ -126,6 +126,8 @@ constexpr uint32_t kIntrinsicClockingOutputCurrent =
     TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_CURRENT;
 constexpr uint32_t kIntrinsicClockingBlockEventPending =
     TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_PENDING;
+constexpr uint32_t kIntrinsicClockingBlockEventOccurred =
+    TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_OCCURRED;
 constexpr uint32_t kIntrinsicNoChangeUpdate =
     TALOS_RT_INTRINSIC_V1_NOCHANGE_UPDATE;
 constexpr uint32_t kIntrinsicNetCountDrivers =

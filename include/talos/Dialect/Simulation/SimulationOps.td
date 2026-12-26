@@ -6979,6 +6979,27 @@ def SimClockingBlockEventPendingOp
   let hasVerifier = 1;
 }
 
+def SimClockingBlockEventOccurredOp
+    : SimOp<"clocking_block_event.occurred",
+            [MemoryEffects<[MemRead<SimSchedulerResource>]>]> {
+  let summary = "test whether a clocking block event occurred in this time slot";
+  let description = [{
+    Whether the scheduler has left the active region set of the current time
+    slot since `clock` had `edge` in it, so that the clocking block event of
+    that clocking event has occurred in the Observed region (IEEE 1800-2023
+    14.10). A later edge in the same time slot does not change that: then
+    another event is pending as well, which `clocking_block_event.pending`
+    tells. A `##0` continues where one has occurred (14.11). `descriptors`
+    names the clocks tracked from time zero, as for `clocking_output.current`.
+  }];
+  let arguments = (ins AnyType:$clock, SimEdgeKind:$edge, I64Attr:$width,
+                       DenseI64ArrayAttr:$descriptors);
+  let results = (outs I1:$occurred);
+  let assemblyFormat = "$edge $clock `width` $width `descriptors` $descriptors "
+                       "attr-dict `:` type($clock)";
+  let hasVerifier = 1;
+}
+
 def SimWaitOrderFailedOp
     : SimOp<"wait_order.failed",
             [MemoryEffects<[MemRead<SimSchedulerResource>]>]> {

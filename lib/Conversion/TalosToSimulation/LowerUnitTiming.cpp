@@ -2111,7 +2111,8 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
   // (14.10). It has occurred when every path here comes from @(cb) or ##. A
   // module procedure woken on every path by the clocking event itself, such
   // as @(posedge clk), runs before that region: it waits for this time step's
-  // clocking block event, for zero time, resuming after the region.
+  // clocking block event, for zero time, resuming after the region, unless the
+  // runtime tells that an earlier one has occurred in this time step.
   // Otherwise the runtime tells: after a task call or a wait statement, in a
   // task, which runs in its caller's region, or in a program, whose clock may
   // be a design signal that has passed the Observed region already or one
@@ -2167,30 +2168,33 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
                            continuationOperands);
       return success();
     }
-    if (plainWake)
-      return emitPendingWait(from, continuation, continuationOperands);
     if (trackedClock) {
+      // One event is enough: a second one that is still to come in this time
+      // step does not suspend the process (14.11).
       Block *pendingBlock = addBlock();
-      Block *settled = addBlock();
-      Block *next = addBlock();
-      Value pending = sim::SimClockingBlockEventPendingOp::create(
+      Value occurred = sim::SimClockingBlockEventOccurredOp::create(
           zeroBuilder, location, *clock, clockingEdge, trackedClock->width,
           trackedClock->descriptors);
-      cf::CondBranchOp::create(zeroBuilder, location, pending, pendingBlock,
-                               ValueRange{}, settled, ValueRange{});
+      Block *settled = plainWake ? pendingBlock : addBlock();
+      cf::CondBranchOp::create(zeroBuilder, location, occurred, continuation,
+                               continuationOperands, settled, ValueRange{});
       if (failed(emitPendingWait(pendingBlock, continuation,
                                  continuationOperands)))
         return failure();
+      if (plainWake)
+        return success();
+      Block *next = addBlock();
       OpBuilder settledBuilder = OpBuilder::atBlockEnd(settled);
-      Value occurred = sim::SimClockingOutputCurrentOp::create(
+      Value pending = sim::SimClockingBlockEventPendingOp::create(
           settledBuilder, location, *clock, clockingEdge, trackedClock->width,
           trackedClock->descriptors);
-      cf::CondBranchOp::create(settledBuilder, location, occurred,
-                               continuation, continuationOperands, next,
-                               ValueRange{});
+      cf::CondBranchOp::create(settledBuilder, location, pending, pendingBlock,
+                               ValueRange{}, next, ValueRange{});
       OpBuilder nextBuilder = OpBuilder::atBlockEnd(next);
       return emitClockWait(nextBuilder, continuation, continuationOperands);
     }
+    if (plainWake)
+      return emitPendingWait(from, continuation, continuationOperands);
     if (monitoredBlockEvent) {
       Block *next = addBlock();
       Value occurred = sim::SimEventTriggeredOp::create(

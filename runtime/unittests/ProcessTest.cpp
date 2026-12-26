@@ -5287,6 +5287,52 @@ talos_rt_status iffWaitExecute(talos_rt_process_instance_v1 *instance) {
   return TALOS_RT_OK;
 }
 
+TEST(Scheduler, ASecondClockingEventLeavesTheFirstBlockEventOccurred) {
+  // A clocking block event occurs in the Observed region (IEEE 1800-2023
+  // 14.10). `##0` asks whether one has occurred in this time step (14.11),
+  // `@(cb)` whether one is still to come.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  const uint64_t handle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
+  ASSERT_EQ(talos_rt_v1_clocking_output_track(context, handle, 1,
+                                              TALOS_RT_WAIT_EDGE_CHANGE),
+            TALOS_RT_OK);
+  auto expect = [&](uint32_t occurred, uint32_t pending) {
+    EXPECT_EQ(talos_rt_v1_clocking_block_event_occurred(
+                  context, handle, 1, TALOS_RT_WAIT_EDGE_CHANGE),
+              occurred);
+    EXPECT_EQ(talos_rt_v1_clocking_block_event_pending(
+                  context, handle, 1, TALOS_RT_WAIT_EDGE_CHANGE),
+              pending);
+  };
+  uint8_t value = 0, known = 0;
+  auto toggle = [&] {
+    uint8_t next = value ^ 1;
+    talos_rt_v1_scheduler_signal_transition(context, handle, 1, &value, &known,
+                                            &next, &known);
+    value = next;
+  };
+  expect(0, 0);
+  toggle();
+  expect(0, 1);
+  toggle();
+  expect(0, 1);
+  talos_rt_observed_region_passed_unlocked(context);
+  expect(1, 0);
+  toggle();
+  expect(1, 1);
+  toggle();
+  expect(1, 1);
+  talos_rt_observed_region_passed_unlocked(context);
+  expect(1, 0);
+  ++context->schedulerTime;
+  expect(0, 0);
+  toggle();
+  expect(0, 1);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, WakeupCheckReportsMissingDelivererAndLostChange) {
   // --debug-check-wakeups: at the end of a time slot, a process that waits for
   // a change (IEEE 1800-2023 9.4.2) has a deliverer, and the watched value is

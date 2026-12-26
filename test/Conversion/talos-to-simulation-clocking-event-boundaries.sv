@@ -8,8 +8,8 @@
 
 // A ##0 in a task: its caller is not known.
 // CHECK-LABEL: simulation.func private @unit_1(
+// CHECK: simulation.clocking_block_event.occurred posedge
 // CHECK: simulation.clocking_block_event.pending posedge
-// CHECK: simulation.clocking_output.current posedge
 // A task runs in the region of its caller, Reactive for a program (24.3.1),
 // so its @(cb) after the clocking event asks too.
 // CHECK-LABEL: simulation.func private @unit_3(
@@ -31,8 +31,8 @@
 // CHECK-NEXT: simulation.clocking_block_event.pending posedge
 // CHECK-LABEL: simulation.func private @unit_6(
 // CHECK: simulation.task.call @unit_2
+// CHECK: simulation.clocking_block_event.occurred posedge
 // CHECK: simulation.clocking_block_event.pending posedge
-// CHECK: simulation.clocking_output.current posedge
 // CHECK-LABEL: simulation.func private @unit_7(
 // CHECK: simulation.suspend.join
 // CHECK-NEXT: ^{{bb[0-9]+}}:

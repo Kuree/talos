@@ -308,6 +308,10 @@ LogicalResult SimClockingBlockEventPendingOp::verify() {
   return verifyTrackedClockDescriptors(*this, getDescriptors());
 }
 
+LogicalResult SimClockingBlockEventOccurredOp::verify() {
+  return verifyTrackedClockDescriptors(*this, getDescriptors());
+}
+
 LogicalResult SimEventSnapshotFlushOp::verify() {
   auto function = (*this)->getParentOfType<SimFuncOp>();
   if (!function || function.getEntryKind() == EntryKind::Observer)

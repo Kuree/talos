@@ -318,6 +318,9 @@ public:
       function.walk([&](sim::SimClockingBlockEventPendingOp pending) {
         trackClock(pending);
       });
+      function.walk([&](sim::SimClockingBlockEventOccurredOp occurred) {
+        trackClock(occurred);
+      });
       auto plan =
           ::talos::schedule::get<::talos::schedule::Field::ClockedSamplePlan>(
               function);

@@ -77,6 +77,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::ClockingOutputTrack,
                                  Entry::ClockingOutputCurrent,
                                  Entry::ClockingBlockEventPending,
+                                 Entry::ClockingBlockEventOccurred,
                                  Entry::SchedulerWaitOrderFailed,
                                  Entry::ClockOccurrenceConsume,
                                  Entry::NochangeUpdate,

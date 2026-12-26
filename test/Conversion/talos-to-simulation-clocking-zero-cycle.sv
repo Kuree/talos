@@ -4,13 +4,17 @@
 // IEEE 1800-2023 14.11: a ##0 continues once the clocking block event has
 // occurred in this time step and otherwise suspends until it occurs; that
 // event is triggered in the Observed region (14.10). A module process woken by
-// the clocking event itself runs before that region, so its ##0 suspends for
-// zero time and resumes after it.
+// the clocking event itself runs before the Observed region that follows, so
+// its ##0 suspends for zero time and resumes after it, unless an earlier
+// clocking event of the time step already had its block event.
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK: simulation.suspend.edge posedge %{{.+}} to ^[[EDGE:bb[0-9]+]] {{.*}}{schedule.procedural_event_wait
 // CHECK: ^[[EDGE]]:
+// CHECK-NEXT: %[[PAST:.+]] = simulation.clocking_block_event.occurred posedge
+// CHECK-NEXT: cf.cond_br %[[PAST]], ^[[DONE:bb[0-9]+]], ^[[WAIT:bb[0-9]+]]
+// CHECK: ^[[WAIT]]:
 // CHECK-NEXT: %[[ZERO:.+]] = simulation.time.constant 0
-// CHECK-NEXT: simulation.suspend.delay %[[ZERO]] to ^{{.+}} <{resume_region = 9 : i32
+// CHECK-NEXT: simulation.suspend.delay %[[ZERO]] to ^[[DONE]] <{resume_region = 9 : i32
 // @(cb) at the start of a procedure asks the runtime whether this time
 // step's clocking block event is still to come (14.10): it waits for that one,
 // for zero time, or else for the next edge. Then the event has occurred, so
@@ -49,16 +53,19 @@
 // CHECK: %[[POSITIVE:.+]] = arith.cmpi sgt
 // CHECK-NEXT: cf.cond_br %[[POSITIVE]], ^{{.+}}, ^[[COUNTZERO:bb[0-9]+]]
 // CHECK: ^[[COUNTZERO]]:
+// CHECK-NEXT: %[[PASTCOUNT:.+]] = simulation.clocking_block_event.occurred posedge
+// CHECK-NEXT: cf.cond_br %[[PASTCOUNT]], ^{{bb[0-9]+}}, ^[[COUNTWAIT:bb[0-9]+]]
+// CHECK: ^[[COUNTWAIT]]:
 // CHECK-NEXT: %[[NOW:.+]] = simulation.time.constant 0
 // CHECK-NEXT: simulation.suspend.delay %[[NOW]] to ^{{.+}} <{resume_region = 9 : i32
 // The event of a negedge clocking block is not the posedge default clocking
 // block's: the ##0 after it asks the runtime whether a posedge clocking block
-// event is pending or has occurred in this time step.
+// event has occurred in this time step, and then whether one is pending.
 // CHECK-LABEL: simulation.func private @unit_8(
 // CHECK: simulation.clocking_block_event.pending negedge
-// CHECK: simulation.clocking_block_event.pending posedge
+// CHECK: simulation.clocking_block_event.occurred posedge
 // CHECK: simulation.suspend.edge negedge %{{.+}} to ^{{.+}} <{resume_region = 9 : i32
-// CHECK: simulation.clocking_output.current posedge
+// CHECK: simulation.clocking_block_event.pending posedge
 // CHECK: simulation.suspend.edge posedge %{{.+}} to ^{{.+}} <{resume_region = 9 : i32
 // The edge wait of always @(cb iff en) is still the always's repeating wait.
 // CHECK-LABEL: simulation.func private @unit_9(
@@ -98,9 +105,9 @@
 // CHECK-LABEL: simulation.func private @unit_12(
 // CHECK-SAME: home_region = 10 : i32
 // CHECK: simulation.suspend.edge posedge %{{.+}} to ^{{.+}} {{.*}}{schedule.procedural_event_wait
-// CHECK: simulation.clocking_block_event.pending posedge
+// CHECK: simulation.clocking_block_event.occurred posedge
 // CHECK: simulation.suspend.delay %{{.+}} <{resume_region = 9 : i32
-// CHECK: simulation.clocking_output.current posedge
+// CHECK: simulation.clocking_block_event.pending posedge
 // CHECK: simulation.suspend.edge posedge
 
 // The zero waits of ##0 resume after the Observed region, so no Inactive

@@ -82,7 +82,8 @@ bool ReferenceWriteAnalysis::visitUse(
   // formal only keeps its storage alive.
   if (isa<sim::SimDisplayOp, sim::SimStringOutputFormatOp,
           sim::SimClockingOutputTrackOp, sim::SimClockingOutputCurrentOp,
-          sim::SimClockingBlockEventPendingOp, sim::SimNetReadOp,
+          sim::SimClockingBlockEventPendingOp,
+          sim::SimClockingBlockEventOccurredOp, sim::SimNetReadOp,
           sim::SimNetCountDriversOp, sim::SimDriverReadOp,
           sim::SimSampledReadOp, sim::SimArgumentRefLoadOp,
           sim::SimArgumentRefFrameRetainOp, sim::SimArgumentRefFrameReleaseOp>(

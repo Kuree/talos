@@ -572,6 +572,27 @@ talos_rt_v1_clocking_block_event_pending(talos_rt_context *context,
   TALOS_RT_CATCH_ALL { return 0; }
 }
 
+extern "C" uint32_t
+talos_rt_v1_clocking_block_event_occurred(talos_rt_context *context,
+                                          uint64_t stableID, uint64_t bitWidth,
+                                          uint32_t edge) {
+  if (!context || stableID == UINT64_MAX || bitWidth == 0 ||
+      !validClockingOutputEdge(edge))
+    return 0;
+  TALOS_RT_TRY {
+    ContextMutexLock lock(context);
+    if (!context->clockOccurrences)
+      return 0;
+    ClockingOutputOccurrenceKey key{stableID, bitWidth, edge};
+    auto found = context->clockOccurrences->clockingOutputs.find(key);
+    return found != context->clockOccurrences->clockingOutputs.end() &&
+           found->second &&
+           found->second->blockEventOccurred(context->schedulerTime,
+                                             context->observedRegionEpoch);
+  }
+  TALOS_RT_CATCH_ALL { return 0; }
+}
+
 void talos_rt_note_block_event_waiter_unlocked(talos_rt_context *context,
                                                uint64_t logical) {
   if (context->blockEventTime != context->schedulerTime ||
