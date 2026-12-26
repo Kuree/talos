@@ -1257,11 +1257,6 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         staticBlockEvent && isProcedure(function) &&
         function.getHomeRegion() == sim::EventRegion::Active &&
         isWokenByClockingEventOnly(current, *handle, edge);
-    std::optional<Value> blockEventPassed =
-        staticBlockEvent ? getCurrentClockingOccurrence(
-                               current, *handle, edge,
-                               /*clockingBlockOnly=*/true)
-                         : std::nullopt;
     auto trackBlockClock = [&] {
       return virtualInterface
                  ? getTrackedVirtualClock(*handle, children.front(),
@@ -1271,9 +1266,10 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                                    children.front()->getAttrOfType<StringAttr>(
                                        clockingEventPathAttrName));
     };
+    // Otherwise the runtime tells, also right after an event of the block: the
+    // clock may have changed again since.
     std::optional<TrackedClock> trackedBlockClock;
-    if (waitsForBlockEvent && !blockEventPending &&
-        (!blockEventPassed || *blockEventPassed))
+    if (waitsForBlockEvent && !blockEventPending)
       trackedBlockClock = trackBlockClock();
     // Branch to the pending block event of this time step, waited for by
     // `waitPending`, or else to what `waitNext` emits.
@@ -2216,19 +2212,15 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
     OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
     return emitClockWait(waitBuilder, continuation, continuationOperands);
   };
-  // A ##N with N > 0 waits for N clocking block events (14.11). The first is
-  // this time step's when it is still to come in the Observed region, as for
-  // @(cb) (14.10): a module procedure woken by the clocking event itself
-  // waits for it for zero time, and otherwise the runtime tells. Once the
-  // event has occurred, or without a way to tell, the first is the next
-  // clocking event's. Every later one is the next clocking event's.
-  auto emitFirstCycle = [&](OpBuilder &firstBuilder, Block *successor,
-                            ValueRange operands) -> LogicalResult {
-    if (blockEventOccurred || (!plainWake && !trackedClock))
+  // A ##N with N > 0 waits for N clocking block events (14.11). Each is one of
+  // this time step while one is still to come in its Observed region, as for
+  // @(cb) (14.10), which the runtime tells: the clock may have changed again
+  // since the last event. Otherwise, or without a way to tell, it is the next
+  // clocking event's.
+  auto emitCycle = [&](OpBuilder &firstBuilder, Block *successor,
+                       ValueRange operands) -> LogicalResult {
+    if (!trackedClock)
       return emitClockWait(firstBuilder, successor, operands);
-    if (plainWake)
-      return emitPendingWait(firstBuilder.getInsertionBlock(), successor,
-                             operands);
     Block *pendingBlock = addBlock();
     Block *next = addBlock();
     Value pending = sim::SimClockingBlockEventPendingOp::create(
@@ -2240,6 +2232,15 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
       return failure();
     OpBuilder nextBuilder = OpBuilder::atBlockEnd(next);
     return emitClockWait(nextBuilder, successor, operands);
+  };
+  // A module procedure woken by the clocking event itself waits for the event
+  // of this time step for zero time.
+  auto emitFirstCycle = [&](OpBuilder &firstBuilder, Block *successor,
+                            ValueRange operands) -> LogicalResult {
+    if (plainWake)
+      return emitPendingWait(firstBuilder.getInsertionBlock(), successor,
+                             operands);
+    return emitCycle(firstBuilder, successor, operands);
   };
   if (zeroCount) {
     if (failed(emitZeroCycle(current)))
@@ -2293,32 +2294,29 @@ UnitLowering::emitCycleDelaySuspend(semantic::SVCycleDelayControlOp control,
     resume->addArgument(operand.getType(), location);
   SmallVector<Value> initialWaitOperands{count};
   llvm::append_range(initialWaitOperands, continuationOperands);
-  // Unless this time step's clocking block event may still be to come, the
-  // loop waits for every cycle.
-  bool firstMayBePending = !blockEventOccurred && (plainWake || trackedClock);
   if (constantCount) {
-    if (!firstMayBePending)
+    if (!plainWake)
       cf::BranchOp::create(builder, location, wait, initialWaitOperands);
     else if (failed(emitFirstCycle(builder, resume, initialWaitOperands)))
       return failure();
   } else {
     // A count of zero is a ##0 (14.11).
     Block *zeroCycle = addBlock();
-    Block *firstCycle = firstMayBePending ? addBlock() : wait;
-    cf::CondBranchOp::create(
-        builder, location, positive, firstCycle,
-        firstMayBePending ? ValueRange{} : ValueRange(initialWaitOperands),
-        zeroCycle, ValueRange{});
+    Block *firstCycle = plainWake ? addBlock() : wait;
+    cf::CondBranchOp::create(builder, location, positive, firstCycle,
+                             plainWake ? ValueRange{}
+                                       : ValueRange(initialWaitOperands),
+                             zeroCycle, ValueRange{});
     if (failed(emitZeroCycle(zeroCycle)))
       return failure();
     OpBuilder firstBuilder = OpBuilder::atBlockEnd(firstCycle);
-    if (firstMayBePending &&
+    if (plainWake &&
         failed(emitFirstCycle(firstBuilder, resume, initialWaitOperands)))
       return failure();
   }
 
   OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
-  if (failed(emitClockWait(waitBuilder, resume, wait->getArguments())))
+  if (failed(emitCycle(waitBuilder, resume, wait->getArguments())))
     return failure();
   OpBuilder resumeBuilder = OpBuilder::atBlockEnd(resume);
   Value one = arith::ConstantOp::create(
