@@ -5891,6 +5891,7 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
       }
       schedule::remove<schedule::metadata::nbaTransientObservable>(design);
       schedule::remove<schedule::metadata::nbaChangeWatched>(design);
+      schedule::remove<schedule::metadata::nbaMergeExempt>(design);
       schedule::remove<schedule::Field::NbaPrivateInfluence>(design);
       schedule::remove<schedule::Field::NbaGuardedPrivateInfluence>(design);
       schedule::remove<schedule::Field::NbaImmediateWriters>(design);
@@ -5916,6 +5917,10 @@ void TalosSimMaterializeComputeFusionPass::runOnOperation() {
           design, sorted(observers->observable));
       ::talos::schedule::set<schedule::metadata::nbaChangeWatched>(
           design, sorted(observers->changeWatched));
+      if (native::has<native::CheckWakeups>(
+              design->getParentOfType<ModuleOp>()))
+        ::talos::schedule::set<schedule::metadata::nbaMergeExempt>(
+            design, sorted(observers->mergeExempt));
       recordNBAWriterFacts(design, *observers);
       // Keep original activation dependencies: a fused summary would connect
       // unrelated reads and writes. Sparse backward dataflow closes observer

@@ -954,6 +954,8 @@ public:
       if (directRange && (assumeClean || !directRange->guarded))
         needsNotification =
             directLayout->transitionHandles.contains(directRange->staticID);
+    if (!needsNotification && !directRange->guarded)
+      noteUnreportedStore(op->getBlock(), directRange->staticID);
     if (needsNotification && directRange &&
         (assumeClean || !directRange->guarded))
       if (auto roots = native::get<native::NoTransitionRoots>(function))

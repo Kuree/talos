@@ -373,11 +373,14 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
         // LRM 4.5, 9.4.2, 10.4.2: ordered commits to a runtime-watched root
         // must notify its live waits at this barrier. Generated ingress alone
         // does not deliver a testbench task's clock event.
-        Value directCommit =
-            staticFanoutPlan.runtimeTransitionStates.contains(
-                staticNBAPlan.roots[entry.rootIndex].static_state)
-                ? llvmConstant(builder, location, builder.getI1Type(), 0)
-                : orderedDirectGuard;
+        const uint32_t state =
+            staticNBAPlan.roots[entry.rootIndex].static_state;
+        Value directCommit = orderedDirectGuard;
+        if (staticFanoutPlan.runtimeTransitionStates.contains(state))
+          directCommit =
+              llvmConstant(builder, location, builder.getI1Type(), 0);
+        else
+          noteUnreportedWrite(state, TALOS_RT_UNREPORTED_ORDERED);
         cf::CondBranchOp::create(builder, location, directCommit, direct,
                                  ValueRange{}, canonical, ValueRange{});
         builder.setInsertionPointToStart(canonical);
@@ -1803,6 +1806,7 @@ void NativeEvalPlanBuilder::emitRuntimeNBACommit() {
       } else {
         privateRoots.push_back(index);
       }
+      noteUnreportedWrite(root.static_state, TALOS_RT_UNREPORTED_BATCH);
     }
   if (native::has<native::DebugTiming>(module))
     llvm::errs()

@@ -636,8 +636,12 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
           ownedPublications.emplace_back(
               call, physicalSourceOwner ? physicalSourceOwner->first
                                         : std::numeric_limits<uint32_t>::max());
-        else
+        else {
+          // A part of a wide publication is reported with the whole.
+          if (!wholePublications.lookup(call))
+            noteUnreportedWrite(*staticState, TALOS_RT_UNREPORTED_STORE);
           call.erase();
+        }
       };
       OpBuilder transitionBuilder(call);
       Value oldValue = call.getOldValue();

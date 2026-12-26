@@ -3697,6 +3697,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
             ->second.referenceCount += count;
       TALOS_RT_TRY {
         context->scheduledDesignTasks.push_back(std::move(task));
+        noteDesignTaskQueuedUnlocked(context);
         uint64_t scheduledID = context->scheduledDesignTasks.back().id;
         TALOS_RT_TRY {
           context->scheduledDesignTaskIndices[scheduledID] =

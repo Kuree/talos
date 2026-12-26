@@ -56,6 +56,10 @@ struct NativeRankedEvalNode;
 inline constexpr llvm::StringLiteral watchedRangesName =
     "__talos_aot_watched_ranges_v1";
 
+/// The plan's unreported_writes.
+inline constexpr llvm::StringLiteral unreportedWritesName =
+    "__talos_aot_unreported_writes_v1";
+
 struct NativeStaticFanoutPlan {
   llvm::SmallVector<talos_rt_static_fanout_entry> entries;
   llvm::DenseMap<std::pair<uint32_t, uint32_t>, llvm::SmallVector<uint32_t>>

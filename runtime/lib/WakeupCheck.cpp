@@ -27,8 +27,17 @@
 // - a change of bits that a process watches but does not read, as in
 //   `assign d = 0 ? a : b`: generated code runs it for the others only, and the
 //   plan says which these are;
-// - a change back to the old value within a slot, and between 0 and the sign
-//   bit alone of 32 or 64 bits, which can be the two zeros of a real.
+// - a change back to the old value within a slot, unless commits of <= by the
+//   runtime make both changes and a design task or a clocking block waits for
+//   them; an edge that such a commit makes on the way from 0 to 1 or from x;
+//   and a change between 0 and the sign bit alone of 32 or 64 bits, which can
+//   be the two zeros of a real;
+// - each single write by a batch, a clock loop or a store of generated code:
+// the
+//   plan lists the signals that these change without a report, and a wait for
+//   one of them is an error;
+// - which writer loses an event that the compiled schedule does not list: the
+//   plan names only the writers that leave a report out.
 //
 // Generated code reruns a process of its plan without the runtime; in this mode
 // each generated body reports the process it leaves asleep.
@@ -36,6 +45,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "WakeupCheck.h"
+#include "GeneratedNBAStorage.h"
 #include "ProcessObservers.h"
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
@@ -295,6 +305,306 @@ void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
   for (uint32_t index = 0; index != wait->count; ++index)
     values.push_back(readEntry(context, waitEntries(wait)[index]));
   asleep[logical] = std::move(values);
+}
+
+/// Reports a design task whose wait generated code does not serve.
+static void reportDesignWait(talos_rt_context *context,
+                             const ScheduledDesignTask &task,
+                             uint32_t staticState, const char *what) {
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64 " process %" PRIu64
+               " (bytecode function %" PRIu32 ", continuation %" PRIu32
+               ") waits for signal %" PRIu32 ", %s\n",
+               context->schedulerTime, task.id, task.function,
+               task.continuation, staticState, what);
+  context->wakeupCheck->reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+}
+
+/// How generated code changes a signal although this wait may miss it.
+static const char *unreportedWrite(const talos_rt_context *context,
+                                   uint32_t staticState, bool change,
+                                   uint32_t excluded = 0) {
+  const auto *plan = context->nativeSchedulePlan;
+  const auto *end = plan->unreported_writes + plan->unreported_write_count;
+  const auto *row = std::lower_bound(
+      plan->unreported_writes, end, staticState,
+      [](const auto &row, uint32_t state) { return row.static_state < state; });
+  if (row == end || row->static_state != staticState)
+    return nullptr;
+  const uint32_t paths = row->paths & ~excluded;
+  if (paths & TALOS_RT_UNREPORTED_STORE)
+    return "which a compiled process writes without a report";
+  if (paths & TALOS_RT_UNREPORTED_CLOCK)
+    return "a clock that the compiled loop writes without a report";
+  if (paths & TALOS_RT_UNREPORTED_CLOCK_COPY)
+    return "a copy of a clock that the compiled loop writes without a report";
+  if (paths & TALOS_RT_UNREPORTED_BATCH)
+    return "which a compiled batch of <= writes without a report";
+  if (paths & TALOS_RT_UNREPORTED_ORDERED)
+    return "which the compiled queue of <= writes without a report";
+  if (paths & TALOS_RT_UNREPORTED_MERGE_LOSSY)
+    return "of which compiled code merges several <= without the values "
+           "between them";
+  if (!change && paths & TALOS_RT_UNREPORTED_MERGE)
+    return "of which compiled code merges several <= without their edges";
+  return nullptr;
+}
+
+/// The same for a native process that the runtime wakes. The compiled loop does
+/// not begin while a process has a subscription on one of its clocks.
+static const char *unreportedWrite(const talos_rt_context *context,
+                                   const SignalSubscription &subscription) {
+  const auto *plan = context->nativeSchedulePlan;
+  talos_rt_stable_handle_v1 decoded;
+  if (!plan || context->nativeScheduleDeoptimized ||
+      !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) ||
+      !talos_rt_stable_handle_decode(subscription.stableID, &decoded) ||
+      decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC)
+    return nullptr;
+  return unreportedWrite(
+      context, decoded.id, subscription.edge == TALOS_RT_WAIT_EDGE_CHANGE,
+      TALOS_RT_UNREPORTED_CLOCK | TALOS_RT_UNREPORTED_CLOCK_COPY);
+}
+
+void talos_rt_check_design_wait_unlocked(talos_rt_context *context,
+                                         const ScheduledDesignTask &task) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (context->wakeupCheck->reported || !plan ||
+      context->nativeScheduleDeoptimized ||
+      !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
+    return;
+  auto check = [&](uint64_t handle, uint32_t edge) {
+    talos_rt_stable_handle_v1 decoded;
+    if (!talos_rt_stable_handle_decode(handle, &decoded) ||
+        decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC)
+      return true;
+    const char *path =
+        unreportedWrite(context, decoded.id, edge == TALOS_RT_WAIT_EDGE_CHANGE);
+    if (path)
+      reportDesignWait(context, task, decoded.id, path);
+    return path == nullptr;
+  };
+  auto listed = [&](const talos_rt_wait_entry_v1 &entry) {
+    talos_rt_stable_handle_v1 decoded;
+    if (!talos_rt_stable_handle_decode(entry.stable_id, &decoded) ||
+        decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC ||
+        watchedRangeCovers(context, entry))
+      return true;
+    reportDesignWait(context, task, decoded.id,
+                     "for an event that the compiled schedule does not list");
+    return false;
+  };
+  const talos_rt_wait_record_v1 *wait = designTaskWait(task);
+  if ((task.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+       task.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
+      !comparable(wait)) {
+    for (const auto &subscription : task.signalSubscriptions) {
+      // The condition of an iff has an entry without a subscription: it is
+      // only read when the event happens (9.4.2.3).
+      if (!subscription)
+        continue;
+      if (!check(subscription->stableID, subscription->edge))
+        return;
+      // What a computed wait reads is no event of its own.
+      if (subscription->target == SignalSubscription::DesignDirectWait &&
+          !listed({subscription->stableID, subscription->edge,
+                   static_cast<uint32_t>(subscription->bitWidth)}))
+        return;
+    }
+    // A wait that counts its events has its subscriptions elsewhere.
+    if (context->clockOccurrences)
+      if (auto counted = context->clockOccurrences->subscriptions.find(task.id);
+          counted != context->clockOccurrences->subscriptions.end())
+        for (const auto &subscription : counted->second)
+          if (!check(subscription->stableID, subscription->edge))
+            return;
+    return;
+  }
+  for (uint32_t index = 0; index != wait->count; ++index) {
+    const talos_rt_wait_entry_v1 &entry = waitEntries(wait)[index];
+    if (entry.reserved != TALOS_RT_WAIT_WIDTH_MANAGED &&
+        (!check(entry.stable_id, entry.edge) || !listed(entry)))
+      return;
+  }
+}
+
+/// The bits of a root that the updates which `region` is about to commit change
+/// and change back. A bit that a force or a procedural assign holds does not
+/// change (10.6.1, 10.6.2).
+static std::vector<uint64_t> pulsedBits(const talos_rt_context *context,
+                                        uint32_t root, uint32_t region) {
+  const talos_rt_static_nba_root &plan = context->nativeScheduleNBARoots[root];
+  const size_t words = (plan.bit_width + 63) / 64;
+  std::vector<uint64_t> pulsed(words), written(words);
+  const auto &staged = context->staticNBAAccumulators[root];
+  if (staged.valid && staged.execRegion == region)
+    for (size_t word = 0; word != std::min(words, staged.transient.size());
+         ++word) {
+      pulsed[word] = staged.transient[word];
+      written[word] = staged.writeMask[word];
+    }
+  // What generated code leaves in its records after a commit is no update.
+  const GeneratedNBAStorage generated(plan.generated_accumulator,
+                                      context->twoState());
+  if (generated && generated->exec_region == region &&
+      plan.bit_width <= TALOS_RT_GENERATED_NBA_MAX_BITS &&
+      generatedNBAStagePending(context, root))
+    for (size_t word = 0; word != words; ++word) {
+      pulsed[word] |= generated->transient[word];
+      written[word] |= generated->write_mask[word];
+    }
+  for (size_t word = 0; word != words; ++word)
+    pulsed[word] &= written[word];
+  if (region == TALOS_RT_REGION_NBA)
+    for (uint64_t at = 0; at != plan.generated_slot_count; ++at) {
+      const talos_rt_generated_nba_slot &slot = plan.generated_slots[at];
+      if (slot.bit_width & TALOS_RT_NBA_SLOT_WHOLE_CHANGE &&
+          *slot.valid == TALOS_RT_NBA_WHOLE_REWRITTEN)
+        for (size_t word = 0; word != words; ++word)
+          pulsed[word] |= slot.transition[word];
+    }
+  const NativeStaticState *state =
+      findNativeStaticState(context, plan.static_state);
+  for (uint64_t bit = 0; bit != plan.bit_width; ++bit) {
+    auto holds = [&](const std::vector<uint64_t> &mask) {
+      const uint64_t at = state->bitOffset + bit;
+      return at / 64 < mask.size() && (mask[at / 64] >> (at % 64) & 1);
+    };
+    if (!state || holds(context->forceMask) || holds(context->assignMask))
+      pulsed[bit / 64] &= ~(uint64_t{1} << (bit % 64));
+  }
+  return pulsed;
+}
+
+/// Whether one of the updates that are merged changed what an entry watches.
+static bool changesBetween(const std::vector<uint64_t> &pulsed,
+                           const talos_rt_wait_entry_v1 &entry, uint64_t low,
+                           const std::vector<WatchedBit> &before) {
+  // Two strings with equal contents are no change, whatever their handles.
+  const bool change = entry.edge == TALOS_RT_WAIT_EDGE_CHANGE;
+  if (change && before.size() != entry.reserved)
+    return false;
+  // An edge of a vector is an edge of its least significant bit (9.4.2).
+  uint64_t width = change ? entry.reserved : 1;
+  // Neither is one zero of a real after the other.
+  if (change && isRealZero(before))
+    --width;
+  for (uint64_t bit = low; bit < low + width && bit / 64 < pulsed.size(); ++bit)
+    if (pulsed[bit / 64] >> (bit % 64) & 1)
+      return true;
+  return false;
+}
+
+/// Whether a commit that takes an entry from `before` to `after` makes an event
+/// of its kind. `changed` says that the value also changed in between.
+static bool commitImpliesEvent(uint32_t edge, bool changed,
+                               const std::vector<WatchedBit> &before,
+                               const std::vector<WatchedBit> &after) {
+  if (edge == TALOS_RT_WAIT_EDGE_CHANGE)
+    // The two zeros of a real are equal.
+    return changed || (!(isRealZero(before) && isRealZero(after)) &&
+                       impliesEvent(TALOS_RT_WAIT_EDGE_CHANGE, before, after));
+  if (impliesEvent(static_cast<talos_rt_wait_edge_kind>(edge), before, after))
+    return true;
+  // From 0 or 1 to another value and back there is an edge each way. From 0 to
+  // 1 or from x the value in between decides, which the commit does not keep.
+  return changed && !before.empty() && before == after && !before[0].second;
+}
+
+WakeupCheckCommit::WakeupCheckCommit(talos_rt_context *context, uint32_t root,
+                                     uint32_t region)
+    : context(context->wakeupCheck && !context->wakeupCheck->reported
+                  ? context
+                  : nullptr) {
+  if (!this->context)
+    return;
+  staticState = context->nativeScheduleNBARoots[root].static_state;
+  const std::vector<uint64_t> pulsed = pulsedBits(context, root, region);
+  for (const ScheduledDesignTask &task : context->scheduledDesignTasks) {
+    const talos_rt_wait_record_v1 *wait = designTaskWait(task);
+    if (task.terminated || task.explicitlySuspended || signalWaitWoken(task) ||
+        (task.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+         task.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
+        !comparable(wait))
+      continue;
+    for (uint32_t index = 0; index != wait->count; ++index) {
+      const talos_rt_wait_entry_v1 &entry = waitEntries(wait)[index];
+      talos_rt_stable_handle_v1 decoded;
+      if (!talos_rt_stable_handle_decode(entry.stable_id, &decoded) ||
+          decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC ||
+          decoded.id != staticState || decoded.offset < 0)
+        continue;
+      Watch watch{task.id, index, false, readEntry(context, entry)};
+      if (watch.before.empty())
+        continue;
+      watch.pulsed = changesBetween(
+          pulsed, entry, static_cast<uint64_t>(decoded.offset), watch.before);
+      watches.push_back(std::move(watch));
+    }
+  }
+  if (!context->clockOccurrences)
+    return;
+  for (const auto &[key, tracker] :
+       context->clockOccurrences->clockingOutputs) {
+    talos_rt_stable_handle_v1 decoded;
+    if (!tracker || key.bitWidth > UINT32_MAX ||
+        !talos_rt_stable_handle_decode(key.stableID, &decoded) ||
+        decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC ||
+        decoded.id != staticState || decoded.offset < 0)
+      continue;
+    const talos_rt_wait_entry_v1 entry{key.stableID, key.edge,
+                                       static_cast<uint32_t>(key.bitWidth)};
+    ClockWatch watch{{key.stableID, key.bitWidth, key.edge},
+                     false,
+                     readEntry(context, entry)};
+    watch.pulsed = changesBetween(
+        pulsed, entry, static_cast<uint64_t>(decoded.offset), watch.before);
+    clocks.push_back(std::move(watch));
+  }
+}
+
+bool WakeupCheckCommit::finish() {
+  if (!context)
+    return true;
+  for (const Watch &watch : watches) {
+    auto found = context->scheduledDesignTaskIndices.find(watch.task);
+    if (found == context->scheduledDesignTaskIndices.end())
+      continue;
+    const auto &task = context->scheduledDesignTasks[found->second];
+    if (signalWaitWoken(task))
+      continue;
+    const auto &entry = waitEntries(designTaskWait(task))[watch.entry];
+    if (commitImpliesEvent(entry.edge, watch.pulsed, watch.before,
+                           readEntry(context, entry))) {
+      reportDesignWait(context, task, staticState,
+                       "and a <= to it did not wake the process");
+      return false;
+    }
+  }
+  // `##0`, `@(cb)` and drives ask for a clocking event later in the time slot
+  // (14.10, 14.11, 14.16).
+  for (const ClockWatch &watch : clocks) {
+    const auto [id, width, edge] = watch.clock;
+    const auto &trackers = context->clockOccurrences->clockingOutputs;
+    const auto found = trackers.find({id, width, edge});
+    if (found == trackers.end() ||
+        (found->second->clockingOutputSeen &&
+         found->second->lastClockingOutputTime == context->schedulerTime) ||
+        !commitImpliesEvent(
+            edge, watch.pulsed, watch.before,
+            readEntry(context, {id, edge, static_cast<uint32_t>(width)})))
+      continue;
+    std::fprintf(stderr,
+                 "talos: internal error: at time %" PRIu64
+                 " a <= to signal %" PRIu32
+                 " made a clocking event that was not recorded\n",
+                 context->schedulerTime, staticState);
+    context->wakeupCheck->reported = true;
+    context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+    return false;
+  }
+  return true;
 }
 
 void talos_rt_end_clock_copies_unlocked(talos_rt_context *context) {
@@ -565,6 +875,54 @@ static bool checkClockingEvents(talos_rt_context *context) {
   return sound;
 }
 
+/// Whether generated code reports each write of the signals that no wait record
+/// names: the clocks of clocking blocks, of waits that count events, and of
+/// covergroups and sampled values. A clocking event can leave the value as it
+/// was, or be the second one of its time slot, so checkClockingEvents doesn't
+/// see each loss.
+static bool checkEventIndexes(talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (!plan || context->nativeScheduleDeoptimized ||
+      !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
+    return true;
+  auto check = [&](const SignalSubscriptionBucketKey &key, bool change,
+                   const char *what) {
+    if (key.kind != TALOS_RT_STABLE_HANDLE_STATIC)
+      return true;
+    const char *path = unreportedWrite(context, key.id, change);
+    if (path)
+      std::fprintf(stderr,
+                   "talos: internal error: at time %" PRIu64
+                   " %s signal %" PRIu32 ", %s\n",
+                   context->schedulerTime, what, key.id, path);
+    return path == nullptr;
+  };
+  if (context->clockOccurrences)
+    for (const auto &[key, bucket] :
+         context->clockOccurrences->subscriptionBuckets)
+      for (const ClockOccurrenceBucketEntry &entry : bucket)
+        if (!check(key, entry.subscription->edge == TALOS_RT_WAIT_EDGE_CHANGE,
+                   entry.subscription->waiterToken
+                       ? "a wait counts the events of"
+                       : "a clocking block has the clock"))
+          return false;
+  if (context->exactEvents)
+    for (const auto &[key, bucket] : context->exactEvents->subscriptionBuckets)
+      for (const ExactEventBucketEntry &entry : bucket) {
+        auto *record = reinterpret_cast<talos_rt_computed_wait_record_v1 *>(
+            entry.clause->registration->eventPlan.data());
+        const auto *clauses =
+            talos::process::computedWaitSpan<talos_rt_computed_clause_v1>(
+                record, record->clauses_offset, record->clause_count);
+        if (!check(key,
+                   clauses[entry.clause->clauseIndex].edge ==
+                       TALOS_RT_WAIT_EDGE_CHANGE,
+                   "a sampling event reads"))
+          return false;
+      }
+  return true;
+}
+
 bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
   // One report is enough: a generated clock loop can run on for some slots.
   if (context->wakeupCheck->reported)
@@ -612,10 +970,6 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
       watches |= waitEntries(wait)[index].stable_id != UINT64_MAX;
     if (!subscribed && !generated && watches)
       return fail(logical, "waits for a signal that nobody reports to it");
-    auto found = context->wakeupCheck->asleep.find(logical);
-    if (!comparable(wait) || found == context->wakeupCheck->asleep.end() ||
-        found->second.size() != wait->count)
-      return;
     // The periodic loop writes a copy of its clock itself. The process that
     // forwards the clock sleeps meanwhile, but the copy has to follow.
     const WakeupCheck &state = *context->wakeupCheck;
@@ -629,6 +983,21 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
                                             process->instance->continuation;
                                })
                 : end;
+    // The runtime serves this wait, so generated code has to report the writes.
+    // Those of a design task are looked at when they begin.
+    if (process && alias == end)
+      for (const auto &subscription : scheduled.signalSubscriptions)
+        if (const char *path = subscription
+                                   ? unreportedWrite(context, *subscription)
+                                   : nullptr) {
+          const std::string what =
+              "is woken by the runtime for a signal, " + std::string(path);
+          return fail(logical, what.c_str());
+        }
+    auto found = context->wakeupCheck->asleep.find(logical);
+    if (!comparable(wait) || found == context->wakeupCheck->asleep.end() ||
+        found->second.size() != wait->count)
+      return;
     if (alias != end) {
       const auto *plan = context->nativeSchedulePlan;
       auto read = [&](uint64_t bit) {
@@ -675,7 +1044,51 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
     }
   };
   forEachWaiter(context, check);
-  sound &= checkClockingEvents(context);
+  // The class of each wait, taken anew from its record, and the count of the
+  // waits that are not proven, on which the compiled commits rely.
+  uint64_t unproven = 0;
+  const bool planned = context->nativeSchedulePlan != nullptr;
+  for (const ScheduledDesignTask &task : context->scheduledDesignTasks) {
+    // A process that has ended waits for nothing, and its entry stays for a
+    // while.
+    if (task.terminated)
+      continue;
+    unproven += task.unprovenWait;
+    if (!planned || !task.started)
+      continue;
+    // A process that has suspended itself (9.7) waits for nothing. The class of
+    // its last wait stays until the next one begins.
+    if (task.explicitlySuspended && task.suspendKind == TALOS_RT_SUSPEND_NONE)
+      continue;
+    const bool proven =
+        designWaitProven(context, task.suspendKind, designTaskWait(task));
+    if (!proven && !task.unprovenWait)
+      fail(task.id, "counts as served by the compiled schedule, and isn't");
+    if (proven && task.unprovenWait)
+      fail(task.id, "is served by the compiled schedule, and doesn't count as "
+                    "such");
+    // The compiled schedule can have changed since the wait began.
+    if (!task.explicitlySuspended && !signalWaitWoken(task)) {
+      talos_rt_check_design_wait_unlocked(context, task);
+      sound &= !context->wakeupCheck->reported;
+    }
+  }
+  // A process that runs keeps the class of the wait that it left.
+  for (const auto *scope = context->runningDesignTasks; scope;
+       scope = scope->outer)
+    unproven += scope->task.unprovenWait;
+  if (unproven != context->unprovenDesignTasks)
+    fail(0, "is missing in the count of waits that the compiled schedule "
+            "does not serve, or counts twice");
+  // Generated code tests these flags in place of the whole environment, so a
+  // wait that begins later would go unseen (9.4.2).
+  auto raised = [](const uint32_t *flag) { return flag && *flag; };
+  if (planned && hasDesignTask(context) &&
+      (raised(context->nativeSchedulePlan->specialization_fast) ||
+       raised(context->nativeStateSpecializationFast)))
+    fail(0, "is hidden from compiled code, which counts on having no design "
+            "task");
+  sound &= checkClockingEvents(context) && checkEventIndexes(context);
   context->wakeupCheck->reported = !sound;
   if (!sound)
     context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;

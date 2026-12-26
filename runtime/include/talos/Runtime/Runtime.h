@@ -4454,6 +4454,25 @@ typedef struct talos_rt_watched_range {
   uint64_t bit_width;
 } talos_rt_watched_range;
 
+// How generated code can change a variable without a report to the runtime.
+// Only --debug-check-wakeups needs to know: a wait that the runtime serves may
+// not watch such a variable (IEEE 1800-2023 9.4.2).
+enum {
+  TALOS_RT_UNREPORTED_STORE = UINT32_C(1) << 0,
+  TALOS_RT_UNREPORTED_CLOCK = UINT32_C(1) << 1,
+  TALOS_RT_UNREPORTED_CLOCK_COPY = UINT32_C(1) << 2,
+  TALOS_RT_UNREPORTED_BATCH = UINT32_C(1) << 3,
+  TALOS_RT_UNREPORTED_ORDERED = UINT32_C(1) << 4,
+  // Several nonblocking assignments become one update. It is reported with the
+  // bits that changed in between, or (MERGE_LOSSY) without them.
+  TALOS_RT_UNREPORTED_MERGE = UINT32_C(1) << 5,
+  TALOS_RT_UNREPORTED_MERGE_LOSSY = UINT32_C(1) << 6
+};
+typedef struct talos_rt_unreported_write {
+  uint32_t static_state;
+  uint32_t paths;
+} talos_rt_unreported_write;
+
 typedef struct talos_rt_native_schedule_plan {
   uint32_t size;
   uint64_t graph_layout_checksum;
@@ -4559,6 +4578,9 @@ typedef struct talos_rt_native_schedule_plan {
   // shared calendar.
   const talos_rt_watched_range *watched_ranges;
   uint64_t watched_range_count;
+  // Sorted by static state. Null without --debug-check-wakeups.
+  const talos_rt_unreported_write *unreported_writes;
+  uint64_t unreported_write_count;
 } talos_rt_native_schedule_plan;
 
 // Serial generated-simulator scheduler. The scheduler owns an instance after

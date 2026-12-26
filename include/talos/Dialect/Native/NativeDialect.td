@@ -145,6 +145,9 @@ def NativeDialect : Dialect {
     "::mlir::UnitAttr":$managed_root_activation_prologue,
     "::mlir::DenseI64ArrayAttr":$transferred_references,
     "::mlir::DenseI32ArrayAttr":$no_transition_roots,
+    // With check_wakeups: the static signals that this function stores without
+    // a report, as the plan has no process that waits for them.
+    "::mlir::DenseI32ArrayAttr":$unreported_store_roots,
 
     // Globals generated for runtime tables.
     "::mlir::StringAttr":$string_global,

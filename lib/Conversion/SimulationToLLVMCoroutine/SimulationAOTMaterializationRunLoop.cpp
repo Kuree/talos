@@ -1139,8 +1139,10 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     auto publishRuntimeClockBit = [&](uint32_t staticState,
                                       uint64_t absoluteBit, Value oldSet,
                                       Value newSet) -> LogicalResult {
-      if (!staticFanoutPlan.runtimeTransitionStates.contains(staticState))
+      if (!staticFanoutPlan.runtimeTransitionStates.contains(staticState)) {
+        noteUnreportedWrite(staticState, TALOS_RT_UNREPORTED_CLOCK);
         return success();
+      }
       const auto *bound = stateLayout.findBound(staticState);
       if (!bound || absoluteBit < bound->offset ||
           absoluteBit - bound->offset >= bound->width)
@@ -1321,6 +1323,8 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
           aliasBits.push_back(alias.getDriverBitOffset());
         if (compactViews && !staticFanoutPlan.runtimeTransitionStates.contains(
                                 alias.getTargetStaticState())) {
+          noteUnreportedWrite(alias.getTargetStaticState(),
+                              TALOS_RT_UNREPORTED_CLOCK_COPY);
           for (uint64_t bit : aliasBits)
             viewBytes[bit / 8] |= uint8_t{1} << (bit % 8);
           continue;

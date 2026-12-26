@@ -19574,6 +19574,202 @@ TEST(DesignBytecode, ScheduledSignalWaitUsesDirectSubscriptions) {
   talos_rt_v1_context_destroy(context);
 }
 
+// A design with a plan whose generated code shares its planes and its calendar
+// with the runtime. Signal 1 has rows for each event that a wait names, signal
+// 2 has none. Function 0 of the image spawns function 1.
+struct PlannedDesign {
+  explicit PlannedDesign(std::vector<uint8_t> image)
+      : bytecode(std::move(image)) {
+    execution.version = TALOS_RT_VERSION;
+    execution.flags = TALOS_RT_EXECUTION_HAS_BYTECODE;
+    execution.bytecode = bytecode.data();
+    execution.bytecode_size = bytecode.size();
+    execution.state_bit_count = 128;
+    execution.checksum = imageChecksum(bytecode);
+    EXPECT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    talos_rt_v1_native_state_bind_shared(
+        context, reinterpret_cast<uint8_t *>(value.data()),
+        reinterpret_cast<uint8_t *>(unknown.data()), 128);
+    talos_rt_v1_native_state_register_static(context, 1, 0, 8);
+    talos_rt_v1_native_state_register_static(context, 2, 64, 8);
+    plan.size = sizeof(plan);
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+    plan.specialization_fast = &fast;
+    plan.watched_ranges = &row;
+    plan.watched_range_count = 1;
+    context->nativeSchedulePlan = &plan;
+  }
+  ~PlannedDesign() {
+    context->nativeSchedulePlan = nullptr;
+    talos_rt_v1_context_destroy(context);
+  }
+  /// Runs function 0, as a process of the runtime does.
+  void spawn() {
+    talos_rt_design_bytecode_entry_v1 entry{&execution, 0, 0};
+    std::array<uint32_t, 1> continuations{{0}};
+    talos_rt_frame_layout_v1 layout{
+        TALOS_RT_VERSION, 0, 8, 8, nullptr, 0, 1, continuations.data(), 0};
+    layout.checksum = frameChecksum(layout);
+    talos_rt_process_descriptor_v1 descriptor{
+        {TALOS_RT_DESCRIPTOR_PROCESS, 0, 72},
+        TALOS_RT_VERSION,
+        0,
+        TALOS_RT_TIER_MASK_BYTECODE,
+        0,
+        &layout,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        &execution,
+        &entry};
+    talos_rt_process_instance_v1 *instance = nullptr;
+    ASSERT_EQ(talos_rt_v1_process_instance_create(&descriptor, &instance),
+              TALOS_RT_OK);
+    uint64_t handle = 16;
+    std::memcpy(instance->frame, &handle, sizeof(handle));
+    talos_rt_fragment_action_v1 action{};
+    EXPECT_EQ(talos_rt_v1_process_instance_execute(
+                  instance, context, TALOS_RT_TIER_BYTECODE, &action),
+              TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
+  }
+  /// The task's next wait will be @(posedge) of this signal.
+  void bind(uint32_t signal) {
+    ASSERT_EQ(context->scheduledDesignTasks.size(), 1u);
+    auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(
+        context->scheduledDesignTasks.front().frame.data() + 8);
+    *wait = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, 0, 1, 0, 0};
+    *reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1) = {
+        talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, signal, 0),
+        TALOS_RT_WAIT_EDGE_POSEDGE, 1};
+  }
+  void rise(uint32_t signal) {
+    talos_rt_v1_scheduler_signal(
+        context,
+        talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, signal, 0),
+        1, TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE);
+  }
+  /// Raises what generated code tests alone: the plan's flag, and the epoch at
+  /// which a dispatcher last looked at the environment.
+  void raise() {
+    fast = 1;
+    if (!context->observedWriters)
+      context->observedWriters = std::make_unique<NativeObservedWriters>();
+    context->observedWriters->modelGuardEpoch = &epoch;
+    seen = epoch;
+  }
+  bool lowered() const { return !fast && epoch != seen; }
+
+  std::vector<uint8_t> bytecode;
+  std::array<uint64_t, 2> value{}, unknown{};
+  uint32_t fast = 0;
+  uint64_t epoch = 1, seen = 1;
+  const talos_rt_watched_range row{1, TALOS_RT_WAIT_EDGE_POSEDGE, 0, 1};
+  talos_rt_native_schedule_plan plan{};
+  talos_rt_execution_descriptor_v1 execution{};
+  talos_rt_context *context = nullptr;
+};
+
+TEST(DesignBytecode, EachWaitOfATaskIsJudgedAnew) {
+  // One wait statement can watch another variable each time, as through a ref
+  // argument or a virtual interface. Compiled commits rely on the class of the
+  // present wait alone (IEEE 1800-2023 4.5, 9.4.2).
+  for (uint32_t first : {1u, 2u}) {
+    PlannedDesign design(makeSignalWaitSpawnBytecode());
+    talos_rt_context *context = design.context;
+    auto expect = [&](bool proven) {
+      EXPECT_EQ(context->unprovenDesignTasks, proven ? 0u : 1u);
+      EXPECT_EQ(nativeStaticSpecializationEnvironmentClean(context), proven);
+      EXPECT_EQ(cleanCalendarOwnsFanout<true>(context), proven);
+    };
+    design.raise();
+    design.spawn();
+    EXPECT_TRUE(design.lowered());
+    expect(true);
+
+    // The flag can rise while a task runs and is in no queue. It falls when the
+    // task comes back, also with a wait that is proven.
+    design.bind(first);
+    design.raise();
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_TRUE(design.lowered());
+    expect(first == 1);
+
+    // A suspended and resumed task registers the same wait again.
+    auto control = [&](talos_rt_process_control_kind kind) {
+      talos_rt_process_control_disposition disposition = 0;
+      EXPECT_EQ(talos_rt_v1_process_control(
+                    context, context->scheduledDesignTasks.front().id, kind,
+                    &disposition),
+                TALOS_RT_OK);
+    };
+    control(TALOS_RT_PROCESS_CONTROL_SUSPEND);
+    expect(first == 1);
+    control(TALOS_RT_PROCESS_CONTROL_RESUME);
+    expect(first == 1);
+
+    const uint32_t second = 3 - first;
+    design.rise(first);
+    design.bind(second);
+    design.raise();
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    ASSERT_EQ(context->scheduledDesignTasks.size(), 1u);
+    EXPECT_TRUE(design.lowered());
+    expect(second == 1);
+
+    design.rise(second);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    EXPECT_TRUE(context->scheduledDesignTasks.empty());
+    expect(true);
+  }
+}
+
+TEST(DesignBytecode, ATaskThatRunsInsideAnotherLowersTheFlagsOfCompiledCode) {
+  // The runtime runs some processes that a statement starts to their first wait
+  // at once, and an exported task inside the import call (IEEE 1800-2023
+  // 35.5.3). The queue does not show the outer task then.
+  PlannedDesign design(makeSignalWaitSpawnBytecode());
+  talos_rt_context *context = design.context;
+  design.spawn();
+  design.bind(2);
+  ScheduledDesignTask outer;
+  outer.id = 1000;
+  {
+    talos_rt_context::RunningDesignTask scope{outer, nullptr};
+    context->runningDesignTasks = &scope;
+    noteDesignWaitUnlocked(context, outer, TALOS_RT_SUSPEND_OBSERVER, nullptr);
+    design.raise();
+    ASSERT_EQ(talos_rt_prime_design_task(
+                  context, context->scheduledDesignTasks.front().id),
+              TALOS_RT_OK);
+    EXPECT_EQ(context->runningDesignTasks, &scope);
+    EXPECT_TRUE(design.lowered());
+    EXPECT_EQ(context->unprovenDesignTasks, 2u);
+    // The end of the outer one leaves the child in the count.
+    noteDesignTaskEndUnlocked(context, outer);
+    context->runningDesignTasks = nullptr;
+  }
+  EXPECT_EQ(context->unprovenDesignTasks, 1u);
+  EXPECT_FALSE(nativeStaticSpecializationEnvironmentClean(context));
+
+  PlannedDesign exported(makeAutomaticSpawnBytecode());
+  talos_rt_export_descriptor_v1 descriptor{};
+  descriptor.flags = TALOS_RT_EXPORT_TASK;
+  descriptor.code_unit_id = 2;
+  descriptor.bytecode_function = 1;
+  exported.raise();
+  EXPECT_EQ(talos_rt_execute_design_export_task(
+                exported.execution, descriptor, exported.context, nullptr, 0,
+                nullptr, 0, nullptr, nullptr, nullptr),
+            TALOS_RT_OK);
+  EXPECT_TRUE(exported.lowered());
+  EXPECT_TRUE(exported.context->scheduledDesignTasks.empty());
+  EXPECT_EQ(exported.context->unprovenDesignTasks, 0u);
+}
+
 TEST(DesignBytecode,
      ScheduledEventOnlyComputedWaitUnregistersAndRejectsPeriodicAOT) {
   std::vector<uint8_t> bytecode = makeEventOnlyComputedWaitBytecode();

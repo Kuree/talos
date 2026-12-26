@@ -1001,6 +1001,23 @@ Value storeStatePlane(ConversionPatternRewriter &rewriter, Location location,
   return changed;
 }
 
+void noteUnreportedStore(Block *block, uint32_t root) {
+  Operation *function = block->getParentOp();
+  while (function && !isa<FunctionOpInterface>(function))
+    function = function->getParentOp();
+  if (!function ||
+      !native::has<native::CheckWakeups>(function->getParentOfType<ModuleOp>()))
+    return;
+  SmallVector<int32_t> roots;
+  if (auto known = native::get<native::UnreportedStoreRoots>(function))
+    llvm::append_range(roots, known.asArrayRef());
+  if (llvm::is_contained(roots, static_cast<int32_t>(root)))
+    return;
+  roots.push_back(static_cast<int32_t>(root));
+  native::set<native::UnreportedStoreRoots>(
+      function, DenseI32ArrayAttr::get(function->getContext(), roots));
+}
+
 // The caller has checked the root, selectors and representation before
 // emitting control flow. This helper always materializes the selected store.
 static void emitResolvedDynamicPackedStore(
@@ -1012,6 +1029,8 @@ static void emitResolvedDynamicPackedStore(
     bool continuous, bool logicValue) {
   auto inputType = cast<IntegerType>(value.getType());
   bool needsNotification = layout->transitionHandles.contains(range.staticID);
+  if (!needsNotification && !range.guarded)
+    noteUnreportedStore(rewriter.getInsertionBlock(), range.staticID);
   // As in storeStatePlane: a continuous assignment also writes its retained
   // contribution, all of its selected bits, so a later force and release
   // restores it (IEEE 1800-2023 10.6.2). The retained unknown plane exists

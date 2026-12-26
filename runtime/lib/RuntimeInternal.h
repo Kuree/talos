@@ -1602,6 +1602,9 @@ struct ScheduledDesignTask {
   bool prioritySignal = false;
   bool explicitlySuspended = false;
   bool computedObserverWaitRegistered = false;
+  // The task's last wait was not proven (designWaitProven); the context counts
+  // it in unprovenDesignTasks until the next wait begins or the task ends.
+  bool unprovenWait = false;
   // See kFinalProcedureOrderingRegion.
   bool finalProcedure = false;
   uint64_t vpiSourceCallID = 0;
@@ -4449,6 +4452,8 @@ struct talos_rt_context {
     const RunningDesignTask *outer;
   };
   const RunningDesignTask *runningDesignTasks = nullptr;
+  // The live design tasks with ScheduledDesignTask::unprovenWait.
+  uint64_t unprovenDesignTasks = 0;
   // Release wakes the original evaluator. Keep an identical pending drive's
   // deadline, but allow an otherwise unchanged dormant RHS to propagate.
   void invalidateContinuousSample(InertialDriverSite site) {

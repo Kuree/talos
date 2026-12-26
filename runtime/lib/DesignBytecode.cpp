@@ -6629,6 +6629,7 @@ talos_rt_status talos_rt_execute_design_export_task(
       task.insertionSequence = context->nextProcessInsertionSequence++;
       task.observedEpoch = context->schedulerEpoch;
       context->scheduledDesignTasks.push_back(std::move(task));
+      noteDesignTaskQueuedUnlocked(context);
       context->scheduledDesignTaskIndices[id] =
           context->scheduledDesignTasks.size() - 1;
       context->designPollCandidates.insert(id);
@@ -6882,6 +6883,7 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
         task.controls.clear();
         if (context->vpiState)
           (void)talos_rt_vpi_frame_unwind_process(context, task.id, 0);
+        noteDesignTaskEndUnlocked(context, task);
         task.terminated = true;
         ++context->schedulerDeadDesignTaskCount;
         context->schedulerCompactionPending = true;
@@ -7302,6 +7304,7 @@ talos_rt_v1_scheduler_disable_children(talos_rt_context *context) {
         task.controls.clear();
         if (context->vpiState)
           (void)talos_rt_vpi_frame_unwind_process(context, task.id, 0);
+        noteDesignTaskEndUnlocked(context, task);
         task.terminated = true;
         ++context->schedulerDeadDesignTaskCount;
         context->schedulerCompactionPending = true;
@@ -8218,6 +8221,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
         task.controls.clear();
         if (context->vpiState)
           (void)talos_rt_vpi_frame_unwind_process(context, task.id, 0);
+        noteDesignTaskEndUnlocked(context, task);
         task.terminated = true;
         ++context->schedulerDeadDesignTaskCount;
         context->schedulerCompactionPending = true;
@@ -8640,6 +8644,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
       talos_rt_unregister_signal_wait_unlocked(
           context, task.signalSubscriptions, task.id, true);
       if (taskDequeued) {
+        noteDesignTaskEndUnlocked(context, task);
         if (context->vpiState)
           (void)talos_rt_vpi_frame_unwind_process(context, task.id, 0);
         task.controls = std::move(context->activeControls);
@@ -9204,6 +9209,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           task.suspendKind = action.suspend_kind;
           task.waitOffset = action.payload;
           task.waitSize = computed->total_size;
+          noteDesignWaitUnlocked(context, task, action.suspend_kind, nullptr);
           task.waitGenerations.clear();
           task.signalTriggered = false;
           task.startupProcess = false;
@@ -9414,6 +9420,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         task.suspendKind = action.suspend_kind;
         task.waitOffset = action.payload;
         task.waitSize = waitSize;
+        noteDesignWaitUnlocked(context, task, action.suspend_kind, wait);
         if (context->wakeupCheck) [[unlikely]]
           talos_rt_note_sleep_unlocked(context, task.id, action.suspend_kind,
                                        wait);
@@ -9586,6 +9593,7 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           task.controls.clear();
           if (context->vpiState)
             (void)talos_rt_vpi_frame_unwind_process(context, task.id, 0);
+          noteDesignTaskEndUnlocked(context, task);
           task.terminated = true;
           task.waitOffset = 0;
           task.waitSize = 0;
@@ -9605,12 +9613,16 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           context->designTaskFrames.release(std::move(task.frame));
         else {
           context->scheduledDesignTasks.push_back(std::move(task));
+          noteDesignTaskQueuedUnlocked(context);
           uint64_t scheduledID = context->scheduledDesignTasks.back().id;
           TALOS_RT_TRY {
             context->scheduledDesignTaskIndices[scheduledID] =
                 context->scheduledDesignTasks.size() - 1;
             talos_rt_index_design_task_unlocked(
                 context, context->scheduledDesignTasks.back());
+            if (context->wakeupCheck) [[unlikely]]
+              talos_rt_check_design_wait_unlocked(
+                  context, context->scheduledDesignTasks.back());
           }
           TALOS_RT_CATCH_ALL {
             context->scheduledDesignTaskIndices.erase(scheduledID);

@@ -34,6 +34,10 @@ inline constexpr auto nbaTransientObservable =
 /// nbaTransientObservable present means none.
 inline constexpr auto nbaChangeWatched =
     ::talos::schedule::Field::NbaChangeWatched;
+/// Under --debug-check-wakeups, the storage descriptors outside of both lists
+/// for which processes wait all the same, as a sorted i64 array: a merge loses
+/// nothing that these processes could show.
+inline constexpr auto nbaMergeExempt = ::talos::schedule::Field::NbaMergeExempt;
 inline constexpr auto staticBodyFusion =
     ::talos::schedule::Field::StaticBodyFusion;
 inline constexpr auto staticFusion = ::talos::schedule::Field::StaticFusion;

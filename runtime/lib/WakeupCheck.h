@@ -7,6 +7,7 @@
 #include "RuntimeInternal.h"
 
 #include <cstdint>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -15,6 +16,43 @@
 void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
                                   uint32_t suspendKind,
                                   const talos_rt_wait_record_v1 *wait);
+// A design task begins `wait`, which the runtime serves. It is an error if the
+// installed plan lists no event for an entry of a plain wait, or if generated
+// code can change what the wait watches without a report, whether or not it
+// does so during the wait (1800-2023 9.4.2). A wait with a condition or for a
+// computed value is checked for the second only, by its subscriptions.
+void talos_rt_check_design_wait_unlocked(talos_rt_context *context,
+                                         const ScheduledDesignTask &task);
+
+// `region` commits its pending assignments of one root by <=. While this
+// lives, it remembers which design tasks wait for the event that the update is,
+// also where the value has changed and changed back; finish() reports one that
+// the commit has not woken.
+class WakeupCheckCommit {
+public:
+  /// In place of a region: the commit makes one update, merged with no other.
+  static constexpr uint32_t kOneUpdate = UINT32_MAX;
+  WakeupCheckCommit(talos_rt_context *context, uint32_t root, uint32_t region);
+  bool finish();
+
+private:
+  struct Watch {
+    uint64_t task;
+    uint32_t entry;
+    bool pulsed;
+    std::vector<WakeupCheck::Bit> before;
+  };
+  struct ClockWatch {
+    std::tuple<uint64_t, uint64_t, uint32_t> clock;
+    bool pulsed;
+    std::vector<WakeupCheck::Bit> before;
+  };
+  talos_rt_context *context;
+  uint32_t staticState = 0;
+  std::vector<Watch> watches;
+  std::vector<ClockWatch> clocks;
+};
+
 // The time slot is over: report every waiter without exactly one deliverer and
 // every lost wake-up, set the scheduler status and return false on any.
 bool talos_rt_check_wakeups_unlocked(talos_rt_context *context);

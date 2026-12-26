@@ -101,6 +101,10 @@ NBAMergeSafety::NBAMergeSafety(sim::SimDesignOp design) {
           ::talos::schedule::get<schedule::metadata::nbaChangeWatched>(design))
     for (int64_t descriptor : watched.asArrayRef())
       changeWatched.insert(static_cast<uint64_t>(descriptor));
+  if (auto exempt =
+          ::talos::schedule::get<schedule::metadata::nbaMergeExempt>(design))
+    for (int64_t descriptor : exempt.asArrayRef())
+      mergeExempt.insert(static_cast<uint64_t>(descriptor));
   for (Attribute node : graph.getNodes()) {
     auto commit = dyn_cast<schedule::ComputeNBACommitAttr>(node);
     if (!commit)

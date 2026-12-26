@@ -1,4 +1,5 @@
-// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines,materialize-runtime-byte-globals)' | FileCheck %s
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines,materialize-runtime-byte-globals)' | FileCheck %s --implicit-check-not=__talos_aot_unreported_writes_v1
+// RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{native.check_wakeups}"},simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines,materialize-runtime-byte-globals)' | FileCheck %s --check-prefix=CHECKED
 
 // The processes that `stop` starts have no place in the plan, so the runtime
 // serves their waits. The plan lists each range with its event: ranges of
@@ -9,6 +10,16 @@
 // bit 7, for which only a process of the plan waits.
 // CHECK: llvm.mlir.global internal constant @__talos_aot_watched_ranges_v1(
 // CHECK-SAME: {{\[\[}}[[Q:[0-9]+]] : i32, 0 : i32, 0, 6], [[[Q]] : i32, 1 : i32, 1, 2], [[[Q]] : i32, 2 : i32, 1, 1], [[[Q]] : i32, 2 : i32, 5, 1]])
+
+// With --debug-check-wakeups the plan also lists what compiled code writes
+// without a report, with the kind of the writer: here the clock, which the clock
+// loop writes (2), and the output of `forward`, a store of a signal for which no
+// process waits (1). Nothing that the list above has may be in it.
+// CHECKED: llvm.mlir.global internal constant @__talos_aot_unreported_writes_v1({{\[\[}}[[CLOCK:[0-9]+]] : i32, 2 : i32], [[[OUTPUT:[0-9]+]] : i32, 1 : i32]])
+// CHECKED: llvm.mlir.global internal constant @__talos_aot_watched_ranges_v1(
+// CHECKED-NOT: {{\[}}[[CLOCK]] : i32,
+// CHECKED-NOT: {{\[}}[[OUTPUT]] : i32,
+// CHECKED-SAME: alignment = 8
 
 !ref = !simulation.ref<i1>
 !reg = !simulation.ref<i8>
@@ -36,7 +47,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       %q = simulation.context.storage %ctx[1] : !reg
       %y = simulation.context.storage %ctx[2] : !ref
       %p = simulation.spawn @clock(%ctx, %c) : !simulation.context, !ref -> !simulation.process
-      %r = simulation.spawn @writer(%ctx, %c, %q) : !simulation.context, !ref, !reg -> !simulation.process
+      %r = simulation.spawn @writer(%ctx, %c, %q, %y) : !simulation.context, !ref, !reg, !ref -> !simulation.process
       %s = simulation.spawn @forward(%ctx, %q, %y) : !simulation.context, !reg, !ref -> !simulation.process
       %u = simulation.spawn @stop(%ctx, %q) : !simulation.context, !reg -> !simulation.process
       simulation.return
@@ -53,14 +64,17 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
       simulation.ref.store %n to %c : i1, !ref
       cf.br ^wait
     }
-    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !reg {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
+    simulation.func private @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %c: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !reg {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %c to ^assign : !ref
     ^assign:
       %v = simulation.ref.load %q : !reg -> i8
+      %bit = simulation.ref.load %y : !ref -> i1
       %one = arith.constant 1 : i8
-      %n = arith.addi %v, %one : i8
+      %up = arith.addi %v, %one : i8
+      %carry = arith.extui %bit : i1 to i8
+      %n = arith.addi %up, %carry : i8
       simulation.nba.enqueue %n to %q : (i8, !reg) -> ()
       cf.br ^wait
     }

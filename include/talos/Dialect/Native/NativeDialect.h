@@ -88,6 +88,7 @@ using ManagedRootActivationPrologue =
     NativeDialect::ManagedRootActivationPrologueAttrHelper;
 using TransferredReferences = NativeDialect::TransferredReferencesAttrHelper;
 using NoTransitionRoots = NativeDialect::NoTransitionRootsAttrHelper;
+using UnreportedStoreRoots = NativeDialect::UnreportedStoreRootsAttrHelper;
 using StringGlobal = NativeDialect::StringGlobalAttrHelper;
 using SdfTableGlobal = NativeDialect::SdfTableGlobalAttrHelper;
 using SdfTableBytes = NativeDialect::SdfTableBytesAttrHelper;

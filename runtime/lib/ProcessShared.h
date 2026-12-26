@@ -103,6 +103,36 @@ inline bool vpiQuietBeforeNBA(const talos_rt_context *context) {
          future(context->nextVPISyncCallback);
 }
 
+/// Whether generated code may commit registers in a batch, and the runtime
+/// deliver a change by the plan's rows, as far as the design tasks go. Each
+/// live task has to have a proven wait, and the runtime has to read the planes
+/// that generated code writes: then a commit asks the subscriptions of each
+/// register that a task watches (IEEE 1800-2023 9.4.2). A plan with a calendar
+/// of its own commits without the runtime, so no task may be queued there.
+bool queuedDesignWaitsServed(const talos_rt_context *context);
+inline __attribute__((always_inline)) bool
+designWaitsServed(const talos_rt_context *context) {
+  if (context->unprovenDesignTasks)
+    return false;
+  return context->scheduledDesignTasks.empty() ||
+         queuedDesignWaitsServed(context);
+}
+/// Whether a design task is queued or running. A flag that generated code tests
+/// in place of the whole environment may then not be raised: it would hide a
+/// wait that begins later.
+inline bool hasDesignTask(const talos_rt_context *context) {
+  return !context->scheduledDesignTasks.empty() || context->runningDesignTasks;
+}
+/// A design task has come into the queue: the flags no longer hold.
+void noteDesignTaskQueuedUnlocked(talos_rt_context *context);
+/// A design task begins a wait, or `task` ends. The count follows.
+void noteDesignWaitUnlocked(talos_rt_context *context,
+                            ScheduledDesignTask &task,
+                            talos_rt_suspend_kind kind,
+                            const talos_rt_wait_record_v1 *record);
+void noteDesignTaskEndUnlocked(talos_rt_context *context,
+                               ScheduledDesignTask &task);
+
 // A sufficient test for an installed runtime calendar to own static fanout.
 // A publisher that already checked its shared planes, overrides and absence
 // of runtime observers need only validate the remaining calendar state.
@@ -131,7 +161,7 @@ inline bool cleanCalendarOwnsFanout(const talos_rt_context *context) {
          !context->nativeScheduleDirtyRootsPresent &&
          !(context->observedWriters &&
            context->observedWriters->clockHandoff) &&
-         context->scheduledDesignTasks.empty() &&
+         designWaitsServed(context) &&
          ((!context->activeComputedObserverWaiterCount &&
            !context->nativeDynamicSignalSubscriptions) ||
           (forwarded && context->nativeDynamicSignalSubscriptions ==
@@ -178,6 +208,10 @@ void releasePassedReferences(talos_rt_context *context,
 /// states.
 bool watchedRangesFit(const talos_rt_context *context,
                       const talos_rt_native_schedule_plan *plan);
+/// Whether the entry lies inside a row of the plan's watched_ranges for the
+/// same event.
+bool watchedRangeCovers(const talos_rt_context *context,
+                        const talos_rt_wait_entry_v1 &entry);
 /// Whether generated code of the installed plan reports every event that ends
 /// this wait of a design task: the wait names no variable, or it is a plain
 /// change or edge wait of which each entry lies inside a row of the plan's

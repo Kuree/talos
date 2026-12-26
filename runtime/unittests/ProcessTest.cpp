@@ -11,6 +11,7 @@
 #include "../lib/DesignBytecodeExecution.h"
 #include "../lib/DesignBytecodeImage.h"
 #include "../lib/DesignBytecodeNets.h"
+#include "../lib/GeneratedNBAStorage.h"
 #include "../lib/NativeRangeSync.h"
 #include "../lib/OwnerRevocation.h"
 #include "../lib/ProcessObservers.h"
@@ -15434,6 +15435,525 @@ TEST(Scheduler, ADesignWaitIsProvenByRowsForTheSameEvent) {
   talos_rt_v1_context_destroy(context);
 }
 
+// A design whose generated code shares its planes and its calendar with the
+// runtime, and one design task that waits for a variable of 8 bits.
+struct DesignWaitFixture {
+  explicit DesignWaitFixture(bool twoState = false) {
+    plan = makeAOTPlan(state, 1);
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_NBA |
+                 TALOS_RT_NATIVE_SCHEDULE_GUARDED_SPECIALIZATION;
+    plan.state_value = reinterpret_cast<uint8_t *>(value.data());
+    plan.state_unknown = reinterpret_cast<uint8_t *>(unknown.data());
+    plan.state_bit_count = 128;
+    plan.nba_roots = &root;
+    plan.nba_root_count = 1;
+    plan.nba_commit = aotCommitAllNBARoots;
+    plan.specialization_fast = &fast;
+    plan.nba_dirty_roots = &dirty;
+    plan.nba_dirty_word_count = 1;
+    plan.nba_dirty_summary = &summary;
+    plan.nba_dirty_summary_word_count = 1;
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 128;
+    if (twoState)
+      execution.flags |= TALOS_RT_EXECUTION_TWO_STATE;
+    talos_rt_v1_context_create_for_design(&execution, &context);
+    talos_rt_v1_native_state_bind_shared(context, plan.state_value,
+                                         plan.state_unknown, 128);
+    talos_rt_v1_native_state_register_static(context, 1, 0, 8);
+    talos_rt_v1_native_state_register_static(context, 2, 64, 8);
+    installed = talos_rt_v1_scheduler_install_aot(context, &plan);
+    // The plan never runs, so it is installed without what a shared calendar
+    // needs for that.
+    plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+                  TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+    plan.watched_ranges = rows;
+    plan.watched_range_count = std::size(rows);
+  }
+  ~DesignWaitFixture() {
+    context->scheduledDesignTasks.clear();
+    context->scheduledDesignTaskIndices.clear();
+    talos_rt_v1_context_destroy(context);
+  }
+  ScheduledDesignTask &queueTask() {
+    ScheduledDesignTask task;
+    task.id = 100;
+    task.started = true;
+    context->scheduledDesignTaskIndices[task.id] =
+        context->scheduledDesignTasks.size();
+    context->scheduledDesignTasks.push_back(std::move(task));
+    noteDesignTaskQueuedUnlocked(context);
+    return context->scheduledDesignTasks.back();
+  }
+  void wait(ScheduledDesignTask &task, uint32_t id, int64_t offset,
+            uint32_t edge, uint32_t width, uint32_t flags = 0) {
+    struct {
+      talos_rt_wait_record_v1 header;
+      talos_rt_wait_entry_v1 entry;
+    } record{};
+    record.header.version = TALOS_RT_VERSION;
+    record.header.kind = edge == TALOS_RT_WAIT_EDGE_CHANGE
+                             ? TALOS_RT_SUSPEND_CHANGE
+                             : TALOS_RT_SUSPEND_EDGE;
+    record.header.flags = flags;
+    record.header.count = 1;
+    record.entry = {talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC,
+                                                  id, offset),
+                    edge, width};
+    task.frame.assign(sizeof(record), 0);
+    std::memcpy(task.frame.data(), &record, sizeof(record));
+    task.scratchOffset = task.waitSize = sizeof(record);
+    task.suspendKind = record.header.kind;
+    noteDesignWaitUnlocked(context, task, task.suspendKind,
+                           designTaskWait(task));
+  }
+
+  AOTTestState state;
+  talos_rt_generated_nba_accumulator_256 accumulator{};
+  const talos_rt_static_nba_root root{17, 1, 8, &accumulator, nullptr, 0};
+  std::array<uint64_t, 2> value{}, unknown{};
+  uint32_t fast = 0;
+  uint64_t dirty = 0, summary = 0;
+  talos_rt_watched_range rows[2] = {{1, TALOS_RT_WAIT_EDGE_CHANGE, 0, 8},
+                                    {1, TALOS_RT_WAIT_EDGE_POSEDGE, 0, 1}};
+  talos_rt_native_schedule_plan plan;
+  talos_rt_execution_descriptor_v1 execution{};
+  talos_rt_context *context = nullptr;
+  talos_rt_status installed = TALOS_RT_OK;
+};
+
+TEST(Scheduler, ADesignTaskWithAProvenWaitLeavesTheCompiledCommitsOn) {
+  // Generated code may commit registers in a batch while a design task waits,
+  // if it reports each event that the task can wait for (IEEE 1800-2023 4.5,
+  // 9.4.2). One wait of which that isn't known stops all batches.
+  DesignWaitFixture fixture;
+  ASSERT_EQ(fixture.installed, TALOS_RT_OK);
+  talos_rt_context *context = fixture.context;
+  constexpr uint32_t calendar = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  constexpr uint32_t observed =
+      TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS |
+      TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS;
+  auto expect = [&](bool clean) {
+    EXPECT_EQ(nativeStaticSpecializationEnvironmentClean(context), clean);
+    EXPECT_EQ(cleanCalendarOwnsFanout<true>(context), clean);
+    fixture.plan.flags |= observed;
+    EXPECT_EQ(cleanCalendarOwnsFanout<false>(context),
+              clean && context->stateValue.shared());
+    fixture.plan.flags &= ~observed;
+  };
+  // The flags that generated code tests alone never rise beside a task.
+  auto expectFlag = [&](bool raised) {
+    context->nativeScheduleRunning = true;
+    refreshNativeStaticSpecializationFastUnlocked(context);
+    EXPECT_EQ(fixture.fast != 0, raised);
+    context->nativeScheduleRunning = false;
+  };
+  expect(true);
+  expectFlag(true);
+  ScheduledDesignTask &task = fixture.queueTask();
+  EXPECT_EQ(fixture.fast, 0u);
+  expect(true);
+  expectFlag(false);
+  fixture.wait(task, 1, 0, TALOS_RT_WAIT_EDGE_POSEDGE, 1);
+  expect(true);
+  expectFlag(false);
+
+  // Its own calendar commits without the runtime.
+  fixture.plan.flags &= ~calendar;
+  EXPECT_FALSE(nativeStaticSpecializationEnvironmentClean(context));
+  fixture.plan.flags |= calendar;
+
+  fixture.wait(task, 1, 0, TALOS_RT_WAIT_EDGE_NEGEDGE, 1);
+  EXPECT_EQ(context->unprovenDesignTasks, 1u);
+  expect(false);
+  // The same wait again is counted once.
+  fixture.wait(task, 1, 0, TALOS_RT_WAIT_EDGE_NEGEDGE, 1);
+  EXPECT_EQ(context->unprovenDesignTasks, 1u);
+
+  // It also counts while the task is out of the queue, until its next wait.
+  ScheduledDesignTask running = std::move(context->scheduledDesignTasks.back());
+  context->scheduledDesignTasks.clear();
+  {
+    talos_rt_context::RunningDesignTask scope{running, nullptr};
+    context->runningDesignTasks = &scope;
+    expect(false);
+    expectFlag(false);
+    fixture.wait(running, 1, 4, TALOS_RT_WAIT_EDGE_CHANGE, 4);
+    EXPECT_EQ(context->unprovenDesignTasks, 0u);
+    expect(true);
+    expectFlag(false);
+    noteDesignWaitUnlocked(context, running, TALOS_RT_SUSPEND_OBSERVER,
+                           nullptr);
+    EXPECT_EQ(context->unprovenDesignTasks, 1u);
+    context->runningDesignTasks = nullptr;
+  }
+  // The end of the task takes it out of the count, once.
+  noteDesignTaskEndUnlocked(context, running);
+  noteDesignTaskEndUnlocked(context, running);
+  EXPECT_EQ(context->unprovenDesignTasks, 0u);
+  expect(true);
+  expectFlag(true);
+
+  // A VPI write splits the planes: a proven wait no longer suffices.
+  fixture.wait(fixture.queueTask(), 1, 0, TALOS_RT_WAIT_EDGE_CHANGE, 8);
+  expect(true);
+  ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
+  EXPECT_FALSE(context->stateValue.shared());
+  expect(false);
+}
+
+TEST(Scheduler, WakeupCheckReportsADesignWaitThatCompiledCodeDoesNotServe) {
+  constexpr uint32_t change = TALOS_RT_WAIT_EDGE_CHANGE,
+                     posedge = TALOS_RT_WAIT_EDGE_POSEDGE,
+                     negedge = TALOS_RT_WAIT_EDGE_NEGEDGE;
+  DesignWaitFixture fixture;
+  ASSERT_EQ(fixture.installed, TALOS_RT_OK);
+  talos_rt_context *context = fixture.context;
+  ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+  ScheduledDesignTask &task = fixture.queueTask();
+  auto report = [&](auto action) {
+    testing::internal::CaptureStderr();
+    action();
+    std::string text = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(context->wakeupCheck->reported, !text.empty()) << text;
+    context->schedulerStatus = TALOS_RT_OK;
+    context->wakeupCheck->reported = false;
+    return text;
+  };
+  auto begin = [&](uint32_t id, int64_t offset, uint32_t edge, uint32_t width,
+                   uint32_t paths = 0) {
+    const talos_rt_unreported_write row{id, paths};
+    fixture.plan.unreported_writes = paths ? &row : nullptr;
+    fixture.plan.unreported_write_count = paths != 0;
+    fixture.wait(task, id, offset, edge, width);
+    std::string text =
+        report([&] { talos_rt_check_design_wait_unlocked(context, task); });
+    fixture.plan.unreported_writes = nullptr;
+    fixture.plan.unreported_write_count = 0;
+    return text;
+  };
+  auto has = [](const std::string &text, const char *part) {
+    return text.find(part) != std::string::npos;
+  };
+  EXPECT_EQ(begin(1, 0, change, 8), "");
+  EXPECT_EQ(begin(1, 0, posedge, 1), "");
+  // No row: another edge, another variable.
+  EXPECT_TRUE(has(begin(1, 0, negedge, 1), "waits for signal 1, for an event"));
+  EXPECT_TRUE(has(begin(2, 0, change, 8), "waits for signal 2, for an event"));
+  // A row that contradicts what generated code does: the writer is named.
+  EXPECT_TRUE(has(begin(1, 0, change, 8, TALOS_RT_UNREPORTED_STORE),
+                  "compiled process"));
+  EXPECT_TRUE(
+      has(begin(1, 0, change, 8, TALOS_RT_UNREPORTED_CLOCK), "a clock"));
+  EXPECT_TRUE(has(begin(1, 0, change, 8, TALOS_RT_UNREPORTED_CLOCK_COPY),
+                  "a copy of a clock"));
+  EXPECT_TRUE(has(begin(1, 0, change, 8, TALOS_RT_UNREPORTED_BATCH), "batch"));
+  EXPECT_TRUE(
+      has(begin(1, 0, change, 8, TALOS_RT_UNREPORTED_ORDERED), "queue"));
+  EXPECT_TRUE(
+      has(begin(1, 0, change, 8, TALOS_RT_UNREPORTED_MERGE_LOSSY), "merges"));
+  EXPECT_EQ(begin(1, 0, change, 8, TALOS_RT_UNREPORTED_MERGE), "");
+  EXPECT_TRUE(has(begin(1, 0, posedge, 1, TALOS_RT_UNREPORTED_MERGE), "edges"));
+
+  // A wait with a condition is not proven, and its event has to be reported
+  // all the same. The condition has no subscription.
+  task.signalSubscriptions.push_back(std::make_unique<SignalSubscription>());
+  task.signalSubscriptions.back()->stableID =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0);
+  task.signalSubscriptions.back()->edge = posedge;
+  task.signalSubscriptions.back()->bitWidth = 1;
+  task.signalSubscriptions.back()->target =
+      SignalSubscription::DesignDirectWait;
+  task.signalSubscriptions.push_back(nullptr);
+  auto beginConditional = [&](uint32_t paths) {
+    const talos_rt_unreported_write row{1, paths};
+    fixture.plan.unreported_writes = &row;
+    fixture.plan.unreported_write_count = 1;
+    fixture.wait(task, 1, 0, posedge, 1, TALOS_RT_WAIT_EDGE_IFF);
+    std::string text =
+        report([&] { talos_rt_check_design_wait_unlocked(context, task); });
+    fixture.plan.unreported_writes = nullptr;
+    fixture.plan.unreported_write_count = 0;
+    return text;
+  };
+  EXPECT_EQ(beginConditional(0), "");
+  EXPECT_TRUE(has(beginConditional(TALOS_RT_UNREPORTED_BATCH), "batch"));
+  // The plan lists its event with the right edge.
+  task.signalSubscriptions.front()->edge = negedge;
+  EXPECT_TRUE(has(beginConditional(0), "waits for signal 1, for an event"));
+  task.signalSubscriptions.front()->edge = posedge;
+  task.signalSubscriptions.clear();
+
+  // Compiled code reports every event of a wait that counts its events, too.
+  constexpr uint32_t batch = TALOS_RT_UNREPORTED_BATCH;
+  const uint64_t signal =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0);
+  auto &clocks = context->clockOccurrences;
+  clocks = std::make_unique<ClockOccurrenceFeatureState>();
+  auto counted = std::make_unique<ClockOccurrenceSubscription>();
+  counted->stableID = signal;
+  counted->bitWidth = 1;
+  counted->waiterToken = task.id;
+  counted->edge = posedge;
+  clocks->subscriptions[task.id].push_back(std::move(counted));
+  EXPECT_EQ(beginConditional(0), "");
+  EXPECT_TRUE(has(beginConditional(batch), "process 100"));
+  clocks.reset();
+
+  EXPECT_EQ(begin(1, 0, posedge, 1), "");
+  // The stored proof is compared with the record of the wait.
+  auto slotEnd = [&] {
+    return report([&] { talos_rt_check_wakeups_unlocked(context); });
+  };
+  task.signalTriggered = true;
+  EXPECT_EQ(slotEnd(), "");
+  fixture.rows[1].edge = negedge;
+  EXPECT_TRUE(has(slotEnd(), "counts as served"));
+  fixture.rows[1].edge = posedge;
+  ++context->unprovenDesignTasks;
+  EXPECT_TRUE(has(slotEnd(), "count of waits"));
+  // The bit of the task and the count can be wrong together.
+  task.unprovenWait = true;
+  EXPECT_TRUE(has(slotEnd(), "doesn't count as such"));
+  // A process that has suspended itself (9.7) keeps the class of its last wait.
+  const auto kind = std::exchange(task.suspendKind, TALOS_RT_SUSPEND_NONE);
+  EXPECT_TRUE(has(slotEnd(), "doesn't count as such"));
+  task.explicitlySuspended = true;
+  EXPECT_EQ(slotEnd(), "");
+  task.explicitlySuspended = false;
+  task.suspendKind = kind;
+  task.unprovenWait = false;
+  // One that has ended does not, whatever its entry says.
+  task.unprovenWait = task.terminated = true;
+  EXPECT_TRUE(has(slotEnd(), "count of waits"));
+  task.unprovenWait = task.terminated = false;
+  // The schedule can lose a proof after the wait began.
+  --context->unprovenDesignTasks;
+  {
+    const talos_rt_unreported_write row{1, batch};
+    fixture.plan.unreported_writes = &row;
+    fixture.plan.unreported_write_count = 1;
+    EXPECT_EQ(slotEnd(), "");
+    task.signalTriggered = false;
+    EXPECT_TRUE(has(slotEnd(), "a compiled batch of <="));
+    task.signalTriggered = true;
+    fixture.plan.unreported_writes = nullptr;
+    fixture.plan.unreported_write_count = 0;
+  }
+  ++context->unprovenDesignTasks;
+  // One that runs keeps its class, and the count includes it.
+  ScheduledDesignTask running;
+  running.unprovenWait = true;
+  {
+    talos_rt_context::RunningDesignTask scope{running, nullptr};
+    context->runningDesignTasks = &scope;
+    EXPECT_EQ(slotEnd(), "");
+    running.unprovenWait = false;
+    EXPECT_TRUE(has(slotEnd(), "count of waits"));
+    context->runningDesignTasks = nullptr;
+  }
+  --context->unprovenDesignTasks;
+  // Compiled code may not count on having no design task beside one.
+  fixture.fast = 1;
+  EXPECT_TRUE(has(slotEnd(), "hidden from compiled code"));
+  fixture.fast = 0;
+  EXPECT_EQ(slotEnd(), "");
+}
+
+TEST(Scheduler, WakeupCheckJudgesTheUpdateThatACommitMakes) {
+  // Two assignments by <= change a bit and change it back, which is an event
+  // (IEEE 1800-2023 4.6(b), 9.4.2), unless something keeps them from it.
+  constexpr uint32_t change = TALOS_RT_WAIT_EDGE_CHANGE;
+  for (bool twoState : {false, true}) {
+    SCOPED_TRACE(twoState);
+    DesignWaitFixture fixture(twoState);
+    ASSERT_EQ(fixture.installed, TALOS_RT_OK);
+    talos_rt_context *context = fixture.context;
+    ASSERT_EQ(context->twoState(), twoState);
+    ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+    ScheduledDesignTask &task = fixture.queueTask();
+    GeneratedNBAStorage generated(&fixture.accumulator, twoState);
+    uint32_t stagedRegion = TALOS_RT_REGION_NBA;
+    auto lost = [&](uint64_t transient, uint64_t after, bool wakes = false) {
+      generated->valid = 1;
+      generated->exec_region = stagedRegion;
+      generated->write_mask[0] = 0xff;
+      generated->transient[0] = transient;
+      fixture.dirty = 1;
+      fixture.value[0] = 0;
+      testing::internal::CaptureStderr();
+      WakeupCheckCommit check(context, 0, TALOS_RT_REGION_NBA);
+      fixture.value[0] = after;
+      task.signalTriggered = wakes;
+      const bool sound = check.finish();
+      const std::string text = testing::internal::GetCapturedStderr();
+      EXPECT_EQ(sound, text.empty()) << text;
+      EXPECT_EQ(sound, text.find("a <= to") == std::string::npos);
+      task.signalTriggered = false;
+      fixture.value[0] = 0;
+      generated.clear();
+      fixture.dirty = 0;
+      context->schedulerStatus = TALOS_RT_OK;
+      context->wakeupCheck->reported = false;
+      return !sound;
+    };
+    fixture.wait(task, 1, 4, change, 2);
+    EXPECT_FALSE(lost(0x20, 0, true));
+    EXPECT_TRUE(lost(0x20, 0));
+    EXPECT_FALSE(lost(0x08, 0x40));
+    EXPECT_TRUE(lost(0, 0x10));
+    fixture.wait(task, 1, 0, TALOS_RT_WAIT_EDGE_POSEDGE, 1);
+    EXPECT_TRUE(lost(0, 1));
+    EXPECT_FALSE(lost(0, 2));
+    // The queue of <= commits each update alone, narrow or wide.
+    auto ordered = [&](uint64_t next) {
+      testing::internal::CaptureStderr();
+      const auto status = talos_rt_v1_static_nba_commit_ordered(
+          context, 0, /*offset=*/0, /*width=*/8, next, 0);
+      const std::string text = testing::internal::GetCapturedStderr();
+      EXPECT_EQ(status,
+                text.empty() ? TALOS_RT_OK : TALOS_RT_INVALID_LIFECYCLE);
+      EXPECT_EQ(fixture.value[0], next);
+      fixture.value[0] = 0;
+      context->schedulerStatus = TALOS_RT_OK;
+      context->wakeupCheck->reported = false;
+      return text.find("a <= to it did not wake") != std::string::npos;
+    };
+    EXPECT_TRUE(ordered(1));
+    EXPECT_FALSE(ordered(2));
+    // From 0 to 1 or x and back to 0 there is an edge each way.
+    for (uint32_t edge :
+         {TALOS_RT_WAIT_EDGE_POSEDGE, TALOS_RT_WAIT_EDGE_NEGEDGE,
+          TALOS_RT_WAIT_EDGE_BOTH}) {
+      fixture.wait(task, 1, 0, edge, 1);
+      EXPECT_TRUE(lost(1, 0));
+      EXPECT_FALSE(lost(1, 0, true));
+      EXPECT_FALSE(lost(2, 0));
+      // On the way from 0 to 1 a fall is possible and not certain, and x and z
+      // have no edge between them.
+      EXPECT_EQ(lost(1, 1), edge != TALOS_RT_WAIT_EDGE_NEGEDGE);
+      fixture.unknown[0] = 1;
+      EXPECT_FALSE(lost(1, 0));
+      fixture.unknown[0] = 0;
+    }
+    // The clock of a clocking block has no wait record (14.10).
+    fixture.wait(task, 2, 0, change, 1);
+    ASSERT_EQ(
+        talos_rt_v1_clocking_output_track(
+            context,
+            talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0),
+            1, TALOS_RT_WAIT_EDGE_POSEDGE),
+        TALOS_RT_OK);
+    EXPECT_TRUE(lost(1, 0));
+    EXPECT_TRUE(lost(0, 1));
+    EXPECT_FALSE(lost(2, 2));
+    context->clockOccurrences->clockingOutputs.begin()
+        ->second->recordClockingOutput(context->schedulerTime, 0);
+    EXPECT_FALSE(lost(1, 0));
+    context->clockOccurrences.reset();
+    fixture.wait(task, 1, 4, change, 2);
+    // A force and a procedural assign hold their bits (10.6.1, 10.6.2).
+    for (auto *mask : {&context->forceMask, &context->assignMask}) {
+      mask->assign(2, 0);
+      (*mask)[0] = 0x20;
+      EXPECT_FALSE(lost(0x20, 0));
+      EXPECT_TRUE(lost(0x30, 0));
+      (*mask)[0] = 0x10;
+      EXPECT_TRUE(lost(0x20, 0));
+      mask->clear();
+    }
+    // The commit of another region leaves the update where it is.
+    stagedRegion = TALOS_RT_REGION_RE_NBA;
+    EXPECT_FALSE(lost(0x20, 0));
+    stagedRegion = TALOS_RT_REGION_NBA;
+    // Generated code clears only the dirty bit of an update that it has made.
+    generated->valid = 1;
+    generated->exec_region = TALOS_RT_REGION_NBA;
+    generated->write_mask[0] = 0xff;
+    generated->transient[0] = 0x20;
+    fixture.dirty = 0;
+    {
+      WakeupCheckCommit check(context, 0, TALOS_RT_REGION_NBA);
+      EXPECT_TRUE(check.finish());
+    }
+    generated.clear();
+    // The same for what the runtime has staged.
+    auto &staged = context->staticNBAAccumulators[0];
+    staged.valid = true;
+    staged.transient[0] = 0x20;
+    staged.writeMask[0] = 0xff;
+    for (uint32_t region : {TALOS_RT_REGION_RE_NBA, TALOS_RT_REGION_NBA}) {
+      staged.execRegion = region;
+      testing::internal::CaptureStderr();
+      WakeupCheckCommit check(context, 0, TALOS_RT_REGION_NBA);
+      EXPECT_EQ(check.finish(), region != TALOS_RT_REGION_NBA);
+      testing::internal::GetCapturedStderr();
+      context->schedulerStatus = TALOS_RT_OK;
+      context->wakeupCheck->reported = false;
+    }
+    staged.valid = false;
+  }
+}
+
+TEST(Scheduler, WakeupCheckComparesClocksWithTheWritersOfCompiledCode) {
+  // No wait record names the clock of a clocking block (IEEE 1800-2023 14.10)
+  // or of a covergroup (19.3). An event that compiled code doesn't report is
+  // lost, whether or not the value shows it.
+  DesignWaitFixture fixture;
+  ASSERT_EQ(fixture.installed, TALOS_RT_OK);
+  talos_rt_context *context = fixture.context;
+  ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+  auto check = [&](uint32_t state, uint32_t paths) {
+    const talos_rt_unreported_write row{state, paths};
+    fixture.plan.unreported_writes = &row;
+    fixture.plan.unreported_write_count = 1;
+    testing::internal::CaptureStderr();
+    const bool sound = talos_rt_check_wakeups_unlocked(context);
+    const std::string text = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(sound, text.empty()) << text;
+    fixture.plan.unreported_writes = nullptr;
+    fixture.plan.unreported_write_count = 0;
+    context->schedulerStatus = TALOS_RT_OK;
+    context->wakeupCheck->reported = false;
+    return text;
+  };
+  auto has = [](const std::string &text, const char *part) {
+    return text.find(part) != std::string::npos;
+  };
+  const uint64_t handle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0);
+  EXPECT_EQ(check(1, TALOS_RT_UNREPORTED_BATCH), "");
+  ASSERT_EQ(talos_rt_v1_clocking_output_track(context, handle, 1,
+                                              TALOS_RT_WAIT_EDGE_POSEDGE),
+            TALOS_RT_OK);
+  EXPECT_EQ(check(2, TALOS_RT_UNREPORTED_BATCH), "");
+  EXPECT_TRUE(has(check(1, TALOS_RT_UNREPORTED_BATCH), "a clocking block"));
+  EXPECT_TRUE(has(check(1, TALOS_RT_UNREPORTED_MERGE), "edges"));
+  context->clockOccurrences.reset();
+
+  struct {
+    talos_rt_computed_wait_record_v1 header;
+    talos_rt_computed_clause_v1 clause;
+  } record{};
+  record.header.clauses_offset = sizeof(record.header);
+  record.header.clause_count = 1;
+  record.clause.edge = TALOS_RT_WAIT_EDGE_CHANGE;
+  ExactEventRegistration registration;
+  registration.eventPlan.resize((sizeof(record) + 7) / 8);
+  std::memcpy(registration.eventPlan.data(), &record, sizeof(record));
+  ExactEventClause clause;
+  clause.registration = &registration;
+  context->exactEvents = std::make_unique<ExactEventFeatureState>();
+  context->exactEvents
+      ->subscriptionBuckets[{TALOS_RT_STABLE_HANDLE_STATIC, 1, 0}]
+      .push_back({&clause, 0});
+  EXPECT_EQ(check(2, TALOS_RT_UNREPORTED_BATCH), "");
+  EXPECT_EQ(check(1, TALOS_RT_UNREPORTED_MERGE), "");
+  EXPECT_TRUE(has(check(1, TALOS_RT_UNREPORTED_BATCH), "a sampling event"));
+  context->exactEvents.reset();
+}
+
 TEST(Scheduler, SharedCalendarQueuesGeneratedStorageOnDemand) {
   AOTTestState state;
   int64_t offset = 4, zero = 0;
@@ -22143,6 +22663,30 @@ TEST(Scheduler, WakeupCheckReportsTwoDeliverers) {
   EXPECT_NE(testing::internal::GetCapturedStderr().find("two deliverers"),
             std::string::npos);
   EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_LIFECYCLE);
+
+  // Where the runtime alone serves it, compiled code has to report the writes.
+  owner.aotActorSlot = UINT32_MAX;
+  design.plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  // The clock loop does not begin beside a subscription on its clock.
+  constexpr talos_rt_unreported_write rows[] = {
+      {2, TALOS_RT_UNREPORTED_BATCH},
+      {1, TALOS_RT_UNREPORTED_CLOCK},
+      {1, TALOS_RT_UNREPORTED_BATCH | TALOS_RT_UNREPORTED_CLOCK}};
+  for (const talos_rt_unreported_write &row : rows) {
+    const bool sound = &row != &rows[2];
+    design.plan.unreported_writes = &row;
+    design.plan.unreported_write_count = 1;
+    context->schedulerStatus = TALOS_RT_OK;
+    context->wakeupCheck->reported = false;
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(talos_rt_check_wakeups_unlocked(context), sound);
+    EXPECT_EQ(testing::internal::GetCapturedStderr().find("compiled batch") ==
+                  std::string::npos,
+              sound);
+  }
+  owner.aotActorSlot = 0;
+  design.plan.unreported_writes = nullptr;
+  design.plan.unreported_write_count = 0;
 }
 
 TEST(Scheduler, WakeupCheckReportsRowsThatDoNotSuffice) {

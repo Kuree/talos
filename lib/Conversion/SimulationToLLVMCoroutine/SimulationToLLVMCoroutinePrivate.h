@@ -311,6 +311,10 @@ struct NativeStateAccessInfo {
   std::optional<PackedAccessUnit> accessUnit;
 };
 
+/// With --debug-check-wakeups, records in the function of `block` that it
+/// stores `root` without a report.
+void noteUnreportedStore(mlir::Block *block, uint32_t root);
+
 bool emitUnwatchedFrameStore(mlir::ConversionPatternRewriter &rewriter,
                              mlir::Location location, mlir::Value handle,
                              mlir::Value value, const NativeStateLayout *layout,
@@ -373,6 +377,8 @@ enum class NativeSchedulePlanField : int64_t {
   NBAQueuedRoots,
   WatchedRanges,
   WatchedRangeCount,
+  UnreportedWrites,
+  UnreportedWriteCount,
   Count,
 };
 

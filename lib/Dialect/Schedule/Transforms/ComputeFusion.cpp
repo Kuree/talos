@@ -25,6 +25,7 @@
 #include "llvm/ADT/IntEqClasses.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -2499,8 +2500,13 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
           watches.push_back(effect);
         }
       }
-    if (watches.empty() || idempotent.contains(function))
+    if (watches.empty() || idempotent.contains(function)) {
+      for (schedule::ComputeEffectAttr watch : watches)
+        if (watch.getResource() == schedule::ComputeResourceKind::Storage &&
+            watch.getTarget() == schedule::ComputeTargetKind::Descriptor)
+          result.mergeExempt.insert(watch.getDescriptor());
       continue;
+    }
     // A process that waits only for a change of whole references wakes when
     // any update changes a watched bit. A merged commit reproduces exactly
     // that if it also reports bits rewritten with a different value in one
@@ -2777,9 +2783,14 @@ computeNBATransientObservers(sim::SimDesignOp design, bool guardedVPI) {
     if (boundedWrites(process, edge, root, 1, 0, [](Operation *op) {
           auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(op);
           return enqueue ? enqueue.getDestination() : Value{};
-        }))
+        })) {
       result.changeWatched.erase(root);
+      result.mergeExempt.insert(root);
+    }
   }
+  // Another process may need the values between the updates after all.
+  llvm::set_subtract(result.mergeExempt, result.observable);
+  llvm::set_subtract(result.mergeExempt, result.changeWatched);
   return result;
 }
 

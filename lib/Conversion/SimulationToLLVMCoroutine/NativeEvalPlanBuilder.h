@@ -210,6 +210,12 @@ private:
   /// --debug-check-wakeups: each generated body reports where it leaves which
   /// source processes asleep.
   void emitSleepNotes();
+  /// --debug-check-wakeups: the code that is being emitted changes `state`
+  /// without a report to the runtime (TALOS_RT_UNREPORTED_*). It says so where
+  /// it leaves the report out, whatever the plan's watched ranges say.
+  void noteUnreportedWrite(uint32_t state, uint32_t path);
+  /// Emits the table of these notes, and of the merged nonblocking updates.
+  void emitUnreportedWrites();
   /// With clock kernels: rewrites the private eval bodies' runtime transition
   /// calls into direct ingress publications and their NBA staging into ordered
   /// records, whole-root banks and dynamic slots.
@@ -282,6 +288,7 @@ private:
   const NativeStateLayout &stateLayout;
   const NativeStaticNBAPlan &staticNBAPlan;
   const NativeStaticFanoutPlan &staticFanoutPlan;
+  llvm::MapVector<uint32_t, uint32_t> unreportedWrites;
   llvm::ArrayRef<talos_rt_static_actor_root> actorRoots;
   llvm::ArrayRef<uint32_t> writableVPIUnscopedActors;
   llvm::ArrayRef<NativeDirectFragment> directFragments;

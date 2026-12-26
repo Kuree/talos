@@ -84,8 +84,8 @@ bool watchedRangesFit(const talos_rt_context *context,
   return true;
 }
 
-static bool watchedRangeCovers(const talos_rt_context *context,
-                               const talos_rt_wait_entry_v1 &entry) {
+bool watchedRangeCovers(const talos_rt_context *context,
+                        const talos_rt_wait_entry_v1 &entry) {
   const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
   talos_rt_stable_handle_v1 handle;
   if (!plan || !plan->watched_range_count ||
@@ -150,7 +150,7 @@ bool designWaitProven(const talos_rt_context *context,
 
 bool nativeStaticSpecializationEnvironmentClean(
     const talos_rt_context *context) {
-  if (!context || !context->scheduledDesignTasks.empty() ||
+  if (!context || !designWaitsServed(context) ||
       talos_rt_iff_reads_generated_state(context))
     return false;
   if (!context->activeComputedObserverWaiterCount &&
@@ -180,7 +180,7 @@ static bool nativeFanoutEnvironmentClean(const talos_rt_context *context) {
          (!context->stateValue.shared() ||
           (context->nativeSchedulePlan->flags &
            TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS)) &&
-         context->scheduledDesignTasks.empty() &&
+         designWaitsServed(context) &&
          context->nativeDynamicSignalSubscriptions ==
              context->nativeComputedSignalSubscriptions &&
          !talos_rt_iff_reads_generated_state(context);
@@ -602,6 +602,40 @@ void invalidateNativeStaticSpecializationFastUnlocked(
   if (!plan || !plan->specialization_fast)
     return;
   *plan->specialization_fast = 0;
+}
+
+bool queuedDesignWaitsServed(const talos_rt_context *context) {
+  const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
+  return plan &&
+         (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
+         context->stateValue.shared() && context->stateUnknown.shared();
+}
+
+void noteDesignTaskQueuedUnlocked(talos_rt_context *context) {
+  if (context->nativeSchedulePlan)
+    invalidateNativeStaticSpecializationFastUnlocked(context);
+}
+
+void noteDesignWaitUnlocked(talos_rt_context *context,
+                            ScheduledDesignTask &task,
+                            talos_rt_suspend_kind kind,
+                            const talos_rt_wait_record_v1 *record) {
+  const bool unproven = !designWaitProven(context, kind, record);
+  if (unproven == task.unprovenWait)
+    return;
+  task.unprovenWait = unproven;
+  if (!unproven) {
+    --context->unprovenDesignTasks;
+    return;
+  }
+  ++context->unprovenDesignTasks;
+  noteDesignTaskQueuedUnlocked(context);
+}
+
+void noteDesignTaskEndUnlocked(talos_rt_context *context,
+                               ScheduledDesignTask &task) {
+  if (std::exchange(task.unprovenWait, false))
+    --context->unprovenDesignTasks;
 }
 
 /// Revokes a proof. A cached FAILED scan is also reset: some reports cover a
@@ -1166,7 +1200,7 @@ void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context) {
         !context->observedWriters && context->nativeStateSharingAllowed &&
         context->stateValue.shared() && !context->nativeScheduleDeoptimized &&
         !context->observerForcesCanonicalPlane && !context->observerDepth &&
-        nativeAOTTransientBoundaryClean(context) &&
+        !hasDesignTask(context) && nativeAOTTransientBoundaryClean(context) &&
         nativeStaticSpecializationEnvironmentClean(context) &&
         (context->nativeScheduleRunning || canUseRuntimeCalendarEval(context));
   }
@@ -1189,7 +1223,7 @@ void refreshNativeStaticSpecializationFastUnlocked(talos_rt_context *context) {
                         canUseRuntimeCalendarEval(context);
   *plan->specialization_fast =
       (context->nativeScheduleRunning || sharedCalendar) &&
-              !context->nativeScheduleDeoptimized &&
+              !hasDesignTask(context) && !context->nativeScheduleDeoptimized &&
               !context->vpiObservationDemand &&
               !context->nativeScheduleExternalWritePending &&
               !context->nativeScheduleDirtyRootsPresent && !slowNBA &&
@@ -4393,7 +4427,7 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
         !context->nativeScheduleExternalWritePending &&
         !context->nativeScheduleDirtyRootsPresent &&
         nativeStaticSpecializationEnvironmentClean(context);
-    specializationFast = plan->specialization_fast &&
+    specializationFast = plan->specialization_fast && !hasDesignTask(context) &&
                          !context->observedWriters &&
                          !context->vpiObservationDemand &&
                          !context->nativeScheduleExternalWritePending &&
@@ -4605,10 +4639,10 @@ retryNativeSchedule:;
           !context->vpiObservationDemand &&
           !context->nativeScheduleDirtyRootsPresent &&
           nativeStaticSpecializationEnvironmentClean(context);
-      specializationFast = plan->specialization_fast &&
-                           !context->observedWriters &&
-                           !context->vpiObservationDemand &&
-                           nativeStaticSpecializationEnvironmentClean(context);
+      specializationFast =
+          plan->specialization_fast && !hasDesignTask(context) &&
+          !context->observedWriters && !context->vpiObservationDemand &&
+          nativeStaticSpecializationEnvironmentClean(context);
       if (plan->specialization_fast)
         *plan->specialization_fast = specializationFast ? 1 : 0;
       context->nativeScheduleGuardedFanoutActive = guardedFanout;
@@ -4931,12 +4965,12 @@ nativeCheckpoint:
           !context->nativeScheduleExternalWritePending &&
           !context->nativeScheduleDirtyRootsPresent &&
           nativeStaticSpecializationEnvironmentClean(context);
-      specializationFast = plan->specialization_fast &&
-                           !context->observedWriters &&
-                           !context->vpiObservationDemand &&
-                           !context->nativeScheduleExternalWritePending &&
-                           !context->nativeScheduleDirtyRootsPresent &&
-                           nativeStaticSpecializationEnvironmentClean(context);
+      specializationFast =
+          plan->specialization_fast && !hasDesignTask(context) &&
+          !context->observedWriters && !context->vpiObservationDemand &&
+          !context->nativeScheduleExternalWritePending &&
+          !context->nativeScheduleDirtyRootsPresent &&
+          nativeStaticSpecializationEnvironmentClean(context);
       if (plan->specialization_fast)
         *plan->specialization_fast = specializationFast ? 1 : 0;
       context->nativeScheduleGuardedFanoutActive =

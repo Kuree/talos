@@ -54,6 +54,13 @@ public:
     return storage != commitStorage.end() &&
            storageNeedsTransients(storage->second);
   }
+  /// Under --debug-check-wakeups: processes wait for this root, and a merge
+  /// without the mask loses nothing that they could show.
+  bool commitIsMergeExempt(uint32_t commit) const {
+    auto storage = commitStorage.find(commit);
+    return storage != commitStorage.end() &&
+           mergeExempt.contains(storage->second);
+  }
   bool commitHasPrivateInfluence(uint32_t commit) const {
     auto storage = commitStorage.find(commit);
     return storage != commitStorage.end() &&
@@ -65,6 +72,7 @@ private:
   llvm::DenseSet<uint64_t> observable;
   llvm::DenseSet<uint64_t> changeWatched;
   llvm::DenseSet<uint64_t> privateInfluence;
+  llvm::DenseSet<uint64_t> mergeExempt;
   llvm::DenseMap<uint32_t, uint64_t> commitStorage;
 };
 

@@ -16,6 +16,7 @@
 #include "SimulationEvalNBAQueue.h"
 #include "SimulationEvalReadySet.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
+#include "talos/Conversion/FunctionalCoverageSchemaVerification.h"
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -476,7 +477,50 @@ LogicalResult NativeEvalPlanBuilder::decideScheduleModes() {
   return success();
 }
 
+void NativeEvalPlanBuilder::noteUnreportedWrite(uint32_t state, uint32_t path) {
+  if (native::has<native::CheckWakeups>(module) &&
+      schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
+    unreportedWrites[state] |= path;
+}
+
+void NativeEvalPlanBuilder::emitUnreportedWrites() {
+  sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
+    if (auto roots = native::get<native::NoTransitionRoots>(function))
+      for (int32_t state : roots.asArrayRef())
+        noteUnreportedWrite(static_cast<uint32_t>(state),
+                            TALOS_RT_UNREPORTED_STORE);
+    if (auto roots = native::get<native::UnreportedStoreRoots>(function))
+      for (int32_t state : roots.asArrayRef())
+        noteUnreportedWrite(static_cast<uint32_t>(state),
+                            TALOS_RT_UNREPORTED_STORE);
+  });
+  for (auto [index, root] : llvm::enumerate(nbaRoots)) {
+    if (!staticNBAPlan.wholeChangeBanks[index] &&
+        !staticNBAPlan.barrierChangeRoots[index])
+      continue;
+    const bool keepsChanges = staticNBAPlan.wholeChangeBanks[index] ||
+                              staticNBAPlan.trackTransients[index] ||
+                              staticNBAPlan.mergeExemptRoots[index];
+    noteUnreportedWrite(root.static_state,
+                        keepsChanges ? TALOS_RT_UNREPORTED_MERGE
+                                     : TALOS_RT_UNREPORTED_MERGE_LOSSY);
+  }
+  if (unreportedWrites.empty())
+    return;
+  llvm::sort(unreportedWrites,
+             [](const auto &lhs, const auto &rhs) { return lhs < rhs; });
+  auto rowType = LLVM::LLVMStructType::getLiteral(context, {i32, i32});
+  SmallVector<Attribute> rows;
+  for (auto [state, paths] : unreportedWrites)
+    rows.push_back(integerStructAttr(rowType, {state, paths}));
+  makeConstantGlobal(module, location,
+                     LLVM::LLVMArrayType::get(rowType, rows.size()),
+                     unreportedWritesName, LLVM::Linkage::Internal, 4,
+                     ArrayAttr::get(context, rows));
+}
+
 LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
+  emitUnreportedWrites();
   FailureOr<StringRef> runtimeCoordinator =
       clockKernels.empty() ? FailureOr<StringRef>(StringRef())
                            : makeRuntimeCoordinatorEntry(module);
@@ -848,16 +892,26 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
                       .getResult();
         value = insertValue(initializerBuilder, location, value, queued,
                             NativeSchedulePlanField::NBAQueuedRoots);
-        if (staticFanoutPlan.watchedRanges.empty())
-          return value;
-        Value ranges = LLVM::AddressOfOp::create(initializerBuilder, location,
-                                                 pointer, watchedRangesName);
-        value = insertValue(initializerBuilder, location, value, ranges,
-                            NativeSchedulePlanField::WatchedRanges);
-        Value count = llvmConstant(initializerBuilder, location, i64,
-                                   staticFanoutPlan.watchedRanges.size());
-        return insertValue(initializerBuilder, location, value, count,
-                           NativeSchedulePlanField::WatchedRangeCount);
+        auto insertTable = [&](StringRef name, uint64_t size,
+                               NativeSchedulePlanField table,
+                               NativeSchedulePlanField count) {
+          if (size == 0)
+            return;
+          Value rows = LLVM::AddressOfOp::create(initializerBuilder, location,
+                                                 pointer, name);
+          value = insertValue(initializerBuilder, location, value, rows, table);
+          Value rowCount =
+              llvmConstant(initializerBuilder, location, i64, size);
+          value =
+              insertValue(initializerBuilder, location, value, rowCount, count);
+        };
+        insertTable(watchedRangesName, staticFanoutPlan.watchedRanges.size(),
+                    NativeSchedulePlanField::WatchedRanges,
+                    NativeSchedulePlanField::WatchedRangeCount);
+        insertTable(unreportedWritesName, unreportedWrites.size(),
+                    NativeSchedulePlanField::UnreportedWrites,
+                    NativeSchedulePlanField::UnreportedWriteCount);
+        return value;
       });
   declareNativeRuntimes(module,
                         {NativeRuntimeEntry::SchedulerSnapshotAot,
