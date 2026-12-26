@@ -7,6 +7,9 @@
 // in the queue as well. Only the coordinator runs the generated body. Without
 // VPI it never does so while the queue has the order of all assignments, and the
 // body has no load for that.
+// CHECK: @__talos_aot_schedule_plan_v1
+// CHECK: %[[FLAGS:[0-9]+]] = llvm.mlir.constant(539774 : i32)
+// CHECK-NEXT: llvm.insertvalue %[[FLAGS]], %{{[0-9]+}}[5]
 // CHECK: llvm.func @writer.__talos_coro_ramp(
 // CHECK: llvm.mlir.addressof @__talos_nba_queued_roots_v1
 // CHECK: llvm.func internal @writer.__talos_eval_body_0.__talos_eval_values(
@@ -14,7 +17,11 @@
 // CHECK-NOT: @__talos_nba_queued_roots_v1
 
 // A client that watches a variable starts that order while the coordinator goes
-// on, so with VPI the body asks for both.
+// on, so with VPI the body asks for both. A flag of the plan (1048576) tells the
+// runtime that such a client can appear at any time.
+// READ: @__talos_aot_schedule_plan_v1
+// READ: %[[FLAGS:[0-9]+]] = llvm.mlir.constant(1588350 : i32)
+// READ-NEXT: llvm.insertvalue %[[FLAGS]], %{{[0-9]+}}[5]
 // READ: llvm.func @writer.__talos_eval_body_0(
 // READ: llvm.mlir.addressof @__talos_aot_nba_dirty_roots_v1
 // READ: llvm.mlir.addressof @__talos_nba_queued_roots_v1

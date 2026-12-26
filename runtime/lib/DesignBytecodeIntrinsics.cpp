@@ -4419,13 +4419,16 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
               : context->activeHomeRegion);
       if (update.execRegion == UINT32_MAX)
         return TALOS_RT_INVALID_LIFECYCLE;
-      if (!delay && update.execRegion == TALOS_RT_REGION_NBA)
-        if (talos_rt_status status = orderGeneratedNBAsUnlocked(
-                context,
-                boundedStatic && context->observedWriters &&
-                    context->observedWriters->rootUsers.count(objectID));
-            status != TALOS_RT_OK)
-          return status;
+      const bool watched = boundedStatic && context->observedWriters &&
+                           context->observedWriters->rootUsers.count(objectID);
+      UpdateOrder order;
+      if (talos_rt_status status =
+              UpdateOrder::ask(context, update.execRegion, delay,
+                               watched ? UpdateOrder::Target::Watched
+                                       : UpdateOrder::Target::Variable,
+                               order);
+          status != TALOS_RT_OK)
+        return status;
       if (automatic) {
         auto found = context->nativeAutomaticStates.find(objectID);
         if (found == context->nativeAutomaticStates.end())
@@ -4434,14 +4437,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
           return TALOS_RT_OUT_OF_RESOURCES;
         update.retainedAutomaticID = objectID;
       }
-      update.sequence = context->nextSchedulerSequence++;
+      update.sequence = order.next(context);
       update.dueTime = delay > UINT64_MAX - context->schedulerTime
                            ? UINT64_MAX
                            : context->schedulerTime + delay;
       if (context->saif)
         talos_rt_saif_event_issued_unlocked(context, update);
-      if (!delay && boundedStatic && context->observedWriters &&
-          context->observedWriters->rootUsers.count(objectID))
+      if (!delay && watched)
         context->postponedSlotHooks |= kVPIWriterSlotHook;
       context->enqueueNBA(std::move(update));
       if (automatic)
@@ -4473,7 +4475,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
               : context->activeHomeRegion);
       if (update.execRegion == UINT32_MAX)
         return TALOS_RT_INVALID_LIFECYCLE;
-      update.sequence = context->nextSchedulerSequence++;
+      UpdateOrder order;
+      if (talos_rt_status status =
+              UpdateOrder::ask(context, update.execRegion, delay,
+                               UpdateOrder::Target::Other, order);
+          status != TALOS_RT_OK)
+        return status;
+      update.sequence = order.next(context);
       update.dueTime = delay > UINT64_MAX - context->schedulerTime
                            ? UINT64_MAX
                            : context->schedulerTime + delay;
@@ -4533,13 +4541,17 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
               : context->activeHomeRegion);
       if (execRegion == UINT32_MAX)
         return TALOS_RT_INVALID_LIFECYCLE;
-      context->scheduledDesignEvents.push_back({context->nextSchedulerSequence,
-                                                dueTime, execRegion, stableID,
+      UpdateOrder order;
+      if (talos_rt_status status = UpdateOrder::ask(
+              context, execRegion, delay, UpdateOrder::Target::Other, order);
+          status != TALOS_RT_OK)
+        return status;
+      context->scheduledDesignEvents.push_back({order.next(context), dueTime,
+                                                execRegion, stableID,
                                                 retainedAutomaticID});
       if (retainedAutomaticID != 0)
         ++context->nativeAutomaticStates.find(retainedAutomaticID)
               ->second.referenceCount;
-      ++context->nextSchedulerSequence;
       return TALOS_RT_OK;
     }
     EventState &eventState = context->events[stableID];

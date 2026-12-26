@@ -17241,15 +17241,18 @@ TEST(VPI, IteratesCanonicalSchedulerTimeQueuesOnDemand) {
   managed.dueTime = 60;
   context->scheduledManagedNBAs.push_back(std::move(managed));
   ScheduledDesignNBA designNBA;
-  designNBA.sequence = 1; // Nonzero identifies a live queued update.
+  designNBA.sequence = UpdateOrder::withoutCaptures(
+      context); // Nonzero identifies a live queued update.
   designNBA.dueTime = 50;
   context->scheduledDesignNBAs.push_back(std::move(designNBA));
-  context->scheduledDesignEvents.push_back({1, 80});
+  context->scheduledDesignEvents.push_back(
+      {UpdateOrder::withoutCaptures(context), 80});
   context->clockOccurrences = std::make_unique<ClockOccurrenceFeatureState>();
   context->clockOccurrences->replaceableEvents =
       std::make_unique<ReplaceableEventFeatureState>();
   context->clockOccurrences->replaceableEvents->calendar.emplace(
-      std::pair{90u, 2u}, ScheduledDesignEvent{2, 90});
+      std::pair{90u, 2u},
+      ScheduledDesignEvent{UpdateOrder::withoutCaptures(context), 90});
   context->scheduledPassSwitchEvents.emplace(std::pair{UINT64_MAX, 3u},
                                              ScheduledPassSwitchEvent{});
   // This lazy heap entry is deliberately stale and must never be exposed.
@@ -20603,7 +20606,7 @@ TEST(DesignBytecode, CachedDirectSignalCohortRespectsReactiveIteration) {
               enteredReactive ? 16u : 17u);
 
     ScheduledNBA nba;
-    nba.sequence = context->nextSchedulerSequence++;
+    nba.sequence = UpdateOrder::withoutCaptures(context);
     nba.dueTime = context->schedulerTime;
     nba.execRegion = TALOS_RT_REGION_NBA;
     nba.valuePlane = reinterpret_cast<uint8_t *>(context->stateValue.data());

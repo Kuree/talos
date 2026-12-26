@@ -3764,7 +3764,7 @@ talos_rt_v1_scheduler_complete_eval_nba(talos_rt_context *context,
       region != TALOS_RT_REGION_NBA)
     return TALOS_RT_INVALID_LIFECYCLE;
   // The next round of the NBA region has its own order.
-  context->generatedNBAsOrdered = false;
+  endOrderedNBAsUnlocked(context);
   refreshStaticNBAAccumulatorsPending(context);
   // A queue prefix can publish generated ingress without changing its final
   // value. Preserve that ingress on any subsequent handoff as well.
@@ -4949,8 +4949,13 @@ deoptimizeNativeSchedule:
     valid &= nbaIndex == snapshot.nba_count;
     if (!valid)
       return TALOS_RT_INVALID_ARGUMENT;
-    // From here on static fanout owns no wait.
+    // From here on static fanout owns no wait, and every assignment goes
+    // through the runtime's queue.
     context->nativeScheduleDeoptimized = true;
+    beginOrderedNBAsUnlocked(context);
+    if (talos_rt_status handOver = takeOverGeneratedNBAsUnlocked(context);
+        handOver != TALOS_RT_OK)
+      return handOver;
     for (uint32_t index = 0; index != snapshot.actor_count; ++index) {
       const talos_rt_aot_deopt_actor &actor = snapshot.actors[index];
       size_t processIndex = context->nativeScheduleActorIndices[actor.slot];
@@ -5254,6 +5259,7 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
   }
   if (!context->observedWriters)
     context->observedWriters = std::make_unique<NativeObservedWriters>();
+  context->nbaOrderUsed = true;
   auto &observed = *context->observedWriters;
   size_t acquired = 0, acquiredActors = 0;
   TALOS_RT_TRY {

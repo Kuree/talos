@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cinttypes>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -476,27 +477,24 @@ static talos_rt_status schedulerNBA(
     // into the runtime's accumulator before this entry is queued
     // (markSlowRoot), which the barrier commits before the queue. What
     // generated code captures from now on moves at the barrier.
-    bool ordered = false;
+    UpdateOrder order;
     const bool watched = boundedStatic && context->observedWriters &&
                          context->observedWriters->rootUsers.count(staticID);
-    const bool shared =
-        plan && (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL);
-    if (plan &&
-        (plan->nba_hand_over || shared || context->generatedNBAsOrdered) &&
-        delay == 0 && update.execRegion == TALOS_RT_REGION_NBA) {
-      if (talos_rt_status status = orderGeneratedNBAsUnlocked(context, watched);
-          status != TALOS_RT_OK)
-        return fail(status);
-      ordered = true;
-      // The accumulators would be committed before the queue.
-      if (context->generatedNBAsOrdered)
-        staticSite = UINT64_MAX;
-    }
+    if (talos_rt_status status =
+            UpdateOrder::ask(context, update.execRegion, delay,
+                             watched ? UpdateOrder::Target::Watched
+                                     : UpdateOrder::Target::Variable,
+                             order);
+        status != TALOS_RT_OK)
+      return fail(status);
+    // The accumulators would be committed before the queue.
+    if (order.isAsked() && context->generatedNBAsOrdered)
+      staticSite = UINT64_MAX;
     if (watched)
       staticSite =
           UINT64_MAX; // Keep a separate ordered event for each source NBA.
     if (boundedStatic && delay == 0 &&
-        update.execRegion == TALOS_RT_REGION_NBA && !ordered &&
+        update.execRegion == TALOS_RT_REGION_NBA && !order.isAsked() &&
         (context->vpiNBACapture & kVPINBACaptureHolding) &&
         talos_rt_owner_revocation_holds_nba_unlocked(context, staticID))
       staticSite = UINT64_MAX;
@@ -504,7 +502,7 @@ static talos_rt_status schedulerNBA(
     // still have updates its generated owners staged before the watch, which
     // the coordinator commits through its publishing barrier. This update
     // was executed after them, so it commits after them.
-    if (watched && !ordered && delay == 0 &&
+    if (watched && !order.isAsked() && delay == 0 &&
         update.execRegion == TALOS_RT_REGION_NBA &&
         (context->vpiNBACapture & kVPINBACapturePending) &&
         context->vpiNBACaptureTime == context->schedulerTime) [[unlikely]] {
@@ -790,7 +788,7 @@ static talos_rt_status schedulerNBA(
         bit += width;
       }
     }
-    update.sequence = context->nextSchedulerSequence++;
+    update.sequence = order.next(context);
     update.dueTime = delay > UINT64_MAX - context->schedulerTime
                          ? UINT64_MAX
                          : context->schedulerTime + delay;
@@ -875,7 +873,7 @@ talos_rt_v1_power_cancel_nba(talos_rt_context *context, uint64_t target,
     __int128 end = std::min<__int128>(
         update.end, static_cast<__int128>(update.start) + update.bitWidth);
     if (begin < end && overlaps(begin, end))
-      update.sequence = 0; // Zero is never a live scheduler sequence.
+      update.sequence = {}; // Zero is never a live scheduler sequence.
   }
   // Preserve cursor indices during a mixed NBA barrier. Packed design updates
   // own no managed roots and can otherwise be retired immediately.
@@ -1206,6 +1204,41 @@ void talos_rt_context::indexGenericNBAEnqueue() {
     genericPendingNBARoots.front() = UINT64_MAX;
 }
 
+/// Whether an assignment of the NBA region waits outside of the runtime's
+/// queue: with the bit of its variable, or in a queue of generated code.
+/// Only a plan whose variables a VPI client can begin to watch is asked: there
+/// no update may enter the queue meanwhile. Without a context import, a client
+/// begins with a registration before the simulation runs.
+static bool hasOlderCaptures(const talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (!(plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS) ||
+      (!context->vpiApplicationsMayRun &&
+       !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS)))
+    return false;
+  if (plan->nba_root_count && !plan->nba_dirty_roots)
+    return true;
+  const uint64_t *dirty = plan->nba_dirty_roots;
+  return std::any_of(dirty, dirty + plan->nba_dirty_word_count,
+                     [](uint64_t word) { return word != 0; }) ||
+         std::any_of(context->nativeEvalNBAQueues.begin(),
+                     context->nativeEvalNBAQueues.end(),
+                     [](const auto *queue) { return queue->size != 0; });
+}
+
+/// With the wake-up check: an update gets a number although an older assignment
+/// of generated code has none.
+static void checkUpdateOrderUnlocked(talos_rt_context *context) {
+  if (!context->nativeSchedulePlan || context->takingOverGeneratedNBAs ||
+      context->wakeupCheck->reported || !hasOlderCaptures(context))
+    return;
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64
+               " an update is queued before an older assignment\n",
+               context->schedulerTime);
+  context->wakeupCheck->reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+}
+
 void talos_rt_context::indexOrderedNBA(const ScheduledNBA &update) {
   const auto *plan = nativeSchedulePlan;
   uint32_t id = 0;
@@ -1215,7 +1248,10 @@ void talos_rt_context::indexOrderedNBA(const ScheduledNBA &update) {
       !decodeNativeStatic(update.bitOffset, id, offset))
     return;
   if (!generatedNBAsOrdered) {
-    if (observedWriters && observedWriters->rootUsers.count(id))
+    // An update with a delay got its number before the captures of this step.
+    if ((update.sequence + 1 == nextSchedulerSequence &&
+         hasOlderCaptures(this)) ||
+        (observedWriters && observedWriters->rootUsers.count(id)))
       wakeupCheck->unorderedUpdate = id;
     nbaOrderUsed = true;
     return;
@@ -1230,7 +1266,8 @@ void talos_rt_context::indexOrderedNBA(const ScheduledNBA &update) {
 void clearOrderedNBAsUnlocked(talos_rt_context *context) {
   if (context->wakeupCheck)
     context->wakeupCheck->unorderedUpdate = UINT32_MAX;
-  context->nbaOrderUsed = context->generatedNBAsOrdered;
+  context->nbaOrderUsed =
+      context->generatedNBAsOrdered || context->observedWriters;
   if (const auto *plan = context->nativeSchedulePlan;
       plan && plan->nba_queued_roots)
     std::fill_n(plan->nba_queued_roots, plan->nba_dirty_word_count,
@@ -1410,7 +1447,7 @@ enqueueGenericScalar(talos_rt_context *context, uint8_t *valuePlane,
         TALOS_RT_TRY {
           auto [value, unknown] = captured();
           auto &update = context->scheduledNBAs.emplace_back();
-          update.sequence = context->nextSchedulerSequence++;
+          update.sequence = UpdateOrder::withoutCaptures(context);
           update.execRegion = region;
           update.dueTime = context->schedulerTime;
           update.valuePlane = valuePlane;
@@ -1718,10 +1755,11 @@ enqueuePowerNBA(talos_rt_context *context, uint8_t *valuePlane,
             : context->activeHomeRegion);
     if (region == UINT32_MAX)
       return TALOS_RT_INVALID_LIFECYCLE;
-    if (region == TALOS_RT_REGION_NBA)
-      if (auto status = orderGeneratedNBAsUnlocked(context);
-          status != TALOS_RT_OK)
-        return status;
+    UpdateOrder order;
+    if (auto status = UpdateOrder::ask(context, region, delay,
+                                       UpdateOrder::Target::Variable, order);
+        status != TALOS_RT_OK)
+      return status;
     uint64_t byteCount = (width + 7) / 8;
     if (byteCount > SIZE_MAX)
       return TALOS_RT_INVALID_ARGUMENT;
@@ -1778,9 +1816,11 @@ enqueuePowerNBA(talos_rt_context *context, uint8_t *valuePlane,
     }
     if (!context->powerNBAs)
       context->powerNBAs = std::make_unique<PowerNBAFeatureState>();
-    uint64_t first = context->nextSchedulerSequence;
+    std::array<UpdateNumber, 2> numbers;
+    for (size_t index = 0; index != count; ++index)
+      numbers[index] = order.next(context);
     auto &conditions = context->powerNBAs->conditions;
-    auto [entry, inserted] = conditions.try_emplace(first);
+    auto [entry, inserted] = conditions.try_emplace(numbers.front());
     if (!inserted)
       return TALOS_RT_INVALID_LIFECYCLE;
     auto &condition = entry->second;
@@ -1790,10 +1830,9 @@ enqueuePowerNBA(talos_rt_context *context, uint8_t *valuePlane,
     condition.pending = count == 1 ? 1 : 3;
     static_assert(std::is_nothrow_move_constructible_v<ScheduledNBA>);
     for (size_t index = 0; index != count; ++index) {
-      updates[index].sequence = first + index;
+      updates[index].sequence = numbers[index];
       context->enqueueNBA(std::move(updates[index]));
     }
-    context->nextSchedulerSequence = first + count;
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) {
@@ -2214,7 +2253,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_continuous_update(
       return TALOS_RT_OUT_OF_RESOURCES;
     auto &first = sample.front();
     first.inertialSite = site;
-    first.sequence = context->nextSchedulerSequence++;
+    first.sequence = UpdateOrder::withoutCaptures(context);
     first.execRegion = homeRegion;
     first.dueTime = inertialDeadline(context->schedulerTime,
                                      context->saifReferenceModel ? 0 : delay);
@@ -2401,7 +2440,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
           (flags & TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW) != 0;
       update.realWidth = inertialRealWidth(flags);
       update.execRegion = TALOS_RT_REGION_ACTIVE;
-      update.sequence = context->nextSchedulerSequence++;
+      update.sequence = UpdateOrder::withoutCaptures(context);
       update.dueTime = inertialDeadline(context->schedulerTime, delay);
       update.inertialSite = site;
       // Vector events already have a clipped, zero-padded capture. Only
@@ -2672,6 +2711,12 @@ static talos_rt_status schedulerInertialPath(
       if (context->nextSchedulerSequence == 0 ||
           context->nextSchedulerSequence == UINT64_MAX)
         return false;
+      const uint32_t region =
+          Storage && nonblocking ? TALOS_RT_REGION_NBA : TALOS_RT_REGION_ACTIVE;
+      UpdateOrder order;
+      if (UpdateOrder::ask(context, region, dueTime - context->schedulerTime,
+                           UpdateOrder::Target::Variable, order) != TALOS_RT_OK)
+        return false;
       ScheduledNBA update;
       if (context->saif) {
         update.saifCause = talos_rt_saif_capture_cause_unlocked(context);
@@ -2690,9 +2735,8 @@ static talos_rt_status schedulerInertialPath(
           (flags & TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION) != 0;
       update.publishDriverTransition =
           (flags & TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW) != 0;
-      update.execRegion =
-          Storage && nonblocking ? TALOS_RT_REGION_NBA : TALOS_RT_REGION_ACTIVE;
-      update.sequence = context->nextSchedulerSequence++;
+      update.execRegion = region;
+      update.sequence = order.next(context);
       update.dueTime = dueTime;
       update.inertialSite = site;
       update.commitGuard = NBACommitGuard::InertialPath;
@@ -3212,7 +3256,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
       update.deferDriverResolution = !final;
       update.forceDriverResolution = final;
       update.execRegion = TALOS_RT_REGION_ACTIVE;
-      update.sequence = context->nextSchedulerSequence++;
+      update.sequence = UpdateOrder::withoutCaptures(context);
       update.dueTime = delay > UINT64_MAX - context->schedulerTime
                            ? UINT64_MAX
                            : context->schedulerTime + delay;
@@ -3500,7 +3544,7 @@ static talos_rt_status schedulerInertialPathStrengthPair(
         update.deferDriverResolution = !final;
         update.forceDriverResolution = final;
         update.execRegion = TALOS_RT_REGION_ACTIVE;
-        update.sequence = context->nextSchedulerSequence++;
+        update.sequence = UpdateOrder::withoutCaptures(context);
         update.dueTime = due;
         update.inertialSite = site;
         update.commitGuard = NBACommitGuard::InertialPath;
@@ -4257,16 +4301,78 @@ talos_rt_status takeOverGeneratedNBAsUnlocked(talos_rt_context *context) {
 talos_rt_status orderGeneratedNBAsUnlocked(talos_rt_context *context,
                                            bool watched) {
   const auto *plan = context->nativeSchedulePlan;
-  if (watched && plan && hasSharedCalendar(plan))
+  if (plan && hasSharedCalendar(plan) && !context->generatedNBAsOrdered) {
+    // The generated commit precedes the queue, and a client may ask later in
+    // this time step which update came first. So no update is queued while an
+    // older one of generated code is outside of the queue. Without the order,
+    // every captured one is then younger than all in the queue.
+    if (!watched && !hasOlderCaptures(context))
+      return TALOS_RT_OK;
     beginOrderedNBAsUnlocked(context);
-  if (plan && hasSharedCalendar(plan) && !context->generatedNBAsOrdered)
-    return TALOS_RT_OK;
+  }
   return takeOverGeneratedNBAsUnlocked(context);
 }
 
+talos_rt_status UpdateOrder::ask(talos_rt_context *context, uint32_t region,
+                                 uint64_t delay, Target target,
+                                 UpdateOrder &order) {
+  // An update with a delay takes place after those of this time step, and
+  // before what generated code captures in its own (4.6(b)).
+  order.immediate = region == TALOS_RT_REGION_NBA && delay == 0;
+  const auto *plan = context->nativeSchedulePlan;
+  if (!order.immediate || !plan)
+    return TALOS_RT_OK;
+  // Without a common calendar, only assignments of one variable need this.
+  if (!hasSharedCalendar(plan) && !context->generatedNBAsOrdered &&
+      (target == Target::Other || !plan->nba_hand_over))
+    return TALOS_RT_OK;
+  order.asked = true;
+  return orderGeneratedNBAsUnlocked(context, target == Target::Watched);
+}
+
+UpdateNumber UpdateOrder::next(talos_rt_context *context) const {
+  if (context->wakeupCheck && immediate) [[unlikely]]
+    checkUpdateOrderUnlocked(context);
+  return UpdateNumber(context->nextSchedulerSequence++);
+}
+
+UpdateNumber UpdateOrder::withoutCaptures(talos_rt_context *context) {
+  return UpdateNumber(context->nextSchedulerSequence++);
+}
+
+/// Whether an update of the NBA region of this time step waits in a queue.
+static bool hasDueNBA(const talos_rt_context *context) {
+  auto isDue = [&](const auto &update) {
+    return update.dueTime <= context->schedulerTime &&
+           update.execRegion == TALOS_RT_REGION_NBA && update.sequence;
+  };
+  auto anyDue = [&](const auto &queue) {
+    return std::any_of(queue.begin(), queue.end(), isDue);
+  };
+  const ScheduledManagedNBA *managed =
+      context->scheduledManagedNBAs.front(TALOS_RT_REGION_NBA);
+  return anyDue(context->scheduledNBAs) || (managed && isDue(*managed)) ||
+         anyDue(context->scheduledDesignNBAs) ||
+         anyDue(context->scheduledDesignEvents) ||
+         std::any_of(context->scheduledInertialPathNBAs.begin(),
+                     context->scheduledInertialPathNBAs.end(),
+                     [&](const auto &entry) { return isDue(entry.second); });
+}
+
+void orderWatchedCommitUnlocked(talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (context->generatedNBAsOrdered || !context->observedWriters || !plan ||
+      !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS))
+    return;
+  if (hasDueNBA(context))
+    beginOrderedNBAsUnlocked(context);
+}
+
 talos_rt_status commitGeneratedInOrderUnlocked(talos_rt_context *context) {
+  if (context->nbaOrderUsed) [[unlikely]]
+    orderWatchedCommitUnlocked(context);
   const talos_rt_status status = takeOverGeneratedNBAsUnlocked(context);
-  context->generatedNBAsOrdered = false;
+  endOrderedNBAsUnlocked(context);
   return status;
 }
 
@@ -4586,10 +4692,14 @@ extern "C" void talos_rt_v1_static_nba_stage_wide(
     uint64_t bitWidth, uint64_t value, uint64_t unknown, uint32_t hasUnknown) {
   if (!context)
     return;
-  if (activeNativeAOTContext != context || hasUnknown > 1 || bitWidth == 0 ||
-      bitWidth > 64 || rootIndex >= context->nativeScheduleNBARootCount ||
+  // A process goes on in its generated code after the plan is given up, but
+  // outside of the generated schedule.
+  if ((activeNativeAOTContext != context &&
+       !context->nativeScheduleDeoptimized) ||
+      hasUnknown > 1 || bitWidth == 0 || bitWidth > 64 ||
+      rootIndex >= context->nativeScheduleNBARootCount ||
       rootIndex >= context->staticNBAAccumulators.size() ||
-      !context->nativeSchedulePlan || context->nativeScheduleDeoptimized) {
+      !context->nativeSchedulePlan) {
     talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
     return;
   }
@@ -4603,8 +4713,10 @@ extern "C" void talos_rt_v1_static_nba_stage_wide(
   if (execRegion == UINT32_MAX)
     return;
   // The accumulators are committed before the queue, so an assignment after one
-  // that is there goes there too (IEEE 1800-2023 4.6(b)).
-  if ((context->generatedNBAsOrdered && execRegion == TALOS_RT_REGION_NBA) ||
+  // that is there goes there too (IEEE 1800-2023 4.6(b)). So does every one
+  // once the plan is given up.
+  if (context->nativeScheduleDeoptimized ||
+      (context->generatedNBAsOrdered && execRegion == TALOS_RT_REGION_NBA) ||
       context->staticNBASlowRoots[rootIndex] != 0) [[unlikely]] {
     const auto *plan = context->nativeSchedulePlan;
     const uint64_t handle = talos_rt_stable_handle_encode(

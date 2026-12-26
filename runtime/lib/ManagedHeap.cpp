@@ -4761,7 +4761,16 @@ static talos_rt_status scheduleManagedNBA(talos_rt_context *context,
       context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
       return TALOS_RT_INVALID_LIFECYCLE;
     }
-    update.sequence = context->nextSchedulerSequence++;
+    UpdateOrder order;
+    if (talos_rt_status status =
+            UpdateOrder::ask(context, update.execRegion, delay,
+                             UpdateOrder::Target::Other, order);
+        status != TALOS_RT_OK) {
+      rollback();
+      context->schedulerStatus = status;
+      return status;
+    }
+    update.sequence = order.next(context);
     update.process = context->activeLogicalProcessToken;
     update.dueTime = delay > UINT64_MAX - context->schedulerTime
                          ? UINT64_MAX

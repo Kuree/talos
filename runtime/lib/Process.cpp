@@ -3217,6 +3217,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                        TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS |
                        TALOS_RT_NATIVE_SCHEDULE_PUBLISHING_NBA |
                        TALOS_RT_NATIVE_SCHEDULE_PRIVATE_READY_STORES |
+                       TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS |
+                       TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS |
                        TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS)) != 0 ||
       !plan->bind || !plan->run || !plan->fallback_snapshot) {
     if (context->signalDiagnosticsEnabled)
@@ -5094,7 +5096,7 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
   context->schedulerSlotWatch = context->schedulerSlotWatchStart;
   // A time step without an NBA region leaves its order behind.
   if (context->nbaOrderUsed) [[unlikely]] {
-    context->generatedNBAsOrdered = false;
+    endOrderedNBAsUnlocked(context);
     clearOrderedNBAsUnlocked(context);
   }
   talos_rt_status status = admitDueProcessDelaysUnlocked(context);

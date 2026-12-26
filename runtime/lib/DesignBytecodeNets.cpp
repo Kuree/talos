@@ -803,7 +803,7 @@ bool scheduleNetBit(talos_rt_context *context, uint64_t root,
     update.saifCause = talos_rt_saif_capture_cause_unlocked(context);
     update.saifInputTime = context->schedulerTime;
   }
-  update.sequence = context->nextSchedulerSequence++;
+  update.sequence = UpdateOrder::withoutCaptures(context);
   update.dueTime = delay > UINT64_MAX - context->schedulerTime
                        ? UINT64_MAX
                        : context->schedulerTime + delay;

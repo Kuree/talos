@@ -95,6 +95,8 @@ struct NativeStaticNBAPlan {
   /// The bodies that only the coordinator runs can run while the queue of the
   /// runtime has the order of all assignments (nba_queued_roots).
   bool generatedBesideOrderedQueue = false;
+  /// The design calls a context import, which can use VPI (1800-2023 35.5.3).
+  bool contextImports = false;
   // Immediate source observers either cannot see intermediate writes or are
   // plain change waits reproduced by the accumulator's transient mask.
   llvm::SmallVector<bool> barrierChangeRoots;

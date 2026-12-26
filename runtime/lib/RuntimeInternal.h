@@ -772,9 +772,10 @@ struct WakeupCheck {
   // not make ready again, and where the runtime stood.
   uint64_t idleReturns = 0;
   std::pair<uint64_t, uint64_t> idleSince{UINT64_MAX, 0};
-  // A variable that a VPI client watched when the runtime queued an update of
-  // it, without the order of all assignments. What generated code captures
-  // later must not take place before that update (1800-2023 4.6(b)).
+  // A variable of which the runtime queued an update without the order of all
+  // assignments, although a VPI client watched it or an older assignment of
+  // generated code was still outside of the queue. No later one may take place
+  // before that update, and no older one after it (1800-2023 4.6(b)).
   uint32_t unorderedUpdate = UINT32_MAX;
 };
 
@@ -1288,10 +1289,24 @@ enum class NBACommitGuard : uint8_t {
   PowerSecond
 };
 
+/// The place of an update among all that are queued: updates take place in the
+/// order of their numbers (IEEE 1800-2023 4.6(b), 10.4.2). Only UpdateOrder
+/// makes one, so no queue can take an update without asking for what generated
+/// code has captured before.
+class UpdateNumber {
+  uint64_t number = 0;
+  explicit UpdateNumber(uint64_t number) : number(number) {}
+  friend class UpdateOrder;
+
+public:
+  UpdateNumber() = default;
+  operator uint64_t() const { return number; }
+};
+
 struct ScheduledNBA {
   std::shared_ptr<const SAIFCause> saifCause;
   uint64_t saifInputTime = 0;
-  uint64_t sequence = 0;
+  UpdateNumber sequence;
   uint64_t dueTime = 0;
   uint64_t clockingOutput = UINT64_MAX;
   uint32_t execRegion = TALOS_RT_REGION_NBA;
@@ -1440,7 +1455,7 @@ struct StaticNBAAccumulator {
 };
 
 struct ScheduledManagedNBA {
-  uint64_t sequence = 0;
+  UpdateNumber sequence;
   // The logical process that executed the assignment.
   uint64_t process = 0;
   uint64_t dueTime = 0;
@@ -1459,7 +1474,7 @@ struct ScheduledManagedNBA {
 struct ScheduledDesignNBA {
   std::shared_ptr<const SAIFCause> saifCause;
   uint64_t saifInputTime = 0;
-  uint64_t sequence = 0;
+  UpdateNumber sequence;
   uint64_t dueTime = 0;
   uint32_t execRegion = TALOS_RT_REGION_NBA;
   uint32_t handleKind = 0;
@@ -1474,7 +1489,7 @@ struct ScheduledDesignNBA {
 };
 
 struct ScheduledDesignEvent {
-  uint64_t sequence = 0;
+  UpdateNumber sequence;
   uint64_t dueTime = 0;
   uint32_t execRegion = TALOS_RT_REGION_NBA;
   uint64_t stableID = 0;
@@ -4273,8 +4288,9 @@ struct talos_rt_context {
   // (orderGeneratedNBAsUnlocked).
   bool generatedNBAsOrdered = false;
   // The queue has had the order of all assignments since the last call of
-  // clearOrderedNBAsUnlocked, or the wake-up check has noted an update without
-  // it. While it is clear, so are generatedNBAsOrdered and nba_queued_roots.
+  // clearOrderedNBAsUnlocked, a VPI client watches a variable, or the wake-up
+  // check has noted an update without the order. While it is clear, so are
+  // generatedNBAsOrdered and nba_queued_roots.
   bool nbaOrderUsed = false;
   // takeOverGeneratedNBAsUnlocked is running.
   bool takingOverGeneratedNBAs = false;
@@ -5462,6 +5478,31 @@ talos_rt_status
 talos_rt_aot_prepare_vpi_mutation_unlocked(talos_rt_context *context);
 void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
                                                       bool active);
+/// Every update that waits in a queue gets its number here, whatever it
+/// assigns or triggers.
+class UpdateOrder {
+public:
+  enum class Target {
+    Variable, ///< A module variable, which generated code can assign as well.
+    Watched,  ///< The same, and a VPI client watches it.
+    Other, ///< A class property, an element, an automatic variable, an event.
+  };
+  /// Asked before an update of `region` in `delay` time units is numbered.
+  /// Takes over what generated code has captured in this time step, unless
+  /// nobody can see the order of the two (orderGeneratedNBAsUnlocked).
+  static talos_rt_status ask(talos_rt_context *context, uint32_t region,
+                             uint64_t delay, Target target, UpdateOrder &order);
+  /// Whether the runtime holds all earlier assignments of the variable.
+  bool isAsked() const { return asked; }
+  UpdateNumber next(talos_rt_context *context) const;
+  /// For an update that generated code has nothing to be ordered with: of
+  /// another region than NBA, or in a plan without nonblocking assignments.
+  static UpdateNumber withoutCaptures(talos_rt_context *context);
+
+private:
+  bool asked = false, immediate = false;
+};
+
 // A VPI application can run from now while the simulation runs: it has
 // registered a callback or a system task or function. The generated writers
 // are counted from now (nativeRangeSync), or, while the generated schedule

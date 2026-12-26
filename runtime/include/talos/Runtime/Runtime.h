@@ -3989,6 +3989,14 @@ talos_rt_status talos_rt_v1_vpi_frame_unwind(talos_rt_context *context,
 // Compiler certificate: only the generated schedule calls code that sets ready
 // bits itself. A process body that the runtime runs reports every wake to it.
 #define TALOS_RT_NATIVE_SCHEDULE_PRIVATE_READY_STORES UINT32_C(524288)
+// A VPI client can begin to watch a variable at any time, so the order of all
+// nonblocking assignments of a time step has to be known at its commit. Only
+// with RUNTIME_CALENDAR_EVAL.
+#define TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS UINT32_C(1048576)
+// The design calls a context import. Such a subroutine can use VPI although no
+// application has registered anything (IEEE 1800-2023 35.5.3). Only with
+// WATCHABLE_NBAS.
+#define TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS UINT32_C(2097152)
 
 typedef struct talos_rt_aot_deopt_actor {
   uint32_t slot;

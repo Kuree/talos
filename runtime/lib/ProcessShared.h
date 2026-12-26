@@ -742,17 +742,34 @@ void clearOrderedNBAsUnlocked(talos_rt_context *context);
 /// Takes over what generated code has captured, directly before the runtime's
 /// own commit, after which the order starts anew.
 talos_rt_status commitGeneratedInOrderUnlocked(talos_rt_context *context);
+/// The updates of an NBA region take place, or a time step begins: the next
+/// round needs no order yet. A plan that was given up for good keeps it to the
+/// end of the simulation. Nobody commits what the processes capture in
+/// generated storage then, and their assignments mix with those of the runtime
+/// in every round (IEEE 1800-2023 4.6(b), 10.4.2).
+inline void endOrderedNBAsUnlocked(talos_rt_context *context) {
+  context->generatedNBAsOrdered = context->nativeScheduleDeoptimized;
+}
+/// Before a commit of the NBA region: if a VPI client watches a variable, what
+/// generated code has captured goes behind the updates that wait in the queue.
+/// All of them are older (orderGeneratedNBAsUnlocked).
+void orderWatchedCommitUnlocked(talos_rt_context *context);
 /// Before the generated commit of a shared calendar, in `region`. The order
 /// stays: the coordinator first runs the bodies that became ready since, and
 /// asks again before it commits (talos_rt_v1_scheduler_complete_eval_nba ends
 /// it).
 __attribute__((always_inline)) inline talos_rt_status
 orderGeneratedCommitUnlocked(talos_rt_context *context, uint32_t region) {
-  if (region == TALOS_RT_REGION_NBA && context->generatedNBAsOrdered)
-      [[unlikely]]
-    return takeOverGeneratedNBAsUnlocked(context);
-  if (context->wakeupCheck) [[unlikely]]
-    return talos_rt_check_commit_order_unlocked(context, region);
+  if (region == TALOS_RT_REGION_NBA && context->nbaOrderUsed) [[unlikely]] {
+    if (context->wakeupCheck)
+      if (talos_rt_status status =
+              talos_rt_check_commit_order_unlocked(context, region);
+          status != TALOS_RT_OK)
+        return status;
+    orderWatchedCommitUnlocked(context);
+    if (context->generatedNBAsOrdered)
+      return takeOverGeneratedNBAsUnlocked(context);
+  }
   return TALOS_RT_OK;
 }
 

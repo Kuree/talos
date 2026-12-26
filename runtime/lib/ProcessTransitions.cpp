@@ -5221,13 +5221,19 @@ extern "C" void talos_rt_v1_scheduler_event_after(talos_rt_context *context,
         context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
         return;
       }
-      context->scheduledDesignEvents.push_back({context->nextSchedulerSequence,
-                                                dueTime, execRegion, stableID,
+      UpdateOrder order;
+      if (talos_rt_status status = UpdateOrder::ask(
+              context, execRegion, delay, UpdateOrder::Target::Other, order);
+          status != TALOS_RT_OK) {
+        context->schedulerStatus = status;
+        return;
+      }
+      context->scheduledDesignEvents.push_back({order.next(context), dueTime,
+                                                execRegion, stableID,
                                                 retainedAutomaticID});
       if (retainedAutomaticID != 0)
         ++context->nativeAutomaticStates.find(retainedAutomaticID)
               ->second.referenceCount;
-      ++context->nextSchedulerSequence;
       return;
     }
     EventState &event = context->events[stableID];
@@ -5338,9 +5344,9 @@ talos_rt_v1_scheduler_event_replace_after(talos_rt_context *context,
     uint64_t dueTime = delay > UINT64_MAX - context->schedulerTime
                            ? UINT64_MAX
                            : context->schedulerTime + delay;
-    uint64_t sequence = context->nextSchedulerSequence++;
+    const UpdateNumber sequence = UpdateOrder::withoutCaptures(context);
     auto [event, inserted] = feature.calendar.emplace(
-        std::pair{dueTime, sequence},
+        std::pair{dueTime, uint64_t(sequence)},
         ScheduledDesignEvent{sequence, dueTime, TALOS_RT_REGION_RE_NBA,
                              stableID, 0});
     if (!inserted) {

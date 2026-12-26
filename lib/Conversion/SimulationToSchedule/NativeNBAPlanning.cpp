@@ -842,6 +842,14 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
       sharedCalendar &&
       (!design || !design.getComputeGraphAttr() ||
        design.getComputeGraphAttr().getVpi() != schedule::ComputeVPIMode::Off);
+  plan.contextImports = plan.generatedBesideOrderedQueue &&
+                        module
+                            .walk([](sim::SimDPICallOp call) {
+                              return call.getIsContext()
+                                         ? WalkResult::interrupt()
+                                         : WalkResult::advance();
+                            })
+                            .wasInterrupted();
   bool readFIFO =
       !sharedCalendar && native::has<native::ReadableEvalState>(module);
   bool closedWriters =
