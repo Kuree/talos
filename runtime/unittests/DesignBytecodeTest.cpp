@@ -8466,6 +8466,65 @@ TEST(DesignBytecode, ReleaseRevealsAssignValueInBoundPlanes) {
   talos_rt_v1_context_destroy(context);
 }
 
+// IEEE 1800-2023 10.6: a force or a procedural assign holds until its release
+// or deassign. Until then generated code must not store the variable directly,
+// so the bytecode marks it as the native override does.
+TEST(DesignBytecode, OverrideMarksVariableUntilReleased) {
+  for (uint32_t kind :
+       {TALOS_RT_DB_OVERRIDE_FORCE, TALOS_RT_DB_OVERRIDE_ASSIGN})
+    for (bool released : {false, true}) {
+      SCOPED_TRACE(testing::Message()
+                   << "kind " << kind << " released " << released);
+      Fixture fixture;
+      fixture.bytecode = makeSchedulerBytecode();
+      {
+        constexpr size_t layoutOffset =
+            TALOS_RT_DESIGN_BYTECODE_HEADER_SIZE + 96;
+        constexpr size_t codeOffset = layoutOffset + layoutTableSize(4);
+        auto &bytes = fixture.bytecode;
+        instruction(bytes, codeOffset, 3, TALOS_RT_DB_OVERRIDE_STATE, kind, 0,
+                    1, 0);
+        instruction(bytes, codeOffset, 4, TALOS_RT_DB_OVERRIDE_STATE, kind, 0,
+                    1, 0);
+        if (released)
+          instruction(bytes, codeOffset, 5, TALOS_RT_DB_RELEASE_STATE, kind, 0,
+                      1);
+        else
+          instruction(bytes, codeOffset, 5, TALOS_RT_DB_OVERRIDE_STATE, kind, 0,
+                      1, 0);
+        put64(bytes, 32, imageChecksum(bytes));
+      }
+      fixture.execution.bytecode = fixture.bytecode.data();
+      fixture.execution.bytecode_size = fixture.bytecode.size();
+      fixture.execution.checksum = imageChecksum(fixture.bytecode);
+      fixture.entry = {&fixture.execution, 0, 0};
+      fixture.layout.frame_size = 0;
+      fixture.layout.checksum = frameChecksum(fixture.layout);
+      fixture.descriptor.frame_layout = &fixture.layout;
+      fixture.descriptor.execution = &fixture.execution;
+      fixture.descriptor.design_bytecode = &fixture.entry;
+
+      talos_rt_context *context = nullptr;
+      ASSERT_EQ(
+          talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+          TALOS_RT_OK);
+      // The variable, and one beside it.
+      ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 8),
+                TALOS_RT_OK);
+      ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 8, 8),
+                TALOS_RT_OK);
+      talos_rt_process_instance_v1 *instance = nullptr;
+      ASSERT_EQ(
+          talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
+          TALOS_RT_OK);
+      ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+      ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+      EXPECT_EQ(nativeStaticRootMarkedDirty(context, 1), !released);
+      EXPECT_FALSE(nativeStaticRootMarkedDirty(context, 2));
+      talos_rt_v1_context_destroy(context);
+    }
+}
+
 TEST(DesignBytecode, SchedulerCommitsDelayedNBAAndDeferredEvent) {
   Fixture fixture;
   fixture.bytecode = makeSchedulerBytecode();

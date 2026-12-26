@@ -4969,9 +4969,17 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         // fall back to bytecode.  Keep its flat planes coherent immediately:
         // Preponed sampling and a later native handover may read them before
         // another generated fragment happens to touch the same byte.
-        if (mirroredBegin != UINT64_MAX)
+        if (mirroredBegin != UINT64_MAX) {
           talos_rt_sync_native_state_range_unlocked(
               context, mirroredBegin, mirroredEnd - mirroredBegin);
+          // IEEE 1800-2023 10.6: the override holds until its release or
+          // deassign. A generated process then has to leave its direct stores
+          // to this variable, as after talos_rt_v1_native_override.
+          if (isOverride)
+            talos_rt_aot_external_write_range_unlocked(
+                context, mirroredBegin, mirroredEnd - mirroredBegin,
+                /*persistent=*/true);
+        }
         if (isLoad && !eventValue && !local && !automatic &&
             context->observerForcesCanonicalPlane &&
             context->conditionPublication) {
