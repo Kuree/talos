@@ -6539,6 +6539,118 @@ TEST(Scheduler, GeneratedCheckpointValidatesAndConsumesExactContinuation) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, AWakeAtAnActiveHandoffIsNoCheckpointHoweverOftenQueued) {
+  // IEEE 1800-2023 4.7, 9.4.2: a process at an Active handoff does not wait.
+  // The coordinator and its caller both queue the wake that arrives there.
+  static talos_rt_status queued[2];
+  AOTTestState state;
+  state.runHook = [](AOTTestState *state, talos_rt_context *context) {
+    if (++state->runCalls != 1)
+      return static_cast<talos_rt_status>(TALOS_RT_OK);
+    ScheduledProcess &process = context->scheduledProcesses.front();
+    process.suspendKind = TALOS_RT_SUSPEND_DELAY;
+    process.activeHandoff = true;
+    for (talos_rt_status &status : queued)
+      status = talos_rt_v1_scheduler_queue_aot_checkpoint(
+          context, 0, 2, generatedCheckpointCallback);
+    process.suspendKind = TALOS_RT_SUSPEND_CHANGE;
+    process.activeHandoff = false;
+    return static_cast<talos_rt_status>(TALOS_RT_AOT_CHECKPOINT);
+  };
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  SchedulerFixture fixture(22);
+  schedulerWaitKind = TALOS_RT_SUSPEND_CHANGE;
+  schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
+  schedulerWaitHandle = 17;
+  schedulerWaitWidth = 1;
+  schedulerWaitOffset = 0;
+  generatedCheckpointCallbackCount = 0;
+  ASSERT_EQ(talos_rt_v1_scheduler_add_aot(context,
+                                          makeSchedulerInstance(fixture), 0, 0,
+                                          0, nullptr, nullptr, 0, nullptr, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+  EXPECT_EQ(queued[0], TALOS_RT_OK);
+  EXPECT_EQ(queued[1], TALOS_RT_OK);
+  EXPECT_EQ(generatedCheckpointCallbackCount, 0u);
+  EXPECT_FALSE(context->nativeScheduleDeoptimized);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, APlanOutlivesAnActiveHandoffInACheckpoint) {
+  // IEEE 1800-2023 4.7: the runtime runs the rest of a body that a checkpoint
+  // ran up to an Active handoff, then the plan goes on.
+  static unsigned runs;
+  runs = 0;
+  AOTTestState state;
+  state.runHook = [](AOTTestState *state, talos_rt_context *context) {
+    if (++state->runCalls != 1)
+      return static_cast<talos_rt_status>(TALOS_RT_OK);
+    const talos_rt_status queued = talos_rt_v1_scheduler_queue_aot_checkpoint(
+        context, 0, 1, [](talos_rt_context *context) {
+          return talos_rt_v1_scheduler_execute_aot_actor(context, 0);
+        });
+    return queued == TALOS_RT_OK
+               ? static_cast<talos_rt_status>(TALOS_RT_AOT_CHECKPOINT)
+               : queued;
+  };
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  SchedulerFixture fixture(22);
+  schedulerWaitKind = TALOS_RT_SUSPEND_CHANGE;
+  schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
+  schedulerWaitHandle = 17;
+  schedulerWaitWidth = 1;
+  fixture.descriptor.native_execute =
+      [](talos_rt_process_instance_v1 *instance) -> talos_rt_status {
+    instance->native_handle = instance;
+    auto *wait = reinterpret_cast<talos_rt_wait_record_v1 *>(instance->frame);
+    if (++runs == 2) {
+      *wait = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, 0, 0};
+      *instance->action = {
+          TALOS_RT_FRAGMENT_SUSPEND,
+          TALOS_RT_SUSPEND_DELAY,
+          1,
+          TALOS_RT_ACTION_FRAME_WAIT_RECORD |
+              TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_ACTIVE),
+          0,
+          48};
+      return TALOS_RT_OK;
+    }
+    *wait = {TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 1, 0, 0};
+    *reinterpret_cast<talos_rt_wait_entry_v1 *>(wait + 1) = {
+        schedulerWaitHandle, schedulerWaitEdge, schedulerWaitWidth};
+    *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,
+                         TALOS_RT_SUSPEND_CHANGE,
+                         1,
+                         TALOS_RT_ACTION_FRAME_WAIT_RECORD,
+                         0,
+                         48};
+    return TALOS_RT_OK;
+  };
+  ASSERT_EQ(talos_rt_v1_scheduler_add_aot(context,
+                                          makeSchedulerInstance(fixture), 0, 0,
+                                          0, nullptr, nullptr, 0, nullptr, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  ASSERT_EQ(runs, 1u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+  EXPECT_EQ(runs, 3u);
+  EXPECT_EQ(state.runCalls, 2u);
+  EXPECT_FALSE(context->nativeScheduleDeoptimized);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AOTTimedCheckpointCommitsSameSlotNBAAndReentersNatively) {
   AOTTestState state;
   state.runHook = runTimedCheckpointThenReenter;

@@ -3394,7 +3394,8 @@ struct talos_rt_context {
   bool nativeScheduleDeoptimized = false;
   bool nativeScheduleExternalWritePending = false;
   // A generated eval cut returned its continuation to the plan entry so the
-  // runtime runs foreign or Pre-NBA work first; run_aot hands off, not deopts.
+  // runtime runs foreign or Pre-NBA work first, or a body that a checkpoint ran
+  // stopped at an Active handoff; run_aot hands off, not deopts.
   bool nativeScheduleEvalCutHandoff = false;
   std::unordered_set<uint32_t> nativeScheduleTransientDirtyRoots;
   std::unordered_set<uint32_t> nativeSchedulePersistentDirtyRoots;

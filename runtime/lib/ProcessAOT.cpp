@@ -2157,6 +2157,17 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
         // the corresponding NBA barrier. The common driver arbitrates that
         // region directly; a generated single-node caller needs a boundary.
         requestFallback = !sharedDriver && wait->payload == 0;
+        // At an Active handoff the runtime runs the rest of the time step, the
+        // other processes and the rest of this body in the order of their
+        // ranks (4.7). The plan stays installed.
+        if (requestFallback && scheduled.activeHandoff) {
+          context->nativeScheduleEvalCutHandoff = true;
+          if (context->nativeSchedulePlan->flags &
+              TALOS_RT_NATIVE_SCHEDULE_EVAL) {
+            context->runtimeStepTime = context->schedulerTime;
+            context->nativeScheduleClockIngressPending = true;
+          }
+        }
       } else {
         // Static fanout wakes a wait that it owns, whoever publishes the
         // change. Every other wait, such as that of a writer which the
@@ -3983,15 +3994,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_queue_aot_checkpoint(
       actorSlot >= context->nativeScheduleActors.size() || continuation == 0 ||
       !callback)
     return TALOS_RT_INVALID_LIFECYCLE;
-  // The coordinator's runtime entry queues its checkpoint before a generated
-  // caller the status reaches queues it again: the same activation is fine.
-  if (context->nativeScheduleCheckpointActorSlot == actorSlot &&
-      context->nativeScheduleCheckpointContinuation == continuation &&
-      context->nativeScheduleCheckpointCallback == callback)
-    return TALOS_RT_OK;
-  if (context->nativeScheduleCheckpointActorSlot != UINT32_MAX ||
-      context->nativeScheduleCheckpointCallback)
-    return TALOS_RT_INVALID_LIFECYCLE;
   talos_rt_process_instance_v1 *actor =
       context->nativeScheduleActors[actorSlot];
   size_t processIndex = context->nativeScheduleActorIndices[actorSlot];
@@ -4003,14 +4005,23 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_queue_aot_checkpoint(
     return TALOS_RT_INVALID_LIFECYCLE;
   // A process at an Active handoff does not wait, so the change is no
   // activation of it (IEEE 1800-2023 4.7, 9.4.2). The code after the handoff
-  // compares its inputs with their values from before.
+  // compares its inputs with their values from before. A pulse that is over by
+  // then came before the process reached its wait, which is a legal order.
   if (actor->continuation != continuation && scheduled.atActiveHandoff()) {
-    context->nativeScheduleCheckpointActorSlot = actorSlot;
-    context->nativeScheduleCheckpointContinuation = actor->continuation;
-    context->nativeScheduleCheckpointCallback =
-        [](talos_rt_context *) -> talos_rt_status { return TALOS_RT_OK; };
-    return TALOS_RT_OK;
+    continuation = actor->continuation;
+    callback = [](talos_rt_context *) -> talos_rt_status {
+      return TALOS_RT_OK;
+    };
   }
+  // The coordinator's runtime entry queues its checkpoint before a generated
+  // caller the status reaches queues it again: the same activation is fine.
+  if (context->nativeScheduleCheckpointActorSlot == actorSlot &&
+      context->nativeScheduleCheckpointContinuation == continuation &&
+      context->nativeScheduleCheckpointCallback == callback)
+    return TALOS_RT_OK;
+  if (context->nativeScheduleCheckpointActorSlot != UINT32_MAX ||
+      context->nativeScheduleCheckpointCallback)
+    return TALOS_RT_INVALID_LIFECYCLE;
   // The callback executes an outlined cold leaf; it does not resume the
   // coroutine, whose live continuation intentionally remains at the source
   // wait while Tier 1 owns this activation.  Validate the published identity
