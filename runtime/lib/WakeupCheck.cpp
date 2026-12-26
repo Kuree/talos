@@ -13,6 +13,9 @@
 // and that it belongs to a process that waits there is verified before each
 // step of the scheduler.
 //
+// The runtime also has to see each clocking event that `##0` or a drive may ask
+// for later in the time slot, although no process waits for it.
+//
 // What it cannot judge:
 // - of a wait with an iff condition, or one that counts clock occurrences, it
 //   verifies the deliverer only, as no value tells whether the event occurred;
@@ -216,11 +219,27 @@ void forEachWaiter(talos_rt_context *context, Visit &&visit) {
 
 } // namespace
 
+/// What each tracked clocking event sees now.
+static WakeupCheck::ClockingEvents
+readClockingEvents(talos_rt_context *context) {
+  WakeupCheck::ClockingEvents values;
+  if (context->clockOccurrences)
+    for (const auto &[key, tracker] :
+         context->clockOccurrences->clockingOutputs)
+      if (tracker && key.bitWidth <= UINT32_MAX)
+        values[{key.stableID, key.bitWidth, key.edge}] =
+            readEntry(context, {key.stableID, key.edge,
+                                static_cast<uint32_t>(key.bitWidth)});
+  return values;
+}
+
 WakeupCheckSilentWrite::WakeupCheckSilentWrite(talos_rt_context *context,
                                                bool silent)
     : context(silent && context->wakeupCheck ? context : nullptr) {
-  if (this->context)
-    before = readSleepers();
+  if (!this->context)
+    return;
+  before = readSleepers();
+  eventsBefore = readClockingEvents(context);
 }
 
 WakeupCheckSilentWrite::~WakeupCheckSilentWrite() {
@@ -239,6 +258,12 @@ WakeupCheckSilentWrite::~WakeupCheckSilentWrite() {
       if (noted->second[index] == old->second[index])
         noted->second[index] = values[index];
   }
+  auto &events = context->wakeupCheck->clockingEvents;
+  for (auto &[key, now] : readClockingEvents(context))
+    if (auto noted = events.find(key), old = eventsBefore.find(key);
+        noted != events.end() && old != eventsBefore.end() &&
+        noted->second == old->second)
+      noted->second = std::move(now);
 }
 
 std::unordered_map<uint64_t, std::vector<std::vector<WakeupCheck::Bit>>>
@@ -512,6 +537,34 @@ talos_rt_status talos_rt_check_commit_order_unlocked(talos_rt_context *context,
   return context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
 }
 
+/// Whether the runtime saw each clocking event of this time slot. `##0`, a
+/// drive without skew and a wait for the block ask it later in the slot (IEEE
+/// 1800-2023 14.10, 14.11, 14.16), and no process waits for the event then.
+static bool checkClockingEvents(talos_rt_context *context) {
+  if (!context->clockOccurrences)
+    return true;
+  bool sound = true;
+  const auto &trackers = context->clockOccurrences->clockingOutputs;
+  auto &noted = context->wakeupCheck->clockingEvents;
+  for (auto &[key, now] : readClockingEvents(context)) {
+    const auto [id, width, edge] = key;
+    const ClockOccurrenceSubscription *tracker = trackers.at({id, width, edge});
+    const bool seen = tracker->clockingOutputSeen &&
+                      tracker->lastClockingOutputTime == context->schedulerTime;
+    auto [before, first] = noted.try_emplace(key, now);
+    if (!first && !seen && impliesEvent(edge, before->second, now)) {
+      sound = false;
+      std::fprintf(stderr,
+                   "talos: internal error: at time %" PRIu64
+                   " a clocking event of signal %" PRIu64 " was not recorded\n",
+                   context->schedulerTime,
+                   (id & ~TALOS_RT_STABLE_HANDLE_TAG_MASK) >> 32);
+    }
+    before->second = std::move(now);
+  }
+  return sound;
+}
+
 bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
   // One report is enough: a generated clock loop can run on for some slots.
   if (context->wakeupCheck->reported)
@@ -622,6 +675,7 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
     }
   };
   forEachWaiter(context, check);
+  sound &= checkClockingEvents(context);
   context->wakeupCheck->reported = !sound;
   if (!sound)
     context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;

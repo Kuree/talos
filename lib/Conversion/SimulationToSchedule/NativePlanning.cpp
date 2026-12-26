@@ -926,9 +926,10 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     return result;
   };
   // Keeps the storage or net that the runtime reads through `value` on the
-  // transition bridge. False if no fixed range of it is known.
+  // transition bridge. False if no fixed range of it is known. No process waits
+  // for the change of a `tracked` clock.
   auto bindRuntimeRead = [&](const analysis::HandleFacts &provenance,
-                             Value value) {
+                             Value value, bool tracked = false) {
     auto found = provenance.find(value);
     if (found == provenance.end() || !found->second.descriptor ||
         found->second.dynamic ||
@@ -954,7 +955,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     if (!bound || fact.low > bound->width || width > bound->width - fact.low)
       return false;
     plan.runtimeTransitionStates.insert(decoded.id);
-    plan.runtimeWatches[decoded.id].push_back({fact.low, width, false});
+    if (!tracked)
+      plan.runtimeWatches[decoded.id].push_back({fact.low, width, false});
     return true;
   };
   analysis::ComputeGraphBlockIndex graphBlocks;
@@ -1340,6 +1342,22 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       current = next;
     }
   }
+  // The runtime records each clocking event that `##0`, a drive or a wait for
+  // the block asks for later in the time step (IEEE 1800-2023 14.10, 14.11,
+  // 14.16). No process waits for the event then, so the graph has no watch, and
+  // generated code has to publish each change of the clock.
+  design.walk([&](sim::SimFuncOp function) {
+    std::optional<analysis::HandleFacts> provenance;
+    function.walk([&](sim::SimClockingOutputTrackOp track) {
+      if (!plan.exact)
+        return;
+      if (!provenance)
+        provenance = analysis::deriveHandleFacts(function);
+      if (!bindRuntimeRead(*provenance, track.getClock(), /*tracked=*/true))
+        disableExactFanout("clocking event is not statically bound", function,
+                           track, "dynamic-wait");
+    });
+  });
   llvm::sort(plan.entries, [](const auto &lhs, const auto &rhs) {
     return std::tuple{lhs.static_state, lhs.low_bit,    lhs.bit_width,
                       lhs.edge,         lhs.actor_slot, lhs.continuation} <

@@ -3779,7 +3779,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
             });
         if (fanout != fanoutEntries + fanoutEntryCount &&
             fanout->static_state == root.static_state)
-          context->staticNBARootHasFanout[index] = 1;
+          context->staticNBARootHasFanout[index] = kPlannedNBARoot;
         const NativeStaticState *state =
             findNativeStaticState(context, root.static_state);
         bool generatedRoot =
@@ -3923,6 +3923,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
     context->nativeScheduleClockIngressPending = false;
     context->nativeScheduleDirectActorSlot = UINT32_MAX;
     context->nativeScheduleDeoptimized = false;
+    talos_rt_note_event_indexes_unlocked(context);
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }

@@ -6378,6 +6378,9 @@ extern "C" talos_rt_status talos_rt_v1_static_nba_commit_batch(
     if (!staged || !staged->valid || staged->exec_region != barrierRegion ||
         context->staticNBAAccumulators[index].valid ||
         context->staticNBASlowRoots[index] || hasGeneratedNBASlots(root) ||
+        // Only the general commit reaches an event in an index of its own.
+        (index < context->staticNBARootHasFanout.size() &&
+         (context->staticNBARootHasFanout[index] & kEventIndexedNBARoot)) ||
         !root.bit_width || root.bit_width > 64)
       continue;
     uint64_t offset = context->nativeScheduleGeneratedNBAOffsets[index];

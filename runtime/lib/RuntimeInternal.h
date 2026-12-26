@@ -41,6 +41,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -777,6 +778,11 @@ struct WakeupCheck {
   // generated code was still outside of the queue. No later one may take place
   // before that update, and no older one after it (1800-2023 4.6(b)).
   uint32_t unorderedUpdate = UINT32_MAX;
+  // What each clocking event that the runtime tracks saw at the end of the last
+  // time slot, by the descriptor, the width and the edge of the event.
+  using ClockingEvents =
+      std::map<std::tuple<uint64_t, uint64_t, uint32_t>, std::vector<Bit>>;
+  ClockingEvents clockingEvents;
 };
 
 /// What a ready bit of the installed plan stands for: the actor slots and

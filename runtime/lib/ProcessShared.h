@@ -674,6 +674,13 @@ bool nativeClockOccurrencePrimaryReadsGeneratedState(
 uint32_t nextDueNativeNBABarrierRegionUnlocked(const talos_rt_context *context,
                                                bool includeGenerated);
 
+/// Who needs the transitions of a root, as bits of staticNBARootHasFanout: a
+/// row of the plan, a VPI client, an event that the runtime has in an index of
+/// its own (talos_rt_note_event_index_unlocked).
+constexpr uint8_t kPlannedNBARoot = 1u << 0;
+constexpr uint8_t kWatchedNBARoot = 1u << 1;
+constexpr uint8_t kEventIndexedNBARoot = 1u << 2;
+
 // Plan installation indexes the first root for each static state. Sparse
 // state IDs skip the reverse index, so search in the same order.
 struct StaticNBARootLookup {

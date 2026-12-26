@@ -5178,25 +5178,55 @@ talos_rt_status talos_rt_bind_observed_net_writer_unlocked(
 // the barrier. Include this subscriber in the existing transition decision
 // (staticNBARootNeedsTransitions) so it receives the change at commit
 // (IEEE 1800-2023 4.4.2.4, lrm-2023.txt:3534-3538 and 38.36.1, 74042-74048).
-static void setObservedNBAFanout(talos_rt_context *context, uint32_t state,
-                                 bool observed) {
-  uint32_t root = StaticNBARootLookup{context, state}.find();
-  if (root >= context->nativeScheduleNBARootCount)
-    return;
-  // Plan installation owns bit zero. Only the last observer releases ours.
-  constexpr uint8_t watchFanout = 1u << 1;
-  auto &fanout = context->staticNBARootHasFanout[root];
-  if (!observed) {
-    fanout &= ~watchFanout;
-    return;
-  }
-  fanout |= watchFanout;
+static void setNBARootFanout(talos_rt_context *context, uint32_t root,
+                             uint8_t reason) {
+  context->staticNBARootHasFanout[root] |= reason;
   // A staged generated scalar can otherwise bypass the transition decision
   // via the static-only commit. The barrier releases this slow route.
   if (generatedNBAStagePending(context, root)) {
     context->staticNBASlowRoots[root] = 1;
     context->staticNBASlowRootsPresent = true;
   }
+}
+
+static void setObservedNBAFanout(talos_rt_context *context, uint32_t state,
+                                 bool observed) {
+  uint32_t root = StaticNBARootLookup{context, state}.find();
+  if (root >= context->nativeScheduleNBARootCount)
+    return;
+  // Only the last observer releases the bit.
+  if (observed)
+    setNBARootFanout(context, root, kWatchedNBARoot);
+  else
+    context->staticNBARootHasFanout[root] &= ~kWatchedNBARoot;
+}
+
+void talos_rt_note_event_index_unlocked(talos_rt_context *context,
+                                        uint32_t kind, uint32_t id) {
+  const uint32_t count =
+      std::min<uint64_t>(context->nativeScheduleNBARootCount,
+                         context->staticNBARootHasFanout.size());
+  uint32_t first = 0, last = 0;
+  if (kind == TALOS_RT_STABLE_HANDLE_STATIC) {
+    first = StaticNBARootLookup{context, id}.find();
+    last = first < count ? first + 1 : first;
+  } else if (kind == TALOS_RT_STABLE_HANDLE_GLOBAL) {
+    // The whole state image is one object: any variable can be meant.
+    last = count;
+  }
+  for (uint32_t root = first; root != last; ++root)
+    if (!(context->staticNBARootHasFanout[root] & kEventIndexedNBARoot))
+      setNBARootFanout(context, root, kEventIndexedNBARoot);
+}
+
+void talos_rt_note_event_indexes_unlocked(talos_rt_context *context) {
+  if (context->clockOccurrences)
+    for (const auto &[key, bucket] :
+         context->clockOccurrences->subscriptionBuckets)
+      talos_rt_note_event_index_unlocked(context, key.kind, key.id);
+  if (context->exactEvents)
+    for (const auto &[key, bucket] : context->exactEvents->subscriptionBuckets)
+      talos_rt_note_event_index_unlocked(context, key.kind, key.id);
 }
 
 talos_rt_status

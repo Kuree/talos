@@ -306,6 +306,7 @@ bool appendClockOccurrenceSubscriptionUnlocked(
     if (page == indexedLast)
       break;
   }
+  talos_rt_note_event_index_unlocked(context, kind, objectID);
   return true;
 }
 
@@ -1470,6 +1471,7 @@ talos_rt_status registerExactEvent(
             if (page == indexedLast)
               break;
           }
+          talos_rt_note_event_index_unlocked(context, kind, id);
         }
       }
       if (!storedClause->bucketSlots.empty() &&

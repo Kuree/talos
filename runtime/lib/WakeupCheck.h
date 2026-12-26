@@ -24,7 +24,8 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context);
 void talos_rt_end_clock_copies_unlocked(talos_rt_context *context);
 
 // A write that wakes nobody on purpose (vpiPropagateOff, 38.35): while this
-// lives, what the write changes counts as seen by the processes that wait.
+// lives, what the write changes counts as seen by the processes that wait, and
+// is no clocking event.
 class WakeupCheckSilentWrite {
 public:
   WakeupCheckSilentWrite(talos_rt_context *context, bool silent);
@@ -38,6 +39,7 @@ private:
 
   talos_rt_context *context;
   std::unordered_map<uint64_t, Values> before;
+  WakeupCheck::ClockingEvents eventsBefore;
 };
 
 // A subscription is about to run `process` for a change that generated fanout

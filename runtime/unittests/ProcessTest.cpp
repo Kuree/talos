@@ -5381,6 +5381,53 @@ TEST(Scheduler, WakeupCheckReportsMissingDelivererAndLostChange) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, WakeupCheckReportsUnrecordedClockingEvents) {
+  // `##0` asks later in the time slot whether a clocking event has occurred
+  // (IEEE 1800-2023 14.11). No process waits for it.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+  context->stateValue.assign(1, 0);
+  context->stateUnknown.assign(1, 0);
+  const uint64_t handle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
+  ASSERT_EQ(talos_rt_v1_clocking_output_track(context, handle, 4,
+                                              TALOS_RT_WAIT_EDGE_POSEDGE),
+            TALOS_RT_OK);
+  auto check = [&] {
+    testing::internal::CaptureStderr();
+    bool sound = talos_rt_check_wakeups_unlocked(context);
+    std::string text = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(sound, text.empty()) << text;
+    context->schedulerStatus = TALOS_RT_OK;
+    context->wakeupCheck->reported = false;
+    ++context->schedulerTime;
+    return text;
+  };
+  EXPECT_EQ(check(), "");
+  context->stateValue[0] = 2;
+  EXPECT_EQ(check(), "");
+  // Nobody published this edge.
+  context->stateValue[0] = 1;
+  EXPECT_NE(check().find("clocking event"), std::string::npos);
+  context->stateValue[0] = 0;
+  EXPECT_EQ(check(), "");
+  uint8_t before = 0, after = 1, known = 0;
+  context->stateValue[0] = 1;
+  talos_rt_v1_scheduler_signal_transition(context, handle, 1, &before, &known,
+                                          &after, &known);
+  EXPECT_EQ(check(), "");
+  context->stateValue[0] = 0;
+  EXPECT_EQ(check(), "");
+  // A put without propagation is no event (vpiPropagateOff, 38.35).
+  {
+    WakeupCheckSilentWrite silent(context, true);
+    context->stateValue[0] = 1;
+  }
+  EXPECT_EQ(check(), "");
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, WakeupCheckComparesByEdge) {
   // IEEE 1800-2023 9.4.2, Table 9-2. Nobody publishes the changes here.
   struct Step {
@@ -13108,6 +13155,19 @@ TEST(RuntimeInternals, PrivateNBABatchPreservesMasksTransientsAndFallback) {
     EXPECT_EQ(ingress | changed, 0u);
     context->forceMask.clear();
     context->recountOverrideBits();
+    // The batch reports nothing to the runtime, so it leaves the clock of a
+    // clocking block alone (IEEE 1800-2023 14.11).
+    context->staticNBARootHasFanout = {0, 0, 0};
+    talos_rt_note_event_index_unlocked(context, TALOS_RT_STABLE_HANDLE_STATIC,
+                                       1);
+    EXPECT_EQ(context->staticNBASlowRoots[0], 1u);
+    context->staticNBASlowRoots[0] = 0;
+    ASSERT_EQ(talos_rt_v1_static_nba_commit_batch(
+                  context, candidates, 1, TALOS_RT_REGION_NBA, &changed),
+              TALOS_RT_OK);
+    EXPECT_EQ(staged[0].valid, 1u);
+    EXPECT_EQ(changed, 0u);
+    context->staticNBARootHasFanout.clear();
     ASSERT_EQ(talos_rt_v1_static_nba_commit_batch(
                   context, candidates, 3, TALOS_RT_REGION_NBA, &changed),
               TALOS_RT_OK);
@@ -16184,6 +16244,89 @@ TEST(Scheduler, StaticNBACommitWakesARuntimeWaitWithoutFanout) {
   EXPECT_TRUE(latch->triggered);
   talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 0, true);
   talos_rt_v1_context_destroy(context);
+}
+
+// The runtime notes the event of a clocking block for a later `##0` in the time
+// step (IEEE 1800-2023 14.11). It has it in an index apart from the waits, and
+// no row of the plan names it. The commit of its register reports the change
+// all the same, whichever of its forms applies.
+TEST(Scheduler, NBACommitsReportClockingEvents) {
+  enum Order { TrackFirst, PlanFirst, StageFirst };
+  struct Case {
+    uint32_t width;
+    bool generated;
+  };
+  for (auto [width, generated] :
+       {Case{8, true}, Case{70, false}, Case{256, true}, Case{256, false}})
+    for (Order order : {TrackFirst, PlanFirst, StageFirst}) {
+      SCOPED_TRACE(testing::Message() << width << generated << order);
+      AOTTestState state;
+      talos_rt_generated_nba_accumulator_256 staged{};
+      const talos_rt_static_nba_root roots[] = {
+          {17, 1, width, generated ? &staged : nullptr, nullptr, 0}};
+      const talos_rt_static_nba_site sites[] = {
+          {5, 0, TALOS_RT_STATIC_NBA_ROOT_ACCUMULATOR}};
+      alignas(uint64_t) std::array<uint8_t, 32> value{}, unknown{};
+      auto plan = makeAOTPlan(state, 1);
+      plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
+                   TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+      plan.state_value = value.data();
+      plan.state_unknown = unknown.data();
+      plan.state_bit_count = width;
+      plan.nba_roots = roots;
+      plan.nba_root_count = 1;
+      plan.nba_sites = generated ? nullptr : sites;
+      plan.nba_site_count = generated ? 0 : 1;
+      talos_rt_execution_descriptor_v1 execution{};
+      execution.version = TALOS_RT_VERSION;
+      execution.state_bit_count = width;
+      talos_rt_context *context = nullptr;
+      ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+                TALOS_RT_OK);
+      context->stateUnknown.assign(context->stateValue.size(), 0);
+      ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, width),
+                TALOS_RT_OK);
+      const uint64_t handle =
+          talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 0);
+      auto track = [&] {
+        ASSERT_EQ(talos_rt_v1_clocking_output_track(context, handle, width,
+                                                    TALOS_RT_WAIT_EDGE_CHANGE),
+                  TALOS_RT_OK);
+      };
+      if (order == TrackFirst)
+        track();
+      ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+      if (order == PlanFirst)
+        track();
+      uint8_t one = 1, known = 0;
+      if (generated) {
+        staged.value[0] = 1;
+        // A wide stage writes whole lanes of 32 bits.
+        staged.write_mask[0] = width < 32 ? 1 : UINT32_MAX;
+        staged.exec_region = TALOS_RT_REGION_NBA;
+        staged.valid = 1;
+      } else {
+        ASSERT_EQ(talos_rt_v1_scheduler_packed_slice_nba(
+                      context, value.data(), unknown.data(), width, handle,
+                      width, 0, 1, 3, 0, 5, UINT64_MAX, &one, &known),
+                  TALOS_RT_OK);
+      }
+      if (order == StageFirst)
+        track();
+      auto occurred = [&] {
+        return talos_rt_v1_clocking_output_current(context, handle, width,
+                                                   TALOS_RT_WAIT_EDGE_CHANGE);
+      };
+      EXPECT_EQ(occurred(), 0u);
+      uint32_t changed = 0;
+      ASSERT_EQ(talos_rt_v1_static_nba_commit_roots(
+                    context, 1, TALOS_RT_REGION_NBA, &changed),
+                TALOS_RT_OK);
+      EXPECT_EQ(changed, 1u);
+      EXPECT_EQ(value[0], 1u);
+      EXPECT_EQ(occurred(), 1u);
+      talos_rt_v1_context_destroy(context);
+    }
 }
 
 TEST(Scheduler, GeneratedNBA256BatchRejectsRootsThatNeedTransitions) {
