@@ -15,6 +15,7 @@
 #include "ProcessContext.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
+#include "WakeupCheck.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -536,6 +537,27 @@ uint32_t nextDueNBABarrierRegionUnlocked(const talos_rt_context *context,
 //===----------------------------------------------------------------------===//
 
 bool canUseStaticAOTFanout(const talos_rt_context *context);
+bool generatedActivePending(const talos_rt_context *context);
+/// Whether the generated coordinator may run now. If not, no ready bit may be
+/// left when the runtime selects, promotes or commits (IEEE 1800-2023 4.5).
+bool coordinatorMayRun(const talos_rt_context *context);
+/// Whether a generated body stands at an Active handoff (4.7). Only generated
+/// code can run the rest of it, with the values that it has saved.
+bool generatedBodySuspended(talos_rt_context *context);
+/// Makes every ready bit the mark of its process and queues what generated code
+/// has captured. The runtime runs the rest of the time step. Not while
+/// generatedBodySuspended.
+talos_rt_status endReadyBitsUnlocked(talos_rt_context *context);
+/// `process` goes to sleep at an event control whose event it has caused itself
+/// since it woke. The coordinator has the ready bit as record of that.
+void recordSelfWakeUnlocked(talos_rt_context *context,
+                            ScheduledProcess &process);
+/// Fills context->readyBits.
+void collectReadyBits(talos_rt_context *context);
+bool isReady(const talos_rt_context *context, uint32_t bit);
+/// The process that stands at `wait`, an actor slot and a continuation.
+ScheduledProcess *processAtWait(talos_rt_context *context,
+                                std::pair<uint32_t, uint32_t> wait);
 bool canUseIndexedExternalAOTFanout(const talos_rt_context *context);
 /// No runtime write, dirty root, override or lease is left for the generated
 /// planes to take over.
@@ -705,6 +727,34 @@ talos_rt_status materializeGeneratedNBAAccumulatorUnlocked(
 /// take place in the order in which they were issued, and no process that one
 /// of them wakes runs before the last of them (IEEE 1800-2023 4.6(b), 10.4.2).
 talos_rt_status takeOverGeneratedNBAsUnlocked(talos_rt_context *context);
+/// Before the runtime queues an update: takes over what generated code has
+/// captured, unless no one can see the order of the two. A shared calendar
+/// commits both in one barrier, so only a VPI client can.
+/// `watched`: the update is of a variable that a VPI client watches.
+talos_rt_status orderGeneratedNBAsUnlocked(talos_rt_context *context,
+                                           bool watched = false);
+/// From now on the queue of the runtime has the order of all assignments of
+/// this round of the NBA region, and nba_queued_roots names their variables.
+void beginOrderedNBAsUnlocked(talos_rt_context *context);
+/// The round is over: forgets its variables. An order that has begun since is
+/// that of the next round and stays.
+void clearOrderedNBAsUnlocked(talos_rt_context *context);
+/// Takes over what generated code has captured, directly before the runtime's
+/// own commit, after which the order starts anew.
+talos_rt_status commitGeneratedInOrderUnlocked(talos_rt_context *context);
+/// Before the generated commit of a shared calendar, in `region`. The order
+/// stays: the coordinator first runs the bodies that became ready since, and
+/// asks again before it commits (talos_rt_v1_scheduler_complete_eval_nba ends
+/// it).
+__attribute__((always_inline)) inline talos_rt_status
+orderGeneratedCommitUnlocked(talos_rt_context *context, uint32_t region) {
+  if (region == TALOS_RT_REGION_NBA && context->generatedNBAsOrdered)
+      [[unlikely]]
+    return takeOverGeneratedNBAsUnlocked(context);
+  if (context->wakeupCheck) [[unlikely]]
+    return talos_rt_check_commit_order_unlocked(context, region);
+  return TALOS_RT_OK;
+}
 
 namespace talos::process {
 struct ValidatedSuspension;

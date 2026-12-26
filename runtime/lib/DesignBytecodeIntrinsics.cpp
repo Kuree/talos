@@ -4420,7 +4420,10 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       if (update.execRegion == UINT32_MAX)
         return TALOS_RT_INVALID_LIFECYCLE;
       if (!delay && update.execRegion == TALOS_RT_REGION_NBA)
-        if (talos_rt_status status = takeOverGeneratedNBAsUnlocked(context);
+        if (talos_rt_status status = orderGeneratedNBAsUnlocked(
+                context,
+                boundedStatic && context->observedWriters &&
+                    context->observedWriters->rootUsers.count(objectID));
             status != TALOS_RT_OK)
           return status;
       if (automatic) {

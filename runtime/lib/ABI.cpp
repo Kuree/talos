@@ -755,7 +755,7 @@ ABI_SIZE_ALIGN(talos_rt_native_ordered_nba_bridge, ABI_PTR(16, 8),
                ABI_PTR(8, 4));
 ABI_OFFSET(talos_rt_native_ordered_nba_bridge, queue, 0);
 ABI_OFFSET(talos_rt_native_ordered_nba_bridge, roots, ABI_PTR(8, 4));
-ABI_SIZE_ALIGN(talos_rt_native_schedule_plan, ABI_PTR(304, 224), 8);
+ABI_SIZE_ALIGN(talos_rt_native_schedule_plan, ABI_PTR(320, 232), 8);
 ABI_OFFSET(talos_rt_native_schedule_plan, size, 0);
 ABI_OFFSET(talos_rt_native_schedule_plan, graph_layout_checksum, 8);
 ABI_OFFSET(talos_rt_native_schedule_plan, mutable_state, 16);
@@ -813,6 +813,9 @@ ABI_OFFSET(talos_rt_native_schedule_plan, nba_ordered_bridge,
            ABI_PTR(280, 208));
 ABI_OFFSET(talos_rt_native_schedule_plan, runtime_yield, ABI_PTR(288, 212));
 ABI_OFFSET(talos_rt_native_schedule_plan, nba_hand_over, ABI_PTR(296, 216));
+ABI_OFFSET(talos_rt_native_schedule_plan, nba_complete_captures,
+           ABI_PTR(304, 220));
+ABI_OFFSET(talos_rt_native_schedule_plan, nba_queued_roots, ABI_PTR(312, 224));
 
 static_assert(TALOS_RT_VERSION == 1);
 static_assert(TALOS_RT_BYTECODE_INSTRUCTION_SIZE == 16);
@@ -1056,6 +1059,8 @@ ABI_FUNCTION(talos_rt_v1_context_check_wakeups,
              talos_rt_status (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_context_note_generated_sleep,
              void (*)(talos_rt_context *, uint32_t, uint32_t, uint32_t));
+ABI_FUNCTION(talos_rt_v1_context_note_nba_left_out,
+             void (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_coverage_finalize,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint64_t,
                                  const uint8_t *, const uint8_t *, uint32_t));

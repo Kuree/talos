@@ -199,6 +199,167 @@ bool canUseStaticAOTFanout(const talos_rt_context *context) {
                          nativeFanoutEnvironmentClean(context));
 }
 
+//===----------------------------------------------------------------------===//
+// One record for a pending wake
+//
+// A direct wait is one that generated code serves: its fanout row has the route
+// DIRECT. One arrival of a process at such an event control has one record of
+// its wake (IEEE 1800-2023 4.5, 9.4.2), the ready bit, whoever makes the
+// change. The coordinator consumes the bits. Where it may not run, the runtime
+// ends the use of the bits for the rest of the time step: each becomes the mark
+// of its process (signalTriggered) before anything is selected.
+//===----------------------------------------------------------------------===//
+
+void deriveGeneratedIngress(talos_rt_context *context) {
+  if (context->nativeSchedulePlan &&
+      !context->nativeScheduleClockIngressPending &&
+      generatedActivePending(context))
+    context->nativeScheduleClockIngressPending = true;
+}
+
+bool coordinatorMayRun(const talos_rt_context *context) {
+  return !context->nativeScheduleDeoptimized &&
+         context->runtimeStepTime != context->schedulerTime &&
+         ((context->nativeSchedulePlan->flags &
+           TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) ||
+          canUseStaticAOTFanout(context));
+}
+
+/// The waits that each ready bit stands for. A bit without a row of the fanout
+/// belongs to a continuation inside a body: a #0, or an Active handoff. The bit
+/// alone is the key, since all clock kernels of an eval plan share one ingress
+/// array.
+void collectReadyBits(talos_rt_context *context) {
+  if (!context->readyBits.empty())
+    return;
+  const auto *plan = context->nativeSchedulePlan;
+  auto &bits = context->readyBits;
+  auto add = [&](uint32_t bit, uint32_t kernel, uint32_t slot,
+                 uint32_t continuation) -> ReadyBit * {
+    if (kernel >= plan->clock_kernel_count)
+      return nullptr;
+    if (bit >= bits.size())
+      bits.resize(bit + 1);
+    ReadyBit &entry = bits[bit];
+    entry.kernel = kernel;
+    assert(plan->clock_kernels[kernel].ingress_mask ==
+               plan->clock_kernels[0].ingress_mask &&
+           "the kernels of an eval plan share one ingress array");
+    const std::pair wait{slot, continuation};
+    if (std::find(entry.waits.begin(), entry.waits.end(), wait) ==
+        entry.waits.end())
+      entry.waits.push_back(wait);
+    return &entry;
+  };
+  for (uint64_t index = 0; index != plan->fanout_entry_count; ++index)
+    if (const auto &row = plan->fanout_entries[index];
+        (row.reserved & TALOS_RT_FANOUT_ROUTE_MASK) == TALOS_RT_FANOUT_DIRECT)
+      if (ReadyBit *entry =
+              add(row.merged_bit, row.kernel, row.actor_slot, row.continuation))
+        entry->hasRow = true;
+  for (uint64_t index = 0; index != plan->merged_fragment_count; ++index)
+    if (const auto &owner = plan->merged_fragments[index];
+        owner.bit >= bits.size() || !bits[owner.bit].hasRow)
+      if (ReadyBit *entry = add(owner.bit, owner.kernel, owner.actor_slot,
+                                owner.continuation))
+        entry->deferred |=
+            (owner.flags & TALOS_RT_MERGED_FRAGMENT_DEFERRED) != 0;
+}
+
+static uint64_t &readyWord(talos_rt_context *context, uint32_t bit) {
+  return context->nativeSchedulePlan
+      ->clock_kernels[context->readyBits[bit].kernel]
+      .ingress_mask[bit / 64];
+}
+
+bool isReady(const talos_rt_context *context, uint32_t bit) {
+  const uint32_t kernel = context->readyBits[bit].kernel;
+  return kernel != UINT32_MAX &&
+         (context->nativeSchedulePlan->clock_kernels[kernel]
+                  .ingress_mask[bit / 64] >>
+              (bit % 64) &
+          1);
+}
+
+ScheduledProcess *processAtWait(talos_rt_context *context,
+                                std::pair<uint32_t, uint32_t> wait) {
+  auto *actor = context->nativeScheduleActors[wait.first];
+  const size_t index = context->nativeScheduleActorIndices[wait.first];
+  if (!actor || index >= context->scheduledProcesses.size() ||
+      actor->continuation != wait.second ||
+      context->scheduledProcesses[index].instance != actor)
+    return nullptr;
+  return &context->scheduledProcesses[index];
+}
+
+bool generatedBodySuspended(talos_rt_context *context) {
+  collectReadyBits(context);
+  for (uint32_t bit = 0; bit != context->readyBits.size(); ++bit) {
+    const ReadyBit &entry = context->readyBits[bit];
+    if (!entry.hasRow && !entry.deferred && isReady(context, bit) &&
+        std::none_of(entry.waits.begin(), entry.waits.end(),
+                     [&](auto wait) { return processAtWait(context, wait); }))
+      return true;
+  }
+  return false;
+}
+
+talos_rt_status endReadyBitsUnlocked(talos_rt_context *context) {
+  collectReadyBits(context);
+  for (uint32_t bit = 0; bit != context->readyBits.size(); ++bit) {
+    if (!isReady(context, bit))
+      continue;
+    readyWord(context, bit) &= ~(uint64_t{1} << (bit % 64));
+    // The bit of a process that does not wait there is no activation (9.4.2).
+    for (auto wait : context->readyBits[bit].waits) {
+      ScheduledProcess *process = processAtWait(context, wait);
+      if (!process || signalWaitWoken(*process))
+        continue;
+      process->signalTriggered = true;
+      if (process->signalLatch)
+        process->signalLatch->triggered = true;
+      if (!markNativeAOTActorReadyUnlocked(context, wait.first))
+        return TALOS_RT_INVALID_CONTINUATION;
+    }
+  }
+  context->nativeScheduleClockIngressPending = false;
+  context->nativeScheduleCoordinatorYielded = false;
+  // Once per time step: the coordinator does not run again in this one, so the
+  // two sides cannot take turns in it without end, and without a VPI client its
+  // bodies need not ask for assignments in the queue.
+  context->runtimeStepTime = context->schedulerTime;
+  // Generated code captures nothing more in this step. What it has captured
+  // comes before what the runtime assigns from here on (4.6(b), 10.4.2), so it
+  // goes to the runtime's queue, whatever kind of plan this is.
+  beginOrderedNBAsUnlocked(context);
+  const talos_rt_status status = takeOverGeneratedNBAsUnlocked(context);
+  if (status == TALOS_RT_OK && context->wakeupCheck) [[unlikely]]
+    return talos_rt_check_captures_queued_unlocked(context);
+  return status;
+}
+
+void recordSelfWakeUnlocked(talos_rt_context *context,
+                            ScheduledProcess &process) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (!process.signalTriggered || !plan || context->nativeScheduleDeoptimized ||
+      !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) ||
+      process.aotActorSlot == UINT32_MAX)
+    return;
+  collectReadyBits(context);
+  const std::pair wait{process.aotActorSlot, process.instance->continuation};
+  for (uint32_t bit = 0; bit != context->readyBits.size(); ++bit) {
+    const ReadyBit &entry = context->readyBits[bit];
+    if (!entry.hasRow || std::find(entry.waits.begin(), entry.waits.end(),
+                                   wait) == entry.waits.end())
+      continue;
+    process.signalTriggered = false;
+    talos::runtime::publishClockKernelReady(plan->clock_kernels[entry.kernel],
+                                            bit);
+    context->nativeScheduleClockIngressPending = true;
+    return;
+  }
+}
+
 // Whether generated code may write a bit that `subscription` waits on.
 template <typename Subscription>
 static bool readsGeneratedWrite(const GeneratedWriteRanges &generatedWrites,
@@ -3455,11 +3616,11 @@ talos_rt_v1_scheduler_prepare_eval_nba(talos_rt_context *context,
                                                       outRegion);
 }
 
-static talos_rt_status prepareEvalNBALocal(talos_rt_context *context,
-                                           uint32_t localRegion,
-                                           uint32_t *outRegion, bool writable,
-                                           bool *drainedIdle = nullptr,
-                                           bool selectBarrier = true) {
+// Each entry fixes its options, and the coordinator asks several times a step.
+__attribute__((always_inline)) static inline talos_rt_status
+prepareEvalNBALocal(talos_rt_context *context, uint32_t localRegion,
+                    uint32_t *outRegion, bool writable,
+                    bool *drainedIdle = nullptr, bool selectBarrier = true) {
   if (localRegion != UINT32_MAX && localRegion != TALOS_RT_REGION_NBA)
     return TALOS_RT_INVALID_ARGUMENT;
   if (!context || !outRegion || activeNativeAOTContext != context ||
@@ -3495,7 +3656,7 @@ static talos_rt_status prepareEvalNBALocal(talos_rt_context *context,
       selectBarrier
           ? std::min(nextDueNBABarrierRegionUnlocked(context), localRegion)
           : UINT32_MAX;
-  return TALOS_RT_OK;
+  return orderGeneratedCommitUnlocked(context, *outRegion);
 }
 
 static talos_rt_status prepareQuietEvalNBA(talos_rt_context *context,
@@ -3526,7 +3687,7 @@ static talos_rt_status prepareQuietEvalNBA(talos_rt_context *context,
       context->nativeScheduleClockIngressPending = false;
       if (context->signalDiagnosticsEnabled)
         ++context->signalDiagnostics.reusedNBACuts;
-      return TALOS_RT_OK;
+      return orderGeneratedCommitUnlocked(context, region);
     }
   }
   cut[0] = 0;
@@ -3574,7 +3735,13 @@ talos_rt_v1_scheduler_clocked_nba_region(talos_rt_context *context) {
   if (!context || activeNativeAOTContext != context ||
       lockedNativeAOTContext != context)
     return UINT32_MAX;
-  return nextDueNBABarrierRegionUnlocked(context);
+  const uint32_t region = nextDueNBABarrierRegionUnlocked(context);
+  if (talos_rt_status status = orderGeneratedCommitUnlocked(context, region);
+      status != TALOS_RT_OK) [[unlikely]] {
+    context->schedulerStatus = status;
+    return UINT32_MAX;
+  }
+  return region;
 }
 
 extern "C" talos_rt_status talos_rt_v1_scheduler_prepare_eval_nba_local(
@@ -3596,6 +3763,8 @@ talos_rt_v1_scheduler_complete_eval_nba(talos_rt_context *context,
         TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) ||
       region != TALOS_RT_REGION_NBA)
     return TALOS_RT_INVALID_LIFECYCLE;
+  // The next round of the NBA region has its own order.
+  context->generatedNBAsOrdered = false;
   refreshStaticNBAAccumulatorsPending(context);
   // A queue prefix can publish generated ingress without changing its final
   // value. Preserve that ingress on any subsequent handoff as well.
@@ -3832,6 +4001,16 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_queue_aot_checkpoint(
   if (scheduled.instance != actor || !scheduled.started ||
       scheduled.aotActorSlot != actorSlot)
     return TALOS_RT_INVALID_LIFECYCLE;
+  // A process at an Active handoff does not wait, so the change is no
+  // activation of it (IEEE 1800-2023 4.7, 9.4.2). The code after the handoff
+  // compares its inputs with their values from before.
+  if (actor->continuation != continuation && scheduled.atActiveHandoff()) {
+    context->nativeScheduleCheckpointActorSlot = actorSlot;
+    context->nativeScheduleCheckpointContinuation = actor->continuation;
+    context->nativeScheduleCheckpointCallback =
+        [](talos_rt_context *) -> talos_rt_status { return TALOS_RT_OK; };
+    return TALOS_RT_OK;
+  }
   // The callback executes an outlined cold leaf; it does not resume the
   // coroutine, whose live continuation intentionally remains at the source
   // wait while Tier 1 owns this activation.  Validate the published identity
@@ -4139,6 +4318,10 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
            context->assignBitCount || context->postponedHooksDisarmed ||
            context->postponedObserversPending;
   };
+  auto giveUpMustWaitUnlocked = [&] {
+    return (plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) != 0 &&
+           generatedBodySuspended(context);
+  };
   auto needsTransientHandoff = [&] {
     ContextMutexLock lock(context);
     return needsTransientHandoffUnlocked();
@@ -4262,14 +4445,37 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
     return finished;
   };
 
+  // The rest of an interrupted body runs before the plan is given up. A pass
+  // for that ends at a clean boundary, where the plan is left, or at a
+  // checkpoint, whose callback can keep the time step going without end, as any
+  // process can. The passes of one time step end at the same limit as the runs
+  // of a process.
+  uint64_t giveUpTime = UINT64_MAX, giveUpPasses = 0;
+  auto anotherGiveUpPassUnlocked = [&] {
+    if (std::exchange(giveUpTime, context->schedulerTime) !=
+        context->schedulerTime)
+      giveUpPasses = 0;
+    return !context->convergeLimit || ++giveUpPasses < context->convergeLimit;
+  };
+
 retryNativeSchedule:;
   bool transientHandoff;
   {
     // The generated main calls this run, which no generated writer does, so
     // none runs between its steps: every writer from here on is counted.
     ContextMutexLock lock(context);
+    if (context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed) &&
+        !anotherGiveUpPassUnlocked()) {
+      context->nativeScheduleRunning = false;
+      return context->schedulerStatus = TALOS_RT_NOT_CONVERGED;
+    }
     installDeferredNativeRangeSyncUnlocked(context);
-    transientHandoff = needsTransientHandoffUnlocked();
+    // A requested deoptimization waits for the end of an interrupted body: the
+    // runtime's loop calls the coordinator up to the clean boundary.
+    transientHandoff = needsTransientHandoffUnlocked() ||
+                       (context->nativeScheduleDeoptRequested.load(
+                            std::memory_order_relaxed) &&
+                        giveUpMustWaitUnlocked());
   }
   talos_rt_status status = TALOS_RT_OK;
   if (transientHandoff) {
@@ -4325,7 +4531,8 @@ retryNativeSchedule:;
     }
     NativeAOTContextScope aotScope(context);
     // The coordinator's write footprint is open (NativeRangeSync.h).
-    NativeWriterScope writer(context, NativeWriter::Open);
+    NativeWriterScope writer(context, NativeWriter::Open, UINT32_MAX,
+                             /*generated=*/true);
     auto invoke = [&] {
       TALOS_RT_TRY { return plan->run(plan->mutable_state, context); }
       TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -4455,7 +4662,9 @@ nativeCheckpoint:
                 if (runtimeYield)
                   *runtimeYield = TALOS_RT_RUNTIME_YIELD_ALLOWED;
                 // A leaf of the coordinator's code, which queued it.
-                NativeWriterScope writer(context, NativeWriter::Open);
+                NativeWriterScope writer(context, NativeWriter::Open,
+                                         UINT32_MAX,
+                                         /*generated=*/true);
                 status = checkpointCallback(context);
                 if (runtimeYield)
                   *runtimeYield = TALOS_RT_RUNTIME_YIELD_COMMIT;
@@ -4636,6 +4845,16 @@ nativeCheckpoint:
   if (status == TALOS_RT_TIER_UNAVAILABLE)
     if (std::optional<talos_rt_status> finished = finishOnRuntimeSide())
       return *finished;
+  // A plan is not given up in the middle of a body, whose rest only generated
+  // code can run: the give-up becomes a requested one.
+  if (status == TALOS_RT_TIER_UNAVAILABLE) {
+    ContextMutexLock lock(context);
+    if (giveUpMustWaitUnlocked()) {
+      context->nativeScheduleDeoptRequested.store(true,
+                                                  std::memory_order_relaxed);
+      goto retryNativeSchedule;
+    }
+  }
   if (status == TALOS_RT_TIER_UNAVAILABLE && needsTransientHandoff())
     goto retryNativeSchedule;
   if (status != TALOS_RT_TIER_UNAVAILABLE)
@@ -4850,6 +5069,7 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
   TALOS_RT_CATCH_ALL {}
   context->nativeSchedulePlan = nullptr;
   context->nativeScheduleActiveSets.clear();
+  context->readyBits.clear();
   context->nativeScheduleExecutableFragments = false;
   context->nativeScheduleIngressMask = TALOS_RT_FANOUT_ROUTE_MASK;
   context->nativeScheduleNBARoots = nullptr;

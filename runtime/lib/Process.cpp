@@ -2060,9 +2060,12 @@ talos_rt_v1_process_instance_frame(talos_rt_process_instance_v1 *instance,
 __attribute__((always_inline)) static inline talos_rt_status
 executeNativeEntry(talos_rt_process_instance_v1 *instance) {
   talos_rt_status status;
+  talos_rt_context *context = instance->context;
   TALOS_RT_TRY { status = instance->descriptor->native_execute(instance); }
   TALOS_RT_CATCH(const std::bad_alloc &) { status = TALOS_RT_OUT_OF_MEMORY; }
   TALOS_RT_CATCH_ALL { status = TALOS_RT_INVALID_ARGUMENT; }
+  if (context)
+    compiledCodeReturned(context);
   return status;
 }
 
@@ -3009,7 +3012,7 @@ template <typename Key> static bool hasDuplicateKey(std::vector<Key> keys) {
 static bool
 collectGeneratedActiveSets(const talos_rt_native_schedule_plan &plan,
                            std::vector<GeneratedActiveSet> &sets) {
-  if (!(plan.flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
+  if (!(plan.flags & TALOS_RT_NATIVE_SCHEDULE_EVAL))
     return true;
   std::unordered_map<const uint64_t *, size_t> setOfWords;
   std::vector<std::pair<uint64_t, uint64_t>> bounds; // past Active, first #0
@@ -3047,7 +3050,7 @@ collectGeneratedActiveSets(const talos_rt_native_schedule_plan &plan,
 /// Whether an activation of a generated body in the Active region is ready.
 /// The ready sets are asked, as generated code sets their bits without any
 /// other notice.
-static bool generatedActivePending(const talos_rt_context *context) {
+bool generatedActivePending(const talos_rt_context *context) {
   for (const GeneratedActiveSet &set : context->nativeScheduleActiveSets) {
     const uint64_t *ready = set.kernel->ingress_mask;
     const uint32_t words = set.kernel->ingress_word_count;
@@ -3213,6 +3216,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                        TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS |
                        TALOS_RT_NATIVE_SCHEDULE_FORWARDED_ASSERTION_INPUTS |
                        TALOS_RT_NATIVE_SCHEDULE_PUBLISHING_NBA |
+                       TALOS_RT_NATIVE_SCHEDULE_PRIVATE_READY_STORES |
                        TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS)) != 0 ||
       !plan->bind || !plan->run || !plan->fallback_snapshot) {
     if (context->signalDiagnosticsEnabled)
@@ -3877,6 +3881,10 @@ talos_rt_v1_scheduler_run_clock_coordinator(talos_rt_context *context) {
       // slot (cbEndOfCompile, cbStartOfSimulation) sets an initial value; the
       // scheduler's first slot settles it.
       if (context->schedulerPreponedTime == UINT64_MAX)
+        return TALOS_RT_OK;
+      // Else the next step of the scheduler ends the use of the ready bits.
+      if ((plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
+          !coordinatorMayRun(context))
         return TALOS_RT_OK;
       run = plan->run;
       coordinator = plan->timeslot_coordinator;
@@ -5084,6 +5092,11 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
   context->schedulerPreponedTime = context->schedulerTime;
   context->schedulerSlotProgress = 0;
   context->schedulerSlotWatch = context->schedulerSlotWatchStart;
+  // A time step without an NBA region leaves its order behind.
+  if (context->nbaOrderUsed) [[unlikely]] {
+    context->generatedNBAsOrdered = false;
+    clearOrderedNBAsUnlocked(context);
+  }
   talos_rt_status status = admitDueProcessDelaysUnlocked(context);
   if (status != TALOS_RT_OK)
     return status;
@@ -5679,6 +5692,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
   if (directSignalSuspend)
     scheduled.signalTriggered =
         scheduled.selfWokenContinuation == scheduled.instance->continuation;
+  if (directSignalSuspend && fanoutOwnsWait)
+    recordSelfWakeUnlocked(context, scheduled);
   if (fanoutOwnsWait) {
     scheduled.signalLatch.reset();
   } else if (directSignalSuspend) {
@@ -5728,6 +5743,11 @@ callNativeCoordinatorUnlocked(talos_rt_context *context,
     status = plan->timeslot_coordinator(plan->mutable_state, context);
     context->nativeScheduleCoordinatorRunning = false;
   }
+  // One that has reached its barrier has left no Active bit; one that stops
+  // before it may have.
+  if (status != TALOS_RT_OK ||
+      (yield && *yield != TALOS_RT_RUNTIME_YIELD_COMMIT))
+    deriveGeneratedIngress(context);
   // Outside the native-plan loop, which imports at its next step, the
   // runtime next reads (VPI, SAIF, finals) or exports its own planes.
   if (importPlanes && !importGeneratedPlanesUnlocked(context))
@@ -7111,6 +7131,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
              !runHold.importSuspendingWriters(context)))
           return TALOS_RT_LAYOUT_MISMATCH;
       }
+      if (context->wakeupCheck && !options.stopBeforeNBA &&
+          options.completeNBABarrier == UINT32_MAX) [[unlikely]] {
+        ContextMutexLock lock(context);
+        if (!talos_rt_check_ready_bits_unlocked(context))
+          return context->schedulerStatus;
+      }
       if ((context->nativeScheduleClockIngressPending ||
            context->nativeScheduleCoordinatorYielded ||
            options.stopBeforeNBA) &&
@@ -7120,6 +7146,24 @@ talos_rt_status runScheduler(talos_rt_context *context,
         const auto *plan = context->nativeSchedulePlan;
         if (!plan)
           return TALOS_RT_INVALID_LIFECYCLE;
+        // Where the coordinator may not run, its ready bits become marks before
+        // anything is selected. Only it can run the rest of a body at an Active
+        // handoff, so that comes first.
+        if (!options.stopBeforeNBA &&
+            (plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL)) {
+          ContextMutexLock lock(context);
+          if (!coordinatorMayRun(context)) {
+            if (!generatedBodySuspended(context)) {
+              if (talos_rt_status status = endReadyBitsUnlocked(context);
+                  status != TALOS_RT_OK)
+                return status;
+              continue;
+            }
+            // The plan is given up only outside of such a body.
+            if (context->nativeScheduleDeoptimized)
+              return TALOS_RT_INVALID_CONTINUATION;
+          }
+        }
         // A checkpoint drain returns pending generated ingress to the plan
         // entry, whose preparation drain runs the coordinator before the
         // remaining runtime Active work (any Active order, IEEE 1800-2023
@@ -8107,10 +8151,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
           setSchedulerDrainingReactive(context, true);
         // What generated code has captured since belongs to this barrier too.
         if (barrierRegion == TALOS_RT_REGION_NBA &&
-            options.completeNBABarrier == UINT32_MAX)
-          if (talos_rt_status status = takeOverGeneratedNBAsUnlocked(context);
-              status != TALOS_RT_OK)
+            options.completeNBABarrier == UINT32_MAX) {
+          const talos_rt_status status =
+              commitGeneratedInOrderUnlocked(context);
+          if (status != TALOS_RT_OK)
             return status;
+        }
         bool changed = options.generatedNBAChanged;
         bool eventTriggered = false;
         talos_rt_status clockingStatus =
@@ -9379,6 +9425,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
                     context->genericPendingNBARoots.end(), 0);
           context->scheduledNBARegionLowerBound = UINT32_MAX;
         }
+        if (context->nbaOrderUsed && barrierRegion == TALOS_RT_REGION_NBA)
+            [[unlikely]]
+          clearOrderedNBAsUnlocked(context);
         if ((changed || eventTriggered) && ++context->schedulerEpoch == 0)
           context->schedulerEpoch = 1;
         if (context->schedulerSlotProgress == UINT64_MAX) {

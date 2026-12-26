@@ -8,6 +8,11 @@
 // (IEEE 1800-2023 9.4.2) lost its wake-up. The simulation then stops with an
 // error.
 //
+// The wake of a process that generated code serves has one record, its ready
+// bit. That each such wake has only this record, that the scheduler knows of it
+// and that it belongs to a process that waits there is verified before each
+// step of the scheduler.
+//
 // What it cannot judge:
 // - of a wait with an iff condition, or one that counts clock occurrences, it
 //   verifies the deliverer only, as no value tells whether the event occurred;
@@ -29,6 +34,7 @@
 
 #include "WakeupCheck.h"
 #include "ProcessObservers.h"
+#include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "ProcessSignals.h"
 #include "ProcessValidation.h"
@@ -338,16 +344,172 @@ void talos_rt_check_active_consumed_unlocked(talos_rt_context *context) {
   std::vector<uint64_t> before = std::exchange(state.returnedFor, {});
   if (before.empty() || state.reported)
     return;
+  const std::pair progress{context->schedulerTime,
+                           context->schedulerSlotProgress};
+  if (std::exchange(state.idleSince, progress) != progress)
+    state.idleReturns = 0;
   std::vector<uint64_t> now = readyActiveWords(context);
   for (size_t word = 0; word != before.size(); ++word)
-    if (word >= now.size() || (before[word] & ~now[word]))
+    if (word >= now.size() || (before[word] & ~now[word])) {
+      state.idleReturns = 0;
       return;
+    }
+  // The words don't tell a bit that is still set from one that is set again.
+  constexpr uint64_t limit = 1000000;
+  if (++state.idleReturns < limit)
+    return;
   std::fprintf(stderr,
                "talos: internal error: at time %" PRIu64
                " the compiled schedule runs none of its ready processes\n",
                context->schedulerTime);
   state.reported = true;
   context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+}
+
+static bool reportProcess(talos_rt_context *context, uint64_t token,
+                          const char *what) {
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64 " process %" PRIu64
+               " %s\n",
+               context->schedulerTime, token, what);
+  context->wakeupCheck->reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+  return false;
+}
+
+bool talos_rt_check_ready_bits_unlocked(talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (context->wakeupCheck->reported)
+    return false;
+  if (!plan || !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL))
+    return true;
+  if (!talos_rt_check_nba_index_unlocked(context))
+    return false;
+  collectReadyBits(context);
+  const bool unknown = !context->nativeScheduleClockIngressPending &&
+                       generatedActivePending(context);
+  // The runtime runs this time step with marks.
+  const bool marks = context->nativeScheduleDeoptimized ||
+                     context->runtimeStepTime == context->schedulerTime;
+  for (uint32_t bit = 0; bit != context->readyBits.size(); ++bit) {
+    const ReadyBit &entry = context->readyBits[bit];
+    const bool ready = isReady(context, bit);
+    uint64_t elsewhere = 0;
+    bool waits = false;
+    for (auto wait : entry.waits) {
+      const ScheduledProcess *process = processAtWait(context, wait);
+      if (process && ready && unknown)
+        return reportProcess(context, process->token,
+                             "is ready, and the scheduler does not know it");
+      if (process && entry.hasRow && !marks && process->signalTriggered &&
+          !process->explicitlySuspended &&
+          talos_rt_static_fanout_owns_wait_unlocked(context, *process))
+        return reportProcess(context, process->token,
+                             "has a second record of its wake");
+      waits |= process != nullptr;
+      if (const auto *actor = context->nativeScheduleActors[wait.first];
+          !process && actor)
+        if (const size_t index =
+                context->nativeScheduleActorIndices[wait.first];
+            index < context->scheduledProcesses.size() &&
+            context->scheduledProcesses[index].instance == actor &&
+            !context->scheduledProcesses[index].atActiveHandoff())
+          elsewhere = context->scheduledProcesses[index].token;
+    }
+    if (ready && entry.hasRow && !waits && elsewhere)
+      return reportProcess(
+          context, elsewhere,
+          "is ready at an event control where it doesn't wait");
+  }
+  if (!unknown)
+    return true;
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64
+               " the scheduler does not know of a ready process\n",
+               context->schedulerTime);
+  context->wakeupCheck->reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+  return false;
+}
+
+bool talos_rt_check_nba_index_unlocked(talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (context->wakeupCheck->reported)
+    return false;
+  if (!plan || !plan->nba_dirty_roots || !plan->nba_dirty_summary)
+    return true;
+  size_t pending = 0;
+  for (uint32_t root = 0; root != context->staticNBAAccumulators.size();
+       ++root) {
+    if (!context->staticNBAAccumulators[root].valid)
+      continue;
+    ++pending;
+    const uint32_t word = root / 64;
+    if (word < plan->nba_dirty_word_count &&
+        plan->nba_dirty_roots[word] >> (root % 64) & 1 &&
+        plan->nba_dirty_summary[word / 64] >> (word % 64) & 1)
+      continue;
+    std::fprintf(stderr,
+                 "talos: internal error: at time %" PRIu64
+                 " an assignment of signal %" PRIu32
+                 " is pending, and no barrier will find it\n",
+                 context->schedulerTime,
+                 context->nativeScheduleNBARoots[root].static_state);
+    context->wakeupCheck->reported = true;
+    context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+    return false;
+  }
+  if (pending == context->staticNBAPendingAccumulatorCount)
+    return true;
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64
+               " the number of pending assignments is wrong\n",
+               context->schedulerTime);
+  context->wakeupCheck->reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+  return false;
+}
+
+talos_rt_status
+talos_rt_check_captures_queued_unlocked(talos_rt_context *context) {
+  if (!talos_rt_check_nba_index_unlocked(context))
+    return context->schedulerStatus;
+  const bool staged = std::any_of(
+      context->staticNBAAccumulators.begin(),
+      context->staticNBAAccumulators.end(), [](const auto &accumulator) {
+        return accumulator.valid &&
+               accumulator.execRegion == TALOS_RT_REGION_NBA;
+      });
+  if (context->wakeupCheck->reported ||
+      (!staged &&
+       (nextDueNativeNBABarrierRegionUnlocked(context, true) == UINT32_MAX ||
+        nextDueNativeNBABarrierRegionUnlocked(context, false) != UINT32_MAX)))
+    return TALOS_RT_OK;
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64
+               " an assignment from before the hand-over is not in the queue\n",
+               context->schedulerTime);
+  context->wakeupCheck->reported = true;
+  return context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+}
+
+talos_rt_status talos_rt_check_commit_order_unlocked(talos_rt_context *context,
+                                                     uint32_t region) {
+  const auto *plan = context->nativeSchedulePlan;
+  const uint32_t signal = context->wakeupCheck->unorderedUpdate;
+  if (region != TALOS_RT_REGION_NBA || !plan || signal == UINT32_MAX ||
+      !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) ||
+      context->wakeupCheck->reported ||
+      nextDueNativeNBABarrierRegionUnlocked(context, true) !=
+          TALOS_RT_REGION_NBA)
+    return TALOS_RT_OK;
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64
+               " an assignment of signal %" PRIu32
+               " takes place after later ones\n",
+               context->schedulerTime, signal);
+  context->wakeupCheck->reported = true;
+  return context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
 }
 
 bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
@@ -479,10 +641,51 @@ talos_rt_v1_context_check_wakeups(talos_rt_context *context) {
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
 }
 
+extern "C" void talos_rt_v1_context_note_nba_left_out(talos_rt_context *context,
+                                                      uint32_t staticState) {
+  ContextMutexLock lock(context);
+  if (!context->wakeupCheck || context->wakeupCheck->reported)
+    return;
+  const uint32_t root = StaticNBARootLookup{context, staticState}.find();
+  bool pending = root < context->staticNBAAccumulators.size() &&
+                 context->staticNBAAccumulators[root].valid;
+  for (const ScheduledNBA &update : context->scheduledNBAs) {
+    uint32_t id = 0;
+    int64_t offset = 0;
+    pending |= update.dueTime == context->schedulerTime &&
+               update.execRegion == TALOS_RT_REGION_NBA &&
+               !update.retainedAutomaticID &&
+               decodeNativeStatic(update.bitOffset, id, offset) &&
+               id == staticState;
+  }
+  if (!pending)
+    return;
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64
+               " an assignment of signal %" PRIu32
+               " is left out, although an earlier one is pending\n",
+               context->schedulerTime, staticState);
+  context->wakeupCheck->reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+}
+
 extern "C" void talos_rt_v1_context_note_generated_sleep(
     talos_rt_context *context, uint32_t actorSlot, uint32_t continuation,
     uint32_t asleep) {
   ContextMutexLock lock(context);
+  // Its bodies ask only for what generated code has captured, not for what
+  // waits in the queue.
+  if (context->wakeupCheck && !context->wakeupCheck->reported &&
+      context->nativeSchedulePlan &&
+      context->runtimeStepTime == context->schedulerTime) {
+    std::fprintf(stderr,
+                 "talos: internal error: at time %" PRIu64
+                 " the compiled schedule runs a process in a time step that "
+                 "the runtime has taken over\n",
+                 context->schedulerTime);
+    context->wakeupCheck->reported = true;
+    context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+  }
   if (!context->wakeupCheck ||
       actorSlot >= context->nativeScheduleActorTokens.size())
     return;

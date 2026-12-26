@@ -369,6 +369,8 @@ enum class NativeSchedulePlanField : int64_t {
   NBAOrderedBridge,
   RuntimeYield,
   NBAHandOver,
+  NBACompleteCaptures,
+  NBAQueuedRoots,
   Count,
 };
 

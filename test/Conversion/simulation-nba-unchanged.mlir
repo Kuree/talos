@@ -1,9 +1,10 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' -o %t.mlir 2>&1 | FileCheck %s --check-prefix=PROOF
 // RUN: FileCheck %s --check-prefix=LOWER < %t.mlir
 
-// An equal-value NBA is inert only if no earlier NBA is pending and no
-// blocking writer can intervene. Equality includes the X/Z plane, and a
-// partial store must ignore its neighboring bits. LRM 4.3, 4.6, 4.9.4, 10.4.2.
+// An equal-value NBA is inert only if no earlier NBA is pending, captured or in
+// the queue of the runtime, and no blocking writer can intervene. Equality
+// includes the X/Z plane, and a partial store must ignore its neighboring bits.
+// LRM 4.3, 4.6, 4.9.4, 10.4.2.
 // PROOF: talos native unchanged NBA roots: 2/3
 // LOWER-LABEL: llvm.func @writer.__talos_coro_ramp(
 // LOWER: %[[VALUE:.*]] = llvm.mlir.addressof @__talos_state_value
@@ -14,7 +15,10 @@
 // LOWER: %[[DIRTY:.*]] = llvm.mlir.addressof @__talos_aot_nba_dirty_roots_v1
 // LOWER-NEXT: %[[DIRTY_WORD:.*]] = llvm.getelementptr %[[DIRTY]][0]
 // LOWER-NEXT: llvm.load %[[DIRTY_WORD]]
-// LOWER: %[[PENDING:.*]] = llvm.and
+// LOWER: %[[CAPTURED:.*]] = llvm.and
+// LOWER: %[[QUEUED_WORD:.*]] = llvm.load
+// LOWER-NEXT: %[[QUEUED:.*]] = llvm.and %[[QUEUED_WORD]],
+// LOWER-NEXT: %[[PENDING:.*]] = llvm.or %[[CAPTURED]], %[[QUEUED]]
 // LOWER-NOT: llvm.store
 // LOWER-NOT: llvm.call
 // LOWER: %[[NEEDED:.*]] = llvm.or %[[DELTA]], %[[PENDING]]

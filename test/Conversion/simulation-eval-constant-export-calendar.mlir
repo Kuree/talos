@@ -9,9 +9,10 @@
 // PLAN: dpi-exports=1 constant-query-exports=0 coverage=0 eligible=0
 // IR: module attributes {{.*}}schedule.eval.runtime_calendar
 // IR: llvm.mlir.global internal constant @__talos_aot_schedule_plan_v1
-// Constant-query (32768), shared-periodic (8192), and runtime-calendar (4096)
-// are present together with this fixture's ordinary island capabilities.
-// IR: %[[FLAGS:[0-9]+]] = llvm.mlir.constant(48478 : i32)
+// Private ready stores (524288), constant-query (32768), shared-periodic (8192),
+// and runtime-calendar (4096) are present together with this fixture's ordinary
+// island capabilities.
+// IR: %[[FLAGS:[0-9]+]] = llvm.mlir.constant(572766 : i32)
 // IR-NEXT: llvm.insertvalue %[[FLAGS]], %{{[0-9]+}}[5]
 
 !clk = !simulation.ref<i1>

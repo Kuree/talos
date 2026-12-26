@@ -768,6 +768,25 @@ struct WakeupCheck {
   // The generated Active activations that the last drain before an NBA commit
   // returned for, as words of the context's nativeScheduleActiveSets in order.
   std::vector<uint64_t> returnedFor;
+  // How often in a row the coordinator has then run none of them that it did
+  // not make ready again, and where the runtime stood.
+  uint64_t idleReturns = 0;
+  std::pair<uint64_t, uint64_t> idleSince{UINT64_MAX, 0};
+  // A variable that a VPI client watched when the runtime queued an update of
+  // it, without the order of all assignments. What generated code captures
+  // later must not take place before that update (1800-2023 4.6(b)).
+  uint32_t unorderedUpdate = UINT32_MAX;
+};
+
+/// What a ready bit of the installed plan stands for: the actor slots and
+/// continuations of the processes that wait there.
+struct ReadyBit {
+  uint32_t kernel = UINT32_MAX;
+  // The bit is the wake of an event control: it has a row of the fanout.
+  // Without one it belongs to a continuation inside a body, which is `deferred`
+  // at a #0.
+  bool hasRow = false, deferred = false;
+  std::vector<std::pair<uint32_t, uint32_t>> waits;
 };
 
 /// A ready set of the installed plan, shared by one or more clock kernels, and
@@ -3519,7 +3538,12 @@ struct talos_rt_context {
             : std::min(scheduledNBARegionLowerBound, region);
     if (signalDiagnosticsEnabled)
       ++signalDiagnostics.nbaQueueEnqueues;
+    if (generatedNBAsOrdered || wakeupCheck) [[unlikely]]
+      indexOrderedNBA(scheduledNBAs.back());
   }
+  /// Sets the bit of the update's variable in the plan's nba_queued_roots, or
+  /// tells the wake-up check that the order was not asked for.
+  void indexOrderedNBA(const ScheduledNBA &update);
   void enqueueNBA(ScheduledNBA &&update) {
     scheduledNBAs.push_back(std::move(update));
     recordNBAEnqueue();
@@ -4242,6 +4266,16 @@ struct talos_rt_context {
   // (TALOS_RT_RUNTIME_WORK_PUBLISH). kVPINBACaptureFirstCut: the next cut is
   // the first cut of a call the runtime would have passed as FIRST_CUT.
   uint8_t vpiNBACapture = 0;
+  // With a shared calendar the generated commit precedes the queue of the
+  // runtime. Set while the place of an update in that queue matters: a VPI
+  // client watches its variable, or the runtime runs the rest of the time step.
+  // What generated code captures then goes through the queue too
+  // (orderGeneratedNBAsUnlocked).
+  bool generatedNBAsOrdered = false;
+  // The queue has had the order of all assignments since the last call of
+  // clearOrderedNBAsUnlocked, or the wake-up check has noted an update without
+  // it. While it is clear, so are generatedNBAsOrdered and nba_queued_roots.
+  bool nbaOrderUsed = false;
   // takeOverGeneratedNBAsUnlocked is running.
   bool takingOverGeneratedNBAs = false;
   uint64_t vpiNBACaptureTime = 0;
@@ -4369,6 +4403,12 @@ struct talos_rt_context {
   // The error of the latest $fopen if it failed. No descriptor names that
   // operation, so $ferror reports it for the 0 that $fopen returned.
   int openError = 0;
+  // What each ready bit of the installed plan stands for, by bit. Collected at
+  // the first question.
+  std::vector<ReadyBit> readyBits;
+  // The time step whose rest the runtime runs without the coordinator
+  // (endReadyBitsUnlocked).
+  uint64_t runtimeStepTime = UINT64_MAX;
 };
 
 /// Whether the runtime holds the activation running now: a process

@@ -54,9 +54,31 @@ void talos_rt_check_rows_suffice_unlocked(talos_rt_context *context,
 // A drain before an NBA commit returns to the coordinator beneath it, for the
 // ready Active activations of generated bodies.
 void talos_rt_note_return_for_active_unlocked(talos_rt_context *context);
-// The coordinator drains again. It is an error if it has run none of the
-// activations that the previous drain returned for: the two would call each
-// other forever.
+// The coordinator drains again. It is an error if this has gone on for a
+// million returns, in which it has run none of the activations that the
+// previous drain returned for, or made them ready again, and the runtime has
+// run nothing: the two would call each other forever.
 void talos_rt_check_active_consumed_unlocked(talos_rt_context *context);
+
+// The scheduler is about to select, promote or commit. A direct wait has one
+// record of its wake, the ready bit, and the scheduler has to know of it. Sets
+// the scheduler status and returns false if a process has another record, a bit
+// belongs to no process that waits there, or the scheduler does not know.
+bool talos_rt_check_ready_bits_unlocked(talos_rt_context *context);
+
+// An accumulator of the runtime holds an update that no barrier will find, as
+// its variable is not in the index of pending updates.
+bool talos_rt_check_nba_index_unlocked(talos_rt_context *context);
+
+// The runtime has taken the rest of the time step over. Nothing that generated
+// code has captured may be left outside of its queue (IEEE 1800-2023 4.6(b)).
+talos_rt_status
+talos_rt_check_captures_queued_unlocked(talos_rt_context *context);
+
+// Generated code is about to commit the NBAs of `region` itself. An update that
+// has to keep its place in the queue of the runtime must have ended that
+// (IEEE 1800-2023 4.6(b)).
+talos_rt_status talos_rt_check_commit_order_unlocked(talos_rt_context *context,
+                                                     uint32_t region);
 
 #endif

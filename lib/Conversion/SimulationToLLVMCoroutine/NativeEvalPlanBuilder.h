@@ -339,6 +339,8 @@ private:
   llvm::SmallVector<llvm::SmallVector<uint64_t>> recordNBATaintMasks;
   llvm::BitVector nbaTaintedRecords;
   bool prioritySignalHandoff = false;
+  // No code outside of the generated schedule sets ready bits.
+  bool privateReadyStores = false;
   uint32_t assertionPlanFlags = 0;
   struct DynamicEvalNBA {
     uint32_t rootIndex;

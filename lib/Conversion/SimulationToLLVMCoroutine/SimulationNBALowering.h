@@ -26,6 +26,17 @@ namespace talos::detail {
 
 struct NativeStateLayout;
 
+/// The plan's nba_queued_roots: the variables of which an assignment waits in
+/// the queue of the runtime. Present if generated code leaves any out.
+inline constexpr llvm::StringLiteral nbaQueuedRootsName =
+    "__talos_nba_queued_roots_v1";
+
+/// Whether an assignment to `root` waits in that queue, or'ed into `pending`,
+/// the root's bit of the captures. Generated code that leaves an assignment of
+/// an equal value out asks for both (IEEE 1800-2023 4.6(b), 10.4.2).
+mlir::Value addQueuedRoot(mlir::OpBuilder &builder, mlir::Location location,
+                          uint32_t root, mlir::Value pending);
+
 struct NativeStaticNBAPlan {
   void recordSourceRegions(sim::SimDesignOp design);
   /// UINT32_MAX when staging must consult the executing thread.
@@ -81,6 +92,9 @@ struct NativeStaticNBAPlan {
   // Source storage lies outside the pre-fusion sparse observer influence cone.
   // Missing proof means false, independently of the once-per-window proof.
   llvm::SmallVector<bool> privateInfluenceRoots;
+  /// The bodies that only the coordinator runs can run while the queue of the
+  /// runtime has the order of all assignments (nba_queued_roots).
+  bool generatedBesideOrderedQueue = false;
   // Immediate source observers either cannot see intermediate writes or are
   // plain change waits reproduced by the accumulator's transient mask.
   llvm::SmallVector<bool> barrierChangeRoots;

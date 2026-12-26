@@ -569,6 +569,9 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
                              module.lookupSymbol(evalRuntimeYieldName)
                          ? TALOS_RT_NATIVE_SCHEDULE_PUBLISHING_NBA
                          : 0) |
+                    (privateReadyStores
+                         ? TALOS_RT_NATIVE_SCHEDULE_PRIVATE_READY_STORES
+                         : 0) |
                     TALOS_RT_NATIVE_SCHEDULE_EVAL),
             NativeSchedulePlanField::Flags);
         value = insertValue(
@@ -808,8 +811,34 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
                       .getResult()
                 : LLVM::ZeroOp::create(initializerBuilder, location, pointer)
                       .getResult();
-        return insertValue(initializerBuilder, location, value, handOver,
-                           NativeSchedulePlanField::NBAHandOver);
+        value = insertValue(initializerBuilder, location, value, handOver,
+                            NativeSchedulePlanField::NBAHandOver);
+        bool compactCaptures =
+            !schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
+            llvm::any_of(scalarRootsByWord, [&](const auto &roots) {
+              return llvm::any_of(roots, [&](uint32_t root) {
+                return staticNBAPlan.generatedCompactStages[root];
+              });
+            });
+        Value complete =
+            compactCaptures
+                ? LLVM::AddressOfOp::create(
+                      initializerBuilder, location, pointer,
+                      "__talos_eval_export_nba_metadata_v1")
+                      .getResult()
+                : LLVM::ZeroOp::create(initializerBuilder, location, pointer)
+                      .getResult();
+        value = insertValue(initializerBuilder, location, value, complete,
+                            NativeSchedulePlanField::NBACompleteCaptures);
+        Value queued =
+            module.lookupSymbol(nbaQueuedRootsName)
+                ? LLVM::AddressOfOp::create(initializerBuilder, location,
+                                            pointer, nbaQueuedRootsName)
+                      .getResult()
+                : LLVM::ZeroOp::create(initializerBuilder, location, pointer)
+                      .getResult();
+        return insertValue(initializerBuilder, location, value, queued,
+                           NativeSchedulePlanField::NBAQueuedRoots);
       });
   declareNativeRuntimes(module,
                         {NativeRuntimeEntry::SchedulerSnapshotAot,

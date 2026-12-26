@@ -20,6 +20,22 @@ inline void markNativeRangeBitsUnlocked(talos_rt_context *context,
     if (NativeRangeSync *sync = context->nativeRangeSync.get())
       sync->markBits(bitOffset, bitWidth);
 }
+/// Sets nativeScheduleClockIngressPending if an Active ready bit is set. The
+/// ready sets are the record of pending wakes; the flag is what the scheduler
+/// asks for them (IEEE 1800-2023 4.5).
+void deriveGeneratedIngress(talos_rt_context *context);
+/// Compiled code has returned to the runtime. Its stores may have set ready
+/// bits without the flag. The schedule's own code always can (`generated`), a
+/// process body not if the compiler has certified the plan.
+__attribute__((always_inline)) inline void
+compiledCodeReturned(talos_rt_context *context, bool generated = false) {
+  const auto *plan = context->nativeSchedulePlan;
+  if (plan &&
+      (generated ||
+       !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_PRIVATE_READY_STORES)) &&
+      !context->nativeScheduleClockIngressPending)
+    deriveGeneratedIngress(context);
+}
 // Brackets a call into generated code that may store into the generated
 // planes: an actor's entries, the NBA commit, or any other generated entry
 // (open), the coordinator's included. The runtime may run while the call is
@@ -35,8 +51,9 @@ public:
   // nothing (no spills, no hoisted addresses) around the bracketed call.
   __attribute__((always_inline))
   NativeWriterScope(talos_rt_context *context, NativeWriter writer,
-                    uint32_t actorSlot = UINT32_MAX)
+                    uint32_t actorSlot = UINT32_MAX, bool generated = false)
       : context(context),
+        generated(generated || writer == NativeWriter::NBACommit),
         sync(context ? context->nativeRangeSync.get() : nullptr) {
     if (__builtin_expect(sync != nullptr, 0))
       tracked = enter(context, sync, writer, actorSlot);
@@ -46,6 +63,8 @@ public:
   __attribute__((always_inline)) ~NativeWriterScope() {
     if (__builtin_expect(sync != nullptr, 0))
       leave(context, sync, tracked);
+    if (context)
+      compiledCodeReturned(context, generated);
   }
 
 private:
@@ -73,6 +92,7 @@ private:
   }
 
   talos_rt_context *context;
+  const bool generated;
   NativeRangeSync *sync;
   // Set and read only with sync.
   bool tracked;

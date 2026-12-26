@@ -3986,6 +3986,9 @@ talos_rt_status talos_rt_v1_vpi_frame_unwind(talos_rt_context *context,
 // The coordinator has a publishing NBA barrier: its NBA cut takes the answer
 // TALOS_RT_RUNTIME_WORK_PUBLISH. Requires runtime_yield.
 #define TALOS_RT_NATIVE_SCHEDULE_PUBLISHING_NBA UINT32_C(262144)
+// Compiler certificate: only the generated schedule calls code that sets ready
+// bits itself. A process body that the runtime runs reports every wake to it.
+#define TALOS_RT_NATIVE_SCHEDULE_PRIVATE_READY_STORES UINT32_C(524288)
 
 typedef struct talos_rt_aot_deopt_actor {
   uint32_t slot;
@@ -4510,6 +4513,19 @@ typedef struct talos_rt_native_schedule_plan {
   // 4.4.2.4, 4.6(b)). It stores nothing to the design. Null without such
   // storage.
   talos_rt_native_nba_hand_over nba_hand_over;
+  // Completes the accumulators of captures of which generated code has stored
+  // only the value and the dirty bit. A returning coordinator does so itself;
+  // the runtime calls this before it takes captures over that no coordinator
+  // has returned with (IEEE 1800-2023 4.4.2.4, 4.6(b)). Null without such
+  // captures.
+  void (*nba_complete_captures)(void);
+  // One bit per root, in nba_dirty_word_count words: an assignment of the
+  // variable waits in the queue of the runtime, which the dirty bit does not
+  // say. The runtime keeps them only while that queue has the order of all
+  // assignments. Generated code that can run then leaves an assignment of the
+  // present value out only if neither bit is set (IEEE 1800-2023 4.6(b),
+  // 10.4.2). Null without such code.
+  uint64_t *nba_queued_roots;
 } talos_rt_native_schedule_plan;
 
 // Serial generated-simulator scheduler. The scheduler owns an instance after
@@ -6276,6 +6292,11 @@ void talos_rt_v1_context_note_generated_sleep(talos_rt_context *context,
                                               uint32_t actor_slot,
                                               uint32_t continuation,
                                               uint32_t asleep);
+// For that check: generated code leaves an assignment of the present value of
+// the static signal `static_state` out. It is an error if an earlier one is
+// pending (IEEE 1800-2023 4.6(b), 10.4.2).
+void talos_rt_v1_context_note_nba_left_out(talos_rt_context *context,
+                                           uint32_t static_state);
 typedef uint32_t talos_rt_coverage_metric_v1;
 enum {
   TALOS_RT_COVERAGE_STATEMENT = 1,

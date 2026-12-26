@@ -9,6 +9,7 @@
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/StableHandle.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
@@ -22,6 +23,19 @@
 using namespace mlir;
 
 namespace talos::detail {
+Value addQueuedRoot(OpBuilder &builder, Location location, uint32_t root,
+                    Value pending) {
+  Type i64 = builder.getI64Type();
+  Value words = LLVM::AddressOfOp::create(
+      builder, location, LLVM::LLVMPointerType::get(builder.getContext()),
+      nbaQueuedRootsName);
+  Value address = byteGEP(builder, location, words, uint64_t{root / 64} * 8);
+  Value word = LLVM::LoadOp::create(builder, location, i64, address, 8);
+  Value mask = llvmConstant(builder, location, i64, uint64_t{1} << (root % 64));
+  Value queued = arith::AndIOp::create(builder, location, word, mask);
+  return arith::OrIOp::create(builder, location, pending, queued);
+}
+
 LogicalResult
 materializeGeneratedNBAAccumulators(ModuleOp module,
                                     const NativeStaticNBAPlan &plan) {
@@ -53,6 +67,21 @@ materializeGeneratedNBAAccumulators(ModuleOp module,
         LLVM::LLVMArrayType::get(builder.getI64Type(), count), false,
         LLVM::Linkage::External, name, Attribute{}, 8);
   }
+  if (llvm::is_contained(plan.unchangedSafeRoots, true) ||
+      !plan.unchangedSiteWidths.empty()) {
+    Type type = LLVM::LLVMArrayType::get(builder.getI64Type(), words);
+    builder.setInsertionPointToStart(module.getBody());
+    auto global = LLVM::GlobalOp::create(builder, location, type, false,
+                                         LLVM::Linkage::Internal,
+                                         nbaQueuedRootsName, Attribute{}, 8);
+    Block *initializer = new Block;
+    global.getInitializerRegion().push_back(initializer);
+    builder.setInsertionPointToStart(initializer);
+    LLVM::ReturnOp::create(builder, location,
+                           LLVM::ZeroOp::create(builder, location, type));
+  }
+  if (native::has<native::CheckWakeups>(module))
+    declareNativeRuntime(module, NativeRuntimeEntry::ContextNoteNbaLeftOut);
   // A two-state eval copy that stages an unknown NBA payload records it in
   // the step evidence when packed staging lowers (IEEE 1800-2023 10.4.2).
   if (llvm::any_of(plan.generatedAccumulators,

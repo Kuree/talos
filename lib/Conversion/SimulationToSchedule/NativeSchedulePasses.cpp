@@ -3197,7 +3197,11 @@ verifyDeferredOwners(ModuleOp module,
       return module.emitError("eval owner of actor ")
              << owner.actor_slot << " at continuation " << owner.continuation
              << " follows an Active handoff without a shared calendar";
-    if (deferred ? active || !inactive : inactive)
+    if (!active && !inactive)
+      return module.emitError("eval owner of actor ")
+             << owner.actor_slot << " at continuation " << owner.continuation
+             << " has no wait";
+    if (deferred ? active : inactive)
       return module.emitError("eval owner of actor ")
              << owner.actor_slot << " at continuation " << owner.continuation
              << (deferred ? " is" : " is not") << " deferred, unlike its wait";

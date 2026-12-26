@@ -1,12 +1,11 @@
-// XFAIL: *
 // RUN: %split-file %s %t
 // RUN: talos -O3 --vpi=off %t/g04.sv -o %t/g04.native && \
 // RUN:   %t/g04.native | FileCheck %t/g04.sv && \
 // RUN:   %t/g04.native +sleep | FileCheck %t/g04.sv
 
 // A change that generated code has published and one that the runtime publishes
-// must not wake one process twice (IEEE 1800-2023 9.4.2). Native code counts
-// twice today; bytecode does not.
+// must not wake one process twice (IEEE 1800-2023 9.4.2). Its ready bit is the
+// one record of the wake, whoever runs the rest of the time step.
 
 //--- g04.sv
 // A force between two blocking assignments: the reader runs once or twice, but sees both signals high only once.

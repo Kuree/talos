@@ -8,7 +8,12 @@
 // or an earlier export left one live; then empty dirty bits clear stale
 // canonical validity/masks. A coordinator return exports only when it yields
 // with staging intact or must clear a live export.
+// The runtime calls the same function before it takes the captures over, when
+// no coordinator returns in between.
 // CHECK-LABEL: module @inductive
+// CHECK: llvm.mlir.global internal constant @__talos_aot_schedule_plan_v1()
+// CHECK: %[[COMPLETE:.+]] = llvm.mlir.addressof @__talos_eval_export_nba_metadata_v1
+// CHECK-NEXT: llvm.insertvalue %[[COMPLETE]], %{{.+}}[43]
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // CHECK: llvm.call @__talos_eval_export_nba_metadata_on_return_v1()
 // CHECK-LABEL: llvm.func @__talos_aot_runtime_nba_commit_v1(

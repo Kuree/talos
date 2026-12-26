@@ -259,6 +259,92 @@ void NativeEvalPlanBuilder::emitSleepNotes() {
   });
 }
 
+/// With --debug-check-wakeups: tells the runtime that an assignment to the
+/// static signal `state` is left out by its value, where it takes place
+/// (`present`) but isn't `needed`. The code after it goes on in a new block, at
+/// the insertion point of `builder`.
+static void noteNBALeftOut(OpBuilder &builder, Location location,
+                           ModuleOp module, Value context, uint32_t state,
+                           Value present, Value needed) {
+  if (!native::has<native::CheckWakeups>(module))
+    return;
+  Value leftOut = arith::CmpIOp::create(
+      builder, location, arith::CmpIPredicate::ugt, present, needed);
+  Block *head = builder.getInsertionBlock();
+  Block *after = head->splitBlock(builder.getInsertionPoint());
+  Block *note = builder.createBlock(after);
+  Value signal = llvmConstant(builder, location, builder.getI32Type(), state);
+  LLVM::CallOp::create(
+      builder, location, TypeRange{},
+      getNativeRuntimeCallee(module.getContext(),
+                             NativeRuntimeEntry::ContextNoteNbaLeftOut),
+      ValueRange{context, signal});
+  cf::BranchOp::create(builder, location, after);
+  builder.setInsertionPointToEnd(head);
+  cf::CondBranchOp::create(builder, location, leftOut, note, ValueRange{},
+                           after, ValueRange{});
+  builder.setInsertionPointToStart(after);
+}
+
+/// Whether only the generated schedule uses the functions that set ready bits.
+/// The runtime then needs no look at the ready sets after a process body that
+/// it has run. Any use outside of the bodies of the schedule counts, as a body
+/// that a coroutine calls too sets the bits without the coordinator.
+template <typename Bodies, typename Fragments>
+static bool hasPrivateReadyStores(ModuleOp module, const Bodies &bodies,
+                                  const Fragments &directFragments) {
+  llvm::StringSet<> setters;
+  DenseSet<Operation *> closure;
+  SmallVector<StringRef> pending;
+  llvm::StringMap<SmallVector<StringRef, 1>> users;
+  // An operation uses a function by an inherent attribute, a callee or an
+  // address. A discardable one, which has the prefix of its dialect, only
+  // describes: the body of a wait, a partition.
+  auto forEachUse = [](Operation *op, function_ref<void(StringRef)> use) {
+    for (NamedAttribute named : op->getAttrs())
+      if (!named.getName().getValue().contains('.'))
+        named.getValue().walk(
+            [&](SymbolRefAttr ref) { use(ref.getLeafReference().getValue()); });
+  };
+  for (sim::SimFuncOp function :
+       collectGeneratedEvalCallClosure(module, bodies)) {
+    closure.insert(function);
+    function.walk([&](Operation *op) {
+      if (isa<schedule::NativeTransitionOp>(op) ||
+          schedule::has<schedule::Field::EvalHandoffContinuation>(op) ||
+          schedule::has<schedule::Field::EvalHandoffEnd>(op))
+        if (setters.insert(function.getSymName()).second)
+          pending.push_back(function.getSymName());
+      if (op != function.getOperation())
+        forEachUse(op, [&](StringRef name) {
+          users[name].push_back(function.getSymName());
+        });
+    });
+  }
+  // A function that uses one of them sets the bits as well.
+  while (!pending.empty())
+    for (StringRef user : users.lookup(pending.pop_back_val()))
+      if (setters.insert(user).second)
+        pending.push_back(user);
+  // Only the coordinator calls the wrapper of a body.
+  for (const NativeDirectFragment &direct : directFragments)
+    for (StringRef name :
+         {StringRef(direct.wrapper), StringRef(direct.twoStateWrapper)})
+      if (Operation *wrapper =
+              name.empty() ? nullptr : module.lookupSymbol(name)) {
+        closure.insert(wrapper);
+        setters.insert(name);
+      }
+  bool used = false;
+  module.walk<WalkOrder::PreOrder>([&](Operation *op) {
+    if (closure.contains(op))
+      return WalkResult::skip();
+    forEachUse(op, [&](StringRef name) { used |= setters.contains(name); });
+    return used ? WalkResult::interrupt() : WalkResult::advance();
+  });
+  return !used;
+}
+
 LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
   // The eval scheduler is a closed generated call graph. Replace scalar
   // transition publication in private eval bodies with direct ingress-bit
@@ -435,6 +521,8 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
             {call, activeOwnerMask, physicalSourceOwner, consumedOwnerMask});
       });
     }
+    privateReadyStores =
+        hasPrivateReadyStores(module, selectedRawBodies, directFragments);
     DenseSet<Operation *> projectedSources;
     DenseMap<Operation *, unsigned> wholeChunks, projectedChunks;
     for (auto &entry : wholePublications)
@@ -1122,6 +1210,9 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
               nbaBuilder, nbaStage.getLoc(), dirty,
               llvmConstant(nbaBuilder, nbaStage.getLoc(), i64,
                            uint64_t{1} << (root->second % 64)));
+          if (staticNBAPlan.generatedBesideOrderedQueue)
+            pending = addQueuedRoot(nbaBuilder, nbaStage.getLoc(), root->second,
+                                    pending);
           if (ownPending) {
             // 4.6(b), 10.4.2: an earlier capture for this root can still
             // produce a pulse. A different FIFO root cannot change its bits.
@@ -1208,6 +1299,10 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
               arith::OrIOp::create(nbaBuilder, nbaStage.getLoc(), difference,
                                    pending),
               zero64);
+          noteNBALeftOut(nbaBuilder, nbaStage.getLoc(), module,
+                         nbaStage.getRuntimeContext(),
+                         staticNBAPlan.roots[root->second].static_state,
+                         overlaps, needed);
           overlaps = arith::AndIOp::create(nbaBuilder, nbaStage.getLoc(),
                                            overlaps, needed);
         }
@@ -1699,10 +1794,16 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
                 nbaBuilder, loc, dirty,
                 llvmConstant(nbaBuilder, loc, i64,
                              uint64_t{1} << (root->second % 64)));
+            if (staticNBAPlan.generatedBesideOrderedQueue)
+              pending = addQueuedRoot(nbaBuilder, loc, root->second, pending);
             Value needed = arith::CmpIOp::create(
                 nbaBuilder, loc, arith::CmpIPredicate::ne,
                 arith::OrIOp::create(nbaBuilder, loc, changed, pending),
                 zero64);
+            noteNBALeftOut(nbaBuilder, loc, module,
+                           nbaStage.getRuntimeContext(),
+                           staticNBAPlan.roots[root->second].static_state,
+                           overlaps, needed);
             Block *before = nbaBuilder.getInsertionBlock();
             afterCapture = before->splitBlock(nbaStage->getIterator());
             Block *capture = new Block;

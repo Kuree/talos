@@ -2567,8 +2567,10 @@ LogicalResult NativeEvalPlanBuilder::planCoordinatorAndEmitDispatch() {
 }
 
 bool NativeEvalPlanBuilder::needsNBAHandOver() const {
-  return !dynamicEvalNBAs.empty() &&
-         !schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
+  return llvm::any_of(dynamicEvalNBAs, [&](const DynamicEvalNBA &entry) {
+    return entry.queued ||
+           !schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
+  });
 }
 
 void NativeEvalPlanBuilder::emitNBAHandOver() {
@@ -2582,12 +2584,17 @@ void NativeEvalPlanBuilder::emitNBAHandOver() {
   Type siteType =
       LLVM::LLVMStructType::getLiteral(context, {i64, i64, i32, i32});
 
+  // The runtime finds the latches of a shared calendar in the tables of their
+  // roots.
+  const bool ownsLatches =
+      !schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
   std::vector<const DynamicEvalNBA *> entries;
   size_t latches = 0;
-  for (const DynamicEvalNBA &entry : dynamicEvalNBAs) {
-    entries.push_back(&entry);
-    latches += !entry.queued;
-  }
+  for (const DynamicEvalNBA &entry : dynamicEvalNBAs)
+    if (entry.queued || ownsLatches) {
+      entries.push_back(&entry);
+      latches += !entry.queued;
+    }
   llvm::sort(entries, [](const auto *lhs, const auto *rhs) {
     return lhs->site < rhs->site;
   });

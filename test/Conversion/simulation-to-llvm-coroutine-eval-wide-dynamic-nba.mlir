@@ -6,6 +6,7 @@
 // RUN:   -o %t.llvm.mlir
 // RUN: FileCheck %s < %t.llvm.mlir
 // RUN: talos-opt %t.planned.mlir '--test-talos-edit-attributes=op=simulation.func has=schedule.eval.raw_captures set={schedule.inherit_home}' --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=INHERITED --implicit-check-not='llvm.mlir.global internal @__talos_eval_nba_valid_'
+// RUN: talos-opt %t.planned.mlir '--test-talos-edit-attributes=op=builtin.module set={schedule.eval.runtime_calendar}' --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=SHARED
 
 // The periodic latch commits only in NBA. A caller-relative writer can
 // instead enqueue in Re-NBA, even if its outlined body has an Active default.
@@ -218,3 +219,9 @@ module attributes {
 // CHECK-NEXT: llvm.store %[[ZERO]], %[[SUMMARY]]
 // CHECK: llvm.store %{{.+}}, %[[SLOT]] {{.*}} : i32, !llvm.ptr
 // CHECK: llvm.br ^[[NEXT]]
+
+// In a shared calendar the runtime finds the latches in the tables of their
+// variables.
+// SHARED-NOT: @__talos_eval_nba_hand_over_v1
+// SHARED: llvm.func @talos_rt_v1_static_nba_commit_root(
+// SHARED-NOT: @__talos_eval_nba_hand_over_v1

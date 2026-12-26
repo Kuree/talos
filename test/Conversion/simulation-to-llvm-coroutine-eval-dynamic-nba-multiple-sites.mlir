@@ -1,5 +1,7 @@
 // RUN: talos-opt %s --convert-talos-sim-processes-to-llvm-coroutines \
 // RUN:   | FileCheck %s --check-prefix=NEG
+// RUN: talos-opt %s '--test-talos-edit-attributes=op=builtin.module set={schedule.eval.runtime_calendar}' --convert-talos-sim-processes-to-llvm-coroutines \
+// RUN:   | FileCheck %s --check-prefix=SHARED
 
 // This fixture is already at the coroutine-conversion boundary. Distinct
 // semantic NBA statements into the same 64-bit dynamic root must retain their
@@ -82,3 +84,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // NEG-NEXT: %[[COUNT:.+]] = llvm.mlir.constant(2 : i64)
 // NEG-NEXT: %[[STATUS:.+]] = llvm.call @talos_rt_v1_eval_nba_hand_over(%arg0, %[[QUEUE]], %[[SITES]], %[[COUNT]])
 // NEG-NEXT: llvm.return %[[STATUS]]
+
+// A calendar that generated code shares with the runtime has the same queue.
+// SHARED-LABEL: llvm.func @__talos_eval_nba_hand_over_v1(
+// SHARED: llvm.call @talos_rt_v1_eval_nba_hand_over(

@@ -96,7 +96,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK: %[[PLAN_YIELD:.+]] = llvm.mlir.addressof @__talos_eval_runtime_yield_v1
 // CHECK-NEXT: %[[PLAN:.+]] = llvm.insertvalue %[[PLAN_YIELD]], %{{.+}}[41]
 // CHECK-NEXT: %[[PLAN_HAND_OVER:.+]] = llvm.mlir.zero : !llvm.ptr
-// CHECK-NEXT: %[[WHOLE_PLAN:.+]] = llvm.insertvalue %[[PLAN_HAND_OVER]], %[[PLAN]][42]
+// CHECK-NEXT: %[[MOST:.+]] = llvm.insertvalue %[[PLAN_HAND_OVER]], %[[PLAN]][42]
+// CHECK-NEXT: %[[PLAN_COMPLETE:.+]] = llvm.mlir.zero : !llvm.ptr
+// CHECK-NEXT: %[[NEARLY:.+]] = llvm.insertvalue %[[PLAN_COMPLETE]], %[[MOST]][43]
+// CHECK-NEXT: %[[PLAN_QUEUED:.+]] = llvm.mlir.zero : !llvm.ptr
+// CHECK-NEXT: %[[WHOLE_PLAN:.+]] = llvm.insertvalue %[[PLAN_QUEUED]], %[[NEARLY]][44]
 // CHECK-NEXT: llvm.return %[[WHOLE_PLAN]]
 // CHECK: llvm.mlir.global internal @__talos_eval_runtime_yield_v1(0 : i32)
 

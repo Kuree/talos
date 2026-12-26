@@ -836,6 +836,12 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
   // own write ordering and retain the ordinary path.
   bool sharedCalendar =
       schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
+  // A client that watches a variable asks for the order of all assignments
+  // while the coordinator goes on.
+  plan.generatedBesideOrderedQueue =
+      sharedCalendar &&
+      (!design || !design.getComputeGraphAttr() ||
+       design.getComputeGraphAttr().getVpi() != schedule::ComputeVPIMode::Off);
   bool readFIFO =
       !sharedCalendar && native::has<native::ReadableEvalState>(module);
   bool closedWriters =

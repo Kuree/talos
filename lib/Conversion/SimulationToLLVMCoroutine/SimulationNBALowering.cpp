@@ -1,6 +1,7 @@
 //===- SimulationNBALowering.cpp - Native NBA rewrite patterns ----------===//
 
 #include "SimulationNBALowering.h"
+#include "NativeEvalPlanBuilder.h"
 #include "NativeHandleChain.h"
 #include "NativeStateAccess.h"
 #include "SimulationEvalReadySet.h"
@@ -1688,6 +1689,12 @@ public:
               rewriter, location, dirty,
               llvmConstant(rewriter, location, i64,
                            uint64_t{1} << (staticRoot->second % 64)));
+          // The runtime runs the other bodies, also in a time step that it has
+          // taken over from the coordinator.
+          if (staticPlan->generatedBesideOrderedQueue || !function ||
+              !isGeneratedEvalBody(function))
+            pending =
+                addQueuedRoot(rewriter, location, staticRoot->second, pending);
           Value needed = arith::CmpIOp::create(
               rewriter, location, arith::CmpIPredicate::ne,
               arith::OrIOp::create(rewriter, location, changed, pending),
@@ -1697,10 +1704,25 @@ public:
               rewriter.splitBlock(head, rewriter.getInsertionPoint());
           Block *stage = rewriter.createBlock(
               head->getParent(), unchangedContinuation->getIterator());
+          Block *leaveOut = unchangedContinuation;
+          if (auto module = op->getParentOfType<ModuleOp>();
+              native::has<native::CheckWakeups>(module)) {
+            leaveOut = rewriter.createBlock(
+                head->getParent(), unchangedContinuation->getIterator());
+            Value runtimeContext = loadRuntimeContext(rewriter, location);
+            Value state = llvmConstant(
+                rewriter, location, i32,
+                staticPlan->roots[staticRoot->second].static_state);
+            LLVM::CallOp::create(rewriter, location, TypeRange{},
+                                 getNativeRuntimeCallee(
+                                     rewriter.getContext(),
+                                     NativeRuntimeEntry::ContextNoteNbaLeftOut),
+                                 ValueRange{runtimeContext, state});
+            cf::BranchOp::create(rewriter, location, unchangedContinuation);
+          }
           rewriter.setInsertionPointToEnd(head);
           cf::CondBranchOp::create(rewriter, location, needed, stage,
-                                   ValueRange{}, unchangedContinuation,
-                                   ValueRange{});
+                                   ValueRange{}, leaveOut, ValueRange{});
           rewriter.setInsertionPointToEnd(stage);
         }
         bool fixedRegionEvalStage =

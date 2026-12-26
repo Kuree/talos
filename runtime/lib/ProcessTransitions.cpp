@@ -1376,9 +1376,9 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
   }
   if (first == last)
     return true;
-  const bool generated =
-      (plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
-      canUseStaticAOTFanout(context);
+  // The ready bit is the only record of a direct wait's wake (4.5).
+  const bool generated = (plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
+                         !context->nativeScheduleDeoptimized;
   const bool ownEdge =
       isPreparedClockEdge(context, stableID, directWoken ? stableID : 0);
   for (uint64_t index = first; index != last; ++index) {
@@ -1420,7 +1420,7 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
     wait.edge = entry.edge;
     if (!matches(wait))
       continue;
-    if (generated && direct) {
+    if (generated && direct && !running) {
       if (loopRunsCopy(context, ownEdge, entry.actor_slot, entry.continuation))
         continue;
       if (context->saif)
@@ -2422,6 +2422,18 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
     if (context->saif && !scheduled.signalTriggered)
       talos_rt_saif_wake_unlocked(context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG |
                                                scheduled.token);
+    if (!activeSelf && !context->nativeScheduleDeoptimized &&
+        (context->nativeSchedulePlan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
+        (entry->reserved & TALOS_RT_FANOUT_ROUTE_MASK) ==
+            TALOS_RT_FANOUT_DIRECT) {
+      talos::runtime::publishClockKernelReady(
+          context->nativeSchedulePlan->clock_kernels[entry->kernel],
+          entry->merged_bit);
+      context->nativeScheduleClockIngressPending = true;
+      continue;
+    }
+    if (activeSelf)
+      scheduled.selfWokenContinuation = entry->continuation;
     scheduled.signalTriggered = true;
     uint32_t node = entry->compute_node;
     if (node >= context->nativeScheduleNodes.size() ||

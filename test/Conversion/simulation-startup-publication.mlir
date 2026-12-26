@@ -11,15 +11,20 @@
 // A runtime-calendar coordinator drains runtime work at its NBA cut through
 // prepare_eval_nba, so its plan has no yield word, and it reaches captured
 // assignments through the tables of the plan, so that it has no function that
-// hands them over (the last two fields are null).
+// hands them over, or that completes them, and leaves none out by its value (the
+// last four fields are null).
 // NOYIELD-NOT: @__talos_eval_runtime_yield_v1
 // NOYIELD-LABEL: llvm.mlir.global internal constant @__talos_aot_schedule_plan_v1()
 // NOYIELD: llvm.insertvalue %{{.+}}, %{{.+}}[40]
 // NOYIELD-NEXT: %[[NO_YIELD:.+]] = llvm.mlir.zero : !llvm.ptr
 // NOYIELD-NEXT: %[[FILLED:.+]] = llvm.insertvalue %[[NO_YIELD]], %{{.+}}[41]
 // NOYIELD-NEXT: %[[NO_HAND_OVER:.+]] = llvm.mlir.zero : !llvm.ptr
-// NOYIELD-NEXT: %[[COMPLETE:.+]] = llvm.insertvalue %[[NO_HAND_OVER]], %[[FILLED]][42]
-// NOYIELD-NEXT: llvm.return %[[COMPLETE]]
+// NOYIELD-NEXT: %[[MOST:.+]] = llvm.insertvalue %[[NO_HAND_OVER]], %[[FILLED]][42]
+// NOYIELD-NEXT: %[[NO_COMPLETE:.+]] = llvm.mlir.zero : !llvm.ptr
+// NOYIELD-NEXT: %[[NEARLY:.+]] = llvm.insertvalue %[[NO_COMPLETE]], %[[MOST]][43]
+// NOYIELD-NEXT: %[[NO_QUEUED:.+]] = llvm.mlir.zero : !llvm.ptr
+// NOYIELD-NEXT: %[[WHOLE:.+]] = llvm.insertvalue %[[NO_QUEUED]], %[[NEARLY]][44]
+// NOYIELD-NEXT: llvm.return %[[WHOLE]]
 // NOYIELD-NOT: @__talos_eval_runtime_yield_v1
 
 module attributes {
