@@ -6115,6 +6115,7 @@ TEST(DesignBytecode, BoundWordsFollowRestoresPlanesAndOverrides) {
       auto &plan = c->designBytecodePlans.front().code;
       EXPECT_NE(plan[2].kind, plan[8].kind);
       ++c->schedulerTime;
+      ASSERT_EQ(enterSchedulerTimeSlotUnlocked(c), TALOS_RT_OK);
     }
   }
 }
@@ -6283,6 +6284,7 @@ TEST(DesignBytecode, CheckedArrayIndexKeepsSignedRoundTrip) {
               else if (!mode && index == 0)
                 EXPECT_EQ(get64(out, canonical + 32 * Index), sentinel);
               ++c->schedulerTime;
+              ASSERT_EQ(enterSchedulerTimeSlotUnlocked(c), TALOS_RT_OK);
             }
         }
 }
@@ -6472,6 +6474,7 @@ TEST(DesignBytecode, CachedHandleRunChecksEachActivation) {
       EXPECT_EQ(output[canonical + 72], sentinel);
     }
     ++c->schedulerTime;
+    ASSERT_EQ(enterSchedulerTimeSlotUnlocked(c), TALOS_RT_OK);
   }
   talos_rt_v1_context_destroy(c);
 }

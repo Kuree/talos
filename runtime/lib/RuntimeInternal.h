@@ -3465,8 +3465,9 @@ struct talos_rt_context {
   } observedWaitsAtNBACut;
   NativeReadyPublicationBatch *nativeReadyPublicationBatch = nullptr;
   uint64_t nextReadyBatchTicket = 0;
-  // Lazy min-heap of (wake time, process token). Stale entries are discarded
-  // when queried after a process resumes, changes wait kind, or terminates.
+  // Lazy min-heap of (wake time, process token), or the id of a design task
+  // with the top bit set. Stale entries are discarded when queried after a
+  // process resumes, changes wait kind, or terminates.
   std::vector<std::pair<uint64_t, uint64_t>> scheduledProcessDelayHeap;
   bool scheduledFinalProcessPresent = false;
   std::unordered_set<uint64_t> unstartedActiveActors;
@@ -3608,6 +3609,9 @@ struct talos_rt_context {
   std::unordered_map<uint64_t, uint16_t> delayedMosContributions;
   std::vector<ScheduledDesignTask> scheduledDesignTasks;
   talos::runtime::FlatU64Map<size_t> scheduledDesignTaskIndices;
+  // The tasks that may be ready. One that sleeps until a later time is in
+  // scheduledProcessDelayHeap instead (talos_rt_index_design_task_unlocked),
+  // one that waits for a signal in neither.
   talos::runtime::FlatU64Set designPollCandidates;
   // Logical processes that suspended for a post-Observed resumption, native
   // tokens tagged with TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG. Promotion keeps
@@ -4947,6 +4951,27 @@ talos_rt_design_signal_wait_blocked(const ScheduledDesignTask &task) {
   return !task.signalSubscriptions.empty() && task.signalLatch &&
          !task.signalLatch->triggered &&
          (signalSuspend || task.suspendKind == TALOS_RT_SUSPEND_OBSERVER);
+}
+
+/// Whether `task` waits for a later time and for nothing else.
+inline bool talos_rt_design_task_sleeps(const talos_rt_context *context,
+                                        const ScheduledDesignTask &task) {
+  return !task.terminated && task.started && task.phase == 0 && !task.urgent &&
+         !task.signalTriggered && task.suspendKind == TALOS_RT_SUSPEND_DELAY &&
+         task.wakeTime > context->schedulerTime;
+}
+/// Puts `task` where the scheduler finds it once it can run: among the poll
+/// candidates, or in the calendar if it sleeps until a later time. The slot of
+/// that time admits it (IEEE 1800-2023 4.4, 9.4.1).
+void talos_rt_index_design_task_unlocked(talos_rt_context *context,
+                                         const ScheduledDesignTask &task);
+/// Whether a design task may be ready.
+inline bool talos_rt_design_task_may_run(const talos_rt_context *context) {
+  return context->designReadyCohort ||
+         (!context->scheduledDesignTasks.empty() &&
+          (!context->designPollCandidates.empty() ||
+           context->scheduledDesignTaskIndices.size() !=
+               context->scheduledDesignTasks.size()));
 }
 
 ManagedHeap *talos_rt_managed_heap_create(talos_rt_context *context);

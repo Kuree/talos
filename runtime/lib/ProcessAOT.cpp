@@ -2374,10 +2374,6 @@ uint64_t nextPeriodicRuntimeDeadlineUnlocked(talos_rt_context *context) {
     considerDeadline(*deadline);
   if (generation != context->schedulerSelectionGeneration)
     return context->schedulerTime; // Drain the newly admitted delay first.
-  for (const ScheduledDesignTask &task : context->scheduledDesignTasks)
-    if (!task.terminated && task.phase == 0 && task.started &&
-        task.suspendKind == TALOS_RT_SUSPEND_DELAY)
-      considerDeadline(task.wakeTime);
   for (const ScheduledDesignNBA &update : context->scheduledDesignNBAs)
     considerDeadline(update.dueTime);
   for (const ScheduledNBA &update : context->scheduledNBAs)

@@ -10245,6 +10245,124 @@ TEST(Scheduler, AOTTiedDeadlinesUseFixedHeapAndDeterministicNodeOrder) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, ASleepingDesignTaskIsNoWorkUntilItsTimeStep) {
+  // IEEE 1800-2023 4.4, 9.4.1: only a task that may be ready makes the
+  // generated clock loop call the runtime.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  constexpr uint64_t first = 100, second = 101, suspended = 102, endless = 103;
+  for (auto [id, wakeTime] :
+       {std::pair{first, uint64_t{5}}, std::pair{second, uint64_t{5}},
+        std::pair{suspended, uint64_t{5}}, std::pair{endless, UINT64_MAX}}) {
+    ScheduledDesignTask task;
+    task.id = id;
+    task.started = true;
+    task.suspendKind = TALOS_RT_SUSPEND_DELAY;
+    task.wakeTime = wakeTime;
+    task.queuedRegion = TALOS_RT_REGION_ACTIVE;
+    context->scheduledDesignTasks.push_back(std::move(task));
+  }
+  ASSERT_EQ(enterSchedulerTimeSlotUnlocked(context), TALOS_RT_OK);
+  bool progress = true;
+  // The tasks are not indexed yet; the scheduler does it.
+  ASSERT_EQ(talos_rt_run_one_design_task(context, UINT32_MAX, UINT32_MAX,
+                                         UINT64_MAX, &progress),
+            TALOS_RT_OK);
+  EXPECT_FALSE(progress);
+  auto mayRun = [&](uint64_t id) {
+    return context->designPollCandidates.count(id) != 0;
+  };
+  auto workPending = [&] {
+    return talos_rt_v1_scheduler_runtime_work_pending(context,
+                                                      TALOS_RT_REGION_NBA);
+  };
+  EXPECT_EQ(workPending(), 0u);
+
+  talos_rt_process_control_disposition disposition{};
+  // 9.7: resuming a task that still sleeps does not make it ready, nor does a
+  // delay that ends while the task is suspended.
+  for (auto kind :
+       {TALOS_RT_PROCESS_CONTROL_SUSPEND, TALOS_RT_PROCESS_CONTROL_RESUME,
+        TALOS_RT_PROCESS_CONTROL_SUSPEND})
+    ASSERT_EQ(
+        talos_rt_v1_process_control(context, suspended, kind, &disposition),
+        TALOS_RT_OK);
+  EXPECT_EQ(workPending(), 0u);
+
+  context->schedulerTime = 5;
+  ASSERT_EQ(enterSchedulerTimeSlotUnlocked(context), TALOS_RT_OK);
+  EXPECT_TRUE(mayRun(first));
+  EXPECT_TRUE(mayRun(second));
+  EXPECT_FALSE(mayRun(suspended));
+  EXPECT_FALSE(mayRun(endless));
+  EXPECT_NE(workPending(), 0u);
+  ASSERT_EQ(talos_rt_v1_process_control(context, suspended,
+                                        TALOS_RT_PROCESS_CONTROL_RESUME,
+                                        &disposition),
+            TALOS_RT_OK);
+  EXPECT_TRUE(mayRun(suspended));
+  context->scheduledDesignTasks.clear();
+  context->scheduledDesignTaskIndices.clear();
+  context->designPollCandidates.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, TheCalendarOfDesignTasksStaysBounded) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  context->scheduledDesignTasks.resize(2);
+  for (unsigned index = 0; index != 2; ++index) {
+    ScheduledDesignTask &task = context->scheduledDesignTasks[index];
+    task.id = index + 1;
+    task.started = true;
+    task.suspendKind = TALOS_RT_SUSPEND_DELAY;
+    task.wakeTime = 1000000;
+    context->scheduledDesignTaskIndices[task.id] = index;
+    talos_rt_index_design_task_unlocked(context, task);
+  }
+  ScheduledDesignTask &frequent = context->scheduledDesignTasks[0];
+  for (unsigned time = 1; time != 10000; ++time) {
+    frequent.wakeTime = time;
+    talos_rt_index_design_task_unlocked(context, frequent);
+    ASSERT_LE(context->scheduledProcessDelayHeap.size(), 66u);
+  }
+  const auto &heap = context->scheduledProcessDelayHeap;
+  for (auto entry : {std::make_pair(uint64_t{9999}, uint64_t{1} << 63 | 1),
+                     std::make_pair(uint64_t{1000000}, uint64_t{1} << 63 | 2)})
+    EXPECT_NE(std::find(heap.begin(), heap.end(), entry), heap.end());
+  context->scheduledDesignTasks.clear();
+  context->scheduledDesignTaskIndices.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, ARebuiltCalendarKeepsADesignTaskThatIsDue) {
+  // IEEE 1800-2023 9.4.1, 9.7: the calendar can be rebuilt after the time has
+  // advanced and before the tasks of the new time slot are admitted.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  context->scheduledDesignTasks.resize(3);
+  for (unsigned index = 0; index != 3; ++index) {
+    ScheduledDesignTask &task = context->scheduledDesignTasks[index];
+    task.id = index + 1;
+    task.started = true;
+    task.suspendKind = TALOS_RT_SUSPEND_DELAY;
+    task.wakeTime = index == 2 ? 9 : 5;
+    context->scheduledDesignTaskIndices[task.id] = index;
+    talos_rt_index_design_task_unlocked(context, task);
+  }
+  context->scheduledDesignTasks[1].explicitlySuspended = true;
+  context->schedulerTime = 5;
+  rebuildNativeSchedulerIndexUnlocked(context);
+  EXPECT_EQ(context->designPollCandidates.count(1), 1u);
+  EXPECT_EQ(context->designPollCandidates.count(2), 0u);
+  EXPECT_EQ(context->designPollCandidates.count(3), 0u);
+  EXPECT_EQ(nextScheduledProcessDelayUnlocked(context), uint64_t{9});
+  context->scheduledDesignTasks.clear();
+  context->scheduledDesignTaskIndices.clear();
+  context->designPollCandidates.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AOTDelayIndexStaysBoundedWithoutGenericCalendarQueries) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);

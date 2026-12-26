@@ -5824,10 +5824,6 @@ std::optional<uint32_t> continuationScheduleRank(const Image &image,
   return entry.scheduleRank;
 }
 
-bool indexedSignalBlocked(const ScheduledDesignTask &task) {
-  return talos_rt_design_signal_wait_blocked(task);
-}
-
 TALOS_RT_FEATURE_HELPER bool
 designReadyCohortLater(const DesignReadyCohortEntry &lhs,
                        const DesignReadyCohortEntry &rhs) {
@@ -6030,8 +6026,7 @@ void rebuildDesignSchedulerIndexUnlocked(talos_rt_context *context) {
        ++index) {
     const ScheduledDesignTask &task = context->scheduledDesignTasks[index];
     context->scheduledDesignTaskIndices[task.id] = index;
-    if (!task.terminated && !indexedSignalBlocked(task))
-      context->designPollCandidates.insert(task.id);
+    talos_rt_index_design_task_unlocked(context, task);
   }
 }
 
@@ -7068,8 +7063,11 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
               !task.explicitlySuspended)
             talos_rt_note_suspended_design_task_unlocked(context, task);
           task.explicitlySuspended = kind == TALOS_RT_PROCESS_CONTROL_SUSPEND;
+          // Only a task that waits for a condition evaluates anything below,
+          // and that one does not sleep.
+          const bool sleeps = talos_rt_design_task_sleeps(context, task);
           if (resumed && task.suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
-            // The evaluation may end the task.
+            // The evaluation may end the task, and move it by starting others.
             if (!talos_rt_resensitize_design_computed_wait_unlocked(
                     context, logicalProcess))
               return context->schedulerStatus != TALOS_RT_OK
@@ -7077,7 +7075,8 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
                          : TALOS_RT_INVALID_FRAME;
           } else if (resumed)
             talos_rt_resensitize_design_task_unlocked(context, task);
-          context->designPollCandidates.insert(logicalProcess);
+          if (!sleeps)
+            context->designPollCandidates.insert(logicalProcess);
         }
         if (++context->schedulerEpoch == 0)
           context->schedulerEpoch = 1;
@@ -9605,8 +9604,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
           TALOS_RT_TRY {
             context->scheduledDesignTaskIndices[scheduledID] =
                 context->scheduledDesignTasks.size() - 1;
-            if (!indexedSignalBlocked(context->scheduledDesignTasks.back()))
-              context->designPollCandidates.insert(scheduledID);
+            talos_rt_index_design_task_unlocked(
+                context, context->scheduledDesignTasks.back());
           }
           TALOS_RT_CATCH_ALL {
             context->scheduledDesignTaskIndices.erase(scheduledID);

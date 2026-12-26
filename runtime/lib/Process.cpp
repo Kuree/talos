@@ -1536,6 +1536,37 @@ talos_rt_status collectBetweenTimeSlots(talos_rt_context *context) {
              : TALOS_RT_OK;
 }
 
+// The calendar holds processes by token and design tasks by id with this bit,
+// so that one query answers for both.
+constexpr uint64_t kDesignTaskDeadline = uint64_t{1} << 63;
+
+static bool activeTaskDelay(const ScheduledDesignTask &task) {
+  return !task.terminated && task.started && task.phase == 0 &&
+         task.suspendKind == TALOS_RT_SUSPEND_DELAY;
+}
+
+static bool delayCalendarIsStale(const talos_rt_context *context) {
+  const size_t size = context->scheduledProcessDelayHeap.size();
+  return size > 64 && size / 2 > context->scheduledProcesses.size() +
+                                     context->scheduledDesignTasks.size();
+}
+
+static void rebuildDelayCalendar(talos_rt_context *context) {
+  auto &heap = context->scheduledProcessDelayHeap;
+  heap.clear();
+  for (const ScheduledProcess &live : context->scheduledProcesses)
+    appendProcessDelay(context, live);
+  for (const ScheduledDesignTask &live : context->scheduledDesignTasks) {
+    if (!activeTaskDelay(live))
+      continue;
+    if (live.wakeTime > context->schedulerTime)
+      heap.emplace_back(live.wakeTime, live.id | kDesignTaskDeadline);
+    else if (!live.explicitlySuspended)
+      context->designPollCandidates.insert(live.id);
+  }
+  std::make_heap(heap.begin(), heap.end(), std::greater<>());
+}
+
 void indexScheduledProcessDelayUnlocked(talos_rt_context *context,
                                         const ScheduledProcess &process) {
   // AOT advances its own calendar and need not query the generic heap, so
@@ -1543,12 +1574,8 @@ void indexScheduledProcessDelayUnlocked(talos_rt_context *context,
   // Rebuild amortized O(1) per insertion, retaining exactly the live calendar
   // needed if execution hands back to the generic scheduler.
   auto &heap = context->scheduledProcessDelayHeap;
-  if (heap.size() > 64 &&
-      heap.size() / 2 > context->scheduledProcesses.size()) {
-    heap.clear();
-    for (const ScheduledProcess &live : context->scheduledProcesses)
-      appendProcessDelay(context, live);
-    std::make_heap(heap.begin(), heap.end(), std::greater<>());
+  if (delayCalendarIsStale(context)) {
+    rebuildDelayCalendar(context);
     return;
   }
   if (appendProcessDelay(context, process))
@@ -1571,6 +1598,37 @@ static const ScheduledProcess *processForDeadline(talos_rt_context *context,
              : nullptr;
 }
 
+static const ScheduledDesignTask *
+designTaskForDeadline(const talos_rt_context *context, uint64_t wakeTime,
+                      uint64_t token) {
+  const uint64_t id = token & ~kDesignTaskDeadline;
+  auto it = context->scheduledDesignTaskIndices.find(id);
+  if (it == context->scheduledDesignTaskIndices.end() ||
+      it->second >= context->scheduledDesignTasks.size())
+    return nullptr;
+  const auto &task = context->scheduledDesignTasks[it->second];
+  return task.id == id && activeTaskDelay(task) && task.wakeTime == wakeTime
+             ? &task
+             : nullptr;
+}
+
+void talos_rt_index_design_task_unlocked(talos_rt_context *context,
+                                         const ScheduledDesignTask &task) {
+  if (task.terminated || talos_rt_design_signal_wait_blocked(task))
+    return;
+  if (!talos_rt_design_task_sleeps(context, task)) {
+    context->designPollCandidates.insert(task.id);
+    return;
+  }
+  auto &heap = context->scheduledProcessDelayHeap;
+  if (delayCalendarIsStale(context)) {
+    rebuildDelayCalendar(context);
+    return;
+  }
+  heap.emplace_back(task.wakeTime, task.id | kDesignTaskDeadline);
+  std::push_heap(heap.begin(), heap.end(), std::greater<>());
+}
+
 // Admit due work before scanning candidates or querying the next deadline.
 static talos_rt_status
 admitDueProcessDelaysUnlocked(talos_rt_context *context) {
@@ -1580,6 +1638,19 @@ admitDueProcessDelaysUnlocked(talos_rt_context *context) {
     auto [wakeTime, token] = heap.front();
     std::pop_heap(heap.begin(), heap.end(), std::greater<>());
     heap.pop_back();
+    if (token & kDesignTaskDeadline) [[unlikely]] {
+      // A suspended task stays out until it is resumed (9.7).
+      const auto *task = designTaskForDeadline(context, wakeTime, token);
+      if (!task || task->explicitlySuspended)
+        continue;
+      TALOS_RT_TRY { context->designPollCandidates.insert(task->id); }
+      TALOS_RT_CATCH(const std::bad_alloc &) {
+        context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+        return context->schedulerStatus;
+      }
+      admitted = true;
+      continue;
+    }
     const auto *process = processForDeadline(context, wakeTime, token);
     if (process && !process->explicitlySuspended) {
       TALOS_RT_TRY { context->nativePollCandidates.insert(token); }
@@ -1603,7 +1674,9 @@ nextScheduledProcessDelayUnlocked(talos_rt_context *context) {
     return std::nullopt;
   while (!heap.empty()) {
     auto [wakeTime, token] = heap.front();
-    if (processForDeadline(context, wakeTime, token))
+    if (token & kDesignTaskDeadline
+            ? designTaskForDeadline(context, wakeTime, token) != nullptr
+            : processForDeadline(context, wakeTime, token) != nullptr)
       return wakeTime;
     std::pop_heap(heap.begin(), heap.end(), std::greater<>());
     heap.pop_back();
@@ -1756,7 +1829,6 @@ bool talos_rt_current_time_queue_pending_unlocked(talos_rt_context *context) {
 static void refreshNativeSchedulerReadinessUnlocked(talos_rt_context *context) {
   context->nativePollCandidates.clear();
   context->dormantNativeFinals.clear();
-  context->scheduledProcessDelayHeap.clear();
   for (const ScheduledProcess &process : context->scheduledProcesses) {
     if (process.instance) {
       if (process.phase == 1 && !context->schedulerRunningFinals)
@@ -1765,13 +1837,11 @@ static void refreshNativeSchedulerReadinessUnlocked(talos_rt_context *context) {
                !indexedBlocked(*context, process))
         context->nativePollCandidates.insert(process.token);
     }
-    // Periodic evaluation updates detached deadlines without maintaining the
-    // generic calendar. Rebuild it from the restored actors at handoff too,
-    // otherwise stale heap entries can hide every future clock edge.
-    appendProcessDelay(context, process);
   }
-  std::make_heap(context->scheduledProcessDelayHeap.begin(),
-                 context->scheduledProcessDelayHeap.end(), std::greater<>());
+  // Periodic evaluation updates detached deadlines without maintaining the
+  // generic calendar. Rebuild it from the restored actors at handoff too,
+  // otherwise stale heap entries can hide every future clock edge.
+  rebuildDelayCalendar(context);
 }
 
 void rebuildNativeSchedulerIndexUnlocked(talos_rt_context *context) {
@@ -6407,7 +6477,6 @@ selectSimpleWaiterUnlocked(talos_rt_context *context) {
       !vpiQuietBeforeNBA(context) || context->saif || context->coverage ||
       context->exactEvents || context->clockOccurrences || context->powerNBAs ||
       context->schedulerCohortEnabled || context->nativeScheduleSingleStep ||
-      !context->scheduledDesignTasks.empty() ||
       context->activeLogicalProcessToken || context->activeNativeProcess ||
       context->designTaskExecuting ||
       context->nativePollCandidates.size() > maxCandidates ||
@@ -7126,8 +7195,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
           for (size_t index = 0; index != tasks.size(); ++index) {
             const ScheduledDesignTask &task = tasks[index];
             context->scheduledDesignTaskIndices[task.id] = index;
-            if (!talos_rt_design_signal_wait_blocked(task))
-              context->designPollCandidates.insert(task.id);
+            talos_rt_index_design_task_unlocked(context, task);
           }
         }
         // A prune scans every scheduled process. Compaction already paid for
@@ -7800,8 +7868,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
     const bool inactiveIsNext =
         std::min(nativeRegion, barrierRegion) >= TALOS_RT_REGION_INACTIVE &&
         (std::min(nativeRegion, barrierRegion) < TALOS_RT_REGION_NBA ||
-         !context->scheduledDesignTasks.empty() || context->designReadyCohort ||
-         vpiPreNBASyncPending);
+         talos_rt_design_task_may_run(context) || vpiPreNBASyncPending);
     const bool generatedActiveIsNext =
         options.stopBeforeNBA && inactiveIsNext &&
         !context->schedulerRunningFinals &&
@@ -7826,11 +7893,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
       maximumInsertionSequence = 0;
     }
     talos_rt_status designStatus = TALOS_RT_OK;
-    // A design task waits or is ready in scheduledDesignTasks whenever it is
-    // not executing, so with none there and no cached ready cohort to retire
-    // the poll cannot make progress (two-tier B2 Q2).
+    // Without a candidate and a cached ready cohort to retire the poll cannot
+    // make progress (two-tier B2 Q2).
     if (options.completeNBABarrier == UINT32_MAX &&
-        (!context->scheduledDesignTasks.empty() || context->designReadyCohort))
+        talos_rt_design_task_may_run(context))
       designStatus = talos_rt_run_one_design_task(
           context, maximumRegion, maximumRank, maximumInsertionSequence,
           &designProgress,
@@ -9576,12 +9642,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
           return context->schedulerStatus;
         if (generation != context->schedulerSelectionGeneration)
           continue; // The lookup admitted work for this slot.
-        for (const ScheduledDesignTask &candidate :
-             context->scheduledDesignTasks)
-          if (!candidate.terminated && candidate.phase == 0 &&
-              candidate.started &&
-              candidate.suspendKind == TALOS_RT_SUSPEND_DELAY)
-            considerTime(candidate.wakeTime);
         for (const ScheduledDesignNBA &update : context->scheduledDesignNBAs)
           if (update.sequence && update.dueTime > context->schedulerTime)
             considerTime(update.dueTime);
