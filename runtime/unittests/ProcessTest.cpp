@@ -20292,122 +20292,73 @@ TEST(ProcessSpawn, StartedProcessSubscribesWithoutStaticFanout) {
   talos_rt_v1_context_destroy(context);
 }
 
-// A whole-plan fallback keeps pending generated ready bits: the scheduler
-// loop still hands them to the coordinator, so a started owner's pending
-// activation (for example its time-zero activation, 9.2.2.2) runs once and
-// the runtime does not also run the process body.
-TEST(ProcessSpawn, StartedOwnerPendingReadyBitSurvivesPlanFallback) {
-  AOTTestState state;
-  state.requestFallback = true;
-  uint64_t ingress = 0;
-  const talos_rt_native_clock_kernel clocks[] = {
-      {1, TALOS_RT_WAIT_EDGE_CHANGE, 0, 1, &ingress, 1, 0, nullptr},
-  };
-  const talos_rt_native_merged_fragment merged[] = {
-      {0, 1, 0, 0, 0, 0, nullptr},
-  };
-  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
-  plan.clock_kernels = clocks;
-  plan.clock_kernel_count = std::size(clocks);
-  plan.merged_fragments = merged;
-  plan.merged_fragment_count = std::size(merged);
-  plan.timeslot_coordinator = clockCoordinator;
-  plan.flags = TALOS_RT_NATIVE_SCHEDULE_CLEAN_SUPERSTEP |
-               TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
-               TALOS_RT_NATIVE_SCHEDULE_STATIC_CONTROL |
-               TALOS_RT_NATIVE_SCHEDULE_GENERATED_ACTIONS |
-               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
-  talos_rt_execution_descriptor_v1 execution{};
-  execution.version = TALOS_RT_VERSION;
-  execution.state_bit_count = 1;
-  talos_rt_context *context = nullptr;
-  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
-  SchedulerFixture fixture(50);
-  fixture.descriptor.execution = &execution;
-  fixture.descriptor.native_execute = startedOwnerExecute;
-  schedulerWaitHandle = talos_rt_v1_native_state_static_handle(1);
-  schedulerWaitWidth = 1;
-  startedOwnerContinuations.clear();
-  StartedOwnerRecord record = startedOwnerChangeRecord();
-  talos_rt_process_start_v1 start{
-      1, TALOS_RT_ACTION_FRAME_WAIT_RECORD, 0, 48, &record.header, 0, 0};
-  auto spawn = startedOwnerPlan(fixture, start);
-  context->programTrackingSealed = true;
-  ASSERT_NE(talos_rt_v1_process_spawn(context, &spawn, nullptr), 0u);
-  ASSERT_EQ(talos_rt_v1_scheduler_activate_clock_kernel(context, 0, 0),
-            TALOS_RT_OK);
-  clockCoordinatorIngress = &ingress;
-  clockCoordinatorWords = 1;
-  clockCoordinatorCalls = 0;
-  EXPECT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
-  EXPECT_TRUE(context->nativeScheduleDeoptimized);
-  EXPECT_EQ(clockCoordinatorCalls, 1u);
-  EXPECT_EQ(ingress, 0u);
-  EXPECT_TRUE(startedOwnerContinuations.empty());
-  clockCoordinatorIngress = nullptr;
-  talos_rt_v1_context_destroy(context);
-}
-
-// The coordinator can only return a checkpoint for an owner whose activation
-// the runtime runs. After a whole-plan fallback nothing handles that, so the
-// pending ready bit becomes the wake of the process (9.4.2).
-TEST(ProcessSpawn, PendingReadyBitOfRuntimeOwnerWakesItAtPlanFallback) {
-  AOTTestState state;
-  state.requestFallback = true;
-  uint64_t ingress = 0;
-  const talos_rt_native_clock_kernel clocks[] = {
-      {1, TALOS_RT_WAIT_EDGE_CHANGE, 0, 1, &ingress, 1, 0, nullptr},
-  };
-  const talos_rt_native_merged_fragment merged[] = {
-      {0, 1, 0, 0, 0, TALOS_RT_MERGED_FRAGMENT_CHECKPOINT, nullptr},
-  };
-  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
-  plan.clock_kernels = clocks;
-  plan.clock_kernel_count = std::size(clocks);
-  plan.merged_fragments = merged;
-  plan.merged_fragment_count = std::size(merged);
-  plan.timeslot_coordinator = clockCoordinator;
-  plan.flags = TALOS_RT_NATIVE_SCHEDULE_CLEAN_SUPERSTEP |
-               TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
-               TALOS_RT_NATIVE_SCHEDULE_STATIC_CONTROL |
-               TALOS_RT_NATIVE_SCHEDULE_GENERATED_ACTIONS |
-               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
-  talos_rt_execution_descriptor_v1 execution{};
-  execution.version = TALOS_RT_VERSION;
-  execution.state_bit_count = 1;
-  talos_rt_context *context = nullptr;
-  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
-  SchedulerFixture fixture(51);
-  fixture.descriptor.execution = &execution;
-  fixture.descriptor.native_execute = startedOwnerExecute;
-  schedulerWaitHandle = talos_rt_v1_native_state_static_handle(1);
-  schedulerWaitWidth = 1;
-  startedOwnerContinuations.clear();
-  StartedOwnerRecord record = startedOwnerChangeRecord();
-  talos_rt_process_start_v1 start{
-      1, TALOS_RT_ACTION_FRAME_WAIT_RECORD, 0, 48, &record.header, 0, 0};
-  auto spawn = startedOwnerPlan(fixture, start);
-  context->programTrackingSealed = true;
-  ASSERT_NE(talos_rt_v1_process_spawn(context, &spawn, nullptr), 0u);
-  ASSERT_EQ(talos_rt_v1_scheduler_activate_clock_kernel(context, 0, 0),
-            TALOS_RT_OK);
-  clockCoordinatorIngress = &ingress;
-  clockCoordinatorWords = 1;
-  clockCoordinatorCalls = 0;
-  EXPECT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
-  EXPECT_TRUE(context->nativeScheduleDeoptimized);
-  EXPECT_EQ(ingress, 0u);
-  EXPECT_EQ(startedOwnerContinuations, (std::vector<uint32_t>{0, 1}));
-  clockCoordinatorIngress = nullptr;
-  talos_rt_v1_context_destroy(context);
+// The coordinator doesn't run after a whole-plan fallback. A ready bit that is
+// pending then becomes the wake of its process, whether generated code or the
+// runtime runs the activation (9.4.2), and also if it is one of the Inactive
+// region (4.4.2.3).
+TEST(ProcessSpawn, PendingReadyBitWakesItsOwnerAtPlanFallback) {
+  for (uint32_t owner : {uint32_t{0}, TALOS_RT_MERGED_FRAGMENT_CHECKPOINT,
+                         TALOS_RT_MERGED_FRAGMENT_DEFERRED}) {
+    SCOPED_TRACE(owner);
+    AOTTestState state;
+    state.requestFallback = true;
+    uint64_t ingress = 0;
+    uint64_t active = 1;
+    const talos_rt_native_clock_kernel clocks[] = {
+        {1, TALOS_RT_WAIT_EDGE_CHANGE, 0, 1, &ingress, 1, 0, &active},
+    };
+    const talos_rt_native_merged_fragment merged[] = {
+        {0, 1, 0, 0, 0, owner, generatedCheckpointCallback},
+    };
+    talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+    plan.clock_kernels = clocks;
+    plan.clock_kernel_count = std::size(clocks);
+    plan.merged_fragments = merged;
+    plan.merged_fragment_count = std::size(merged);
+    plan.timeslot_coordinator = clockCoordinator;
+    plan.promotion_invalidate = schedulerInvalidatePromotion;
+    plan.promotion_ready = schedulerPromotionReady;
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_EVAL |
+                 TALOS_RT_NATIVE_SCHEDULE_CLEAN_SUPERSTEP |
+                 TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_CONTROL |
+                 TALOS_RT_NATIVE_SCHEDULE_GENERATED_ACTIONS |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 1;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+    SchedulerFixture fixture(51);
+    fixture.descriptor.execution = &execution;
+    fixture.descriptor.native_execute = startedOwnerExecute;
+    schedulerWaitHandle = talos_rt_v1_native_state_static_handle(1);
+    schedulerWaitWidth = 1;
+    startedOwnerContinuations.clear();
+    StartedOwnerRecord record = startedOwnerChangeRecord();
+    talos_rt_process_start_v1 start{
+        1, TALOS_RT_ACTION_FRAME_WAIT_RECORD, 0, 48, &record.header, 0, 0};
+    auto spawn = startedOwnerPlan(fixture, start);
+    context->programTrackingSealed = true;
+    ASSERT_NE(talos_rt_v1_process_spawn(context, &spawn, nullptr), 0u);
+    // Generated code sets a bit without telling the runtime.
+    ingress = 1;
+    ASSERT_FALSE(context->nativeScheduleClockIngressPending);
+    clockCoordinatorIngress = &ingress;
+    clockCoordinatorWords = 1;
+    clockCoordinatorCalls = 0;
+    EXPECT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+    EXPECT_TRUE(context->nativeScheduleDeoptimized);
+    EXPECT_EQ(clockCoordinatorCalls, 0u);
+    EXPECT_EQ(ingress, 0u);
+    EXPECT_EQ(startedOwnerContinuations, (std::vector<uint32_t>{0, 1}));
+    clockCoordinatorIngress = nullptr;
+    talos_rt_v1_context_destroy(context);
+  }
 }
 
 talos_rt_status startedOwnerWrongWaitExecute(talos_rt_process_instance_v1 *i) {

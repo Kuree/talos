@@ -2408,30 +2408,24 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
         ++context->signalDiagnostics.publications;
       published = true;
     }
-    if constexpr (UseClockIngress) {
-      if (direct) {
-        const auto &kernel =
-            context->nativeSchedulePlan->clock_kernels[entry->kernel];
-        if (context->saif)
-          talos_rt_saif_wake_actor_unlocked(context, entry->actor_slot);
-        talos::runtime::publishClockKernelReady(kernel, entry->merged_bit);
-        context->nativeScheduleClockIngressPending = true;
-        continue;
-      }
-    }
-    if (context->saif && !scheduled.signalTriggered)
-      talos_rt_saif_wake_unlocked(context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG |
-                                               scheduled.token);
-    if (!activeSelf && !context->nativeScheduleDeoptimized &&
-        (context->nativeSchedulePlan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
-        (entry->reserved & TALOS_RT_FANOUT_ROUTE_MASK) ==
-            TALOS_RT_FANOUT_DIRECT) {
+    // The ready bit is the only record of a direct wait's wake (4.5). A process
+    // that runs does not wait there yet.
+    if (direct ||
+        (!activeSelf && !context->nativeScheduleDeoptimized &&
+         (context->nativeSchedulePlan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
+         (entry->reserved & TALOS_RT_FANOUT_ROUTE_MASK) ==
+             TALOS_RT_FANOUT_DIRECT)) {
+      if (context->saif)
+        talos_rt_saif_wake_actor_unlocked(context, entry->actor_slot);
       talos::runtime::publishClockKernelReady(
           context->nativeSchedulePlan->clock_kernels[entry->kernel],
           entry->merged_bit);
       context->nativeScheduleClockIngressPending = true;
       continue;
     }
+    if (context->saif && !scheduled.signalTriggered)
+      talos_rt_saif_wake_unlocked(context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG |
+                                               scheduled.token);
     if (activeSelf)
       scheduled.selfWokenContinuation = entry->continuation;
     scheduled.signalTriggered = true;
