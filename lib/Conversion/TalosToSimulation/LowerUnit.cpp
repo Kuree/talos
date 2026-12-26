@@ -9867,10 +9867,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   }
   if (sensitivity.empty()) {
     if (entryKind == sim::EntryKind::Continuous ||
+        entryKind == sim::EntryKind::PortInput ||
         entryKind == sim::EntryKind::AlwaysComb ||
         entryKind == sim::EntryKind::AlwaysLatch) {
       // These units execute once when spawned. If every read is an elaborated
-      // constant, there is no source transition that can trigger another
+      // constant, or the value comes from a call without arguments such as
+      // $time, there is no source transition that can trigger another
       // evaluation. always_comb and always_latch still retain their required
       // time-zero execution.
       sim::SimReturnOp::create(builder, function.getLoc(), ValueRange{});
