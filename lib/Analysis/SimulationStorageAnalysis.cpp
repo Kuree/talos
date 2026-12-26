@@ -27,7 +27,8 @@ getSimulationStorageProperties(Type type, const llvm::DataLayout &dataLayout,
     llvmType = llvm::Type::getDoubleTy(llvmContext);
   } else if (type.isF32()) {
     llvmType = llvm::Type::getFloatTy(llvmContext);
-  } else if (isa<sim::TimeType>(type)) {
+  } else if (isa<sim::TimeType, sim::ManagedWatchType>(type)) {
+    // A watch is a token of the scheduler, not a managed handle.
     llvmType = llvm::Type::getInt64Ty(llvmContext);
   } else if (sim::isManagedHandleType(type)) {
     // Runtime managed handles are fixed-width tagged words, not target

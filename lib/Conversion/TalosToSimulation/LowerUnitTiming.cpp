@@ -900,6 +900,29 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         builder, location, values, static_cast<uint32_t>(conditions.size()),
         edges, conditionIndices, schedule::ContinuationSiteAttr{},
         sim::EventRegionAttr{}, continuation);
+    // IEEE 1800-2023 9.4.2, 9.7: what the expression of a later member calls
+    // may suspend the process, as process::resume() does. No process frame
+    // holds an evaluator, so make those before such a call where the process
+    // waits, of the values they had.
+    auto bindAtWait = [&](Value value) {
+      auto binding = value.getDefiningOp<sim::SimObserverBindOp>();
+      if (!binding || !binding->hasOneUse())
+        return;
+      bool mayStop = binding->getBlock() != suspend->getBlock();
+      for (Operation *next = binding->getNextNode();
+           !mayStop && next != suspend.getOperation();
+           next = next->getNextNode())
+        mayStop =
+            hasUnknownEffects(next) || hasEffect<MemoryEffects::Write>(next);
+      if (mayStop)
+        binding->moveBefore(suspend);
+    };
+    for (auto [primary, condition] :
+         llvm::zip_equal(primaries, conditionIndices)) {
+      bindAtWait(primary);
+      if (condition >= 0)
+        bindAtWait(conditions[condition]);
+    }
     if (!blockClauses.empty()) {
       ::talos::schedule::set<::talos::schedule::Field::BlockEventClauses>(
           suspend, builder.getDenseI32ArrayAttr(blockClauses));
