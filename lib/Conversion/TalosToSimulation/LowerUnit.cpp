@@ -5095,7 +5095,62 @@ FailureOr<Value> UnitLowering::lowerSequenceEndpoint(Operation *expression) {
   return endpoint;
 }
 
+/// Whether `op` names a variable or a part of one, from which the select or
+/// member access around it selects.
+static bool isSelectedFrom(Operation *op) {
+  Operation *parent = op->getParentOp();
+  return isa<semantic::SVNamedValueExpressionOp,
+             semantic::SVHierarchicalValueExpressionOp,
+             semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(op) &&
+         isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                         semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp>(parent) &&
+         getChildren(parent).front() == op;
+}
+
+/// Whether `op` is a handle that only selects the object whose member an
+/// assignment writes.
+static bool selectsAssignedObject(Operation *op) {
+  auto hasType = [](Operation *expression, auto kind) {
+    std::optional<Type> type = queryNormalizedSemanticType(expression);
+    return type && isa<decltype(kind)>(*type);
+  };
+  if (!isSelectedFrom(op) || !hasType(op, sim::ClassHandleType{}))
+    return false;
+  // A virtual interface is read to find the variable that is written.
+  for (; isSelectedFrom(op); op = op->getParentOp())
+    if (hasType(op, sim::VirtualInterfaceType{}))
+      return false;
+  while (
+      isa_and_nonnull<semantic::SVConcatenationExpressionOp>(op->getParentOp()))
+    op = op->getParentOp();
+  // The actual of an output argument is assigned too, but appears in a call.
+  auto assignment =
+      dyn_cast_or_null<semantic::SVAssignmentExpressionOp>(op->getParentOp());
+  return assignment && !assignment.getOperatorKind() &&
+         !isa_and_nonnull<semantic::SVCallExpressionOp>(
+             assignment->getParentOp()) &&
+         getChildren(assignment)[assignment.getHasTimingControl() ? 1 : 0] ==
+             op;
+}
+
 FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
+  // IEEE 1800-2023 9.2.2.2.1, 9.4.2.2: neither always_comb nor @* waits for a
+  // handle that only selects the object that an assignment writes, but both do
+  // for an index in the target.
+  bool selecting = selectingAssignedObject;
+  if (selecting)
+    selecting = isSelectedFrom(op) &&
+                !isa_and_nonnull<sim::VirtualInterfaceType>(
+                    queryNormalizedSemanticType(op).value_or(Type{}));
+  else if (!sensitivityExcluded && observesImplicitSensitivity())
+    selecting = selectsAssignedObject(op);
+  llvm::SaveAndRestore excluded(
+      sensitivityExcluded,
+      selecting || (sensitivityExcluded && !selectingAssignedObject));
+  llvm::SaveAndRestore selectingObject(selectingAssignedObject, selecting);
   // An expression lowered for its value inside a write target, such as an
   // index, reads: only the target's own selection chain is written.
   llvm::SaveAndRestore<bool> writeTarget(capturingWriteTarget,

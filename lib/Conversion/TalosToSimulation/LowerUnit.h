@@ -2111,6 +2111,9 @@ private:
   /// Lowering code whose reads add no implicit sensitivity, such as the
   /// action blocks of an immediate assertion in always_comb (9.2.2.2.1).
   bool sensitivityExcluded = false;
+  /// Set while `sensitivityExcluded` is, for the handle that selects the object
+  /// of an assignment target.
+  bool selectingAssignedObject = false;
   /// Provenance bit windows [offset, offset + width) accessed through a
   /// declaration-level reference; a whole or dynamic access records the full
   /// span as width UINT64_MAX. always_comb and always_latch compare the bits
