@@ -983,14 +983,19 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     return found;
   };
   for (const PreparedUnit &unit : analysisUnits.units) {
-    auto recordPathRead = [&](Operation *reader, StringRef path) {
+    // `selectsTarget` says that the value only selects the object that a write
+    // changes. An event expression depends on it (9.4.2), but the implicit
+    // sensitivity of always_comb does not (9.2.2.2.1).
+    auto recordPathRead = [&](Operation *reader, StringRef path,
+                              bool selectsTarget = false) {
       result.readDescriptors[unit.source].insert(path);
       if (auto uses = forkedUses.find(unit.source); uses != forkedUses.end())
         (isForked(reader, unit.source) ? uses->second.forkedReads
                                        : uses->second.ownReads)
             .insert(path);
       llvm::StringSet<> &reads = procedureReads[unit.source];
-      if (reads.contains(path) || inMethodOfObject(reader, unit.source))
+      if (selectsTarget || reads.contains(path) ||
+          inMethodOfObject(reader, unit.source))
         return;
       reads.insert(path);
     };
@@ -1374,6 +1379,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
                                              : uses->second.ownContainers)
                   .insert(path);
           }
+        } else if (selectsThroughHandle(nested)) {
+          recordPathRead(nested, path, /*selectsTarget=*/true);
         }
         return;
       }
@@ -1483,7 +1490,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               });
       }
       if (unit.entryKind == sim::EntryKind::Observer &&
-          !isWriteOnly(nested))
+          (!isWriteOnly(nested) || selectsThroughHandle(nested)))
         result.observerReadLocals[unit.source].insert(path);
     };
 
@@ -1963,13 +1970,13 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   for (const PreparedUnit &unit : analysisUnits.units)
     walkExecutedCode(unit, [&](semantic::SVMemberAccessExpressionOp access) {
       // A read of a clocking input depends on its sampled value (14.13).
-      auto recordMemberRead = [&](StringRef key) {
+      auto recordMemberRead = [&](StringRef key, bool selectsTarget = false) {
         result.virtualInterfaceReadMembers[unit.source].insert(key);
         if (auto uses = forkedUses.find(unit.source); uses != forkedUses.end())
           (isForked(access, unit.source) ? uses->second.forkedMembers
                                          : uses->second.ownMembers)
               .insert(key);
-        if (inMethodOfObject(access, unit.source))
+        if (selectsTarget || inMethodOfObject(access, unit.source))
           return;
         virtualProcedureReads[unit.source].insert(key);
         if (keepsReadWindows(unit.source))
@@ -2003,6 +2010,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       }
       if (!isWriteOnly(access))
         recordMemberRead(*key);
+      else if (selectsThroughHandle(access))
+        recordMemberRead(*key, /*selectsTarget=*/true);
     });
   if (invalid)
     return failure();
