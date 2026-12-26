@@ -930,9 +930,10 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
   };
   // Keeps the storage or net that the runtime reads through `value` on the
   // transition bridge. False if no fixed range of it is known. No process waits
-  // for the change of a `tracked` clock.
+  // for the change of the clock of a clocking event `tracked` at a location.
   auto bindRuntimeRead = [&](const analysis::HandleFacts &provenance,
-                             Value value, bool tracked = false) {
+                             Value value,
+                             std::optional<Location> tracked = {}) {
     auto found = provenance.find(value);
     if (found == provenance.end() || !found->second.descriptor ||
         found->second.dynamic ||
@@ -959,7 +960,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       return false;
     plan.runtimeTransitionStates.insert(decoded.id);
     if (tracked)
-      plan.clockingEventStates.insert(decoded.id);
+      plan.clockingEventStates.insert({decoded.id, *tracked});
     else
       plan.runtimeWatches[decoded.id].push_back({fact.low, width, false});
     return true;
@@ -1403,7 +1404,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         return;
       if (!provenance)
         provenance = analysis::deriveHandleFacts(function);
-      if (!bindRuntimeRead(*provenance, track.getClock(), /*tracked=*/true))
+      if (!bindRuntimeRead(*provenance, track.getClock(), track.getLoc()))
         disableExactFanout("clocking event is not statically bound", function,
                            track, "dynamic-wait");
     });

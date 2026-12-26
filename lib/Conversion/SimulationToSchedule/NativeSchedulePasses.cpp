@@ -1173,16 +1173,6 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       }
       staticEvalIsland |= runtimeCalendar;
     }
-    // A coordinator with its own calendar commits the NBAs without telling the
-    // runtime, which has to see each clocking event for a later `##0` or drive
-    // (IEEE 1800-2023 14.10, 14.11, 14.16). Where the plan cannot share its
-    // calendar, the runtime does not run the coordinator while it tracks such
-    // an event, but executes those time steps itself.
-    if (canShare && !runtimeCalendar &&
-        llvm::any_of(staticFanoutPlan.clockingEventStates, [&](uint32_t state) {
-          return stateLayout->nbaHandles.contains(state);
-        }))
-      staticEvalIsland = runtimeCalendar = true;
     // A generated body that stops at an Active handoff keeps its operands in
     // generated code, so only the coordinator can run its rest (IEEE 1800-2023
     // 4.7). The runtime may call the coordinator at any point of a time step
@@ -1219,15 +1209,37 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           note << native::describeFallbackReason(cause.reason);
           return error;
         }
-        unsharedHandoff = native::FallbackRecord{"eval-disabled",
-                                                 "unshared-active-handoff",
-                                                 handoffActor.getSymName(),
-                                                 handoffActor.getLoc(),
-                                                 cause.location,
-                                                 cause.reason.str(),
-                                                 process};
+        unsharedEval = native::FallbackRecord{"eval-disabled",
+                                              "unshared-active-handoff",
+                                              handoffActor.getSymName(),
+                                              handoffActor.getLoc(),
+                                              cause.location,
+                                              cause.reason.str(),
+                                              process};
       }
     }
+    // A coordinator with its own calendar commits the NBAs without telling the
+    // runtime, which has to see each clocking event for a later `##0` or drive
+    // (IEEE 1800-2023 14.10, 14.11, 14.16). The runtime would never run it
+    // while it tracks such an event, so an eval plan shares its calendar or is
+    // no use to the design.
+    if (!runtimeCalendar && !unsharedEval && evalPossible && cleanSuperstep &&
+        staticFanoutPlan.exact)
+      for (auto [state, location] : staticFanoutPlan.clockingEventStates) {
+        if (!stateLayout->nbaHandles.contains(state))
+          continue;
+        if (canShare)
+          staticEvalIsland = runtimeCalendar = true;
+        else if (!evalScheduler)
+          unsharedEval =
+              native::FallbackRecord{"eval-disabled",
+                                     "unshared-clocking-event",
+                                     {},
+                                     location,
+                                     unsharedCauses.front().location,
+                                     unsharedCauses.front().reason.str()};
+        break;
+      }
     if (detailedTiming)
       llvm::errs() << "talos eval runtime-calendar eligibility: island="
                    << staticEvalIsland << " exact=" << staticFanoutPlan.exact
@@ -2325,10 +2337,10 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
   // globals. Decide a partial Auto fallback before that irreversible rewrite.
   if (nativeScheduler == schedule::NativeSchedulerMode::Auto &&
       !aotEligibility.isFullyEligible() &&
-      (!staticFanoutPlan.exact || unsharedHandoff || bytecodeFanoutOwner ||
+      (!staticFanoutPlan.exact || unsharedEval || bytecodeFanoutOwner ||
        !executorDemand)) {
-    if (unsharedHandoff)
-      native::reportFallback(module, *unsharedHandoff);
+    if (unsharedEval)
+      native::reportFallback(module, *unsharedEval);
     native::reportFallback(module,
                            {"aot-disabled",
                             "partial-auto-fallback",
@@ -2336,7 +2348,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                             module.getLoc(),
                             std::nullopt,
                             !staticFanoutPlan.exact ? "inexact-static-fanout"
-                            : unsharedHandoff       ? "unshared-active-handoff"
+                            : unsharedEval          ? unsharedEval->reason.str()
                             : bytecodeFanoutOwner   ? "bytecode-fanout-owner"
                                                     : "no-executor-demand"});
     useAOT = false;
@@ -2363,10 +2375,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
   if (nativeScheduler == schedule::NativeSchedulerMode::Auto &&
       !::talos::schedule::has<
           ::talos::schedule::Field::NativeSchedulerEvalDeclined>(module)) {
-    evalScheduler =
-        cleanSuperstep && staticFanoutPlan.exact && !unsharedHandoff;
-    if (unsharedHandoff && useAOT)
-      native::reportFallback(module, *unsharedHandoff);
+    evalScheduler = cleanSuperstep && staticFanoutPlan.exact && !unsharedEval;
+    if (unsharedEval && useAOT)
+      native::reportFallback(module, *unsharedEval);
   }
   if ((staticSpecialization || vpi.requiresPublicationGuards()) && useAOT) {
     FailureOr<SmallVector<talos_rt_static_actor_root>> dependencies =

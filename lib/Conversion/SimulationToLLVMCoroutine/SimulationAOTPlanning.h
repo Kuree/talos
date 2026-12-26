@@ -17,6 +17,7 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 
@@ -67,8 +68,8 @@ struct NativeStaticFanoutPlan {
   // static fanout entries left without a generated owner.
   llvm::DenseSet<uint32_t> runtimeRoutedTransitionStates;
   // Members of runtimeTransitionStates that are the clock of a clocking event
-  // which the runtime tracks.
-  llvm::DenseSet<uint32_t> clockingEventStates;
+  // which the runtime tracks, each with the place of one such event.
+  llvm::MapVector<uint32_t, mlir::Location> clockingEventStates;
   bool exact = false;
 };
 

@@ -84,6 +84,9 @@ llvm::StringRef describeFallbackReason(llvm::StringRef reason) {
       .Case("unshared-active-handoff",
             "stops in the middle for another process, for which the clock loop "
             "would have to share its time steps with other processes")
+      .Case("unshared-clocking-event",
+            "<= writes the clock of a clocking block, for which the clock loop "
+            "would have to share its time steps with other processes")
       .Case("event snapshots require runtime publication boundaries",
             "samples an event expression at every change of its operands")
       .Case("dynamic override ownership requires generic ordering",
