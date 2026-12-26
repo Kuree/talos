@@ -7360,8 +7360,13 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         Value part;
         if (isa<sim::LogicType>(scalar.getType())) {
           part = sim::SimLogicExtractOp::create(
-              splitBuilder, location, scalarType, scalar,
+              splitBuilder, location,
+              sim::LogicType::get(function.getContext(), target.width), scalar,
               splitBuilder.getI64IntegerAttr(trailing));
+          // One four-state target makes the whole value four-state.
+          if (part.getType() != scalarType)
+            part = sim::SimLogicToBitsOp::create(splitBuilder, location,
+                                                 scalarType, part);
         } else {
           auto integer = dyn_cast<IntegerType>(scalar.getType());
           auto selected = dyn_cast<IntegerType>(scalarType);
