@@ -8,6 +8,7 @@
 #include "talos/Analysis/SimulationCopyProcessAnalysis.h"
 #include "talos/Analysis/SimulationProcessFrameAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/IR/DataLayout.h"
 #include <chrono>
@@ -162,6 +163,9 @@ struct NativePipelineAnalysis {
   /// Captured before export/frame lowering. The body computes constants only;
   /// this does not relax context-import or live VPI guards.
   bool constantDPIQueryExports = false;
+  /// A process whose generated body stops at an Active handoff, in a design
+  /// that cannot share its calendar with the runtime, and what prevents that.
+  std::optional<native::FallbackRecord> unsharedHandoff;
   llvm::DenseMap<std::pair<uint32_t, uint32_t>, uint32_t> preLowerFusionOwners;
   llvm::DenseMap<uint64_t, uint32_t> preLowerFusionSourceCodeUnits;
   llvm::DenseSet<uint64_t> preLowerGeneratedRegionCodeUnits;

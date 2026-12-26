@@ -1092,27 +1092,31 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         !hasInactiveDelay && (!hasDPIExports || constantDPIQueryExports) &&
         !runtime::bitEnumContainsAny(flags,
                                      runtime::ExecutionFlags::CoverageSchema);
-    if (!canShare && staticFanoutPlan.exact && !periodicClocks.empty()) {
-      auto report = [&](StringRef reason, sim::SimFuncOp process = {},
-                        std::optional<Location> location = std::nullopt) {
-        sim::reportProcessFallback(module, "clock-loop-unshared", reason,
-                                   process, location, {});
-      };
-      if (hasInactiveDelay)
-        report("zero-or-computed-delay",
-               unsharedDelay->getParentOfType<sim::SimFuncOp>(),
-               unsharedDelay.getLoc());
-      if (!assertionObservers)
-        report("wait-on-an-expression", unsharedObserver,
-               unsharedObserver.getLoc());
-      if (hasDPIExports && !constantDPIQueryExports)
-        report("exported-dpi-subroutine");
-      if (runtime::bitEnumContainsAny(flags,
-                                      runtime::ExecutionFlags::CoverageSchema))
-        report("coverage");
-      if (!cleanSuperstep)
-        report("no-static-superstep");
-    }
+    struct UnsharedCause {
+      StringRef reason;
+      sim::SimFuncOp process;
+      std::optional<Location> location;
+    };
+    SmallVector<UnsharedCause> unsharedCauses;
+    if (hasInactiveDelay)
+      unsharedCauses.push_back(
+          {"zero-or-computed-delay",
+           unsharedDelay->getParentOfType<sim::SimFuncOp>(),
+           unsharedDelay.getLoc()});
+    if (!assertionObservers)
+      unsharedCauses.push_back({"wait-on-an-expression", unsharedObserver,
+                                unsharedObserver.getLoc()});
+    if (hasDPIExports && !constantDPIQueryExports)
+      unsharedCauses.push_back({"exported-dpi-subroutine", {}, std::nullopt});
+    if (runtime::bitEnumContainsAny(flags,
+                                    runtime::ExecutionFlags::CoverageSchema))
+      unsharedCauses.push_back({"coverage", {}, std::nullopt});
+    if (!cleanSuperstep)
+      unsharedCauses.push_back({"no-static-superstep", {}, std::nullopt});
+    if (!canShare && staticFanoutPlan.exact && !periodicClocks.empty())
+      for (const UnsharedCause &cause : unsharedCauses)
+        sim::reportProcessFallback(module, "clock-loop-unshared", cause.reason,
+                                   cause.process, cause.location, {});
     bool runtimeCalendar = canShare && staticEvalIsland && !hasStartupDelay;
     if (canShare && !runtimeCalendar && !periodicClocks.empty()) {
       // An AOT frame need not have a generated eval body. Both dynamic
@@ -1168,6 +1172,51 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
               });
       }
       staticEvalIsland |= runtimeCalendar;
+    }
+    // A generated body that stops at an Active handoff keeps its operands in
+    // generated code, so only the coordinator can run its rest (IEEE 1800-2023
+    // 4.7). The runtime may call the coordinator at any point of a time step
+    // only with a shared calendar. A design that cannot share it gets no
+    // generated eval plan.
+    sim::SimFuncOp handoffActor;
+    sim::forEachDesignOp(metadataDesign, [&](sim::SimFuncOp actor) {
+      if (!handoffActor &&
+          schedule::has<schedule::Field::EvalHandoffBodies>(actor))
+        handoffActor = actor;
+    });
+    // Only Auto honors the marker of a declined eval schedule.
+    const bool evalPossible =
+        evalScheduler ||
+        (nativeScheduler == schedule::NativeSchedulerMode::Auto &&
+         !schedule::has<schedule::Field::NativeSchedulerEvalDeclined>(module));
+    if (handoffActor && !runtimeCalendar && evalPossible && cleanSuperstep &&
+        staticFanoutPlan.exact) {
+      runtimeCalendar = canShare;
+      staticEvalIsland |= runtimeCalendar;
+      if (!canShare) {
+        const UnsharedCause &cause = unsharedCauses.front();
+        const std::string process = sim::describeProcess(handoffActor);
+        if (evalScheduler) {
+          InFlightDiagnostic error = emitError(handoffActor.getLoc());
+          error << process
+                << " stops at an Active handoff, so the eval schedule has to "
+                   "share its calendar with the runtime";
+          Diagnostic &note =
+              error.attachNote(cause.location.value_or(handoffActor.getLoc()));
+          note << "it cannot: ";
+          if (cause.process)
+            note << sim::describeProcess(cause.process) << ": ";
+          note << native::describeFallbackReason(cause.reason);
+          return error;
+        }
+        unsharedHandoff = native::FallbackRecord{"eval-disabled",
+                                                 "unshared-active-handoff",
+                                                 handoffActor.getSymName(),
+                                                 handoffActor.getLoc(),
+                                                 cause.location,
+                                                 cause.reason.str(),
+                                                 process};
+      }
     }
     if (detailedTiming)
       llvm::errs() << "talos eval runtime-calendar eligibility: island="
@@ -2266,13 +2315,20 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
   // globals. Decide a partial Auto fallback before that irreversible rewrite.
   if (nativeScheduler == schedule::NativeSchedulerMode::Auto &&
       !aotEligibility.isFullyEligible() &&
-      (!staticFanoutPlan.exact || bytecodeFanoutOwner || !executorDemand)) {
-    native::reportFallback(
-        module, {"aot-disabled", "partial-auto-fallback", {}, module.getLoc(),
-                 std::nullopt,
-                 !staticFanoutPlan.exact ? "inexact-static-fanout"
-                 : bytecodeFanoutOwner   ? "bytecode-fanout-owner"
-                                         : "no-executor-demand"});
+      (!staticFanoutPlan.exact || unsharedHandoff || bytecodeFanoutOwner ||
+       !executorDemand)) {
+    if (unsharedHandoff)
+      native::reportFallback(module, *unsharedHandoff);
+    native::reportFallback(module,
+                           {"aot-disabled",
+                            "partial-auto-fallback",
+                            {},
+                            module.getLoc(),
+                            std::nullopt,
+                            !staticFanoutPlan.exact ? "inexact-static-fanout"
+                            : unsharedHandoff       ? "unshared-active-handoff"
+                            : bytecodeFanoutOwner   ? "bytecode-fanout-owner"
+                                                    : "no-executor-demand"});
     useAOT = false;
     // The exact transition set belongs to the discarded eval fanout plan.
     // Generic scheduling must check direct-state writes for transitions again.
@@ -2281,6 +2337,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     staticControl = false;
     staticFanout = false;
     staticNBA = false;
+    materializeNBAAccumulators = false;
     cleanSuperstep = false;
     staticEvalIsland = false;
     aotBytecodeContinuations.clear();
@@ -2295,8 +2352,12 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
   // and still use generated event-driven coordinators.
   if (nativeScheduler == schedule::NativeSchedulerMode::Auto &&
       !::talos::schedule::has<
-          ::talos::schedule::Field::NativeSchedulerEvalDeclined>(module))
-    evalScheduler = cleanSuperstep && staticFanoutPlan.exact;
+          ::talos::schedule::Field::NativeSchedulerEvalDeclined>(module)) {
+    evalScheduler =
+        cleanSuperstep && staticFanoutPlan.exact && !unsharedHandoff;
+    if (unsharedHandoff && useAOT)
+      native::reportFallback(module, *unsharedHandoff);
+  }
   if ((staticSpecialization || vpi.requiresPublicationGuards()) && useAOT) {
     FailureOr<SmallVector<talos_rt_static_actor_root>> dependencies =
         buildNativeStaticActorRootPlan(
@@ -3097,6 +3158,11 @@ static LogicalResult
 verifyDeferredOwners(ModuleOp module,
                      const DenseMap<uint64_t, uint32_t> &actorSlotsByCodeUnit,
                      ArrayRef<talos_rt_native_merged_fragment> owners) {
+  // Continuations inside a generated body, after an Active handoff. Only the
+  // coordinator can run them, at any point of a time step (4.7).
+  DenseSet<std::pair<uint32_t, uint32_t>> handoffs;
+  const bool shared =
+      schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
   // Whether the waits of a continuation resume in Inactive and in Active.
   DenseMap<std::pair<uint32_t, uint32_t>, std::pair<bool, bool>> resumptions;
   module.walk([&](sim::SimFuncOp actor) {
@@ -3111,6 +3177,10 @@ verifyDeferredOwners(ModuleOp module,
       auto site = wait->getAttrOfType<schedule::ContinuationSiteAttr>("site");
       if (!site || !sim::isSuspensionOp(wait))
         continue;
+      if (schedule::has<schedule::Field::EvalHandoffBodies>(actor) &&
+          (schedule::has<schedule::Field::ActivePreemptionAfter>(wait) ||
+           schedule::has<schedule::Field::ActivePreemptionRuns>(wait)))
+        handoffs.insert({slot->second, site.getId()});
       auto region = wait->getAttrOfType<sim::EventRegionAttr>("resume_region");
       auto &[inactive, active] = resumptions[{slot->second, site.getId()}];
       (region && region.getValue() == sim::EventRegion::Inactive ? inactive
@@ -3123,6 +3193,10 @@ verifyDeferredOwners(ModuleOp module,
     bool deferred = owner.flags & TALOS_RT_MERGED_FRAGMENT_DEFERRED;
     auto [inactive, active] =
         resumptions.lookup({owner.actor_slot, owner.continuation});
+    if (!shared && handoffs.contains({owner.actor_slot, owner.continuation}))
+      return module.emitError("eval owner of actor ")
+             << owner.actor_slot << " at continuation " << owner.continuation
+             << " follows an Active handoff without a shared calendar";
     if (deferred ? active || !inactive : inactive)
       return module.emitError("eval owner of actor ")
              << owner.actor_slot << " at continuation " << owner.continuation

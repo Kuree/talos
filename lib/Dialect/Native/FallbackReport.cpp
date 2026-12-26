@@ -45,9 +45,9 @@ bool isDesignWide(const FallbackRecord &record) {
       .Default(false);
 }
 
-/// The reason in the user's words, or an empty string for one that has none
-/// yet.
-llvm::StringRef describeReason(llvm::StringRef reason) {
+} // namespace
+
+llvm::StringRef describeFallbackReason(llvm::StringRef reason) {
   return llvm::StringSwitch<llvm::StringRef>(reason)
       .Case("conditional-wait",
             "waits for a condition, an event with iff or an "
@@ -81,6 +81,9 @@ llvm::StringRef describeReason(llvm::StringRef reason) {
       .Case("exported-dpi-subroutine",
             "C code can call an exported subroutine at any time")
       .Case("coverage", "the design collects coverage")
+      .Case("unshared-active-handoff",
+            "stops in the middle for another process, for which the clock loop "
+            "would have to share its time steps with other processes")
       .Case("event snapshots require runtime publication boundaries",
             "samples an event expression at every change of its operands")
       .Case("dynamic override ownership requires generic ordering",
@@ -89,6 +92,7 @@ llvm::StringRef describeReason(llvm::StringRef reason) {
       .Default({});
 }
 
+namespace {
 /// The remark --explain-scheduler prints for a design-wide record.
 void explain(llvm::raw_ostream &os, const FallbackRecord &record) {
   if (record.location)
@@ -103,8 +107,14 @@ void explain(llvm::raw_ostream &os, const FallbackRecord &record) {
             .Default("no fast clock loop for the whole design: ");
   if (!record.process.empty())
     os << record.process << ": ";
-  if (llvm::StringRef words = describeReason(record.reason); !words.empty()) {
-    os << words << '\n';
+  if (llvm::StringRef words = describeFallbackReason(record.reason);
+      !words.empty()) {
+    os << words;
+    if (record.blocker)
+      if (std::string place = formatFileLocation(*record.blocker);
+          !place.empty())
+        os << " (prevented at " << place << ')';
+    os << '\n';
     return;
   }
   std::string reason = record.reason.str();

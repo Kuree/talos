@@ -49,6 +49,10 @@ struct FallbackRecord {
 /// string.
 std::string formatFileLocation(mlir::Location location);
 
+/// The reason of a record in the user's words, or an empty string for one that
+/// has none yet.
+llvm::StringRef describeFallbackReason(llvm::StringRef reason);
+
 /// Whether `module` asks for fallback records, in either form.
 bool isFallbackReportEnabled(mlir::ModuleOp module);
 
