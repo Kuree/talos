@@ -2834,14 +2834,15 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   // storage cannot decide the condition.
   // Nor can a wait watch a ref argument of a method directly (13.5.2).
   // A select that reaches outside of its value is watched through what it
-  // reads.
+  // reads. An element of a container and a character of a string are no storage
+  // of their own.
   if (reportedWhereMade || selectsAmongVirtualInterfaceTargets(children[0]) ||
+      readsDynamicContainerValueWithin(children[0]) ||
       stableDependencies.size() != 1 ||
       isa<sim::ManagedWatchType, sim::ArgumentRefType>(
           stableDependencies.front().getType()) ||
       !isAddressableExpression(children[0]) ||
-      maySelectOutsideValue(children[0]) ||
-      !storageDecidesTruth(children[0])) {
+      maySelectOutsideValue(children[0]) || !storageDecidesTruth(children[0])) {
     // Operators on signals alone are tested in place. A call can read more than
     // its arguments, and a reference made where a short-circuit operator
     // evaluates its right operand is not known at the wait.

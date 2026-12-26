@@ -1081,6 +1081,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
         if (children.size() == 2 &&
             (!isAddressableTimingExpression(children.front()) ||
              readsThroughDynamicHandle(children.front()) ||
+             readsDynamicContainerValueWithin(children.front()) ||
              !storageDecidesTruth(children.front())))
           observerCandidates.push_back({children.front(), ObserverResult::Truth,
                                         "wait", unit.id, unit.hierarchy});
