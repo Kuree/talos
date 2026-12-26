@@ -96,7 +96,9 @@ struct NativeStaticNBAPlan {
   /// runtime has the order of all assignments (nba_queued_roots).
   bool generatedBesideOrderedQueue = false;
   /// The condition of a wait can see the order of two assignments
-  /// (analysis::NBAConditionAnalysis).
+  /// (analysis::NBAConditionAnalysis). It stays unset where no update is
+  /// generated (`roots` is empty, as with --nba-queue=generic): the runtime
+  /// then performs all of them, in the order of the assignments.
   bool orderSeenByConditions = false;
   /// The design calls a context import, which can use VPI (1800-2023 35.5.3).
   bool contextImports = false;

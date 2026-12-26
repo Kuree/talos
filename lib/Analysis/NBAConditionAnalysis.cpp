@@ -24,9 +24,18 @@ using Resource = schedule::ComputeResourceKind;
 using Root = std::pair<Resource, uint64_t>;
 constexpr Root objects{Resource::Object, 0};
 
+/// Every bit that an effect may reach. Unless `exact` is set, it reaches some
+/// of them only, as with a variable index.
 struct Bits {
   uint64_t low = 0, end = UINT64_MAX;
+  bool exact = false;
+
+  bool mayMeet(Bits other) const { return low < other.end && other.low < end; }
+  bool mustCover(Bits other) const {
+    return exact && low <= other.low && end >= other.end;
+  }
 };
+/// All that either may reach.
 Bits join(Bits a, Bits b) {
   return {std::min(a.low, b.low), std::max(a.end, b.end)};
 }
@@ -44,7 +53,8 @@ locate(schedule::ComputeEffectAttr effect) {
   Bits bits;
   if (!effect.getDynamic() && effect.getWidth() &&
       effect.getWidth() <= UINT64_MAX - effect.getLow())
-    bits = {effect.getLow(), effect.getLow() + effect.getWidth()};
+    bits = {effect.getLow(), effect.getLow() + effect.getWidth(),
+            /*exact=*/true};
   return std::pair(Root(effect.getResource(), effect.getDescriptor()), bits);
 }
 
@@ -64,6 +74,8 @@ public:
             any = true;
             if (auto target = locate(effect))
               assigned[target->first].push_back(target->second);
+            else if (effect.getEffect() == Effect::Trigger)
+              unknownTrigger = true;
             else
               unknownTarget = true;
           }
@@ -91,10 +103,7 @@ public:
       if (effect.getResource() == Resource::Local)
         continue;
       auto read = locate(effect);
-      if (read)
-        addSources(read->first, read->second, reads);
-      else
-        unknown = true;
+      unknown |= !read || !addSources(read->first, read->second, reads);
     }
     if (!tests || unknown)
       return tests;
@@ -105,7 +114,10 @@ public:
   }
 
 private:
-  /// A port connection or continuous assignment with one source.
+  /// A port connection or continuous assignment with one source. One with
+  /// several is a process of its own, which may run after the last update
+  /// (IEEE 1800-2023 4.7). A place that has no name may be the only source, or
+  /// any variable at all as the destination.
   void recordCopy(sim::SimFuncOp function) {
     const sim::EntryKind kind = function.getEntryKind();
     ArrayAttr summary = function.getEffectSummaryAttr();
@@ -114,6 +126,7 @@ private:
                      kind != sim::EntryKind::Continuous))
       return;
     std::optional<std::pair<Root, Bits>> source;
+    bool unknownSource = false, unknownDestination = false;
     llvm::SmallSetVector<Root, 2> destinations;
     for (auto effect : summary.getAsRange<schedule::ComputeEffectAttr>()) {
       const bool reads = effect.getEffect() == Effect::Read;
@@ -123,8 +136,8 @@ private:
         continue;
       auto place = locate(effect);
       if (!place)
-        return;
-      if (writes)
+        (writes ? unknownDestination : unknownSource) = true;
+      else if (writes)
         destinations.insert(place->first);
       else if (!source)
         source = place;
@@ -133,19 +146,28 @@ private:
       else
         source->second = join(source->second, place->second);
     }
-    if (source)
-      for (Root destination : destinations)
+    if (!source && !unknownSource)
+      return;
+    unknownCopy |= unknownDestination;
+    for (Root destination : destinations)
+      if (unknownSource)
+        unknownSources.insert(destination);
+      else
         copies[destination].push_back(*source);
   }
 
   /// Adds `root` and what it is a copy of, of that all bits that are copied.
-  void addSources(Root root, Bits bits,
+  /// Fails if it may be a copy of something without a name.
+  bool addSources(Root root, Bits bits,
                   llvm::MapVector<Root, SmallVector<Bits, 2>> &reads) const {
     reads[root].push_back(bits);
     llvm::SmallDenseSet<Root, 4> visited{root};
     SmallVector<Root, 4> pending{root};
     while (!pending.empty()) {
-      auto sources = copies.find(pending.pop_back_val());
+      const Root copy = pending.pop_back_val();
+      if (unknownCopy || unknownSources.contains(copy))
+        return false;
+      auto sources = copies.find(copy);
       if (sources == copies.end())
         continue;
       for (const auto &[source, copied] : sources->second) {
@@ -154,32 +176,46 @@ private:
           pending.push_back(source);
       }
     }
+    return true;
   }
 
-  /// 0, 1, or 2 for more than one: two assignments to parts of one variable
-  /// are two updates as well.
+  /// How many updates the read can tell apart: 0, 1, or 2 for more than one.
+  /// Two assignments to parts of one variable are two updates as well, but not
+  /// two assignments that both write all that is read.
   unsigned countTargets(Root root, ArrayRef<Bits> reads) const {
     Bits read = reads.front();
     for (Bits bits : reads.drop_front())
       read = join(read, bits);
-    unsigned count = unknownTarget && root.first != Resource::Event;
+    const bool event = root.first == Resource::Event;
+    const bool hasParts = !event && root != objects && read.end - read.low > 1;
+    unsigned count = 0;
+    // The event may be a property of an object as well.
+    if ((!event && unknownTarget) ||
+        ((event || root == objects) && unknownTrigger)) {
+      if (hasParts)
+        return 2;
+      count = 1;
+    }
     auto writes = assigned.find(root);
     if (writes == assigned.end())
       return count;
     for (Bits write : writes->second) {
-      if (write.low >= read.end || read.low >= write.end)
+      if (!write.mayMeet(read))
         continue;
-      count = 1;
-      const bool whole = write.low <= read.low && write.end >= read.end;
-      if (!whole && root != objects)
+      if (hasParts && !write.mustCover(read))
         return 2;
+      count = 1;
     }
     return count;
   }
 
-  bool any = false, unknownTarget = false;
+  bool any = false, unknownTarget = false, unknownTrigger = false;
+  /// Whether some variable, not known which, is a copy of another.
+  bool unknownCopy = false;
   DenseMap<Root, SmallVector<Bits, 2>> assigned;
   DenseMap<Root, SmallVector<std::pair<Root, Bits>, 1>> copies;
+  /// Copies of something that has no name.
+  DenseSet<Root> unknownSources;
 };
 
 } // namespace
