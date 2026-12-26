@@ -1109,29 +1109,20 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralAttempt() {
       auto event = cast<semantic::SVSignalEventControlOp>(member);
       Operation *source = getChildren(event).front();
       auto path = source->getAttrOfType<StringAttr>("referenced_path");
-      auto descriptor =
-          path ? descriptorIDs.find(path.getValue()) : descriptorIDs.end();
       FailureOr<Value> clockReference = unit.lowerExpression(source, true);
       if (failed(clockReference))
         return failure();
-      Type element;
-      if (auto reference = dyn_cast<sim::RefType>(clockReference->getType()))
-        element = reference.getElementType();
-      else if (auto net = dyn_cast<sim::NetType>(clockReference->getType()))
-        element = net.getElementType();
-      std::optional<unsigned> width =
-          element ? sim::getPackedWidth(element) : std::nullopt;
-      if (event.getHasIff() || descriptor == descriptorIDs.end() || !width ||
-          *width == 0)
+      auto edge = static_cast<sim::EdgeKind>(event.getEdgeKind());
+      auto tracked = unit.getTrackedClock(*clockReference, edge, path);
+      if (event.getHasIff() || !tracked)
         return emitError(getSemanticLocation(member))
                    << "a procedural concurrent assertion whose leading clock "
                       "differs from the current procedural event requires a "
                       "static signal clock without iff",
                failure();
       Value occurred = sim::SimClockingOutputCurrentOp::create(
-          builder, location, *clockReference,
-          static_cast<sim::EdgeKind>(event.getEdgeKind()), *width,
-          ArrayRef<int64_t>{static_cast<int64_t>(descriptor->second)});
+          builder, location, *clockReference, edge, tracked->width,
+          tracked->descriptors);
       current = current
                     ? arith::OrIOp::create(builder, location, current, occurred)
                           .getResult()
