@@ -243,6 +243,15 @@ void NativeEvalPlanBuilder::emitSleepNotes() {
     const NativeDirectFragment *fragment = byBody.lookup(function.getSymName());
     if (!fragment)
       return;
+    // A process without a generated body stands for itself. The runtime runs
+    // it, and it returns when it ends, not when it waits.
+    if (function
+            .walk([](Operation *operation) {
+              return sim::isSuspensionOp(operation) ? WalkResult::interrupt()
+                                                    : WalkResult::advance();
+            })
+            .wasInterrupted())
+      return;
     function.walk([&](sim::SimReturnOp exit) {
       // At an Active handoff the process is suspended inside its body and
       // waits for no signal (IEEE 1800-2023 4.5, 9.4.2).
