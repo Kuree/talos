@@ -22453,6 +22453,100 @@ TEST(Scheduler, WakeupCheckAcceptsForcedCopyOfAClock) {
   }
 }
 
+TEST(Scheduler, PeriodicBootstrapRecordsTheClockingEvent) {
+  // A runtime waiter keeps the first edge in the bootstrap. That edge must
+  // also reach the tracker installed in the initial slot (14.10, 14.11).
+  AOTTestState state;
+  auto plan = makeAOTPlan(state);
+  uint64_t ingress = 0;
+  const talos_rt_native_clock_kernel kernel{
+      1, TALOS_RT_WAIT_EDGE_POSEDGE, 0, 1, &ingress, 1, 0, nullptr};
+  const talos_rt_native_merged_fragment fragment{
+      1, 1, 0, 0, 3, TALOS_RT_MERGED_FRAGMENT_FALLBACK, nullptr};
+  const talos_rt_static_fanout_entry row{
+      1, 1, 1, TALOS_RT_WAIT_EDGE_POSEDGE, 3, TALOS_RT_FANOUT_RUNTIME,
+      0, 1, 0, 0};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+  plan.clock_kernels = &kernel;
+  plan.clock_kernel_count = 1;
+  plan.merged_fragments = &fragment;
+  plan.merged_fragment_count = 1;
+  plan.timeslot_coordinator = clockCoordinator;
+  clockCoordinatorIngress = &ingress;
+  clockCoordinatorWords = 1;
+  plan.fanout_entries = &row;
+  plan.fanout_entry_count = 1;
+  alignas(uint64_t) uint8_t value[8]{}, unknown[8]{};
+  plan.state_value = value;
+  plan.state_unknown = unknown;
+  plan.state_bit_count = 1;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  SchedulerFixture source(1), waiter(2);
+  source.descriptor.execution = &execution;
+  waiter.descriptor.execution = &execution;
+  source.descriptor.native_execute = [](talos_rt_process_instance_v1 *actor) {
+    auto handle = talos_rt_v1_native_state_static_handle(1);
+    for (auto edge : {TALOS_RT_WAIT_EDGE_POSEDGE, TALOS_RT_WAIT_EDGE_NEGEDGE})
+      EXPECT_EQ(talos_rt_v1_clocking_output_track(actor->context, handle, 1,
+                                                  edge),
+                TALOS_RT_OK);
+    schedulerWaitKind = TALOS_RT_SUSPEND_DELAY;
+    return schedulerExecute(actor);
+  };
+  waiter.descriptor.native_execute = [](talos_rt_process_instance_v1 *actor) {
+    schedulerWaitKind = TALOS_RT_SUSPEND_EDGE;
+    schedulerWaitHandle = talos_rt_v1_native_state_static_handle(1);
+    schedulerWaitEdge = TALOS_RT_WAIT_EDGE_POSEDGE;
+    schedulerWaitWidth = 1;
+    return schedulerExecute(actor);
+  };
+  for (uint32_t slot : {0u, 1u}) {
+    auto *instance = makeSchedulerInstance(slot ? waiter : source);
+    ASSERT_EQ(talos_rt_v1_scheduler_add_aot(context, instance, 0, slot, 0,
+                                            nullptr, nullptr, 0, nullptr, 0),
+              TALOS_RT_OK);
+  }
+  {
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    constexpr talos_rt_native_schedule_node nodes[] = {
+        {0, 0, UINT32_MAX}, {0, 1, UINT32_MAX},
+        {1, 0, UINT32_MAX}, {1, 1, UINT32_MAX}};
+    const talos_rt_native_periodic_clock_v2 clock{
+        0, 1, 1, 0, 0, schedulerWaitDelay, schedulerWaitDelay, nullptr, 0};
+    talos_rt_native_periodic_control_v1 control{};
+    uint64_t nextEdge = 0;
+    EXPECT_EQ(talos_rt_v2_scheduler_prepare_periodic_aot(
+                  context, nodes, std::size(nodes), &clock, 1, nullptr, 0,
+                  &nextEdge, &control),
+              TALOS_RT_OK);
+    EXPECT_EQ(nextEdge, 2 * schedulerWaitDelay);
+    EXPECT_TRUE(talos_rt_v1_clocking_output_current(
+        context, schedulerWaitHandle, 1, TALOS_RT_WAIT_EDGE_POSEDGE));
+    EXPECT_FALSE(talos_rt_v1_clocking_output_current(
+        context, schedulerWaitHandle, 1, TALOS_RT_WAIT_EDGE_NEGEDGE));
+    // The tracker survives handoff. Leave the next edge on the runtime
+    // calendar instead of preparing the same clock again (14.10).
+    ASSERT_EQ(talos_rt_v2_scheduler_handoff_periodic_aot(context, &clock, 1,
+                                                         &nextEdge),
+              TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v2_scheduler_prepare_periodic_aot(
+                  context, nodes, std::size(nodes), &clock, 1, nullptr, 0,
+                  &nextEdge, &control),
+              TALOS_RT_TIER_UNAVAILABLE);
+  }
+  clockCoordinatorIngress = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, WakeupCheckForgetsARejectedClockTable) {
   YieldTestDesign design(/*timeZero=*/false);
   ASSERT_EQ(design.status, TALOS_RT_OK);

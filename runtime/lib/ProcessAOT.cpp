@@ -2473,17 +2473,30 @@ static bool mayProjectReadClocks(
   return !scope.sourceClockPublishing;
 }
 
-// Whether a clocking block tracks the edges of a periodic clock or of a copy
-// of it, which only the runtime's publication of the clock records (IEEE
-// 1800-2023 14.10, 14.11, 14.16).
+// The root initializer installs these trackers for the life of the design.
+// Bind each changed bit to the trackers for its two possible edges once,
+// before the bootstrap takes any edges (IEEE 1800-2023 9.4.2, 14.10).
+struct PeriodicClockEvents {
+  std::vector<ClockOccurrenceSubscription *> rise, fall;
+
+  void record(talos_rt_context *context, bool rising) const {
+    for (auto *tracker : rising ? rise : fall)
+      tracker->recordClockingOutput(context->schedulerTime,
+                                    context->observedRegionEpoch);
+  }
+};
+
+// Stop at the first tracked bit on entry. For the first bootstrap edge,
+// collect all matches in the same order as the clocks and their copies.
 static bool tracksPeriodicClock(
     const talos_rt_context *context,
     const talos_rt_native_periodic_clock_v2 *clocks, uint32_t clockCount,
-    const talos_rt_native_periodic_alias_v1 *aliases, uint32_t aliasCount) {
+    const talos_rt_native_periodic_alias_v1 *aliases, uint32_t aliasCount,
+    std::vector<PeriodicClockEvents> *events = nullptr) {
   if (!context->clockOccurrences)
     return false;
-  for (const auto &[key, tracker] : context->clockOccurrences->clockingOutputs) {
-    (void)key;
+  for (const auto &entry : context->clockOccurrences->clockingOutputs) {
+    auto *tracker = entry.second;
     uint32_t staticID = 0;
     int64_t offset = 0;
     if (!tracker || !decodeNativeStatic(tracker->stableID, staticID, offset) ||
@@ -2495,16 +2508,33 @@ static bool tracksPeriodicClock(
     uint64_t begin = state->bitOffset + static_cast<uint64_t>(offset);
     uint64_t width = std::max<uint64_t>(tracker->bitWidth, 1);
     uint64_t end = width > UINT64_MAX - begin ? UINT64_MAX : begin + width;
+    auto bind = [&](size_t index) {
+      if (events->empty())
+        events->resize(size_t{clockCount} + aliasCount);
+      auto &event = (*events)[index];
+      if (signalEdgeMatches(tracker->edge,
+                            TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_POSEDGE))
+        event.rise.push_back(tracker);
+      if (signalEdgeMatches(tracker->edge,
+                            TALOS_RT_SIGNAL_CHANGE | TALOS_RT_SIGNAL_NEGEDGE))
+        event.fall.push_back(tracker);
+    };
     for (uint32_t index = 0; index != clockCount; ++index)
-      if (clocks[index].bit_offset >= begin && clocks[index].bit_offset < end)
-        return true;
+      if (clocks[index].bit_offset >= begin && clocks[index].bit_offset < end) {
+        if (!events)
+          return true;
+        bind(index);
+      }
     for (uint32_t index = 0; index != aliasCount; ++index)
       if (aliases[index].target_static_state == staticID &&
           aliases[index].target_bit_offset >= begin &&
-          aliases[index].target_bit_offset < end)
-        return true;
+          aliases[index].target_bit_offset < end) {
+        if (!events)
+          return true;
+        bind(size_t{clockCount} + index);
+      }
   }
-  return false;
+  return events && !events->empty();
 }
 
 static talos_rt_status preparePeriodicClock(
@@ -2519,6 +2549,8 @@ static talos_rt_status preparePeriodicClock(
       (aliasCount != 0 && !aliases) || !nextEdges || !outControl ||
       activeNativeAOTContext != context || lockedNativeAOTContext != context)
     return TALOS_RT_INVALID_ARGUMENT;
+  // Once a tracked clock returns to the runtime, leave it there. A waiter
+  // can hand it back on every cycle (14.11), before the loop takes an edge.
   if (tracksPeriodicClock(context, clocks, clockCount, aliases, aliasCount)) {
     if (context->signalDiagnosticsEnabled)
       std::fprintf(stderr, "talos-periodic-reject=clocking-tracker\n");
@@ -2942,16 +2974,23 @@ static talos_rt_status preparePeriodicClock(
       }
       return false;
     };
-    // A shared coordinator preserves runtime publications and drains their
-    // subscribers in every slot; persistent consumers no longer need to
-    // disappear during bootstrap (LRM 4.5, 9.4.2).
+    std::vector<PeriodicClockEvents> events;
+    bool firstEdge = true;
+    struct MissingActivation {
+      uint32_t node;
+      uint32_t actor;
+      uint32_t continuation;
+    };
+    std::vector<MissingActivation> activated;
     std::vector<size_t> hiddenClocks;
     while (!sharedCalendar) {
-      // The edges taken below publish no clock event. A process that waits
-      // for the clock only through a subscription can come back to its wait
-      // in any slot of the bootstrap, as after a task call that takes time
-      // (9.4.2, 13.3), so ask before each edge.
-      if (hasTier3PeriodicWork()) {
+      // A process waiting through a subscription can return to its wait
+      // in any slot, as after a task call that takes time (9.4.2, 13.3).
+      // These edges serve only fanout and trackers, so ask before each one.
+      // A procedural assign or force can hold a clock or its copy even with
+      // VPI off. Run the source processes while an override may mask the edge
+      // (IEEE 1800-2023 10.6.1, 10.6.2).
+      if (hasTier3PeriodicWork() || context->overridesActive()) {
         if (periodicBootstrapSteps++ == maxPeriodicBootstrapSteps) {
           if (context->signalDiagnosticsEnabled)
             std::fprintf(stderr, "talos-periodic-reject=tier3-bootstrap\n");
@@ -3041,12 +3080,14 @@ static talos_rt_status preparePeriodicClock(
       // that any scheduler runs.
       ++periodicBootstrapSteps;
 
-      struct MissingActivation {
-        uint32_t node;
-        uint32_t actor;
-        uint32_t continuation;
-      };
-      std::vector<MissingActivation> activated;
+      // The initial slot can install trackers after the entry check. Bind
+      // them only if the bootstrap actually takes an edge (14.10).
+      if (firstEdge) {
+        tracksPeriodicClock(context, clocks, clockCount, aliases, aliasCount,
+                            &events);
+        firstEdge = false;
+      }
+      activated.clear();
       for (uint32_t clockIndex = 0; clockIndex != clockCount; ++clockIndex) {
         const auto &clock = clocks[clockIndex];
         size_t clockProcessIndex =
@@ -3065,6 +3106,10 @@ static talos_rt_status preparePeriodicClock(
         if (unknown)
           unknown[clock.bit_offset / 8] &= static_cast<uint8_t>(~mask);
         markNativeRangeBitsUnlocked(context, clock.bit_offset, 1);
+        // Record the edge here and on each copy, before the slot drain can
+        // run a ##0, @(cb) or drive (IEEE 1800-2023 14.10, 14.11, 14.16).
+        if (!events.empty())
+          events[clockIndex].record(context, rising);
         uint64_t levelTime = rising ? clock.high_time : clock.low_time;
         if (levelTime > UINT64_MAX - clockProcess.wakeTime)
           return TALOS_RT_OUT_OF_RESOURCES;
@@ -3165,8 +3210,13 @@ static talos_rt_status preparePeriodicClock(
               unknown[bitOffset / 8] &= static_cast<uint8_t>(~aliasMask);
             markNativeRangeBitsUnlocked(context, bitOffset, 1);
           };
+          const uint64_t target = alias.target_bit_offset;
+          bool changed = !events.empty() && (byteBit(values, target) != rising ||
+                                             byteBit(unknown, target));
           writeKnownBit(alias.driver_bit_offset);
-          writeKnownBit(alias.target_bit_offset);
+          writeKnownBit(target);
+          if (changed)
+            events[size_t{clockCount} + aliasIndex].record(context, rising);
           for (uint64_t index = 0;
                index != context->nativeScheduleFanoutEntryCount; ++index) {
             const auto &entry = context->nativeScheduleFanoutEntries[index];
