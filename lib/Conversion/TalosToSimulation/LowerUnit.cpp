@@ -5136,6 +5136,13 @@ static bool selectsAssignedObject(Operation *op) {
              op;
 }
 
+Value UnitLowering::getContextStorage(uint64_t id, Type type) {
+  return sim::SimContextStorageOp::create(
+      builder, function.getLoc(),
+      sim::RefType::get(function.getContext(), type),
+      function.getBody().front().getArgument(0), id);
+}
+
 FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   // IEEE 1800-2023 9.2.2.2.1, 9.4.2.2: neither always_comb nor @* waits for a
   // handle that only selects the object that an assignment writes, but both do
@@ -7675,6 +7682,15 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
     for (Value target : targets)
       sim::SimReleaseOverrideOp::create(builder, location, target,
                                         builder.getBoolAttr(isAssign));
+    if (auto epochs = sim::get<sim::metadata::ReleaseEpochStorage>(op))
+      for (int64_t epoch : epochs.asArrayRef()) {
+        Value storage = getContextStorage(epoch, builder.getI64Type());
+        Value count = sim::SimRefLoadOp::create(builder, location,
+                                                builder.getI64Type(), storage);
+        Value one = arith::ConstantIntOp::create(builder, location, 1, 64);
+        Value next = arith::AddIOp::create(builder, location, count, one);
+        sim::SimRefStoreOp::create(builder, location, next, storage);
+      }
     return success();
   }
   if (auto block = dyn_cast<semantic::SVBlockStatementOp>(op)) {
@@ -9840,6 +9856,11 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     }
     sensitivity = std::move(watched);
   }
+  // IEEE 1800-2023 10.6.2: a release of the variable evaluates it again.
+  for (Operation *root : roots)
+    if (auto epochs = sim::get<sim::metadata::ReleaseEpochStorage>(root))
+      for (int64_t epoch : epochs.asArrayRef())
+        sensitivity.insert(getContextStorage(epoch, builder.getI64Type()));
   if (waitsForReports) {
     emitReportedReadsWait(sensitivity.getArrayRef(), loopHeader);
     return success();

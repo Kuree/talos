@@ -886,6 +886,89 @@ void DesignPreparation::buildDesignShell() {
         sim::set<sim::metadata::AssertionEpochStorage>(
             disable, builder.getI64IntegerAttr(epoch->second));
     });
+  // IEEE 1800-2023 10.6.2: the release of a variable that a continuous
+  // assignment drives evaluates the assignment again. That shows only if its
+  // value may change without an event, as that of a call may, such as $time.
+  // The release then advances an epoch for which the assignment waits.
+  auto addEpoch = [&](Operation *op, uint64_t epoch) {
+    SmallVector<int64_t> epochs;
+    if (auto earlier = sim::get<sim::metadata::ReleaseEpochStorage>(op))
+      llvm::append_range(epochs, earlier.asArrayRef());
+    if (!llvm::is_contained(epochs, static_cast<int64_t>(epoch)))
+      epochs.push_back(epoch);
+    sim::set<sim::metadata::ReleaseEpochStorage>(
+        op, builder.getDenseI64ArrayAttr(epochs));
+  };
+  auto forEachVariable = [&](Operation *target,
+                             llvm::function_ref<void(StringRef)> visit) {
+    target->walk([&](Operation *value) {
+      std::optional<StringRef> path;
+      if (auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(value))
+        path = named.getReferencedPath();
+      else if (auto named =
+                   dyn_cast<semantic::SVHierarchicalValueExpressionOp>(value))
+        path = named.getReferencedPath();
+      if (path)
+        visit(*path);
+    });
+  };
+  llvm::StringMap<SmallVector<Operation *>> releases;
+  semanticRoot.walk([&](semantic::SVProceduralDeassignStatementOp release) {
+    if (release.getIsRelease())
+      forEachVariable(release, [&](StringRef path) {
+        auto variable = descriptors.find(path);
+        if (variable != descriptors.end() &&
+            variable->second.kind == DescriptorInfo::Kind::Storage)
+          releases[path].push_back(release);
+      });
+  });
+  llvm::StringMap<uint64_t> releaseEpochs;
+  if (!releases.empty())
+    semanticRoot.walk([&](semantic::SVContinuousAssignSymbolOp driver) {
+      driver.walk([&](semantic::SVAssignmentExpressionOp assignment) {
+        SmallVector<Operation *> sides = getChildren(assignment);
+        if (invalid || assignment->getParentOp() != driver ||
+            sides.size() != 2 ||
+            !sides[1]
+                 ->walk([](semantic::SVCallExpressionOp) {
+                   return WalkResult::interrupt();
+                 })
+                 .wasInterrupted())
+          return;
+        forEachVariable(sides[0], [&](StringRef path) {
+          auto released = releases.find(path);
+          if (invalid || released == releases.end())
+            return;
+          auto [entry, inserted] = releaseEpochs.try_emplace(path, 0);
+          if (inserted) {
+            std::string name = (path + ".$release_epoch").str();
+            if (descriptors.count(name) || nextStorageId == UINT64_MAX) {
+              emitError(getSemanticLocation(driver))
+                  << "released variable has no unique epoch storage";
+              invalid = true;
+              return;
+            }
+            DescriptorInfo epoch{DescriptorInfo::Kind::Storage, nextStorageId++,
+                                 getScopeId(driver), i64,
+                                 sim::NetResolutionKind::Wire};
+            epoch.rootType = i64;
+            descriptors[name] = epoch;
+            entry->second = epoch.id;
+            sim::SimStorageDeclOp::create(
+                builder, getSemanticLocation(driver), epoch.id, epoch.scopeId,
+                i64, sim::Lifetime::Design, builder.getStringAttr(name),
+                builder.getStringAttr("__talos_release_epoch"),
+                schedule::ComputeObservabilityKindAttr{},
+                sim::VPITypeSemanticsAttr{});
+            for (Operation *release : released->second)
+              addEpoch(release, epoch.id);
+          }
+          addEpoch(assignment, entry->second);
+        });
+      });
+    });
+  if (invalid)
+    return abort();
   for (semantic::SVClassTypeOp classType : classSources)
     for (Operation *member : getChildren(classType)) {
       auto property = dyn_cast<semantic::SVClassPropertySymbolOp>(member);

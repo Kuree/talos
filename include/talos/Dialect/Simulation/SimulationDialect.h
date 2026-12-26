@@ -370,6 +370,8 @@ using DefaultAssertionFailure =
     TalosSimulationDialect::DefaultAssertionFailureAttrHelper;
 using AssertionEpochStorage =
     TalosSimulationDialect::AssertionEpochStorageAttrHelper;
+using ReleaseEpochStorage =
+    TalosSimulationDialect::ReleaseEpochStorageAttrHelper;
 using DeferredEpochStorage =
     TalosSimulationDialect::DeferredEpochStorageAttrHelper;
 using ImmediateViolationReport =

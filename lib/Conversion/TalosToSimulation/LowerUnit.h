@@ -1257,6 +1257,8 @@ private:
   /// value it selects from.
   bool maySelectOutsideValue(::mlir::Operation *expression);
   void recordSensitivity(::mlir::Value value);
+  /// The design storage `id` of the compiler, through the execution context.
+  ::mlir::Value getContextStorage(uint64_t id, ::mlir::Type type);
   /// Whether the variables a called subroutine's body reads join the implicit
   /// sensitivity being collected; `task` names a task callee.
   bool calleeBodyReadsAreSensitive(bool task);

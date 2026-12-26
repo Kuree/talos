@@ -304,6 +304,10 @@ def TalosSimulationDialect : Dialect {
     // deferred assertion flush point (IEEE 1800 16.4.2). On a deferred
     // assertion and on the enqueue of its pending report.
     "::mlir::IntegerAttr":$deferred_epoch_storage,
+    // On a release of variables and on a continuous assignment of one of them:
+    // the storage that the release advances to have the assignment evaluated
+    // again (IEEE 1800-2023 10.6.2).
+    "::mlir::DenseI64ArrayAttr":$release_epoch_storage,
     // On a block that a disable names and on that disable: the storage that
     // the disable advances to clear the pending procedural concurrent
     // assertions of the block (IEEE 1800-2023 16.14.6.4).
