@@ -1188,6 +1188,10 @@ talos_rt_v1_scheduler_publish_nba_commit(talos_rt_context *context,
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
 }
 
+static bool hasSharedCalendar(const talos_rt_native_schedule_plan *plan) {
+  return plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+}
+
 void talos_rt_context::indexGenericNBAEnqueue() {
   // A single queue can include delayed, clipped and part-select records.
   // Bound this conservative membership by the installed static layout.
@@ -1204,18 +1208,23 @@ void talos_rt_context::indexGenericNBAEnqueue() {
     genericPendingNBARoots.front() = UINT64_MAX;
 }
 
+/// Whether the order of all updates can become visible: a VPI client can begin
+/// to watch a variable, or a condition can see it. Without a context import, a
+/// client begins with a registration before the simulation runs.
+static bool mayNeedOrder(const talos_rt_context *context) {
+  const auto *plan = context->nativeSchedulePlan;
+  return (plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS) &&
+         (context->vpiApplicationsMayRun ||
+          (plan->flags & (TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS |
+                          TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS)));
+}
+
 /// Whether an assignment of the NBA region waits outside of the runtime's
-/// queue: with the bit of its variable, or in a queue of generated code.
-/// Only a plan whose variables a VPI client can begin to watch, or with a
-/// condition that can see the order, is asked: there no update may enter the
-/// queue meanwhile. Without a context import, a client begins with a
-/// registration before the simulation runs.
+/// queue: with the bit of its variable, or in a queue of generated code. Where
+/// the order can become visible, no update may enter the queue meanwhile.
 static bool hasOlderCaptures(const talos_rt_context *context) {
   const auto *plan = context->nativeSchedulePlan;
-  if (!(plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS) ||
-      (!context->vpiApplicationsMayRun &&
-       !(plan->flags & (TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS |
-                        TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS))))
+  if (!mayNeedOrder(context))
     return false;
   if (plan->nba_root_count && !plan->nba_dirty_roots)
     return true;
@@ -1281,9 +1290,23 @@ void clearOrderedNBAsUnlocked(talos_rt_context *context) {
 }
 
 void beginOrderedNBAsUnlocked(talos_rt_context *context) {
+  dropPastNBAOrderUnlocked(context);
   if (std::exchange(context->generatedNBAsOrdered, true))
     return;
   context->nbaOrderUsed = true;
+  context->nbaOrderTime = context->schedulerTime;
+  // A coordinator with a calendar of its own asks before its next commit, which
+  // then has nothing left to do (nbaCutAnswerUnlocked).
+  if (const auto *plan = context->nativeSchedulePlan;
+      plan && !hasSharedCalendar(plan) &&
+      (plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS) &&
+      !context->nativeScheduleDeoptimized) {
+    if (context->vpiNBACaptureTime != context->schedulerTime)
+      clearVPINBACaptureUnlocked(context);
+    context->vpiNBACapture |= kVPINBACaptureOrdered;
+    context->vpiNBACaptureTime = context->schedulerTime;
+    armCaptureYieldWordUnlocked(context);
+  }
   // Those which the runtime has queued before in this time step count too.
   for (const ScheduledNBA &update : context->scheduledNBAs)
     context->indexOrderedNBA(update);
@@ -4090,10 +4113,6 @@ talos_rt_v1_eval_nba_hand_over(talos_rt_context *context, EvalNBAQueue *queue,
   TALOS_RT_CATCH_ALL { return TALOS_RT_OUT_OF_MEMORY; }
 }
 
-static bool hasSharedCalendar(const talos_rt_native_schedule_plan *plan) {
-  return plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
-}
-
 /// Assignments of one variable that were merged: the bits of `written`, and
 /// before that those of `transient` with the opposite value, which a later
 /// assignment changed back (IEEE 1800-2023 9.4.2).
@@ -4303,11 +4322,18 @@ talos_rt_status takeOverGeneratedNBAsUnlocked(talos_rt_context *context) {
 talos_rt_status orderGeneratedNBAsUnlocked(talos_rt_context *context,
                                            bool watched) {
   const auto *plan = context->nativeSchedulePlan;
-  if (plan && hasSharedCalendar(plan) && !context->generatedNBAsOrdered) {
+  dropPastNBAOrderUnlocked(context);
+  if (plan && !context->generatedNBAsOrdered &&
+      (hasSharedCalendar(plan) ||
+       (plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS))) {
     // The generated commit precedes the queue, and a client may ask later in
     // this time step which update came first. So no update is queued while an
     // older one of generated code is outside of the queue. Without the order,
-    // every captured one is then younger than all in the queue.
+    // every captured one is then younger than all in the queue. A coordinator
+    // with a calendar of its own may pass its commit without asking, so a
+    // condition needs the order from the first update on.
+    watched |= !hasSharedCalendar(plan) &&
+               (plan->flags & TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS);
     if (!watched && !hasOlderCaptures(context))
       return TALOS_RT_OK;
     beginOrderedNBAsUnlocked(context);
@@ -4324,8 +4350,10 @@ talos_rt_status UpdateOrder::ask(talos_rt_context *context, uint32_t region,
   const auto *plan = context->nativeSchedulePlan;
   if (!order.immediate || !plan)
     return TALOS_RT_OK;
-  // Without a common calendar, only assignments of one variable need this.
+  // Without a common calendar, and where nobody can see the order, only
+  // assignments of one variable need this.
   if (!hasSharedCalendar(plan) && !context->generatedNBAsOrdered &&
+      !mayNeedOrder(context) &&
       (target == Target::Other || !plan->nba_hand_over))
     return TALOS_RT_OK;
   order.asked = true;

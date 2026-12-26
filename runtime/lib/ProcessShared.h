@@ -728,9 +728,8 @@ talos_rt_status materializeGeneratedNBAAccumulatorUnlocked(
 /// of them wakes runs before the last of them (IEEE 1800-2023 4.6(b), 10.4.2).
 talos_rt_status takeOverGeneratedNBAsUnlocked(talos_rt_context *context);
 /// Before the runtime queues an update: takes over what generated code has
-/// captured, unless no one can see the order of the two. A shared calendar
-/// commits both in one barrier, so only a VPI client or a condition that is
-/// tested at a change can.
+/// captured, unless no one can see the order of the two. Processes run after
+/// both, so only a VPI client or a condition that is tested at a change can.
 /// `watched`: the update is of a variable that a VPI client watches.
 talos_rt_status orderGeneratedNBAsUnlocked(talos_rt_context *context,
                                            bool watched = false);
@@ -759,6 +758,16 @@ inline bool nbaOrderVisibleUnlocked(const talos_rt_context *context) {
          (context->nativeSchedulePlan &&
           (context->nativeSchedulePlan->flags &
            TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS));
+}
+/// A generated clock loop goes on to its next time step by itself. An order
+/// that a time step without an NBA region of the runtime left behind ends
+/// there.
+inline void dropPastNBAOrderUnlocked(talos_rt_context *context) {
+  if (!context->generatedNBAsOrdered || context->nativeScheduleDeoptimized ||
+      context->nbaOrderTime == context->schedulerTime)
+    return;
+  endOrderedNBAsUnlocked(context);
+  clearOrderedNBAsUnlocked(context);
 }
 /// Before a commit of the NBA region: if the order is visible, what generated
 /// code has captured goes behind the updates that wait in the queue.

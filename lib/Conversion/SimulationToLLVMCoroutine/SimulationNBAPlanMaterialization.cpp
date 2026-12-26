@@ -67,8 +67,9 @@ materializeGeneratedNBAAccumulators(ModuleOp module,
         LLVM::LLVMArrayType::get(builder.getI64Type(), count), false,
         LLVM::Linkage::External, name, Attribute{}, 8);
   }
-  if (llvm::is_contained(plan.unchangedSafeRoots, true) ||
-      !plan.unchangedSiteWidths.empty()) {
+  if (words && (plan.generatedBesideOrderedQueue ||
+                llvm::is_contained(plan.unchangedSafeRoots, true) ||
+                !plan.unchangedSiteWidths.empty())) {
     Type type = LLVM::LLVMArrayType::get(builder.getI64Type(), words);
     builder.setInsertionPointToStart(module.getBody());
     auto global = LLVM::GlobalOp::create(builder, location, type, false,

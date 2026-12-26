@@ -15561,6 +15561,131 @@ TEST(Scheduler, AnUpdateIsNotQueuedBeforeAnOlderCapture) {
   }
 }
 
+// A coordinator with a calendar of its own commits what it has captured before
+// the queue of the runtime. If a client watches a variable, or a condition sees
+// the order, it asks before the commit, and the runtime takes the captures over
+// behind the updates that it has already. It does so too if a client began to
+// watch after the captures: the runtime's commit calls it before any process
+// runs. Otherwise the coordinator commits (IEEE 1800-2023 4.6(b), 10.4.2,
+// 38.36.1).
+TEST(Scheduler, ACoordinatorLeavesTheOrderToTheRuntime) {
+  static uint64_t slotValue, slotUnknown;
+  enum Client { None, Watched, WatchedLater, Condition };
+  for (Client client : {None, Watched, WatchedLater, Condition}) {
+    SCOPED_TRACE(client);
+    AOTTestState state;
+    int64_t offset = 0;
+    uint64_t scratch[4] = {};
+    uint32_t slotValid = 0;
+    const talos_rt_generated_nba_slot slot{&offset,    &slotValue, &slotUnknown,
+                                           &slotValid, scratch,    8};
+    const talos_rt_static_nba_root roots[] = {{17, 1, 8, nullptr, &slot, 1},
+                                              {18, 2, 8, nullptr, nullptr, 0}};
+    uint64_t valuePlane = 0, unknownPlane = 0;
+    auto *value = reinterpret_cast<uint8_t *>(&valuePlane);
+    auto *unknown = reinterpret_cast<uint8_t *>(&unknownPlane);
+    uint32_t specializationFast = 0, yield = TALOS_RT_RUNTIME_YIELD_COMMIT;
+    uint64_t dirty = 0, summary = 0, queued = 0;
+    talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE |
+                 TALOS_RT_NATIVE_SCHEDULE_STATIC_NBA |
+                 TALOS_RT_NATIVE_SCHEDULE_GUARDED_SPECIALIZATION;
+    if (client != None)
+      plan.flags |= TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS;
+    if (client == Condition)
+      plan.flags |= TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS;
+    plan.state_value = value;
+    plan.state_unknown = unknown;
+    plan.state_bit_count = 64;
+    plan.nba_roots = roots;
+    plan.nba_root_count = std::size(roots);
+    plan.nba_commit = aotCommitAllNBARoots;
+    plan.specialization_fast = &specializationFast;
+    plan.nba_dirty_roots = &dirty;
+    plan.nba_dirty_word_count = 1;
+    plan.nba_dirty_summary = &summary;
+    plan.nba_dirty_summary_word_count = 1;
+    plan.nba_queued_roots = &queued;
+
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 64;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, value, unknown, 64),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 8),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 8, 8),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+    // The plan never runs, so it is installed without a coordinator, and
+    // without the hook at which its loop drains the queue in each step.
+    plan.runtime_yield = &yield;
+    plan.flags |= TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS;
+    context->vpiApplicationsMayRun =
+        client == Watched || client == WatchedLater;
+    if (client == Watched) {
+      context->observedWriters = std::make_unique<NativeObservedWriters>();
+      context->observedWriters->rootUsers[2] = 1;
+      context->nbaOrderUsed = true;
+    }
+    auto cut = [&](uint32_t region) {
+      return talos_rt_v1_scheduler_runtime_work_pending(context, region);
+    };
+    // The coordinator runs with a word that passes every cut.
+    context->nativeScheduleCoordinatorRunning = true;
+    if (client != WatchedLater) {
+      const uint8_t next = 1, known = 0;
+      ASSERT_EQ(
+          talos_rt_v1_scheduler_nba(context, value, unknown, 64,
+                                    talos_rt_v1_native_state_static_handle(2),
+                                    8, 0, &next, &known),
+          TALOS_RT_OK);
+    }
+    const bool ordered = client == Watched || client == Condition;
+    EXPECT_EQ(context->generatedNBAsOrdered, ordered);
+    slotValue = 2;
+    slotValid = 1;
+    dirty = summary = 1;
+    if (client == WatchedLater) {
+      context->vpiNBACapture |= kVPINBACapturePending;
+      context->vpiNBACaptureTime = context->schedulerTime;
+      armCaptureYieldWordUnlocked(context);
+    }
+    EXPECT_EQ(yield, client == None ? uint32_t{TALOS_RT_RUNTIME_YIELD_COMMIT}
+                                    : uint32_t{TALOS_RT_RUNTIME_YIELD_ALLOWED});
+    if (client != None) {
+      // It passes them as before, and the runtime takes over at the last one.
+      EXPECT_EQ(cut(TALOS_RT_REGION_INACTIVE), 0u);
+      EXPECT_EQ(slotValid, 1u);
+      EXPECT_EQ(cut(TALOS_RT_REGION_OBSERVED), 0u);
+      EXPECT_EQ(slotValid, 0u);
+      EXPECT_EQ(dirty, 0u);
+      ASSERT_EQ(context->scheduledNBAs.size(), ordered ? 2u : 1u);
+      EXPECT_EQ(context->scheduledNBAs.back().bitOffset,
+                uint64_t(talos_rt_v1_native_state_static_handle(1)));
+      EXPECT_TRUE(context->postponedSlotHooks & kVPIWriterSlotHook);
+      // The loop goes on to the next time step, which needs no order yet: the
+      // coordinator commits.
+      context->scheduledNBAs.clear();
+      context->observedWriters.reset();
+      ++context->schedulerTime;
+      slotValid = 1;
+      dirty = summary = 1;
+      EXPECT_EQ(cut(TALOS_RT_REGION_OBSERVED), 0u);
+      EXPECT_EQ(slotValid, 1u);
+      EXPECT_FALSE(context->generatedNBAsOrdered);
+      EXPECT_EQ(yield, uint32_t{TALOS_RT_RUNTIME_YIELD_COMMIT});
+      EXPECT_EQ(context->vpiNBACapture, 0u);
+    }
+    context->nativeScheduleCoordinatorRunning = false;
+    plan.runtime_yield = nullptr;
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(Scheduler, GeneratedNBA256SnapshotPreservesReactiveCommitRegion) {
   AOTTestState state;
   talos_rt_generated_nba_accumulator_256 generated{};

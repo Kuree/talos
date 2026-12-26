@@ -4281,12 +4281,13 @@ struct talos_rt_context {
   // (TALOS_RT_RUNTIME_WORK_PUBLISH). kVPINBACaptureFirstCut: the next cut is
   // the first cut of a call the runtime would have passed as FIRST_CUT.
   uint8_t vpiNBACapture = 0;
-  // With a shared calendar the generated commit precedes the queue of the
-  // runtime. Set while the place of an update in that queue matters: a VPI
-  // client or a condition can see it (nbaOrderVisibleUnlocked), or the runtime
-  // runs the rest of the time step.
+  // The generated commit precedes the queue of the runtime. Set while the place
+  // of an update in that queue matters: a VPI client or a condition can see it
+  // (nbaOrderVisibleUnlocked), or the runtime runs the rest of the time step.
   // What generated code captures then goes through the queue too
   // (orderGeneratedNBAsUnlocked).
+  // The order belongs to the time step nbaOrderTime (dropPastNBAOrderUnlocked),
+  // or to the rest of the simulation if the plan was given up for good.
   bool generatedNBAsOrdered = false;
   // The queue has had the order of all assignments since the last call of
   // clearOrderedNBAsUnlocked, the order is visible, or the wake-up check has
@@ -4295,6 +4296,7 @@ struct talos_rt_context {
   bool nbaOrderUsed = false;
   // takeOverGeneratedNBAsUnlocked is running.
   bool takingOverGeneratedNBAs = false;
+  uint64_t nbaOrderTime = 0;
   uint64_t vpiNBACaptureTime = 0;
   // Whether a static root belongs to a root of that capture. Set by VPI when
   // it arms one, so the scheduler links no VPI code for it.
@@ -6370,6 +6372,10 @@ inline constexpr uint8_t kVPINBACaptureHolding = 4;
 // (COMMIT): the runtime answers its cuts as COMMIT would pass them, only
 // selecting the publishing barrier at its NBA cut.
 inline constexpr uint8_t kVPINBACaptureNoYield = 8;
+// The queue of the runtime has the order of all assignments of this round
+// (generatedNBAsOrdered), so that at its NBA cut the coordinator leaves what it
+// has captured since to the runtime (IEEE 1800-2023 4.6(b), 10.4.2).
+inline constexpr uint8_t kVPINBACaptureOrdered = 16;
 // Arms the publishing barrier for a coordinator call that runs now: a live
 // yield word that would pass the NBA cut without asking (COMMIT, FIRST_CUT)
 // becomes ALLOWED with the flag that passes the cuts it would have passed.

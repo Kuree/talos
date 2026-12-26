@@ -2923,22 +2923,24 @@ vpiHandoffPendingUnlocked(talos_rt_context *context) {
           !context->vpiTimeCallbackActive && !context->schedulerRunningFinals);
 }
 
-/// talos_rt_v1_scheduler_runtime_work_pending while a root first watched
-/// mid-slot may still have unpublished staged NBA updates
-/// (talos_rt_context::vpiNBACapture). With no runtime work below the NBA cut,
-/// the coordinator commits through its publishing barrier. A cut the call's
-/// word would have passed (armCaptureYieldWordUnlocked: every cut of a COMMIT
-/// call, the first of a FIRST_CUT call) passes the same way, without the
-/// query's over-report.
-[[gnu::cold]] static uint32_t
-nbaCaptureCutAnswerUnlocked(talos_rt_context *context, uint32_t region,
-                            bool work) {
+/// talos_rt_v1_scheduler_runtime_work_pending while the order of the updates is
+/// visible, or while a root first watched mid-slot may still have unpublished
+/// staged NBA updates (talos_rt_context::vpiNBACapture). With no runtime work
+/// below the NBA cut, the runtime takes over what is staged if it has updates
+/// of this round itself or a client can watch such a root. Otherwise the
+/// coordinator commits, through its publishing barrier if there is such a root.
+/// No application runs between this answer and the commit: one that begins to
+/// watch does so before the cut, or in a callback of the runtime's commit. A
+/// cut the call's word would have passed (armCaptureYieldWordUnlocked: every
+/// cut of a COMMIT call, the first of a FIRST_CUT call) passes the same way,
+/// without the query's over-report.
+[[gnu::cold]] static uint32_t nbaCutAnswerUnlocked(talos_rt_context *context,
+                                                   uint32_t region, bool work) {
   const bool noYield = context->vpiNBACapture & kVPINBACaptureNoYield;
-  if (context->vpiNBACaptureTime != context->schedulerTime) {
-    // The staging of an earlier slot has committed.
+  // The staging of an earlier slot has committed.
+  if (context->vpiNBACapture &&
+      context->vpiNBACaptureTime != context->schedulerTime)
     clearVPINBACaptureUnlocked(context);
-    return work && !noYield ? 1 : 0;
-  }
   if (noYield) {
     work = false;
   } else if (context->vpiNBACapture & kVPINBACaptureFirstCut) {
@@ -2948,6 +2950,32 @@ nbaCaptureCutAnswerUnlocked(talos_rt_context *context, uint32_t region,
   if (work)
     return 1;
   if (region != TALOS_RT_REGION_OBSERVED)
+    return 0;
+  const auto *plan = context->nativeSchedulePlan;
+  const bool pending = context->vpiNBACapture & kVPINBACapturePending;
+  dropPastNBAOrderUnlocked(context);
+  // The end of the step in a generated clock loop drains the queue of the
+  // runtime if it has hooks there.
+  const bool drains =
+      !noYield || context->nativeScheduleSingleStep ||
+      (plan && (plan->flags & TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS));
+  if (plan && drains && (context->nbaOrderUsed || pending)) {
+    // The commit of the runtime calls the clients of each update before any
+    // process runs (38.36.1), also those that began to watch after the staging.
+    if (pending && (plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS))
+      beginOrderedNBAsUnlocked(context);
+    else
+      orderWatchedCommitUnlocked(context);
+    if (context->generatedNBAsOrdered) {
+      const talos_rt_status status = takeOverGeneratedNBAsUnlocked(context);
+      if (status != TALOS_RT_OK)
+        context->schedulerStatus = status;
+      if (noYield)
+        context->postponedSlotHooks |= kVPIWriterSlotHook;
+      return status == TALOS_RT_OK ? 0 : 1;
+    }
+  }
+  if (!pending)
     return 0;
   snapshotNBAWaitRootsUnlocked(context);
   return TALOS_RT_RUNTIME_WORK_PUBLISH;
@@ -2974,8 +3002,10 @@ talos_rt_v1_scheduler_runtime_work_pending(talos_rt_context *context,
       nextDueNBABarrierRegionUnlocked(context, /*includeGenerated=*/false) <
           region ||
       (region > TALOS_RT_REGION_NBA && vpiPreNBASyncDueUnlocked(context));
-  if (context->vpiNBACapture & kVPINBACapturePending) [[unlikely]]
-    return nbaCaptureCutAnswerUnlocked(context, region, work);
+  if ((context->vpiNBACapture &
+       (kVPINBACapturePending | kVPINBACaptureOrdered)) ||
+      context->nbaOrderUsed) [[unlikely]]
+    return nbaCutAnswerUnlocked(context, region, work);
   return work ? 1 : 0;
 }
 
@@ -5780,24 +5810,30 @@ callNativeCoordinatorUnlocked(talos_rt_context *context,
 /// The yield word of a coordinator call: COMMIT for a single step, which
 /// passes every cut, FIRST_CUT for a call that passes its first cut, and
 /// ALLOWED otherwise. While a publishing NBA commit is pending
-/// (talos_rt_context::vpiNBACapture) the coordinator asks at every cut, and
-/// the runtime passes the cuts the word would have passed there
-/// (armCaptureYieldWordUnlocked).
+/// (talos_rt_context::vpiNBACapture) or the order of the updates is visible,
+/// the coordinator asks at every cut, and the runtime passes the cuts the word
+/// would have passed there (armCaptureYieldWordUnlocked).
 static uint32_t coordinatorYieldWordUnlocked(talos_rt_context *context,
                                              bool firstCut) {
   const uint32_t word = context->nativeScheduleSingleStep
                       ? TALOS_RT_RUNTIME_YIELD_COMMIT
                   : firstCut ? TALOS_RT_RUNTIME_YIELD_FIRST_CUT
                              : TALOS_RT_RUNTIME_YIELD_ALLOWED;
-  if (!context->vpiNBACapture) [[likely]]
+  if (!context->vpiNBACapture && !context->nbaOrderUsed) [[likely]]
     return word;
+  dropPastNBAOrderUnlocked(context);
   // The flags describe the call that sets them.
   context->vpiNBACapture &=
       ~(kVPINBACaptureFirstCut | kVPINBACaptureNoYield);
-  if (!(context->vpiNBACapture & kVPINBACapturePending) ||
-      context->vpiNBACaptureTime != context->schedulerTime ||
+  const bool pending = (context->vpiNBACapture & kVPINBACapturePending) &&
+                       context->vpiNBACaptureTime == context->schedulerTime;
+  if ((!pending && !context->nbaOrderUsed) ||
       word == TALOS_RT_RUNTIME_YIELD_ALLOWED)
     return word;
+  if (context->vpiNBACaptureTime != context->schedulerTime) {
+    clearVPINBACaptureUnlocked(context);
+    context->vpiNBACaptureTime = context->schedulerTime;
+  }
   context->vpiNBACapture |= word == TALOS_RT_RUNTIME_YIELD_FIRST_CUT
                                 ? kVPINBACaptureFirstCut
                                 : kVPINBACaptureNoYield;

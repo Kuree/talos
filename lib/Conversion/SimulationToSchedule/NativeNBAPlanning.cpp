@@ -844,10 +844,9 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
       !design || !design.getComputeGraphAttr() ||
       design.getComputeGraphAttr().getVpi() != schedule::ComputeVPIMode::Off;
   plan.orderSeenByConditions =
-      sharedCalendar && analysis::NBAConditionAnalysis(design).maySeeOrder();
-  plan.generatedBesideOrderedQueue =
-      sharedCalendar && (vpi || plan.orderSeenByConditions);
-  plan.contextImports = sharedCalendar && vpi &&
+      analysis::NBAConditionAnalysis(design).maySeeOrder();
+  plan.generatedBesideOrderedQueue = vpi || plan.orderSeenByConditions;
+  plan.contextImports = vpi &&
                         module
                             .walk([](sim::SimDPICallOp call) {
                               return call.getIsContext()
