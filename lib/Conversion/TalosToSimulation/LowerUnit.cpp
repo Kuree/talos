@@ -831,13 +831,16 @@ std::optional<Value> UnitLowering::findClockingOccurrence(
     if (predecessors.empty())
       return false;
     for (Block *predecessor : predecessors) {
-      // Resuming from a suspension other than a recorded occurrence, such as
-      // a join or a task call, may be in a later time step or
-      // region. Only a control boundary continues without yielding.
+      // Only entry to a control boundary's body is immediate. A disable
+      // resumes at its exit (IEEE 1800-2023 9.6.2), possibly in a later
+      // time step, just as a join or a task call may resume later.
       Operation *terminator = predecessor->getTerminator();
-      if ((terminator && sim::isSuspensionOp(terminator) &&
-           !isa<sim::SimControlBoundaryOp>(terminator)) ||
-          !reachesOccurrence(predecessor))
+      if (terminator && sim::isSuspensionOp(terminator)) {
+        auto boundary = dyn_cast<sim::SimControlBoundaryOp>(terminator);
+        if (!boundary || candidate != boundary.getBody())
+          return false;
+      }
+      if (!reachesOccurrence(predecessor))
         return false;
     }
     visits[candidate] = Visit::Done;
