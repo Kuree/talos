@@ -12,7 +12,7 @@
 // prepare_eval_nba, so its plan has no yield word, and it reaches captured
 // assignments through the tables of the plan, so that it has no function that
 // hands them over, or that completes them, and leaves none out by its value (the
-// last four fields are null).
+// four fields before the watched ranges are null).
 // NOYIELD-NOT: @__talos_eval_runtime_yield_v1
 // NOYIELD-LABEL: llvm.mlir.global internal constant @__talos_aot_schedule_plan_v1()
 // NOYIELD: llvm.insertvalue %{{.+}}, %{{.+}}[40]
@@ -24,7 +24,11 @@
 // NOYIELD-NEXT: %[[NEARLY:.+]] = llvm.insertvalue %[[NO_COMPLETE]], %[[MOST]][43]
 // NOYIELD-NEXT: %[[NO_QUEUED:.+]] = llvm.mlir.zero : !llvm.ptr
 // NOYIELD-NEXT: %[[WHOLE:.+]] = llvm.insertvalue %[[NO_QUEUED]], %[[NEARLY]][44]
-// NOYIELD-NEXT: llvm.return %[[WHOLE]]
+// NOYIELD-NEXT: %[[RANGES:.+]] = llvm.mlir.addressof @__talos_aot_watched_ranges_v1
+// NOYIELD-NEXT: %[[TABLE:.+]] = llvm.insertvalue %[[RANGES]], %[[WHOLE]][45]
+// NOYIELD-NEXT: %[[COUNT:.+]] = llvm.mlir.constant
+// NOYIELD-NEXT: %[[FULL:.+]] = llvm.insertvalue %[[COUNT]], %[[TABLE]][46]
+// NOYIELD-NEXT: llvm.return %[[FULL]]
 // NOYIELD-NOT: @__talos_eval_runtime_yield_v1
 
 module attributes {

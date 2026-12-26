@@ -174,6 +174,20 @@ void releasePassedReferences(talos_rt_context *context,
 // Native state planes and dirty-root tracking (ProcessNativeState.cpp)
 //===----------------------------------------------------------------------===//
 
+/// Whether the plan's watched_ranges are sorted, disjoint and inside of their
+/// states.
+bool watchedRangesFit(const talos_rt_context *context,
+                      const talos_rt_native_schedule_plan *plan);
+/// Whether generated code of the installed plan reports every event that ends
+/// this wait of a design task: the wait names no variable, or it is a plain
+/// change or edge wait of which each entry lies inside a row of the plan's
+/// watched_ranges for the same event (IEEE 1800-2023 9.4.2). `record` is the
+/// resolved record, so a reference counts as the variable that it leads to. A
+/// wait with a condition, for a computed value, for managed or automatic
+/// storage or of an unknown kind is not proven.
+bool designWaitProven(const talos_rt_context *context,
+                      talos_rt_suspend_kind kind,
+                      const talos_rt_wait_record_v1 *record);
 const NativeStaticState *findNativeStaticState(const talos_rt_context *context,
                                                uint32_t id);
 // These leaf accesses also serve bytecode publication and NBA boundaries.

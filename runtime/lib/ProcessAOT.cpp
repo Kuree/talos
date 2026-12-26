@@ -59,6 +59,95 @@ static uint32_t fanoutRoute(const talos_rt_static_fanout_entry &entry) {
 // Plan readiness: dirty static roots, actor readiness, and the deadline heap
 //===------------------------------------------------------------------===//
 
+static auto watchedRangeKey(const talos_rt_watched_range &range) {
+  return std::tuple(range.static_state, range.edge, range.low_bit);
+}
+
+bool watchedRangesFit(const talos_rt_context *context,
+                      const talos_rt_native_schedule_plan *plan) {
+  for (uint64_t at = 0; at != plan->watched_range_count; ++at) {
+    const talos_rt_watched_range &range = plan->watched_ranges[at];
+    const NativeStaticState *state =
+        findNativeStaticState(context, range.static_state);
+    if (!state || range.edge > TALOS_RT_WAIT_EDGE_BOTH ||
+        range.bit_width == 0 || range.low_bit >= state->bitWidth ||
+        range.bit_width > state->bitWidth - range.low_bit)
+      return false;
+    if (at == 0)
+      continue;
+    const talos_rt_watched_range &last = plan->watched_ranges[at - 1];
+    if (watchedRangeKey(last) >= watchedRangeKey(range) ||
+        (last.static_state == range.static_state && last.edge == range.edge &&
+         last.low_bit + last.bit_width > range.low_bit))
+      return false;
+  }
+  return true;
+}
+
+static bool watchedRangeCovers(const talos_rt_context *context,
+                               const talos_rt_wait_entry_v1 &entry) {
+  const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
+  talos_rt_stable_handle_v1 handle;
+  if (!plan || !plan->watched_range_count ||
+      entry.edge > TALOS_RT_WAIT_EDGE_BOTH ||
+      entry.reserved == TALOS_RT_WAIT_WIDTH_MANAGED ||
+      !talos_rt_stable_handle_decode(entry.stable_id, &handle) ||
+      handle.kind != TALOS_RT_STABLE_HANDLE_STATIC || handle.offset < 0)
+    return false;
+  const uint64_t low = static_cast<uint64_t>(handle.offset);
+  const NativeStaticState *state = findNativeStaticState(context, handle.id);
+  if (!state || low >= state->bitWidth ||
+      entry.reserved > state->bitWidth - low)
+    return false;
+  // An edge of a vector is an edge of its least significant bit (9.4.2).
+  const uint64_t width =
+      entry.edge == TALOS_RT_WAIT_EDGE_CHANGE ? entry.reserved : 1;
+  const talos_rt_watched_range *begin = plan->watched_ranges;
+  const talos_rt_watched_range *range =
+      std::upper_bound(begin, begin + plan->watched_range_count,
+                       std::tuple(handle.id, entry.edge, low),
+                       [](const auto &key, const talos_rt_watched_range &row) {
+                         return key < watchedRangeKey(row);
+                       });
+  if (range == begin)
+    return false;
+  --range;
+  return range->static_state == handle.id && range->edge == entry.edge &&
+         low - range->low_bit < range->bit_width &&
+         width <= range->bit_width - (low - range->low_bit);
+}
+
+bool designWaitProven(const talos_rt_context *context,
+                      talos_rt_suspend_kind kind,
+                      const talos_rt_wait_record_v1 *record) {
+  switch (kind) {
+  case TALOS_RT_SUSPEND_NONE:
+  case TALOS_RT_SUSPEND_DELAY:
+  case TALOS_RT_SUSPEND_EVENT:
+  case TALOS_RT_SUSPEND_AWAIT:
+  case TALOS_RT_SUSPEND_JOIN:
+  case TALOS_RT_SUSPEND_FOREVER:
+  case TALOS_RT_SUSPEND_CHILDREN:
+  case TALOS_RT_SUSPEND_MAILBOX:
+  case TALOS_RT_SUSPEND_SEMAPHORE:
+  case TALOS_RT_SUSPEND_EVENT_ORDER:
+    return true;
+  case TALOS_RT_SUSPEND_CHANGE:
+  case TALOS_RT_SUSPEND_EDGE:
+    break;
+  default:
+    return false;
+  }
+  if (!record || record->count == 0 ||
+      (record->flags & ~kPlainSignalWaitFlags) != 0)
+    return false;
+  const talos_rt_wait_entry_v1 *entries = waitEntries(record);
+  return std::all_of(entries, entries + record->count,
+                     [&](const talos_rt_wait_entry_v1 &entry) {
+                       return watchedRangeCovers(context, entry);
+                     });
+}
+
 bool nativeStaticSpecializationEnvironmentClean(
     const talos_rt_context *context) {
   if (!context || !context->scheduledDesignTasks.empty() ||

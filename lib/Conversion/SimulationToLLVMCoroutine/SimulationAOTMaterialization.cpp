@@ -846,8 +846,18 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
                       .getResult()
                 : LLVM::ZeroOp::create(initializerBuilder, location, pointer)
                       .getResult();
-        return insertValue(initializerBuilder, location, value, queued,
-                           NativeSchedulePlanField::NBAQueuedRoots);
+        value = insertValue(initializerBuilder, location, value, queued,
+                            NativeSchedulePlanField::NBAQueuedRoots);
+        if (staticFanoutPlan.watchedRanges.empty())
+          return value;
+        Value ranges = LLVM::AddressOfOp::create(initializerBuilder, location,
+                                                 pointer, watchedRangesName);
+        value = insertValue(initializerBuilder, location, value, ranges,
+                            NativeSchedulePlanField::WatchedRanges);
+        Value count = llvmConstant(initializerBuilder, location, i64,
+                                   staticFanoutPlan.watchedRanges.size());
+        return insertValue(initializerBuilder, location, value, count,
+                           NativeSchedulePlanField::WatchedRangeCount);
       });
   declareNativeRuntimes(module,
                         {NativeRuntimeEntry::SchedulerSnapshotAot,

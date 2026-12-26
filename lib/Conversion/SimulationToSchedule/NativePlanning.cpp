@@ -962,7 +962,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     if (tracked)
       plan.clockingEventStates.insert({decoded.id, *tracked});
     else
-      plan.runtimeWatches[decoded.id].push_back({fact.low, width, false});
+      plan.runtimeWatches[decoded.id].push_back(
+          {fact.low, width, TALOS_RT_WAIT_EDGE_NONE});
     return true;
   };
   // Binds the shared variables that the wait at the end of `block` reads while
@@ -1167,11 +1168,15 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         // periodic writers publish at the original point in the slot.
         plan.runtimeTransitionStates.insert(decoded.id);
         using Trigger = schedule::ComputeTriggerKind;
-        bool edge = effect.getTrigger() == Trigger::Posedge ||
-                    effect.getTrigger() == Trigger::Negedge ||
-                    effect.getTrigger() == Trigger::Both;
+        const uint32_t event =
+            effect.getTrigger() == Trigger::Posedge ? TALOS_RT_WAIT_EDGE_POSEDGE
+            : effect.getTrigger() == Trigger::Negedge
+                ? TALOS_RT_WAIT_EDGE_NEGEDGE
+            : effect.getTrigger() == Trigger::Both ? TALOS_RT_WAIT_EDGE_BOTH
+                                                   : TALOS_RT_WAIT_EDGE_CHANGE;
+        const bool edge = event != TALOS_RT_WAIT_EDGE_CHANGE;
         plan.runtimeWatches[decoded.id].push_back(
-            {effect.getLow(), edge ? 1 : effect.getWidth(), edge});
+            {effect.getLow(), edge ? 1 : effect.getWidth(), event});
       }
       // A source-ordered Active handoff keeps its canonical frame and rank.
       // The Watch ranges cover every operand of a fixed change wait. The

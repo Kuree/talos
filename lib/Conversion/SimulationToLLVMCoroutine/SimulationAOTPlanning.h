@@ -52,6 +52,10 @@ namespace talos::detail {
 struct NativeStateLayout;
 struct NativeRankedEvalNode;
 
+/// The plan's watched_ranges.
+inline constexpr llvm::StringLiteral watchedRangesName =
+    "__talos_aot_watched_ranges_v1";
+
 struct NativeStaticFanoutPlan {
   llvm::SmallVector<talos_rt_static_fanout_entry> entries;
   llvm::DenseMap<std::pair<uint32_t, uint32_t>, llvm::SmallVector<uint32_t>>
@@ -61,7 +65,13 @@ struct NativeStaticFanoutPlan {
   // state-local ranges of subscriptions with no static fanout row.
   struct Watch {
     uint64_t low, width;
-    bool edge;
+    // The event for which a process waits. None (TALOS_RT_WAIT_EDGE_NONE) if
+    // the runtime only reads the range when another event happens.
+    uint32_t event;
+    bool isEdge() const {
+      return event != TALOS_RT_WAIT_EDGE_CHANGE &&
+             event != TALOS_RT_WAIT_EDGE_NONE;
+    }
   };
   llvm::DenseMap<uint32_t, llvm::SmallVector<Watch, 1>> runtimeWatches;
   // Members of runtimeTransitionStates whose only runtime observers are
@@ -70,6 +80,8 @@ struct NativeStaticFanoutPlan {
   // Members of runtimeTransitionStates that are the clock of a clocking event
   // which the runtime tracks, each with the place of one such event.
   llvm::MapVector<uint32_t, mlir::Location> clockingEventStates;
+  // The table of the same name in the installed plan.
+  llvm::SmallVector<talos_rt_watched_range> watchedRanges;
   bool exact = false;
 };
 

@@ -15301,6 +15301,139 @@ TEST(Scheduler, GuardedNBAClaimAfterDeoptimizationIsQueuedInOrder) {
 // place in that queue, the storage goes through it too. A bit that one
 // assignment changed and a later one changed back is a change of its own (IEEE
 // 1800-2023 4.6(b), 9.4.2, 10.4.2).
+TEST(Scheduler, ADesignWaitIsProvenByRowsForTheSameEvent) {
+  // Generated code merges the changes of a register that nobody watches, and
+  // keeps for each watched range only what its events need (IEEE 1800-2023
+  // 9.4.2). So a wait counts as served only inside a row for its own event.
+  struct Record {
+    talos_rt_wait_record_v1 header;
+    talos_rt_wait_entry_v1 entries[2];
+  };
+  constexpr uint32_t change = TALOS_RT_WAIT_EDGE_CHANGE,
+                     posedge = TALOS_RT_WAIT_EDGE_POSEDGE,
+                     negedge = TALOS_RT_WAIT_EDGE_NEGEDGE,
+                     both = TALOS_RT_WAIT_EDGE_BOTH;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  context->nativeStaticStates[1] = {0, 8};
+  context->nativeStaticStates[2] = {64, 130};
+  talos_rt_watched_range rows[] = {{1, change, 0, 4},   {1, change, 6, 2},
+                                   {1, posedge, 0, 1},  {1, both, 3, 1},
+                                   {2, change, 0, 130}, {2, negedge, 129, 1}};
+  AOTTestState state;
+  talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+  plan.watched_ranges = rows;
+  plan.watched_range_count = std::size(rows);
+  EXPECT_TRUE(watchedRangesFit(context, &plan));
+
+  auto entry = [](uint32_t id, int64_t offset, uint32_t edge, uint32_t width) {
+    return talos_rt_wait_entry_v1{
+        talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, id,
+                                      offset),
+        edge, width};
+  };
+  auto proven = [&](talos_rt_suspend_kind kind,
+                    std::initializer_list<talos_rt_wait_entry_v1> entries,
+                    uint32_t flags = 0) {
+    Record record{};
+    record.header.version = TALOS_RT_VERSION;
+    record.header.kind = kind;
+    record.header.flags = flags;
+    record.header.count = static_cast<uint32_t>(entries.size());
+    std::copy(entries.begin(), entries.end(), record.entries);
+    return designWaitProven(context, kind, &record.header);
+  };
+  // Without a plan nothing about a variable is known.
+  EXPECT_FALSE(proven(TALOS_RT_SUSPEND_CHANGE, {entry(1, 0, change, 4)}));
+  context->nativeSchedulePlan = &plan;
+
+  for (auto kind :
+       {TALOS_RT_SUSPEND_NONE, TALOS_RT_SUSPEND_DELAY, TALOS_RT_SUSPEND_EVENT,
+        TALOS_RT_SUSPEND_AWAIT, TALOS_RT_SUSPEND_JOIN, TALOS_RT_SUSPEND_FOREVER,
+        TALOS_RT_SUSPEND_CHILDREN, TALOS_RT_SUSPEND_MAILBOX,
+        TALOS_RT_SUSPEND_SEMAPHORE, TALOS_RT_SUSPEND_EVENT_ORDER})
+    EXPECT_TRUE(designWaitProven(context, kind, nullptr)) << kind;
+  for (uint32_t kind : {uint32_t(TALOS_RT_SUSPEND_OBSERVER),
+                        uint32_t(TALOS_RT_SUSPEND_FRONTIER), uint32_t(99)})
+    EXPECT_FALSE(designWaitProven(context, kind, nullptr)) << kind;
+
+  struct Case {
+    bool expected;
+    talos_rt_wait_entry_v1 entry;
+  } cases[] = {
+      {true, entry(1, 0, change, 4)},
+      {true, entry(1, 1, change, 2)},
+      {true, entry(1, 6, change, 2)},
+      {true, entry(2, 0, change, 130)},
+      // A gap, a part of a row, and a range beyond the variable.
+      {false, entry(1, 0, change, 8)},
+      {false, entry(1, 3, change, 2)},
+      {false, entry(1, 4, change, 1)},
+      {false, entry(1, 7, change, 2)},
+      {false, entry(2, 129, change, 2)},
+      {false, entry(1, 8, change, 1)},
+      {false, entry(1, -1, change, 2)},
+      {false, entry(3, 0, change, 1)},
+      // An edge is one of the least significant bit.
+      {true, entry(1, 0, posedge, 1)},
+      {true, entry(1, 0, posedge, 8)},
+      {false, entry(1, 0, posedge, 9)},
+      {false, entry(1, 1, posedge, 1)},
+      {true, entry(2, 129, negedge, 1)},
+      // Another event of the same bit proves nothing.
+      {false, entry(1, 0, negedge, 1)},
+      {false, entry(1, 0, both, 1)},
+      {true, entry(1, 3, both, 1)},
+      {false, entry(1, 3, posedge, 1)},
+      {false, entry(1, 6, posedge, 1)},
+      {false, entry(1, 0, TALOS_RT_WAIT_EDGE_NONE, 1)},
+      {false, entry(1, 0, TALOS_RT_WAIT_EDGE_TRANSITION_MASK | 1, 1)},
+      // Managed storage, no storage, and other kinds of handle.
+      {false, entry(1, 0, change, TALOS_RT_WAIT_WIDTH_MANAGED)},
+      {false, {UINT64_MAX, change, 1}},
+      {false,
+       {talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0),
+        change, 1}},
+      {false,
+       {talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_AUTOMATIC, 1, 0),
+        change, 1}},
+  };
+  for (const Case &test : cases) {
+    SCOPED_TRACE(&test - cases);
+    auto kind = test.entry.edge == change ? TALOS_RT_SUSPEND_CHANGE
+                                          : TALOS_RT_SUSPEND_EDGE;
+    EXPECT_EQ(proven(kind, {test.entry}), test.expected);
+    // Every entry has to be served.
+    EXPECT_EQ(
+        proven(TALOS_RT_SUSPEND_EDGE, {entry(1, 0, posedge, 1), test.entry}),
+        test.expected);
+  }
+  const auto good = entry(1, 0, posedge, 1);
+  EXPECT_TRUE(proven(TALOS_RT_SUSPEND_EDGE, {good},
+                     TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF));
+  EXPECT_TRUE(proven(TALOS_RT_SUSPEND_EDGE, {good}, TALOS_RT_WAIT_CONDITION));
+  for (uint32_t flag : {TALOS_RT_WAIT_EDGE_IFF, TALOS_RT_WAIT_CLOCK_OCCURRENCE,
+                        TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES})
+    EXPECT_FALSE(proven(TALOS_RT_SUSPEND_EDGE, {good}, flag)) << flag;
+  EXPECT_FALSE(proven(TALOS_RT_SUSPEND_EDGE, {}));
+
+  // The table is sorted, without overlaps, and inside of its variables.
+  auto fits = [&](std::vector<talos_rt_watched_range> ranges) {
+    talos_rt_native_schedule_plan other = plan;
+    other.watched_ranges = ranges.data();
+    other.watched_range_count = ranges.size();
+    return watchedRangesFit(context, &other);
+  };
+  EXPECT_FALSE(fits({{1, change, 4, 1}, {1, change, 0, 1}}));
+  EXPECT_FALSE(fits({{1, change, 0, 4}, {1, change, 3, 2}}));
+  EXPECT_FALSE(fits({{1, change, 0, 9}}));
+  EXPECT_FALSE(fits({{1, change, 0, 0}}));
+  EXPECT_FALSE(fits({{1, TALOS_RT_WAIT_EDGE_NONE, 0, 1}}));
+  EXPECT_FALSE(fits({{3, change, 0, 1}}));
+  context->nativeSchedulePlan = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, SharedCalendarQueuesGeneratedStorageOnDemand) {
   AOTTestState state;
   int64_t offset = 4, zero = 0;

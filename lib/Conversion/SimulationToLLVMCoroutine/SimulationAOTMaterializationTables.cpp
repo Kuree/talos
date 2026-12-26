@@ -406,6 +406,19 @@ LogicalResult NativeEvalPlanBuilder::emitNodeTablesAndIngressGlobals() {
                        LLVM::Linkage::Internal, 8,
                        ArrayAttr::get(context, rows));
   }
+  if (!staticFanoutPlan.watchedRanges.empty()) {
+    auto rangeType =
+        LLVM::LLVMStructType::getLiteral(context, {i32, i32, i64, i64});
+    SmallVector<Attribute> rows;
+    for (const auto &range : staticFanoutPlan.watchedRanges)
+      rows.push_back(
+          integerStructAttr(rangeType, {range.static_state, range.edge,
+                                        range.low_bit, range.bit_width}));
+    Type rangesType = LLVM::LLVMArrayType::get(rangeType, rows.size());
+    makeConstantGlobal(module, location, rangesType, watchedRangesName,
+                       LLVM::Linkage::Internal, 8,
+                       ArrayAttr::get(context, rows));
+  }
   builder.setInsertionPointToStart(module.getBody());
   if (!clockKernels.empty()) {
     Type ingressType = LLVM::LLVMArrayType::get(i64, readyLayout.storageWords);

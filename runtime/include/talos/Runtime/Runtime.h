@@ -4443,6 +4443,17 @@ void talos_rt_v1_native_promotion_publish_window(
 // in a design without VPI, talos_rt_v1_scheduler_publish_nba_commit.
 #define TALOS_RT_RUNTIME_WORK_PUBLISH UINT32_C(2)
 
+// A range of a variable or net for whose events of kind `edge` the runtime
+// serves a wait: every write of it by generated code is published, and none of
+// these events is merged with another one (IEEE 1800-2023 9.4.2). An edge has
+// the width 1. Ranges of one state and edge neither overlap nor touch.
+typedef struct talos_rt_watched_range {
+  uint32_t static_state;
+  talos_rt_wait_edge_kind edge;
+  uint64_t low_bit;
+  uint64_t bit_width;
+} talos_rt_watched_range;
+
 typedef struct talos_rt_native_schedule_plan {
   uint32_t size;
   uint64_t graph_layout_checksum;
@@ -4543,6 +4554,11 @@ typedef struct talos_rt_native_schedule_plan {
   // present value out only if neither bit is set (IEEE 1800-2023 4.6(b),
   // 10.4.2). Null without such code.
   uint64_t *nba_queued_roots;
+  // The waits of processes outside of the plan that generated code has taken
+  // into account, sorted by static state, edge and low bit. Null without a
+  // shared calendar.
+  const talos_rt_watched_range *watched_ranges;
+  uint64_t watched_range_count;
 } talos_rt_native_schedule_plan;
 
 // Serial generated-simulator scheduler. The scheduler owns an instance after

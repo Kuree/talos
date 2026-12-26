@@ -342,8 +342,50 @@ bool drivesWatchedEdge(const NativeStateLayout &layout,
   auto it = fanout.runtimeWatches.find(decoded.id);
   return it != fanout.runtimeWatches.end() &&
          llvm::any_of(it->second, [&](auto range) {
-           return range.edge && range.low == output.getLow();
+           return range.isEdge() && range.low == output.getLow();
          });
+}
+
+/// Lists the waits that the runtime serves: those of processes outside of the
+/// plan, and of plan-owned processes at a wait without a generated owner. A
+/// range that the runtime only reads when another event happens is not one.
+/// Ranges join only with others for the same event: a change keeps the bits
+/// that changed and changed back, and an edge the order (IEEE 1800-2023 9.4.2).
+void collectWatchedRanges(NativeStaticFanoutPlan &fanout,
+                          ArrayRef<NativeEvalFanoutOwner> owners) {
+  auto &ranges = fanout.watchedRanges;
+  ranges.clear();
+  auto add = [&](uint32_t state, uint32_t event, uint64_t low, uint64_t width) {
+    if (event != TALOS_RT_WAIT_EDGE_NONE &&
+        fanout.runtimeTransitionStates.contains(state))
+      ranges.push_back(
+          {state, event, low, event == TALOS_RT_WAIT_EDGE_CHANGE ? width : 1});
+  };
+  for (const auto &[state, watches] : fanout.runtimeWatches)
+    for (const NativeStaticFanoutPlan::Watch &watch : watches)
+      add(state, watch.event, watch.low, watch.width);
+  for (auto [entry, owner] : llvm::zip(fanout.entries, owners))
+    if (owner.kind == NativeEvalFanoutOwnerKind::Runtime)
+      add(entry.static_state, entry.edge, entry.low_bit, entry.bit_width);
+  llvm::sort(ranges, [](const auto &lhs, const auto &rhs) {
+    return std::tie(lhs.static_state, lhs.edge, lhs.low_bit, lhs.bit_width) <
+           std::tie(rhs.static_state, rhs.edge, rhs.low_bit, rhs.bit_width);
+  });
+  size_t count = 0;
+  for (const talos_rt_watched_range &range : ranges) {
+    if (count) {
+      talos_rt_watched_range &last = ranges[count - 1];
+      if (last.static_state == range.static_state && last.edge == range.edge &&
+          range.low_bit <= last.low_bit + last.bit_width) {
+        last.bit_width = std::max(last.low_bit + last.bit_width,
+                                  range.low_bit + range.bit_width) -
+                         last.low_bit;
+        continue;
+      }
+    }
+    ranges[count++] = range;
+  }
+  ranges.truncate(count);
 }
 
 /// Constant parameter queries cannot reach design state through an export
@@ -1133,8 +1175,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         if (hasRuntimeRegionWait(actors.at(entry.actor_slot),
                                  entry.continuation))
           watched[entry.static_state].push_back(
-              {entry.low_bit, entry.bit_width,
-               entry.edge != TALOS_RT_WAIT_EDGE_CHANGE});
+              {entry.low_bit, entry.bit_width, entry.edge});
       auto watches = [&](uint32_t state, uint64_t offset) {
         auto it = watched.find(state);
         if (it == watched.end())
@@ -2634,6 +2675,8 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
               .second)
         staticFanoutPlan.runtimeRoutedTransitionStates.insert(
             entry.static_state);
+    if (schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
+      collectWatchedRanges(staticFanoutPlan, evalOwnership.fanoutOwners);
     // Exact unfused actor/continuation ownership is resolved against the
     // current static-fanout plan. Transfer that plan's current-generation
     // fragment coverage to the direct body so downstream closure/SCC

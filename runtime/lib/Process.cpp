@@ -3198,6 +3198,10 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
   bool fanoutTableValid =
       (plan->fanout_entry_count == 0 && plan->fanout_entries == nullptr) ||
       (plan->fanout_entry_count != 0 && plan->fanout_entries != nullptr);
+  bool watchedRangesValid =
+      (plan->watched_range_count == 0) == (plan->watched_ranges == nullptr) &&
+      (plan->watched_range_count == 0 ||
+       plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL);
   bool actorRootTableValid =
       (plan->actor_root_count == 0 && plan->actor_roots == nullptr) ||
       (plan->actor_root_count != 0 && plan->actor_roots != nullptr);
@@ -3290,9 +3294,9 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                 (plan->state_unknown != nullptr || context->twoState());
   if (!plan->mutable_state || plan->mutable_state_size == 0 ||
       plan->actor_capacity == 0 || !actorStorageFits || !statePlanesValid ||
-      !nbaTablesValid || !fanoutTableValid || !actorRootTableValid ||
-      !clockKernelTableValid || !nbaCommitValid || !nbaDirtyRootsValid ||
-      !specializationFastValid ||
+      !nbaTablesValid || !fanoutTableValid || !watchedRangesValid ||
+      !actorRootTableValid || !clockKernelTableValid || !nbaCommitValid ||
+      !nbaDirtyRootsValid || !specializationFastValid ||
       ((plan->promotion_invalidate_range || plan->promotion_recheck_range) &&
        !plan->promotion_invalidate) ||
       !cleanSuperstepValid || !staticEvalIslandValid || !evalSchedulerValid ||
@@ -3593,6 +3597,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
           kernel.bit_width > state->bitWidth - kernel.low_bit)
         return TALOS_RT_LAYOUT_MISMATCH;
     }
+    if (!watchedRangesFit(context, plan))
+      return TALOS_RT_LAYOUT_MISMATCH;
     {
       std::lock_guard<std::mutex> registryLock(nativeScheduleRegistryMutex);
       if (!installedNativeScheduleStates.insert(plan->mutable_state).second) {
