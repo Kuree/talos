@@ -7,6 +7,7 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "talos/Analysis/GraphAlgorithms.h"
+#include "talos/Analysis/NBAConditionAnalysis.h"
 #include "talos/Analysis/NBAInfluenceAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/SimulationAnalysis.h"
@@ -836,13 +837,17 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
   // own write ordering and retain the ordinary path.
   bool sharedCalendar =
       schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
-  // A client that watches a variable asks for the order of all assignments
-  // while the coordinator goes on.
+  // A client that watches a variable, or a condition that is tested in the
+  // middle of the region, asks for the order of all assignments while the
+  // coordinator goes on.
+  const bool vpi =
+      !design || !design.getComputeGraphAttr() ||
+      design.getComputeGraphAttr().getVpi() != schedule::ComputeVPIMode::Off;
+  plan.orderSeenByConditions =
+      sharedCalendar && analysis::NBAConditionAnalysis(design).maySeeOrder();
   plan.generatedBesideOrderedQueue =
-      sharedCalendar &&
-      (!design || !design.getComputeGraphAttr() ||
-       design.getComputeGraphAttr().getVpi() != schedule::ComputeVPIMode::Off);
-  plan.contextImports = plan.generatedBesideOrderedQueue &&
+      sharedCalendar && (vpi || plan.orderSeenByConditions);
+  plan.contextImports = sharedCalendar && vpi &&
                         module
                             .walk([](sim::SimDPICallOp call) {
                               return call.getIsContext()

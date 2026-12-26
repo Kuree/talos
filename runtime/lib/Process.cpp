@@ -3219,6 +3219,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                        TALOS_RT_NATIVE_SCHEDULE_PRIVATE_READY_STORES |
                        TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS |
                        TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS |
+                       TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS |
                        TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS)) != 0 ||
       !plan->bind || !plan->run || !plan->fallback_snapshot) {
     if (context->signalDiagnosticsEnabled)
@@ -3772,6 +3773,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
       *context->nativeStateSpecializationFast = 0;
     }
     context->nativeSchedulePlan = plan;
+    context->nbaOrderUsed |= nbaOrderVisibleUnlocked(context);
     context->nativeScheduleActiveSets = std::move(activeSets);
 #if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) ||  \
     defined(_WIN32)

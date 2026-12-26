@@ -729,7 +729,8 @@ talos_rt_status materializeGeneratedNBAAccumulatorUnlocked(
 talos_rt_status takeOverGeneratedNBAsUnlocked(talos_rt_context *context);
 /// Before the runtime queues an update: takes over what generated code has
 /// captured, unless no one can see the order of the two. A shared calendar
-/// commits both in one barrier, so only a VPI client can.
+/// commits both in one barrier, so only a VPI client or a condition that is
+/// tested at a change can.
 /// `watched`: the update is of a variable that a VPI client watches.
 talos_rt_status orderGeneratedNBAsUnlocked(talos_rt_context *context,
                                            bool watched = false);
@@ -750,8 +751,17 @@ talos_rt_status commitGeneratedInOrderUnlocked(talos_rt_context *context);
 inline void endOrderedNBAsUnlocked(talos_rt_context *context) {
   context->generatedNBAsOrdered = context->nativeScheduleDeoptimized;
 }
-/// Before a commit of the NBA region: if a VPI client watches a variable, what
-/// generated code has captured goes behind the updates that wait in the queue.
+/// Whether someone sees the variables between two updates of the NBA region: a
+/// VPI client that watches one (IEEE 1800-2023 38.36.1), or the condition of a
+/// wait, which is tested when its event occurs (9.4.2.3).
+inline bool nbaOrderVisibleUnlocked(const talos_rt_context *context) {
+  return context->observedWriters ||
+         (context->nativeSchedulePlan &&
+          (context->nativeSchedulePlan->flags &
+           TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS));
+}
+/// Before a commit of the NBA region: if the order is visible, what generated
+/// code has captured goes behind the updates that wait in the queue.
 /// All of them are older (orderGeneratedNBAsUnlocked).
 void orderWatchedCommitUnlocked(talos_rt_context *context);
 /// Before the generated commit of a shared calendar, in `region`. The order

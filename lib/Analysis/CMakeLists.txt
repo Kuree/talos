@@ -33,6 +33,7 @@ add_mlir_library(TalosSimulationAnalysis
   NativeMethodEligibilityAnalysis.cpp
   NativeWordAnalysis.cpp
   WordTruthTable.cpp
+  NBAConditionAnalysis.cpp
   NBAInfluenceAnalysis.cpp
   ObserverWriteAnalysis.cpp
   NativeStateLayoutAnalysis.cpp

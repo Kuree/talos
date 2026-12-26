@@ -1,6 +1,7 @@
 #include "AnalysisTestPasses.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
+#include "talos/Analysis/NBAConditionAnalysis.h"
 #include "talos/Analysis/NBAInfluenceAnalysis.h"
 #include "talos/Analysis/SSAValueAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
@@ -39,6 +40,26 @@ public:
                      << root.second
                      << " observed=" << analysis.mayReachObserver(root)
                      << " unread=" << analysis.isNeverRead(root) << '\n';
+    });
+    markAllAnalysesPreserved();
+  }
+};
+class NBAConditionTestPass
+    : public PassWrapper<NBAConditionTestPass, OperationPass<ModuleOp>> {
+public:
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(NBAConditionTestPass)
+  StringRef getArgument() const final { return "test-talos-nba-conditions"; }
+  StringRef getDescription() const final {
+    return "print the waits whose condition sees the order of NBAs";
+  }
+  void runOnOperation() final {
+    getOperation().walk([&](talos::sim::SimDesignOp design) {
+      talos::analysis::NBAConditionAnalysis analysis(design);
+      llvm::errs() << "conditions " << design.getSymName()
+                   << " order=" << analysis.maySeeOrder() << '\n';
+      for (auto condition : analysis.getConditions())
+        llvm::errs() << "wait " << condition.process << " block "
+                     << condition.block << '\n';
     });
     markAllAnalysesPreserved();
   }
@@ -188,6 +209,7 @@ public:
 };
 } // namespace
 void talos::registerStorageWriteAnalysisTestPass() {
+  PassRegistration<NBAConditionTestPass>();
   PassRegistration<NBAInfluenceTestPass>();
   PassRegistration<StorageWriteAnalysisTestPass>();
   PassRegistration<StorageFlowTestPass>();

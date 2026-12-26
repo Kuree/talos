@@ -576,6 +576,9 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
                          ? TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS |
                                (staticNBAPlan.contextImports
                                     ? TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS
+                                    : 0) |
+                               (staticNBAPlan.orderSeenByConditions
+                                    ? TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS
                                     : 0)
                          : 0) |
                     TALOS_RT_NATIVE_SCHEDULE_EVAL),

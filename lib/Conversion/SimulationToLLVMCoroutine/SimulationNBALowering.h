@@ -95,6 +95,9 @@ struct NativeStaticNBAPlan {
   /// The bodies that only the coordinator runs can run while the queue of the
   /// runtime has the order of all assignments (nba_queued_roots).
   bool generatedBesideOrderedQueue = false;
+  /// The condition of a wait can see the order of two assignments
+  /// (analysis::NBAConditionAnalysis).
+  bool orderSeenByConditions = false;
   /// The design calls a context import, which can use VPI (1800-2023 35.5.3).
   bool contextImports = false;
   // Immediate source observers either cannot see intermediate writes or are

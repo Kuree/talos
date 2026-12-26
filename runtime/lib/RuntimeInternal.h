@@ -4283,13 +4283,14 @@ struct talos_rt_context {
   uint8_t vpiNBACapture = 0;
   // With a shared calendar the generated commit precedes the queue of the
   // runtime. Set while the place of an update in that queue matters: a VPI
-  // client watches its variable, or the runtime runs the rest of the time step.
+  // client or a condition can see it (nbaOrderVisibleUnlocked), or the runtime
+  // runs the rest of the time step.
   // What generated code captures then goes through the queue too
   // (orderGeneratedNBAsUnlocked).
   bool generatedNBAsOrdered = false;
   // The queue has had the order of all assignments since the last call of
-  // clearOrderedNBAsUnlocked, a VPI client watches a variable, or the wake-up
-  // check has noted an update without the order. While it is clear, so are
+  // clearOrderedNBAsUnlocked, the order is visible, or the wake-up check has
+  // noted an update without the order. While it is clear, so are
   // generatedNBAsOrdered and nba_queued_roots.
   bool nbaOrderUsed = false;
   // takeOverGeneratedNBAsUnlocked is running.

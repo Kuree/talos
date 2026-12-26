@@ -1206,14 +1206,16 @@ void talos_rt_context::indexGenericNBAEnqueue() {
 
 /// Whether an assignment of the NBA region waits outside of the runtime's
 /// queue: with the bit of its variable, or in a queue of generated code.
-/// Only a plan whose variables a VPI client can begin to watch is asked: there
-/// no update may enter the queue meanwhile. Without a context import, a client
-/// begins with a registration before the simulation runs.
+/// Only a plan whose variables a VPI client can begin to watch, or with a
+/// condition that can see the order, is asked: there no update may enter the
+/// queue meanwhile. Without a context import, a client begins with a
+/// registration before the simulation runs.
 static bool hasOlderCaptures(const talos_rt_context *context) {
   const auto *plan = context->nativeSchedulePlan;
   if (!(plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS) ||
       (!context->vpiApplicationsMayRun &&
-       !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS)))
+       !(plan->flags & (TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS |
+                        TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS))))
     return false;
   if (plan->nba_root_count && !plan->nba_dirty_roots)
     return true;
@@ -1267,7 +1269,7 @@ void clearOrderedNBAsUnlocked(talos_rt_context *context) {
   if (context->wakeupCheck)
     context->wakeupCheck->unorderedUpdate = UINT32_MAX;
   context->nbaOrderUsed =
-      context->generatedNBAsOrdered || context->observedWriters;
+      context->generatedNBAsOrdered || nbaOrderVisibleUnlocked(context);
   if (const auto *plan = context->nativeSchedulePlan;
       plan && plan->nba_queued_roots)
     std::fill_n(plan->nba_queued_roots, plan->nba_dirty_word_count,
@@ -4361,8 +4363,8 @@ static bool hasDueNBA(const talos_rt_context *context) {
 
 void orderWatchedCommitUnlocked(talos_rt_context *context) {
   const auto *plan = context->nativeSchedulePlan;
-  if (context->generatedNBAsOrdered || !context->observedWriters || !plan ||
-      !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS))
+  if (context->generatedNBAsOrdered || !nbaOrderVisibleUnlocked(context) ||
+      !plan || !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS))
     return;
   if (hasDueNBA(context))
     beginOrderedNBAsUnlocked(context);

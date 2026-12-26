@@ -15353,15 +15353,17 @@ TEST(Scheduler, AGivenUpPlanKeepsTheOrderOfNBAs) {
 // step and their updates. So the runtime queues no update while an older one of
 // generated code is outside of its queue, and what generated code captures
 // later goes behind the queue as soon as there is a client (IEEE 1800-2023
-// 4.6(b), 10.4.2). Without VPI nobody sees the order. A client begins with a
-// registration, or with a call of a context import (35.5.3).
+// 4.6(b), 10.4.2). A client begins with a registration, or with a call of a
+// context import (35.5.3). The condition of a wait, which is tested when its
+// event occurs (9.4.2.3), sees the order without VPI, and then it is known in
+// every time step. Otherwise nobody sees it.
 TEST(Scheduler, AnUpdateIsNotQueuedBeforeAnOlderCapture) {
   static uint64_t slotValue, slotUnknown;
-  enum Client { Off, None, ContextImport, Application };
-  for (Client client : {Off, None, ContextImport, Application}) {
+  enum Client { Off, None, ContextImport, Application, Condition };
+  for (Client client : {Off, None, ContextImport, Application, Condition}) {
     SCOPED_TRACE(client);
     const bool watchable = client != Off;
-    const bool possible = client == ContextImport || client == Application;
+    const bool possible = watchable && client != None;
     AOTTestState state;
     int64_t offset = 0;
     uint64_t scratch[4] = {};
@@ -15412,6 +15414,8 @@ TEST(Scheduler, AnUpdateIsNotQueuedBeforeAnOlderCapture) {
       plan.flags |= TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS;
     if (client == ContextImport)
       plan.flags |= TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS;
+    if (client == Condition)
+      plan.flags |= TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS;
     context->vpiApplicationsMayRun = client == Application;
     auto capture = [&](uint64_t bits) {
       slotValue = bits;
@@ -15476,10 +15480,13 @@ TEST(Scheduler, AnUpdateIsNotQueuedBeforeAnOlderCapture) {
     clearOrderedNBAsUnlocked(context);
     ASSERT_EQ(assign(1), TALOS_RT_OK);
     capture(2);
-    orderWatchedCommitUnlocked(context);
-    EXPECT_FALSE(context->generatedNBAsOrdered);
-    context->observedWriters = std::make_unique<NativeObservedWriters>();
-    context->nbaOrderUsed = true;
+    EXPECT_EQ(context->nbaOrderUsed, client == Condition);
+    if (client != Condition) {
+      orderWatchedCommitUnlocked(context);
+      EXPECT_FALSE(context->generatedNBAsOrdered);
+      context->observedWriters = std::make_unique<NativeObservedWriters>();
+      context->nbaOrderUsed = true;
+    }
     ASSERT_EQ(orderGeneratedCommitUnlocked(context, TALOS_RT_REGION_NBA),
               TALOS_RT_OK);
     EXPECT_EQ(states(), watchable ? (std::vector<uint32_t>{2, 1})
@@ -15548,7 +15555,8 @@ TEST(Scheduler, AnUpdateIsNotQueuedBeforeAnOlderCapture) {
     context->observedWriters.reset();
     plan.flags &= ~(TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
                     TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS |
-                    TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS);
+                    TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS |
+                    TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS);
     talos_rt_v1_context_destroy(context);
   }
 }
