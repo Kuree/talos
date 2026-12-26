@@ -777,6 +777,54 @@ struct GeneratedActiveSet {
   std::vector<uint64_t> active;
 };
 
+/// The runs of each process in one time slot (SlotConvergence.h). A process
+/// that was there before the slot was counted keeps its count itself.
+struct SlotRuns {
+  /// The processes that one statement made while the slot was counted: those
+  /// with one body that descend from one process (`root`) through the same
+  /// statements. One that descends from a process with its own body counts
+  /// with that process, so that recursion ends in a finite tree.
+  struct Spawned {
+    uint64_t root = 0;
+    // One more than the index of the group that the spawner is in, or 0 for
+    // the root itself.
+    uint32_t spawner = 0;
+    // The body: a descriptor, or a function of the design's bytecode.
+    const talos_rt_process_descriptor_v1 *descriptor = nullptr;
+    uint32_t function = 0;
+    uint64_t runs = 0;
+  };
+  uint64_t generation = 0;
+  uint64_t time = 0;
+  std::vector<Spawned> spawned;
+  std::map<std::tuple<uint64_t, uint32_t,
+                      const talos_rt_process_descriptor_v1 *, uint32_t>,
+           uint32_t>
+      spawnedIndices;
+  std::map<std::string, uint64_t> callbacks;
+  // Runs in this slot that take no step of the scheduler, counted or not.
+  uint64_t unscheduled = 0;
+  uint64_t unscheduledTime = UINT64_MAX;
+  // Varies the number of rounds of the generated coordinator that one sample
+  // stands for.
+  uint32_t sampling = 1;
+  // Samples have brought an owner close to the limit.
+  bool countsEachRound = false;
+  // By ready bit of the generated coordinator.
+  std::vector<uint64_t> owners;
+  // The ready bits that were set in the last rounds before the limit.
+  std::vector<uint64_t> lastReady;
+};
+
+/// The runs of one process in the slot that SlotRuns::generation names.
+struct ProcessSlotRuns {
+  uint64_t generation = 0;
+  uint64_t runs = 0;
+  // One more than the index of its SlotRuns::Spawned, which has the count, or
+  // 0.
+  uint32_t spawned = 0;
+};
+
 struct ScheduledProcess {
   talos_rt_process_instance_v1 *instance = nullptr;
   std::vector<talos_rt_process_instance_v1 *> callers;
@@ -824,6 +872,7 @@ struct ScheduledProcess {
   uint32_t scheduleRank = UINT32_MAX;
   uint64_t insertionSequence = 0;
   uint64_t waitSequence = 0;
+  ProcessSlotRuns slotRuns;
   // Nonzero while the process is parked at the await or join wait it adopted
   // under this serial: it is out of nativePollCandidates until a termination
   // makes the wait ready (talos_rt_park_termination_wait_unlocked).
@@ -1454,6 +1503,7 @@ struct DesignActivation {
 };
 
 struct ScheduledDesignTask {
+  ProcessSlotRuns slotRuns;
   uint64_t id = 0;
   uint64_t parent = 0;
   uint64_t programOwner = 0;
@@ -3755,6 +3805,18 @@ struct talos_rt_context {
   std::vector<uint64_t> observerUnknownScratch;
   bool observerScratchInUse = false;
   uint64_t schedulerSlotProgress = 0;
+  // From this many steps of a time slot on, the runs of each process count
+  // against the limit (SlotConvergence.h). Every slot starts with the second
+  // value.
+  uint64_t schedulerSlotWatch = 1'000'000;
+  uint64_t schedulerSlotWatchStart = 1'000'000;
+  uint64_t convergeLimit = 100'000'000;
+  std::unique_ptr<SlotRuns> slotRuns;
+  // talos_rt_v1_context_set_process_sources.
+  const uint64_t *processSourceIDs = nullptr;
+  const uint32_t *processSourceNames = nullptr;
+  const char *processSourceTexts = nullptr;
+  uint64_t processSourceCount = 0;
   bool schedulerRunningFinals = false;
   // IEEE 1800-2023 4.5: finish the Reactive through Re-NBA iteration
   // before returning to Active. Retain this cursor across scheduler reentry.

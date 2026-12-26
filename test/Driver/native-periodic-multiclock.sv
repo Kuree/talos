@@ -114,6 +114,9 @@ endmodule
 // locally and contains no runtime edge on its normal Tier-1/Tier-2 path.
 // LLVM-LABEL: define {{.*}}i32 @__talos_eval_dispatch_v1
 // LLVM-NOT: call {{.*}}@talos_rt_
+// The cold call that counts very many rounds is the only one.
+// LLVM: call {{.*}}@talos_rt_v1_scheduler_count_generated_runs
+// LLVM-NOT: call {{.*}}@talos_rt_
 // LLVM: load i64, ptr @__talos_eval_promotion_pending_mask_v1{{(\.0)?}}
 // Selected owners keep their proved direct computation edges.
 // LLVM: or i64

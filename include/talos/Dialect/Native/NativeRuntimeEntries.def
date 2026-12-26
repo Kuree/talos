@@ -42,6 +42,12 @@ TALOS_NATIVE_RUNTIME(SchedulerTerminationWord,
                      talos_rt_v1_scheduler_termination_word, SIG(Ptr, Ptr),
                      EvalInline | PendingTransparent | ReadinessTransparent |
                          CutQuiet)
+// Counts the next rounds of the coordinator for its first ready owner once the
+// coordinator has made very many in one call, and returns their number or a
+// negated status. It reads the ready set.
+TALOS_NATIVE_RUNTIME(SchedulerCountGeneratedRuns,
+                     talos_rt_v1_scheduler_count_generated_runs, SIG(I64, Ptr),
+                     EvalInline | PendingTransparent | CutQuiet | Cold)
 TALOS_NATIVE_RUNTIME(SchedulerTime, talos_rt_v1_scheduler_time, SIG(I64, Ptr),
                      EvalInline | PendingTransparent | ReadinessTransparent |
                          HandoffQuiet)
@@ -525,6 +531,9 @@ TALOS_NATIVE_RUNTIME(ContextConfigureArgv, talos_rt_v1_context_configure_argv,
                      SIG(I32, Ptr, I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContextCheckWakeups, talos_rt_v1_context_check_wakeups,
                      SIG(I32, Ptr), None)
+TALOS_NATIVE_RUNTIME(ContextSetProcessSources,
+                     talos_rt_v1_context_set_process_sources,
+                     SIG(I32, Ptr, Ptr, Ptr, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(ContextNoteGeneratedSleep,
                      talos_rt_v1_context_note_generated_sleep,
                      SIG(V, Ptr, I32, I32, I32),

@@ -25429,4 +25429,147 @@ TEST(Scheduler, FinishedProcessKeepsRandomStateOnlyWhenNamed) {
   talos_rt_v1_context_destroy(context);
 }
 
+uint64_t zeroDelayRunsLeft;
+
+talos_rt_status zeroDelayExecute(talos_rt_process_instance_v1 *instance) {
+  instance->native_handle = instance;
+  if (zeroDelayRunsLeft-- == 0) {
+    *instance->action = {
+        TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+    return TALOS_RT_OK;
+  }
+  *reinterpret_cast<talos_rt_wait_record_v1 *>(instance->frame) = {
+      TALOS_RT_VERSION, TALOS_RT_SUSPEND_DELAY, 0, 0, 0, 0};
+  *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,
+                       TALOS_RT_SUSPEND_DELAY,
+                       1,
+                       TALOS_RT_ACTION_FRAME_WAIT_RECORD,
+                       0,
+                       48};
+  return TALOS_RT_OK;
+}
+
+// IEEE 1800-2023 4.5: time advances only once every region of the slot is
+// empty. A process that never lets that happen ends the simulation with an
+// error that names it; one that stops just below the limit does not. Counting
+// begins after the slot's first million steps.
+TEST(Scheduler, SlotThatDoesNotConvergeIsAnError) {
+  constexpr uint64_t uncounted = 1'000'000;
+  struct Case {
+    uint64_t limit, runs;
+    bool converges;
+  };
+  for (Case test :
+       {Case{50, uncounted + 40, true}, Case{50, uncounted + 60, false},
+        Case{0, uncounted + 60, true}}) {
+    SCOPED_TRACE(test.runs);
+    zeroDelayRunsLeft = test.runs;
+    SchedulerFixture fixture(71);
+    fixture.descriptor.native_execute = zeroDelayExecute;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    const uint64_t ids[] = {70, 71};
+    const char texts[] = "top\0always at x.sv:1:1\0initial at x.sv:2:1";
+    const uint32_t names[] = {4, 0, 23, 0};
+    ASSERT_EQ(
+        talos_rt_v1_context_set_process_sources(context, ids, names, texts, 2),
+        TALOS_RT_OK);
+    std::string option = "--converge-limit=" + std::to_string(test.limit);
+    const char *arguments[] = {"design", option.c_str()};
+    ASSERT_EQ(talos_rt_v1_context_configure_argv(context, 2, arguments),
+              TALOS_RT_OK);
+    talos_rt_process_instance_v1 *process = makeSchedulerInstance(fixture);
+    ASSERT_NE(process, nullptr);
+    ASSERT_EQ(talos_rt_v1_scheduler_add(context, process, 0), TALOS_RT_OK);
+    talos_rt_status status = talos_rt_v1_scheduler_run(context);
+    EXPECT_EQ(status, test.converges ? TALOS_RT_OK : TALOS_RT_NOT_CONVERGED);
+    if (!test.converges) {
+      testing::internal::CaptureStderr();
+      talos_rt_v1_scheduler_report_status(context, status);
+      std::string report = testing::internal::GetCapturedStderr();
+      EXPECT_NE(report.find("did not converge at time 0: a process ran 50 "
+                            "times without time advancing\n"
+                            "  still running: initial at x.sv:2:1 (top)\n"),
+                std::string::npos)
+          << report;
+    }
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
+// The rounds of the generated coordinator are counted in samples. Owners that
+// run in turn each get their own share, also where their number divides that of
+// the rounds: here each stays below the limit. One that runs in every round
+// reaches it. A round without a ready owner only commits and is nobody's run,
+// and samples alone end nothing: an owner that only they meet ran rarely.
+// Without a limit the coordinator is not to ask again.
+TEST(Scheduler, CoordinatorRoundsAreCountedForTheOwnerThatRuns) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  uint64_t ready[2]{};
+  talos_rt_native_clock_kernel kernel{};
+  kernel.ingress_mask = ready;
+  kernel.ingress_word_count = std::size(ready);
+  talos_rt_native_schedule_plan plan{};
+  plan.clock_kernels = &kernel;
+  plan.clock_kernel_count = 1;
+  context->nativeSchedulePlan = &plan;
+  auto configure = [&](const char *option) {
+    const char *arguments[] = {"design", option};
+    return talos_rt_v1_context_configure_argv(context, 2, arguments);
+  };
+  // Returns the rounds until the error, or `most`.
+  constexpr uint64_t none = UINT64_MAX;
+  auto runOwners = [&](auto ownerOf, uint64_t most) {
+    int64_t last = 0;
+    for (uint64_t round = 0; round < most;) {
+      const uint64_t owner = ownerOf(round, last);
+      ready[0] = ready[1] = 0;
+      if (owner != none)
+        ready[owner / 64] = uint64_t{1} << (owner % 64);
+      const int64_t more = talos_rt_v1_scheduler_count_generated_runs(context);
+      if (more <= 0) {
+        EXPECT_EQ(more, -int64_t{TALOS_RT_NOT_CONVERGED});
+        return round;
+      }
+      round += static_cast<uint64_t>(more);
+      last = more;
+    }
+    return most;
+  };
+  auto run = [&](uint64_t owners, uint64_t most) {
+    return runOwners([&](uint64_t round, int64_t) { return round % owners; },
+                     most);
+  };
+  ASSERT_EQ(configure("--converge-limit=1048576"), TALOS_RT_OK);
+  EXPECT_EQ(run(128, 128 * 700'000), 128u * 700'000);
+  context->schedulerTime = 1;
+  const uint64_t alone = run(1, 4'000'000);
+  EXPECT_GE(alone, 1'046'000u);
+  EXPECT_LE(alone, 1'048'576u + 1'536);
+  context->schedulerStatus = TALOS_RT_OK;
+  context->schedulerTime = 3;
+  auto everyOther = [&](uint64_t round, int64_t) {
+    return round % 2 ? none : 0;
+  };
+  EXPECT_EQ(runOwners(everyOther, 1'900'000), 1'900'000u);
+  context->schedulerTime = 4;
+  EXPECT_LT(runOwners(everyOther, 2'300'000), 2'300'000u);
+  context->schedulerStatus = TALOS_RT_OK;
+  context->schedulerTime = 5;
+  auto whereSampled = [](uint64_t, int64_t last) {
+    return uint64_t{last == 1};
+  };
+  EXPECT_EQ(runOwners(whereSampled, 2'000'000), 2'000'000u);
+  context->schedulerStatus = TALOS_RT_OK;
+  context->schedulerTime = 2;
+  ASSERT_EQ(configure("--converge-limit=50"), TALOS_RT_OK);
+  EXPECT_EQ(run(1, 1000), 49u);
+  context->schedulerStatus = TALOS_RT_OK;
+  ASSERT_EQ(configure("--converge-limit=0"), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_scheduler_count_generated_runs(context), INT64_MAX);
+  context->nativeSchedulePlan = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 } // namespace

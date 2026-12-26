@@ -1428,6 +1428,11 @@ ABI_FUNCTION(talos_rt_v1_scheduler_error,
              talos_rt_status (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_scheduler_report_status,
              void (*)(talos_rt_context *, talos_rt_status));
+ABI_FUNCTION(talos_rt_v1_context_set_process_sources,
+             talos_rt_status (*)(talos_rt_context *, const uint64_t *,
+                                 const uint32_t *, const char *, uint64_t));
+ABI_FUNCTION(talos_rt_v1_scheduler_count_generated_runs,
+             int64_t (*)(talos_rt_context *));
 ABI_FUNCTION(talos_rt_v1_vpi_object_model,
              const talos_rt_vpi_object_model_v1 *(*)(void));
 ABI_FUNCTION(talos_rt_v1_vpi_startup,

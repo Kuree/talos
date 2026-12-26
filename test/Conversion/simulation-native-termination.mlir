@@ -33,9 +33,10 @@
 // CHECK-NEXT: llvm.store %[[OWN]], %[[PUBLISHED]]
 // CHECK-NEXT: llvm.store %arg1, %[[SLOT]]
 // CHECK-NEXT: llvm.br ^[[ENTERED]]
-// CHECK: llvm.call @__talos_eval_path_dispatch_v1_0
-// CHECK: %[[ADDRESS:.*]] = llvm.mlir.addressof @__talos_periodic_termination_v1
+// CHECK: ^[[ENTERED]]:
+// CHECK-NEXT: %[[ADDRESS:.*]] = llvm.mlir.addressof @__talos_periodic_termination_v1
 // CHECK-NEXT: %[[WORD:.*]] = llvm.load %[[ADDRESS]]
+// CHECK: llvm.call @__talos_eval_path_dispatch_v1_0
 // CHECK: %[[REQUESTED:.*]] = llvm.load %[[WORD]]
 // CHECK-NEXT: %[[NONE:.*]] = llvm.mlir.constant(0 : i32)
 // CHECK-NEXT: %[[STOPPING:.*]] = llvm.icmp "ne" %[[REQUESTED]], %[[NONE]]
@@ -324,9 +325,10 @@ module attributes {
 // CHECK-NEXT: llvm.store %[[OWN]], %[[PUBLISHED]]
 // CHECK-NEXT: llvm.store %arg1, %[[SLOT]]
 // CHECK-NEXT: llvm.br ^[[ENTERED]]
-// CHECK: llvm.call @work.__talos_eval_body_0
-// CHECK: %[[ADDRESS:.*]] = llvm.mlir.addressof @__talos_periodic_termination_v1
+// CHECK: ^[[ENTERED]]:
+// CHECK-NEXT: %[[ADDRESS:.*]] = llvm.mlir.addressof @__talos_periodic_termination_v1
 // CHECK-NEXT: %[[WORD:.*]] = llvm.load %[[ADDRESS]]
+// CHECK: llvm.call @work.__talos_eval_body_0
 // CHECK: %[[REQUESTED:.*]] = llvm.load %[[WORD]]
 // CHECK-NEXT: %[[NONE:.*]] = llvm.mlir.constant(0 : i32)
 // CHECK-NEXT: %[[STOPPING:.*]] = llvm.icmp "ne" %[[REQUESTED]], %[[NONE]]

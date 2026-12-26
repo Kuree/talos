@@ -12,6 +12,7 @@
 #include "ProcessSignals.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
+#include "SlotConvergence.h"
 #include "WakeupCheck.h"
 #include "talos/Runtime/StableHandle.h"
 #include "talos/Runtime/StableHash.h"
@@ -6600,6 +6601,13 @@ talos_rt_status talos_rt_execute_design_export_task(
         releaseUnscheduled();
         return TALOS_RT_OUT_OF_RESOURCES;
       }
+      if (countsSlotRuns(context))
+        if (talos_rt_status status = talos_rt_note_spawn_unlocked(
+                context, nullptr, task.function, task.slotRuns);
+            status != TALOS_RT_OK) {
+          releaseUnscheduled();
+          return status;
+        }
       id = context->nextDesignTaskID++;
       talos_rt_invalidate_design_ready_cohort(context);
       task.id = id;
@@ -8956,6 +8964,11 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         if (!acquired)
           return TALOS_RT_OK;
       }
+      if (countsSlotRuns(context))
+        if (talos_rt_status status =
+                talos_rt_count_design_task_run_unlocked(context, *found);
+            status != TALOS_RT_OK)
+          return status;
       // IEEE 1800-2023 4.5, 9.4.3: a waiter woken to evaluate the condition of
       // its wait statement, or an event expression that may control a process,
       // evaluates it now, as itself, and runs only if the condition is true or

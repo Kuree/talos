@@ -1,0 +1,8 @@
+// RUN: %talos --execution-tier=bytecode --vpi=off %S/converge-limit-callers.sv -o %t.exe
+// RUN: %t.exe --converge-limit=1300000 | FileCheck %S/converge-limit-callers.sv --check-prefix=CALLERS --implicit-check-not=error
+// RUN: not %t.exe --converge-limit=100 +loop=relay 2>&1 | FileCheck %S/converge-limit-callers.sv --check-prefix=RELAY
+// RUN: not %t.exe --converge-limit=850000 +loop=retest 2>&1 | FileCheck %S/converge-limit-callers.sv --check-prefix=RETEST
+// RUN: not %t.exe --converge-limit=850000 +loop=writes 2>&1 | FileCheck %S/converge-limit-callers.sv --check-prefix=WRITES
+
+// The bytecode tier of converge-limit-callers.sv: the same processes share a
+// count (IEEE 1800-2023 4.5, 9.3.2, 9.4.3).

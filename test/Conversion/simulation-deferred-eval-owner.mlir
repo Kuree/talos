@@ -1,6 +1,7 @@
 // RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(test-talos-replicate,simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-compute-fusion,talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' -o %t.mlir 2>&1 | FileCheck %s --check-prefix=PLAN
 // RUN: FileCheck %s --check-prefix=LOWER < %t.mlir
 // RUN: FileCheck %s --check-prefix=TABLE < %t.mlir
+// RUN: FileCheck %s --check-prefix=ROUNDS < %t.mlir
 
 // IEEE 1800-2023 4.4.2.3 and 4.5: a deferred kernel resumes in the Inactive
 // region, so the eval coordinator runs it only after the edge's Active work.
@@ -33,6 +34,31 @@
 // TABLE: insertvalue {{.*}}[4]
 // TABLE-NEXT: %[[INACTIVE:.*]] = llvm.mlir.constant(8 : i32) : i32
 // TABLE-NEXT: insertvalue %[[INACTIVE]], %{{[0-9]+}}[5]
+
+// IEEE 1800-2023 4.5: time does not advance while the coordinator goes round.
+// After a million rounds in one call the runtime counts them against
+// --converge-limit. It says after how many it is to be asked again, or its
+// error, negated, leaves the coordinator.
+// ROUNDS-LABEL: llvm.func @__talos_eval_dispatch_v1(
+// ROUNDS: ^[[DISPATCH:bb[0-9]+]]:
+// ROUNDS-NEXT: %[[OLD:.*]] = llvm.load %[[LEFT:[0-9]+]] {{.*}} -> i64
+// ROUNDS-NEXT: %[[ONE:.*]] = llvm.mlir.constant(1 : i64)
+// ROUNDS-NEXT: %[[NEW:.*]] = llvm.sub %[[OLD]], %[[ONE]]
+// ROUNDS-NEXT: llvm.store %[[NEW]], %[[LEFT]]
+// ROUNDS-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i64)
+// ROUNDS-NEXT: %[[DUE:.*]] = llvm.icmp "eq" %[[NEW]], %[[ZERO]]
+// ROUNDS-NEXT: llvm.cond_br %[[DUE]], ^[[COUNT:bb[0-9]+]], ^[[NEXT:bb[0-9]+]]
+// ROUNDS-NEXT: ^[[COUNT]]:
+// ROUNDS-NEXT: %[[MORE:.*]] = llvm.call @talos_rt_v1_scheduler_count_generated_runs(%arg1)
+// ROUNDS-NEXT: llvm.store %[[MORE]], %[[LEFT]]
+// ROUNDS-NEXT: %[[ERROR:.*]] = llvm.sub %[[ZERO]], %[[MORE]]
+// ROUNDS-NEXT: %[[STATUS:.*]] = llvm.trunc %[[ERROR]] : i64 to i32
+// ROUNDS-NEXT: %[[GO:.*]] = llvm.icmp "sgt" %[[MORE]], %[[ZERO]]
+// ROUNDS-NEXT: llvm.cond_br %[[GO]], ^[[NEXT]], ^{{bb[0-9]+}}(%[[STATUS]] : i32)
+// ROUNDS-NEXT: ^[[NEXT]]:
+// ROUNDS: %[[START:.*]] = llvm.mlir.constant(1000000 : i64)
+// ROUNDS-NEXT: llvm.store %[[START]], %[[LEFT]]
+// ROUNDS-NEXT: llvm.br ^[[DISPATCH]]
 
 // LOWER-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // LOWER-NOT: prepare_eval_nba

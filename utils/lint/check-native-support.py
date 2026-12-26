@@ -209,6 +209,7 @@ native_members = [
     "DPIAggregate.o",
     "StaticSpecializationGuard.o",
     "OwnerRevocation.o",
+    "SlotConvergence.o",
     "WakeupCheck.o",
     "LegacyPLI.o",
     "VPIGateDelays.o",

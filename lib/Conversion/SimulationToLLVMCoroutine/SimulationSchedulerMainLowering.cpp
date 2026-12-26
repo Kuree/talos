@@ -37,6 +37,132 @@ static constexpr llvm::StringLiteral kFinalTimeAccessorName =
 static constexpr llvm::StringLiteral kTimePrecisionAccessorName =
     "talos_time_precision_fs";
 
+/// " at FILE:LINE:COLUMN" for the first position in a file that `location`
+/// names, if there is one.
+static void printFilePosition(llvm::raw_ostream &os, Location location) {
+  location->walk([&](Location part) {
+    auto position = dyn_cast<FileLineColLoc>(part);
+    if (!position)
+      return WalkResult::advance();
+    os << " at " << position.getFilename().getValue() << ':'
+       << position.getLine() << ':' << position.getColumn();
+    return WalkResult::interrupt();
+  });
+}
+
+/// The scope that a hierarchical name is in, with the generate blocks around
+/// it (IEEE 1800-2023 27.4), or nothing for a name of one component. The
+/// compiler's own names in it begin with $, as "top.t.$fork.7". An escaped
+/// identifier ends with a space and can contain periods (5.6.1).
+static StringRef enclosingScope(StringRef name) {
+  size_t end = 0;
+  for (size_t at = 0; at < name.size(); ++at) {
+    if (name[at] == '$' && at && name[at - 1] == '.')
+      break;
+    if (name[at] == '\\' && (at == 0 || name[at - 1] == '.'))
+      at = std::min(name.find(' ', at), name.size() - 1);
+    else if (name[at] == '.')
+      end = at;
+  }
+  return name.take_front(end);
+}
+
+/// Tell the runtime what to call each process when it reports the ones that
+/// keep a time slot from ending (--converge-limit).
+static void emitProcessSources(ModuleOp module, OpBuilder &builder,
+                               Value runtimeContext) {
+  DenseMap<uint64_t, StringRef> scopes;
+  sim::forEachDesignOp(module, [&](sim::SimScopeDeclOp scope) {
+    scopes[scope.getId()] = scope.getHierarchicalName().value_or("");
+  });
+  SmallVector<uint64_t> ids, names;
+  std::string texts;
+  // Instances share the position and the processes of a scope its name.
+  llvm::StringMap<uint64_t> offsets;
+  auto offsetOf = [&](StringRef text) {
+    auto [entry, inserted] = offsets.try_emplace(text, texts.size());
+    if (inserted)
+      (texts += text) += '\0';
+    return entry->second;
+  };
+  // An internal copy of a process that arms its wait goes by the kind of its
+  // source (ArmEventCombinational).
+  llvm::StringMap<sim::EntryKind> kinds;
+  sim::forEachDesignOp(module, [&](sim::SimCodeUnitDeclOp unit) {
+    kinds[unit.getHierarchicalName()] = unit.getCodeUnitKind();
+  });
+  sim::forEachDesignOp(module, [&](sim::SimCodeUnitDeclOp unit) {
+    // A process never has the identity of one of these.
+    if (llvm::is_contained({sim::EntryKind::RootInitializer,
+                            sim::EntryKind::Function, sim::EntryKind::Observer},
+                           unit.getCodeUnitKind()))
+      return;
+    ids.push_back(unit.getId());
+    std::string name;
+    llvm::raw_string_ostream text(name);
+    sim::EntryKind kind = unit.getCodeUnitKind();
+    if (StringRef source = unit.getHierarchicalName();
+        source.consume_back(".$arm"))
+      if (auto found = kinds.find(source); found != kinds.end())
+        kind = found->second;
+    switch (kind) {
+    case sim::EntryKind::Continuous:
+      text << "continuous assignment";
+      break;
+    case sim::EntryKind::PortInput:
+    case sim::EntryKind::PortOutput:
+    case sim::EntryKind::PortInitialize:
+      text << "port connection";
+      break;
+    default:
+      text << sim::stringifyEntryKind(kind);
+    }
+    printFilePosition(text, unit.getLoc());
+    names.push_back(offsetOf(name));
+    StringRef scope = enclosingScope(unit.getHierarchicalName());
+    names.push_back(
+        offsetOf(scope.empty() ? scopes.lookup(unit.getScopeId()) : scope));
+  });
+  if (ids.empty() || texts.size() > UINT32_MAX)
+    return;
+  Location location = module.getLoc();
+  MLIRContext *context = module.getContext();
+  Type pointer = LLVM::LLVMPointerType::get(context);
+  Type i32 = builder.getI32Type();
+  Type i64 = builder.getI64Type();
+  constexpr StringLiteral idsName = "__talos_process_source_ids_v1";
+  constexpr StringLiteral namesName = "__talos_process_source_names_v1";
+  constexpr StringLiteral textsName = "__talos_process_source_texts_v1";
+  makeConstantGlobal(module, location,
+                     LLVM::LLVMArrayType::get(i64, ids.size()), idsName,
+                     LLVM::Linkage::Internal, 8,
+                     integerArrayAttr(cast<IntegerType>(i64), ids));
+  makeConstantGlobal(module, location,
+                     LLVM::LLVMArrayType::get(i32, names.size()), namesName,
+                     LLVM::Linkage::Internal, 4,
+                     integerArrayAttr(cast<IntegerType>(i32), names));
+  makeByteArrayGlobal(module, location, textsName, texts);
+  declareNativeRuntime(module, NativeRuntimeEntry::ContextSetProcessSources);
+  Value idsAddress =
+      LLVM::AddressOfOp::create(builder, location, pointer, idsName);
+  Value namesAddress =
+      LLVM::AddressOfOp::create(builder, location, pointer, namesName);
+  Value textsAddress =
+      LLVM::AddressOfOp::create(builder, location, pointer, textsName);
+  Value count = llvmConstant(builder, location, i64, ids.size());
+  Value status = LLVM::CallOp::create(
+                     builder, location, TypeRange{i32},
+                     getNativeRuntimeCallee(
+                         context, NativeRuntimeEntry::ContextSetProcessSources),
+                     ValueRange{runtimeContext, idsAddress, namesAddress,
+                                textsAddress, count})
+                     .getResult();
+  LLVM::CallOp::create(
+      builder, location, TypeRange{},
+      getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+      ValueRange{runtimeContext, status});
+}
+
 static LogicalResult bindWaveformAliases(ModuleOp module, OpBuilder &builder,
                                          const NativeStateLayout &layout,
                                          Value runtimeContext) {
@@ -575,6 +701,7 @@ LogicalResult makeSchedulerMain(ModuleOp module,
       builder, location, TypeRange{},
       getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
       ValueRange{runtimeContext, configureStatus});
+  emitProcessSources(module, builder, runtimeContext);
   if (native::has<native::CheckWakeups>(module)) {
     declareNativeRuntime(module, NativeRuntimeEntry::ContextCheckWakeups);
     Value status = LLVM::CallOp::create(

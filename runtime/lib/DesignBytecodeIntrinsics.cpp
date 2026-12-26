@@ -9,6 +9,7 @@
 #include "ProcessShared.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
+#include "SlotConvergence.h"
 #include "VPIValueChange.h"
 #include "talos/Runtime/OutputItemFlags.h"
 #include "talos/Runtime/StableHash.h"
@@ -3593,6 +3594,11 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         talos_rt_random_initialization_scope_unlocked(context);
     talos_rt_random_split_unlocked(context, task.random);
     task.function = function;
+    if (countsSlotRuns(context))
+      if (talos_rt_status status = talos_rt_note_spawn_unlocked(
+              context, nullptr, function, task.slotRuns);
+          status != TALOS_RT_OK)
+        return status;
     task.startupProcess =
         (signature.flags & TALOS_RT_INTRINSIC_SPAWN_STARTUP) != 0;
     task.prioritySignal =

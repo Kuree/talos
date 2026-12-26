@@ -182,6 +182,7 @@ module attributes {
 // CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1(
 // CHECK: llvm.call @__talos_eval_dispatch_v1
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
+// CHECK: llvm.call @talos_rt_v1_scheduler_count_generated_runs
 // CHECK-NOT: @__talos_eval_nba_valid_
 // CHECK: %[[DIRTY:.+]] = llvm.load %{{.+}} : !llvm.ptr -> i64
 // CHECK-NEXT: %[[SUMMARY:.+]] = llvm.mlir.addressof @__talos_eval_nba_dynamic_pending_v1

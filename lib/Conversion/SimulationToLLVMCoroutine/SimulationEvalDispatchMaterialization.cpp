@@ -685,6 +685,10 @@ materializeNativeEvalDispatch(ModuleOp module,
   // periodic loop publishes the word's address when it starts; a coordinator
   // the runtime calls publishes it here, again whenever the context changes.
   bool ownersMayTerminate = false;
+  // The address of that word if the coordinator published it: it belongs to
+  // the context and stays the same during the call, so the coordinator's own
+  // polls need not load it again.
+  Value terminationWord;
   for (auto [recordIndex, record] : llvm::enumerate(mergedFragments))
     for (StringRef name :
          {StringRef(executors[recordIndex]),
@@ -722,6 +726,11 @@ materializeNativeEvalDispatch(ModuleOp module,
     LLVM::StoreOp::create(builder, location, runtimeContext, contextSlot, 8);
     cf::BranchOp::create(builder, location, entered);
     builder.setInsertionPointToStart(entered);
+    terminationWord = LLVM::LoadOp::create(
+        builder, location, pointer,
+        LLVM::AddressOfOp::create(builder, location, pointer,
+                                  periodicTerminationName),
+        8);
   }
   // IEEE 1800-2023 4.4.2.3-4.4.2.4, 4.5: deferred (#0) owners run only once
   // the Active region is empty and NBA events only once Active and Inactive
@@ -942,8 +951,78 @@ materializeNativeEvalDispatch(ModuleOp module,
     updateReadyMask(builder, location, schedule::ReadySet::Ingress, readyLayout,
                     mask, /*clear=*/true, condition);
   };
+  // Every loop of the coordinator passes `dispatch`, and time does not advance
+  // while it runs: owners that keep waking each other would hold it here
+  // forever (IEEE 1800-2023 4.5). From this many rounds on the runtime counts
+  // them against --converge-limit, and says when it wants to be asked again.
+  constexpr int64_t uncountedRounds = 1'000'000;
+  Value rounds = entryAlloca(builder, location, i64, 1, 8);
+  LLVM::StoreOp::create(builder, location,
+                        llvmConstant(builder, location, i64, uncountedRounds),
+                        rounds, 8);
   cf::BranchOp::create(builder, location, dispatch);
   builder.setInsertionPointToStart(dispatch);
+  {
+    declareNativeRuntime(module,
+                         NativeRuntimeEntry::SchedulerCountGeneratedRuns);
+    Block *count = new Block, *next = new Block;
+    count->insertAfter(dispatch);
+    next->insertAfter(count);
+    Value left = LLVM::LoadOp::create(builder, location, i64, rounds, 8);
+    Value one = llvmConstant(builder, location, i64, 1);
+    left = arith::SubIOp::create(builder, location, left, one);
+    LLVM::StoreOp::create(builder, location, left, rounds, 8);
+    Value zero = llvmConstant(builder, location, i64, 0);
+    Value due = arith::CmpIOp::create(builder, location,
+                                      arith::CmpIPredicate::eq, left, zero);
+    cf::CondBranchOp::create(builder, location, due, count, ValueRange{}, next,
+                             ValueRange{});
+    builder.setInsertionPointToStart(count);
+    Value counted =
+        LLVM::CallOp::create(
+            builder, location, TypeRange{i64},
+            getNativeRuntimeCallee(
+                context, NativeRuntimeEntry::SchedulerCountGeneratedRuns),
+            ValueRange{fastEntry->getArgument(1)})
+            .getResult();
+    LLVM::StoreOp::create(builder, location, counted, rounds, 8);
+    Value negated = arith::SubIOp::create(builder, location, zero, counted);
+    Value status = LLVM::TruncOp::create(builder, location, i32, negated);
+    Value ok = arith::CmpIOp::create(builder, location,
+                                     arith::CmpIPredicate::sgt, counted, zero);
+    cf::CondBranchOp::create(builder, location, ok, next, ValueRange{}, failed,
+                             ValueRange{status});
+    builder.setInsertionPointToStart(next);
+  }
+  // Continue at `running`, or at `stopping` if the word at `address` asks to
+  // end the simulation. `known`: a coordinator's own published address.
+  // Otherwise load it; it is null if no one published it. `poll` is an empty
+  // block that is in the function already.
+  auto pollTermination = [&](Value known, Block *poll, Block *running,
+                             Block *stopping) {
+    Value address = known;
+    if (!address) {
+      address = LLVM::LoadOp::create(
+          builder, location, pointer,
+          LLVM::AddressOfOp::create(builder, location, pointer,
+                                    periodicTerminationName),
+          8);
+      Value absent = LLVM::ICmpOp::create(
+          builder, location, LLVM::ICmpPredicate::eq, address,
+          LLVM::ZeroOp::create(builder, location, pointer));
+      cf::CondBranchOp::create(builder, location, absent, running, ValueRange{},
+                               poll, ValueRange{});
+    } else {
+      cf::BranchOp::create(builder, location, poll);
+    }
+    builder.setInsertionPointToStart(poll);
+    Value word = LLVM::LoadOp::create(builder, location, i32, address, 4);
+    Value none = llvmConstant(builder, location, i32, 0);
+    Value requested = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::ne, word, none);
+    cf::CondBranchOp::create(builder, location, requested, stopping,
+                             ValueRange{}, running, ValueRange{});
+  };
   if (plan.hasOrderedNBA) {
     Value status = LLVM::LoadOp::create(
         builder, location, i32, evalNBAQueueField(builder, location, 3), 4);
@@ -1323,26 +1402,7 @@ materializeNativeEvalDispatch(ModuleOp module,
             llvmConstant(builder, location, i32, TALOS_RT_OK)),
         poll, ValueRange{}, failed, ValueRange{afterWord->getArgument(1)});
     builder.setInsertionPointToStart(poll);
-    Value termination = LLVM::LoadOp::create(
-        builder, location, pointer,
-        LLVM::AddressOfOp::create(builder, location, pointer,
-                                  periodicTerminationName),
-        8);
-    cf::CondBranchOp::create(
-        builder, location,
-        LLVM::ICmpOp::create(builder, location, LLVM::ICmpPredicate::eq,
-                             termination,
-                             LLVM::ZeroOp::create(builder, location, pointer)),
-        recheck, ValueRange{}, stopping, ValueRange{});
-    builder.setInsertionPointToStart(stopping);
-    Value terminationState =
-        LLVM::LoadOp::create(builder, location, i32, termination, 4);
-    cf::CondBranchOp::create(
-        builder, location,
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                              terminationState,
-                              llvmConstant(builder, location, i32, 0)),
-        stopped, ValueRange{}, recheck, ValueRange{});
+    pollTermination(terminationWord, stopping, recheck, stopped);
     builder.setInsertionPointToStart(recheck);
     Value word = afterWord->getArgument(0);
     branchOnActive(word, dispatch, ValueRange{}, clearFrom[1],
@@ -1377,13 +1437,16 @@ materializeNativeEvalDispatch(ModuleOp module,
     Block *dispatch;
     Block *failed;
     Block *stopped;
+    // The address of the termination word, if this function knows it.
+    Value termination;
   };
   const OwnerTargets coordinatorTargets{&fastCoordinator.getBody(),
                                         fastEntry->getArgument(1),
                                         fourStateFallback,
                                         dispatch,
                                         failed,
-                                        stopped};
+                                        stopped,
+                                        terminationWord};
   // Owner execution code is linear in the owners that share no ranked group.
   // A cyclic island can hold tens of thousands of them, and one coordinator
   // body of that size can neither be divided among backend partitions nor
@@ -1693,27 +1756,8 @@ materializeNativeEvalDispatch(ModuleOp module,
                              ValueRange{}, targets.failed,
                              ValueRange{executeStatus});
     builder.setInsertionPointToStart(checkTermination);
-    Value terminationAddress =
-        LLVM::LoadOp::create(builder, location, pointer,
-                             LLVM::AddressOfOp::create(builder, location,
-                                                       pointer,
-                                                       periodicTerminationName),
-                             8)
-            .getResult();
-    Value noTerminationAddress = LLVM::ICmpOp::create(
-        builder, location, LLVM::ICmpPredicate::eq, terminationAddress,
-        LLVM::ZeroOp::create(builder, location, pointer));
-    cf::CondBranchOp::create(builder, location, noTerminationAddress,
-                             targets.dispatch, ValueRange{}, loadTermination,
-                             ValueRange{});
-    builder.setInsertionPointToStart(loadTermination);
-    Value termination =
-        LLVM::LoadOp::create(builder, location, i32, terminationAddress, 4);
-    Value stopping = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ne, termination,
-        llvmConstant(builder, location, i32, 0));
-    cf::CondBranchOp::create(builder, location, stopping, targets.stopped,
-                             ValueRange{}, targets.dispatch, ValueRange{});
+    pollTermination(targets.termination, loadTermination, targets.dispatch,
+                    targets.stopped);
   };
   // Call a ranked group at the builder's insertion point, then continue at
   // targets.dispatch; `poll` is an empty block of targets.body.
@@ -1725,23 +1769,8 @@ materializeNativeEvalDispatch(ModuleOp module,
     // Finite sweeps return here even for a true oscillator. Consume no
     // owner after the call: backward publications belong to the next
     // activation. Termination is polled at this real group boundary.
-    Value address = LLVM::LoadOp::create(
-        builder, location, pointer,
-        LLVM::AddressOfOp::create(builder, location, pointer,
-                                  periodicTerminationName),
-        8);
-    Value absent = LLVM::ICmpOp::create(
-        builder, location, LLVM::ICmpPredicate::eq, address,
-        LLVM::ZeroOp::create(builder, location, pointer));
-    cf::CondBranchOp::create(builder, location, absent, targets.dispatch,
-                             ValueRange{}, poll, ValueRange{});
-    builder.setInsertionPointToStart(poll);
-    Value stopState = LLVM::LoadOp::create(builder, location, i32, address, 4);
-    Value stopping = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ne, stopState,
-        llvmConstant(builder, location, i32, 0));
-    cf::CondBranchOp::create(builder, location, stopping, targets.stopped,
-                             ValueRange{}, targets.dispatch, ValueRange{});
+    pollTermination(targets.termination, poll, targets.dispatch,
+                    targets.stopped);
   };
   auto finishSegment = [&](Segment &segment) {
     // A segment runs one owner and returns: the coordinator selects the

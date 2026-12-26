@@ -3,6 +3,7 @@
 
 #include "OwnerRevocation.h"
 #include "RuntimeInternal.h"
+#include "SlotConvergence.h"
 #include "VPIGateDelays.h"
 #include "talos/Runtime/StableHash.h"
 
@@ -1219,6 +1220,23 @@ InvocationArguments *talos_rt_process_invocation_arguments() noexcept {
   return processInvocation.load(std::memory_order_acquire);
 }
 
+/// Whether `digits` is a decimal number that fits 64 bits.
+static bool parseDecimal(std::string_view digits, uint64_t &result) {
+  if (digits.empty())
+    return false;
+  uint64_t number = 0;
+  for (char digit : digits) {
+    if (digit < '0' || digit > '9')
+      return false;
+    uint64_t value = static_cast<uint64_t>(digit - '0');
+    if (number > (UINT64_MAX - value) / 10)
+      return false;
+    number = number * 10 + value;
+  }
+  result = number;
+  return true;
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_context_configure_argv(talos_rt_context *context, int argc,
                                    const char *const *argv) {
@@ -1236,6 +1254,8 @@ talos_rt_v1_context_configure_argv(talos_rt_context *context, int argc,
     std::vector<PlusargIndexEdge> edges;
     size_t plusargCount = 0;
     bool haveSeed = false;
+    bool haveConvergeLimit = false;
+    uint64_t convergeLimit = 0;
     uint64_t configuredSeed = 0;
     bool haveCoverageOptions = false;
     std::string coverageOutput = "coverage.obcov";
@@ -1252,22 +1272,19 @@ talos_rt_v1_context_configure_argv(talos_rt_context *context, int argc,
         ++plusargCount;
         continue;
       }
-      constexpr std::string_view prefix = "--seed=";
-      if (argument.substr(0, prefix.size()) == prefix) {
-        std::string_view digits = argument.substr(prefix.size());
-        if (digits.empty())
+      constexpr std::string_view seedPrefix = "--seed=";
+      if (argument.substr(0, seedPrefix.size()) == seedPrefix) {
+        if (!parseDecimal(argument.substr(seedPrefix.size()), configuredSeed))
           return TALOS_RT_INVALID_ARGUMENT;
-        uint64_t seed = 0;
-        for (char digit : digits) {
-          if (digit < '0' || digit > '9')
-            return TALOS_RT_INVALID_ARGUMENT;
-          uint64_t value = static_cast<uint64_t>(digit - '0');
-          if (seed > (UINT64_MAX - value) / 10)
-            return TALOS_RT_INVALID_ARGUMENT;
-          seed = seed * 10 + value;
-        }
-        configuredSeed = seed;
         haveSeed = true;
+        continue;
+      }
+      constexpr std::string_view convergePrefix = "--converge-limit=";
+      if (argument.substr(0, convergePrefix.size()) == convergePrefix) {
+        if (!parseDecimal(argument.substr(convergePrefix.size()),
+                          convergeLimit))
+          return TALOS_RT_INVALID_ARGUMENT;
+        haveConvergeLimit = true;
         continue;
       }
       constexpr std::string_view outputPrefix = "--coverage-output=";
@@ -1383,6 +1400,8 @@ talos_rt_v1_context_configure_argv(talos_rt_context *context, int argc,
       stagedCoverage = std::make_unique<CoverageState>();
     if (haveSeed)
       seedContextUnlocked(context, configuredSeed);
+    if (haveConvergeLimit)
+      talos_rt_set_converge_limit_unlocked(context, convergeLimit);
     context->plusargs.swap(plusargs);
     context->vpiArguments.swap(vpiArguments);
     context->plusargIndexNodes.swap(nodes);
@@ -1690,6 +1709,8 @@ extern "C" const char *talos_rt_v1_status_string(talos_rt_status status) {
     return "generated native scheduler branch checkpoint";
   case TALOS_RT_PROCESS_KILLED_CURRENT:
     return "current process killed by a called subroutine";
+  case TALOS_RT_NOT_CONVERGED:
+    return "the design did not converge";
   case TALOS_RT_NULL_HANDLE:
     return "null object handle dereferenced";
   case TALOS_RT_INVALID_LIFECYCLE:
@@ -1747,6 +1768,10 @@ extern "C" void talos_rt_v1_scheduler_report_status(talos_rt_context *context,
   }
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
+    if (status == TALOS_RT_NOT_CONVERGED) {
+      talos_rt_report_not_converged_unlocked(context);
+      return;
+    }
     auto error = threadErrors.find(context);
     bool described =
         error != threadErrors.end() &&

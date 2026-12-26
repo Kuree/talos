@@ -115,6 +115,9 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // CHECK-NEXT: %[[PENDING:.+]] = llvm.mlir.addressof @__talos_eval_promotion_pending_mask_v1
 // CHECK-NOT: llvm.call @talos_rt_
+// The cold call that counts very many rounds is the only one.
+// CHECK: llvm.call @talos_rt_v1_scheduler_count_generated_runs
+// CHECK-NOT: llvm.call @talos_rt_
 // CHECK: %[[YIELD:.+]] = llvm.mlir.addressof @__talos_eval_runtime_yield_v1
 // CHECK: %[[WORD:.+]] = llvm.load %[[YIELD]]
 // CHECK: %[[COMMIT_WORD:.+]] = llvm.mlir.constant(0 : i32)

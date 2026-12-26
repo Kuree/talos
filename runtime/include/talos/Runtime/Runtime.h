@@ -82,6 +82,8 @@ typedef int32_t talos_rt_status;
 // The design used the object of a null class, mailbox, semaphore or process
 // handle (IEEE 1800-2023 8.4).
 #define TALOS_RT_NULL_HANDLE INT32_C(24)
+// A process ran more often within one time slot than --converge-limit allows.
+#define TALOS_RT_NOT_CONVERGED INT32_C(25)
 
 // Combine two IEEE 1800-2017 Figure 28-2 strength ranges. Bit positions 0..14
 // represent supply0..highz..supply1. Generated native code and bytecode use
@@ -6848,6 +6850,21 @@ talos_rt_status talos_rt_v1_last_error(talos_rt_context *context,
 // reports that the simulation could not start (context creation failed).
 void talos_rt_v1_scheduler_report_status(talos_rt_context *context,
                                          talos_rt_status status);
+
+// What a report calls the processes: `ids` are the ids of the handles of their
+// descriptors, in any order. `names` holds two offsets into `texts` for each of
+// them: of what it is, as "always_comb at a.sv:1:2", and of its scope, as
+// "top.u". Many processes share either. All must outlive the context.
+talos_rt_status talos_rt_v1_context_set_process_sources(
+    talos_rt_context *context, const uint64_t *ids, const uint32_t *names,
+    const char *texts, uint64_t count);
+// The generated coordinator has gone through its ready set very many times in
+// one call, thus in one time slot, and does so again. Counts the next rounds
+// for the first ready owner and returns their number, after which it is to be
+// called again, or the negated status that ends the call:
+// TALOS_RT_NOT_CONVERGED once an owner has run as often as --converge-limit
+// allows. Without a limit it need not be called again.
+int64_t talos_rt_v1_scheduler_count_generated_runs(talos_rt_context *context);
 
 // Formatting and display. Input arrays remain caller-owned and must not be
 // mutated until the call returns. format() consumes every supplied argument.

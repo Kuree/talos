@@ -99,6 +99,7 @@ set(_talos_runtime_cold_tail_sources
   lib/DPIAggregate.cpp
   lib/StaticSpecializationGuard.cpp
   lib/OwnerRevocation.cpp
+  lib/SlotConvergence.cpp
   lib/WakeupCheck.cpp
   lib/LegacyPLI.cpp
   lib/VPIGateDelays.cpp

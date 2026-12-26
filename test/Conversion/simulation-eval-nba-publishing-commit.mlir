@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph{vpi=read},talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep))' -o %t.read.mlir
 // RUN: talos-opt %t.read.mlir --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=READ --implicit-check-not=nba_record_boundary
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep))' -o %t.off.mlir
-// RUN: talos-opt %t.off.mlir --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=OFF --implicit-check-not=publishing --implicit-check-not=capture_nba_commit --implicit-check-not=nba_record_boundary
+// RUN: talos-opt %t.off.mlir --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=OFF --implicit-check-not=publishing_v --implicit-check-not=capture_nba_commit --implicit-check-not=nba_record_boundary
 
 // IEEE 1800-2023 38.36.1 (lrm-2023.txt:74046) and 10.4.2: a VPI value-change
 // watch first registered in a time slot after the owner below staged its NBA

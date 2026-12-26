@@ -20,6 +20,7 @@
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
+#include "SlotConvergence.h"
 #include "StaticSpecializationGuard.h"
 #include "VPIGateDelays.h"
 #include "WakeupCheck.h"
@@ -1530,6 +1531,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
       return TALOS_RT_INVALID_LIFECYCLE;
     if (context->activeNativeProcess)
       return TALOS_RT_INVALID_LIFECYCLE;
+    if (talos_rt_status status = noteProcessRunUnlocked(context, scheduled);
+        status != TALOS_RT_OK)
+      return status;
     if (context->signalDiagnosticsEnabled && actorSlot < 64)
       ++context->signalDiagnostics.aotActorExecutions[actorSlot];
     checkpointHandoff = context->nativeScheduleCheckpointActorSlot == actorSlot;

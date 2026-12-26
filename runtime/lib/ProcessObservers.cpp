@@ -6,6 +6,7 @@
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
+#include "SlotConvergence.h"
 
 #include <algorithm>
 #include <array>
@@ -255,6 +256,11 @@ bool evaluateNativeObserver(talos_rt_context *context, uint64_t processToken,
                                    binding.code_unit_id)
           : nullptr;
   if (!descriptor)
+    return false;
+  // Not in a run of the waiter itself, which its caller has counted.
+  if (!outKilled && (descriptor->flags & TALOS_RT_OBSERVER_READS_ONLY) == 0 &&
+      talos_rt_count_evaluation_unlocked(context, process->slotRuns) !=
+          TALOS_RT_OK)
     return false;
   uint32_t limbs =
       static_cast<uint32_t>((uint64_t{descriptor->result_width} + 63) / 64);

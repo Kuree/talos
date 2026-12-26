@@ -12,7 +12,11 @@
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // CHECK: %[[INGRESS:.*]] = llvm.mlir.addressof @__talos_aot_model_ingress_v1
 // CHECK: %[[FALLBACK:.*]] = llvm.alloca %{{.*}} x i1
+// The rounds are counted first (simulation-deferred-eval-owner.mlir).
 // CHECK: ^[[DISPATCH:bb[0-9]+]]:
+// CHECK: llvm.cond_br %{{.*}}, ^[[COUNT:bb[0-9]+]], ^[[NEXT:bb[0-9]+]]
+// CHECK: ^[[COUNT]]:
+// CHECK: ^[[NEXT]]:
 // CHECK-NEXT: llvm.br ^[[SCAN:bb[0-9]+]]
 // CHECK: ^[[SCAN]]:
 // CHECK: %[[TOP_ADDRESS:.*]] = llvm.getelementptr %[[INGRESS]][72]
@@ -40,15 +44,20 @@
 // CHECK-NEXT: 0: ^[[WORD0:bb[0-9]+]],
 // CHECK: 8: ^[[WORD8:bb[0-9]+]]
 // CHECK-NEXT: ]
-// After a successful word the coordinator polls termination once.
+// After a successful word the coordinator polls termination once, at the
+// address that it loaded when it was entered.
 // CHECK: ^[[AFTER:bb[0-9]+]](%[[RAN:.*]]: i64, %[[STATUS:.*]]: i32):
 // CHECK: llvm.cond_br %{{.*}}, ^[[POLL:bb[0-9]+]], ^{{bb[0-9]+}}(%[[STATUS]] : i32)
 // CHECK: ^[[POLL]]:
-// CHECK-NEXT: llvm.mlir.addressof @__talos_periodic_termination_v1
-// CHECK: llvm.cond_br %{{.*}}, ^[[RECHECK:bb[0-9]+]], ^{{bb[0-9]+}}
-// CHECK: ^[[RECHECK]]:
+// CHECK-NEXT: llvm.br ^[[READ:bb[0-9]+]]
+// CHECK: ^[[RECHECK:bb[0-9]+]]:
 // CHECK: llvm.getelementptr %{{.*}}[%[[RAN]]]
 // CHECK: llvm.cond_br %{{.*}}, ^[[DISPATCH]], ^[[CLEAR]](%[[RAN]] : i64)
+// CHECK: ^[[READ]]:
+// CHECK-NEXT: %[[REQUESTED:.*]] = llvm.load %{{.*}} -> i32
+// CHECK-NEXT: %[[NONE:.*]] = llvm.mlir.constant(0 : i32)
+// CHECK-NEXT: %[[STOP:.*]] = llvm.icmp "ne" %[[REQUESTED]], %[[NONE]]
+// CHECK-NEXT: llvm.cond_br %[[STOP]], ^{{bb[0-9]+}}, ^[[RECHECK]]
 // CHECK: ^[[WORD0]]:
 // CHECK-NEXT: %[[CALLED:.*]] = llvm.call @__talos_eval_dispatch_v1.word_0(%arg1, %[[FALLBACK]])
 // CHECK-NEXT: llvm.br ^[[AFTER]](%[[SELECTED]], %[[CALLED]] : i64, i32)

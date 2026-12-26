@@ -14,6 +14,7 @@
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
+#include "SlotConvergence.h"
 #include "StaticSpecializationGuard.h"
 #include "VPIGateDelays.h"
 #include "VPIValueChange.h"
@@ -1351,8 +1352,9 @@ bool talos_rt_promote_observed_end_unlocked(talos_rt_context *context,
 /// the delay calendar admits a future delay when that time slot begins (see
 /// admitDueProcessDelaysUnlocked). Readiness never depends on visiting such a
 /// process earlier (IEEE 1800-2023 4.4-4.5).
-static bool indexedBlocked(const talos_rt_context &context,
-                           const ScheduledProcess &process) {
+__attribute__((always_inline)) static inline bool
+indexedBlocked(const talos_rt_context &context,
+               const ScheduledProcess &process) {
   if (!process.instance || !process.started || process.signalTriggered)
     return false;
   // A validated permanent wait has no wake source. The process remains
@@ -2742,6 +2744,11 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_add_planned(
     if (process.parent != 0)
       context->logicalProcessParentsWithChildren.insert(process.parent);
     process.forked = talos_rt_forks_unlocked(context);
+    if (countsSlotRuns(context))
+      if (talos_rt_status status = talos_rt_note_spawn_unlocked(
+              context, instance->descriptor, 0, process.slotRuns);
+          status != TALOS_RT_OK)
+        return status;
     // A detached waiter carries out an action of the thread that spawned it,
     // such as a pending assignment, and is no thread of its program: it
     // neither keeps the program running nor ends with it (IEEE 1800-2023
@@ -3923,6 +3930,9 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_direct_fragment_enter(
        scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE &&
        scheduled.suspendKind != TALOS_RT_SUSPEND_OBSERVER))
     return TALOS_RT_INVALID_LIFECYCLE;
+  if (talos_rt_status status = noteProcessRunUnlocked(context, scheduled);
+      status != TALOS_RT_OK)
+    return status;
   // The generated ready bit selected this activation and was consumed before
   // entering the wrapper. Keep the runtime occurrence bit clear while the
   // body runs so a transition published by the body can represent a distinct
@@ -5073,6 +5083,7 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
   }
   context->schedulerPreponedTime = context->schedulerTime;
   context->schedulerSlotProgress = 0;
+  context->schedulerSlotWatch = context->schedulerSlotWatchStart;
   talos_rt_status status = admitDueProcessDelaysUnlocked(context);
   if (status != TALOS_RT_OK)
     return status;
@@ -5702,6 +5713,11 @@ static talos_rt_status
 callNativeCoordinatorUnlocked(talos_rt_context *context,
                               const talos_rt_native_schedule_plan *plan,
                               uint32_t word, bool importPlanes) {
+  if (countsSlotRuns(context))
+    if (talos_rt_status status =
+            talos_rt_count_coordinator_run_unlocked(context);
+        status != TALOS_RT_OK)
+      return status;
   uint32_t *yield = plan->runtime_yield;
   if (yield)
     *yield = word;
@@ -6435,7 +6451,8 @@ static talos_rt_status executeSelectedDescriptor(
     size_t selectedIndex, bool selectedResuming, bool wasCached,
     const Readmit &readmitNativeCandidate);
 
-static talos_rt_status recordSlotProgress(talos_rt_context *context) {
+__attribute__((always_inline)) static inline talos_rt_status
+recordSlotProgress(talos_rt_context *context) {
   ContextMutexLock lock(context);
   if (context->schedulerSlotProgress == UINT64_MAX)
     return context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
@@ -9563,6 +9580,10 @@ static talos_rt_status executeSelectedDescriptor(
     const Readmit &readmitNativeCandidate) {
   if (context->nativeScheduleForcedSlot != UINT32_MAX)
     context->nativeScheduleForcedExecuted = true;
+  if (talos_rt_status status = noteProcessRunUnlocked(
+          context, context->scheduledProcesses[selectedIndex]);
+      status != TALOS_RT_OK)
+    return status;
   bool killedWaiting = false;
   if (selectedResuming && owesComputedWaitEvaluation(context, selectedIndex)) {
     bool waits = false;

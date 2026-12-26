@@ -13,6 +13,7 @@
 
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
+#include "SlotConvergence.h"
 #include "VPIGateDelays.h"
 #include "VPIHandleToken.h"
 #include "talos/Runtime/StableHandle.h"
@@ -580,6 +581,14 @@ talos_rt_vpi_dispatch_time_callbacks_unlocked(talos_rt_context *context) {
     ++context->schedulerSlotProgress;
     uint64_t id = std::get<2>(*state->timeCallbacks.begin());
     VPICallback callback = state->callbacks.at(id);
+    if (countsSlotRuns(context))
+      if (talos_rt_status status = talos_rt_count_callback_run_unlocked(
+              context, callback.reason == cbAtStartOfSimTime
+                           ? "cbAtStartOfSimTime"
+                       : callback.reason == cbNextSimTime ? "cbNextSimTime"
+                                                          : "cbAfterDelay");
+          status != TALOS_RT_OK)
+        return status;
     state->timeCallbacks.erase(state->timeCallbacks.begin());
     refreshTimeCallbackDeadline(state);
     talos_rt_status status = invokeTimeCallback(state, callback);
@@ -668,12 +677,22 @@ talos_rt_vpi_dispatch_sync_callbacks_unlocked(talos_rt_context *context,
     if (firstPut < firstCallback)
       return state->landScheduledPuts(state, firstCallback);
   }
+  const char *reason =
+      stage == TALOS_RT_VPI_SYNC_PRE_NBA    ? "cbNBASynch"
+      : stage == TALOS_RT_VPI_SYNC_POST_NBA ? "cbReadWriteSynch"
+      : stage == TALOS_RT_VPI_SYNC_END_TIME ? "cbAtEndOfSimTime"
+                                            : "cbReadOnlySynch";
   for (uint64_t id : due) {
     if (id > firstPut)
       break;
     auto found = state->callbacks.find(id);
     if (found == state->callbacks.end())
       continue;
+    if (countsSlotRuns(context))
+      if (talos_rt_status status =
+              talos_rt_count_callback_run_unlocked(context, reason);
+          status != TALOS_RT_OK)
+        return status;
     VPICallback callback = found->second;
     talos_rt_status status = invokeTimeCallback(state, callback);
     eraseCallback(state, id);
@@ -1987,6 +2006,8 @@ bool vpi::deliverValueChanges(VPIState *state, bool applicationReturned) {
             context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
             return;
           }
+          if (talos_rt_count_value_change_unlocked(context) != TALOS_RT_OK)
+            return;
           ++state->callbackDepth;
           const bool previousCallback = context->vpiTimeCallbackActive;
           context->vpiTimeCallbackActive = true;
