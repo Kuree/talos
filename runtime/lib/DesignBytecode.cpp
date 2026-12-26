@@ -4676,6 +4676,7 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         }
         bool realValue = valueLayout.kind == TALOS_RT_DBREG_REAL32 ||
                          valueLayout.kind == TALOS_RT_DBREG_REAL64;
+        bool storesReal = false;
         Logic oldReal{value.width, false, LimbVector(limbCount(value.width)),
                       LimbVector(limbCount(value.width))};
         uint64_t mirroredBegin = UINT64_MAX;
@@ -4938,6 +4939,8 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
                 context->setForceBits(limb, forceMask);
               }
             }
+            // An assign below a force changes nothing that is visible (10.6.2).
+            storesReal |= realValue && !(isAssignOverride && forced);
             if (!realValue && !equalStringContents) {
               changed |= oldValue != newValue;
               changed |= oldUnknown != newUnknown;
@@ -5003,13 +5006,15 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
             float newValue = 0.0f;
             std::memcpy(&oldValue, oldReal.value.data(), sizeof(oldValue));
             std::memcpy(&newValue, value.value.data(), sizeof(newValue));
-            changed = oldValue != newValue || std::isnan(newValue);
+            changed =
+                storesReal && (oldValue != newValue || std::isnan(newValue));
           } else {
             double oldValue = 0.0;
             double newValue = 0.0;
             std::memcpy(&oldValue, oldReal.value.data(), sizeof(oldValue));
             std::memcpy(&newValue, value.value.data(), sizeof(newValue));
-            changed = oldValue != newValue || std::isnan(newValue);
+            changed =
+                storesReal && (oldValue != newValue || std::isnan(newValue));
           }
           if (changed) {
             uint64_t realHandle =
