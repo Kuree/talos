@@ -17063,6 +17063,65 @@ PLI_INT32 syncProbeCallback(p_cb_data data) {
   return 0;
 }
 
+TEST(VPI, EarlierCallbackInterruptsExclusiveClockLoop) {
+  for (PLI_INT32 reason :
+       {cbAfterDelay, cbNextSimTime, cbAtStartOfSimTime, cbNBASynch}) {
+    SCOPED_TRACE(reason);
+    Fixture fixture;
+    fixture.database = makeDatabase(false);
+    fixture.execution.design_database = fixture.database.data();
+    fixture.execution.design_database_size = fixture.database.size();
+    fixture.execution.flags &= ~TALOS_RT_EXECUTION_VPI_WRITE;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(
+        talos_rt_v1_context_create_for_design(&fixture.execution, &context),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_startup(context, nullptr, 0), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_end_compile(context), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_vpi_start_simulation(context), TALOS_RT_OK);
+
+    // Stand in for a watched writer in a generated step. The client asks
+    // for a callback directly or in the same slot's Post-NBA callback.
+    talos_rt_native_schedule_plan plan{};
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS;
+    context->nativeSchedulePlan = &plan;
+    context->nativeScheduleRunning = true;
+    context->nativePeriodicRuntimeDeadline = 42;
+    s_vpi_time delay{vpiSimTime, 0, 2, 0};
+    s_cb_data timer{reason, syncProbeCallback, nullptr, &delay, nullptr, 0,
+                    nullptr};
+    if (reason == cbAfterDelay || reason == cbNextSimTime) {
+      context->postponedSlotHooks |= kVPIWriterSlotHook;
+      s_vpi_time now{vpiSimTime, 0, 0, 0};
+      s_cb_data sync{};
+      sync.reason = cbReadWriteSynch;
+      sync.time = &now;
+      sync.user_data = reinterpret_cast<PLI_BYTE8 *>(&timer);
+      sync.cb_rtn = [](p_cb_data data) -> PLI_INT32 {
+        EXPECT_NE(vpi_register_cb(reinterpret_cast<p_cb_data>(data->user_data)),
+                  nullptr);
+        return 0;
+      };
+      ASSERT_NE(vpi_register_cb(&sync), nullptr);
+    } else {
+      ASSERT_NE(vpi_register_cb(&timer), nullptr);
+    }
+    // The loop holds 42 by value. Return to the calendar before another
+    // edge so the callback runs at its own time (IEEE 1800-2023 38.36.2).
+    {
+      ContextTransaction transaction(context);
+      NativeAOTContextScope active(context);
+      NativeAOTMutexScope lock(context);
+      EXPECT_EQ(talos_rt_v1_scheduler_postponed_slot_aot(context),
+                TALOS_RT_TIER_UNAVAILABLE);
+      EXPECT_TRUE(context->postponedHooksDisarmed);
+    }
+    context->nativeScheduleRunning = false;
+    context->nativeSchedulePlan = nullptr;
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(VPI, SynchronizationCallbacksRunOnceInTheirRegion) {
   // IEEE 1800-2023 4.10 Table 4-1, 38.36.2: cbNBASynch runs before the NBA
   // region, cbReadWriteSynch after it (Post-NBA, 4.4.3.4) and cbReadOnlySynch

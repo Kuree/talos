@@ -894,15 +894,13 @@ static vpiHandle registerCallback(VPIState *state, p_cb_data callbackData) {
         refreshSyncCallbackDeadline(state);
       else if (timer)
         refreshTimeCallbackDeadline(state);
-      // Shared periodic execution refreshes its calendar after draining the
-      // slot, including rearming from a synchronization callback. Exclusive
-      // run_until takes its bound by value; an intervening foreign call must
-      // return to the calendar if it introduced an earlier deadline. A
-      // synchronization point due now is no deadline: the loop asks for it
-      // after each step (refreshVPIHandoffHook).
+      // The shared loop refreshes its calendar after draining the slot.
+      // Exclusive run_until holds its deadline by value. An earlier callback
+      // must interrupt it even when registered in that drain (38.36.2).
+      // Observation demand does not stop a running loop. A synchronization
+      // point due now is checked after each step (refreshVPIHandoffHook).
       auto *context = state->context;
-      if (timer && !observesRunningState(state, callbackData->reason) &&
-          !state->activeTimeReason && context->nativeScheduleRunning &&
+      if (timer && context->nativeScheduleRunning &&
           context->nativeSchedulePlan &&
           !(context->nativeSchedulePlan->flags &
             TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC) &&
