@@ -20,6 +20,7 @@
 #include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Analysis/StaticSpecializationAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
+#include "talos/Analysis/SymbolUses.h"
 #include "talos/Conversion/Passes.h"
 #include "talos/Dialect/Coverage/CoverageDialect.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -245,14 +246,417 @@ bool hasRuntimeRegionWait(sim::SimFuncOp actor, uint32_t continuation) {
 using analysis::classifyInitialBootstrapWait;
 using analysis::InitialBootstrap;
 
+std::optional<uint32_t> staticRoot(const NativeStateLayout &layout,
+                                   schedule::ComputeResourceKind resource,
+                                   uint64_t descriptor) {
+  using Resource = schedule::ComputeResourceKind;
+  if (resource != Resource::Storage && resource != Resource::Net)
+    return std::nullopt;
+  const auto &handles =
+      resource == Resource::Net ? layout.nets : layout.storage;
+  talos_rt_stable_handle_v1 handle{};
+  if (!talos_rt_stable_handle_decode(handles.lookup(descriptor), &handle) ||
+      handle.kind != TALOS_RT_STABLE_HANDLE_STATIC || handle.offset)
+    return std::nullopt;
+  return handle.id;
+}
+
+// A change on any input of a continuous assignment can update its
+// contribution (IEEE 1800-2023 4.9.1). Index the actual generated drives,
+// loads and event rows separately. A fused body can have several outputs,
+// and a change of any watched input can run the entire body.
+struct NetInputs {
+  DenseMap<uint32_t, SmallVector<Operation *, 1>> drivers;
+  DenseMap<Operation *, SmallVector<uint32_t, 2>> inputs;
+  DenseSet<Operation *> unknown;
+  DenseSet<uint32_t> stores;
+
+  // Follow all watches together, through every contributor on either side
+  // of a collapsed port (4.9.6, 23.3.3.7). Join whole roots even when two
+  // different bits of one net connect to separate components.
+  bool collect(const NativeStateLayout &layout, DenseSet<uint32_t> &roots) {
+    DenseMap<uint32_t, SmallVector<uint32_t, 1>> connected;
+    for (const auto &[canonical, component] : layout.connectivityComponents) {
+      auto first = staticRoot(layout, schedule::ComputeResourceKind::Net,
+                              canonical.first);
+      if (!first)
+        return false;
+      for (const auto &bit : component) {
+        auto other =
+            staticRoot(layout, schedule::ComputeResourceKind::Net, bit.net);
+        if (!other)
+          return false;
+        if (*first != *other) {
+          connected[*first].push_back(*other);
+          connected[*other].push_back(*first);
+        }
+      }
+    }
+    SmallVector<uint32_t> pending(roots.begin(), roots.end());
+    DenseSet<Operation *> visited;
+    auto add = [&](uint32_t root) {
+      if (roots.insert(root).second)
+        pending.push_back(root);
+    };
+    while (!pending.empty()) {
+      uint32_t root = pending.pop_back_val();
+      if (stores.contains(root))
+        return false;
+      for (uint32_t member : connected[root])
+        add(member);
+      for (Operation *actor : drivers[root]) {
+        if (!visited.insert(actor).second)
+          continue;
+        if (unknown.contains(actor))
+          return false;
+        for (uint32_t input : inputs[actor])
+          add(input);
+      }
+    }
+    return true;
+  }
+};
+
+// All rows of one event control resume the same activation (IEEE 1800-2023
+// 9.4.2.1). A single argument-free site with a body and current fragments
+// gives materializeDirectFragments an exact owner. Both routes then select
+// that body, a direct coordinator or a periodic copy of the same store.
+// Initial evaluation of continuous and combinational logic settles before
+// the loop takes the calendar (4.5, 4.9.1, 9.2.2.2).
+bool collectGeneratedOwners(const NativePipelineAnalysis &plan,
+                            const analysis::HandleDataflowAnalysis &provenance,
+                            SymbolTable &symbols,
+                            DenseSet<Operation *> &generated, NetInputs *nets) {
+  const auto &layout = *plan.stateLayout;
+  const auto &fanout = plan.staticFanoutPlan;
+  const auto &eligibility = plan.aotEligibility;
+  DenseMap<uint32_t, sim::SimFuncOp> actors;
+  for (auto [op, slot] : eligibility.getActorSlots())
+    actors.try_emplace(slot, cast<sim::SimFuncOp>(op));
+  for (const auto &row : fanout.entries) {
+    auto actor = actors.lookup(row.actor_slot);
+    auto frame = plan.analyses.find(actor);
+    auto fragments = fanout.fragments.find({row.actor_slot, row.continuation});
+    if (!actor || plan.aotActorSlotFor(actor) != row.actor_slot ||
+        !row.continuation || (row.reserved & TALOS_RT_FANOUT_RANKED_WAIT) ||
+        fragments == fanout.fragments.end() || fragments->second.empty() ||
+        frame == plan.analyses.end() ||
+        frame->second->getSuspensions().size() != 1 ||
+        eligibility.getBytecodeFragments().contains(actor) ||
+        eligibility.getRuntimeCheckpointActors().contains(actor) ||
+        eligibility.getRuntimeOwnedFanoutActors().contains(actor))
+      return false;
+    const auto &site = frame->second->getSuspensions().front();
+    if (site.continuationID != row.continuation ||
+        site.continuation->getNumArguments() ||
+        !isa<sim::SimSuspendEdgeOp, sim::SimSuspendChangeOp,
+             sim::SimSuspendAnyOp>(site.operation))
+      return false;
+    if (nets)
+      nets->inputs[actor].push_back(row.static_state);
+    if (!generated.insert(actor).second)
+      continue;
+    auto ref = schedule::get<schedule::Field::EvalBody>(actor);
+    auto body =
+        ref ? symbols.lookup<sim::SimFuncOp>(ref.getValue()) : sim::SimFuncOp{};
+    // Check the actual activation too. Fusion can implement some NBAs as
+    // blocking stores. Neither those nor queued updates can reach a runtime
+    // waiter, and no call or spawn can introduce other work (4.5, 10.4.2).
+    if (!body || body.isExternal() ||
+        analysis::isUnguardedFinishingWaiter(actor) ||
+        schedule::has<schedule::Field::EvalCheckpointOnly>(body))
+      return false;
+    auto handles = provenance.analyze(body);
+    // A dynamic index can select different lanes of one proven root
+    // (7.4.5). Capture metadata alone does not prove an address.
+    auto destination = [&](Value value) -> std::optional<uint32_t> {
+      auto fact = handles.facts.lookup(value);
+      auto proof = handles.certificates.lookup(value);
+      if (fact.resource != schedule::ComputeResourceKind::Storage ||
+          !fact.descriptor ||
+          (!proof.constantAddress && proof.directDynamicSelection != value))
+        return std::nullopt;
+      return staticRoot(layout, fact.resource, *fact.descriptor);
+    };
+    auto check = body.walk([&](Operation *op) {
+      if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op)) {
+        // The direct display ABI reads a whole string variable in place
+        // (6.16). Other managed loads can require a runtime checkpoint.
+        bool string = isa<sim::StringType>(op->getResult(0).getType());
+        if (!nets && !string)
+          return WalkResult::advance();
+        Value input = op->getOperand(0);
+        auto fact = handles.facts.lookup(input);
+        auto root = fact.descriptor
+                        ? staticRoot(layout, fact.resource, *fact.descriptor)
+                        : std::nullopt;
+        bool fixed = root && handles.certificates.lookup(input).projected;
+        if (string && (!fixed || !plan.directStringRoots.contains(*root)))
+          return WalkResult::interrupt();
+        if (nets) {
+          if (fixed)
+            nets->inputs[actor].push_back(*root);
+          else
+            nets->unknown.insert(actor);
+        }
+        return WalkResult::advance();
+      }
+      if (nets && isa<sim::SimTimeNowOp>(op))
+        nets->unknown.insert(actor);
+      if (auto store = dyn_cast<sim::SimRefStoreOp>(op)) {
+        auto root = destination(store.getReference());
+        if (!root || fanout.runtimeTransitionStates.contains(*root) ||
+            !layout.directHandles.contains(*root))
+          return WalkResult::interrupt();
+        if (nets)
+          nets->stores.insert(*root);
+        return WalkResult::advance();
+      }
+      if (auto enqueue = dyn_cast<sim::SimNBAEnqueueOp>(op)) {
+        auto root = destination(enqueue.getDestination());
+        if (!root || !layout.nbaHandles.contains(*root) ||
+            !enqueue.getSiteAttr() || enqueue.getDelay() ||
+            enqueue.getClockingOutput())
+          return WalkResult::interrupt();
+        return WalkResult::advance();
+      }
+      // Immediate resolution can change any wire of the component
+      // (6.6.1, 23.3.3.7).
+      if (isa<sim::SimDriverDriveOp, sim::SimDriverDriveChangedOp>(op)) {
+        auto net = handles.facts.lookup(op->getOperand(0));
+        if (net.resource != schedule::ComputeResourceKind::Net ||
+            !net.descriptor || net.dynamic ||
+            !layout.nets.contains(*net.descriptor) ||
+            schedule::has<schedule::Field::DeferNetResolution>(op) ||
+            sim::has<sim::metadata::UserNetRawDrive>(op))
+          return WalkResult::interrupt();
+        if (nets) {
+          // A context-only body cannot take a driver through an unverified
+          // capture. The handle fact names the net of the physical driver.
+          auto root = staticRoot(layout, net.resource, *net.descriptor);
+          if (!root || body.getNumArguments() != 1 ||
+              !isa<sim::ContextType>(body.getArgument(0).getType()))
+            return WalkResult::interrupt();
+          nets->drivers[*root].push_back(actor);
+        }
+        return WalkResult::advance();
+      }
+      // A simple assertion reports in this activation (16.3). Direct
+      // displays print snapshots (21.2.1). Without VPI error callbacks,
+      // $error only latches the final status (20.10). Other direct output
+      // can request termination or queue a deferred report (16.4.1).
+      if ((isa<sim::SimDisplayOp>(op) && analysis::isDirectOutput(op)) ||
+          (isa<sim::SimErrorOp>(op) && !plan.vpi.allowsRead()))
+        return WalkResult::advance();
+      // $time, $stime and $realtime read the current slot (20.3.1-3).
+      if (op == body || isa<sim::SimTimeNowOp, sim::SimReturnOp>(op) ||
+          (!isa<CallOpInterface>(op) && isMemoryEffectFree(op)))
+        return WalkResult::advance();
+      return WalkResult::interrupt();
+    });
+    if (check.wasInterrupted())
+      return false;
+  }
+
+  return true;
+}
+
+using BlockWatches =
+    DenseSet<std::tuple<Block *, uint32_t, uint64_t, uint64_t>>;
+
+// Between runtime deadlines the clock and every activation it can reach
+// must leave every runtime subscription alone (IEEE 1800-2023 4.5, 9.4.1-3).
+// Include the inputs of every drive that can reach a watched net. A drive
+// can itself need a checkpoint to publish its result. If its inputs change
+// only at startup or at a deadline, the scheduler owns that slot (4.5).
+bool collectTimedWatches(const NativePipelineAnalysis &plan,
+                         const analysis::HandleDataflowAnalysis &provenance,
+                         SymbolTable &symbols, DenseSet<Operation *> &generated,
+                         BlockWatches &watches) {
+  using Kind = schedule::ComputeEffectKind;
+  using Resource = schedule::ComputeResourceKind;
+  using Target = schedule::ComputeTargetKind;
+  using Entry = sim::EntryKind;
+  auto design = plan.metadataDesign;
+  const auto &layout = *plan.stateLayout;
+  const auto &fanout = plan.staticFanoutPlan;
+  const auto &roots = fanout.runtimeTransitionStates;
+  const auto &slots = plan.aotEligibility.getActorSlots();
+  if (layout.hasPassSwitch || plan.hasLanguageOverride ||
+      plan.vpi.allowsWrite() || !fanout.clockingEventStates.empty() ||
+      plan.transitionObservers || !plan.runtimeCheckpointContinuations.empty())
+    return false;
+  for (uint32_t root : roots)
+    if (!fanout.runtimeWatches.count(root))
+      return false;
+
+  NetInputs nets;
+  bool watchesNet = llvm::any_of(layout.netLayouts, [&](const auto &net) {
+    return roots.contains(net.handleID);
+  });
+  if (!collectGeneratedOwners(plan, provenance, symbols, generated,
+                              watchesNet ? &nets : nullptr))
+    return false;
+  DenseSet<uint32_t> required(roots);
+  if (watchesNet && !nets.collect(layout, required))
+    return false;
+  DenseSet<uint32_t> clocks;
+  for (auto clock : plan.periodicClocks) {
+    if (required.contains(clock.getStaticState()))
+      return false;
+    clocks.insert(clock.getActorSlot());
+  }
+  for (uint32_t root : required)
+    if (layout.nbaHandles.contains(root))
+      return false;
+
+  // Graph effects include callees and fused activations. The same storage
+  // root covers every selection. No runtime NBA may share a generated queue
+  // (IEEE 1800-2023 4.6(b), 10.4.2).
+  DenseSet<uint32_t> written;
+  analysis::ComputeGraphBlockIndex blocks;
+  for (Attribute node : design.getComputeGraphAttr().getNodes()) {
+    auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
+    if (!fragment)
+      continue;
+    auto actor =
+        symbols.lookup<sim::SimFuncOp>(fragment.getFunction().getValue());
+    if (!actor)
+      return false;
+    for (auto effect :
+         fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
+      if (effect.getEffect() == Kind::Read)
+        continue;
+      if (effect.getTarget() != Target::Descriptor || effect.getDeferred() ||
+          effect.getTrigger() == schedule::ComputeTriggerKind::Event)
+        return false;
+      auto root =
+          staticRoot(layout, effect.getResource(), effect.getDescriptor());
+      if (!root)
+        return false;
+      if (effect.getResource() == Resource::Net &&
+          effect.getEffect() == Kind::Drive) {
+        if (!required.contains(*root))
+          continue;
+        // A constant continuous assignment or port initializer has only
+        // its time-zero evaluation (4.9.1, 4.9.6).
+        auto kind = actor.getEntryKind();
+        bool startup =
+            (kind == Entry::Continuous || kind == Entry::PortInitialize ||
+             kind == Entry::RootInitializer) &&
+            llvm::hasSingleElement(actor.getBody()) &&
+            isa<sim::SimReturnOp>(actor.getBody().front().getTerminator());
+        if (effect.getDynamic() || (!generated.contains(actor) && !startup))
+          return false;
+        written.insert(*root);
+        continue;
+      }
+      if (effect.getEffect() == Kind::Watch) {
+        if (!generated.contains(actor)) {
+          if (slots.contains(actor) || !roots.contains(*root) ||
+              effect.getDynamic() || !effect.getWidth())
+            return false;
+          watches.insert({blocks.lookup(actor, fragment.getBlock()), *root,
+                          effect.getLow(), effect.getWidth()});
+        }
+        continue;
+      }
+      if (effect.getResource() != Resource::Storage)
+        return false;
+      if (effect.getEffect() == Kind::NBA) {
+        if (!generated.contains(actor) || !layout.nbaHandles.contains(*root))
+          return false;
+        continue;
+      }
+      if (effect.getEffect() != Kind::Write)
+        return false;
+      if (!required.contains(*root))
+        continue;
+      auto slot = plan.aotActorSlotFor(actor);
+      if (actor.getEntryKind() != Entry::RootInitializer &&
+          (actor.getEntryKind() != Entry::Initial ||
+           (slot && clocks.contains(*slot)) ||
+           schedule::has<schedule::Field::EvalBody>(actor) ||
+           llvm::any_of(actor.getBody(), [](Block &block) {
+             auto *op = block.getTerminator();
+             return sim::isTypedSuspensionOp(op) &&
+                    !isa<sim::SimSuspendDelayOp>(op);
+           })))
+        return false;
+      written.insert(*root);
+    }
+  }
+  return written.size() == required.size();
+}
+
 // A delay or a join of timed children needs the runtime only at a deadline
 // (IEEE 1800-2023 4.5, 9.3.2, 9.4.1). Check every body, including tasks and
 // fork children, and every suspension, including those after the delay.
 // Named events and object waits need not have a static transition root, and
 // an actor with a fanout row but no eval body can still run in the runtime.
-bool hasRuntimeEventWait(sim::SimDesignOp design,
-                         const analysis::NativeAOTAnalysis &eligibility) {
+bool hasRuntimeEventWait(const NativePipelineAnalysis &plan,
+                         const analysis::HandleDataflowAnalysis &provenance,
+                         SymbolTableCollection &tables) {
+  auto design = plan.metadataDesign;
+  const auto &eligibility = plan.aotEligibility;
+  const bool hasRoots = !plan.staticFanoutPlan.runtimeTransitionStates.empty();
+  DenseSet<Operation *> generated;
+  BlockWatches watches;
+  if (hasRoots &&
+      !collectTimedWatches(plan, provenance, tables.getSymbolTable(design),
+                           generated, watches))
+    return true;
+
+  // The design is immutable throughout this proof. A parent may supply
+  // many captures, and one function may contain many waits.
+  DenseMap<Operation *, std::unique_ptr<analysis::HandleDataflowResult>> cache;
+  auto handlesFor = [&](sim::SimFuncOp actor) -> const auto & {
+    auto &result = cache[actor];
+    if (!result)
+      result = std::make_unique<analysis::HandleDataflowResult>(
+          provenance.analyze(actor));
+    return *result;
+  };
+  std::optional<analysis::SymbolUsers> users;
+  // Every spawn must supply the physical range named by a fork child's
+  // capture metadata (IEEE 1800-2023 9.3.2, 9.4.2).
+  auto fixedCapture = [&](sim::SimFuncOp actor, Value value,
+                          const analysis::HandleFact &fact) {
+    auto arg = dyn_cast<BlockArgument>(value);
+    if (!arg || arg.getOwner() != &actor.getBody().front() ||
+        !actor.isPrivate() || actor.getEntryKind() != sim::EntryKind::Fork)
+      return false;
+    if (!users && failed(users.emplace().build(tables, design)))
+      return false;
+    auto uses = users->getUsers(actor);
+    if (uses.empty())
+      return false;
+    for (Operation *use : uses) {
+      auto spawn = dyn_cast<sim::SimSpawnOp>(use);
+      if (!spawn || spawn.getCallee() != actor.getSymName())
+        return false;
+      Value actual = spawn.getOperand(arg.getArgNumber());
+      const auto &caller = handlesFor(spawn->getParentOfType<sim::SimFuncOp>());
+      if (!caller.certificates.lookup(actual).projected ||
+          !(caller.facts.lookup(actual) == fact))
+        return false;
+    }
+    return true;
+  };
   auto result = design.walk([&](Operation *op) {
+    // Wire and tri have identical resolution (IEEE 1800-2023 6.6.1).
+    if (auto net = dyn_cast<sim::SimNetDeclOp>(op);
+        hasRoots && net &&
+        (net.getNettypeAttr() || net.getPropagationDelaysAttr() ||
+         (net.getResolutionKind() != sim::NetResolutionKind::Wire &&
+          net.getResolutionKind() != sim::NetResolutionKind::Tri)))
+      return WalkResult::interrupt();
+    if (hasRoots &&
+        (isa<sim::SimProcessControlOp, sim::SimDisableChildrenOp,
+             sim::SimControlDisableOp, sim::SimControlDisableSelectedOp,
+             sim::SimManagedWatchOp, sim::SimNetAttachDelayEvaluatorOp>(op) ||
+         analysis::mayRunForeignDesignCode(op)))
+      return WalkResult::interrupt();
     if (isa<sim::SimEventSnapshotRegisterOp>(op))
       return WalkResult::interrupt();
     if (!sim::isTypedSuspensionOp(op) ||
@@ -260,14 +664,40 @@ bool hasRuntimeEventWait(sim::SimDesignOp design,
             sim::SimSuspendChildrenOp, sim::SimSuspendForeverOp>(op))
       return WalkResult::advance();
     auto actor = op->getParentOfType<sim::SimFuncOp>();
-    if (isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
-            sim::SimSuspendAnyOp>(op) &&
-        actor && actor.getHomeRegion() == sim::EventRegion::Active &&
-        analysis::resumesInEvalRegion(op) &&
-        eligibility.getActorSlots().contains(actor) &&
-        schedule::has<schedule::Field::EvalBody>(actor))
-      return WalkResult::advance();
-    return WalkResult::interrupt();
+    if (!actor || actor.getHomeRegion() != sim::EventRegion::Active ||
+        !isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+             sim::SimSuspendAnyOp>(op) ||
+        !analysis::resumesInEvalRegion(op))
+      return WalkResult::interrupt();
+    if (eligibility.getActorSlots().contains(actor)) {
+      bool direct = hasRoots ? generated.contains(actor)
+                             : schedule::has<schedule::Field::EvalBody>(actor);
+      return direct ? WalkResult::advance() : WalkResult::interrupt();
+    }
+
+    // Each operand needs a fixed Watch at this site, also in a function's
+    // fork child (IEEE 1800-2023 9.4.2-3, 13.4.4).
+    auto region = op->getAttrOfType<sim::EventRegionAttr>("resume_region");
+    if (!hasRoots || (region && region.getValue() != sim::EventRegion::Active))
+      return WalkResult::interrupt();
+    const auto &handles = handlesFor(actor);
+    auto any = dyn_cast<sim::SimSuspendAnyOp>(op);
+    auto operands =
+        op->getOperands().take_front(any ? any.getWatched().size() : 1);
+    for (Value value : operands) {
+      auto fact = handles.facts.lookup(value);
+      if (!fact.descriptor || fact.dynamic)
+        return WalkResult::interrupt();
+      auto root =
+          staticRoot(*plan.stateLayout, fact.resource, *fact.descriptor);
+      if (!root ||
+          (!handles.certificates.lookup(value).projected &&
+           !fixedCapture(actor, value, fact)) ||
+          !watches.contains({op->getBlock(), *root, fact.low,
+                             fact.width ? fact.width : fact.rootWidth}))
+        return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
   });
   return result.wasInterrupted();
 }
@@ -1220,8 +1650,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           hasObserver || hasPostponedObservers ||
           runtime::bitEnumContainsAny(
               flags, runtime::ExecutionFlags::PreponedSnapshot) ||
-          !staticFanoutPlan.runtimeTransitionStates.empty() ||
-          hasRuntimeEventWait(metadataDesign, aotEligibility);
+          hasRuntimeEventWait(*this, provenanceAnalysis, planningSymbols);
     if (canShare && !runtimeCalendar && !periodicClocks.empty()) {
       // An AOT frame need not have a generated eval body. Both dynamic
       // runtime subscriptions and later-region static fanout can keep the
