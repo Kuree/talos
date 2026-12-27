@@ -1077,6 +1077,8 @@ static void buildTalosToSimulationPipelineImpl(
   designManager.addPass(createTalosSimFindReadOnlyConditionsPass());
   if (optLevel > 0)
     designManager.addPass(createTalosSimDevirtualizeClassCallsPass());
+  if (closedModel && vpiMode == "off")
+    designManager.addPass(createTalosSimSpecializeWaitsPass());
   // Graph metadata does not participate in symbol liveness. Complete all
   // symbol pruning before graph construction so its nested references can
   // never become stale.

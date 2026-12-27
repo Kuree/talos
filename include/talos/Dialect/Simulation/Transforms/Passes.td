@@ -22,6 +22,12 @@ def TalosSimCompileRandomPlansPass
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
+def TalosSimSpecializeWaitsPass
+    : Pass<"talos-sim-specialize-waits", "talos::sim::SimDesignOp"> {
+  let summary = "Use ordinary waits for stable virtual interface members";
+  let dependentDialects = ["mlir::cf::ControlFlowDialect", "mlir::arith::ArithDialect"];
+}
+
 def TalosSimSimplifyBodiesPass
     : Pass<"talos-sim-simplify-bodies", "talos::sim::SimDesignOp"> {
   let summary =

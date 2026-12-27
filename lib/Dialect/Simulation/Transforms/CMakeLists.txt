@@ -22,6 +22,7 @@ add_mlir_dialect_library(TalosSimulationTransforms
   ReportCalleeReads.cpp
   SCCP.cpp
   SimplifyBodies.cpp
+  SpecializeWaits.cpp
   ResolveCallerRegions.cpp
   SymbolDCE.cpp
   ThreadSuspension.cpp
