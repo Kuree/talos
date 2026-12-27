@@ -58,15 +58,21 @@ namespace {
 // Descriptor provenance
 //===----------------------------------------------------------------------===//
 
+/// Whether the resource names no root, so that its facts have no range.
+bool isUnnamed(schedule::ComputeResourceKind resource) {
+  return resource == schedule::ComputeResourceKind::Unknown ||
+         resource == schedule::ComputeResourceKind::Object;
+}
+
 HandleFact widenDynamic(HandleFact provenance) {
-  if (provenance.resource != schedule::ComputeResourceKind::Unknown)
+  if (!isUnnamed(provenance.resource))
     provenance.dynamic = true;
   return provenance;
 }
 
 HandleFact narrowProvenance(HandleFact provenance, uint64_t low,
                             uint64_t width) {
-  if (provenance.resource == schedule::ComputeResourceKind::Unknown)
+  if (isUnnamed(provenance.resource))
     return provenance;
   if (provenance.low > provenance.rootWidth ||
       low > provenance.rootWidth - provenance.low ||
@@ -387,6 +393,17 @@ schedule::ComputeTriggerKind getClockTriggerKind(int32_t edge) {
   return getTriggerKind(static_cast<sim::EdgeKind>(edge));
 }
 
+/// Whether an access to `target` can touch state that processes share by name.
+/// A process-local allocation is private, and a class property lives in an
+/// object, whose changes the runtime publishes (IEEE 1800-2023 6.21, 8.6). A
+/// watch of an object still has to be described.
+bool accessesDesignState(schedule::ComputeEffectKind kind,
+                         const HandleFact &target) {
+  return target.resource != schedule::ComputeResourceKind::Local &&
+         (target.resource != schedule::ComputeResourceKind::Object ||
+          kind == schedule::ComputeEffectKind::Watch);
+}
+
 void appendEffect(
     const FunctionInfo &info, schedule::ComputeEffectKind kind, Value handle,
     SmallVectorImpl<ComputeEffect> &effects,
@@ -403,8 +420,7 @@ void appendEffect(
     effects.push_back({kind, target, trigger, deferred});
     return;
   }
-  // Process-local allocations are never shared scheduling resources.
-  if (provenance->second.resource != schedule::ComputeResourceKind::Local)
+  if (accessesDesignState(kind, provenance->second))
     effects.push_back({kind, provenance->second, trigger, deferred});
 }
 
@@ -417,6 +433,17 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
     llvm::TypeSwitch<Operation *>(operation)
         .Case<sim::SimRefLoadOp>([&](auto op) {
           appendEffect(info, schedule::ComputeEffectKind::Read,
+                       op.getReference(), effects);
+        })
+        // A read or write through a formal passed by reference is one of the
+        // actual, at the time of the access (IEEE 1800-2023 13.5.2). Calls
+        // substitute the actual for the formal.
+        .Case<sim::SimArgumentRefLoadOp>([&](auto op) {
+          appendEffect(info, schedule::ComputeEffectKind::Read,
+                       op.getReference(), effects);
+        })
+        .Case<sim::SimArgumentRefStoreOp>([&](auto op) {
+          appendEffect(info, schedule::ComputeEffectKind::Write,
                        op.getReference(), effects);
         })
         .Case<sim::SimContinuousUpdateOp>([&](auto op) {
@@ -701,6 +728,19 @@ ComputeEffect substituteEffect(const ComputeEffect &effect,
                           : narrowProvenance(actual->second, effect.target.low,
                                              effect.target.width);
   return {effect.kind, target, effect.trigger, effect.deferred};
+}
+
+/// Append the effects of a callee, as the caller sees them. An actual that is
+/// private to the caller, or a class property, adds none, as in a direct
+/// access by the caller (appendEffect).
+void appendCallEffects(ArrayRef<ComputeEffect> summary, const DirectCall &call,
+                       const FunctionInfo &caller,
+                       SmallVectorImpl<ComputeEffect> &effects) {
+  for (const ComputeEffect &effect : summary) {
+    ComputeEffect actual = substituteEffect(effect, call, caller);
+    if (accessesDesignState(actual.kind, actual.target))
+      effects.push_back(actual);
+  }
 }
 
 /// Rewrite an observer evaluator effect into the waiting process's address
@@ -1272,9 +1312,8 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
             if (callee == analysis.functionIndex.end())
               continue;
           } else {
-            for (const ComputeEffect &effect :
-                 analysis.functions[callee->second].summary)
-              nextEffects.push_back(substituteEffect(effect, call, info));
+            appendCallEffects(analysis.functions[callee->second].summary, call,
+                              info, nextEffects);
           }
           llvm::append_range(nextSpawns,
                              analysis.functions[callee->second].spawns);
@@ -1337,9 +1376,8 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
       effects.push_back({schedule::ComputeEffectKind::Write});
       continue;
     }
-    for (const ComputeEffect &effect :
-         analysis.functions[callee->second].summary)
-      effects.push_back(substituteEffect(effect, *call, info));
+    appendCallEffects(analysis.functions[callee->second].summary, *call, info,
+                      effects);
   }
   for (sim::SimSuspendObserveOp observe :
        block.getOps<sim::SimSuspendObserveOp>()) {

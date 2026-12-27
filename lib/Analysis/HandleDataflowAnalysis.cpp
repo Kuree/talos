@@ -25,7 +25,9 @@ using namespace mlir;
 namespace talos::analysis {
 namespace {
 schedule::ComputeResourceKind resourceKind(Type type) {
-  if (isa<sim::RefType>(type))
+  // An argument for a formal passed by reference is a variable, a class
+  // property or an element of an array, never a net (IEEE 1800-2023 13.5.2).
+  if (isa<sim::RefType, sim::ArgumentRefType>(type))
     return schedule::ComputeResourceKind::Storage;
   if (isa<sim::NetType, sim::DriverType>(type))
     return schedule::ComputeResourceKind::Net;
@@ -370,6 +372,49 @@ public:
           }
           select(x.getResult(), low, false);
         })
+        // A formal passed by reference shares the representation of its actual
+        // (IEEE 1800-2023 13.5.2): the erased handle names the same bits. It
+        // proves no address for lowering.
+        .Case<sim::SimArgumentRefFromRefOp, sim::SimArgumentRefRetypeOp,
+              sim::SimArgumentRefFromPathOp>([&](auto) {
+          ReferenceValue value = operands.front()->getValue();
+          if (!value.initialized)
+            return;
+          value.proof = {};
+          put(value);
+        })
+        // A class property lives in its object, not in a design root.
+        .Case<sim::SimArgumentRefFromManagedOp>([&](auto) {
+          ReferenceValue value = ReferenceValue::unknown();
+          value.target.resource = schedule::ComputeResourceKind::Object;
+          put(value);
+        })
+        // An access to an element of an array or string counts as one to the
+        // variable that holds it (7.5, 7.8, 7.10, 6.16).
+        .Case<sim::SimReferencePathIndexOp, sim::SimReferencePathAssocOp,
+              sim::SimReferencePathStringCharacterOp,
+              sim::SimReferencePathAggregateElementOp,
+              sim::SimReferencePathAggregateSliceOp>([&](auto x) {
+          Value owner = x.getOwnerReference();
+          if (!owner)
+            return put(ReferenceValue::unknown());
+          const ReferenceLattice *held = nullptr;
+          for (auto [operand, lattice] :
+               llvm::zip_equal(op->getOperands(), operands))
+            if (operand == owner)
+              held = lattice;
+          ReferenceValue value = held->getValue();
+          if (!value.initialized)
+            return;
+          value.proof = {};
+          // Object and unknown targets have no range.
+          if (value.target.rootWidth) {
+            value.target.low = 0;
+            value.target.width = value.target.rootWidth;
+            value.target.dynamic = true;
+          }
+          put(value);
+        })
         .Default([&](Operation *) { put(ReferenceValue::unknown()); });
     return success();
   }
@@ -385,7 +430,9 @@ private:
       return propagateIfChanged(lattice, lattice->join(value));
     unsigned index = argument.getArgNumber();
     auto resource = resourceKind(argument.getType());
-    auto width = sim::getElementStorageSpan(argument.getType());
+    auto erased = dyn_cast<sim::ArgumentRefType>(argument.getType());
+    auto width = sim::getElementStorageSpan(erased ? erased.getElementType()
+                                                   : argument.getType());
     if (resource == schedule::ComputeResourceKind::Unknown || !width ||
         (isa<sim::DriverType>(argument.getType()) &&
          function.getArgAttr(index,
@@ -428,6 +475,9 @@ private:
                                     lattice->join(ReferenceValue::unknown()));
         value.target.descriptor = net->second;
       }
+    } else if (erased) {
+      return propagateIfChanged(lattice,
+                                lattice->join(ReferenceValue::unknown()));
     }
     value.proof = {false, true, value.target.low, value.target.width, 0,
                    false, {}};

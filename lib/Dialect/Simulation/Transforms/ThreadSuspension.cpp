@@ -263,20 +263,37 @@ public:
     // 1800-2023 11.5.1), which only its defining operation names: the handle
     // that a continuation saves has the bounds of the whole variable. Select
     // again in each block that uses one, so that the value and the index cross
-    // the wait.
-    auto isPartSelect = [](Operation *op) {
+    // the wait. An argument passed by reference (13.5.2) is made again as well
+    // when it names a variable that outlives the process: the saved handle
+    // would be managed state, which only the runtime can carry across a wait.
+    auto outlivesProcess = [&](Value reference) {
+      while (Operation *select = reference.getDefiningOp()) {
+        if (isa<sim::SimContextStorageOp>(select))
+          return true;
+        if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
+                 sim::SimRefSubelementOp, sim::SimRefArrayElementOp>(select))
+          return false;
+        reference = select->getOperand(0);
+      }
+      return cast<BlockArgument>(reference).getOwner() ==
+             &function.getBody().front();
+    };
+    auto isRemade = [&](Operation *op) {
+      if (auto retype = dyn_cast_if_present<sim::SimArgumentRefRetypeOp>(op))
+        op = retype.getInput().getDefiningOp();
+      if (auto argument = dyn_cast_if_present<sim::SimArgumentRefFromRefOp>(op))
+        return outlivesProcess(argument.getInput());
       return isa_and_present<sim::SimRefDynExtractOp,
                              sim::SimDriverDynExtractOp>(op);
     };
-    llvm::SetVector<Operation *> partSelects;
+    llvm::SetVector<Operation *> remade;
     function.walk([&](Operation *op) {
-      if (isPartSelect(op))
-        partSelects.insert(op);
+      if (isRemade(op))
+        remade.insert(op);
     });
-    SmallVector<Operation *> pendingSelects(partSelects.begin(),
-                                            partSelects.end());
-    while (!pendingSelects.empty()) {
-      Operation *select = pendingSelects.pop_back_val();
+    SmallVector<Operation *> pending(remade.begin(), remade.end());
+    while (!pending.empty()) {
+      Operation *select = pending.pop_back_val();
       DenseMap<Block *, Operation *> sunk;
       for (OpOperand &use : llvm::make_early_inc_range(select->getUses())) {
         Operation *user = use.getOwner();
@@ -292,10 +309,10 @@ public:
       // The clone of a selection from a selection uses the inner one in its
       // own block.
       Operation *inner = select->getOperand(0).getDefiningOp();
-      if (!sunk.empty() && isPartSelect(inner))
-        pendingSelects.push_back(inner);
+      if (!sunk.empty() && isRemade(inner))
+        pending.push_back(inner);
     }
-    for (Operation *select : llvm::reverse(partSelects))
+    for (Operation *select : llvm::reverse(remade))
       if (select->use_empty())
         select->erase();
 
