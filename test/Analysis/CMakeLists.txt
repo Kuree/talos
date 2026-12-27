@@ -25,6 +25,7 @@ add_mlir_library(TalosAnalysisTestPasses
   StateDomainTestPass.cpp
   StorageWriteAnalysisTestPass.cpp
   TaskActivationAnalysisTestPass.cpp
+  WaitStabilityAnalysisTestPass.cpp
   ModuleTestPasses.cpp
   NativeBackendTestPipeline.cpp
   ValueInterfacesTestPass.cpp

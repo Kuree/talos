@@ -66,6 +66,7 @@ int main(int argc, char **argv) {
   talos::registerCoverageSchemaTestPass();
   talos::registerStorageWriteAnalysisTestPass();
   talos::registerTaskActivationAnalysisTestPass();
+  talos::registerWaitStabilityAnalysisTestPass();
   talos::registerManagedClassLayoutAnalysisTestPass();
   talos::registerLocalStorageAnalysisTestPass();
   talos::registerLocalUnknownAnalysisTestPass();
