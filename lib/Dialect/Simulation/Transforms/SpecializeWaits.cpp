@@ -7,6 +7,7 @@
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
 
 using namespace mlir;
@@ -21,29 +22,50 @@ namespace {
 struct Choice {
   sim::SimVirtualInterfaceScopeOp scope;
   uint64_t id;
-  sim::SimContextStorageOp signal;
-  std::optional<uint64_t> guard;
+  Value signal;
+  Value guard;
 };
 
+/// Net and storage IDs are in separate spaces. A net watch observes the
+/// resolved value, even when the only driver is a port connection.
+static uint64_t descriptor(Value signal) {
+  if (auto net = signal.getDefiningOp<sim::SimContextNetOp>())
+    return net.getId();
+  return signal.getDefiningOp<sim::SimContextStorageOp>().getId();
+}
+
+static Operation *edgeLoad(Value value) {
+  auto *op = value.getDefiningOp();
+  if (!isa_and_nonnull<sim::SimNetReadOp, sim::SimRefLoadOp>(op) ||
+      sim::getPackedWidth(value.getType()) != 1 ||
+      op->getOperand(0).getDefiningOp<sim::SimRefSubelementOp>())
+    return nullptr;
+  return op;
+}
+
 static std::optional<Choice> getChoice(cf::CondBranchOp branch,
-                                       sim::SimRefLoadOp read) {
+                                       Operation *read) {
   if (!branch || branch.getTrueDest() != read->getBlock() ||
       branch.getFalseDest() == read->getBlock())
     return std::nullopt;
   auto cmp = branch.getCondition().getDefiningOp<arith::CmpIOp>();
   if (!cmp || cmp.getPredicate() != arith::CmpIPredicate::eq)
     return std::nullopt;
-  Value signal = read.getReference();
-  if (auto view = signal.getDefiningOp<sim::SimRefSubelementOp>())
+  Value signal = read->getOperand(0);
+  if (auto view = signal.getDefiningOp<sim::SimRefSubelementOp>()) {
     signal = view.getInput();
+    if (!sim::getPackedWidth(
+            cast<sim::RefType>(signal.getType()).getElementType()))
+      return std::nullopt;
+  }
   if (auto arg = dyn_cast<BlockArgument>(signal)) {
     if (arg.getOwner() != read->getBlock())
       return std::nullopt;
     signal = branch.getTrueDestOperands()[arg.getArgNumber()];
   }
-  auto storage = signal.getDefiningOp<sim::SimContextStorageOp>();
-  if (!storage || !sim::getPackedWidth(
-                      cast<sim::RefType>(storage.getType()).getElementType()))
+  if (!isa_and_nonnull<sim::SimContextStorageOp, sim::SimContextNetOp>(
+          signal.getDefiningOp()) ||
+      !sim::getPackedWidth(read->getResult(0).getType()))
     return std::nullopt;
   for (unsigned i : {0u, 1u}) {
     auto scope =
@@ -51,7 +73,7 @@ static std::optional<Choice> getChoice(cf::CondBranchOp branch,
     APInt id;
     if (scope && matchPattern(cmp->getOperand(1 - i), m_ConstantInt(&id)) &&
         !id.isZero())
-      return Choice{scope, id.getZExtValue(), storage, std::nullopt};
+      return Choice{scope, id.getZExtValue(), signal, {}};
   }
   return std::nullopt;
 }
@@ -95,21 +117,21 @@ static bool isPredicateOp(Operation *op) {
 /// One packed read and a pure test of it, e.g. !ready or state == IDLE.
 /// When matching a bound evaluator, also require the same operators, types
 /// and constants as in the test at entry.
-static sim::SimRefLoadOp predicateLoad(Value value, Value expected = {}) {
+static Operation *predicateLoad(Value value, Value expected = {}) {
   while (auto *op = value.getDefiningOp()) {
     Operation *other = expected ? expected.getDefiningOp() : nullptr;
     if (expected && (!other || op->getName() != other->getName() ||
                      value.getType() != expected.getType() ||
                      op->getAttrDictionary() != other->getAttrDictionary()))
       return {};
-    if (auto read = dyn_cast<sim::SimRefLoadOp>(op)) {
+    if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op)) {
       if (other) {
-        auto a = read.getReference().getDefiningOp<sim::SimRefSubelementOp>();
+        auto a = op->getOperand(0).getDefiningOp<sim::SimRefSubelementOp>();
         auto b = other->getOperand(0).getDefiningOp<sim::SimRefSubelementOp>();
         if (bool(a) != bool(b) || (a && a.getIndices() != b.getIndices()))
           return {};
       }
-      return read;
+      return op;
     }
     if (!isPredicateOp(op))
       return {};
@@ -140,8 +162,8 @@ static sim::SimRefLoadOp predicateLoad(Value value, Value expected = {}) {
 static bool bookkeeping(Operation *op) {
   return isa<sim::SimManagedWatchOp, sim::SimClassFieldRefOp,
              sim::SimManagedIsNullOp, sim::SimObserverBindOp,
-             sim::SimContextStorageOp, sim::SimVirtualInterfaceScopeOp,
-             sim::SimRefSubelementOp>(op) ||
+             sim::SimContextStorageOp, sim::SimContextNetOp,
+             sim::SimVirtualInterfaceScopeOp, sim::SimRefSubelementOp>(op) ||
          isPredicateOp(op) || op->hasTrait<OpTrait::ConstantLike>();
 }
 
@@ -150,7 +172,7 @@ using Selection = SmallVector<Choice, 2>;
 /// Follow the comparison chain in execution order. Every edge to the load
 /// must be a success of that chain. The final miss still runs the original
 /// diagnostic, even for a singleton (25.9).
-static Selection getSelection(sim::SimRefLoadOp load) {
+static Selection getSelection(Operation *load) {
   Selection choices;
   Block *merge = load->getBlock();
   auto preds = merge->getPredecessors();
@@ -170,7 +192,7 @@ static Selection getSelection(sim::SimRefLoadOp load) {
     auto branch = dyn_cast<cf::CondBranchOp>(test->getTerminator());
     auto choice = getChoice(branch, load);
     if (!choice || choice->scope != first->scope ||
-        !choice->signal->getBlock()->isEntryBlock() ||
+        !choice->signal.getParentBlock()->isEntryBlock() ||
         llvm::any_of(choices, [&](Choice c) { return c.id == choice->id; }))
       return {};
     if (test != head)
@@ -202,11 +224,13 @@ static bool matchesEvaluator(SymbolTable &symbols, Value value,
   auto ret = dyn_cast<sim::SimReturnOp>(success->getTerminator());
   if (!ret || ret->getNumOperands() != 1)
     return false;
-  auto load = predicate ? predicateLoad(ret->getOperand(0), predicate)
-                        : ret->getOperand(0).getDefiningOp<sim::SimRefLoadOp>();
-  if (!load || (!predicate &&
-                (!load.getType().isInteger(1) ||
-                 load.getReference().getDefiningOp<sim::SimRefSubelementOp>())))
+  Value result = ret->getOperand(0);
+  if (guard)
+    if (auto test = result.getDefiningOp<sim::SimLogicIsTrueOp>())
+      result = test.getInput();
+  Operation *load =
+      predicate ? predicateLoad(result, predicate) : edgeLoad(result);
+  if (!load)
     return false;
   auto targets = getSelection(load);
   DenseSet<Operation *> reads;
@@ -221,8 +245,9 @@ static bool matchesEvaluator(SymbolTable &symbols, Value value,
     if (it == targets.end())
       return false;
     if (guard)
-      choice.guard = it->signal.getId();
-    else if (it->signal.getId() != choice.signal.getId())
+      choice.guard = it->signal;
+    else if (it->signal.getType() != choice.signal.getType() ||
+             descriptor(it->signal) != descriptor(choice.signal))
       return false;
   }
   for (Block *block : {entry, success})
@@ -237,8 +262,7 @@ static bool matchesEvaluator(SymbolTable &symbols, Value value,
 /// obtaining the receiver and arming. The encounter may rematerialize
 /// watches for an entire chain of class properties.
 static bool uninterrupted(sim::SimVirtualInterfaceScopeOp scope,
-                          sim::SimRefLoadOp load,
-                          sim::SimSuspendObserveOp wait) {
+                          Operation *load, sim::SimSuspendObserveOp wait) {
   Value value = scope.getInput();
   Operation *first = scope;
   while (Operation *op = value.getDefiningOp()) {
@@ -343,8 +367,10 @@ struct SelectedWait {
         // IEEE 1800-2023 9.4.2.3: the edge samples this address. The
         // guard neither wakes the process nor freezes at registration.
         auto ctx = wait->getParentRegion()->front().getArgument(0);
-        Value guard = sim::SimContextStorageOp::create(
-            builder, loc, choice.signal.getType(), ctx, *choice.guard);
+        IRMapping mapping;
+        Operation *address = choice.guard.getDefiningOp();
+        mapping.map(address->getOperand(0), ctx);
+        Value guard = builder.clone(*address, mapping)->getResult(0);
         suspend = sim::SimSuspendEdgeIffOp::create(
             builder, loc, edge, choice.signal, guard, operands,
             schedule::ContinuationSiteAttr{}, wait.getResumeRegionAttr(),
@@ -394,7 +420,6 @@ class TalosSimSpecializeWaitsPass final
              .wasInterrupted())
       return;
     SymbolTable symbols(design);
-    auto &stable = getAnalysis<analysis::WaitStabilityAnalysis>();
     SmallVector<SelectedWait> waits;
     // At most two extra blocks per choice, 1024 per design. No copies
     // of the controlled statement or the code following it.
@@ -415,28 +440,25 @@ class TalosSimSpecializeWaitsPass final
       } else if (edge != sim::EdgeKind::Posedge &&
                  edge != sim::EdgeKind::Negedge)
         return;
-      auto load = predicate ? predicateLoad(predicate)
-                            : wait.getInitialValues()
-                                  .front()
-                                  .getDefiningOp<sim::SimRefLoadOp>();
+      Operation *load = predicate ? predicateLoad(predicate)
+                                  : edgeLoad(wait.getInitialValues().front());
       if (!load)
         return;
       Block *retry = nullptr;
       if (predicate) {
         retry = load->getBlock();
-        Value ref = load.getReference();
+        Value ref = load->getOperand(0);
         if (auto sub = ref.getDefiningOp<sim::SimRefSubelementOp>())
           ref = sub.getInput();
         if (retry->getNumArguments() &&
             (retry->getNumArguments() != 1 || ref != retry->getArgument(0)))
           return;
-      } else if (!load.getType().isInteger(1) ||
-                 load.getReference().getDefiningOp<sim::SimRefSubelementOp>())
-        return;
+      }
       auto choices = getSelection(load);
       if (choices.empty() || choices.size() > budget)
         return;
       auto scope = choices.front().scope;
+      auto &stable = getAnalysis<analysis::WaitStabilityAnalysis>();
       if (!stable.isStable(scope.getInput()) ||
           !uninterrupted(scope, load, wait) ||
           !matchesEvaluator(symbols, wait.getPrimaries().front(), choices,
