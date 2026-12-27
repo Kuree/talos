@@ -15,6 +15,7 @@ module design_task_wait_suppressed;
   int n;
   bit [7:0] free, forced, assigned;
   bit [199:0] wide;
+  bit signed [63:0] number;
   string text = "a";
   int bank[16];
   always #5 clk = ~clk;
@@ -37,6 +38,11 @@ module design_task_wait_suppressed;
     wide <= 200'h20 << 128;
     wide <= 0;
   end
+  // The top bit alone tells the zeros of a real apart, but not these two.
+  always @(posedge clk) begin
+    number <= 64'h8000_0000_0000_0000;
+    number <= 0;
+  end
   // Two strings with the same characters are equal, wherever they are.
   always @(posedge clk) begin
     text <= $sformatf("a");
@@ -54,12 +60,13 @@ module design_task_wait_suppressed;
   process p, s;
   int t[string];
   // No event of `free[4]` or `text`.
-  // CHECK: assigned=45 forced=35 free=25 iff=35 resumed=61 suspended=85 wide=55{{ $}}
+  // CHECK: assigned=45 forced=35 free=25 iff=35 number=15 resumed=61 suspended=85 wide=55{{ $}}
   initial #11 fork
     begin @(free[5]); @(free[5]); t["free"] = $time; end
     begin @(forced[5]); t["forced"] = $time; end
     begin @(assigned); t["assigned"] = $time; end
     begin @(wide[133]); t["wide"] = $time; end
+    begin @(number); t["number"] = $time; end
     begin @(free[4]); t["bit"] = $time; end
     begin @(text); t["text"] = $time; end
     begin @(posedge n[2] iff clk); t["iff"] = $time; end

@@ -9686,6 +9686,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
             return TALOS_RT_OK;
           continue;
         }
+        if (context->wakeupCheck && !talos_rt_check_wakeups_unlocked(context))
+          return context->schedulerStatus;
         bool hasFinal = false;
         if (context->scheduledFinalProcessPresent) {
           for (const ScheduledProcess &candidate : context->scheduledProcesses)

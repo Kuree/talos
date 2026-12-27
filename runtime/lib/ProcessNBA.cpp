@@ -470,6 +470,11 @@ static talos_rt_status schedulerNBA(
       context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
       return TALOS_RT_OUT_OF_RESOURCES;
     }
+    if (context->wakeupCheck && boundedStatic && delay == 0 && !driver &&
+        !managedWord)
+      talos_rt_note_capture_unlocked(
+          context, staticID, offset, bitWidth, update.execRegion, value,
+          unknownPlane ? unknown : nullptr, sourceBitOffset);
     const auto *plan = context->nativeSchedulePlan;
     // Whether the runtime holds all earlier assignments, so that none has to
     // wait for generated code to commit. What generated code has captured moves
@@ -4536,6 +4541,11 @@ static talos_rt_status stageStaticNBAPacked(
   uint64_t sourceMask = packedWidthMask(bitWidth);
   value &= sourceMask;
   unknown = unknownPlane ? unknown & sourceMask : 0;
+  if (context->wakeupCheck)
+    talos_rt_note_capture_unlocked(
+        context, root.static_state, static_cast<int64_t>(rootOffset), bitWidth,
+        execRegion, reinterpret_cast<const uint8_t *>(&value),
+        reinterpret_cast<const uint8_t *>(&unknown), 0);
   size_t word = static_cast<size_t>(rootOffset / 64);
   unsigned shift = static_cast<unsigned>(rootOffset % 64);
   uint64_t lowMask = sourceMask << shift;
@@ -4791,6 +4801,11 @@ extern "C" void talos_rt_v1_static_nba_stage_wide(
   uint64_t sourceMask = packedWidthMask(bitWidth);
   value &= sourceMask;
   unknown = hasUnknown ? unknown & sourceMask : 0;
+  if (context->wakeupCheck)
+    talos_rt_note_capture_unlocked(
+        context, root.static_state, static_cast<int64_t>(rootOffset), bitWidth,
+        execRegion, reinterpret_cast<const uint8_t *>(&value),
+        reinterpret_cast<const uint8_t *>(&unknown), 0);
   size_t word = static_cast<size_t>(rootOffset / 64);
   unsigned shift = static_cast<unsigned>(rootOffset % 64);
   uint64_t lowMask = sourceMask << shift;

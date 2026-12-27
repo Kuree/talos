@@ -18,6 +18,8 @@ void declareNativeRuntimeABI(ModuleOp module) {
   MLIRContext *context = module.getContext();
   if (saif::has<saif::Output>(module))
     declareNativeRuntime(module, Entry::SaifDriver);
+  if (native::has<native::CheckWakeups>(module))
+    declareNativeRuntime(module, Entry::ContextNoteNbaCapture);
   declareNativeRuntimes(
       module,
       {Entry::StrengthResolve, Entry::StrengthResolveKind,

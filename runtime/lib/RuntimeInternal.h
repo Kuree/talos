@@ -783,6 +783,23 @@ struct WakeupCheck {
   using ClockingEvents =
       std::map<std::tuple<uint64_t, uint64_t, uint32_t>, std::vector<Bit>>;
   ClockingEvents clockingEvents;
+  // The assignments by <= to a static signal that are captured and not yet
+  // committed, as they were before any merging: the first and the last value of
+  // each written bit, and how it changed in between (1800-2023 4.6(b), 9.4.2).
+  struct Capture {
+    uint64_t time = UINT64_MAX;
+    uint32_t region = 0;
+    std::vector<uint64_t> written, first, firstUnknown, value, unknown, changed,
+        rose, fell;
+  };
+  std::unordered_map<uint32_t, Capture> captures;
+  // Where a static signal holds reals: the first bit, their width and number.
+  struct Reals {
+    uint64_t begin;
+    uint32_t width;
+    uint64_t count;
+  };
+  std::unordered_map<uint32_t, std::vector<Reals>> reals;
 };
 
 /// What a ready bit of the installed plan stands for: the actor slots and
@@ -1814,11 +1831,14 @@ struct ClockOccurrenceSubscription {
   uint64_t lastClockingOutputEpoch = 0;
   // Whether the Observed region had passed for an earlier edge of that time.
   bool clockingBlockEventOccurred = false;
+  // How many events it has recorded.
+  uint64_t clockingOutputs = 0;
 
   /// Records a clocking event of a tracker (`waiterToken` 0) now.
   void recordClockingOutput(uint64_t time, uint64_t epoch) {
     clockingBlockEventOccurred = blockEventOccurred(time, epoch);
     clockingOutputSeen = true;
+    ++clockingOutputs;
     lastClockingOutputTime = time;
     lastClockingOutputEpoch = epoch;
   }

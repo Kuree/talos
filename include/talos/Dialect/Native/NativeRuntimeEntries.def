@@ -546,6 +546,13 @@ TALOS_NATIVE_RUNTIME(ContextNoteNbaLeftOut,
                      talos_rt_v1_context_note_nba_left_out, SIG(V, Ptr, I32),
                      EvalInline | PendingTransparent | ReadinessTransparent |
                          CutQuiet | QueueStable | QueueCaptureOnly)
+TALOS_NATIVE_RUNTIME(ContextNoteNbaCapture,
+                     talos_rt_v1_context_note_nba_capture,
+                     SIG(V, Ptr, I64, I64, I64, I32, I32, I64, Ptr, Ptr),
+                     EvalInline | PendingTransparent | ReadinessTransparent |
+                         CutQuiet | QueueStable | QueueCaptureOnly)
+TALOS_NATIVE_RUNTIME(ContextNoteReals, talos_rt_v1_context_note_reals,
+                     SIG(V, Ptr, I64, I32, I64), None)
 TALOS_NATIVE_RUNTIME(ContextCreate, talos_rt_v1_context_create, SIG(I32, Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(ContextCreateForDesign,

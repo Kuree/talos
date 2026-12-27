@@ -19603,6 +19603,7 @@ struct PlannedDesign {
   }
   ~PlannedDesign() {
     context->nativeSchedulePlan = nullptr;
+    context->nativeStateSpecializationFast = nullptr;
     talos_rt_v1_context_destroy(context);
   }
   /// Runs function 0, as a process of the runtime does.
@@ -19655,17 +19656,23 @@ struct PlannedDesign {
   /// Raises what generated code tests alone: the plan's flag, and the epoch at
   /// which a dispatcher last looked at the environment.
   void raise() {
-    fast = 1;
+    fast = stateFast = 1;
+    context->nativeStateSpecializationFast = &stateFast;
     if (!context->observedWriters)
       context->observedWriters = std::make_unique<NativeObservedWriters>();
     context->observedWriters->modelGuardEpoch = &epoch;
     seen = epoch;
   }
-  bool lowered() const { return !fast && epoch != seen; }
+  bool lowered() const {
+    EXPECT_EQ(fast, 0u);
+    EXPECT_EQ(stateFast, 0u);
+    EXPECT_NE(epoch, seen);
+    return !fast && !stateFast && epoch != seen;
+  }
 
   std::vector<uint8_t> bytecode;
   std::array<uint64_t, 2> value{}, unknown{};
-  uint32_t fast = 0;
+  uint32_t fast = 0, stateFast = 0;
   uint64_t epoch = 1, seen = 1;
   const talos_rt_watched_range row{1, TALOS_RT_WAIT_EDGE_POSEDGE, 0, 1};
   talos_rt_native_schedule_plan plan{};

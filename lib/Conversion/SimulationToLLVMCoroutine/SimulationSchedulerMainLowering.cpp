@@ -273,6 +273,58 @@ static LogicalResult bindWaveformAliases(ModuleOp module, OpBuilder &builder,
   return success();
 }
 
+/// Visits the reals in a value of `type` at `offset` as (offset, width, count).
+/// The elements of an array of reals are one visit.
+static void
+forEachReal(Type type, uint64_t offset,
+            llvm::function_ref<void(uint64_t, uint32_t, uint64_t)> visit) {
+  if (auto real = dyn_cast<FloatType>(type))
+    return visit(offset, real.getWidth(), 1);
+  const unsigned count = sim::getAggregateNumElements(type);
+  if (!count || sim::getPackedWidth(type))
+    return;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    if (auto real = dyn_cast<FloatType>(array.getElementType()))
+      return visit(offset, real.getWidth(), count);
+  for (unsigned index = 0; index != count; ++index)
+    if (auto child = sim::getAggregateProvenanceSubelement(type, index))
+      forEachReal(sim::getAggregateElementType(type, index),
+                  offset + child->first, visit);
+}
+
+/// For --debug-check-wakeups: where the signals hold reals, whose two zeros are
+/// equal although their bits differ.
+static void noteReals(ModuleOp module, OpBuilder &builder, Value runtimeContext,
+                      const NativeStateLayout &stateLayout) {
+  declareNativeRuntime(module, NativeRuntimeEntry::ContextNoteReals);
+  Location location = module.getLoc();
+  auto note = [&](Type type, uint64_t signal) {
+    forEachReal(type, 0, [&](uint64_t offset, uint32_t width, uint64_t count) {
+      Value handle = llvmConstant(
+          builder, location, builder.getI64Type(),
+          talos_rt_stable_handle_offset(signal, static_cast<int64_t>(offset)));
+      Value bits = llvmConstant(builder, location, builder.getI32Type(), width);
+      Value number =
+          llvmConstant(builder, location, builder.getI64Type(), count);
+      LLVM::CallOp::create(
+          builder, location, TypeRange{},
+          getNativeRuntimeCallee(module.getContext(),
+                                 NativeRuntimeEntry::ContextNoteReals),
+          ValueRange{runtimeContext, handle, bits, number});
+    });
+  };
+  sim::forEachDesignOp(module, [&](sim::SimStorageDeclOp storage) {
+    if (auto found = stateLayout.storage.find(storage.getId());
+        found != stateLayout.storage.end())
+      note(storage.getType(), found->second);
+  });
+  sim::forEachDesignOp(module, [&](sim::SimNetDeclOp net) {
+    if (auto found = stateLayout.nets.find(net.getId());
+        found != stateLayout.nets.end())
+      note(net.getType(), found->second);
+  });
+}
+
 LogicalResult makeSchedulerMain(ModuleOp module,
                                 const NativeStateLayout &stateLayout,
                                 bool useAOT, bool directEval,
@@ -714,6 +766,7 @@ LogicalResult makeSchedulerMain(ModuleOp module,
         builder, location, TypeRange{},
         getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
         ValueRange{runtimeContext, status});
+    noteReals(module, builder, runtimeContext, stateLayout);
   }
   Value currentAddress = LLVM::AddressOfOp::create(builder, location, pointer,
                                                    "__talos_current_context");

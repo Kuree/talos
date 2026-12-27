@@ -918,6 +918,49 @@ private:
 /// native lowering. A stable handle records only a root-relative offset; the
 /// input reference type supplies the narrower view width needed to clip a
 /// partial NBA without spilling into an adjacent aggregate element.
+/// With --debug-check-wakeups: tells the runtime of an assignment without a
+/// delay before any code merges it with others. It writes at `low` of the
+/// `baseWidth` bits at `base`, unless `valid` is zero.
+static void noteNBACapture(ConversionPatternRewriter &rewriter,
+                           sim::SimNBAEnqueueOp op,
+                           const NativeStaticNBAPlan *staticPlan, Value base,
+                           uint64_t baseWidth, Value low, Value valid,
+                           ValueRange planes) {
+  if (op.getDelay() || op.getClockingOutputAttr() ||
+      isa<sim::DriverType>(op.getDestination().getType()))
+    return;
+  Location location = op.getLoc();
+  Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
+  Type i32 = rewriter.getI32Type(), i64 = rewriter.getI64Type();
+  auto address = [&](Value plane) -> Value {
+    if (isa<LLVM::LLVMPointerType>(plane.getType()))
+      return plane;
+    Value slot = entryAlloca(rewriter, location, plane.getType(), 1, 1);
+    LLVM::StoreOp::create(rewriter, location, plane, slot, 1);
+    return slot;
+  };
+  Value value = address(planes.front());
+  Value unknown =
+      planes.size() == 2
+          ? address(planes[1])
+          : LLVM::ZeroOp::create(rewriter, location, pointer).getResult();
+  auto function = op->getParentOfType<sim::SimFuncOp>();
+  const uint32_t region = staticPlan && function
+                              ? staticPlan->getStaticNBACommitRegion(function)
+                              : UINT32_MAX;
+  Value context = loadRuntimeContext(rewriter, location);
+  Value baseBits = llvmConstant(rewriter, location, i64, baseWidth);
+  Value regionValue = llvmConstant(rewriter, location, i32, region);
+  Value width = llvmConstant(rewriter, location, i64,
+                             *nativeStateWidth(op.getValue().getType()));
+  LLVM::CallOp::create(
+      rewriter, location, TypeRange{},
+      getNativeRuntimeCallee(rewriter.getContext(),
+                             NativeRuntimeEntry::ContextNoteNbaCapture),
+      ValueRange{context, base, baseBits, low, valid, regionValue, width, value,
+                 unknown});
+}
+
 class PackedSliceNBAConversion final
     : public OpConversionPattern<sim::SimNBAEnqueueOp> {
 public:
@@ -991,6 +1034,12 @@ public:
               rewriter.getZeroAttr(lowPlanes[1].getType())));
       valid = arith::AndIOp::create(rewriter, location, valid, known);
     }
+    const bool checked =
+        native::has<native::CheckWakeups>(op->getParentOfType<ModuleOp>());
+    if (checked)
+      noteNBACapture(rewriter, op, staticPlan, base, *baseWidth, low.value,
+                     LLVM::ZExtOp::create(rewriter, location, i32, valid),
+                     adaptor.getValue());
     // Dynamic-reference lowering may have consumed an unknown index plane
     // while building a guarded stable handle.  Preserve that exact validity
     // predicate, but not the selected handle result: direct staging needs the
@@ -1520,6 +1569,14 @@ public:
         isa<sim::DriverType>(op.getDestination().getType());
     bool inductiveTwoStateAccess = ::talos::schedule::has<
         ::talos::schedule::Field::EvalInductiveTwoStateAccess>(op);
+    if (native::has<native::CheckWakeups>(op->getParentOfType<ModuleOp>())) {
+      Value low = llvmConstant(rewriter, location, i64, 0);
+      Value valid = llvmConstant(rewriter, location, i32, 1);
+      noteNBACapture(rewriter, op, staticPlan, adaptor.getDestination().front(),
+                     *width, low, valid,
+                     inductiveTwoStateAccess ? adaptor.getValue().take_front()
+                                             : adaptor.getValue());
+    }
     // Selected eval bodies execute only after their complete closure crosses
     // a known quiescent boundary, so they can use fixed root/region metadata.
     // That function-level fact does not prove exclusive ownership of an NBA

@@ -24,6 +24,14 @@ void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
 void talos_rt_check_design_wait_unlocked(talos_rt_context *context,
                                          const ScheduledDesignTask &task);
 
+// An assignment by <= to bits of the static signal `staticState`, which
+// `region` commits, is captured. `value` begins at bit `source`.
+void talos_rt_note_capture_unlocked(talos_rt_context *context,
+                                    uint32_t staticState, int64_t offset,
+                                    uint64_t width, uint32_t region,
+                                    const uint8_t *value,
+                                    const uint8_t *unknown, uint64_t source);
+
 // `region` commits its pending assignments of one root by <=. While this
 // lives, it remembers which design tasks wait for the event that the update is,
 // also where the value has changed and changed back; finish() reports one that
@@ -36,15 +44,20 @@ public:
   bool finish();
 
 private:
+  template <typename IsDue>
+  void watchClocks(const std::vector<uint64_t> &pulsed, const IsDue &isDue);
   struct Watch {
     uint64_t task;
     uint32_t entry;
-    bool pulsed;
+    // The value changed in between by the mask of the commit; the captures make
+    // an event of the entry.
+    bool pulsed, due;
     std::vector<WakeupCheck::Bit> before;
   };
   struct ClockWatch {
     std::tuple<uint64_t, uint64_t, uint32_t> clock;
-    bool pulsed;
+    bool pulsed, due;
+    uint64_t events;
     std::vector<WakeupCheck::Bit> before;
   };
   talos_rt_context *context;

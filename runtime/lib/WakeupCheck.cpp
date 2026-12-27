@@ -27,11 +27,13 @@
 // - a change of bits that a process watches but does not read, as in
 //   `assign d = 0 ? a : b`: generated code runs it for the others only, and the
 //   plan says which these are;
-// - a change back to the old value within a slot, unless commits of <= by the
-//   runtime make both changes and a design task or a clocking block waits for
-//   them; an edge that such a commit makes on the way from 0 to 1 or from x;
-//   and a change between 0 and the sign bit alone of 32 or 64 bits, which can
-//   be the two zeros of a real;
+// - a change back to the old value within a slot, unless the runtime merges the
+//   assignments by <= that make it and a design task or a clocking block waits
+//   for it. Those are noted when they are captured, one by one, so that a
+//   change shows which the code that merges them has lost;
+// - a change between 0 and the top bit alone of an automatic variable of 32 or
+//   64 bits, which can be the two zeros of a real: only static signals say
+//   where they hold reals;
 // - each single write by a batch, a clock loop or a store of generated code:
 // the
 //   plan lists the signals that these change without a report, and a wait for
@@ -188,7 +190,30 @@ void ignoreUnreadBits(
       after[bit] = before[bit];
 }
 
-/// Whether the bits can be one of the two zeros of a real.
+/// Whether an entry watches one real. Of an automatic variable the kind is not
+/// known, and any 32 or 64 bits count as one.
+bool watchesReal(const talos_rt_context *context,
+                 const talos_rt_wait_entry_v1 &entry) {
+  talos_rt_stable_handle_v1 decoded;
+  if ((entry.reserved != 32 && entry.reserved != 64) ||
+      !talos_rt_stable_handle_decode(entry.stable_id, &decoded))
+    return false;
+  if (decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC)
+    return decoded.kind == TALOS_RT_STABLE_HANDLE_AUTOMATIC;
+  const auto found = context->wakeupCheck->reals.find(decoded.id);
+  if (found == context->wakeupCheck->reals.end() || decoded.offset < 0)
+    return false;
+  const uint64_t at = static_cast<uint64_t>(decoded.offset);
+  return std::any_of(found->second.begin(), found->second.end(),
+                     [&](const WakeupCheck::Reals &reals) {
+                       return reals.width == entry.reserved &&
+                              at >= reals.begin &&
+                              (at - reals.begin) % reals.width == 0 &&
+                              (at - reals.begin) / reals.width < reals.count;
+                     });
+}
+
+/// Whether the bits of a real are one of its two zeros.
 bool isRealZero(const std::vector<WatchedBit> &bits) {
   return (bits.size() == 32 || bits.size() == 64) && !bits.back().second &&
          std::none_of(bits.begin(), bits.end() - 1, [](const WatchedBit &bit) {
@@ -480,7 +505,7 @@ static std::vector<uint64_t> pulsedBits(const talos_rt_context *context,
 /// Whether one of the updates that are merged changed what an entry watches.
 static bool changesBetween(const std::vector<uint64_t> &pulsed,
                            const talos_rt_wait_entry_v1 &entry, uint64_t low,
-                           const std::vector<WatchedBit> &before) {
+                           const std::vector<WatchedBit> &before, bool real) {
   // Two strings with equal contents are no change, whatever their handles.
   const bool change = entry.edge == TALOS_RT_WAIT_EDGE_CHANGE;
   if (change && before.size() != entry.reserved)
@@ -488,7 +513,7 @@ static bool changesBetween(const std::vector<uint64_t> &pulsed,
   // An edge of a vector is an edge of its least significant bit (9.4.2).
   uint64_t width = change ? entry.reserved : 1;
   // Neither is one zero of a real after the other.
-  if (change && isRealZero(before))
+  if (change && real && isRealZero(before))
     --width;
   for (uint64_t bit = low; bit < low + width && bit / 64 < pulsed.size(); ++bit)
     if (pulsed[bit / 64] >> (bit % 64) & 1)
@@ -498,18 +523,145 @@ static bool changesBetween(const std::vector<uint64_t> &pulsed,
 
 /// Whether a commit that takes an entry from `before` to `after` makes an event
 /// of its kind. `changed` says that the value also changed in between.
-static bool commitImpliesEvent(uint32_t edge, bool changed,
+static bool commitImpliesEvent(uint32_t edge, bool changed, bool real,
                                const std::vector<WatchedBit> &before,
                                const std::vector<WatchedBit> &after) {
   if (edge == TALOS_RT_WAIT_EDGE_CHANGE)
     // The two zeros of a real are equal.
-    return changed || (!(isRealZero(before) && isRealZero(after)) &&
+    return changed || (!(real && isRealZero(before) && isRealZero(after)) &&
                        impliesEvent(TALOS_RT_WAIT_EDGE_CHANGE, before, after));
   if (impliesEvent(static_cast<talos_rt_wait_edge_kind>(edge), before, after))
     return true;
   // From 0 or 1 to another value and back there is an edge each way. From 0 to
   // 1 or from x the value in between decides, which the commit does not keep.
   return changed && !before.empty() && before == after && !before[0].second;
+}
+
+/// The order of 0, x or z, and 1: an edge goes up or down in it (9.4.2, Table
+/// 9-2).
+static int edgeLevel(bool value, bool unknown) {
+  return unknown ? 1 : value ? 2 : 0;
+}
+
+void talos_rt_note_capture_unlocked(talos_rt_context *context,
+                                    uint32_t staticState, int64_t offset,
+                                    uint64_t width, uint32_t region,
+                                    const uint8_t *value,
+                                    const uint8_t *unknown, uint64_t source) {
+  // The end of a commit by generated code is known with this calendar only.
+  const auto *plan = context->nativeSchedulePlan;
+  const NativeStaticState *state = findNativeStaticState(context, staticState);
+  if (context->wakeupCheck->reported || !state || !plan ||
+      !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
+    return;
+  WakeupCheck::Capture &capture = context->wakeupCheck->captures[staticState];
+  if (capture.time != context->schedulerTime || capture.region != region) {
+    capture = {};
+    capture.time = context->schedulerTime;
+    capture.region = region;
+    for (auto *plane : {&capture.written, &capture.first, &capture.firstUnknown,
+                        &capture.value, &capture.unknown, &capture.changed,
+                        &capture.rose, &capture.fell})
+      plane->resize((state->bitWidth + 63) / 64);
+  }
+  for (uint64_t bit = offset < 0 ? uint64_t{0} - uint64_t(offset) : 0;
+       bit < width; ++bit) {
+    const uint64_t at = static_cast<uint64_t>(offset) + bit;
+    if (at >= state->bitWidth)
+      break;
+    const size_t word = at / 64;
+    const uint64_t mask = uint64_t{1} << (at % 64);
+    const bool one = byteBit(value, source + bit);
+    const bool x =
+        unknown && !context->twoState() && byteBit(unknown, source + bit);
+    auto put = [mask](uint64_t &plane, bool set) {
+      plane = set ? plane | mask : plane & ~mask;
+    };
+    if (capture.written[word] & mask) {
+      const bool oldOne = capture.value[word] & mask;
+      const bool oldX = capture.unknown[word] & mask;
+      const int from = edgeLevel(oldOne, oldX), to = edgeLevel(one, x);
+      if (one != oldOne || x != oldX)
+        capture.changed[word] |= mask;
+      if (to > from)
+        capture.rose[word] |= mask;
+      if (to < from)
+        capture.fell[word] |= mask;
+    } else {
+      capture.written[word] |= mask;
+      put(capture.first[word], one);
+      put(capture.firstUnknown[word], x);
+    }
+    put(capture.value[word], one);
+    put(capture.unknown[word], x);
+  }
+}
+
+/// The captures that a commit in `region` merges into its one update of a
+/// signal, or null. Those that wait in the queue take place one by one after
+/// it, so which of the captures it takes is not known then.
+static const WakeupCheck::Capture *
+mergedCaptures(const talos_rt_context *context, uint32_t staticState,
+               uint32_t region) {
+  const auto found = context->wakeupCheck->captures.find(staticState);
+  if (found == context->wakeupCheck->captures.end() ||
+      found->second.time != context->schedulerTime ||
+      found->second.region != region)
+    return nullptr;
+  for (const ScheduledNBA &update : context->scheduledNBAs) {
+    uint32_t id = 0;
+    int64_t offset = 0;
+    if (!update.cancelled && update.dueTime == context->schedulerTime &&
+        update.execRegion == region && !update.retainedAutomaticID &&
+        decodeNativeStatic(update.bitOffset, id, offset) && id == staticState)
+      return nullptr;
+  }
+  return &found->second;
+}
+
+/// Whether the captures, one after the other, make an event of an entry that
+/// watches the value `before` at bit `low` of the signal.
+static bool capturesImplyEvent(const talos_rt_context *context,
+                               uint32_t staticState,
+                               const WakeupCheck::Capture &capture,
+                               const talos_rt_wait_entry_v1 &entry,
+                               uint64_t low,
+                               const std::vector<WatchedBit> &before) {
+  const bool change = entry.edge == TALOS_RT_WAIT_EDGE_CHANGE;
+  // The contents of a string are no bits of the signal.
+  if (before.empty() || (change && before.size() != entry.reserved))
+    return false;
+  uint64_t width = change ? entry.reserved : 1;
+  if (change && watchesReal(context, entry) && isRealZero(before))
+    --width;
+  const uint64_t root = findNativeStaticState(context, staticState)->bitOffset;
+  for (uint64_t bit = 0; bit != width; ++bit) {
+    const uint64_t at = low + bit;
+    const size_t word = at / 64;
+    const uint64_t mask = uint64_t{1} << (at % 64);
+    if (word >= capture.written.size() || !(capture.written[word] & mask))
+      continue;
+    // A force or a procedural assign holds the bit (10.6.1, 10.6.2).
+    auto holds = [plane = root + at](const std::vector<uint64_t> &held) {
+      return plane / 64 < held.size() && (held[plane / 64] >> (plane % 64) & 1);
+    };
+    if (holds(context->forceMask) || holds(context->assignMask))
+      continue;
+    const bool one = capture.first[word] & mask;
+    const bool x = capture.firstUnknown[word] & mask;
+    const int from = edgeLevel(before[bit].first, before[bit].second);
+    const int to = edgeLevel(one, x);
+    const bool rose = to > from || (capture.rose[word] & mask);
+    const bool fell = to < from || (capture.fell[word] & mask);
+    if (change ? before[bit] != WatchedBit{one, x} ||
+                     (capture.changed[word] & mask)
+        : entry.edge == TALOS_RT_WAIT_EDGE_POSEDGE ? rose
+        : entry.edge == TALOS_RT_WAIT_EDGE_NEGEDGE ? fell
+        : entry.edge == TALOS_RT_WAIT_EDGE_BOTH    ? rose || fell
+                                                   : false)
+      return true;
+  }
+  return false;
 }
 
 WakeupCheckCommit::WakeupCheckCommit(talos_rt_context *context, uint32_t root,
@@ -521,6 +673,15 @@ WakeupCheckCommit::WakeupCheckCommit(talos_rt_context *context, uint32_t root,
     return;
   staticState = context->nativeScheduleNBARoots[root].static_state;
   const std::vector<uint64_t> pulsed = pulsedBits(context, root, region);
+  // The captures are a record of their own, so that a mask which the staging
+  // code has lost shows as well.
+  const WakeupCheck::Capture *captured =
+      mergedCaptures(context, staticState, region);
+  auto isDue = [&](const talos_rt_wait_entry_v1 &entry, uint64_t low,
+                   const std::vector<WatchedBit> &before) {
+    return captured && capturesImplyEvent(context, staticState, *captured,
+                                          entry, low, before);
+  };
   for (const ScheduledDesignTask &task : context->scheduledDesignTasks) {
     const talos_rt_wait_record_v1 *wait = designTaskWait(task);
     if (task.terminated || task.explicitlySuspended || signalWaitWoken(task) ||
@@ -535,16 +696,25 @@ WakeupCheckCommit::WakeupCheckCommit(talos_rt_context *context, uint32_t root,
           decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC ||
           decoded.id != staticState || decoded.offset < 0)
         continue;
-      Watch watch{task.id, index, false, readEntry(context, entry)};
+      Watch watch{task.id, index, false, false, readEntry(context, entry)};
       if (watch.before.empty())
         continue;
-      watch.pulsed = changesBetween(
-          pulsed, entry, static_cast<uint64_t>(decoded.offset), watch.before);
+      const uint64_t low = static_cast<uint64_t>(decoded.offset);
+      watch.pulsed = changesBetween(pulsed, entry, low, watch.before,
+                                    watchesReal(context, entry));
+      watch.due = isDue(entry, low, watch.before);
       watches.push_back(std::move(watch));
     }
   }
-  if (!context->clockOccurrences)
-    return;
+  if (context->clockOccurrences)
+    watchClocks(pulsed, isDue);
+  // This commit takes them all; the updates of the queue follow one by one.
+  context->wakeupCheck->captures.erase(staticState);
+}
+
+template <typename IsDue>
+void WakeupCheckCommit::watchClocks(const std::vector<uint64_t> &pulsed,
+                                    const IsDue &isDue) {
   for (const auto &[key, tracker] :
        context->clockOccurrences->clockingOutputs) {
     talos_rt_stable_handle_v1 decoded;
@@ -557,9 +727,13 @@ WakeupCheckCommit::WakeupCheckCommit(talos_rt_context *context, uint32_t root,
                                        static_cast<uint32_t>(key.bitWidth)};
     ClockWatch watch{{key.stableID, key.bitWidth, key.edge},
                      false,
+                     false,
+                     tracker->clockingOutputs,
                      readEntry(context, entry)};
-    watch.pulsed = changesBetween(
-        pulsed, entry, static_cast<uint64_t>(decoded.offset), watch.before);
+    const uint64_t low = static_cast<uint64_t>(decoded.offset);
+    watch.pulsed = changesBetween(pulsed, entry, low, watch.before,
+                                  watchesReal(context, entry));
+    watch.due = isDue(entry, low, watch.before);
     clocks.push_back(std::move(watch));
   }
 }
@@ -575,8 +749,9 @@ bool WakeupCheckCommit::finish() {
     if (signalWaitWoken(task))
       continue;
     const auto &entry = waitEntries(designTaskWait(task))[watch.entry];
-    if (commitImpliesEvent(entry.edge, watch.pulsed, watch.before,
-                           readEntry(context, entry))) {
+    if (watch.due || commitImpliesEvent(
+                         entry.edge, watch.pulsed, watchesReal(context, entry),
+                         watch.before, readEntry(context, entry))) {
       reportDesignWait(context, task, staticState,
                        "and a <= to it did not wake the process");
       return false;
@@ -588,12 +763,12 @@ bool WakeupCheckCommit::finish() {
     const auto [id, width, edge] = watch.clock;
     const auto &trackers = context->clockOccurrences->clockingOutputs;
     const auto found = trackers.find({id, width, edge});
+    const talos_rt_wait_entry_v1 entry{id, edge, static_cast<uint32_t>(width)};
     if (found == trackers.end() ||
-        (found->second->clockingOutputSeen &&
-         found->second->lastClockingOutputTime == context->schedulerTime) ||
-        !commitImpliesEvent(
-            edge, watch.pulsed, watch.before,
-            readEntry(context, {id, edge, static_cast<uint32_t>(width)})))
+        found->second->clockingOutputs != watch.events ||
+        !(watch.due ||
+          commitImpliesEvent(edge, watch.pulsed, watchesReal(context, entry),
+                             watch.before, readEntry(context, entry))))
       continue;
     std::fprintf(stderr,
                  "talos: internal error: at time %" PRIu64
@@ -1037,6 +1212,7 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
       // The two zeros of a real are equal. All bits decide here: a value that
       // differs from zero in a bit that nothing reads is no zero.
       const bool sameZero = edge == TALOS_RT_WAIT_EDGE_CHANGE &&
+                            watchesReal(context, waitEntries(wait)[index]) &&
                             isRealZero(found->second[index]) && isRealZero(now);
       if (!sameZero && impliesEvent(edge, found->second[index], read))
         return fail(logical, "sleeps through a change it waits for");
@@ -1106,6 +1282,43 @@ talos_rt_v1_context_check_wakeups(talos_rt_context *context) {
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+}
+
+extern "C" void talos_rt_v1_context_note_reals(talos_rt_context *context,
+                                               uint64_t handle,
+                                               uint32_t bitWidth,
+                                               uint64_t count) {
+  ContextMutexLock lock(context);
+  talos_rt_stable_handle_v1 decoded;
+  if (context->wakeupCheck && talos_rt_stable_handle_decode(handle, &decoded) &&
+      decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC && decoded.offset >= 0)
+    context->wakeupCheck->reals[decoded.id].push_back(
+        {static_cast<uint64_t>(decoded.offset), bitWidth, count});
+}
+
+extern "C" void talos_rt_v1_context_note_nba_capture(
+    talos_rt_context *context, uint64_t baseHandle, uint64_t baseWidth,
+    int64_t low, uint32_t valid, uint32_t region, uint64_t bitWidth,
+    const uint8_t *value, const uint8_t *unknown) {
+  ContextMutexLock lock(context);
+  talos_rt_stable_handle_v1 decoded;
+  const int64_t limit = static_cast<int64_t>(baseWidth);
+  const int64_t width = static_cast<int64_t>(bitWidth);
+  if (!context->wakeupCheck || !valid || low >= limit || low <= -width ||
+      !talos_rt_stable_handle_decode(baseHandle, &decoded) ||
+      decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC)
+    return;
+  if (region == UINT32_MAX)
+    region = talos_rt_commit_region(
+        context->activeHomeRegion == UINT32_MAX
+            ? static_cast<uint32_t>(TALOS_RT_REGION_ACTIVE)
+            : context->activeHomeRegion);
+  // The bits beside the selected part take no value (11.5.1).
+  const int64_t skipped = std::max<int64_t>(0, -low);
+  const int64_t end = std::min(width, limit - low);
+  talos_rt_note_capture_unlocked(context, decoded.id,
+                                 decoded.offset + low + skipped, end - skipped,
+                                 region, value, unknown, skipped);
 }
 
 extern "C" void talos_rt_v1_context_note_nba_left_out(talos_rt_context *context,

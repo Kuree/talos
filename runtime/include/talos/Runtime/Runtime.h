@@ -6362,6 +6362,18 @@ void talos_rt_v1_context_note_generated_sleep(talos_rt_context *context,
 // pending (IEEE 1800-2023 4.6(b), 10.4.2).
 void talos_rt_v1_context_note_nba_left_out(talos_rt_context *context,
                                            uint32_t static_state);
+// For that check: an assignment by <= without a delay is captured, before any
+// merging: `bit_width` bits of `value` and `unknown` (null: all known) go to
+// bit `low` of the `base_width` bits at `base_handle`, unless `valid` is zero.
+// `region` commits it; UINT32_MAX asks the running process.
+void talos_rt_v1_context_note_nba_capture(
+    talos_rt_context *context, uint64_t base_handle, uint64_t base_width,
+    int64_t low, uint32_t valid, uint32_t region, uint64_t bit_width,
+    const uint8_t *value, const uint8_t *unknown);
+// For that check: `count` reals of `bit_width` bits each begin at the signal
+// `handle`. Their two zeros are equal.
+void talos_rt_v1_context_note_reals(talos_rt_context *context, uint64_t handle,
+                                    uint32_t bit_width, uint64_t count);
 typedef uint32_t talos_rt_coverage_metric_v1;
 enum {
   TALOS_RT_COVERAGE_STATEMENT = 1,
