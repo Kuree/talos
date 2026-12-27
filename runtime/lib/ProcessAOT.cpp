@@ -1848,8 +1848,8 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
     // access and NBA publication; only an unmapped continuation or explicit
     // required-bytecode policy selects Tier 3. Unaffected fragments retain
     // their native execution and indexed publication routes.
-    // A virtual owner (TALOS_RT_SPAWN_VIRTUAL) has only its bytecode body
-    // outside the generated coordinator (two-tier P1c).
+    // An owner with only a bytecode body outside the generated coordinator
+    // uses that body even during clock bootstrap (IEEE 1800-2023 9.4.2).
     bool nativeless = (selected->descriptor->available_tiers &
                        TALOS_RT_TIER_MASK_NATIVE) == 0;
     if (requireBytecode || nativeless ||
@@ -4897,13 +4897,19 @@ nativeCheckpoint:
         goto checkpointDone;
       {
         ContextMutexLock lock(context);
-        // handoff_periodic_aot restored every detached clock deadline so a
-        // non-checkpoint exit remains transactionally complete. At an exact
-        // runtime/clock tie, reserve those sources for the generated loop:
-        // Tier 2 drains only genuine runtime work and run_until then observes
-        // nextEdges == schedulerTime and executes the coincident edge.
-        for (uint32_t actorSlot : context->nativePeriodicClockActorSlots)
-          removeNativeAOTDeadlineUnlocked(context, actorSlot);
+        // A shared loop takes a timed checkpoint on a tie. The clock
+        // sources, the delayed processes and every process the edge wakes
+        // compete in the ordinary Active order for this entire slot
+        // (IEEE 1800-2023 4.5, 4.7, 9.4.1-2). No coordinator may take a
+        // ready bit out of that order before the next slot.
+        if (plan->flags & TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC) {
+          if (auto status = endReadyBitsUnlocked(context); status != TALOS_RT_OK)
+            return status;
+        } else {
+          // An exclusive loop retains its clocks across the checkpoint.
+          for (uint32_t actorSlot : context->nativePeriodicClockActorSlots)
+            removeNativeAOTDeadlineUnlocked(context, actorSlot);
+        }
         if (!markDueNativeAOTDeadlinesUnlocked(context))
           return TALOS_RT_INVALID_CONTINUATION;
       }

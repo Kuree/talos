@@ -78,6 +78,9 @@ struct NativeStaticFanoutPlan {
     }
   };
   llvm::DenseMap<uint32_t, llvm::SmallVector<Watch, 1>> runtimeWatches;
+  // A runtime frame can become ready alongside a clock source. Both must
+  // enter the ordinary Active selection on a tie (IEEE 1800-2023 4.5, 4.7).
+  bool runtimeFrameDelays = false;
   // Members of runtimeTransitionStates whose only runtime observers are
   // static fanout entries left without a generated owner.
   llvm::DenseSet<uint32_t> runtimeRoutedTransitionStates;

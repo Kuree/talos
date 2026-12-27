@@ -21,6 +21,7 @@
 #include "talos/Analysis/StaticSpecializationAnalysis.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Conversion/Passes.h"
+#include "talos/Dialect/Coverage/CoverageDialect.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -243,6 +244,33 @@ bool hasRuntimeRegionWait(sim::SimFuncOp actor, uint32_t continuation) {
 
 using analysis::classifyInitialBootstrapWait;
 using analysis::InitialBootstrap;
+
+// A delay or a join of timed children needs the runtime only at a deadline
+// (IEEE 1800-2023 4.5, 9.3.2, 9.4.1). Check every body, including tasks and
+// fork children, and every suspension, including those after the delay.
+// Named events and object waits need not have a static transition root, and
+// an actor with a fanout row but no eval body can still run in the runtime.
+bool hasRuntimeEventWait(sim::SimDesignOp design,
+                         const analysis::NativeAOTAnalysis &eligibility) {
+  auto result = design.walk([&](Operation *op) {
+    if (isa<sim::SimEventSnapshotRegisterOp>(op))
+      return WalkResult::interrupt();
+    if (!sim::isTypedSuspensionOp(op) ||
+        isa<sim::SimSuspendDelayOp, sim::SimSuspendJoinOp,
+            sim::SimSuspendChildrenOp, sim::SimSuspendForeverOp>(op))
+      return WalkResult::advance();
+    auto actor = op->getParentOfType<sim::SimFuncOp>();
+    if (isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+            sim::SimSuspendAnyOp>(op) &&
+        actor && actor.getHomeRegion() == sim::EventRegion::Active &&
+        analysis::resumesInEvalRegion(op) &&
+        eligibility.getActorSlots().contains(actor) &&
+        schedule::has<schedule::Field::EvalBody>(actor))
+      return WalkResult::advance();
+    return WalkResult::interrupt();
+  });
+  return result.wasInterrupted();
+}
 
 /// The bootstrap class of every suspension of `actor` that resumes at
 /// `continuation`. Several suspensions, of any kind, may share a site: all
@@ -1076,19 +1104,6 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             activeHandoff &&
             (aotEligibility.getRuntimeCheckpointActors().contains(actor) ||
              schedule::has<schedule::Field::EvalHandoffBodies>(actor));
-        // An initial or fork child with no generated activation keeps its
-        // #0 on its original frame. The shared calendar resumes that frame
-        // in Inactive before it replays the NBA FIFO (1800-2023 4.4.2.3-4,
-        // 4.5, 9.3.2).
-        bool runtimeFrameDelay =
-            constant &&
-            schedule::has<schedule::Field::ForceGenericNBA>(module) &&
-            (actor.getEntryKind() == sim::EntryKind::Initial ||
-             actor.getEntryKind() == sim::EntryKind::Fork) &&
-            actor.getHomeRegion() == sim::EventRegion::Active &&
-            !schedule::has<schedule::Field::EvalBody>(actor) &&
-            (!delay.getResumeRegion() ||
-             delay.getResumeRegion() == sim::EventRegion::Inactive);
         // A zero wait for this time step's clocking block event resumes
         // after the Observed region, so no Inactive region intervenes
         // (1800-2023 14.10, 14.11). The runtime owns it (hasRuntimeRegionWait).
@@ -1099,14 +1114,31 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         // ordinary runtime deadline. Keep the exclusive loop when no
         // signal waiter needs the runtime (IEEE 1800-2023 4.4.2.3, 9.2.1,
         // 9.4.1, lrm-2023.txt:3524-3530, 14011-14013, 14730-14736).
-        auto frame = analyses.find(actor);
-        bool startupDelay =
-            !constant && actor.getEntryKind() == sim::EntryKind::Initial &&
-            aotEligibility.getActorSlots().contains(actor) &&
-            frame != analyses.end() &&
-            frame->second->getSuspensions().size() == 1 &&
+        bool initial = actor.getEntryKind() == sim::EntryKind::Initial;
+        bool once =
+            initial && !constant &&
             classifyInitialBootstrapWait(delay) == InitialBootstrap::Once;
+        auto frame = analyses.find(actor);
+        bool startupDelay = once &&
+                            aotEligibility.getActorSlots().contains(actor) &&
+                            frame != analyses.end() &&
+                            frame->second->getSuspensions().size() == 1;
         hasStartupDelay |= startupDelay;
+        // Fork children, tasks and one-shot stimulus suspend on their
+        // runtime frame. The shared calendar keeps a positive deadline in
+        // the delay heap and drains a zero delay in Inactive before the NBA
+        // barrier (IEEE 1800-2023 4.4.2.3-4, 4.5, 9.3.2, 9.4.1).
+        bool runtimeFrameDelay =
+            (actor.getEntryKind() == sim::EntryKind::Fork ||
+             actor.getEntryKind() == sim::EntryKind::Task ||
+             (once && !startupDelay) ||
+             (initial && constant &&
+              schedule::has<schedule::Field::ForceGenericNBA>(module))) &&
+            actor.getHomeRegion() == sim::EventRegion::Active &&
+            !schedule::has<schedule::Field::EvalBody>(actor) &&
+            (!delay.getResumeRegion() ||
+             delay.getResumeRegion() == sim::EventRegion::Inactive);
+        staticFanoutPlan.runtimeFrameDelays |= runtimeFrameDelay && !constant;
         hasInactiveDelay |=
             !ranked && !runtimeFrameDelay && !lateResume && !startupDelay;
         if (hasInactiveDelay && !unsharedDelay)
@@ -1124,6 +1156,22 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     const bool callableExports = runtime::hasCallableDPIExports(flags);
     if (callableExports && !constantDPIQueryExports)
       constantDPIQueryExports = hasOnlyConstantDPIQueryExports(module);
+    // A procedural sample() runs at the call and has no event of its own
+    // (IEEE 1800-2023 19.3, 19.8). Only instrumentation and event-driven
+    // sampling need the coverage restriction on sharing.
+    bool coverage = runtime::bitEnumContainsAny(
+        flags, runtime::ExecutionFlags::CoverageSchema);
+    bool coverageBlocksSharing =
+        coverage &&
+        (cov::has<cov::Metrics>(module) ||
+         metadataDesign
+             .walk([](Operation *op) {
+               return isa<sim::SimCovergroupClockEventRegisterOp,
+                          sim::SimCovergroupBlockEventRegisterOp>(op)
+                          ? WalkResult::interrupt()
+                          : WalkResult::advance();
+             })
+             .wasInterrupted());
     // IEEE 1800-2023 4.4, 4.6, 9.4.2: a runtime clock consumer prevents
     // exclusive calendar ownership, not execution of an independent closure.
     // The writer checkpoints below retain every required runtime publication;
@@ -1134,8 +1182,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     bool canShare =
         cleanSuperstep && staticFanoutPlan.exact && assertionObservers &&
         !hasInactiveDelay && (!callableExports || constantDPIQueryExports) &&
-        !runtime::bitEnumContainsAny(flags,
-                                     runtime::ExecutionFlags::CoverageSchema);
+        !coverageBlocksSharing;
     struct UnsharedCause {
       StringRef reason;
       sim::SimFuncOp process;
@@ -1152,8 +1199,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                                 unsharedObserver.getLoc()});
     if (callableExports && !constantDPIQueryExports)
       unsharedCauses.push_back({"exported-dpi-subroutine", {}, std::nullopt});
-    if (runtime::bitEnumContainsAny(flags,
-                                    runtime::ExecutionFlags::CoverageSchema))
+    if (coverageBlocksSharing)
       unsharedCauses.push_back({"coverage", {}, std::nullopt});
     if (!cleanSuperstep)
       unsharedCauses.push_back({"no-static-superstep", {}, std::nullopt});
@@ -1162,6 +1208,20 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         sim::reportProcessFallback(module, "clock-loop-unshared", cause.reason,
                                    cause.process, cause.location, {});
     bool runtimeCalendar = canShare && staticEvalIsland && !hasStartupDelay;
+    // A computed deadline alone makes the design a partial island. The
+    // exclusive loop hands back a deadline at or before the next edge
+    // (IEEE 1800-2023 4.5, 9.4.1). Keep sharing for independent reasons
+    // and whenever a generated transition could reach the runtime (9.4.2).
+    if (canShare && staticEvalIsland && staticFanoutPlan.runtimeFrameDelays)
+      runtimeCalendar =
+          periodicClocks.empty() || callableExports ||
+          !rankedActiveActors.empty() ||
+          schedule::has<schedule::Field::ForceGenericNBA>(module) ||
+          hasObserver || hasPostponedObservers ||
+          runtime::bitEnumContainsAny(
+              flags, runtime::ExecutionFlags::PreponedSnapshot) ||
+          !staticFanoutPlan.runtimeTransitionStates.empty() ||
+          hasRuntimeEventWait(metadataDesign, aotEligibility);
     if (canShare && !runtimeCalendar && !periodicClocks.empty()) {
       // An AOT frame need not have a generated eval body. Both dynamic
       // runtime subscriptions and later-region static fanout can keep the
@@ -1290,9 +1350,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                    << " inactive-delay=" << hasInactiveDelay
                    << " dpi-exports=" << callableExports
                    << " constant-query-exports=" << constantDPIQueryExports
-                   << " coverage="
-                   << runtime::bitEnumContainsAny(
-                          flags, runtime::ExecutionFlags::CoverageSchema)
+                   << " coverage=" << coverage
                    << " eligible=" << runtimeCalendar << '\n';
     DenseMap<Operation *, bool> runtimeStateFunctions;
     DenseMap<Operation *, Operation *> runtimeStateOperations;

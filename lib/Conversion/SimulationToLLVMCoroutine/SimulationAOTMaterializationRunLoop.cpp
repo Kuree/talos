@@ -1040,15 +1040,31 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       runtimeDeadline = LLVM::LoadOp::create(
           builder, location, i64,
           fieldGEP(builder, location, control, controlType, 2), 8);
-    Value runtimeDue = arith::CmpIOp::create(
-        builder, location,
-        sharedPeriodic ? arith::CmpIPredicate::ult : arith::CmpIPredicate::ule,
-        runtimeDeadline, nextTime);
+    bool arbitrateTies = staticFanoutPlan.runtimeFrameDelays;
+    auto due = sharedPeriodic && !arbitrateTies ? arith::CmpIPredicate::ult
+                                                : arith::CmpIPredicate::ule;
+    Value runtimeDue = arith::CmpIOp::create(builder, location, due,
+                                             runtimeDeadline, nextTime);
     step->addArgument(i64, location);
     if (sharedPeriodic) {
       cf::CondBranchOp::create(builder, location, runtimeDue, runtimeSlot,
                                ValueRange{}, step, ValueRange{nextTime});
       builder.setInsertionPointToStart(runtimeSlot);
+      if (arbitrateTies) {
+        // A delay and a clock source can resume in either order in Active
+        // (IEEE 1800-2023 4.5, 4.7, 9.4.1). Restore the source frames before
+        // entering that slot so the scheduler sees their ordinary ranks.
+        Block *between = new Block;
+        run.getBody().push_back(between);
+        Value tie =
+            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                  runtimeDeadline, nextTime);
+        Value timed =
+            llvmConstant(builder, location, i32, TALOS_RT_AOT_TIMED_CHECKPOINT);
+        cf::CondBranchOp::create(builder, location, tie, handoff,
+                                 ValueRange{timed}, between, ValueRange{});
+        builder.setInsertionPointToStart(between);
+      }
       LLVM::StoreOp::create(builder, location, runtimeDeadline,
                             preparedTimeAddress, 8);
       cf::BranchOp::create(builder, location, drainSlot);

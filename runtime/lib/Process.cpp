@@ -3172,6 +3172,17 @@ bool generatedActivePending(const talos_rt_context *context) {
   return false;
 }
 
+// A procedural sample runs at its call (IEEE 1800-2023 19.3, 19.8). A
+// sampling event in an uninstantiated type adds no work. Actual clocking
+// and block event registrations require observers, checked separately.
+static bool functionalCoverageOnly(const talos_rt_context *context) {
+  if (!context->coverage || !context->coverage->schema)
+    return false;
+  const auto &schema = *context->coverage->schema;
+  return schema.linePoints.empty() && schema.assertionPoints.empty() &&
+         schema.fsmStates.empty() && schema.toggleObjects.empty();
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                                   const talos_rt_native_schedule_plan *plan) {
@@ -3266,7 +3277,8 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
       (staticEvalIsland && context->execution &&
        (context->execution->observer_count == 0 ||
         (plan->flags & TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS)) &&
-       !(context->execution->flags & TALOS_RT_EXECUTION_COVERAGE_SCHEMA) &&
+       (!(context->execution->flags & TALOS_RT_EXECUTION_COVERAGE_SCHEMA) ||
+        functionalCoverageOnly(context)) &&
        (!(context->execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS) ||
         (context->execution->flags &
          TALOS_RT_EXECUTION_UNREACHABLE_DPI_EXPORTS) ||

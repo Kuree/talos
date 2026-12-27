@@ -6774,6 +6774,49 @@ TEST(Scheduler, AOTTimedCheckpointCommitsSameSlotNBAAndReentersNatively) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, SharedClockCheckpointKeepsTheWholeSlotInRuntimeOrder) {
+  AOTTestState state;
+  state.runHook = runTimedCheckpointThenReenter;
+  uint64_t ingress = 0, active = 1;
+  talos_rt_native_clock_kernel clock{
+      1, TALOS_RT_WAIT_EDGE_POSEDGE, 0, 1, &ingress, 1, 0, &active};
+  talos_rt_native_merged_fragment member{0, 1, 0, 0, 0, 0,
+                                        generatedCheckpointCallback};
+  auto plan = makeAOTPlan(state, 1);
+  plan.clock_kernels = &clock;
+  plan.clock_kernel_count = 1;
+  plan.merged_fragments = &member;
+  plan.merged_fragment_count = 1;
+  plan.timeslot_coordinator = clockCoordinator;
+  plan.promotion_invalidate = schedulerInvalidatePromotion;
+  plan.promotion_ready = schedulerPromotionReady;
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_EVAL |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_CONTROL |
+               TALOS_RT_NATIVE_SCHEDULE_GENERATED_ACTIONS |
+               TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+               TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+               TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+  EXPECT_EQ(state.runCalls, 2u);
+  EXPECT_EQ(context->schedulerTime, 5u);
+  // The delay, the clock and the processes the edge wakes compete in the
+  // same Active selection (IEEE 1800-2023 4.5, 4.7, 9.4.2).
+  EXPECT_FALSE(coordinatorMayRun(context));
+  ++context->schedulerTime;
+  EXPECT_TRUE(coordinatorMayRun(context));
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, GeneratedNBAQueueGrowsWithoutLosingOrderOrUnknowns) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
@@ -7581,6 +7624,27 @@ TEST(Scheduler, AOTStaticEvalIslandIsDistinctFromFullyStatic) {
   // runtime calendar/bootstrap without claiming whole-clock ownership
   // (IEEE 1800-2023 4.4, 9.4.2). Dynamic observer demand still blocks it.
   plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  // An uninstantiated covergroup can have an event in the schema but
+  // no observer. A procedural sample beside it needs no scheduling event
+  // (IEEE 1800-2023 19.3, 19.8). Code coverage stays separate.
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
+            TALOS_RT_OK);
+  execution.flags = TALOS_RT_EXECUTION_COVERAGE_SCHEMA;
+  context->coverage = std::make_unique<CoverageState>();
+  auto &schema = context->coverage->schema;
+  schema = std::make_unique<talos::coverage::Database>();
+  schema->functionalTypes.emplace_back();
+  schema->functionalExpressions.emplace_back().role =
+      talos::coverage::FunctionalExpressionRole::SamplingEvent;
+  schema->linePoints.emplace_back();
+  EXPECT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),
+            TALOS_RT_INVALID_ARGUMENT);
+  schema->linePoints.clear();
+  EXPECT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  talos_rt_v1_context_destroy(context);
+  execution.flags = 0;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
