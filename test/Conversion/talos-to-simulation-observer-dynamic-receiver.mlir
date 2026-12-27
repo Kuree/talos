@@ -4,9 +4,9 @@
 
 // IEEE 1800-2023 9.4.2, 9.4.3, 25.9: an event or wait expression is
 // re-evaluated when any operand changes, including the virtual interface or
-// class handle that selects the storage it reads. Such an expression is
-// evaluated by an observer rather than a direct wait on the storage selected
-// at suspension. The observer of a virtual-interface member also watches
+// class handle that selects the storage it reads. The class wait watches
+// both the holder and the current field, refreshing the field after a change.
+// The observer of a virtual-interface member also watches
 // every storage the member can select, since no captured path names them.
 // A member with a single elaborated instance keeps its direct wait. A method
 // naming an instance property reads it through `this` (8.11).
@@ -60,12 +60,12 @@
 
 // CLASS-LABEL: simulation.func private @unit_0(
 // CLASS: %[[READY:.*]] = simulation.managed.watch field
-// CLASS: %[[TASK:.*]] = simulation.observer.bind @observer_{{[0-9_]+}} values(%arg1, %[[READY]] :
-// CLASS: simulation.suspend.observe %[[TASK]]
+// CLASS: simulation.suspend.change %[[READY]]
+// CLASS-SAME: schedule.condition_wait
 // CLASS-LABEL: simulation.func private @unit_2(
 // CLASS: %[[WATCH:.*]] = simulation.managed.watch field
-// CLASS: %[[OBSERVER:.*]] = simulation.observer.bind @observer_{{[0-9_]+}} values(%arg1, %arg1, %[[WATCH]] :
-// CLASS: simulation.suspend.observe %[[OBSERVER]]
+// CLASS: simulation.suspend.any %arg1, %[[WATCH]] edges [0, 0]
+// CLASS-SAME: schedule.condition_wait
 
 //--- interface.mlir
 module attributes {coverage.language_version = 2023 : i32} {

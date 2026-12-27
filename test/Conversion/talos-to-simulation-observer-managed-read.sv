@@ -1,14 +1,16 @@
 // RUN: talos -emit-sim %s -o - | FileCheck %s
 
-// IEEE 1800-2023 9.4.2, 9.4.3: an event expression or wait condition that
-// reads the size or an element of a queue, or a class property, depends on the
+// IEEE 1800-2023 9.4.2, 9.4.3: a queue read or class property depends on the
 // object the variable holds when it is evaluated. The waiting process watches
 // the objects its variables hold when it suspends; its observer reports each
 // managed value it reads on every evaluation, so the wait follows the variable
 // to a new object, such as the queue a first push_back creates.
 
-// The process watches the queue it holds when it suspends.
+// The level wait renews the object watch at each test. The subsequent
+// event control uses an observer to compare the value on every change.
 // CHECK-LABEL: simulation.func private @unit_0(
+// CHECK: simulation.suspend.any
+// CHECK-SAME: schedule.condition_wait
 // CHECK: %[[QWATCH:.+]] = simulation.managed.watch container_size
 // CHECK: simulation.observer.bind @[[QOBS:observer_[0-9_]+]] values({{.*}}, %[[QWATCH]] :
 
@@ -59,6 +61,7 @@ module top;
   C h;
   initial begin
     wait (q.size() == 2);
+    @(q.size() == 2);
     $display("q");
   end
   initial begin

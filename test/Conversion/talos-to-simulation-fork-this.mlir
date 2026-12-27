@@ -164,6 +164,8 @@ module attributes {
 // CHECK: simulation.suspend.delay
 // CHECK: simulation.class.field_ref %[[THIS]][@{{.*}}]
 // CHECK: simulation.hierarchical_name = "C::wait_value.$fork.101.0"
-// CHECK: simulation.observer.bind
-// CHECK: simulation.suspend.observe
+// CHECK: %[[CELL:.*]] = simulation.class.field_ref %arg1
+// CHECK: %[[WATCH:.*]] = simulation.managed.watch field %[[CELL]]
+// CHECK: simulation.suspend.change %[[WATCH]]
+// CHECK-SAME: schedule.condition_wait
 // CHECK-NOT: talos.sv.

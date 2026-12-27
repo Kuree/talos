@@ -2731,7 +2731,19 @@ static llvm::SmallSetVector<Block *, 8> getEvaluation(Block *entry) {
 /// (IEEE 1800-2023 25.9) or the actual behind a nested select of a ref argument
 /// (13.5.2).
 static bool readsOnlyWatched(const llvm::SmallSetVector<Block *, 8> &blocks,
-                             ArrayRef<Value> watched) {
+                             ArrayRef<Value> watched,
+                             const DenseMap<Value, Value> &containerSources) {
+  // IEEE 1800-2023 9.4.3: replacing a container and mutating it in
+  // place are different changes. Check the load of the holder separately
+  // from each operation that reads the object it holds.
+  auto watchesObject = [&](Value input, sim::ManagedWatchKind kind) {
+    while (Value source = containerSources.lookup(input))
+      input = source;
+    return llvm::any_of(watched, [&](Value dependency) {
+      auto watch = dependency.getDefiningOp<sim::SimManagedWatchOp>();
+      return watch && watch.getKind() == kind && watch.getInput() == input;
+    });
+  };
   auto isScratch = [&](Value reference) {
     auto scratch = reference.getDefiningOp<sim::SimRefAllocOp>();
     return scratch && blocks.contains(scratch->getBlock());
@@ -2754,6 +2766,18 @@ static bool readsOnlyWatched(const llvm::SmallSetVector<Block *, 8> &blocks,
     if (llvm::any_of(operation->getOperandTypes(),
                      llvm::IsaPred<sim::ContextType>))
       return true;
+    if (isa<sim::SimManagedWatchOp>(operation))
+      return false;
+    if (auto load = dyn_cast<sim::SimManagedLoadOp>(operation))
+      return !watchesObject(load.getReference(), sim::ManagedWatchKind::Field);
+    if (isa<sim::SimContainerSizeOp, sim::SimContainerReadOp,
+            sim::SimAssocExistsOp, sim::SimAssocReadOp>(operation))
+      return !watchesObject(operation->getOperand(0),
+                            sim::ManagedWatchKind::ContainerSize);
+    // The empty fallback of a read of an uninitialized associative
+    // array has no other owner (7.8). The original holder is watched.
+    if (isa<sim::SimAssocCreateOp>(operation))
+      return false;
     if (isMemoryEffectFree(operation))
       return false;
     if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
@@ -2799,6 +2823,12 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   if (failed(condition))
     return failure();
 
+  // Match watches at their read sites. Rematerialization below rebuilds
+  // the same paths at the decision, including the null checks, and can
+  // introduce additional loads which are not part of the condition.
+  const auto evaluated = getEvaluation(conditionBlock);
+  bool covered = readsOnlyWatched(evaluated, dependencies.getArrayRef(),
+                                  materializedContainerSources);
   // Short-circuit operators can place a managed read in a block which does
   // not dominate the suspension block.  Materialize each managed dependency
   // from the post-evaluation state at the condition merge.  Besides producing
@@ -2829,14 +2859,17 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
         }))
       stableDependencies.push_back(*stable);
   }
-  // A condition that writes is evaluated once for each change that it depends
-  // on (TALOS_RT_OBSERVER_READS_ONLY), and what a call does is not known here.
+  // A condition that writes is evaluated for each change it depends on.
+  // Built-in methods such as size() lower to their individual operations,
+  // whose reads and effects are checked above. User calls may read more.
   bool calls = false, writes = false;
   children[0]->walk([&](Operation *expression) {
     auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(expression);
-    calls |= isa<semantic::SVCallExpressionOp, semantic::SVNewClassExpressionOp,
-                 semantic::SVNewArrayExpressionOp,
-                 semantic::SVNewCovergroupExpressionOp>(expression);
+    auto call = dyn_cast<semantic::SVCallExpressionOp>(expression);
+    calls |=
+        (call && !call.getIsSystemCall()) ||
+        isa<semantic::SVNewClassExpressionOp, semantic::SVNewArrayExpressionOp,
+            semantic::SVNewCovergroupExpressionOp>(expression);
     writes |= isa<semantic::SVAssignmentExpressionOp>(expression) ||
               (unary && isIncrementOrDecrement(unary.getOperatorKind()));
   });
@@ -2907,20 +2940,22 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
           stableDependencies.front().getType()) ||
       !isAddressableExpression(children[0]) ||
       maySelectOutsideValue(children[0]) || !storageDecidesTruth(children[0])) {
-    // Operators on signals alone are tested in place. A call can read more than
-    // its arguments, and a reference made where a short-circuit operator
-    // evaluates its right operand is not known at the wait.
-    const auto evaluated = getEvaluation(conditionBlock);
+    // A reference made only on the right of a short-circuit operator
+    // need not dominate the wait. Managed watches are rebuilt at the
+    // decision, after all branches of the test have joined.
     auto knownAtWait = [&](Value dependency) {
       Block *made = dependency.getParentBlock();
+      if (auto watch = dependency.getDefiningOp<sim::SimManagedWatchOp>())
+        return watch.getKind() == sim::ManagedWatchKind::Field ||
+               watch.getKind() == sim::ManagedWatchKind::ContainerSize;
       return isa<sim::RefType, sim::NetType>(dependency.getType()) &&
              (made == waitBlock || made == conditionBlock ||
               !evaluated.contains(made));
     };
-    if (!calls && !writes && !reportedWhereMade &&
+    if (covered && !writes && !calls && !reportedWhereMade &&
+        !stableDependencies.empty() &&
         !selectsAmongVirtualInterfaceTargets(children[0]) &&
-        llvm::all_of(stableDependencies, knownAtWait) &&
-        readsOnlyWatched(evaluated, stableDependencies))
+        llvm::all_of(stableDependencies, knownAtWait))
       return waitForChange(stableDependencies);
     if (!sim::has<sim::metadata::Observer>(children[0])) {
       unsupported(op) << " (computed wait condition requires an observer)";

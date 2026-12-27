@@ -37,12 +37,13 @@ module {
 // CHECK: cf.cond_br %{{.*}}, ^[[BODY:bb[0-9]+]](
 // CHECK: ^[[BODY]](
 // CHECK: [[ITER:%.*]] = arith.trunci [[INDEX]] : i64 to i32
-// CHECK: cf.cond_br %{{.*}}, ^{{bb[0-9]+}}({{.*}}), ^[[WAIT:bb[0-9]+]](
-// CHECK: ^[[WAIT]](
-// CHECK: simulation.observer.bind @observer_{{[0-9_]+}} values(%{{.*}}, [[ITER]], %{{.*}}, %{{.*}} : !simulation.ref<!simulation.dynamic_array<i32>>, i32,
-// CHECK-SAME: captures 2 : !simulation.observer<i1>
-// CHECK: simulation.func private @observer_
-// CHECK-SAME: %{{[^:]+}}: i32 {simulation.capture_kind = 2 : i32}) -> i1
+// CHECK: cf.br ^[[RETRY:bb[0-9]+]]({{.*}}, [[ITER]] : i64, i64, i32)
+// CHECK: ^[[RETRY]]({{.*}}, [[KEY:%[0-9]+]]: i32):
+// CHECK: [[WIDE:%.*]] = arith.extsi [[KEY]] : i32 to i64
+// CHECK: simulation.container.read {{.*}}, [[WIDE]]
+// CHECK: cf.cond_br {{.*}}, ^[[WAIT:bb[0-9]+]]({{.*}}, [[KEY]] : i64, i64, i32)
+// CHECK: ^[[WAIT]]({{.*}}, [[SAVED:%[0-9]+]]: i32):
+// CHECK: simulation.suspend.any {{.*}}, [[SAVED]] edges [0, 0] to ^[[RETRY]]
 // CHECK-NOT: talos.sv.
 
 // -----
@@ -74,19 +75,15 @@ module {
   }
 }
 
-// A four-state iterator does not fit a value capture: the wait keeps a
-// reference. The same iterator allocation is restored through the loop
-// header and body; a resumed iteration cannot use the initial activation's
-// scratch register.
-// CHECK-COUNT-1: [[ITER:%[0-9]+]] = simulation.ref.alloc {{.*}} -> !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>>
-// CHECK: cf.cond_br %{{.*}}, ^[[HEADER:bb[0-9]+]](%{{.*}}, %{{.*}}, %{{.*}}, [[ITER]], %{{.*}} :
-// CHECK: ^[[HEADER]](%{{[^:]+}}: !simulation.logic<8>, %{{[^:]+}}: i1, %{{[^:]+}}: !simulation.assoc_array<!simulation.logic<8>, i32, false, false>, [[HEADER_ITER:%[^:]+]]: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>>,
-// CHECK: cf.cond_br %{{.*}}, ^[[BODY:bb[0-9]+]]([[HEADER_ITER]] :
-// CHECK: ^[[BODY]]([[BODY_ITER:%[^:]+]]: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>>):
-// CHECK: simulation.ref.store {{.*}} to [[BODY_ITER]] :
-// CHECK: ^[[WAIT:bb[0-9]+]]([[WAIT_ITER:%[^:]+]]: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>>):
-// CHECK-NEXT: simulation.observer.bind @observer_{{[0-9_]+}} values(%{{[^,]+}}, [[WAIT_ITER]],
-// CHECK-SAME: captures 2 : !simulation.observer<i1>
-// CHECK: simulation.func private @observer_
-// CHECK-SAME: !simulation.ref<!simulation.packed_array<7 : 0 x !simulation.logic<1>>> {simulation.capture_kind = 2 : i32}) -> i1
+// An associative array's four-state iterator also crosses the suspension
+// as a value. Both the initial test and retries use the same key (12.7.3).
+// CHECK: ^[[HEADER:bb[0-9]+]]([[INDEX:%[0-9]+]]: !simulation.logic<8>,
+// CHECK: cf.cond_br {{.*}}, ^[[RETRY:bb[0-9]+]]({{.*}}, [[INDEX]] :
+// CHECK: ^[[RETRY]]({{.*}}, [[KEY:%[0-9]+]]: !simulation.logic<8>):
+// CHECK: cf.cond_br {{.*}}, ^[[READ:bb[0-9]+]](%{{[0-9]+}}, [[KEY]],
+// CHECK: ^[[WAIT:bb[0-9]+]]({{.*}}, [[SAVED:%[0-9]+]]: !simulation.logic<8>):
+// CHECK: simulation.suspend.any {{.*}}, [[SAVED]] edges [0, 0] to ^[[RETRY]]
+// CHECK: ^[[READ]]({{.*}}, [[CURRENT:%[0-9]+]]: !simulation.logic<8>,
+// CHECK: simulation.assoc.read {{.*}}, [[CURRENT]]
+// CHECK: cf.cond_br {{.*}}, ^[[WAIT]]({{.*}}, [[CURRENT]] :
 // CHECK-NOT: talos.sv.

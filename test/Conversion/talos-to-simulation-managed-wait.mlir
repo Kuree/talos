@@ -271,20 +271,18 @@ module attributes {
 // CHECK: %[[PHASE:.*]] = simulation.ref.load
 // CHECK: %[[FIELD:.*]] = simulation.class.field_ref %[[PHASE]]
 // CHECK: %[[FIELD_WATCH:.*]] = simulation.managed.watch field %[[FIELD]]
-// CHECK: simulation.observer.bind
-// CHECK-SAME: %[[FIELD_WATCH]]
-// CHECK: simulation.suspend.observe
+// CHECK: simulation.suspend.any %{{.*}}, %[[FIELD_WATCH]] edges [0, 0]
+// CHECK-SAME: schedule.condition_wait
 // CHECK: simulation.hierarchical_name = "C::wait_q"
 // CHECK: %[[QUEUE_FIELD:.*]] = simulation.class.field_ref
 // CHECK: %[[QUEUE_WATCH:.*]] = simulation.managed.watch field %[[QUEUE_FIELD]]
 // The size watch is rebuilt at the wait from a null-guarded reload, so it is
 // defined in the block that branches to the suspension.
-// CHECK: simulation.observer.bind
-// CHECK-SAME: %[[QUEUE_WATCH]], %[[SIZE_WATCH:[0-9]+]] :
-// CHECK-SAME: captures 1 : !simulation.observer<i1>
+// CHECK: simulation.suspend.any %[[QUEUE_WATCH]], %[[SIZE_WATCH:[0-9]+]] edges [0, 0]
+// CHECK-SAME: schedule.condition_wait
 // CHECK: %[[SIZE_WATCH]] = simulation.managed.watch container_size
 // CHECK: simulation.hierarchical_name = "C::wait_both"
-// CHECK: simulation.observer.bind
+// CHECK: simulation.suspend.any
 // CHECK-SAME: !simulation.managed_watch, !simulation.managed_watch
 // CHECK: simulation.hierarchical_name = "C::wait_event"
 // CHECK: %[[EVENT_FIELD:.*]] = simulation.class.field_ref

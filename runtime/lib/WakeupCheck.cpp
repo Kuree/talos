@@ -1147,10 +1147,16 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
     bool subscribed = !scheduled.signalSubscriptions.empty();
     if (subscribed && generated)
       return fail(logical, "has two deliverers for one wait");
-    // A null virtual interface or handle selects nothing to wait for.
+    // A null virtual interface or handle selects nothing to wait for. An
+    // empty container without storage has the token 0, and nothing can fill
+    // it when its variable isn't watched as well (IEEE 1800-2023 7.10).
     bool watches = false;
-    for (uint32_t index = 0; index != wait->count; ++index)
-      watches |= waitEntries(wait)[index].stable_id != UINT64_MAX;
+    for (uint32_t index = 0; index != wait->count; ++index) {
+      const auto &entry = waitEntries(wait)[index];
+      watches |= entry.stable_id != UINT64_MAX &&
+                 (entry.reserved != TALOS_RT_WAIT_WIDTH_MANAGED ||
+                  entry.stable_id != 0);
+    }
     if (!subscribed && !generated && watches)
       return fail(logical, "waits for a signal that nobody reports to it");
     // The periodic loop writes a copy of its clock itself. The process that

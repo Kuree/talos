@@ -1,9 +1,9 @@
 // RUN: talos -emit-sim %s -o - | FileCheck %s
 
 // IEEE 1800-2023 8.11: `this` in a non-static method is the handle of the
-// object the method was invoked on. An observer evaluating a wait or event
-// expression in such a method binds it once, as a value, also where the
-// expression names it, and watches the member it reads (9.4.2, 9.4.3).
+// object the method was invoked on. An event observer binds that value
+// once. A level wait uses the same value at each test and watches its
+// member directly (9.4.2, 9.4.3).
 
 class B;
   int n;
@@ -28,7 +28,9 @@ endmodule
 // CHECK: %[[R:.*]] = simulation.observer.bind @[[ROBS:observer_[0-9_]+]] values(%arg1, %{{.*}} : !simulation.class_handle<@[[B:.*]]>, !simulation.managed_watch) captures 1
 // CHECK: simulation.suspend.observe %[[R]],
 // CHECK-LABEL: simulation.func private @unit_1(
-// CHECK: %[[W:.*]] = simulation.observer.bind @[[WOBS:observer_[0-9_]+]] values(%arg1, %{{.*}} : !simulation.class_handle<@[[B]]>, !simulation.managed_watch) captures 1
-// CHECK: simulation.suspend.observe %[[W]],
+// CHECK-SAME: %arg1: !simulation.class_handle<@[[B]]>
+// CHECK: %[[FIELD:.*]] = simulation.class.field_ref %arg1
+// CHECK: %[[W:.*]] = simulation.managed.watch field %[[FIELD]]
+// CHECK: simulation.suspend.change %[[W]]
+// CHECK-SAME: schedule.condition_wait
 // CHECK: simulation.func private @[[ROBS]](%arg0: !simulation.context {{{[^}]*}}}, %arg1: !simulation.class_handle<@[[B]]> {{{[^}]*}}}) -> i32
-// CHECK: simulation.func private @[[WOBS]](%arg0: !simulation.context {{{[^}]*}}}, %arg1: !simulation.class_handle<@[[B]]> {{{[^}]*}}}) -> i1
