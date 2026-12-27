@@ -2342,16 +2342,33 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     excludeCallers(exitSeeds, "program exit is runtime-owned",
                    /*includeRoot=*/true, exiters);
   }
-  // With process control present, every process a handle can name is
-  // runtime-owned: handles come only from process::self() (9.7), which names
-  // the process that executes it, so every function that may execute it for
-  // its caller is a handle source, and what a handle source spawns is
-  // excluded too (kill above).
+  // IEEE 1800-2023 9.7, 18.13.4, 18.13.5. Identity comparisons and random
+  // state reads and restores cannot pass the process handle on. Keep all
+  // other uses in the caller search, including another lookup on the same
+  // thread. A spawn result can also expose a static process to control.
   if (processControlPresent) {
-    SmallVector<Operation *> seeds;
+    auto localHandle = [](Value handle) {
+      return llvm::all_of(handle.getUsers(), [](Operation *user) {
+        return isa<sim::SimProcessEqualOp, sim::SimProcessRandomStateOp,
+                   sim::SimProcessSetRandomStateOp>(user);
+      });
+    };
+    bool privateLaunches =
+        root && llvm::all_of(allSpawns, [&](sim::SimSpawnOp spawn) {
+          return spawn->getParentOfType<sim::SimFuncOp>() != root ||
+                 localHandle(spawn.getResult());
+        });
+    SmallVector<Operation *> seeds, localSeeds, localUses;
     for (Operation *current : inventory) {
       if (!isa<sim::SimProcessCurrentOp>(current))
         continue;
+      if (privateLaunches && localHandle(current->getResult(0))) {
+        if (auto owner = current->getParentOfType<sim::SimFuncOp>()) {
+          localSeeds.push_back(owner);
+          localUses.push_back(current);
+          continue;
+        }
+      }
       requireBytecodeFragment(current,
                               "process handle source is runtime-owned");
       excludeBytecodeActor(current);
@@ -2364,6 +2381,54 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
     llvm::SmallDenseSet<Operation *> sources;
     excludeCallers(seeds, "process handle source is runtime-owned",
                    /*includeRoot=*/true, sources);
+    if (!localSeeds.empty()) {
+      llvm::SmallDenseSet<Operation *> local;
+      callerClosure(localSeeds, local, localUses, /*includeRoot=*/true);
+      // Only initialization and its independent launches can regain slots.
+      // A non-root lookup still keeps its thread and launches runtime-owned.
+      if (local.erase(root) && !sources.contains(root)) {
+        // A named disable resumes at the end of the disabled scope (9.6.2).
+        // disable fork reaches even the children of finished children
+        // (9.6.3). Keep these activations, including calls, with the runtime.
+        SmallVector<Operation *> controls;
+        SmallVector<sim::SimControlEnterOp> enters;
+        DenseSet<uint64_t> targets;
+        design.walk([&](Operation *op) {
+          if (auto enter = dyn_cast<sim::SimControlEnterOp>(op)) {
+            enters.push_back(enter);
+            return;
+          }
+          if (auto disable = dyn_cast<sim::SimControlDisableOp>(op))
+            targets.insert(disable.getTargetId());
+          else if (auto selected =
+                       dyn_cast<sim::SimControlDisableSelectedOp>(op))
+            targets.insert(selected.getTargetId());
+          else if (!isa<sim::SimDisableChildrenOp>(op))
+            return;
+          controls.push_back(op);
+        });
+        for (auto enter : enters)
+          if (targets.contains(enter.getTargetId()))
+            controls.push_back(enter);
+        constexpr StringLiteral reason = "process disable is runtime-owned";
+        SmallVector<Operation *> owners;
+        for (Operation *op : controls) {
+          owners.push_back(op->getParentOfType<sim::SimFuncOp>());
+          requireBytecodeFragment(op, reason);
+          excludeBytecodeActor(op);
+        }
+        llvm::SmallDenseSet<Operation *> disabled;
+        excludeCallers(owners, reason, /*includeRoot=*/true, disabled);
+        excludeSpawnTargets(disabled, reason);
+      }
+      for (Operation *use : localUses) {
+        if (use->getParentOfType<sim::SimFuncOp>() == root)
+          continue;
+        requireBytecodeFragment(use, "process handle source is runtime-owned");
+        excludeBytecodeActor(use);
+      }
+      sources.insert(local.begin(), local.end());
+    }
     excludeSpawnTargets(sources, "subprocess of a process handle source is "
                                  "runtime-owned");
   }
