@@ -1786,6 +1786,10 @@ void NativeEvalPlanBuilder::emitRuntimeNBACommit() {
   if (::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
           module))
     for (auto [index, root] : llvm::enumerate(nbaRoots)) {
+      // Even an empty batch entry consumes the dirty bit of a pending
+      // runtime assignment. Only generated captures belong here (4.6(b)).
+      if (!generatedNBARoots[index])
+        continue;
       bool accumulator = !staticNBAPlan.generatedAccumulators[index].empty();
       // A larger bank keeps the runtime loop: the generated commit has code
       // for every word.

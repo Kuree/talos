@@ -13034,6 +13034,171 @@ TEST(RuntimeInternals, WritableNBADirectCommitRequiresCleanLockedBoundary) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, OnlyIndependentRuntimeNBAsCanPassBothCommitGuards) {
+  AOTTestState state;
+  talos_rt_generated_nba_accumulator_256 capture{};
+  const talos_rt_static_nba_root roots[] = {{17, 1, 8, nullptr, nullptr, 0},
+                                            {18, 2, 8, &capture, nullptr, 0},
+                                            {19, 3, 8, nullptr, nullptr, 0}};
+  const talos_rt_static_nba_site sites[] = {
+      {7, 0, TALOS_RT_STATIC_NBA_ROOT_ACCUMULATOR},
+      {8, 1, TALOS_RT_STATIC_NBA_ROOT_ACCUMULATOR},
+      {9, 2, TALOS_RT_STATIC_NBA_ROOT_ACCUMULATOR}};
+  const uint8_t generated[] = {0, 1, 0};
+  alignas(uint64_t) uint8_t value[16]{}, unknown[16]{};
+  uint64_t dirty = 0, summary = 0;
+  auto plan = makeAOTPlan(state);
+  plan.state_value = value;
+  plan.state_unknown = unknown;
+  plan.state_bit_count = 64;
+  plan.nba_roots = roots;
+  plan.nba_root_count = std::size(roots);
+  plan.nba_sites = sites;
+  plan.nba_site_count = std::size(sites);
+  plan.nba_generated_roots = generated;
+  plan.nba_dirty_roots = &dirty;
+  plan.nba_dirty_word_count = 1;
+  plan.nba_dirty_summary = &summary;
+  plan.nba_dirty_summary_word_count = 1;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 64;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, value, unknown, 64),
+            TALOS_RT_OK);
+  for (uint32_t i = 0; i != 3; ++i)
+    ASSERT_EQ(
+        talos_rt_v1_native_state_register_static(context, i + 1, i * 8, 8),
+        TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  // Only the guards and the canonical drain run in this fixture.
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT |
+                TALOS_RT_NATIVE_SCHEDULE_STATIC_EVAL_ISLAND |
+                TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  {
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    auto guards = [&](uint32_t expected) {
+      EXPECT_EQ(talos_rt_v1_static_nba_batch_guard(context, &plan,
+                                                   TALOS_RT_REGION_NBA),
+                expected);
+      EXPECT_EQ(talos_rt_v1_static_nba_direct_commit_guard(context), expected);
+    };
+    auto stage = [&](uint32_t i, uint8_t v, uint32_t width = 8) {
+      const uint8_t known = 0;
+      return talos_rt_v1_scheduler_static_nba(
+          context, 7 + i, value, unknown, 64,
+          talos_rt_v1_native_state_static_handle(i + 1), width, &v, &known);
+    };
+    auto drain = [&] {
+      bool changed = false;
+      EXPECT_EQ(commitStaticNBAAccumulatorsUnlocked(
+                    context, TALOS_RT_REGION_NBA, changed),
+                TALOS_RT_OK);
+      EXPECT_EQ(dirty | summary, 0u);
+      EXPECT_FALSE(context->staticNBAAccumulatorsPending);
+    };
+    ASSERT_EQ(stage(0, 0xa5), TALOS_RT_OK);
+    guards(1);
+    ASSERT_EQ(stage(2, 0xff), TALOS_RT_OK);
+    ASSERT_EQ(stage(0, 3, 4), TALOS_RT_OK);
+    EXPECT_EQ(context->staticNBAPendingAccumulatorCount, 2u);
+    guards(1);
+    EXPECT_EQ(dirty, 5u);
+    EXPECT_EQ(talos_rt_v1_static_nba_prefix_guard(context, &plan,
+                                                  TALOS_RT_REGION_NBA, 1, 1),
+              1u);
+    plan.nba_generated_roots = nullptr;
+    guards(0);
+    plan.nba_generated_roots = generated;
+    context->generatedNBAsOrdered = true;
+    guards(0);
+    context->generatedNBAsOrdered = false;
+    plan.flags |= TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS;
+    guards(0);
+    plan.flags &= ~TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS;
+    // Even a VPI watch of another signal can read both at publication.
+    context->observedWriters = std::make_unique<NativeObservedWriters>();
+    context->observedWriters->rootUsers[2] = 1;
+    guards(0);
+    context->observedWriters.reset();
+    context->staticNBAAccumulators[0].execRegion = TALOS_RT_REGION_RE_NBA;
+    guards(0);
+    context->staticNBAAccumulators[0].execRegion = TALOS_RT_REGION_NBA;
+    guards(1);
+    drain();
+    EXPECT_EQ(value[0], 0xa3);
+    EXPECT_EQ(value[2], 0xff);
+
+    // The first writer can leave no generated validity to test. The last
+    // assignment wins on just the overlapping bits (4.6(b), 10.4.2).
+    for (bool whole : {true, false})
+      for (bool taskFirst : {true, false}) {
+        value[1] = 0;
+        auto compiled = [&] {
+          capture.valid = 1;
+          capture.exec_region = TALOS_RT_REGION_NBA;
+          capture.value[0] = 0x3c;
+          capture.write_mask[0] = whole ? 0xff : 0x3c;
+          dirty |= 2;
+          summary = 1;
+        };
+        if (!taskFirst)
+          compiled();
+        ASSERT_EQ(stage(1, 0xaa, whole ? 8 : 4), TALOS_RT_OK);
+        guards(0);
+        if (taskFirst)
+          compiled();
+        ASSERT_EQ(stage(0, 7), TALOS_RT_OK);
+        guards(0);
+        drain();
+        EXPECT_EQ(value[1], whole ? (taskFirst ? 0x3c : 0xaa)
+                                  : (taskFirst ? 0x3e : 0x3a));
+      }
+  }
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, WakeupCheckReportsAMissingGeneratedNBARoot) {
+  AOTTestState state;
+  talos_rt_generated_nba_accumulator_256 capture{};
+  talos_rt_static_nba_root root{17, 1, 8, &capture, nullptr, 0};
+  auto plan = makeAOTPlan(state);
+  plan.nba_roots = &root;
+  plan.nba_root_count = 1;
+  const uint8_t missing = 0, ordered = 1;
+  plan.nba_generated_roots = &missing;
+  const talos_rt_native_ordered_nba_bridge bridge{nullptr, &ordered};
+  const talos_rt_unreported_write batch{1, TALOS_RT_UNREPORTED_BATCH};
+  for (unsigned defect = 0; defect != 4; ++defect) {
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 8),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_context_check_wakeups(context), TALOS_RT_OK);
+    root.generated_accumulator = defect == 0 ? &capture : nullptr;
+    plan.nba_ordered_bridge = defect == 1 ? &bridge : nullptr;
+    plan.unreported_writes = defect == 2 ? &batch : nullptr;
+    plan.unreported_write_count = defect == 2;
+    testing::internal::CaptureStderr();
+    auto status = talos_rt_v1_scheduler_install_aot(context, &plan);
+    if (defect == 3 && status == TALOS_RT_OK) {
+      // The batch itself contradicts the installed tables.
+      markStaticNBAAccumulatorPending(context, 0,
+                                      context->staticNBAAccumulators[0]);
+      talos_rt_v1_static_nba_check_batch(context, 0, 1);
+      status = context->schedulerStatus;
+    }
+    auto message = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(status, TALOS_RT_INVALID_LIFECYCLE);
+    EXPECT_TRUE(context->wakeupCheck->reported);
+    EXPECT_NE(message.find("signal 1"), std::string::npos) << message;
+    talos_rt_v1_context_destroy(context);
+  }
+}
+
 TEST(RuntimeInternals, PrivateNBABatchPreservesMasksTransientsAndFallback) {
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;

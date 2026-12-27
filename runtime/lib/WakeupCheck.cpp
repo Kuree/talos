@@ -346,18 +346,23 @@ static void reportDesignWait(talos_rt_context *context,
   context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
 }
 
-/// How generated code changes a signal although this wait may miss it.
-static const char *unreportedWrite(const talos_rt_context *context,
-                                   uint32_t staticState, bool change,
-                                   uint32_t excluded = 0) {
-  const auto *plan = context->nativeSchedulePlan;
+static uint32_t unreportedPaths(const talos_rt_native_schedule_plan *plan,
+                                uint32_t staticState) {
+  if (!plan->unreported_write_count)
+    return 0;
   const auto *end = plan->unreported_writes + plan->unreported_write_count;
   const auto *row = std::lower_bound(
       plan->unreported_writes, end, staticState,
       [](const auto &row, uint32_t state) { return row.static_state < state; });
-  if (row == end || row->static_state != staticState)
-    return nullptr;
-  const uint32_t paths = row->paths & ~excluded;
+  return row != end && row->static_state == staticState ? row->paths : 0;
+}
+
+/// How generated code changes a signal although this wait may miss it.
+static const char *unreportedWrite(const talos_rt_context *context,
+                                   uint32_t staticState, bool change,
+                                   uint32_t excluded = 0) {
+  const uint32_t paths =
+      unreportedPaths(context->nativeSchedulePlan, staticState) & ~excluded;
   if (paths & TALOS_RT_UNREPORTED_STORE)
     return "which a compiled process writes without a report";
   if (paths & TALOS_RT_UNREPORTED_CLOCK)
@@ -948,6 +953,59 @@ bool talos_rt_check_ready_bits_unlocked(talos_rt_context *context) {
   context->wakeupCheck->reported = true;
   context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
   return false;
+}
+
+static bool reportNBARoot(talos_rt_context *context, uint32_t state,
+                          const char *what) {
+  std::fprintf(stderr,
+               "talos: internal error: at time %" PRIu64 " signal %" PRIu32
+               " %s\n",
+               context->schedulerTime, state, what);
+  context->wakeupCheck->reported = true;
+  context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+  return false;
+}
+
+bool talos_rt_check_nba_roots_unlocked(
+    talos_rt_context *context, const talos_rt_native_schedule_plan *plan) {
+  if (!plan->nba_generated_roots)
+    return true;
+  const auto *bridge = plan->nba_ordered_bridge;
+  for (uint32_t i = 0; i != plan->nba_root_count; ++i) {
+    const auto &root = plan->nba_roots[i];
+    if (plan->nba_generated_roots[i])
+      continue;
+    if (root.generated_accumulator || root.generated_slot_count ||
+        (bridge && bridge->roots && bridge->roots[i]))
+      return reportNBARoot(context, root.static_state,
+                           "has a generated NBA capture marked runtime-only");
+    if (unreportedPaths(plan, root.static_state) &
+        (TALOS_RT_UNREPORTED_BATCH | TALOS_RT_UNREPORTED_ORDERED))
+      return reportNBARoot(context, root.static_state,
+                           "has a generated NBA commit marked runtime-only");
+  }
+  return true;
+}
+
+extern "C" void talos_rt_v1_static_nba_check_batch(talos_rt_context *context,
+                                                   uint32_t word,
+                                                   uint64_t roots) {
+  // The generated batch is about to consume precisely these dirty bits.
+  // A runtime accumulator still needs its bit for the canonical barrier
+  // (IEEE 1800-2023 4.6(b), 10.4.2).
+  if (!context || !context->wakeupCheck ||
+      !context->staticNBAAccumulatorsPending)
+    return;
+  while (roots) {
+    uint64_t root = uint64_t{word} * 64 + __builtin_ctzll(roots);
+    if (root < context->staticNBAAccumulators.size() &&
+        context->staticNBAAccumulators[root].valid) {
+      reportNBARoot(context, context->nativeScheduleNBARoots[root].static_state,
+                    "has a pending runtime NBA in a generated batch");
+      return;
+    }
+    roots &= roots - 1;
+  }
 }
 
 bool talos_rt_check_nba_index_unlocked(talos_rt_context *context) {

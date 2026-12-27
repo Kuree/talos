@@ -113,6 +113,8 @@ bool talos_rt_check_ready_bits_unlocked(talos_rt_context *context);
 // An accumulator of the runtime holds an update that no barrier will find, as
 // its variable is not in the index of pending updates.
 bool talos_rt_check_nba_index_unlocked(talos_rt_context *context);
+bool talos_rt_check_nba_roots_unlocked(talos_rt_context *context,
+                                       const talos_rt_native_schedule_plan *plan);
 
 // The runtime has taken the rest of the time step over. Nothing that generated
 // code has captured may be left outside of its queue (IEEE 1800-2023 4.6(b)).

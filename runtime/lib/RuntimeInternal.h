@@ -1460,6 +1460,9 @@ struct StaticNBAAccumulator {
   uint32_t execRegion = TALOS_RT_REGION_NBA;
   uint64_t sequence = 0;
   bool valid = false;
+  // The preceding runtime root staged this round. Only for the guards,
+  // never for deciding commit order (IEEE 1800-2023 4.6(b)).
+  uint32_t previousPending = UINT32_MAX;
   // Disjoint slices of the plan's zero-initialized accumulator storage.
   // Two-state models use an implicit zero plane for unknown bits.
   struct Words {
@@ -3639,8 +3642,8 @@ struct talos_rt_context {
   std::vector<StaticNBAAccumulator> staticNBAAccumulators;
   bool staticNBAAccumulatorsPending = false;
   size_t staticNBAPendingAccumulatorCount = 0;
-  // Validate this candidate against the live count and slot before using it
-  // as the only pending canonical accumulator.
+  // Head of the pending chain. A partial drain can leave stale links, so
+  // only a complete chain of live roots proves independence.
   uint32_t lastStaticNBAAccumulator = UINT32_MAX;
   std::vector<uint8_t> staticNBASlowRoots;
   bool staticNBASlowRootsPresent = false;

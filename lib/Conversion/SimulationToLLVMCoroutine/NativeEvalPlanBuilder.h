@@ -479,6 +479,9 @@ private:
   // The ingress words of a clock kernel.
   uint32_t ingressWordCount(const NativeEvalClockKernel &kernel);
 
+  // The shared calendar's roots with a capture in generated code.
+  llvm::SmallVector<uint64_t> generatedNBARoots;
+
   // The ordered record slots of each NBA root.
   llvm::SmallVector<llvm::SmallVector<const DynamicEvalNBA *>> rootSlots;
   llvm::SmallVector<std::string> rootSlotNames;

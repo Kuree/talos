@@ -536,6 +536,21 @@ LogicalResult NativeEvalPlanBuilder::emitRootSlotTables() {
           });
     }
   }
+  if (sharedCalendar && !nbaRoots.empty()) {
+    // All native bodies, including callees and cold copies, have staged
+    // their captures here. Only the committers built next take accumulator
+    // addresses for other reasons. A bytecode-only writer also has storage
+    // allocated, but only the runtime can own its dirty bit (4.6(b), 10.4.2).
+    llvm::DenseSet<StringRef> captures;
+    module.walk([&](schedule::NativeNBAAccumulatorAddressOp address) {
+      captures.insert(address.getGlobal());
+    });
+    for (auto [root, name] :
+         llvm::enumerate(staticNBAPlan.generatedAccumulators))
+      generatedNBARoots.push_back(captures.contains(name) ||
+                                  !rootSlotNames[root].empty() ||
+                                  orderedNBARoots.contains(root));
+  }
   return success();
 }
 
@@ -565,7 +580,8 @@ void NativeEvalPlanBuilder::emitStaticScheduleTables() {
                 llvmConstant(initializerBuilder, location, i64, root.bit_width),
                 2);
             Value accumulator =
-                index < staticNBAPlan.generatedAccumulators.size() &&
+                (!sharedCalendar || generatedNBARoots[index]) &&
+                        index < staticNBAPlan.generatedAccumulators.size() &&
                         !staticNBAPlan.generatedAccumulators[index].empty()
                     ? LLVM::AddressOfOp::create(
                           initializerBuilder, location, pointer,

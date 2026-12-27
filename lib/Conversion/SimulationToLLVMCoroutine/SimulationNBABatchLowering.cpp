@@ -5,6 +5,7 @@
 #include "mlir/IR/Dominance.h"
 #include "mlir/Interfaces/FunctionInterfaces.h"
 #include "mlir/Transforms/Mem2Reg.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Runtime/Runtime.h"
 #include <map>
@@ -20,6 +21,8 @@ void declareSpecializedNBABatchRuntime(ModuleOp module) {
                                  NativeRuntimeEntry::StaticNbaBatchKnownness,
                                  NativeRuntimeEntry::StaticNbaBatchFinish,
                                  NativeRuntimeEntry::StaticNbaBarrierFinish});
+  if (native::has<native::CheckWakeups>(module))
+    declareNativeRuntime(module, NativeRuntimeEntry::StaticNbaCheckBatch);
 }
 
 namespace {
@@ -112,6 +115,11 @@ public:
       Block *wordBody = block(), *wordDone = block();
       cf::CondBranchOp::create(b, loc, ne(pending, c(0)), wordBody, wordDone);
       b.setInsertionPointToStart(wordBody);
+      if (native::has<native::CheckWakeups>(module)) {
+        Value index = llvmConstant(b, loc, i32, word);
+        call(getNativeRuntimeSymbol(NativeRuntimeEntry::StaticNbaCheckBatch),
+             Type{}, {op.getExecutionContext(), index, pending});
+      }
       Value consumed = scratch();
       store(c(0), consumed);
       // Avoid an indirect branch through a potentially large commit body for

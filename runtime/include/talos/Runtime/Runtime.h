@@ -4581,6 +4581,9 @@ typedef struct talos_rt_native_schedule_plan {
   // Sorted by static state. Null without --debug-check-wakeups.
   const talos_rt_unreported_write *unreported_writes;
   uint64_t unreported_write_count;
+  // One byte per NBA root. A generated capture, batch or ordered record
+  // may use its dirty bit. Null without a proof for the shared calendar.
+  const uint8_t *nba_generated_roots;
 } talos_rt_native_schedule_plan;
 
 // Serial generated-simulator scheduler. The scheduler owns an instance after
@@ -5324,6 +5327,10 @@ uint32_t talos_rt_v1_static_nba_batch_word_guard(
     talos_rt_context *context, const talos_rt_native_schedule_plan *plan,
     uint32_t barrier_region, uint32_t word, uint64_t roots,
     uint32_t barrier_local);
+// With --debug-check-wakeups, check the actual roots before a batch takes
+// their dirty bits (IEEE 1800-2023 4.6(b), 10.4.2).
+void talos_rt_v1_static_nba_check_batch(talos_rt_context *context,
+                                         uint32_t word, uint64_t roots);
 void talos_rt_v1_static_nba_batch_knownness(talos_rt_context *context,
                                             uint64_t offset, uint64_t width,
                                             uint64_t old_unknown,

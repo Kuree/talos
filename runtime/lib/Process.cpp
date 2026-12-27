@@ -3561,6 +3561,9 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                      context->designTaskExecuting);
       return TALOS_RT_INVALID_LIFECYCLE;
     }
+    if (context->wakeupCheck &&
+        !talos_rt_check_nba_roots_unlocked(context, plan))
+      return context->schedulerStatus;
     if (context->execution && context->execution->checksum != 0 &&
         plan->graph_layout_checksum != context->execution->checksum)
       return TALOS_RT_LAYOUT_MISMATCH;

@@ -293,6 +293,9 @@ void markStaticNBAAccumulatorPending(talos_rt_context *context,
                                      uint32_t rootIndex,
                                      StaticNBAAccumulator &accumulator) {
   if (!accumulator.valid) {
+    accumulator.previousPending = context->staticNBAPendingAccumulatorCount
+                                      ? context->lastStaticNBAAccumulator
+                                      : UINT32_MAX;
     ++context->staticNBAPendingAccumulatorCount;
     context->lastStaticNBAAccumulator = rootIndex;
   }
@@ -6516,26 +6519,50 @@ static bool
 batchPrecedesCanonicalAccumulator(talos_rt_context *context,
                                   const talos_rt_native_schedule_plan *plan,
                                   uint32_t lastRoot) {
-  if (!context->staticNBAAccumulatorsPending)
-    return true;
+  size_t count = context->staticNBAPendingAccumulatorCount;
   uint32_t pending = context->lastStaticNBAAccumulator;
-  if (pending <= lastRoot || !context->nativeScheduleNBARoots ||
-      pending >= plan->nba_root_count ||
-      pending >= context->nativeScheduleNBARootCount ||
-      pending >= context->staticNBAAccumulators.size() ||
-      context->staticNBAPendingAccumulatorCount != 1 ||
-      !context->staticNBAAccumulators[pending].valid || context->powerNBAs ||
-      talos_rt_vpi_may_observe_updates_unlocked(context) ||
-      context->vcdState || context->evcdState)
+  if (!count || !context->nativeScheduleNBARoots || context->powerNBAs ||
+      talos_rt_vpi_may_observe_updates_unlocked(context) || context->vcdState ||
+      context->evcdState)
     return false;
-  // Canonical commit visits roots in increasing order. The generated prefix
-  // therefore precedes this root in both executions (1800-2023 4.5, 4.6,
-  // 10.4.2). Keep its dirty bit, payload and original publication. Runtime
-  // subscriptions that observe that publication use the complete barrier.
-  uint64_t handle = talos_rt_stable_handle_encode(
-      TALOS_RT_STABLE_HANDLE_STATIC,
-      context->nativeScheduleNBARoots[pending].static_state, 0);
-  return talos_rt_transition_unconsumed_unlocked(context, handle);
+
+  // The canonical loop visits roots in increasing order. A prefix before
+  // the only runtime root already has that order. Otherwise moving a commit
+  // past an NBA is equivalent only for distinct variables and when nobody
+  // reads between updates (IEEE 1800-2023 4.6(b), 4.9.4, 10.4.2). A clean
+  // environment has no condition that is evaluated at a commit, except a
+  // disable iff whose complete read set no NBA writes (16.12).
+  const bool prefix = count == 1 && pending > lastRoot;
+  if (!prefix &&
+      (!plan->nba_generated_roots || !hasSharedCalendar(plan) ||
+       !context->stateValue.shared() || !context->stateUnknown.shared() ||
+       context->generatedNBAsOrdered || context->staticNBASlowRootsPresent ||
+       nbaOrderVisibleUnlocked(context) || context->clockingEventOnNBARoot ||
+       !nativeStaticSpecializationEnvironmentClean(context) ||
+       !nativeAOTTransientBoundaryClean(context)))
+    return false;
+
+  // A partial drain may leave a stale link. The chain covers every live
+  // root if its length equals the live count and it ends at the sentinel.
+  // A cycle or a released root cannot satisfy both tests.
+  for (; count; --count) {
+    if (pending >= plan->nba_root_count ||
+        pending >= context->nativeScheduleNBARootCount ||
+        pending >= context->staticNBAAccumulators.size())
+      return false;
+    const auto &accumulator = context->staticNBAAccumulators[pending];
+    if (!accumulator.valid ||
+        (!prefix && (accumulator.execRegion != TALOS_RT_REGION_NBA ||
+                     plan->nba_generated_roots[pending])))
+      return false;
+    uint64_t handle = talos_rt_stable_handle_encode(
+        TALOS_RT_STABLE_HANDLE_STATIC,
+        context->nativeScheduleNBARoots[pending].static_state, 0);
+    if (!talos_rt_transition_unconsumed_unlocked(context, handle))
+      return false;
+    pending = accumulator.previousPending;
+  }
+  return prefix || pending == UINT32_MAX;
 }
 
 static uint32_t staticNBABatchGuard(talos_rt_context *context,
@@ -6545,7 +6572,8 @@ static uint32_t staticNBABatchGuard(talos_rt_context *context,
       barrierRegion != TALOS_RT_REGION_NBA ||
       activeNativeAOTContext != context || lockedNativeAOTContext != context ||
       context->schedulerStatus != TALOS_RT_OK ||
-      !batchPrecedesCanonicalAccumulator(context, plan, lastRoot) ||
+      (context->staticNBAAccumulatorsPending &&
+       !batchPrecedesCanonicalAccumulator(context, plan, lastRoot)) ||
       context->staticNBASlowRootsPresent || !canUseStaticAOTFanout(context) ||
       !nativeAOTTransientBoundaryClean(context) ||
       !nativeStaticSpecializationEnvironmentClean(context) ||
@@ -6664,11 +6692,8 @@ talos_rt_v1_static_nba_direct_commit_guard(talos_rt_context *context) {
          !generatedCommitsHideClockingEvents(context) &&
          !context->nativeScheduleExternalWritePending &&
          !context->nativeScheduleDirtyRootsPresent &&
-         // A runtime capture can consume an earlier generated shadow, then
-         // be followed by another generated capture of the same root. Merge
-         // both in execution order before clearing their shared dirty bit
-         // (IEEE 1800-2023 4.6(b), 10.4.2).
-         !context->staticNBAAccumulatorsPending &&
+         (!context->staticNBAAccumulatorsPending ||
+          batchPrecedesCanonicalAccumulator(context, plan, UINT32_MAX)) &&
          nativeStaticSpecializationEnvironmentClean(context) &&
          (!plan->specialization_fast || *plan->specialization_fast != 0);
 }

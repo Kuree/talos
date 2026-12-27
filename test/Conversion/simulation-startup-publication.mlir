@@ -27,7 +27,9 @@
 // NOYIELD-NEXT: %[[RANGES:.+]] = llvm.mlir.addressof @__talos_aot_watched_ranges_v1
 // NOYIELD-NEXT: %[[TABLE:.+]] = llvm.insertvalue %[[RANGES]], %[[WHOLE]][45]
 // NOYIELD-NEXT: %[[COUNT:.+]] = llvm.mlir.constant
-// NOYIELD-NEXT: %[[FULL:.+]] = llvm.insertvalue %[[COUNT]], %[[TABLE]][46]
+// NOYIELD-NEXT: %[[WATCHED:.+]] = llvm.insertvalue %[[COUNT]], %[[TABLE]][46]
+// NOYIELD-NEXT: %[[ROOTS:.+]] = llvm.mlir.addressof @__talos_aot_nba_generated_roots_v1
+// NOYIELD-NEXT: %[[FULL:.+]] = llvm.insertvalue %[[ROOTS]], %[[WATCHED]][49]
 // NOYIELD-NEXT: llvm.return %[[FULL]]
 // NOYIELD-NOT: @__talos_eval_runtime_yield_v1
 

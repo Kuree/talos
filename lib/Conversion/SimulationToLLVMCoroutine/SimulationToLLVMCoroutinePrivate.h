@@ -379,6 +379,7 @@ enum class NativeSchedulePlanField : int64_t {
   WatchedRangeCount,
   UnreportedWrites,
   UnreportedWriteCount,
+  NBAGeneratedRoots,
   Count,
 };
 

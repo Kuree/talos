@@ -521,6 +521,15 @@ void NativeEvalPlanBuilder::emitUnreportedWrites() {
 
 LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
   emitUnreportedWrites();
+  constexpr StringLiteral generatedRootsName =
+      "__talos_aot_nba_generated_roots_v1";
+  if (!generatedNBARoots.empty()) {
+    auto byte = builder.getI8Type();
+    makeConstantGlobal(module, location,
+                       LLVM::LLVMArrayType::get(byte, generatedNBARoots.size()),
+                       generatedRootsName, LLVM::Linkage::Internal, 1,
+                       integerArrayAttr(byte, generatedNBARoots));
+  }
   FailureOr<StringRef> runtimeCoordinator =
       clockKernels.empty() ? FailureOr<StringRef>(StringRef())
                            : makeRuntimeCoordinatorEntry(module);
@@ -911,6 +920,12 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
         insertTable(unreportedWritesName, unreportedWrites.size(),
                     NativeSchedulePlanField::UnreportedWrites,
                     NativeSchedulePlanField::UnreportedWriteCount);
+        if (!generatedNBARoots.empty()) {
+          Value roots = LLVM::AddressOfOp::create(initializerBuilder, location,
+                                                  pointer, generatedRootsName);
+          value = insertValue(initializerBuilder, location, value, roots,
+                              NativeSchedulePlanField::NBAGeneratedRoots);
+        }
         return value;
       });
   declareNativeRuntimes(module,

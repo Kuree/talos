@@ -308,6 +308,8 @@ TALOS_NATIVE_RUNTIME(StaticNbaBatchGuard, talos_rt_v1_static_nba_batch_guard,
                      SIG(I32, Ptr, Ptr, I32), PendingTransparent)
 TALOS_NATIVE_RUNTIME(StaticNbaPrefixGuard, talos_rt_v1_static_nba_prefix_guard,
                      SIG(I32, Ptr, Ptr, I32, I32, I32), PendingTransparent)
+TALOS_NATIVE_RUNTIME(StaticNbaCheckBatch, talos_rt_v1_static_nba_check_batch,
+                     SIG(V, Ptr, I32, I64), PendingTransparent)
 TALOS_NATIVE_RUNTIME(StaticNbaBatchKnownness,
                      talos_rt_v1_static_nba_batch_knownness,
                      SIG(V, Ptr, I64, I64, I64, I64), PendingTransparent)
