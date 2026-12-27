@@ -1183,9 +1183,14 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   };
   // Every caller pairs this with the requireBytecodeFragment above it, so the
   // actor inherits the reasons already recorded against its own blocks.
+  DesignBlocker rootExclusion;
   auto excludeBytecodeActor = [&](Operation *operation) {
-    if (auto function = operation->getParentOfType<sim::SimFuncOp>())
+    if (auto function = operation->getParentOfType<sim::SimFuncOp>()) {
       bytecodeActors.insert(function.getOperation());
+      if (function.getEntryKind() == sim::EntryKind::RootInitializer &&
+          !rootExclusion.operation && native::isFallbackReportEnabled(module))
+        rootExclusion = {result.reasons.back(), operation};
+    }
   };
   auto excludeDynamicActor = [&](Operation *function, StringRef reason) {
     dynamicActors.insert(function);
@@ -2261,6 +2266,9 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       }
     }
   };
+  // When initialization reaches process::self() through calls, name the
+  // lookup itself. The synthetic root has no source location.
+  DenseMap<Operation *, Operation *> handleSources;
   auto callerClosure = [&](ArrayRef<Operation *> seeds,
                            llvm::SmallDenseSet<Operation *> &closure,
                            SmallVectorImpl<Operation *> &reachingCalls,
@@ -2278,8 +2286,11 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
         if (!includeRoot && owner == root.getOperation())
           continue;
         reachingCalls.push_back(call);
-        if (closure.insert(owner).second)
+        if (closure.insert(owner).second) {
+          if (auto source = handleSources.lookup(function))
+            handleSources.try_emplace(owner, source);
           worklist.push_back(owner);
+        }
       }
     }
   };
@@ -2344,8 +2355,11 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       requireBytecodeFragment(current,
                               "process handle source is runtime-owned");
       excludeBytecodeActor(current);
-      if (auto function = current->getParentOfType<sim::SimFuncOp>())
+      if (auto function = current->getParentOfType<sim::SimFuncOp>()) {
         seeds.push_back(function.getOperation());
+        if (native::isFallbackReportEnabled(module))
+          handleSources.try_emplace(function.getOperation(), current);
+      }
     }
     llvm::SmallDenseSet<Operation *> sources;
     excludeCallers(seeds, "process handle source is runtime-owned",
@@ -2802,6 +2816,15 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
         !hasRuntimePathPublication));
   if (!result.aotCostEffective && !result.fullyEligible &&
       native::isFallbackReportEnabled(module)) {
+    if (!result.eligible) {
+      // With no slots the cost comparison cannot select a plan. The root
+      // and its launches may all belong to the runtime (9.7).
+      if (Operation *source = handleSources.lookup(root))
+        result.designBlockers.push_back({"startup-process-handle", source});
+      else if (rootExclusion.operation)
+        result.designBlockers.push_back(rootExclusion);
+      return result;
+    }
     // Functions in walk order, so the report is deterministic.
     for (sim::SimFuncOp function : functions)
       if (result.runtimeOwnedFanoutActors.contains(function) &&

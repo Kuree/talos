@@ -1697,6 +1697,10 @@ LogicalResult emitTargetOutput(ModuleOp module,
         talos::schedule::remove<
             talos::schedule::Field::NativeSchedulerEvalDeclined>(module);
         *nativeScheduler = talos::schedule::NativeSchedulerMode::Generic;
+        if (!aot.isEligible())
+          native::reportFallback(
+              module,
+              {"aot-disabled", "no-generated-executor", {}, {}, {}, {}});
         for (const auto &blocker : aot.getDesignBlockers()) {
           auto owner = blocker.operation
                            ? dyn_cast<sim::SimFuncOp>(blocker.operation)

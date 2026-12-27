@@ -9,7 +9,8 @@
 // file name, because the signature of a macOS executable contains it.
 // PLAIN-NOT: remark:
 // PLAIN-NOT: clock loop
-// CHECK: explain-scheduler.sv:[[#@LINE+11]]:{{[0-9]+}}: remark: no fast clock loop for the whole design: initial process in explain_scheduler.dut: waits for a condition, an event with iff or an event list containing a named event
+// CHECK: explain-scheduler.sv:[[#@LINE+12]]:{{[0-9]+}}: remark: no fast clock loop for the whole design: initial process in explain_scheduler.dut: waits for a condition, an event with iff or an event list containing a named event
+// CHECK-NEXT: explain-scheduler.sv:[[#@LINE+12]]:{{[0-9]+}}: remark: {{.*}}waits for a condition
 // CHECK-NOT: remark:
 module waiting(input bit clk, input bit go);
   int seen = 0;
@@ -21,6 +22,7 @@ module waiting(input bit clk, input bit go);
   endfunction
   initial begin
     @(changed(go));
+    @(changed(clk));
     $display("go at %0d", seen);
   end
 endmodule

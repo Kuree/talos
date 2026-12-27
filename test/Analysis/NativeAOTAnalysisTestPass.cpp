@@ -3,6 +3,7 @@
 #include "AnalysisTestPasses.h"
 
 #include "talos/Analysis/NativeAOTAnalysis.h"
+#include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/IR/BuiltinOps.h"
@@ -85,6 +86,13 @@ public:
       llvm::errs() << "  bytecode @" << fragment.function << " bb"
                    << fragment.block << "\n";
 
+    if (talos::native::isFallbackReportEnabled(getOperation()))
+      for (const auto &blocker : analysis.getDesignBlockers()) {
+        llvm::errs() << "  blocker " << blocker.reason;
+        if (blocker.operation)
+          llvm::errs() << " at " << blocker.operation->getLoc();
+        llvm::errs() << "\n";
+      }
     for (StringRef reason : analysis.getReasons())
       llvm::errs() << "  reason " << reason << "\n";
 

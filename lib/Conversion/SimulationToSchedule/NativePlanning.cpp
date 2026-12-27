@@ -1003,6 +1003,7 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       return automatic || bindRuntimeRead(provenance, read);
     });
   };
+  DenseMap<Operation *, bool> conditionalActors;
   analysis::ComputeGraphBlockIndex graphBlocks;
   for (auto [fragmentIndex, node] : llvm::enumerate(graph.getNodes())) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
@@ -1053,21 +1054,23 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           sim::has<sim::metadata::PersistentMonitor>(function) &&
           ::talos::schedule::has<
               ::talos::schedule::Field::EvalPostponedObservers>(module);
-      Operation *conditionalWait = nullptr;
-      if (!runtimeOwnedFanoutActors.contains(function.getOperation()))
+      // The veto covers the actor, but each conditional wait has its
+      // own source position. Report each site once across all fragments.
+      auto inserted = conditionalActors.try_emplace(function, false);
+      if (inserted.second && !runtimeOwnedFanoutActors.contains(function))
         function.walk([&](Operation *operation) {
           if (isa<sim::SimSuspendObserveOp>(operation) && postponedMonitor)
             return;
           if (isa<sim::SimSuspendClockSetOp, sim::SimSuspendObserveOp,
                   sim::SimCovergroupClockEventRegisterOp,
-                  sim::SimEventSnapshotRegisterOp>(operation))
-            conditionalWait = conditionalWait ? conditionalWait : operation;
+                  sim::SimEventSnapshotRegisterOp>(operation)) {
+            inserted.first->second = true;
+            disableExactFanout("runtime watch needs conditional scheduling",
+                               function, operation, "conditional-wait");
+          }
         });
-      if (conditionalWait) {
-        disableExactFanout("runtime watch needs conditional scheduling",
-                           function, conditionalWait, "conditional-wait");
+      if (inserted.first->second)
         continue;
-      }
       if (runtimeOwnedFanoutActors.contains(function.getOperation()) &&
           ::talos::schedule::has<
               ::talos::schedule::Field::CovergroupClockingSampler>(function)) {

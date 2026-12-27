@@ -71,6 +71,9 @@ llvm::StringRef describeFallbackReason(llvm::StringRef reason) {
                                 "delays that are known when it is compiled")
       .Case("path-delay-publication",
             "a specify path delays a variable that a process assigns")
+      .Case("startup-process-handle",
+            "initialization can obtain its handle with process::self(), so "
+            "the runtime owns it and the processes it launches")
       .Case("mostly-runtime-design",
             "less than half of the design has generated code")
       .Cases({"no-generated-executor", "no-executors"},
