@@ -2,6 +2,7 @@
 
 #include "talos/Analysis/WaitStabilityAnalysis.h"
 #include "talos/Analysis/ClassDispatchAnalysis.h"
+#include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Analysis/SymbolUses.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -429,7 +430,98 @@ private:
   llvm::StringMap<SmallVector<Value>> fields;
   DenseSet<uint64_t> opaque;
 };
+
+/// A captured class handle lives in a retained frame cell when every spawn
+/// supplies an automatic allocation, possibly through other forks (6.21).
+/// A capture attribute alone says nothing about the actual storage.
+class AutomaticCell final : public AnalysisState {
+public:
+  using AnalysisState::AnalysisState;
+  bool proved = false;
+  void print(raw_ostream &os) const override { os << proved; }
+};
+
+class CaptureFlow final : public DataFlowAnalysis {
+public:
+  CaptureFlow(DataFlowSolver &solver, const SymbolUsers &users)
+      : DataFlowAnalysis(solver), users(users) {}
+
+  LogicalResult initialize(Operation *top) override {
+    for (auto fn : cast<sim::SimDesignOp>(top).getOps<sim::SimFuncOp>())
+      if (fn.getEntryKind() == sim::EntryKind::Fork && fn.isPrivate() &&
+          !fn.isExternal() && !dpi::has<dpi::Export>(fn) &&
+          !dpi::has<dpi::ExportBody>(fn))
+        if (failed(visit(getProgramPointBefore(&fn.getBody().front()))))
+          return failure();
+    return success();
+  }
+
+  LogicalResult visit(ProgramPoint *point) override {
+    auto fn = cast<sim::SimFuncOp>(point->getBlock()->getParentOp());
+    auto sites = users.getUsers(fn);
+    if (sites.empty())
+      return success();
+    for (BlockArgument arg : fn.getArguments()) {
+      auto ref = dyn_cast<sim::RefType>(arg.getType());
+      if (!ref || !isa<sim::ClassHandleType>(ref.getElementType()))
+        continue;
+      auto *cell = getOrCreate<AutomaticCell>(arg);
+      if (!cell->proved && llvm::all_of(sites, [&](Operation *site) {
+            return automaticActual(point, fn, arg, site);
+          })) {
+        cell->proved = true;
+        propagateIfChanged(cell, ChangeResult::Change);
+      }
+    }
+    return success();
+  }
+
+private:
+  bool automaticActual(ProgramPoint *point, sim::SimFuncOp fn,
+                       BlockArgument arg, Operation *site) {
+    auto spawn = dyn_cast<sim::SimSpawnOp>(site);
+    auto caller = site->getParentOfType<sim::SimFuncOp>();
+    if (!spawn || !caller || spawn.getCallee() != fn.getSymName() ||
+        arg.getArgNumber() >= spawn.getNumOperands())
+      return false;
+    Value actual = spawn.getOperand(arg.getArgNumber());
+    auto cached = facts.try_emplace(caller);
+    if (cached.second)
+      cached.first->second = deriveHandleFacts(caller);
+    auto fact = cached.first->second.lookup(actual);
+    if (fact.dynamic || fact.low || fact.width != fact.rootWidth ||
+        actual.getType() != arg.getType())
+      return false;
+    if (fact.resource == schedule::ComputeResourceKind::Local)
+      return true;
+    if (!fact.formal || *fact.formal >= caller.getNumArguments())
+      return false;
+    Value forwarded = caller.getArgument(*fact.formal);
+    return forwarded.getType() == arg.getType() &&
+           getOrCreateFor<AutomaticCell>(point, forwarded)->proved;
+  }
+
+  const SymbolUsers &users;
+  DenseMap<Operation *, HandleFacts> facts;
+};
 } // namespace
+
+AutomaticCaptureAnalysis::AutomaticCaptureAnalysis(sim::SimDesignOp design) {
+  SymbolTableCollection tables;
+  SymbolUsers users;
+  if (failed(users.build(tables, design)))
+    return;
+  DataFlowSolver solver;
+  solver.load<CaptureFlow>(users);
+  if (failed(solver.initializeAndRun(design)))
+    return;
+  for (auto fn : design.getOps<sim::SimFuncOp>())
+    if (fn.getEntryKind() == sim::EntryKind::Fork && !fn.isExternal())
+      for (Value arg : fn.getArguments())
+        if (auto *state = solver.lookupState<AutomaticCell>(arg);
+            state && state->proved)
+          cells.insert(arg);
+}
 
 WaitStabilityAnalysis::WaitStabilityAnalysis(sim::SimDesignOp design) {
   SymbolTableCollection tables;

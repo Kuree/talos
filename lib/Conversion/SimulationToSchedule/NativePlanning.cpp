@@ -14,6 +14,7 @@
 #include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
+#include "talos/Analysis/WaitStabilityAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -966,6 +967,47 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
           {fact.low, width, TALOS_RT_WAIT_EDGE_NONE});
     return true;
   };
+  // IEEE 1800-2023 6.21, 9.4.2, 9.4.3. The runtime owns both subscriptions
+  // and rebuilds them on retry. Stores to an automatic class handle need
+  // the runtime frame and heap roots, so no static writer can bypass them.
+  std::optional<analysis::AutomaticCaptureAnalysis> captures;
+  auto watchesAutomaticCell = [&](sim::SimFuncOp function, Block *block,
+                                  schedule::ComputeEffectAttr effect) {
+    auto wait = dyn_cast<sim::SimSuspendAnyOp>(block->getTerminator());
+    if (!wait || function.getEntryKind() != sim::EntryKind::Fork ||
+        effect.getResource() != schedule::ComputeResourceKind::Storage ||
+        effect.getTarget() != schedule::ComputeTargetKind::Formal ||
+        effect.getFormal() >= function.getNumArguments() ||
+        effect.getTrigger() != schedule::ComputeTriggerKind::Change ||
+        effect.getDeferred() || effect.getDynamic())
+      return false;
+    Value cell = function.getArgument(effect.getFormal());
+    if (!captures)
+      captures.emplace(design);
+    if (!captures->isAutomatic(cell))
+      return false;
+    // A block argument can forward the same reference to the retry.
+    auto facts = analysis::deriveHandleFacts(function);
+    auto sameCell = [&](Value value) {
+      return value.getType() == cell.getType() &&
+             facts.lookup(value).formal == effect.getFormal();
+    };
+    if (!llvm::any_of(wait.getWatched(), sameCell))
+      return false;
+    return llvm::any_of(wait.getWatched(), [&](Value value) {
+      auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
+      if (!watch || watch.getKind() != sim::ManagedWatchKind::Field)
+        return false;
+      auto field = watch.getInput().getDefiningOp<sim::SimClassFieldRefOp>();
+      if (!field)
+        return false;
+      Value object = field.getObject();
+      while (auto cast = object.getDefiningOp<sim::SimClassCastOp>())
+        object = cast.getObject();
+      auto load = object.getDefiningOp<sim::SimRefLoadOp>();
+      return load && sameCell(load.getReference());
+    });
+  };
   // Binds the shared variables that the wait at the end of `block` reads while
   // it sleeps. Automatic variables are no part of the plan, and the runtime
   // itself reports an event or a change of an object.
@@ -1134,7 +1176,8 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         // The runtime wakes the process itself where an object changes or a
         // named event is triggered, which generated code asks it to do, too.
         if (effect.getResource() == schedule::ComputeResourceKind::Object ||
-            effect.getTrigger() == schedule::ComputeTriggerKind::Event)
+            effect.getTrigger() == schedule::ComputeTriggerKind::Event ||
+            watchesAutomaticCell(function, block, effect))
           continue;
         if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
             effect.getDynamic() || effect.getDeferred() ||

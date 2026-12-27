@@ -19,6 +19,16 @@ public:
   }
   void runOnOperation() final {
     getOperation().walk([](talos::sim::SimDesignOp design) {
+      talos::analysis::AutomaticCaptureAnalysis captures(design);
+      for (auto fn : design.getOps<talos::sim::SimFuncOp>())
+        if (fn.getEntryKind() == talos::sim::EntryKind::Fork &&
+            !fn.isExternal())
+          for (BlockArgument arg : fn.getArguments())
+            if (isa<talos::sim::RefType>(arg.getType()))
+              llvm::errs() << "@" << fn.getSymName() << " argument "
+                           << arg.getArgNumber()
+                           << (captures.isAutomatic(arg) ? " automatic\n"
+                                                         : " unknown\n");
       talos::analysis::WaitStabilityAnalysis analysis(design);
       design.walk([&](talos::sim::SimVirtualInterfaceScopeOp scope) {
         auto fn = scope->getParentOfType<talos::sim::SimFuncOp>();
