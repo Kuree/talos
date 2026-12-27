@@ -3952,10 +3952,6 @@ talos_rt_v1_scheduler_complete_eval_nba(talos_rt_context *context,
     return TALOS_RT_INVALID_LIFECYCLE;
   // The next round of the NBA region has its own order.
   endOrderedNBAsUnlocked(context);
-  if (context->wakeupCheck)
-    context->wakeupCheck->captures.erase(
-        context->wakeupCheck->captures.lower_bound({region, 0}),
-        context->wakeupCheck->captures.upper_bound({region, UINT32_MAX}));
   refreshStaticNBAAccumulatorsPending(context);
   // A queue prefix can publish generated ingress without changing its final
   // value. Preserve that ingress on any subsequent handoff as well.

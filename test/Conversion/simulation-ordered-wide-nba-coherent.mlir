@@ -1,6 +1,7 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off prune-native=true},convert-talos-sim-processes-to-llvm-coroutines,materialize-runtime-byte-globals)' -o %t.mlir
 // RUN: FileCheck %s --check-prefix=IR < %t.mlir
 // RUN: FileCheck %s --check-prefix=DRAIN < %t.mlir
+// RUN: talos-opt %s --pass-pipeline='builtin.module(test-talos-set-module-attributes{attrs="{native.check_wakeups}"},simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off prune-native=true},convert-talos-sim-processes-to-llvm-coroutines,materialize-runtime-byte-globals)' | FileCheck %s --check-prefix=CHECKED --implicit-check-not='call @talos_rt_v1_static_nba_commit_wide_ordered('
 
 // The assertion canceller watches the ends of a packed value for a mismatch.
 // Two whole-vector writes raise and clear both ends before it can resume.
@@ -8,6 +9,11 @@
 // (1800-2023 4.6(b), 9.4.2, 16.12).
 // A separate blocking write checks that the shared periodic clock captured
 // a 73-bit unaligned range and a three-bit X range at slot entry (16.5.1).
+// --debug-check-wakeups looks at each commit through entries of its own, and
+// learns when the captures of the region have been committed.
+// CHECKED: llvm.call @talos_rt_v1_context_note_nba_end(
+// CHECKED: llvm.call @talos_rt_v1_scheduler_complete_eval_nba(
+// CHECKED: llvm.call @talos_rt_v1_static_nba_commit_wide_ordered_checked(
 // IR-DAG: llvm.mlir.constant(46116860184273879{{[0-9]+}} : i64)
 // IR-DAG: llvm.call @talos_rt_v1_static_nba_commit_wide_ordered(
 // IR-DAG: llvm.call @talos_rt_v1_eval_nba_reserve_records(

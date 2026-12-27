@@ -160,6 +160,7 @@ void NativeEvalPlanBuilder::beginNBACommitFunction() {
 }
 
 void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
+  const bool checkWakeups = native::has<native::CheckWakeups>(module);
   // Drain records in staging order. No actor executes within the NBA barrier,
   // so the allocation and payload stay stable until the drain is complete.
   if (hasOrderedNBA) {
@@ -297,7 +298,9 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
             LLVM::CallOp::create(
                 builder, location, TypeRange{i32},
                 getNativeRuntimeSymbol(
-                    NativeRuntimeEntry::StaticNbaCommitWideOrdered),
+                    checkWakeups
+                        ? NativeRuntimeEntry::StaticNbaCommitWideOrderedChecked
+                        : NativeRuntimeEntry::StaticNbaCommitWideOrdered),
                 ValueRange{nbaCommitEntry->getArgument(1),
                            llvmConstant(builder, location, i32, root),
                            llvmConstant(builder, location, i64, width), record,
@@ -388,7 +391,10 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
             LLVM::CallOp::create(
                 builder, location, TypeRange{i32},
                 getNativeRuntimeCallee(
-                    context, NativeRuntimeEntry::StaticNbaCommitOrdered),
+                    context,
+                    native::has<native::CheckWakeups>(module)
+                        ? NativeRuntimeEntry::StaticNbaCommitOrderedChecked
+                        : NativeRuntimeEntry::StaticNbaCommitOrdered),
                 ValueRange{
                     nbaCommitEntry->getArgument(1),
                     llvmConstant(builder, location, i32, entry.rootIndex),

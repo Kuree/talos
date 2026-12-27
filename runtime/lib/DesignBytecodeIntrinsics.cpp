@@ -4322,6 +4322,13 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         return TALOS_RT_INVALID_BYTECODE;
       clockingOutput = *encodedOutput;
     }
+    // Compiled code notes its own captures for --debug-check-wakeups.
+    auto noteCapture = [&](uint64_t handle, uint64_t width, const uint8_t *bits,
+                           const uint8_t *unknownBits) {
+      if (context->wakeupCheck) [[unlikely]]
+        talos_rt_v1_context_note_nba_capture(
+            context, handle, width, 0, 1, UINT32_MAX, width, bits, unknownBits);
+    };
     if (managedValue || automatic || boundedStatic) {
       if (driver && (managedValue || automatic || !boundedStatic))
         return TALOS_RT_INVALID_HANDLE;
@@ -4354,6 +4361,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         uint8_t *valuePlane = queuedValuePlane();
         uint8_t *unknownPlane =
             value.fourState ? queuedUnknownPlane() : nullptr;
+        noteCapture(stable, selectedWidth,
+                    reinterpret_cast<const uint8_t *>(&packedValue),
+                    reinterpret_cast<const uint8_t *>(&packedUnknown));
         return talos_rt_v1_scheduler_static_nba(
             context, staticSiteID, valuePlane, unknownPlane,
             context->execution->state_bit_count, stable, selectedWidth,
@@ -4405,6 +4415,8 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         uint8_t *valuePlane = queuedValuePlane();
         uint8_t *unknownPlane =
             value.fourState ? queuedUnknownPlane() : nullptr;
+        noteCapture(stable, update.bitWidth, update.value.data(),
+                    value.fourState ? update.unknown.data() : nullptr);
         return talos_rt_v1_scheduler_static_nba(
             context, staticSiteID, valuePlane, unknownPlane,
             context->execution->state_bit_count, stable, update.bitWidth,

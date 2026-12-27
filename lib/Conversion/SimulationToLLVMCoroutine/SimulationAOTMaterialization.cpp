@@ -936,6 +936,10 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
                          NativeRuntimeEntry::SchedulerExecuteAotActor,
                          NativeRuntimeEntry::SchedulerPrioritySignalPending,
                          NativeRuntimeEntry::SchedulerQueueAotCheckpoint});
+  if (native::has<native::CheckWakeups>(module))
+    declareNativeRuntimes(
+        module, {NativeRuntimeEntry::StaticNbaCommitOrderedChecked,
+                 NativeRuntimeEntry::StaticNbaCommitWideOrderedChecked});
   materializeNativeNBAMetadataExport(module, staticNBAPlan, scalarRootsByWord);
   return success();
 }

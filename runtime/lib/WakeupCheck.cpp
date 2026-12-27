@@ -543,11 +543,12 @@ static int edgeLevel(bool value, bool unknown) {
   return unknown ? 1 : value ? 2 : 0;
 }
 
-void talos_rt_note_capture_unlocked(talos_rt_context *context,
-                                    uint32_t staticState, int64_t offset,
-                                    uint64_t width, uint32_t region,
-                                    const uint8_t *value,
-                                    const uint8_t *unknown, uint64_t source) {
+/// An assignment by <= to bits of the static signal `staticState`, which
+/// `region` commits, is captured. `value` begins at bit `source`.
+static void noteCapture(talos_rt_context *context, uint32_t staticState,
+                        int64_t offset, uint64_t width, uint32_t region,
+                        const uint8_t *value, const uint8_t *unknown,
+                        uint64_t source) {
   // The end of a commit by generated code is known with this calendar only.
   const auto *plan = context->nativeSchedulePlan;
   const NativeStaticState *state = findNativeStaticState(context, staticState);
@@ -1323,9 +1324,8 @@ extern "C" void talos_rt_v1_context_note_nba_capture(
   // The bits beside the selected part take no value (11.5.1).
   const int64_t skipped = std::max<int64_t>(0, -low);
   const int64_t end = std::min(width, limit - low);
-  talos_rt_note_capture_unlocked(context, decoded.id,
-                                 decoded.offset + low + skipped, end - skipped,
-                                 region, value, unknown, skipped);
+  noteCapture(context, decoded.id, decoded.offset + low + skipped,
+              end - skipped, region, value, unknown, skipped);
 }
 
 extern "C" void talos_rt_v1_context_note_nba_left_out(talos_rt_context *context,
@@ -1393,4 +1393,47 @@ extern "C" void talos_rt_v1_context_note_generated_sleep(
   TALOS_RT_CATCH(const std::bad_alloc &) {
     context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
   }
+}
+
+extern "C" void talos_rt_v1_context_note_nba_end(talos_rt_context *context,
+                                                 uint32_t region) {
+  ContextMutexLock lock(context);
+  if (!context->wakeupCheck)
+    return;
+  auto &captures = context->wakeupCheck->captures;
+  captures.erase(captures.lower_bound({region, 0}),
+                 captures.upper_bound({region, UINT32_MAX}));
+}
+
+/// Runs one commit of the queue of <=, whose update is not merged with another,
+/// and looks for a design task that it should have woken.
+template <typename Commit>
+static talos_rt_status commitChecked(talos_rt_context *context, uint32_t root,
+                                     Commit &&commit) {
+  if (!context || !context->wakeupCheck ||
+      root >= context->nativeScheduleNBARootCount)
+    return commit();
+  WakeupCheckCommit check(context, root, WakeupCheckCommit::kOneUpdate);
+  const talos_rt_status status = commit();
+  if (status == TALOS_RT_OK && !check.finish())
+    return context->schedulerStatus;
+  return status;
+}
+
+extern "C" talos_rt_status talos_rt_v1_static_nba_commit_ordered_checked(
+    talos_rt_context *context, uint32_t root, int64_t offset, uint64_t width,
+    uint64_t value, uint64_t unknown) {
+  return commitChecked(context, root, [&] {
+    return talos_rt_v1_static_nba_commit_ordered(context, root, offset, width,
+                                                 value, unknown);
+  });
+}
+
+extern "C" talos_rt_status talos_rt_v1_static_nba_commit_wide_ordered_checked(
+    talos_rt_context *context, uint32_t root, uint64_t width,
+    const void *records, uint32_t available) {
+  return commitChecked(context, root, [&] {
+    return talos_rt_v1_static_nba_commit_wide_ordered(context, root, width,
+                                                      records, available);
+  });
 }

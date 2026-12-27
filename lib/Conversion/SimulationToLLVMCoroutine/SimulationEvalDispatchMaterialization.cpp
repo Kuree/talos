@@ -2510,6 +2510,13 @@ materializeNativeEvalDispatch(ModuleOp module,
     cf::CondBranchOp::create(builder, location, prefixOK, afterCommit,
                              ValueRange{}, failed, ValueRange{prefixStatus});
     builder.setInsertionPointToStart(afterCommit);
+    if (native::has<native::CheckWakeups>(module)) {
+      declareNativeRuntime(module, NativeRuntimeEntry::ContextNoteNbaEnd);
+      LLVM::CallOp::create(
+          builder, location, TypeRange{},
+          getNativeRuntimeSymbol(NativeRuntimeEntry::ContextNoteNbaEnd),
+          ValueRange{fastEntry->getArgument(1), barrier});
+    }
     Value status =
         LLVM::CallOp::create(builder, location, TypeRange{i32},
                              getNativeRuntimeSymbol(

@@ -24,14 +24,6 @@ void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
 void talos_rt_check_design_wait_unlocked(talos_rt_context *context,
                                          const ScheduledDesignTask &task);
 
-// An assignment by <= to bits of the static signal `staticState`, which
-// `region` commits, is captured. `value` begins at bit `source`.
-void talos_rt_note_capture_unlocked(talos_rt_context *context,
-                                    uint32_t staticState, int64_t offset,
-                                    uint64_t width, uint32_t region,
-                                    const uint8_t *value,
-                                    const uint8_t *unknown, uint64_t source);
-
 // `region` commits its pending assignments of one root by <=. While this
 // lives, it remembers which design tasks wait for the event that the update is,
 // also where the value has changed and changed back; finish() reports one that

@@ -5346,6 +5346,14 @@ talos_rt_v1_static_nba_commit_ordered(talos_rt_context *context, uint32_t root,
 talos_rt_status talos_rt_v1_static_nba_commit_wide_ordered(
     talos_rt_context *context, uint32_t root, uint64_t width,
     const void *records, uint32_t available);
+// The same two for a design with --debug-check-wakeups: a waiting process that
+// the update should have woken and has not is an error.
+talos_rt_status talos_rt_v1_static_nba_commit_ordered_checked(
+    talos_rt_context *context, uint32_t root, int64_t offset, uint64_t width,
+    uint64_t value, uint64_t unknown);
+talos_rt_status talos_rt_v1_static_nba_commit_wide_ordered_checked(
+    talos_rt_context *context, uint32_t root, uint64_t width,
+    const void *records, uint32_t available);
 // Generated clean-superstep NBA commit code checks this once per barrier.
 // A false result retains the validating generic commit path for VPI,
 // force/release, bytecode mutation, and transactional handoff.
@@ -6370,6 +6378,9 @@ void talos_rt_v1_context_note_nba_capture(
     talos_rt_context *context, uint64_t base_handle, uint64_t base_width,
     int64_t low, uint32_t valid, uint32_t region, uint64_t bit_width,
     const uint8_t *value, const uint8_t *unknown);
+// For that check: generated code has committed what was captured for `region`.
+void talos_rt_v1_context_note_nba_end(talos_rt_context *context,
+                                      uint32_t region);
 // For that check: `count` reals of `bit_width` bits each begin at the signal
 // `handle`. Their two zeros are equal.
 void talos_rt_v1_context_note_reals(talos_rt_context *context, uint64_t handle,

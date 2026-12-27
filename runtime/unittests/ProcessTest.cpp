@@ -15832,7 +15832,7 @@ TEST(Scheduler, WakeupCheckJudgesTheUpdateThatACommitMakes) {
     // The queue of <= commits each update alone, narrow or wide.
     auto ordered = [&](uint64_t next) {
       testing::internal::CaptureStderr();
-      const auto status = talos_rt_v1_static_nba_commit_ordered(
+      const auto status = talos_rt_v1_static_nba_commit_ordered_checked(
           context, 0, /*offset=*/0, /*width=*/8, next, 0);
       const std::string text = testing::internal::GetCapturedStderr();
       EXPECT_EQ(status,
@@ -15857,7 +15857,7 @@ TEST(Scheduler, WakeupCheckJudgesTheUpdateThatACommitMakes) {
             {uint64_t{1} << 63 | 17, 0, 0, 0},
             {uint64_t{1} << 63 | 1ull << 48 | 17, 64, next, 0}};
         testing::internal::CaptureStderr();
-        const auto status = talos_rt_v1_static_nba_commit_wide_ordered(
+        const auto status = talos_rt_v1_static_nba_commit_wide_ordered_checked(
             wide.context, 0, 128, records, 2);
         const std::string text = testing::internal::GetCapturedStderr();
         EXPECT_EQ(wide.value[1], next);

@@ -470,11 +470,6 @@ static talos_rt_status schedulerNBA(
       context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
       return TALOS_RT_OUT_OF_RESOURCES;
     }
-    if (context->wakeupCheck && boundedStatic && delay == 0 && !driver &&
-        !managedWord)
-      talos_rt_note_capture_unlocked(
-          context, staticID, offset, bitWidth, update.execRegion, value,
-          unknownPlane ? unknown : nullptr, sourceBitOffset);
     const auto *plan = context->nativeSchedulePlan;
     // Whether the runtime holds all earlier assignments, so that none has to
     // wait for generated code to commit. What generated code has captured moves
@@ -4541,11 +4536,6 @@ static talos_rt_status stageStaticNBAPacked(
   uint64_t sourceMask = packedWidthMask(bitWidth);
   value &= sourceMask;
   unknown = unknownPlane ? unknown & sourceMask : 0;
-  if (context->wakeupCheck)
-    talos_rt_note_capture_unlocked(
-        context, root.static_state, static_cast<int64_t>(rootOffset), bitWidth,
-        execRegion, reinterpret_cast<const uint8_t *>(&value),
-        reinterpret_cast<const uint8_t *>(&unknown), 0);
   size_t word = static_cast<size_t>(rootOffset / 64);
   unsigned shift = static_cast<unsigned>(rootOffset % 64);
   uint64_t lowMask = sourceMask << shift;
@@ -4801,11 +4791,6 @@ extern "C" void talos_rt_v1_static_nba_stage_wide(
   uint64_t sourceMask = packedWidthMask(bitWidth);
   value &= sourceMask;
   unknown = hasUnknown ? unknown & sourceMask : 0;
-  if (context->wakeupCheck)
-    talos_rt_note_capture_unlocked(
-        context, root.static_state, static_cast<int64_t>(rootOffset), bitWidth,
-        execRegion, reinterpret_cast<const uint8_t *>(&value),
-        reinterpret_cast<const uint8_t *>(&unknown), 0);
   size_t word = static_cast<size_t>(rootOffset / 64);
   unsigned shift = static_cast<unsigned>(rootOffset % 64);
   uint64_t lowMask = sourceMask << shift;
@@ -5769,10 +5754,10 @@ commitCheckedNBARootUnlocked(talos_rt_context *context, uint32_t root,
   return status;
 }
 
-talos_rt_status commitStaticNBARootRangeUnlocked(talos_rt_context *context,
-                                                 uint32_t rootCount,
-                                                 uint32_t barrierRegion,
-                                                 bool &changed) {
+template <bool Checked>
+static inline __attribute__((always_inline)) talos_rt_status
+commitRootRange(talos_rt_context *context, uint32_t rootCount,
+                uint32_t barrierRegion, bool &changed) {
   const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
   bool indexed = plan && plan->nba_dirty_roots && plan->nba_dirty_summary &&
                  rootCount <= plan->nba_root_count;
@@ -5805,7 +5790,7 @@ talos_rt_status commitStaticNBARootRangeUnlocked(talos_rt_context *context,
     bool accumulatorPending = context->staticNBAAccumulators[root].valid;
     if (!generatedPending && !accumulatorPending)
       return TALOS_RT_OK;
-    if (context->wakeupCheck) [[unlikely]]
+    if constexpr (Checked)
       return commitCheckedNBARootUnlocked(context, root, barrierRegion, changed,
                                           trustedStaticFanout);
     return commitPendingNBARootUnlocked(context, root, barrierRegion, changed,
@@ -5860,6 +5845,21 @@ talos_rt_status commitStaticNBARootRangeUnlocked(talos_rt_context *context,
     }
   }
   return TALOS_RT_OK;
+}
+
+static __attribute__((noinline, cold)) talos_rt_status
+commitCheckedRootRange(talos_rt_context *context, uint32_t rootCount,
+                       uint32_t barrierRegion, bool &changed) {
+  return commitRootRange<true>(context, rootCount, barrierRegion, changed);
+}
+
+talos_rt_status commitStaticNBARootRangeUnlocked(talos_rt_context *context,
+                                                 uint32_t rootCount,
+                                                 uint32_t barrierRegion,
+                                                 bool &changed) {
+  if (context->wakeupCheck) [[unlikely]]
+    return commitCheckedRootRange(context, rootCount, barrierRegion, changed);
+  return commitRootRange<false>(context, rootCount, barrierRegion, changed);
 }
 
 talos_rt_status commitStaticNBAAccumulatorsUnlocked(talos_rt_context *context,
@@ -5986,22 +5986,9 @@ commitOrderedNBAWord(talos_rt_context *context, uint32_t staticState,
   return context->schedulerStatus;
 }
 
-/// With --debug-check-wakeups: runs one commit of the queue of <=, whose update
-/// is not merged with another, and looks for a design task that it should have
-/// woken.
-template <typename Commit>
-static __attribute__((noinline, cold)) talos_rt_status commitCheckedOrdered(
-    talos_rt_context *context, uint32_t root, Commit &&commit) {
-  WakeupCheckCommit check(context, root, WakeupCheckCommit::kOneUpdate);
-  const talos_rt_status status = commit();
-  if (status == TALOS_RT_OK && !check.finish())
-    return context->schedulerStatus;
-  return status;
-}
-
-static inline __attribute__((always_inline)) talos_rt_status
-commitOrderedNBA(talos_rt_context *context, uint32_t rootIndex, int64_t offset,
-                 uint64_t width, uint64_t value, uint64_t unknown) {
+extern "C" talos_rt_status talos_rt_v1_static_nba_commit_ordered(
+    talos_rt_context *context, uint32_t rootIndex, int64_t offset,
+    uint64_t width, uint64_t value, uint64_t unknown) {
   if (!context || !context->nativeSchedulePlan || width == 0 || width > 64 ||
       rootIndex >= context->nativeScheduleNBARootCount)
     return TALOS_RT_INVALID_ARGUMENT;
@@ -6017,18 +6004,6 @@ commitOrderedNBA(talos_rt_context *context, uint32_t rootIndex, int64_t offset,
           talos_rt_v1_scheduler_static_transition(context, state, low, bits,
                                                   oldV, oldU, newV, newU);
       });
-}
-
-extern "C" talos_rt_status talos_rt_v1_static_nba_commit_ordered(
-    talos_rt_context *context, uint32_t rootIndex, int64_t offset,
-    uint64_t width, uint64_t value, uint64_t unknown) {
-  if (context && context->wakeupCheck &&
-      rootIndex < context->nativeScheduleNBARootCount) [[unlikely]]
-    return commitCheckedOrdered(context, rootIndex, [&] {
-      return commitOrderedNBA(context, rootIndex, offset, width, value,
-                              unknown);
-    });
-  return commitOrderedNBA(context, rootIndex, offset, width, value, unknown);
 }
 
 // At this FIFO position all preceding updates have committed. A packet with
@@ -6266,9 +6241,9 @@ commitQuietOrderedPacket(talos_rt_context *context,
   return context->schedulerStatus;
 }
 
-static inline __attribute__((always_inline)) talos_rt_status
-commitWideOrderedNBA(talos_rt_context *context, uint32_t rootIndex,
-                     uint64_t width, const void *data, uint32_t available) {
+extern "C" talos_rt_status talos_rt_v1_static_nba_commit_wide_ordered(
+    talos_rt_context *context, uint32_t rootIndex, uint64_t width,
+    const void *data, uint32_t available) {
   if (!context || !context->nativeSchedulePlan || !data ||
       rootIndex >= context->nativeScheduleNBARootCount || width <= 64 ||
       width > (uint64_t{1} << 15) * 64)
@@ -6380,17 +6355,6 @@ commitWideOrderedNBA(talos_rt_context *context, uint32_t rootIndex,
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
-}
-
-extern "C" talos_rt_status talos_rt_v1_static_nba_commit_wide_ordered(
-    talos_rt_context *context, uint32_t rootIndex, uint64_t width,
-    const void *data, uint32_t available) {
-  if (context && context->wakeupCheck &&
-      rootIndex < context->nativeScheduleNBARootCount) [[unlikely]]
-    return commitCheckedOrdered(context, rootIndex, [&] {
-      return commitWideOrderedNBA(context, rootIndex, width, data, available);
-    });
-  return commitWideOrderedNBA(context, rootIndex, width, data, available);
 }
 
 extern "C" talos_rt_status
