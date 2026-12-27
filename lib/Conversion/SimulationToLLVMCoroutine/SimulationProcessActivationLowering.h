@@ -23,6 +23,7 @@ struct NativeSchedulePlan {
   llvm::SmallVector<std::pair<uint32_t, uint32_t>> continuations;
   llvm::SmallVector<uint32_t> bytecodeContinuations;
   std::optional<uint32_t> actorSlot;
+  bool keepNativeBody = false;
 };
 
 mlir::LogicalResult

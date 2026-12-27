@@ -1,6 +1,7 @@
 // RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off})' -o %t.mlir
 // RUN: talos-opt %t.mlir --split-input-file --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s
 // RUN: talos-opt %t.mlir --split-input-file '--test-talos-set-module-attributes=attrs="{runtime.execution_flags = #runtime.execution_flags<has_bytecode|coverage_schema>}"' --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s
+// RUN: talos-opt %t.mlir --split-input-file '--test-talos-set-module-attributes=attrs="{runtime.execution_flags = #runtime.execution_flags<has_bytecode|coverage_schema>, coverage.metrics = [\"line\"]}"' --convert-talos-sim-processes-to-llvm-coroutines | FileCheck %s --check-prefix=EXCLUSIVE
 
 // The fork child's delay lives on its runtime frame, including when it
 // evaluates to zero (IEEE 1800-2023 4.4.2.3, 9.3.2, 9.4.1). A schema for
@@ -8,10 +9,17 @@
 // shares slots with the parent and hands coincident edges to the scheduler.
 // CHECK-LABEL: module attributes
 // CHECK-SAME: schedule.eval.runtime_calendar
+// CHECK: llvm.mlir.addressof @flop.__talos_table_body
 // CHECK: llvm.call @talos_rt_v1_scheduler_drain_periodic_aot
 // CHECK: llvm.icmp "eq" %[[D:[0-9]+]], %[[EDGE:[0-9]+]] : i64
 // CHECK-NEXT: llvm.mlir.constant(21 : i32)
 // CHECK: llvm.icmp "ule" %[[D]], %[[EDGE]] : i64
+
+// With coverage instrumentation the loop has its own calendar. While
+// the parent waits for q (9.4.2), the scheduler needs the source executor.
+// EXCLUSIVE-NOT: schedule.eval.runtime_calendar
+// EXCLUSIVE: llvm.mlir.addressof @flop.__talos_table_body
+// EXCLUSIVE: llvm.mlir.addressof @flop.__talos_start
 
 !ctx = !simulation.context
 !ref = !simulation.ref<i1>

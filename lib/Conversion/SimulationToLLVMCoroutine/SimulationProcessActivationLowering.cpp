@@ -401,7 +401,7 @@ FailureOr<LLVM::LLVMFuncOp> makeProcessSpawnHelper(
       // Keep its native publishing entry; materialize its captured frame on
       // the first source execution or explicit frame request (4.9.1, 9.4.2).
       options |= TALOS_RT_SPAWN_VIRTUAL;
-    } else if (!readable && !managedRoots &&
+    } else if (!readable && !managedRoots && !schedule.keepNativeBody &&
                runtime::has<runtime::BytecodeFunction>(function)) {
       options |= TALOS_RT_SPAWN_VIRTUAL;
       native::set<native::VirtualOwner>(function, builder.getUnitAttr());

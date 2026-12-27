@@ -343,6 +343,15 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
     return true;
   };
 
+  // An exclusive clock loop waits for runtime subscriptions to its writes
+  // to end. A shared loop yields the slot when a delay ties a clock edge.
+  // Either can require the source executor on every edge, so keep its
+  // native body and frame at the same wait (IEEE 1800-2023 4.5, 9.4.1-2).
+  bool keepNativeBody =
+      !periodicClocks.empty() &&
+      (staticFanoutPlan.runtimeFrameDelays ||
+       (!staticFanoutPlan.runtimeWatches.empty() &&
+        !schedule::has<schedule::Field::EvalRuntimeCalendar>(module)));
   Builder builder(context);
   for (auto &entry : analyses) {
     auto actor = dyn_cast<sim::SimFuncOp>(entry.first);
@@ -360,10 +369,11 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
       // Keep the ordinary process, entry and wait for those observation
       // points (IEEE 1800-2023 9.2, 38.15, 38.36). Only its implementation
       // outside the generated coordinator changes.
-      if (runtime::has<runtime::BytecodeFunction>(actor))
+      if (!keepNativeBody && runtime::has<runtime::BytecodeFunction>(actor))
         bytecodeFallbackOwners.insert(actor);
       continue;
     }
+    processSchedules.at(actor).keepNativeBody = keepNativeBody;
     schedule::set<schedule::Field::NativeStartedAt>(
         actor, builder.getI32IntegerAttr(wait.record.continuation));
     if (initial)
