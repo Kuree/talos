@@ -15807,7 +15807,8 @@ TEST(Scheduler, WakeupCheckJudgesTheUpdateThatACommitMakes) {
       task.signalTriggered = wakes;
       if (wakes && context->clockOccurrences)
         context->clockOccurrences->clockingOutputs.begin()
-            ->second->recordClockingOutput(context->schedulerTime, 0);
+            ->second->recordClockingOutput(context->schedulerTime,
+                                           context->observedRegionEpoch);
       const bool sound = check.finish();
       const std::string text = testing::internal::GetCapturedStderr();
       EXPECT_EQ(sound, text.empty()) << text;
@@ -15896,7 +15897,10 @@ TEST(Scheduler, WakeupCheckJudgesTheUpdateThatACommitMakes) {
     EXPECT_TRUE(lost(0, 1));
     EXPECT_FALSE(lost(2, 2));
     EXPECT_FALSE(lost(1, 0, true));
-    // The record of one event does not stand for the next one of the time step.
+    // A second one before the Observed region adds nothing that anybody can ask
+    // for. One after it does: the clocking block triggers again (14.10).
+    EXPECT_FALSE(lost(1, 0));
+    ++context->observedRegionEpoch;
     EXPECT_TRUE(lost(1, 0));
     context->clockOccurrences.reset();
     fixture.wait(task, 1, 4, change, 2);
@@ -15967,19 +15971,20 @@ TEST(Scheduler, WakeupCheckKeepsItsOwnRecordOfTheCaptures) {
           reinterpret_cast<const uint8_t *>(&next.value),
           reinterpret_cast<const uint8_t *>(&next.unknown));
     };
-    auto commit = [&](Next last, bool wakes = false) {
+    auto commit = [&](Next last, bool wakes = false,
+                      uint32_t region = TALOS_RT_REGION_NBA) {
       generated->valid = 1;
       generated->exec_region = TALOS_RT_REGION_NBA;
       generated->write_mask[0] = 0xff;
       fixture.dirty = 1;
       testing::internal::CaptureStderr();
-      WakeupCheckCommit check(context, 0, TALOS_RT_REGION_NBA);
+      WakeupCheckCommit check(context, 0, region);
       fixture.value[0] = last.value;
       fixture.unknown[0] = last.unknown;
       task.signalTriggered = wakes;
       const bool sound = check.finish();
       EXPECT_EQ(testing::internal::GetCapturedStderr().empty(), sound);
-      EXPECT_TRUE(context->wakeupCheck->captures.empty());
+      EXPECT_EQ(context->wakeupCheck->captures.count({region, 1}), 0u);
       task.signalTriggered = false;
       fixture.value[0] = fixture.unknown[0] = 0;
       generated.clear();
@@ -16007,15 +16012,25 @@ TEST(Scheduler, WakeupCheckKeepsItsOwnRecordOfTheCaptures) {
     capture({0x20, 0}, 4);
     capture({0x20, 0}, 0, 0);
     EXPECT_FALSE(commit({}));
-    // What another region or an earlier time step has captured is not here.
+    // What is captured for another region stays until that region commits it.
+    // A drive with a delay of zero is committed in Active (4.4.2, 10.3.3).
+    capture({0x20, 0});
+    EXPECT_FALSE(commit({}, false, TALOS_RT_REGION_ACTIVE));
+    EXPECT_TRUE(commit({}));
     capture({0x20, 0}, 0, 1, TALOS_RT_REGION_RE_NBA);
     EXPECT_FALSE(commit({}));
+    EXPECT_TRUE(commit({}, false, TALOS_RT_REGION_RE_NBA));
+    // What an earlier time step has captured is not here.
     capture({0x20, 0});
     ++context->schedulerTime;
     EXPECT_FALSE(commit({}));
     context->forceMask.assign(2, 0x20);
     EXPECT_FALSE(lost({{0x20, 0}, {0, 0}}));
     context->forceMask.clear();
+    // The first capture can fall into the last time that there is.
+    const uint64_t now = std::exchange(context->schedulerTime, UINT64_MAX);
+    EXPECT_TRUE(lost({{0x20, 0}, {0, 0}}));
+    context->schedulerTime = now;
     // An update that waits in the queue takes place after this commit.
     capture({0x20, 0});
     ScheduledNBA queued{};

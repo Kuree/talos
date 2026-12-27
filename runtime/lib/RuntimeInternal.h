@@ -787,12 +787,13 @@ struct WakeupCheck {
   // committed, as they were before any merging: the first and the last value of
   // each written bit, and how it changed in between (1800-2023 4.6(b), 9.4.2).
   struct Capture {
-    uint64_t time = UINT64_MAX;
-    uint32_t region = 0;
+    // Valid once `written` holds a word. No time is free to say so.
+    uint64_t time = 0;
     std::vector<uint64_t> written, first, firstUnknown, value, unknown, changed,
         rose, fell;
   };
-  std::unordered_map<uint32_t, Capture> captures;
+  // By the region that commits them and the signal.
+  std::map<std::pair<uint32_t, uint32_t>, Capture> captures;
   // Where a static signal holds reals: the first bit, their width and number.
   struct Reals {
     uint64_t begin;
@@ -1831,14 +1832,11 @@ struct ClockOccurrenceSubscription {
   uint64_t lastClockingOutputEpoch = 0;
   // Whether the Observed region had passed for an earlier edge of that time.
   bool clockingBlockEventOccurred = false;
-  // How many events it has recorded.
-  uint64_t clockingOutputs = 0;
 
   /// Records a clocking event of a tracker (`waiterToken` 0) now.
   void recordClockingOutput(uint64_t time, uint64_t epoch) {
     clockingBlockEventOccurred = blockEventOccurred(time, epoch);
     clockingOutputSeen = true;
-    ++clockingOutputs;
     lastClockingOutputTime = time;
     lastClockingOutputEpoch = epoch;
   }

@@ -554,11 +554,11 @@ void talos_rt_note_capture_unlocked(talos_rt_context *context,
   if (context->wakeupCheck->reported || !state || !plan ||
       !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
     return;
-  WakeupCheck::Capture &capture = context->wakeupCheck->captures[staticState];
-  if (capture.time != context->schedulerTime || capture.region != region) {
+  WakeupCheck::Capture &capture =
+      context->wakeupCheck->captures[{region, staticState}];
+  if (capture.written.empty() || capture.time != context->schedulerTime) {
     capture = {};
     capture.time = context->schedulerTime;
-    capture.region = region;
     for (auto *plane : {&capture.written, &capture.first, &capture.firstUnknown,
                         &capture.value, &capture.unknown, &capture.changed,
                         &capture.rose, &capture.fell})
@@ -603,10 +603,9 @@ void talos_rt_note_capture_unlocked(talos_rt_context *context,
 static const WakeupCheck::Capture *
 mergedCaptures(const talos_rt_context *context, uint32_t staticState,
                uint32_t region) {
-  const auto found = context->wakeupCheck->captures.find(staticState);
+  const auto found = context->wakeupCheck->captures.find({region, staticState});
   if (found == context->wakeupCheck->captures.end() ||
-      found->second.time != context->schedulerTime ||
-      found->second.region != region)
+      found->second.time != context->schedulerTime)
     return nullptr;
   for (const ScheduledNBA &update : context->scheduledNBAs) {
     uint32_t id = 0;
@@ -708,8 +707,12 @@ WakeupCheckCommit::WakeupCheckCommit(talos_rt_context *context, uint32_t root,
   }
   if (context->clockOccurrences)
     watchClocks(pulsed, isDue);
-  // This commit takes them all; the updates of the queue follow one by one.
-  context->wakeupCheck->captures.erase(staticState);
+  // This commit takes all of its region; the updates of the queue follow one
+  // by one. What waits for another region stays: a drive with a delay of zero
+  // is committed in Active, before the NBA region (4.4.2, 10.3.3).
+  context->wakeupCheck->captures.erase(
+      {region == kOneUpdate ? uint32_t{TALOS_RT_REGION_NBA} : region,
+       staticState});
 }
 
 template <typename IsDue>
@@ -728,7 +731,6 @@ void WakeupCheckCommit::watchClocks(const std::vector<uint64_t> &pulsed,
     ClockWatch watch{{key.stableID, key.bitWidth, key.edge},
                      false,
                      false,
-                     tracker->clockingOutputs,
                      readEntry(context, entry)};
     const uint64_t low = static_cast<uint64_t>(decoded.offset);
     watch.pulsed = changesBetween(pulsed, entry, low, watch.before,
@@ -764,8 +766,13 @@ bool WakeupCheckCommit::finish() {
     const auto &trackers = context->clockOccurrences->clockingOutputs;
     const auto found = trackers.find({id, width, edge});
     const talos_rt_wait_entry_v1 entry{id, edge, static_cast<uint32_t>(width)};
+    // These ask whether one occurred in this time step and whether the Observed
+    // region has passed since, not how many there were.
     if (found == trackers.end() ||
-        found->second->clockingOutputs != watch.events ||
+        (found->second->clockingOutputSeen &&
+         found->second->lastClockingOutputTime == context->schedulerTime &&
+         found->second->lastClockingOutputEpoch ==
+             context->observedRegionEpoch) ||
         !(watch.due ||
           commitImpliesEvent(edge, watch.pulsed, watchesReal(context, entry),
                              watch.before, readEntry(context, entry))))

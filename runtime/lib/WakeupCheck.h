@@ -57,7 +57,6 @@ private:
   struct ClockWatch {
     std::tuple<uint64_t, uint64_t, uint32_t> clock;
     bool pulsed, due;
-    uint64_t events;
     std::vector<WakeupCheck::Bit> before;
   };
   talos_rt_context *context;
