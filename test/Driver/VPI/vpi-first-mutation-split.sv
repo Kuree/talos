@@ -86,6 +86,8 @@ module tb;
                    count < 2 && !startup_fail)
     $display("assertion passed at %0d", $time);
     else $display("assertion failed at %0d", $time);
+  // Its attempts last until the next tick, so the runtime watches `reset`.
+  assert property (@(posedge clk) disable iff (reset[1:0] != 0) 1 |=> 1);
 
   initial begin
     #20 source = 7;

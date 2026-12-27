@@ -5,11 +5,15 @@
 // IEEE 1800-2017 16.12: `disable iff` attaches to a property_expr that may
 // itself carry the clocking event -- the 16.14.1 example is
 // `disable iff (a==2) @(posedge clk) not (b ##1 c)`. The monitor takes its
-// clock from inside the disable, and the disable condition still gates it.
+// clock from inside the disable, and the disable condition still gates it:
+// the evaluation at the tick, in which each attempt starts and ends, tests it.
 
-// CHECK: simulation.func private @unit_0.$concurrent_cancel
 // CHECK-LABEL: simulation.func private @unit_0(
-// CHECK: simulation.suspend.edge posedge
+// CHECK: simulation.suspend.edge posedge {{.*}} to ^[[TICK:bb[0-9]+]] <{resume_region = 8
+// CHECK: ^[[TICK]]:
+// CHECK-NEXT: %[[RST:.+]] = simulation.ref.load %arg2
+// CHECK-NEXT: %[[OFF:.+]] = simulation.logic.is_true %[[RST]]
+// CHECK-NEXT: cf.cond_br %[[OFF]], ^[[WAIT:bb[0-9]+]], ^{{bb[0-9]+}}
 
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu"} {
   talos.sv.symbol.definition @s0.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {

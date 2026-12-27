@@ -604,16 +604,34 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
   }
   persistentStateOwner = hasPersistentDelay || hasPersistentUnary ||
                          hasPersistentUntil || hasPersistentRepetition;
-  bool needsState =
+  bool carriesState =
       !proceduralAttempt &&
-      ((disable && !persistentStateOwner && !branchingSequence &&
-        !branchingAntecedent && !branchingConsequent) ||
-       (abort && !abort.getIsSynchronous() && !persistentStateOwner) ||
+      ((abort && !abort.getIsSynchronous() && !persistentStateOwner) ||
        (!branchingSequence && sequence.ages.size() > 1) ||
        (implication && !branchingAntecedent && !branchingConsequent &&
         !hasPersistentDelay && !hasPersistentUnary && !hasPersistentUntil &&
         !hasPersistentRepetition &&
         (nonoverlapped || antecedentSequence.ages.size() > 1)));
+  // IEEE 1800-2023 16.12: a true disable condition disables an attempt from
+  // its start in the Observed region up to its end, both inclusive. The
+  // single-clock monitor that carries no state from one tick to the next ends
+  // every attempt in the evaluation that starts it, and that evaluation does
+  // not suspend. The condition can then not change within an attempt, so the
+  // test of its current value in that evaluation is the whole rule and no
+  // process has to watch it. All other monitors keep the watcher.
+  disableEndsAtStart =
+      disable && !carriesState && !proceduralAttempt && !persistentStateOwner &&
+      !branchingSequence && !branchingAntecedent && !branchingConsequent &&
+      !windowSequence && !automaton && !multiClockAttempt && !localMonitor &&
+      !firstMatch && !abort &&
+      monitorResumeRegion == sim::EventRegion::Observed &&
+      sequence.ages.size() == 1 && isProceduralAge(sequence.ages.front()) &&
+      (!implication || (antecedentSequence.ages.size() == 1 &&
+                        isProceduralAge(antecedentSequence.ages.front())));
+  bool needsState =
+      carriesState || (disable && !disableEndsAtStart && !proceduralAttempt &&
+                       !persistentStateOwner && !branchingSequence &&
+                       !branchingAntecedent && !branchingConsequent);
   if (implication && antecedentHorizon > 1)
     sim::set<sim::metadata::BoundedAntecedentHorizon>(
         function, builder.getI64IntegerAttr(antecedentHorizon));
@@ -672,19 +690,19 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
   }
 
   if (disable && !proceduralAttempt) {
-    // `disable iff` is unsampled and asynchronous. Bind its two-state truth
-    // value as a computed observer: every false-to-true transition wakes a
-    // cold Reactive actor which clears live attempts and advances an epoch.
-    // Reactive reports capture that epoch and become no-ops when cancellation
-    // overtakes an already queued callback in the same time slot.
-    FailureOr<Value> current = unit.lowerExpression(disable);
-    if (failed(current))
-      return failure();
-    FailureOr<Value> truth =
-        unit.truthValue(*current, getSemanticLocation(disable));
-    if (failed(truth))
-      return failure();
-    initialDisable = *truth;
+    // `disable iff` is unsampled and asynchronous (16.12). Bind its two-state
+    // truth value as a computed observer for the canceller, which clears the
+    // live attempts at every false-to-true transition (outlineDisableObserver).
+    if (!disableEndsAtStart) {
+      FailureOr<Value> current = unit.lowerExpression(disable);
+      if (failed(current))
+        return failure();
+      FailureOr<Value> truth =
+          unit.truthValue(*current, getSemanticLocation(disable));
+      if (failed(truth))
+        return failure();
+      initialDisable = *truth;
+    }
     FailureOr<Value> observer = unit.bindObserver(disable);
     if (failed(observer))
       return emitError(getSemanticLocation(disable))
@@ -703,8 +721,15 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
                    << "disable iff cannot asynchronously observe an "
                       "automatic variable",
                failure();
-    appendObserverRequest(function, concurrentCancelObserverRequestAttrName,
-                          disableObserverBinding.getEvaluatorAttr());
+    if (disableEndsAtStart) {
+      // The binding only served the checks above, which hold for a condition
+      // with and without a watcher.
+      disableObserverBinding.erase();
+      disableObserverBinding = {};
+    } else {
+      appendObserverRequest(function, concurrentCancelObserverRequestAttrName,
+                            disableObserverBinding.getEvaluatorAttr());
+    }
   }
 
   auto nodeAttr = op->getAttrOfType<IntegerAttr>("node_id");
@@ -795,8 +820,9 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
       failed(outlineReport(false, failReport)))
     return failure();
 
-  if (disable && !proceduralAttempt && !persistentStateOwner &&
-      !branchingSequence && !branchingAntecedent && !branchingConsequent &&
+  if (disable && !disableEndsAtStart && !proceduralAttempt &&
+      !persistentStateOwner && !branchingSequence && !branchingAntecedent &&
+      !branchingConsequent &&
       failed(outlineDisableObserver(fixedStateStorages)))
     return failure();
   return success();

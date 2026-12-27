@@ -11,8 +11,8 @@
 // A successful attempt completes in Observed and queues its action in Reactive.
 // A disable that comes after the attempt ended does not cancel it (16.12, and
 // assertion a3 of 16.9.4), so there is no Reactive revoker and no disable
-// epoch. Every disable iff assertion, including a one-cycle property, gets the
-// canceller.
+// epoch. An attempt of a one-cycle property ends in the Observed evaluation that
+// starts it, so that evaluation tests the condition and there is no canceller.
 
 // The multi-cycle report guards on the Kill epoch.
 // CHECK-LABEL: simulation.func private @unit_2.fork.{{[0-9.]+}}(
@@ -44,25 +44,17 @@
 // CHECK: simulation.assert.kill_epoch {{.*}} {simulation.concurrent_kill_epoch_check}
 // CHECK: simulation.ref.store
 // CHECK: simulation.spawn @unit_2.fork.{{[0-9.]+}}(%arg0, %arg5, {{.*}})
-// A one-cycle property has no live state across Observed evaluations. It still
-// gets the canceller, and its queued report has no epoch comparison.
+// A one-cycle property has no live state across Observed evaluations and no
+// canceller. Its queued report has no epoch comparison.
+// CHECK-NOT: @unit_3.$concurrent_cancel.
 // CHECK-LABEL: simulation.func private @unit_3.fork.
 // CHECK-SAME: schedule.concurrent_report
 // CHECK-NOT: arith.cmpi
 // CHECK: simulation.return
-// CHECK-LABEL: simulation.func private @unit_3.$concurrent_cancel.
-// CHECK-SAME: %arg4: !simulation.ref<i64>
-// CHECK-SAME: ) <{
-// CHECK-SAME: home_region = 2 : i32
-// CHECK-SAME: schedule.concurrent_cancel
-// CHECK: simulation.suspend.observe
-// CHECK-SAME: resume_region = 2 : i32
-// CHECK: simulation.ref.store {{.*}} to %arg4
-// CHECK-NOT: simulation.ref.store
-// CHECK-NOT: arith.addi
+// CHECK-NOT: @unit_3.$concurrent_cancel.
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK-SAME: home_region = 8 : i32
-// CHECK: [[U3_CANCEL:%.*]] = simulation.spawn @unit_3.$concurrent_cancel.
+// CHECK-NOT: @unit_3.$concurrent_cancel.
 // CHECK: simulation.suspend.edge
 // CHECK: simulation.logic.is_true
 // CHECK: simulation.spawn @unit_3.fork.

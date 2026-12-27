@@ -9,7 +9,7 @@
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: simulation.suspend.edge posedge %arg1 to ^[[TICK:bb[0-9]+]]
-// CHECK: ^[[TICK]](
+// CHECK: ^[[TICK]]:
 // CHECK-NEXT: %[[B:.+]] = simulation.assert.sampled_read %arg0 from %arg4
 // CHECK: %[[PAST_B:.+]] = simulation.assert.sampled_history %arg0 from %[[B]] gate
 // CHECK-NEXT: simulation.assert.sampled_read %arg0 from %arg3

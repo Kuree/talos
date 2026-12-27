@@ -8,6 +8,8 @@ module dut(input var bit clk, input wire rst_n, input var bit ack);
   assert property (@(posedge clk) disable iff (!rst_n) ack)
     $display("assertion passed at %0d", $time);
     else $display("assertion failed at %0d", $time);
+  // Its attempts last until the next tick, so the runtime watches `rst_n`.
+  assert property (@(posedge clk) disable iff (!rst_n) 1 |=> 1);
 endmodule
 
 module tb;

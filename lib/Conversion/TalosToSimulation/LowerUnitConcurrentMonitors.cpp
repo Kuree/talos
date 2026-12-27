@@ -2728,6 +2728,8 @@ LogicalResult ConcurrentAssertionLowering::lowerSingleClockMonitor() {
     }
   }
 
+  assert((!disableEndsAtStart || (nextState == zero && !stateStorage)) &&
+         "an attempt without a disable watcher ends where it starts");
   if (stateStorage)
     sim::SimRefStoreOp::create(builder, location, nextState, stateStorage);
   for (auto [storage, nextCaptured] :

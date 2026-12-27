@@ -435,6 +435,9 @@ private:
   mlir::Value automatonPassesAtEnd, automatonFailsAtEnd;
   mlir::Value initialDisable;
   sim::SimObserverBindOp disableObserverBinding;
+  // Every attempt ends in the Observed evaluation that starts it, so the
+  // disable condition is tested there and has no watcher (16.12).
+  bool disableEndsAtStart = false;
   struct ReportCallback {
     sim::SimFuncOp function;
     mlir::SmallVector<mlir::Value> captures;

@@ -26,6 +26,8 @@ module tb;
   always @(posedge clk) count <= count + 1;
   assert property (@(posedge clk) disable iff (reset) count < 2)
     else $fatal(1, "reset was not visible");
+  // Its attempts last until the next tick, so the runtime watches `reset`.
+  assert property (@(posedge clk) disable iff (reset) 1 |=> 1);
 
   always @(posedge reset)
     $display("process woke at %0d", $time);

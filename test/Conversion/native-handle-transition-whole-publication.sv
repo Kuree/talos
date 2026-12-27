@@ -25,7 +25,7 @@ module top;
   wide_port port(left, right, bus);
   always #5 clk = !clk;
   always @(bus) changes++;
-  assert property (@(posedge clk) disable iff (bus[129] != bus[0]) 1);
+  assert property (@(posedge clk) disable iff (bus[129] != bus[0]) 1 |=> 1);
   initial #6 left = {1'b1, 128'b0, 1'b1};
 endmodule
 
