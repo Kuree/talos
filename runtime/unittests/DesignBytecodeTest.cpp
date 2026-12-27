@@ -19770,8 +19770,9 @@ TEST(DesignBytecode, ATaskThatRunsInsideAnotherLowersTheFlagsOfCompiledCode) {
   EXPECT_EQ(exported.context->unprovenDesignTasks, 0u);
 }
 
-TEST(DesignBytecode,
-     ScheduledEventOnlyComputedWaitUnregistersAndRejectsPeriodicAOT) {
+// A design task waits for an expression that only a named event changes. The
+// event ends the wait, or kill() ends the task.
+void expectEventOnlyComputedWaitEnds(bool killed) {
   std::vector<uint8_t> bytecode = makeEventOnlyComputedWaitBytecode();
   talos_rt_observer_descriptor_v1 observer{
       designEventOnlyObserverID, nullptr, 0, 1, 0, 0, nullptr, 0};
@@ -19848,14 +19849,44 @@ TEST(DesignBytecode,
   // the ordinary specialization predicate it deliberately permits the
   // scheduled design task itself and rejects its live computed waiter.
   EXPECT_FALSE(nativePeriodicAOTEnvironmentClean(context));
+  EXPECT_EQ(context->unprovenDesignTasks, 1u);
 
-  talos_rt_v1_scheduler_event(context, designEventOnlyDependencyID, 0);
-  EXPECT_TRUE(context->scheduledDesignTasks.front().signalTriggered);
+  if (killed) {
+    // resume() evaluates the expression again, and a function in it calls
+    // kill() for the waiting task: that marks the task, as the task counts as
+    // the one that runs (IEEE 1800-2023 9.7).
+    const uint64_t id = context->scheduledDesignTasks.front().id;
+    talos_rt_process_control_disposition disposition = 0;
+    ASSERT_EQ(talos_rt_v1_process_control(
+                  context, id, TALOS_RT_PROCESS_CONTROL_SUSPEND, &disposition),
+              TALOS_RT_OK);
+    context->killedDesignTasks.insert(id);
+    ASSERT_EQ(talos_rt_v1_process_control(
+                  context, id, TALOS_RT_PROCESS_CONTROL_RESUME, &disposition),
+              TALOS_RT_OK);
+    EXPECT_EQ(disposition, TALOS_RT_PROCESS_CONTROL_CONTINUE);
+    EXPECT_TRUE(context->scheduledDesignTasks.front().terminated);
+    EXPECT_EQ(context->unprovenDesignTasks, 0u);
+    EXPECT_EQ(context->activeComputedObserverWaiterCount, 0u);
+  } else {
+    talos_rt_v1_scheduler_event(context, designEventOnlyDependencyID, 0);
+    EXPECT_TRUE(context->scheduledDesignTasks.front().signalTriggered);
+  }
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_TRUE(context->scheduledDesignTasks.empty());
   EXPECT_EQ(context->activeComputedObserverWaiterCount, 0u);
   EXPECT_TRUE(nativePeriodicAOTEnvironmentClean(context));
+  EXPECT_EQ(context->unprovenDesignTasks, 0u);
   talos_rt_v1_context_destroy(context);
+}
+
+TEST(DesignBytecode,
+     ScheduledEventOnlyComputedWaitUnregistersAndRejectsPeriodicAOT) {
+  expectEventOnlyComputedWaitEnds(false);
+}
+
+TEST(DesignBytecode, ATaskThatIsKilledWhileItIsResumedEnds) {
+  expectEventOnlyComputedWaitEnds(true);
 }
 
 void addBlockedForeverDesignTasks(talos_rt_context *context,

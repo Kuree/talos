@@ -6953,6 +6953,10 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
     uint64_t activeProcess = 0;
+    // resume() evaluates what a waiting process waits for. A function called
+    // there can kill that process (9.7), which has no running activation that
+    // would then end it, so it is ended below.
+    bool killedWaiter = false;
     {
       std::lock_guard<TalosContextMutex> lock(context->mutex);
       invalidateDesignReadyCohort(context);
@@ -7038,6 +7042,8 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
             found = findScheduledProcess(context, nativeToken);
             if (!found || !found->instance)
               return TALOS_RT_OK;
+            killedWaiter =
+                context->killedNativeProcesses.count(nativeToken) != 0;
           } else if (resumed)
             talos_rt_resensitize_process_unlocked(context, *found);
           if (found->phase == 0 &&
@@ -7080,6 +7086,11 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
               return context->schedulerStatus != TALOS_RT_OK
                          ? context->schedulerStatus
                          : TALOS_RT_INVALID_FRAME;
+            const ScheduledDesignTask *waiter =
+                findDesignTask(context, logicalProcess);
+            killedWaiter =
+                waiter && !waiter->terminated &&
+                context->killedDesignTasks.count(logicalProcess) != 0;
           } else if (resumed)
             talos_rt_resensitize_design_task_unlocked(context, task);
           if (!sleeps)
@@ -7087,7 +7098,8 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
         }
         if (++context->schedulerEpoch == 0)
           context->schedulerEpoch = 1;
-        return TALOS_RT_OK;
+        if (!killedWaiter)
+          return TALOS_RT_OK;
       }
     }
     bool killedActive = false;
