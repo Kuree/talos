@@ -1240,6 +1240,20 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
          !hasWatchableSignalHandle(children.front()) ||
          (event.getHasIff() && (!hasConditionHandle(children[1]) ||
                                 isa<sim::EventType>(*watchedType))));
+    // IEEE 1800-2023 15.5.5.1: a later assignment to the selected event
+    // variable affects only subsequent waits. The selector is evaluated once
+    // and the runtime subscribes to that event, including the null event.
+    if (computed && !event.getHasIff() && !sampledClockingVariable &&
+        isa<sim::EventType>(*watchedType)) {
+      llvm::SaveAndRestore<llvm::SetVector<Value> *> dependencies(
+          observedDependencies, nullptr);
+      FailureOr<Value> selected = lowerExpression(children.front());
+      if (failed(selected))
+        return failure();
+      emitDirect(*selected, sim::EdgeKind::Change, continuation,
+                 continuationOperands);
+      return success();
+    }
     if (computed)
       return emitObserved(ArrayRef<semantic::SVSignalEventControlOp>(event));
     FailureOr<Value> handle = failure();

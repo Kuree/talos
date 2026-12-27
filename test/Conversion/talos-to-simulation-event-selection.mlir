@@ -66,11 +66,9 @@ module attributes {
 // CHECK-SAME: captures 2 : !simulation.observer<!simulation.logic<1>>
 // CHECK: simulation.suspend.observe
 // CHECK-SAME: conditions 0 edges [0] indices [-1]
+// IEEE 1800-2023 15.5.5.1. The selected event stays fixed while waiting.
 // CHECK: %[[SELECTED_EVENT:.*]] = simulation.assoc.read
-// CHECK: %[[EVENT_OBSERVER:.*]] = simulation.observer.bind
-// CHECK-SAME: %[[SELECTED_EVENT]]
-// CHECK-SAME: !simulation.event
-// CHECK: simulation.suspend.observe %[[EVENT_OBSERVER]],
+// CHECK-NEXT: simulation.suspend.event %[[SELECTED_EVENT]]
 // CHECK: simulation.func private @observer_
 // CHECK: %[[ELEMENT:.*]] = simulation.ref.array_element
 // CHECK: simulation.ref.load %[[ELEMENT]]
