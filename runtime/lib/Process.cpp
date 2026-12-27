@@ -2174,8 +2174,7 @@ executeNativeEntry(talos_rt_process_instance_v1 *instance) {
 // runs it; any other process's is open. A caller that has read the
 // execution's flags may run it uncounted without TALOS_RT_EXECUTION_VPI_READ,
 // and any caller without a range sync: a VPI application needs that flag,
-// and there is no range sync before one can run
-// (installNativeRangeSyncUnlocked).
+// and an image with store marks tracks writes without writer brackets.
 template <bool Counted>
 __attribute__((always_inline)) static inline talos_rt_status
 executeProcessInstance(talos_rt_process_instance_v1 *instance,
@@ -3370,6 +3369,7 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
                        TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS |
                        TALOS_RT_NATIVE_SCHEDULE_CONTEXT_IMPORTS |
                        TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS |
+                       TALOS_RT_NATIVE_SCHEDULE_WHOLE_IMPORTS |
                        TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS)) != 0 ||
       !plan->bind || !plan->run || !plan->fallback_snapshot) {
     if (context->signalDiagnosticsEnabled)

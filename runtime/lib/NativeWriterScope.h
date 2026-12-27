@@ -68,26 +68,30 @@ public:
   }
 
 private:
-  // Returns whether the writer is tracked: the planes are apart.
-  __attribute__((noinline)) static bool enter(talos_rt_context *context,
-                                              NativeRangeSync *sync,
-                                              NativeWriter writer,
-                                              uint32_t actorSlot) {
+  // A generated image with store marks accounts for its writes even
+  // across nested calls. Only VPI footprints require writer brackets.
+  enum Tracking : uint8_t { Stores, Shared, Footprint };
+  __attribute__((noinline)) static Tracking enter(talos_rt_context *context,
+                                                  NativeRangeSync *sync,
+                                                  NativeWriter writer,
+                                                  uint32_t actorSlot) {
+    if (sync->tracksStores())
+      return Stores;
     if (context->stateValue.shared()) {
       sync->enterShared();
-      return false;
+      return Shared;
     }
     sync->enter(writer == NativeWriter::Actor       ? sync->actor(actorSlot)
                 : writer == NativeWriter::NBACommit ? sync->nbaCommit
                                                     : NativeRangeSync::whole);
-    return true;
+    return Footprint;
   }
   __attribute__((noinline)) static void
-  leave(talos_rt_context *context, NativeRangeSync *sync, bool tracked) {
+  leave(talos_rt_context *context, NativeRangeSync *sync, Tracking tracked) {
     bool separated = !context->stateValue.shared();
-    if (tracked)
+    if (tracked == Footprint)
       sync->leave(separated);
-    else
+    else if (tracked == Shared)
       sync->leaveShared(separated);
   }
 
@@ -95,7 +99,7 @@ private:
   const bool generated;
   NativeRangeSync *sync;
   // Set and read only with sync.
-  bool tracked;
+  Tracking tracked;
 };
 
 #endif

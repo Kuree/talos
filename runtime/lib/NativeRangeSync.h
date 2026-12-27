@@ -1,15 +1,20 @@
 //===- NativeRangeSync.h - Stale words of separated planes ------*- C++ -*-===//
 //
 // While the runtime keeps its canonical planes apart from the generated
-// planes (a VPI observation lease or mutation split them, see
-// splitNativePublicationImageUnlocked), generated code, and a few runtime
-// paths, write the generated planes only. NativeRangeSync records which
+// planes, generated code and some runtime paths write the generated planes
+// only. NativeRangeSync records which
 // 64-bit words such writes may have changed since the canonical copy last
 // equalled the generated planes, so that an import copies those words
 // instead of the whole planes.
 //
-// A writer is described by a footprint: the words of the static roots the
-// compiler declares it writes (static actor-root table, checked by
+// A split image with store marks has one tree for both planes. Each write
+// marks its physical destination before another activation can observe it
+// (IEEE 1800-2023 4.6). An import consumes those marks even within a writer:
+// any later write sets them again.
+//
+// For an image split by VPI a writer is described by a footprint:
+// the words of the static roots the compiler declares it writes (static
+// actor-root table, checked by
 // verify-native-write-footprints), or the whole planes when its footprint is
 // open. A writer that runs is pending from its end until the next import;
 // one still running is copied by every import it is nested in, since it may
@@ -20,8 +25,7 @@
 // so their stores so far are pending once, and the imports nested in the run
 // do not copy them again. The writers are counted only
 // once a VPI application can run (talos_rt_vpi_applications_may_run_unlocked),
-// from a point where none runs: before, an import that finds the planes apart
-// copies everything.
+// from a point where none runs.
 //
 // Invariant: after an import, every word of the canonical planes equals the
 // generated planes' word, so every runtime-visible byte equals its
@@ -67,6 +71,11 @@ public:
   /// Tracks no planes, so every import copies all, as after configure(0),
   /// but allocating nothing.
   void disable() noexcept;
+
+  /// The generated image owns this storage. Its first import copies all.
+  void bindMarks(uint8_t *storage, uint64_t bytes);
+  bool tracksStores() const { return marks != nullptr; }
+  void checkImports() { check = true; }
 
   /// Adds the next footprint, the words that cover `bits` ([offset, width)
   /// pairs). Footprints are numbered from 1 in the order they are added.
@@ -173,6 +182,12 @@ private:
                  const uint8_t *nativeValue, const uint8_t *nativeUnknown,
                  uint64_t begin, uint64_t end);
 
+  void consumed();
+  void compare(const CanonicalPlane &value, const CanonicalPlane &unknown,
+               const uint8_t *nativeValue, const uint8_t *nativeUnknown) const;
+
+  uint8_t *marks = nullptr;
+  bool check = false;
   uint64_t bits = 0;
   uint64_t words = 0;
   /// Footprint f covers ranges[offsets[f - 1], offsets[f]).

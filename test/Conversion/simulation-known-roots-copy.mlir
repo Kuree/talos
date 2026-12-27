@@ -8,6 +8,8 @@
 // CHECK-LABEL: llvm.func @step(
 // CHECK-DAG: %[[PATTERN:.*]] = llvm.mlir.constant(263882790666240 : i64) : i64
 // CHECK-DAG: %[[SUMMARY:.*]] = llvm.mlir.addressof @__talos_state_unknown_summary_v1 :
+// CHECK: llvm.getelementptr %{{.*}}[32]
+// CHECK-NEXT: "llvm.intr.memcpy"
 // CHECK: %[[FIRST:.*]] = llvm.load %[[SOURCE:.*]] {alignment = 1 : i64} : !llvm.ptr -> i64
 // CHECK-NEXT: %[[DIFF:.*]] = llvm.xor %[[FIRST]], %[[PATTERN]] : i64
 // CHECK: %[[CHANGED:.*]] = llvm.icmp "ne" %{{.*}}, %{{.*}} : i64

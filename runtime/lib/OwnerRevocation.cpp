@@ -138,6 +138,8 @@ void setOwnerTransferred(talos_rt_context *context,
                          NativeOwnerRevocationState &state, uint32_t owner,
                          bool hold, const char *reason) {
   const talos_rt_native_owner_revocation &table = *state.table;
+  if (hold && context->nativeRangeSync)
+    context->nativeRangeSync->invalidate();
   setBit(table.revoked, owner, hold);
   state.transferredOwners += hold ? 1 : -1;
   for (uint32_t index = table.unit_starts[owner];

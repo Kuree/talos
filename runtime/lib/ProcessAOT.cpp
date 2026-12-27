@@ -1066,6 +1066,8 @@ static void splitNativePublicationImageUnlocked(talos_rt_context *context) {
     }
     TALOS_RT_CATCH_ALL { context->schedulerStatus = TALOS_RT_INVALID_DESIGN; }
   }
+  if (context->nativeRangeSync)
+    context->nativeRangeSync->invalidate();
   // Changing the publication backing invalidates the fast path. The
   // mutation's ordinary write hooks still handle its value-domain effects.
   invalidateNativeStaticSpecializationFastUnlocked(context);
@@ -1102,6 +1104,8 @@ talos_rt_aot_prepare_vpi_mutation_unlocked(talos_rt_context *context) {
         nativeAOTTransientBoundaryClean(context) &&
         nativeStaticSpecializationEnvironmentClean(context);
   }
+  if (context->nativeRangeSync)
+    context->nativeRangeSync->invalidate();
   // This also forbids binding at plan installation or rejoining after a
   // temporary read lease ends. The mutation keeps its regular write guards.
   context->nativeStateSharingAllowed = false;
@@ -5149,6 +5153,8 @@ deoptimizeNativeSchedule:
     // From here on static fanout owns no wait, and every assignment goes
     // through the runtime's queue.
     context->nativeScheduleDeoptimized = true;
+    if (context->nativeRangeSync)
+      context->nativeRangeSync->disable();
     beginOrderedNBAsUnlocked(context);
     if (talos_rt_status handOver = takeOverGeneratedNBAsUnlocked(context);
         handOver != TALOS_RT_OK)
@@ -5223,6 +5229,8 @@ void talos_rt_release_native_schedule_plan(talos_rt_context *context) noexcept {
         context->nativeSchedulePlan->mutable_state);
   }
   TALOS_RT_CATCH_ALL {}
+  if (context->nativeRangeSync)
+    context->nativeRangeSync->disable();
   context->nativeSchedulePlan = nullptr;
   context->nativeScheduleActiveSets.clear();
   context->readyBits.clear();

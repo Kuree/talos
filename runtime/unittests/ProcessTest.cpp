@@ -6202,6 +6202,77 @@ TEST(Scheduler, QuietPeriodicAdmission) {
   talos_rt_v1_context_destroy(context);
 }
 
+// A VPI application can start after the plan. An untracked address can
+// change either plane between any two observations (IEEE 1800-2023 4.6).
+TEST(Scheduler, WholeImportsSurviveLateVPI) {
+  AOTTestState state;
+  uint8_t value = 0, unknown = 0;
+  const talos_rt_static_actor_root roots[] = {
+      {0, 0, TALOS_RT_STATIC_ROOT_COMPLETE, 0},
+      {1, 0, TALOS_RT_STATIC_ROOT_COMPLETE, 0},
+  };
+  auto plan = makeAOTPlan(state);
+  plan.flags |= TALOS_RT_NATIVE_SCHEDULE_WHOLE_IMPORTS;
+  plan.actor_roots = roots;
+  plan.actor_root_count = std::size(roots);
+  plan.state_value = &value;
+  plan.state_unknown = &unknown;
+  plan.state_bit_count = 4;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 4;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  talos_rt_vpi_applications_may_run_unlocked(context);
+  ASSERT_TRUE(importGeneratedPlanesUnlocked(context));
+  value = 3;
+  unknown = 4;
+  ASSERT_TRUE(importGeneratedPlanesUnlocked(context));
+  EXPECT_EQ(context->stateValue[0], 3u);
+  EXPECT_EQ(context->stateUnknown[0], 4u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, StoreMarkAllocationFailureKeepsWholeImports) {
+  for (int succeeding = 0;; ++succeeding) {
+    AOTTestState state;
+    uint8_t value = 0, unknown = 0, marks[2]{};
+    auto plan = makeAOTPlan(state);
+    plan.state_value = &value;
+    plan.state_unknown = &unknown;
+    plan.state_bit_count = 4;
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = 4;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+    allocationsBeforeFailure = succeeding;
+    talos_rt_v1_native_state_bind_marks(context, marks, sizeof(marks));
+    const bool failed = allocationsBeforeFailure == -1;
+    allocationsBeforeFailure = -1;
+    if (failed) {
+      ASSERT_TRUE(!context->nativeRangeSync ||
+                  !context->nativeRangeSync->bitCount());
+      for (uint8_t n : {3, 4}) {
+        value = n;
+        EXPECT_EQ(talos_rt_v1_native_state_sync(context, &value, &unknown, 4),
+                  TALOS_RT_OK);
+        EXPECT_EQ(context->stateValue[0], n);
+      }
+    } else {
+      ASSERT_TRUE(context->nativeRangeSync);
+      EXPECT_TRUE(context->nativeRangeSync->tracksStores());
+    }
+    talos_rt_v1_context_destroy(context);
+    if (!failed || HasFailure())
+      break;
+  }
+}
+
 TEST(Scheduler, PeriodicWriteFootprintTracksInstalledPlanOwnership) {
   AOTTestState state;
   uint64_t ingress = 0;
@@ -11033,6 +11104,49 @@ TEST(Scheduler, AOTZeroDelayUsesInactiveBeforeNBAWithoutWholePlanFallback) {
   EXPECT_EQ(context->signalDiagnostics.aotFallbacks, 0u);
   EXPECT_EQ(context->schedulerTime, 0u);
   EXPECT_EQ(schedulerResumeCount, 1u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, StoreMarksBelongToTheInstalledPlan) {
+  AOTTestState state;
+  state.requestFallback = true;
+  auto plan = makeAOTPlan(state);
+  uint8_t value = 1, unknown = 0, marks[2]{};
+  plan.state_value = &value;
+  plan.state_unknown = &unknown;
+  plan.state_bit_count = 4;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 4;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+  talos_rt_v1_native_state_bind_marks(context, marks, sizeof(marks));
+  ASSERT_TRUE(context->nativeRangeSync);
+  auto &sync = *context->nativeRangeSync;
+  sync.checkImports();
+  ASSERT_TRUE(importGeneratedPlanesUnlocked(context));
+  uint8_t other = 2;
+  ASSERT_TRUE(importNativeStatePlanesUnlocked(context, &other, &unknown, 4));
+  EXPECT_EQ(context->stateValue[0], 2u);
+  ASSERT_TRUE(importGeneratedPlanesUnlocked(context));
+  EXPECT_EQ(context->stateValue[0], 1u);
+  EXPECT_EQ(sync.statistics().wholeImports, 2u);
+
+  SchedulerFixture fixture(200);
+  fixture.descriptor.execution = &execution;
+  ASSERT_EQ(talos_rt_v1_scheduler_add_aot(context,
+                                          makeSchedulerInstance(fixture), 0, 0,
+                                          0, nullptr, nullptr, 0, nullptr, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+  EXPECT_TRUE(context->nativeScheduleDeoptimized);
+  EXPECT_EQ(sync.bitCount(), 0u);
+  // The generic owner can change the image without setting a mark.
+  value = 4;
+  EXPECT_TRUE(importGeneratedPlanesUnlocked(context));
+  EXPECT_EQ(context->stateValue[0], 4u);
   talos_rt_v1_context_destroy(context);
 }
 

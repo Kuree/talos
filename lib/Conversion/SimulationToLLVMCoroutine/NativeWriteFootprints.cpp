@@ -1,5 +1,9 @@
 //===- NativeWriteFootprints.cpp - Check generated write footprints -------===//
 //
+// A plan with a separate publication image marks every physical store
+// before reentry (IEEE 1800-2023 4.6). The marks cover stores outside actor
+// bodies too. An untracked address requires whole imports for the image.
+//
 // While the runtime keeps its canonical copy of design state apart from the
 // generated planes (after a VPI observation lease or mutation), it refreshes
 // that copy from the planes after generated code runs and copies only the
@@ -28,19 +32,27 @@
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Analysis/NativeStateLayoutAnalysis.h"
 #include "talos/Conversion/Passes.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Native/NativeRuntimeEntries.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Runtime/Runtime.h"
+#include "talos/Runtime/StateMarks.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/IR/RegionGraphTraits.h"
 #include "mlir/IR/SymbolTable.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 
+#include <cstdlib>
 #include <functional>
 #include <map>
 
@@ -122,9 +134,439 @@ std::optional<SmallVector<uint64_t, 4>> rowFields(Attribute row,
 
 uint64_t storedBytes(Type type) {
   if (auto vector = dyn_cast<VectorType>(type))
-    return vector.getNumElements() *
-           ((vector.getElementTypeBitWidth() + 7) / 8);
+    return (vector.getNumElements() * vector.getElementTypeBitWidth() + 7) / 8;
   return (type.getIntOrFloatBitWidth() + 7) / 8;
+}
+
+// Only the state arguments of these entries may receive a plane pointer.
+// They read state, queue work, or write through the runtime state protocol.
+// In particular a scratch output of the very same entry is not a state
+// argument. Unknown callees may reenter after any number of writes.
+static bool acceptsStatePlane(LLVM::CallOp call, unsigned index) {
+  if (!call.getCallee() || index >= call.getArgOperands().size())
+    return false;
+  auto entry = getNativeRuntimeEntry(*call.getCallee());
+  if (!entry)
+    return false;
+  using E = NativeRuntimeEntry;
+  switch (*entry) {
+  // A wide array can borrow the source window until its last use (7.6).
+  // These entries copy the input bytes or read the transition snapshots.
+  case E::ObjectWrite:
+    return index == 2;
+  case E::ObjectWritePlanes:
+  case E::ContainerImportFixed:
+  case E::MailboxTryPut:
+  case E::NativeStateAlloc:
+  case E::NativeStateAllocWithRoots:
+  case E::NativeStateAllocWithTypedRoots:
+    return index == 2 || index == 3;
+  case E::AssocSetDefaultChecked:
+    return index == 2 || index == 4;
+  case E::AssocWriteChecked:
+    return index == 3 || index == 5;
+  case E::ContainerWrite:
+  case E::QueueInsert:
+  case E::QueuePush:
+  case E::SchedulerManagedNba:
+    return index == 3 || index == 4;
+  case E::SchedulerManagedNbaMasked:
+    return index >= 3 && index <= 5;
+  case E::ObjectWriteSlice:
+    return index == 5 || index == 6;
+  case E::SchedulerSignalTransition:
+    return index >= 3 && index <= 6;
+  case E::SchedulerWideTransitionOwned:
+  case E::SchedulerWideTransitionProjected:
+    return index >= 4 && index <= 7;
+
+  // A bulk store can borrow its input as well as naming the target plane.
+  case E::NativeStateStorePlane:
+  case E::NativeStateStoreContinuousPlane:
+    return index == 1 || index == 6;
+  case E::NativeStateLoadPlane:
+  case E::NativeStateBindUnknownSummary:
+  case E::GcCandidateStaticRootRegister:
+  case E::SchedulerEventsCreateAt:
+  case E::SchedulerStringNba:
+  case E::SchedulerObjectNba:
+    return index == 1;
+  case E::NativeStateInitialize:
+  case E::NativeStateSync:
+  case E::NativeOverride:
+  case E::NativeDynamicOverride:
+  case E::NativeReleaseOverride:
+  case E::NativeFrameStore:
+  case E::NativeFrameStoreWide:
+  case E::ArgumentRefLoad:
+  case E::ArgumentRefStore:
+  case E::PowerNba:
+  case E::PowerNbaAfter:
+  case E::PowerNbaView:
+  case E::SchedulerContinuousUpdate:
+  case E::SchedulerInertialDriver:
+  case E::SchedulerInertialDriverStrengthPair:
+  case E::SchedulerInertialPathDriver:
+  case E::SchedulerInertialPathDriverPulse:
+  case E::SchedulerInertialPathStorage:
+  case E::SchedulerInertialPathStoragePulse:
+  case E::SchedulerInertialPathStrengthPair:
+  case E::SchedulerInertialPathStrengthPairPulse:
+  case E::SchedulerNbaScalar:
+  case E::SchedulerPackedSliceNba:
+  case E::SchedulerDriverPackedSliceNba:
+    return index == 1 || index == 2;
+  case E::SchedulerNba:
+  case E::SchedulerNbaIfChanged:
+  case E::SchedulerClockingNba:
+  case E::SchedulerClockingDriverNba:
+  case E::SchedulerDriverNba:
+    return index == 1 || index == 2 || index == 7 || index == 8;
+  case E::SchedulerStaticNba:
+    return index == 2 || index == 3 || index == 7 || index == 8;
+  case E::StaticNbaClaim:
+  case E::SchedulerStaticNbaPacked:
+    return index == 2 || index == 3;
+  case E::ReferencePathAggregateElementCreate:
+    return index == 4 || index == 5;
+  case E::CovergroupFormalRead:
+  case E::ReferencePathIndexCreate:
+  case E::ReferencePathAssocCreate:
+  case E::ReferencePathStringCharacterCreate:
+    return index == 6 || index == 7;
+  case E::ReferencePathCovergroupOptionCreate:
+    return index == 11 || index == 12;
+  default:
+    return false;
+  }
+}
+
+// Both planes share one tree. For a scalar the first and last blocks
+// suffice even across a boundary. An unknown width requests a whole import.
+static void markWrite(Operation *op, StateWindow window,
+                      std::optional<uint64_t> width, uint64_t planeBytes) {
+  OpBuilder b(op);
+  Location loc = op->getLoc();
+  auto ptr = LLVM::LLVMPointerType::get(b.getContext());
+  auto constant = [&](uint64_t n) {
+    return llvmConstant(b, loc, b.getI64Type(), n);
+  };
+  Value map = LLVM::AddressOfOp::create(b, loc, ptr, stateMarksName);
+  Value one = llvmConstant(b, loc, b.getI8Type(), 1);
+  if (!width || *width > planeBytes ||
+      (!window.dynamicOffset && window.staticOffset > planeBytes - *width)) {
+    LLVM::StoreOp::create(b, loc, one, map, 1);
+    return;
+  }
+  // Use exactly the byte index of the access, including its static bias.
+  // The physical allocation includes the guard word. The importer clips
+  // its last block to the layout and masks the padding.
+  uint64_t first = window.staticOffset, last = first + *width - 1;
+  using runtime::StateMarks;
+  for (auto level = StateMarks::leaves(planeBytes);; level = level.next()) {
+    // A small root can be set with fixed stores. Extra parents only
+    // scan children, they never copy an unmarked leaf.
+    if (window.dynamicOffset && level.logBytes > StateMarks::shift &&
+        level.count <= 2 * sizeof(uint64_t)) {
+      Value destination = byteGEP(b, loc, map, level.offset);
+      LLVM::MemsetOp::create(b, loc, destination, one, constant(level.count),
+                             false);
+    } else if (!window.dynamicOffset) {
+      uint64_t begin = first >> level.logBytes;
+      uint64_t end = last >> level.logBytes;
+      Value destination = byteGEP(b, loc, map, level.offset + begin);
+      if (begin == end)
+        LLVM::StoreOp::create(b, loc, one, destination, 1);
+      else
+        LLVM::MemsetOp::create(b, loc, destination, one,
+                               constant(end - begin + 1), false);
+    } else {
+      Value base = byteGEP(b, loc, map, level.offset);
+      Value shift = constant(level.logBytes);
+      auto index = [&](uint64_t bias) {
+        Value at =
+            LLVM::AddOp::create(b, loc, window.dynamicOffset, constant(bias));
+        return LLVM::LShrOp::create(b, loc, at, shift);
+      };
+      auto address = [&](Value block) {
+        return LLVM::GEPOp::create(b, loc, ptr, b.getI8Type(), base,
+                                   ValueRange{block});
+      };
+      Value begin = index(first);
+      Value destination = address(begin);
+      if (*width <= (uint64_t{1} << level.logBytes)) {
+        LLVM::StoreOp::create(b, loc, one, destination, 1);
+        if (*width > 1)
+          LLVM::StoreOp::create(b, loc, one, address(index(last)), 1);
+      } else {
+        Value end = index(last);
+        Value span = LLVM::SubOp::create(b, loc, end, begin);
+        Value length = LLVM::AddOp::create(b, loc, span, constant(1));
+        LLVM::MemsetOp::create(b, loc, destination, one, length, false);
+      }
+    }
+    if (level.root())
+      return;
+  }
+}
+
+// No marks have been emitted yet. Drop the startup binding before the
+// partition inventory takes references to its symbols. A later VPI lease
+// must not enable partial imports through the independent actor footprints.
+static void useWholeImports(ModuleOp module, LLVM::GlobalOp marks) {
+  StringRef bind =
+      getNativeRuntimeSymbol(NativeRuntimeEntry::NativeStateBindMarks);
+  module.walk([&](LLVM::CallOp call) {
+    if (call.getCallee() == bind)
+      call.erase();
+  });
+  module.walk([&](LLVM::AddressOfOp address) {
+    if (address.getGlobalName() == stateMarksName)
+      address.erase();
+  });
+  marks.erase();
+  if (auto declaration = module.lookupSymbol<LLVM::LLVMFuncOp>(bind))
+    declaration.erase();
+
+  auto plan = module.lookupSymbol<LLVM::GlobalOp>(aotSchedulePlanName);
+  if (Value fields = initializerValue(plan)) {
+    constexpr auto field = NativeSchedulePlanField::Flags;
+    Operation *ret = plan.getInitializerBlock()->getTerminator();
+    OpBuilder builder(ret);
+    Location loc = ret->getLoc();
+    Value flags = LLVM::ExtractValueOp::create(
+        builder, loc, fields, ArrayRef<int64_t>{static_cast<int64_t>(field)});
+    Value mask = llvmConstant(builder, loc, builder.getI32Type(),
+                              TALOS_RT_NATIVE_SCHEDULE_WHOLE_IMPORTS);
+    Value whole = LLVM::OrOp::create(builder, loc, flags, mask);
+    ret->setOperand(0, insertValue(builder, loc, fields, whole, field));
+  }
+}
+
+struct StateWrite {
+  Operation *op;
+  StateWindow window;
+  std::optional<uint64_t> width;
+};
+
+// A physical window includes any padding touched by the access. Written
+// bits alone need not cover it. An unbounded destination needs a whole
+// import, just as for a copy of unknown length.
+using ByteRange = std::pair<uint64_t, uint64_t>;
+static std::optional<ByteRange> physicalWindow(const StateWrite &write,
+                                               uint64_t bytes) {
+  if (!write.width || *write.width > bytes)
+    return std::nullopt;
+  auto store = dyn_cast<schedule::NativeStateStoreOp>(write.op);
+  auto offset = store ? store.getConstantOffset()
+                      : getConstantByteOffset(write.op->getOperand(0));
+  if (offset) {
+    if (*offset > bytes - *write.width)
+      return std::nullopt;
+    return ByteRange{*offset, *offset + *write.width};
+  }
+  auto range = store ? store.getWindowAttr() : DenseI64ArrayAttr{};
+  if (!range)
+    return std::nullopt;
+  uint64_t begin = range[0];
+  uint64_t end = std::min<uint64_t>(bytes, range[1]);
+  if (end <= begin || end - begin < *write.width)
+    return std::nullopt;
+  return ByteRange{begin, end};
+}
+
+static bool mayReenter(Operation &op) {
+  if (isa<LLVM::CallOp, LLVM::InvokeOp, LLVM::CallIntrinsicOp,
+          LLVM::InlineAsmOp, LLVM::CoroSuspendOp, LLVM::LandingpadOp,
+          LLVM::IndirectBrOp, LLVM::BlockTagOp>(op))
+    return true;
+  if (isa<schedule::NativeStateStoreOp, schedule::NativeStateLoadOp,
+          schedule::NativeStateAddressOp, schedule::NativeStateWindowAddressOp,
+          LLVM::LoadOp, LLVM::StoreOp, LLVM::MemcpyOp, LLVM::MemcpyInlineOp,
+          LLVM::MemmoveOp, LLVM::MemsetOp, LLVM::MemsetInlineOp>(op))
+    return false;
+  return !isa_and_present<LLVM::LLVMDialect>(op.getDialect()) ||
+         !isMemoryEffectFree(&op);
+}
+
+// Every path to a write crosses this branch after the last possible
+// import (4.6). With no reentry in the cycle the marks survive every
+// iteration. An empty loop merely requests an unnecessary copy.
+static Operation *markEntry(ArrayRef<Block *> cycle) {
+  llvm::SmallPtrSet<Block *, 8> members(cycle.begin(), cycle.end());
+  Operation *entry = nullptr;
+  for (Block *block : cycle) {
+    if (native::has<native::StateBasesPerIteration>(block->getTerminator()) ||
+        llvm::any_of(*block, mayReenter))
+      return nullptr;
+    for (Block *pred : block->getPredecessors()) {
+      if (members.contains(pred))
+        continue;
+      if (entry || !isa<LLVM::BrOp>(pred->getTerminator()))
+        return nullptr;
+      entry = pred->getTerminator();
+    }
+  }
+  return entry;
+}
+
+static void markWrites(Region &body, ArrayRef<StateWrite> writes,
+                       uint64_t bytes) {
+  // A null entry means a cycle that needs a mark at the write itself.
+  llvm::DenseMap<Block *, Operation *> cycles;
+  for (auto it = llvm::scc_begin(&body); !it.isAtEnd(); ++it) {
+    if (!it.hasCycle())
+      continue;
+    Operation *entry = markEntry(*it);
+    for (Block *block : *it)
+      cycles[block] = entry;
+  }
+
+  // Count both partial blocks against the limit of a write.
+  constexpr uint64_t maxBlocks = 4;
+  constexpr uint64_t block = runtime::StateMarks::block;
+  auto narrowWindow = [&](const StateWrite &write) -> std::optional<ByteRange> {
+    auto range = physicalWindow(write, bytes);
+    if (range && (range->second - 1) / block - range->first / block < maxBlocks)
+      return range;
+    return std::nullopt;
+  };
+  using Blocks = llvm::SmallDenseSet<std::pair<unsigned, uint64_t>, 16>;
+  auto addBlocks = [&](Blocks &blocks, const StateWrite &write,
+                       ByteRange range) {
+    bool added = false;
+    for (uint64_t i = range.first / block; i <= (range.second - 1) / block; ++i)
+      added |= blocks.insert({static_cast<unsigned>(write.window.plane), i})
+                   .second;
+    return added;
+  };
+
+  // Marks at the entry copy every block that some iteration may write. A
+  // loop that selects one of many blocks keeps each mark at its write.
+  constexpr unsigned maxEntryBlocks = 16;
+  llvm::DenseMap<Operation *, Blocks> candidates;
+  for (const StateWrite &write : writes)
+    if (Operation *entry = cycles.lookup(write.op->getBlock()))
+      if (auto range = narrowWindow(write))
+        if (Blocks &blocks = candidates[entry]; blocks.size() <= maxEntryBlocks)
+          addBlocks(blocks, write, *range);
+
+  llvm::DenseMap<Operation *, Blocks> marked;
+  llvm::SmallPtrSet<Operation *, 8> whole;
+  for (const StateWrite &write : writes) {
+    auto cycle = cycles.find(write.op->getBlock());
+    if (cycle == cycles.end()) {
+      markWrite(write.op, write.window, write.width, bytes);
+      continue;
+    }
+
+    Operation *entry = cycle->second;
+    if (auto range = narrowWindow(write)) {
+      bool hoist = entry && candidates[entry].size() <= maxEntryBlocks;
+      if (!hoist || addBlocks(marked[entry], write, *range))
+        markWrite(hoist ? entry : write.op,
+                  {write.window.plane, {}, range->first},
+                  range->second - range->first, bytes);
+    } else if (!entry || whole.insert(entry).second) {
+      markWrite(entry ? entry : write.op, write.window, std::nullopt, bytes);
+    }
+  }
+}
+
+// Unlike actor footprints, this proof covers every function in the image,
+// including callbacks and the coordinator. No pointer derived from a plane
+// may escape the final typed access check in lower-native-state-access.
+static LogicalResult checkMarkedWrites(ModuleOp module, bool emit) {
+  auto marks = module.lookupSymbol<LLVM::GlobalOp>(stateMarksName);
+  if (!marks)
+    return success();
+  const char *verify = std::getenv("TALOS_VERIFY_STATE_MARKS");
+  bool strict = !emit || (verify && StringRef(verify) == "1");
+  auto untracked = [&](Operation *op, StringRef reason) -> WalkResult {
+    if (strict)
+      op->emitError(reason);
+    return WalkResult::interrupt();
+  };
+  auto size = [](LLVM::GlobalOp global) -> uint64_t {
+    if (global)
+      if (auto array = dyn_cast<LLVM::LLVMArrayType>(global.getGlobalType());
+          array && array.getElementType().isInteger(8))
+        return array.getNumElements();
+    return 0;
+  };
+  uint64_t bytes = size(module.lookupSymbol<LLVM::GlobalOp>(
+      schedule::getStatePlaneGlobalName(schedule::StatePlane::Value)));
+  auto unknown = module.lookupSymbol<LLVM::GlobalOp>(
+      schedule::getStatePlaneGlobalName(schedule::StatePlane::Unknown));
+  if (!bytes || (unknown && size(unknown) != bytes) ||
+      size(marks) != runtime::StateMarks::size(bytes)) {
+    if (strict)
+      return marks.emitError("write marks do not match the state layout");
+    useWholeImports(module, marks);
+    return success();
+  }
+  llvm::MapVector<Region *, SmallVector<StateWrite, 4>> writes;
+  auto write = [&](Operation *op, StateWindow window,
+                   std::optional<uint64_t> width) {
+    if (emit && width != 0 && schedule::isCanonicalStatePlane(window.plane))
+      writes[op->getParentRegion()].push_back({op, window, width});
+  };
+  auto result = module.walk([&](Operation *op) -> WalkResult {
+    if (auto address = dyn_cast<LLVM::AddressOfOp>(op)) {
+      auto plane = schedule::getStatePlaneOfGlobal(address.getGlobalName());
+      if (!plane || !schedule::isCanonicalStatePlane(*plane))
+        return WalkResult::advance();
+      // Only the runtime plan and its read-only promotion index retain a
+      // raw base. All executable accesses must still be typed.
+      auto global = op->getParentOfType<LLVM::GlobalOp>();
+      if (!global || !global.getConstant() ||
+          (global.getSymName() != aotSchedulePlanName &&
+           global.getSymName() != "__talos_eval_promotion_slices_v1"))
+        return untracked(op, "cannot track a raw state plane address");
+    } else if (auto store = dyn_cast<schedule::NativeStateStoreOp>(op)) {
+      if (auto vector = dyn_cast<VectorType>(store.getValue().getType());
+          vector && vector.isScalable())
+        return untracked(op, "cannot track a scalable state plane store");
+      write(op, {store.getPlane(), store.getDynamicOffset(),
+                 store.getStaticOffset()},
+            storedBytes(store.getValue().getType()));
+    } else if (isa<schedule::NativeStateAddressOp,
+                   schedule::NativeStateWindowAddressOp>(op)) {
+      StateWindow window = *getStateWindow(op->getResult(0));
+      if (!schedule::isCanonicalStatePlane(window.plane))
+        return WalkResult::advance();
+      for (OpOperand &use : op->getResult(0).getUses()) {
+        Operation *user = use.getOwner();
+        if (isa<LLVM::ICmpOp>(user))
+          continue;
+        if (auto call = dyn_cast<LLVM::CallOp>(user);
+            call && acceptsStatePlane(call, use.getOperandNumber()))
+          continue;
+        if (!isa<LLVM::MemcpyOp, LLVM::MemmoveOp, LLVM::MemsetOp,
+                 LLVM::MemcpyInlineOp, LLVM::MemsetInlineOp>(user))
+          return untracked(
+              user, "cannot track writes through this state plane address");
+        if (use.getOperandNumber() != 0)
+          continue;
+        if (auto copy = dyn_cast<LLVM::MemcpyInlineOp>(user))
+          write(user, window, copy.getLen().getLimitedValue());
+        else if (auto fill = dyn_cast<LLVM::MemsetInlineOp>(user))
+          write(user, window, fill.getLen().getLimitedValue());
+        else
+          write(user, window, constantField(user->getOperand(2)));
+      }
+    }
+    return WalkResult::advance();
+  });
+  if (result.wasInterrupted()) {
+    if (strict)
+      return failure();
+    useWholeImports(module, marks);
+    return success();
+  }
+  for (auto &[region, group] : writes)
+    markWrites(*region, group, bytes);
+  return success();
 }
 
 class FootprintVerifier {
@@ -589,8 +1031,10 @@ LogicalResult FootprintVerifier::run() {
 
 } // namespace
 
-LogicalResult verifyNativeWriteFootprints(ModuleOp module) {
-  return FootprintVerifier(module).run();
+LogicalResult verifyNativeWriteFootprints(ModuleOp module, bool emitMarks) {
+  if (failed(FootprintVerifier(module).run()))
+    return failure();
+  return checkMarkedWrites(module, emitMarks);
 }
 
 namespace {

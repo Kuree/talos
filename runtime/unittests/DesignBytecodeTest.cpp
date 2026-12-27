@@ -18479,6 +18479,45 @@ TEST_P(BoundaryDepositTest, SplitWatchTakesOwnershipBeforeFirstRead) {
   EXPECT_EQ(changes, std::vector<int>({7}));
 }
 
+TEST_P(BoundaryDepositTest, PartialReadLeavesStoreMarksForNestedImport) {
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 1, 1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_aot_prepare_vpi_mutation_unlocked(context), TALOS_RT_OK);
+  uint8_t marks[2]{};
+  talos_rt_v1_native_state_bind_marks(context, marks, sizeof(marks));
+  ASSERT_TRUE(context->nativeRangeSync);
+  auto &sync = *context->nativeRangeSync;
+  sync.checkImports();
+  ASSERT_TRUE(importGeneratedPlanesUnlocked(context));
+  ASSERT_EQ(sync.statistics().wholeImports, 1u);
+  {
+    NativeWriterScope coordinator(context, NativeWriter::Open);
+    value = {5, 1};
+    marks[1] = 1;
+    context->stateValue[0] = 2;
+    markNativeDirtyRootUnlocked(context, 2, false);
+    refreshCleanStateRangeUnlocked(context, plan.state_value,
+                                   plan.state_unknown, 0, 3);
+    EXPECT_EQ(context->stateValue[0], 7u);
+    EXPECT_EQ(context->stateValue[1], 0u);
+    EXPECT_EQ(marks[1], 1);
+    ASSERT_TRUE(importGeneratedPlanesUnlocked(context));
+    EXPECT_EQ(value[0], 7u);
+    EXPECT_EQ(context->stateValue[1], 1u);
+    EXPECT_EQ(marks[1], 0);
+    value[1] = 0;
+    marks[1] = 1;
+    ASSERT_TRUE(importGeneratedPlanesUnlocked(context));
+    EXPECT_EQ(context->stateValue[1], 0u);
+  }
+  ASSERT_TRUE(importGeneratedPlanesUnlocked(context));
+  EXPECT_EQ(sync.statistics().rangedImports, 3u);
+  EXPECT_EQ(sync.statistics().rangedWords, 4u);
+  talos_rt_aot_observation_demand_changed_unlocked(context, true);
+  ASSERT_TRUE(importGeneratedPlanesUnlocked(context));
+  EXPECT_EQ(sync.statistics().wholeImports, 2u);
+}
+
 TEST_P(BoundaryDepositTest, SplitReadProtectsDirtyBitsAndSuspendedWriter) {
   ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 1, 1),
             TALOS_RT_OK);

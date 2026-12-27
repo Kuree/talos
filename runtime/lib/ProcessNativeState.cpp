@@ -802,13 +802,52 @@ addNativeRangeSyncFootprintsUnlocked(talos_rt_context *context,
   sync.nbaCommit = sync.addFootprint(words);
 }
 
+// Build the whole tracker aside. A failed allocation leaves no partial
+// proof, and an existing tracker's address stays valid for writer scopes.
+template <typename Configure>
+static void installRangeSync(talos_rt_context *context, uint64_t bits,
+                             Configure configure) noexcept {
+  TALOS_RT_TRY {
+    NativeRangeSync next(bits);
+    configure(next);
+    if (context->wakeupCheck || std::getenv("TALOS_RT_CHECK_IMPORTS"))
+      next.checkImports();
+    if (!context->nativeRangeSync)
+      context->nativeRangeSync = std::make_unique<NativeRangeSync>();
+    context->nativeRangeSync->adopt(std::move(next));
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    if (context->nativeRangeSync)
+      context->nativeRangeSync->disable();
+  }
+}
+
+extern "C" void talos_rt_v1_native_state_bind_marks(talos_rt_context *context,
+                                                    uint8_t *marks,
+                                                    uint64_t bytes) {
+  if (!context)
+    return;
+  ContextMutexLock lock(context);
+  const auto *plan = context->nativeSchedulePlan;
+  if (!plan || context->stateValue.shared() || context->nativeScheduleRunActive ||
+      (plan->flags & TALOS_RT_NATIVE_SCHEDULE_WHOLE_IMPORTS))
+    return;
+  installRangeSync(context, plan->state_bit_count, [&](NativeRangeSync &sync) {
+    sync.bindMarks(marks, bytes);
+  });
+}
+
 void installNativeRangeSyncUnlocked(
     talos_rt_context *context,
     const talos_rt_native_schedule_plan *plan) noexcept {
   // Nothing counts the generated writers before a VPI application can run
   // (talos_rt_vpi_applications_may_run_unlocked), so no footprint is needed.
-  if (!context->vpiApplicationsMayRun)
+  if (!context->vpiApplicationsMayRun ||
+      (plan && (plan->flags & TALOS_RT_NATIVE_SCHEDULE_WHOLE_IMPORTS))) {
+    if (context->nativeRangeSync)
+      context->nativeRangeSync->disable();
     return;
+  }
   const talos_rt_static_actor_root *rows = plan ? plan->actor_roots : nullptr;
   uint64_t rowCount = rows ? plan->actor_root_count : 0;
   // Without scope records the rows are no complete write footprints. The
@@ -821,20 +860,9 @@ void installNativeRangeSyncUnlocked(
       context->nativeRangeSync->disable();
     return;
   }
-  // The footprints are built aside and adopted whole. Without them, every
-  // import copies the whole planes: running out of memory here costs time,
-  // not correctness, and leaves no partial table behind.
-  TALOS_RT_TRY {
-    NativeRangeSync next(plan->state_bit_count);
-    addNativeRangeSyncFootprintsUnlocked(context, plan, next);
-    if (!context->nativeRangeSync)
-      context->nativeRangeSync = std::make_unique<NativeRangeSync>();
-    context->nativeRangeSync->adopt(std::move(next));
-  }
-  TALOS_RT_CATCH(const std::bad_alloc &) {
-    if (context->nativeRangeSync)
-      context->nativeRangeSync->disable();
-  }
+  installRangeSync(context, plan->state_bit_count, [&](NativeRangeSync &sync) {
+    addNativeRangeSyncFootprintsUnlocked(context, plan, sync);
+  });
 }
 
 void talos_rt_vpi_applications_may_run_unlocked(
@@ -842,6 +870,8 @@ void talos_rt_vpi_applications_may_run_unlocked(
   if (!context || context->vpiApplicationsMayRun)
     return;
   context->vpiApplicationsMayRun = true;
+  if (context->nativeRangeSync && context->nativeRangeSync->tracksStores())
+    return;
   // The writers so far went uncounted: its first import copies everything
   // (NativeRangeSync::configure). One still running would stay uncounted
   // after its bracket began, so while the generated schedule runs, the range
@@ -939,6 +969,7 @@ bool exportNativeStatePlanesUnlocked(const talos_rt_context *context,
   if (NativeRangeSync *sync = context->nativeRangeSync.get();
       sync && context->nativeSchedulePlan &&
       value == context->nativeSchedulePlan->state_value &&
+      unknown == context->nativeSchedulePlan->state_unknown &&
       bitCount == sync->bitCount())
     sync->synchronized();
   size_t byteCount = static_cast<size_t>((bitCount + 7) / 8);

@@ -351,7 +351,10 @@ inline constexpr llvm::StringLiteral staticStateBoundsName =
 /// Fails when a generated owner with a complete footprint in the static
 /// actor-root table stores state-plane bytes of a root it does not declare
 /// written (NativeWriteFootprints.cpp). Runs while plane accesses are typed.
-mlir::LogicalResult verifyNativeWriteFootprints(mlir::ModuleOp module);
+/// For an image with store marks, checks every writer and optionally emits
+/// its marks at that same access, immediately before lowering to LLVM.
+mlir::LogicalResult verifyNativeWriteFootprints(mlir::ModuleOp module,
+                                                bool emitMarks = false);
 
 // The NBA barriers and their two-state variants. A caller names the variant
 // it needs; the variants are declared at their first call and defined from

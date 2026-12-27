@@ -4013,6 +4013,9 @@ talos_rt_status talos_rt_v1_vpi_frame_unwind(talos_rt_context *context,
 // So in every time step they take place in the order in which they were
 // executed (4.6(b), 10.4.2). Only with WATCHABLE_NBAS.
 #define TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS UINT32_C(4194304)
+// A generated address can escape the write inventory. Every import of a
+// separate image copies both planes, including after VPI starts (4.6).
+#define TALOS_RT_NATIVE_SCHEDULE_WHOLE_IMPORTS UINT32_C(8388608)
 
 typedef struct talos_rt_aot_deopt_actor {
   uint32_t slot;
@@ -5624,6 +5627,11 @@ uint32_t talos_rt_v1_native_state_refresh_unknown_summary(
 void talos_rt_v1_native_state_mark_unknown(talos_rt_context *context,
                                            uint64_t bit_offset,
                                            uint64_t bit_width);
+
+// The generated schedule marks every write to either state plane. The
+// storage belongs to the installed image and lives as long as its planes.
+void talos_rt_v1_native_state_bind_marks(talos_rt_context *context,
+                                         uint8_t *marks, uint64_t bytes);
 
 // Share generated storage before any static roots/processes are registered.
 // Both planes must be 8-byte aligned, contain ceil(bit_count/64) limbs, and

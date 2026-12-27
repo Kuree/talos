@@ -131,6 +131,7 @@ inline constexpr llvm::StringLiteral evalStepFourStateFallbackName =
 /// not the runtime, decides whether an NBA barrier is pending.
 inline constexpr llvm::StringLiteral evalDynamicNBAPendingName =
     "__talos_eval_nba_dynamic_pending_v1";
+inline constexpr llvm::StringLiteral stateMarksName = "__talos_state_marks";
 /// One bit per guarded static root, set while the per-root addressing guard
 /// may deny it (talos_rt_v1_native_state_bind_slow_roots). A guarded access
 /// calls the guard only when its root's bit is set.

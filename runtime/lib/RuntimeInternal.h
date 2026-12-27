@@ -4329,13 +4329,8 @@ struct talos_rt_context {
   std::unique_ptr<NativeOwnerRevocationState> nativeOwnerRevocation;
   // Range sync (NativeRangeSync.h). After the members the runtime's hot paths
   // address, so that they keep their offsets.
-  // The words of the generated planes the canonical planes may be stale in
-  // while they are apart; present for plans whose actor roots carry
-  // complete write footprints (scope records), once a VPI application can
-  // run while the simulation runs (talos_rt_vpi_applications_may_run_unlocked).
-  // It is the switch the generated writers' brackets read
-  // (NativeWriterScope.h): until it exists no writer is counted, and an import
-  // while the planes are apart copies everything.
+  // A split image tracks physical stores, or (for VPI) writer footprints.
+  // With neither, an import copies both whole planes.
   std::unique_ptr<NativeRangeSync> nativeRangeSync;
   bool vpiApplicationsMayRun = false;
   // Set while the generated schedule runs (talos_rt_v1_scheduler_run_aot),

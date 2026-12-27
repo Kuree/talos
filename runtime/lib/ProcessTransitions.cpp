@@ -5154,6 +5154,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_events_create_at(
     if (status != TALOS_RT_OK)
       return status;
     uint64_t offset = bitOffsets[index];
+    markNativeRangeBitsUnlocked(context, offset, 64);
     if (offset % 8 == 0) {
       std::memcpy(value + offset / 8, &event, sizeof(event));
       continue;

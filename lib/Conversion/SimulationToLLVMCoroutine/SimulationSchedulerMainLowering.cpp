@@ -9,12 +9,14 @@
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/SAIF/SAIFDialect.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
 #include "talos/Runtime/StableHandle.h"
+#include "talos/Runtime/StateMarks.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -1456,6 +1458,42 @@ LogicalResult makeSchedulerMain(ModuleOp module,
         builder, location, TypeRange{},
         getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
         ValueRange{runtimeContext, installStatus});
+    // Only a separate publication image needs store marks (IEEE 1800-2023
+    // 4.6, 9.4.2). Forwarded inputs share at plan installation. A later
+    // VPI split of a shared image uses the verified writer footprints.
+    auto inputs =
+        schedule::get<schedule::Field::EvalAssertionObservers>(module);
+    // Estimate eight 16-byte loads and eight stores per block. Even one
+    // marked run takes a few dozen operations each to check writers, find
+    // and clear marks, clip the copy and retire ranges. Allow about 200
+    // operations plus the copy of a few blocks, or 16 blocks across planes.
+    constexpr uint64_t smallImage = 16 * runtime::StateMarks::block;
+    uint64_t planeBytes = (stateLayout.bitCount + 7) / 8;
+    unsigned planes = native::has<native::TwoState>(module) ? 1 : 2;
+    if (hasExecution && requiresNativeStateSync && !sharedNativeState &&
+        !(directEval && inputs && inputs.getValue()) &&
+        planeBytes * planes > smallImage) {
+      uint64_t bytes = runtime::StateMarks::size(planeBytes + sizeof(uint64_t));
+      auto i8 = builder.getI8Type();
+      LLVM::GlobalOp marks;
+      {
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToStart(module.getBody());
+        marks = LLVM::GlobalOp::create(
+            builder, location, LLVM::LLVMArrayType::get(i8, bytes), false,
+            LLVM::Linkage::Internal, stateMarksName,
+            DenseElementsAttr::get(
+                RankedTensorType::get({static_cast<int64_t>(bytes)}, i8),
+                APInt(8, 0)),
+            8);
+      }
+      auto bind = declareNativeRuntime(
+          module, NativeRuntimeEntry::NativeStateBindMarks);
+      Value address = LLVM::AddressOfOp::create(builder, location, marks);
+      Value size = llvmConstant(builder, location, i64, bytes);
+      LLVM::CallOp::create(builder, location, bind,
+                           ValueRange{runtimeContext, address, size});
+    }
     // A write-capable eval plan binds its owner revocation table before any
     // VPI routine runs (IEEE 1800-2023 36.10.2, lrm-2023.txt:65187-65210), so
     // the first intervention already transfers exactly its owners.

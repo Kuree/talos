@@ -1,6 +1,7 @@
 //===- NativeRangeSyncTest.cpp - Ranged canonical imports -----------------===//
 
 #include "../lib/NativeRangeSync.h"
+#include "talos/Runtime/StateMarks.h"
 #include "gtest/gtest.h"
 
 #include <cstdlib>
@@ -355,6 +356,108 @@ TEST(NativeRangeSync, OverflowCopiesWholePlanesForOneImport) {
   planes.write(0, 0x01);
   EXPECT_EQ(planes.import(sync), 1u);
   EXPECT_TRUE(planes.stale().empty());
+}
+
+TEST(NativeRangeSync, StoreMarksCrossLevelsAndClipTheLastWord) {
+  using talos::runtime::StateMarks;
+  // Cross the 128-byte, 16 KiB and 2 MiB boundaries. The last group of
+  // each level is short. An unaligned window reaches into the guard word.
+  constexpr uint64_t page = 2 * 1024 * 1024;
+  for (bool two : {false, true}) {
+    Planes planes(page * 8 + 3, two);
+    std::vector<uint8_t> marks(StateMarks::size(page + 1 + 8), 1);
+    NativeRangeSync sync(planes.bits);
+    sync.bindMarks(marks.data(), marks.size());
+    sync.checkImports();
+    EXPECT_EQ(planes.import(sync), planes.words);
+    EXPECT_EQ(planes.import(sync), 0u);
+    for (uint64_t offset : {uint64_t{128}, uint64_t{16384}, page}) {
+      planes.write(offset / 8 - 1, 0x42);
+      planes.write(offset / 8, 0x61);
+      sync.markBits(offset * 8 - 64, offset == page ? 67 : 128);
+      EXPECT_EQ(planes.import(sync), offset == page ? 17u : 32u);
+      EXPECT_TRUE(planes.stale().empty());
+      EXPECT_EQ(planes.import(sync), 0u);
+    }
+    // One contiguous update spanning many groups visits each block once.
+    for (uint64_t word = 16; word < 8192; ++word)
+      planes.write(word, 0x34);
+    sync.markBits(16 * 64, (8192 - 16) * 64);
+    sync.markBits(1024, 8192);
+    EXPECT_EQ(planes.import(sync), 8192u - 16);
+    EXPECT_EQ(marks, std::vector<uint8_t>(marks.size()));
+  }
+}
+
+TEST(NativeRangeSync, WholeImportAndExportClearOnlyTheirOwnImage) {
+  Planes left(4096), right(4096);
+  NativeRangeSync a(left.bits), b(right.bits);
+  uint8_t first[6]{}, second[6]{};
+  a.bindMarks(first, sizeof(first));
+  b.bindMarks(second, sizeof(second));
+  ASSERT_TRUE(a.tracksStores());
+  ASSERT_TRUE(b.tracksStores());
+  left.import(a);
+  right.import(b);
+  first[1] = second[1] = 1;
+  a.synchronized();
+  EXPECT_EQ(left.import(a), 0u);
+  right.write(3, 0x73);
+  EXPECT_EQ(right.import(b), 16u);
+  EXPECT_TRUE(right.stale().empty());
+  for (unsigned cause = 0; cause < 3; ++cause) {
+    left.write(55, 0x14);
+    first[3] = 1;
+    if (!cause)
+      first[0] = 1;
+    else if (cause == 1)
+      a.invalidate();
+    else
+      a.markBits(UINT64_MAX - 1, 9);
+    EXPECT_EQ(left.import(a), left.words);
+    EXPECT_TRUE(left.stale().empty());
+    EXPECT_EQ(left.import(a), 0u);
+  }
+  a.bindMarks(first, sizeof(first) - 1);
+  EXPECT_EQ(a.bitCount(), 0u);
+}
+
+TEST(NativeRangeSync, RootGrowsAnotherLevelForALargeImage) {
+  using talos::runtime::StateMarks;
+  // Mark the last byte across a 256 MiB boundary without allocating the
+  // planes. Every level, including the two-entry root, has a short tail.
+  constexpr uint64_t bytes = (uint64_t{256} << 20) + 1;
+  std::vector<uint8_t> marks(StateMarks::size(bytes + 8));
+  NativeRangeSync sync(bytes * 8);
+  sync.bindMarks(marks.data(), marks.size());
+  sync.synchronized();
+  sync.markBits(bytes * 8 - 1, 1);
+  EXPECT_EQ(marks[0], 0);
+  for (auto level = StateMarks::leaves(bytes + 8);; level = level.next()) {
+    EXPECT_EQ(marks[level.offset + level.count - 1], 1);
+    if (level.root()) {
+      EXPECT_EQ(level.count, 2u);
+      break;
+    }
+  }
+}
+
+TEST(NativeRangeSync, CheckFindsAnUnmarkedStoreInEitherPlane) {
+  Planes planes(2049);
+  uint8_t marks[4]{};
+  NativeRangeSync sync(planes.bits);
+  sync.bindMarks(marks, sizeof(marks));
+  sync.checkImports();
+  planes.import(sync);
+  planes.nativeValue[128] ^= 3;
+  EXPECT_DEATH_IF_SUPPORTED(planes.import(sync), "value plane at byte 128");
+  marks[2] = 1;
+  EXPECT_EQ(planes.import(sync), 16u);
+  planes.nativeUnknown[256] ^= 1;
+  EXPECT_DEATH_IF_SUPPORTED(planes.import(sync), "unknown plane at byte 256");
+  // The final byte's seven padding bits are outside the layout.
+  planes.nativeUnknown[256] ^= 0xff;
+  EXPECT_EQ(planes.import(sync), 0u);
 }
 
 TEST(NativeRangeSync, InvalidationAndSynchronization) {
