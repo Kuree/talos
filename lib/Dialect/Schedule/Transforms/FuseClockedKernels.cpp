@@ -20,8 +20,12 @@
 // and their consumers. No later work may change the clock. A possible finish
 // protects roots read by final procedures.
 //
+// Processes that no such kernel runs still share one wait if they wait for the
+// same edges of the same bits and only capture NBAs, which all stay queued
+// (planSharedWaits).
+//
 // Requires one worker and VPI off. Overrides and DPI calls that may access
-// design state disable fusion; transparent DPI calls are permitted.
+// design state disable direct stores; transparent DPI calls are permitted.
 //
 //===----------------------------------------------------------------------===//
 
@@ -57,6 +61,7 @@
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <array>
 #include <functional>
 
 using namespace mlir;
@@ -93,6 +98,8 @@ private:
                           "kernel NBA roots kept on the NBA region"};
   Statistic directSites{this, "direct-sites",
                         "NBA statements replaced by direct stores"};
+  Statistic sharedWaits{this, "shared-waits",
+                        "kernels of processes with one wait and all NBAs"};
   Statistic gatedRoots{this, "gated-roots",
                        "NBA roots stored directly only in one arming state"};
 };
@@ -1032,6 +1039,62 @@ void ClockedKernelFusion::indexRootTypes() {
     netTypes[declaration.getId()] = declaration.getType();
 }
 
+DenseI64ArrayAttr
+ClockedKernelFusion::getWaitEvents(Operation *wait,
+                                   const analysis::HandleFacts &facts) {
+  using Event = std::array<int64_t, 4>;
+  SmallVector<Event> events;
+  auto add = [&](Value watched, sim::EdgeKind edge) {
+    // The facts of a driver name its net. Its own value is only one
+    // contribution to that net, which can have other edges (6.6.1).
+    if (isa<sim::DriverType>(watched.getType()))
+      return false;
+    auto found = facts.find(watched);
+    if (found == facts.end() || !found->second.descriptor ||
+        found->second.formal || found->second.dynamic || !found->second.width ||
+        (edge != sim::EdgeKind::Posedge && edge != sim::EdgeKind::Negedge))
+      return false;
+    std::optional<uint64_t> root = ActivationMemoryAnalysis::getRoot(
+        found->second.resource, *found->second.descriptor);
+    if (!root)
+      return false;
+    events.push_back({static_cast<int64_t>(*root),
+                      static_cast<int64_t>(found->second.low),
+                      static_cast<int64_t>(found->second.width),
+                      static_cast<int64_t>(edge)});
+    return true;
+  };
+  if (auto edgeWait = dyn_cast<sim::SimSuspendEdgeOp>(wait)) {
+    if (!add(edgeWait.getWatched(), edgeWait.getEdge()))
+      return {};
+  } else {
+    auto anyWait = cast<sim::SimSuspendAnyOp>(wait);
+    for (auto [watched, edge] :
+         llvm::zip_equal(anyWait.getWatched(), anyWait.getEdges()))
+      if (!add(watched, static_cast<sim::EdgeKind>(edge)))
+        return {};
+  }
+  llvm::sort(events);
+  events.erase(std::unique(events.begin(), events.end()), events.end());
+  SmallVector<int64_t> flat;
+  for (const Event &event : events)
+    llvm::append_range(flat, event);
+  return DenseI64ArrayAttr::get(design.getContext(), flat);
+}
+
+bool ClockedKernelFusion::onlyCapturesNBAs(const Member &member) {
+  return !member.nbaWrites.empty() && member.writes.empty() &&
+         !member.unresolvedUpdate &&
+         llvm::all_of(member.bodyBlocks, [](Block *block) {
+           return llvm::all_of(*block, [](Operation &op) {
+             return isMemoryEffectFree(&op) ||
+                    isa<sim::SimRefLoadOp, sim::SimNetReadOp,
+                        sim::SimNBAEnqueueOp, sim::SimTerminationRequestedOp,
+                        sim::SimReturnOp>(&op);
+           });
+         });
+}
+
 void ClockedKernelFusion::collectMembers() {
   // Clocked members, grouped by clock class, edge, and time-zero
   // behavior.
@@ -1117,7 +1180,33 @@ void ClockedKernelFusion::collectMembers() {
       continue;
     }
     analysis::HandleFacts facts = provenance->derive(function);
-    if (anyWait) {
+    // Read kernels group their members below (readGroupSizes).
+    if (!readable)
+      member.waitEvents = getWaitEvents(wait, facts);
+    // Whether the clock classes can place the member in a kernel with direct
+    // stores.
+    bool classed = true;
+    // Without that, the member can still share its wait (planSharedWaits).
+    auto onlyShare = [&] {
+      classed = false;
+      member.clockChain.clear();
+      member.inverted = false;
+      member.eventRoots.clear();
+      if (!member.waitEvents)
+        return false;
+      ArrayRef<int64_t> events = member.waitEvents;
+      member.clock = member.origin = events.front();
+      if (events.size() > 4) {
+        member.eventSignature = member.waitEvents;
+        for (size_t index = 0; index != events.size(); index += 4)
+          member.eventRoots.push_back(events[index]);
+      }
+      return true;
+    };
+    if (!storesDirectly) {
+      if (!onlyShare())
+        continue;
+    } else if (anyWait) {
       struct Event {
         uint64_t root, origin;
         sim::EdgeKind edge;
@@ -1150,31 +1239,36 @@ void ClockedKernelFusion::collectMembers() {
       }
       if (!supported || events.empty()) {
         reject("member multi-edge clock");
-        continue;
+        if (!onlyShare())
+          continue;
       }
-      llvm::sort(events, [](const Event &a, const Event &b) {
-        return std::tie(a.origin, a.edge, a.variant) <
-               std::tie(b.origin, b.edge, b.variant);
-      });
-      SmallVector<int64_t> signature;
-      for (const Event &event : events) {
-        signature.push_back(event.origin);
-        signature.push_back(static_cast<unsigned>(event.edge));
-        signature.push_back(event.variant);
+      if (classed) {
+        llvm::sort(events, [](const Event &a, const Event &b) {
+          return std::tie(a.origin, a.edge, a.variant) <
+                 std::tie(b.origin, b.edge, b.variant);
+        });
+        SmallVector<int64_t> signature;
+        for (const Event &event : events) {
+          signature.push_back(event.origin);
+          signature.push_back(static_cast<unsigned>(event.edge));
+          signature.push_back(event.variant);
+        }
+        member.eventSignature =
+            DenseI64ArrayAttr::get(design.getContext(), signature);
+        member.clock = member.origin = events.front().root;
       }
-      member.eventSignature =
-          DenseI64ArrayAttr::get(design.getContext(), signature);
-      member.clock = member.origin = events.front().root;
     } else {
       Type watchedType = edgeWait.getWatched().getType();
       if (auto ref = dyn_cast<sim::RefType>(watchedType)) {
         std::optional<uint64_t> clock =
             wholeStorageRoot(edgeWait.getWatched(), facts);
-        if (!clock || !isClockBit(ref.getElementType())) {
+        if (clock && isClockBit(ref.getElementType())) {
+          member.clock = member.origin = *clock;
+        } else {
           reject("member clock");
-          continue;
+          if (!onlyShare())
+            continue;
         }
-        member.clock = member.origin = *clock;
       } else {
         // An edge event of a copy is an edge event of its source (Table 9-2
         // is symmetric under complement, since `~` maps x and z to x per
@@ -1184,7 +1278,8 @@ void ClockedKernelFusion::collectMembers() {
             member.edge == sim::EdgeKind::Change ||
             !resolveNetClock(edgeWait.getWatched(), facts, member)) {
           reject("member clock");
-          continue;
+          if (!onlyShare())
+            continue;
         }
       }
     }
@@ -1265,23 +1360,21 @@ void ClockedKernelFusion::collectMembers() {
         if (root && *root == member.clock)
           member.clockReads.push_back(operation);
       });
+    bool sharesWait = member.waitEvents && onlyCapturesNBAs(member);
+    if (!classed && !sharesWait)
+      continue;
     resetLayout.observe(member, facts);
     collectPreamble(member);
+    if (sharesWait)
+      waitCandidates.push_back(member);
+    if (!classed)
+      continue;
     if (readable) {
       // Group one actual edge in Active (4.7). Preserve all source NBA
       // captures and commit order (4.6, 10.4.2, 38.36.1). The body may only
       // read operands and enqueue NBAs, so a client cannot reenter halfway
       // through it or distinguish a removed process's local activation.
-      if (member.eventSignature || member.nbaWrites.empty() ||
-          !member.writes.empty() || member.unresolvedUpdate ||
-          llvm::any_of(member.bodyBlocks, [](Block *block) {
-            return llvm::any_of(*block, [](Operation &op) {
-              return !isMemoryEffectFree(&op) &&
-                     !isa<sim::SimRefLoadOp, sim::SimNetReadOp,
-                          sim::SimNBAEnqueueOp, sim::SimTerminationRequestedOp,
-                          sim::SimReturnOp>(&op);
-            });
-          }))
+      if (member.eventSignature || !onlyCapturesNBAs(member))
         continue;
       GroupKey key{member.clock, static_cast<unsigned>(member.edge)};
       // Bound the number of source writers a single subscription can send
@@ -1445,11 +1538,16 @@ void ClockedKernelFusion::collectEdgeBodies() {
   }
 }
 
-void ClockedKernelFusion::reportDiagnostics() {
-  if (report) {
+void ClockedKernelFusion::reportRejections() {
+  if (report)
     for (auto &[reason, total] : rejections)
       llvm::errs() << "talos clocked kernel rejection: " << reason << " = "
                    << total << '\n';
+}
+
+void ClockedKernelFusion::reportDiagnostics() {
+  reportRejections();
+  if (report) {
     // The processes whose observation keeps the most roots on their NBAs.
     DenseMap<int64_t, StringRef> hierarchies;
     for (auto unit : design.getBody().front().getOps<sim::SimCodeUnitDeclOp>())
@@ -1507,8 +1605,11 @@ void ClockedKernelFusion::run() {
           })
           .wasInterrupted())
     return bail("external process control");
-  if (unsupportedDesign)
-    return bail("override or foreign call");
+  if (unsupportedDesign) {
+    bail("override or foreign call");
+    if (readable)
+      return;
+  }
 
   symbols.emplace(design);
   provenance.emplace(design);
@@ -1519,9 +1620,26 @@ void ClockedKernelFusion::run() {
     return bail("no root initializer");
   indexProcesses();
   phases.emplace(design, *provenance);
-  if (!phases->isValid())
-    return bail("phase analysis");
-  collectWriters();
+  if (phases->isValid()) {
+    collectWriters();
+  } else {
+    bail("phase analysis");
+    if (readable)
+      return;
+  }
+  storesDirectly = !unsupportedDesign && phases->isValid();
+  if (!storesDirectly) {
+    collectMembers();
+    planSharedWaits();
+    recordResetLayout();
+    buildKernels();
+    if (hasFailed())
+      return;
+    reportRejections();
+    if (builtKernel)
+      design.removeComputeGraphAttr();
+    return;
+  }
   collectFragmentAccesses();
   formClockClasses();
   indexRootTypes();
@@ -1540,6 +1658,7 @@ void ClockedKernelFusion::run() {
   collectMultiEdgeEvents();
   collectEdgeBodies();
   planKernels();
+  planSharedWaits();
   recordResetLayout();
   buildKernels();
   if (hasFailed())
@@ -1565,6 +1684,7 @@ void TalosSimFuseClockedKernelsPass::runOnOperation() {
   retainedRoots += fusion.retainedRoots;
   directSites += fusion.directSites;
   gatedRoots += fusion.gatedRoots;
+  sharedWaits += fusion.sharedWaits;
 }
 
 } // namespace

@@ -179,6 +179,12 @@ def TalosSimFuseClockedKernelsPass
     member's reset branch are retained; every watched input must be proved
     unchanged after the kernel in its phase. Different watched roots, edge
     polarities or time-zero behavior remain separate controls.
+
+    Processes that no such kernel runs, wait for the same edges of the same
+    bits and only read the design and capture NBAs still become one activation,
+    in the Active region and with every NBA queued (IEEE 1800-2023 4.7,
+    9.4.2.1, 10.4.2). This needs no proof about the rest of the design, so it
+    also holds with force and with DPI calls that access the design.
   }];
   let options = [
     Option<"defer", "defer", "bool", /*default=*/"false",

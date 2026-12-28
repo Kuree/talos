@@ -1268,16 +1268,28 @@ void ClockedKernelFusion::planKernel(
   if (eligibleRoots.empty() && (!readable || members.size() < 2))
     return;
 
-  // The kernel's captures: the union of the members' spawn operands.
-  SmallVector<Value> operands;
-  SmallVector<Type> inputTypes;
-  SmallVector<DictionaryAttr> argumentAttrs;
+  Plan plan;
+  plan.key = key;
+  plan.members = &members;
+  plan.eligibleRoots = std::move(eligibleRoots);
+  plan.openRoots = std::move(openRoots);
+  plan.closedRoots = std::move(closedRoots);
+  plan.deferred = useDeferred;
+  plan.sequence = std::move(sequence);
+  plan.waitMember = waitMember;
+  if (failed(planCaptures(plan))) {
+    reject("incompatible captures");
+    return;
+  }
+  plans.push_back(std::move(plan));
+}
+
+LogicalResult ClockedKernelFusion::planCaptures(Plan &plan) {
   DenseMap<Value, unsigned> operandIndices;
-  sim::SimSpawnOp insertionSpawn = members.front().spawn;
-  bool compatible = true;
-  for (Member &member : members) {
-    if (insertionSpawn->isBeforeInBlock(member.spawn))
-      insertionSpawn = member.spawn;
+  plan.insertionSpawn = plan.members->front().spawn;
+  for (Member &member : *plan.members) {
+    if (plan.insertionSpawn->isBeforeInBlock(member.spawn))
+      plan.insertionSpawn = member.spawn;
     Block &entry = member.function.getBody().front();
     member.fusedArguments.clear();
     for (auto [argument, operand] :
@@ -1285,27 +1297,72 @@ void ClockedKernelFusion::planKernel(
       DictionaryAttr attrs =
           member.function.getArgAttrDict(argument.getArgNumber());
       auto [found, inserted] =
-          operandIndices.try_emplace(operand, operands.size());
+          operandIndices.try_emplace(operand, plan.operands.size());
       if (inserted) {
-        operands.push_back(operand);
-        inputTypes.push_back(argument.getType());
-        argumentAttrs.push_back(attrs);
-      } else if (inputTypes[found->second] != argument.getType() ||
-                 argumentAttrs[found->second] != attrs) {
-        compatible = false;
+        plan.operands.push_back(operand);
+        plan.inputTypes.push_back(argument.getType());
+        plan.argumentAttrs.push_back(attrs);
+      } else if (plan.inputTypes[found->second] != argument.getType() ||
+                 plan.argumentAttrs[found->second] != attrs) {
+        return failure();
       }
       member.fusedArguments.push_back(found->second);
     }
   }
-  if (!compatible) {
-    reject("incompatible captures");
-    return;
+  return success();
+}
+
+// Processes that wait for the same events share one wait and keep every NBA.
+// Running them back to back is one of the orders the standard allows, whatever
+// the rest of the design does (IEEE 1800-2023):
+//   - Each is an always procedure of the Active region with one wait, reached
+//     without an effect, so all of them arm at the start and again after each
+//     activation. Their start has no fixed order with other procedures (4.7).
+//   - The waits watch the same bits for the same edges. An update that makes
+//     one of them occur makes all occur (4.5, 9.4.2), any event of the list
+//     resumes a wait once (9.4.2.1), and a second event before the kernel runs
+//     finds none of them waiting. Copies of a clock do not count as the same
+//     bits: a force (10.6.2) or a foreign write can change one of them alone.
+//   - The resumed processes are Active events, taken in any order (4.4.2.2,
+//     4.7). Between two of them nothing has to run: no member suspends, so an
+//     event that another process makes meanwhile has no fixed place among them.
+//   - A member only reads the design and captures NBAs. The value and the
+//     target are evaluated there (4.9.4, 10.4.2) and the update comes in a
+//     later region (4.4.2.4), so no member sees another one's work and none can
+//     be seen half done. NBAs stay queued in execution order (4.6 b).
+//   - Force, release, procedural assign and DPI code act on the variables and
+//     nets, which every read and every queued update still goes through (10.6).
+//   - Nothing can name a member: no handle of its process exists, it makes
+//     none, and it contains no block, task or thread that disable or process
+//     control could reach (9.6.2, 9.7). It draws no random number, and the
+//     seeds of all other processes are reserved in source order (18.14.1).
+void ClockedKernelFusion::planSharedWaits() {
+  DenseSet<Operation *> planned;
+  for (const Plan &plan : plans)
+    for (const Member &member : *plan.members)
+      planned.insert(member.function);
+  for (Member &member : waitCandidates)
+    if (!planned.contains(member.function))
+      waitGroups[member.waitEvents].push_back(std::move(member));
+  waitCandidates.clear();
+  for (auto &[events, members] : waitGroups) {
+    if (members.size() < 2)
+      continue;
+    // Keep the existing schedule order, also for NBAs to one variable.
+    llvm::stable_sort(members, [](const Member &lhs, const Member &rhs) {
+      return lhs.order < rhs.order;
+    });
+    Plan plan;
+    plan.key = {members.front().clock, 0};
+    plan.members = &members;
+    plan.sequence = llvm::to_vector(llvm::seq<unsigned>(0, members.size()));
+    plan.sharedWait = true;
+    if (failed(planCaptures(plan))) {
+      reject("incompatible captures");
+      continue;
+    }
+    plans.push_back(std::move(plan));
   }
-  plans.push_back({key, &members, std::move(eligibleRoots),
-                   std::move(openRoots), std::move(closedRoots), useDeferred,
-                   std::move(sequence), waitMember, std::move(operands),
-                   std::move(inputTypes), std::move(argumentAttrs),
-                   insertionSpawn});
 }
 
 void ClockedKernelFusion::planKernels() {

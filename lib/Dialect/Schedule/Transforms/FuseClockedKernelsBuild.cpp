@@ -183,8 +183,11 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
     attributes.emplace_back(anchor.getCodeUnitIdAttrName(), codeUnit);
   unsigned symbolCounter = 0;
   SmallString<48> base;
-  ("__talos_clocked_" + Twine(classRoot) + "_" + Twine(plan.key.second))
-      .toVector(base);
+  if (plan.sharedWait)
+    ("__talos_shared_wait_" + Twine(classRoot)).toVector(base);
+  else
+    ("__talos_clocked_" + Twine(classRoot) + "_" + Twine(plan.key.second))
+        .toVector(base);
   SmallString<48> name = SymbolTable::generateSymbolName<48>(
       base,
       [&](StringRef candidate) {
@@ -374,6 +377,13 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
     if (report)
       llvm::errs() << "talos read clocked kernel: " << kernel.getSymName()
                    << " members=" << count << " source NBAs retained\n";
+    return;
+  }
+  if (plan.sharedWait) {
+    ++sharedWaits;
+    if (report)
+      llvm::errs() << "talos shared wait: " << kernel.getSymName()
+                   << " members=" << count << '\n';
     return;
   }
 

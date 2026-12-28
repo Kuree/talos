@@ -99,6 +99,10 @@ struct Member {
   bool opaqueClockRead = false;
   /// The kernel redirects `clockReads` to the clock's source root.
   bool redirectClockReads = false;
+  /// The events of the wait as (root, low bit, width, edge), sorted and without
+  /// duplicates, if each is an edge of fixed bits: two waits with the same list
+  /// occur together, whatever changes those bits. Null otherwise.
+  mlir::DenseI64ArrayAttr waitEvents;
 };
 
 /// A one-bit synchronous control in its known binary states. The branch
@@ -420,11 +424,15 @@ struct FusionCounts {
   uint64_t directSites = 0;
   /// NBA roots stored directly only in one arming state.
   uint64_t gatedRoots = 0;
+  /// Kernels of processes with one common wait that keep every NBA.
+  uint64_t sharedWaits = 0;
 };
 
 /// The work of talos-sim-fuse-clocked-kernels on one design: fuses the
 /// edge-triggered processes of each clock class and edge into clocked kernels
-/// with direct NBA stores. The pass builds one, runs it and reports its counts.
+/// with direct NBA stores, and the remaining ones that wait for the same events
+/// and only capture NBAs into kernels that keep them. The pass builds one, runs
+/// it and reports its counts.
 class ClockedKernelFusion : public FusionCounts {
 public:
   ClockedKernelFusion(sim::SimDesignOp design, bool defer)
@@ -474,6 +482,13 @@ private:
   /// counts the others as rejected by reason.
   void collectMembers();
 
+  /// The events of a member's wait (Member::waitEvents), or null.
+  mlir::DenseI64ArrayAttr getWaitEvents(mlir::Operation *wait,
+                                        const analysis::HandleFacts &facts);
+
+  /// Whether an activation of a member only reads the design and captures NBAs.
+  static bool onlyCapturesNBAs(const Member &member);
+
   /// Builds the observer model of the design as it is and, for a design with an
   /// arming counter, of the state once every armed block is armed; the latter
   /// is then the primary model.
@@ -502,6 +517,10 @@ private:
   /// rejected by reason.
   void planKernels();
 
+  /// Plans one kernel for the processes in waitCandidates, except the members
+  /// of planned kernels, that wait for the same events. It keeps every NBA.
+  void planSharedWaits();
+
   /// Records the reset polarities the members' reset arms suggest (ResetLayout)
   /// when kernels are planned and the design has no VPI read access; a root a
   /// timed always process writes counts as a clock.
@@ -516,6 +535,8 @@ private:
   /// Reports the rejections by reason and the observers that keep the most
   /// roots on their NBAs, if the pass reports its decisions.
   void reportDiagnostics();
+  /// Reports the rejections by reason, if the pass reports its decisions.
+  void reportRejections();
 
   sim::SimDesignOp design;
   /// Whether a kernel may resume in the Inactive region (the pass's option).
@@ -534,6 +555,9 @@ private:
   // code may access the design.
   llvm::StringMap<uint64_t> rejections;
   bool unsupportedDesign = false;
+  /// Whether kernels may store NBAs directly. Where the design has such access
+  /// or no valid phase analysis, processes can only share their waits.
+  bool storesDirectly = true;
   /// Counts a rejected kernel candidate by reason.
   void reject(llvm::StringRef reason);
   /// Reports why the design is skipped, if the pass reports its decisions.
@@ -636,6 +660,10 @@ private:
   // The clocked members by group, the reset layout the kernels record, and the
   // random sources the root initializer reserves.
   llvm::MapVector<GroupKey, std::vector<Member>> groups;
+  // The processes that can share a wait whatever else the design does, and the
+  // groups of those that no other kernel runs, by their events.
+  std::vector<Member> waitCandidates;
+  llvm::MapVector<mlir::Attribute, std::vector<Member>> waitGroups;
   ResetLayout resetLayout;
   llvm::DenseSet<uint64_t> randomSources;
   /// A group's edge relative to its clock class.
@@ -785,8 +813,13 @@ private:
     llvm::SmallVector<mlir::Type> inputTypes;
     llvm::SmallVector<mlir::DictionaryAttr> argumentAttrs;
     sim::SimSpawnOp insertionSpawn;
+    /// The members share a wait and keep every NBA (planSharedWaits).
+    bool sharedWait = false;
   };
   std::vector<Plan> plans;
+  /// Sets a plan's captures, the union of its members' spawn operands, and the
+  /// spawn it replaces. Fails if two members capture a value differently.
+  mlir::LogicalResult planCaptures(Plan &plan);
   /// Plans the kernel of one group and appends it to plans, unless the group
   /// stays unfused (for most reasons counted as a rejection); deferrable holds
   /// the groups large enough to try deferral.

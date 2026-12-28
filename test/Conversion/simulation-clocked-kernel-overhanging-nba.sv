@@ -6,8 +6,8 @@
 // IEEE 1800-2023 4.9.4, 10.4.2, 11.5.1: an NBA destination may overhang
 // its input root, whereas ref.store cannot represent that clipping contract.
 // Deferred fusion retains both overhanging NBAs and turns only their sibling
-// captures into stores. Immediate mode retains all four NBAs in its fused
-// eval body. Cover scalar and multiword roots.
+// captures into stores. Immediate mode retains all four NBAs in the body of
+// the processes' shared wait. Cover scalar and multiword roots.
 // CHECK-LABEL: simulation.func private @{{__talos_clocked_[0-9_]+}}(
 // CHECK: simulation.suspend.edge posedge
 // CHECK: %[[OLD_SMALL:.*]] = simulation.ref.load %{{.*}}
@@ -24,7 +24,7 @@
 // CHECK-NEXT: simulation.nba.enqueue %{{.*}} to %[[WIDE]]
 // CHECK: cf.br
 //
-// IMMEDIATE-LABEL: simulation.func private @{{__talos_fused_[0-9_]+}}.__talos_eval_body_0(
+// IMMEDIATE-LABEL: simulation.func private @{{__talos_shared_wait_[0-9_]+}}.__talos_eval_body_0(
 // IMMEDIATE-NOT: simulation.ref.store
 // IMMEDIATE: %[[SMALL:.*]] = simulation.ref.dyn_extract
 // IMMEDIATE-SAME: !simulation.packed_array<16 : 0 x !simulation.logic<1>>

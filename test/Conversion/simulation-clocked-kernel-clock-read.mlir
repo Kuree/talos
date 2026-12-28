@@ -9,13 +9,13 @@
 // The kernel therefore admits the checker and reads the source `clk` in its
 // place (4.9.1). A member reading another copy of the clock could see a stale
 // value and a member writing the clock changes its own trigger: both stay out.
+// Those two share their wait instead, read what they name and keep their NBAs.
 // REPORT: talos clocked kernel: __talos_clocked_0_258_0 members=2 eligible=1 retained=0 snapshots=0 deferred=0 delayed=0 clock_reads=1
+// REPORT: talos shared wait: __talos_shared_wait_1_0 members=2
 // REPORT: talos clocked kernel rejection: member accesses its clock = 2
 // CHECK-LABEL: simulation.design @clock_read
 // CHECK-NOT: simulation.func private @flop
 // CHECK-NOT: simulation.func private @checker
-// CHECK: simulation.func private @peer_reader
-// CHECK: simulation.func private @clock_writer
 // CHECK-LABEL: simulation.func private @__talos_clocked_0_258_0(
 // CHECK-SAME: %[[CTX:.*]]: !simulation.context {{.*}}, %[[CLK_I:.*]]: !simulation.ref<i1>
 // CHECK: simulation.suspend.edge negedge %[[CLK_I]]
@@ -26,6 +26,20 @@
 // CHECK: simulation.display %[[CTX]] to %{{.*}}(%{{.*}}, %{{.*}}, %[[LEVEL]])
 // CHECK-NOT: simulation.ref.load %[[CLK_I]]
 // CHECK: simulation.ref.store
+// CHECK: cf.br
+// CHECK-LABEL: simulation.func private @__talos_shared_wait_1_0(
+// CHECK-SAME: %[[WAIT:[^:]*]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}
+// CHECK-SAME: %[[CLK:[^:]*]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}
+// CHECK-SAME: %[[CLK_J:[^:]*]]: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}
+// CHECK: simulation.suspend.edge negedge %[[WAIT]]
+// CHECK-NOT: simulation.ref.store
+// CHECK: %[[OWN:.*]] = simulation.ref.load %[[WAIT]]
+// CHECK: simulation.nba.enqueue %[[OWN]] to %[[CLK]]
+// CHECK-NOT: simulation.ref.store
+// CHECK: simulation.ref.load %[[CLK_J]]
+// CHECK-NOT: simulation.ref.store
+// CHECK: simulation.nba.enqueue
+// CHECK-NOT: simulation.ref.store
 // CHECK: cf.br
 !byte = !simulation.logic<8>
 !byteref = !simulation.ref<!byte>

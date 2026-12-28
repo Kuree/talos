@@ -193,8 +193,15 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    // CONTROL-LABEL: simulation.func private @toggle(
+    // The processes share their wait, and both updates stay NBAs.
+    // CONTROL-LABEL: simulation.func private @__talos_shared_wait_0_0(
+    // CONTROL: simulation.suspend.edge posedge
+    // CONTROL-NOT: simulation.ref.store
     // CONTROL: simulation.nba.enqueue
+    // CONTROL-NOT: simulation.ref.store
+    // CONTROL: simulation.nba.enqueue
+    // CONTROL-NOT: simulation.ref.store
+    // CONTROL: cf.br
     simulation.func private @toggle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
@@ -321,8 +328,15 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
       simulation.nba.enqueue %zero to %clk : (!bit, !ref) -> ()
       cf.br ^low
     }
-    // INTERMEDIATE-LABEL: simulation.func private @toggle(
+    // The processes share their wait, and both updates stay NBAs.
+    // INTERMEDIATE-LABEL: simulation.func private @__talos_shared_wait_0_0(
+    // INTERMEDIATE: simulation.suspend.edge posedge
+    // INTERMEDIATE-NOT: simulation.ref.store
     // INTERMEDIATE: simulation.nba.enqueue
+    // INTERMEDIATE-NOT: simulation.ref.store
+    // INTERMEDIATE: simulation.nba.enqueue
+    // INTERMEDIATE-NOT: simulation.ref.store
+    // INTERMEDIATE: cf.br
     simulation.func private @toggle(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 5 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
