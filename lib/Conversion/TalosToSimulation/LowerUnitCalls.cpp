@@ -2545,8 +2545,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
               << "class method ref actuals must be variable references";
           return failure();
         }
-        FailureOr<Value> argument =
-            bindReferenceArgument(*destinationRef, formalType, location);
+        FailureOr<Value> argument = bindReferenceArgument(
+            *destinationRef, formalType, location, reportingCall);
         if (failed(argument)) {
           emitError(location)
               << "class method ref actual type must exactly match the formal "
@@ -3193,8 +3193,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         operands.push_back(*destination);
         continue;
       }
-      FailureOr<Value> argument =
-          bindReferenceArgument(*destination, formalType, location);
+      FailureOr<Value> argument = bindReferenceArgument(
+          *destination, formalType, location, reportingCall);
       if (failed(argument)) {
         emitError(location)
             << "ref actual type must exactly match the formal type";

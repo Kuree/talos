@@ -1707,7 +1707,7 @@ private:
   /// Convert the actual of a ref formal, which the subroutine may read.
   ::mlir::FailureOr<::mlir::Value>
   bindReferenceArgument(::mlir::Value actual, ::mlir::Type formalType,
-                        ::mlir::Location location);
+                        ::mlir::Location location, bool reportingCall = false);
   /// Allocates the nonexistent associative array entry that the actual of a
   /// ref formal names or selects from (IEEE 1800-2023 7.8.7).
   ::mlir::LogicalResult allocateReferencedEntry(::mlir::Value actual,
@@ -1829,7 +1829,8 @@ private:
   void recordCalleePartWrite(::mlir::Value value, bool nonblocking);
   /// Record a read of what `reference` names, for a subroutine that reads it.
   ::mlir::LogicalResult recordReferenceRead(::mlir::Value reference,
-                                            ::mlir::Location location);
+                                            ::mlir::Location location,
+                                            bool reportingCall = false);
   /// A view of bits [offset, offset + width) of a packed declaration whose
   /// packed scalar type is `scalar`, created at the current insertion point.
   ::mlir::Value createReadWindowView(::mlir::Value reference,

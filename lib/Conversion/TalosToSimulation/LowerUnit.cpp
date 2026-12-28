@@ -1531,8 +1531,9 @@ FailureOr<Value> UnitLowering::loadStorage(Value reference, Location location) {
 
 FailureOr<Value> UnitLowering::bindReferenceArgument(Value actual,
                                                      Type formalType,
-                                                     Location location) {
-  if (failed(recordReferenceRead(actual, location)))
+                                                     Location location,
+                                                     bool reportingCall) {
+  if (failed(recordReferenceRead(actual, location, reportingCall)))
     return failure();
   llvm::SaveAndRestore recorded(sensitivityExcluded, true);
   if (failed(allocateReferencedEntry(actual, location)))
@@ -3220,13 +3221,17 @@ void UnitLowering::shareInterfaceMemberWrites(
 }
 
 LogicalResult UnitLowering::recordReferenceRead(Value reference,
-                                                Location location) {
+                                                Location location,
+                                                bool reportingCall) {
   // A reference to an element of a queue, dynamic or associative array is
   // made from that array and from the variable that holds it: a change to
   // either changes what the subroutine reads through the reference (IEEE
   // 1800-2023 9.2.2.2.1, 9.4.2.2). Watch the arrays held within other arrays
   // here; the variable, and the arrays it holds, are watched below as if it
   // were passed itself.
+  // `part` is what the actual selects of the variable, up to an element of an
+  // array that is watched here.
+  Value part = reference;
   while (Operation *definition = reference.getDefiningOp()) {
     Value container, owner;
     if (auto index = dyn_cast<sim::SimReferencePathIndexOp>(definition)) {
@@ -3249,6 +3254,9 @@ LogicalResult UnitLowering::recordReferenceRead(Value reference,
       owner = view.getInput();
     } else if (auto view = dyn_cast<sim::SimArgumentRefFromRefOp>(definition)) {
       owner = view.getInput();
+    } else if (auto view =
+                   dyn_cast<sim::SimArgumentRefFromManagedOp>(definition)) {
+      owner = view.getInput();
     } else {
       break;
     }
@@ -3257,9 +3265,38 @@ LogicalResult UnitLowering::recordReferenceRead(Value reference,
       recordContainerSizeRead(container, location);
     if (!owner)
       break;
+    if (container)
+      part = owner;
     reference = owner;
     if (isa<sim::RefType>(reference.getType()))
       break;
+  }
+  // The caller sees the property behind the alias (IEEE 1800-2023 13.5.2).
+  // In an event or wait the reporting callee watches the containers it
+  // actually loads, including through aggregate selects (9.4.2, 9.4.3).
+  // A process with implicit sensitivity watches those of the selected part
+  // (9.2.2.2.1, 9.4.2.2). The others in the property are unrelated.
+  if (auto type = dyn_cast<sim::ManagedRefType>(reference.getType())) {
+    if (sensitivityExcluded || !observedDependencies)
+      return success();
+    recordManagedRead(reference, location);
+    if (reportingCall || !holdsContainer(getReferenceElementType(part)))
+      return success();
+    // Select from the value of the property: a wait can evaluate that again.
+    Value held = sim::SimManagedLoadOp::create(
+        builder, location, type.getElementType(), reference);
+    for (const ReadSelect &select : getReadSelects(part)) {
+      if (select.input != held.getType() ||
+          !isa<sim::UnpackedStructType, sim::UnpackedArrayType>(select.input))
+        break;
+      if (select.index)
+        held = sim::SimArrayDynExtractOp::create(
+            builder, location, select.result, held, select.index);
+      else
+        held = sim::SimAggregateExtractOp::create(
+            builder, location, select.result, held, select.ordinal);
+    }
+    return recordHeldContainersRead(held, location);
   }
   // A wait watches the captured declaration: a view made to pass a reference
   // need not dominate it.

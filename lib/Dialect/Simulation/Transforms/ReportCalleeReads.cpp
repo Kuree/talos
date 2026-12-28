@@ -385,7 +385,8 @@ private:
                    sim::SimCovergroupTypeQueryOp,
                    sim::SimFunctionalCoverageGetOp>(operation))
         coverageQueries.push_back(operation);
-      else if (isa<sim::SimManagedLoadOp>(operation) ||
+      else if (isa<sim::SimManagedLoadOp, sim::SimArgumentRefFromManagedOp>(
+                   operation) ||
                (readsStoredContainer(operation) &&
                 llvm::any_of(operation->getResultTypes(), isContainer)))
         reads.push_back(operation);
@@ -396,10 +397,12 @@ private:
       return load && load.getReference().getDefiningOp<sim::SimRefAllocOp>();
     });
     for (Operation *read : reads) {
-      // A class property: changing it changes what the load reads.
-      if (auto load = dyn_cast<sim::SimManagedLoadOp>(read)) {
-        builder.setInsertionPoint(load);
-        report(load.getLoc(), load.getReference(),
+      // A ref argument aliases the property (IEEE 1800-2023 13.5.2).
+      // Only the caller still has the managed reference to watch. The
+      // callee reports any containers it loads through the argument.
+      if (isa<sim::SimManagedLoadOp, sim::SimArgumentRefFromManagedOp>(read)) {
+        builder.setInsertionPoint(read);
+        report(read->getLoc(), read->getOperand(0),
                sim::ManagedWatchKind::Field);
       }
       // A container: any change to it may change what the callee reads.
