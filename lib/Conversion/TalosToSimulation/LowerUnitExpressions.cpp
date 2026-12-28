@@ -4756,14 +4756,13 @@ FailureOr<Value> UnitLowering::lowerVariableNetView(Value net, Operation *op,
   Value view = net;
   while (count > 1) {
     uint64_t half = count - count / 2;
-    Type halfType =
-        array
-            ? Type(sim::UnpackedArrayType::get(function.getContext(),
-                                               array.getElementType(), 0,
-                                               static_cast<int64_t>(half) - 1))
-            : getNetViewElementType(
-                  source,
-                  sim::LogicType::get(function.getContext(), half * stride));
+    // A packed view keeps the state domain of the net, including a
+    // two-state net (IEEE 1800-2023 6.11.2, 11.5.1).
+    Type halfType = array ? Type(sim::UnpackedArrayType::get(
+                                function.getContext(), array.getElementType(),
+                                0, static_cast<int64_t>(half) - 1))
+                          : getNetViewElementType(
+                                source, builder.getIntegerType(half * stride));
     // The part of an array keeps the storage layout of its elements.
     FailureOr<Type> encoded =
         analysis::encodeNativeStorageLayout(halfType, function);

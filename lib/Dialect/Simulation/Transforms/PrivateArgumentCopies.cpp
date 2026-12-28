@@ -117,6 +117,18 @@ class TalosSimPrivateArgumentCopiesPass final
           TalosSimPrivateArgumentCopiesPass> {
   void runOnOperation() override {
     auto functions = getOperation().getOps<sim::SimFuncOp>();
+    // Check final assertion tasks before inlining or dead store elimination
+    // can hide a write in a task body (IEEE 1800-2023 16.4, 4.4.2.9).
+    SymbolTableCollection symbols;
+    for (sim::SimFuncOp function : functions)
+      if (function.getHomeRegion() == sim::EventRegion::Postponed &&
+          function.walk([](Operation *op) {
+            return isa<sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp>(op)
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          }).wasInterrupted() &&
+          failed(function.verifySymbolUses(symbols)))
+        return signalPassFailure();
     if (llvm::none_of(functions, [](sim::SimFuncOp function) {
           return sim::has<sim::metadata::StaticArguments>(function);
         }))

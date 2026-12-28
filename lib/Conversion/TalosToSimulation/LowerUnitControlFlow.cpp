@@ -2,6 +2,7 @@
 //===- LowerUnitControlFlow.cpp - Lower loops, blocks, and forks -------===//
 
 #include "LowerUnit.h"
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 
 #include "talos/Dialect/ForeachLoopMetadata.h"
@@ -1033,8 +1034,7 @@ UnitLowering::outlineForkBranch(
     ArrayRef<std::pair<Operation *, Value>> globalFutureCurrentCaptures,
     ArrayRef<std::pair<StringRef, Value>> explicitCaptures,
     SmallVectorImpl<MonitorObservation> *outlinedMonitorObservations,
-    bool *outlinedMonitorObservationComplete,
-    ArrayRef<StringRef> liveReferencePaths) {
+    bool *outlinedMonitorObservationComplete) {
   auto design = designOp;
   if (!design)
     return function.emitError("fork outlining requires a simulation design"),
@@ -1052,25 +1052,58 @@ UnitLowering::outlineForkBranch(
   captures.push_back(processContext);
   argumentAttrs.push_back(captureMetadata(builder, sim::CaptureKind::Context));
 
-  DenseMap<Operation *, unsigned> expressionCaptureArguments;
-  DenseMap<Value, unsigned> expressionValueArguments;
-  DenseMap<Operation *, unsigned> globalFutureCurrentCaptureArguments;
+  // IEEE 1800-2023 16.4: evaluate each input before enqueueing. Send all
+  // packed and real values as one struct so that each spawn needs only one
+  // argument slot for them. Keep references and managed values typed.
+  bool report =
+      deferredReport || sim::has<sim::metadata::DeferredEvaluator>(branch);
+  llvm::MapVector<Operation *, Value> expressions;
   DenseSet<Operation *> expressionCaptureTrees;
+  llvm::SetVector<Value> group;
   for (auto [expression, capture] : expressionCaptures) {
-    if (!expression || !capture || expressionCaptureArguments.count(expression))
+    if (!expression || !capture ||
+        !expressions.try_emplace(expression, capture).second)
       continue;
-    auto [valueArgument, inserted] =
-        expressionValueArguments.try_emplace(capture, inputs.size());
-    expressionCaptureArguments.try_emplace(expression, valueArgument->second);
-    if (inserted) {
-      inputs.push_back(capture.getType());
-      captures.push_back(capture);
-      argumentAttrs.push_back(
-          captureMetadata(builder, sim::CaptureKind::Formal));
-    }
     expression->walk(
         [&](Operation *nested) { expressionCaptureTrees.insert(nested); });
+    if (report && (sim::getPackedWidth(capture.getType()) ||
+                   isa<FloatType>(capture.getType())))
+      group.insert(capture);
   }
+
+  struct CaptureSlot {
+    unsigned argument;
+    std::optional<unsigned> element;
+  };
+  DenseMap<Value, CaptureSlot> slots;
+  for (auto [expression, capture] : expressions) {
+    if (slots.contains(capture))
+      continue;
+    unsigned argument = inputs.size();
+    Value input = capture;
+    if (group.size() > 1 && group.contains(capture)) {
+      SmallVector<Attribute> fields;
+      for (auto [index, value] : llvm::enumerate(group)) {
+        fields.push_back(sim::FieldAttr::get(
+            context, builder.getStringAttr("input" + Twine(index)),
+            value.getType(), static_cast<uint32_t>(index), 0));
+        slots[value] = {argument, index};
+      }
+      FailureOr<Type> type = analysis::encodeNativeStorageLayout(
+          sim::UnpackedStructType::get(context, builder.getArrayAttr(fields)),
+          function);
+      if (failed(type))
+        return failure();
+      input = sim::SimAggregateConstructOp::create(builder, location, *type,
+                                                   group.getArrayRef());
+    } else {
+      slots[capture] = {argument, std::nullopt};
+    }
+    inputs.push_back(input.getType());
+    captures.push_back(input);
+    argumentAttrs.push_back(captureMetadata(builder, sim::CaptureKind::Formal));
+  }
+  DenseMap<Operation *, unsigned> globalFutureCurrentCaptureArguments;
   for (auto [call, capture] : globalFutureCurrentCaptures) {
     if (!call || !capture ||
         !globalFutureCurrentCaptureArguments.try_emplace(call, inputs.size())
@@ -1121,17 +1154,11 @@ UnitLowering::outlineForkBranch(
         sim::UnitArgumentKind::Direct, /*copyOut=*/false, IntegerAttr{},
         /*copyIn=*/true));
   };
-  // A live-reference path reads its captured value and binds its storage
-  // separately for lvalue uses, whichever kind of capture the branch takes.
-  llvm::StringSet<> liveReferences;
-  for (StringRef path : liveReferencePaths)
-    liveReferences.insert(path);
   // The driver of a net has no value to read: the branch reads the net itself
   // (IEEE 1800-2023 6.6) and binds the driver for lvalue uses only.
-  SmallVector<StringRef> separateLvaluePaths(liveReferencePaths.begin(),
-                                             liveReferencePaths.end());
+  SmallVector<StringRef> separateLvaluePaths;
   auto addCapture = [&](StringRef path) {
-    bool byReference = captureReferences && !liveReferences.contains(path);
+    bool byReference = captureReferences;
     Value net = values.lookup(path);
     Value driver = lvalues.lookup(path);
     if (byReference && !capturedPaths.contains(path) && net && driver &&
@@ -1396,7 +1423,9 @@ UnitLowering::outlineForkBranch(
   UnitLowering nested(outlined, loweringInputs, designOp, declaration);
   nested.outlinedLexicalScope = getLexicalScope(branch);
   nested.repeatedUse = codeUnitID != preparedID;
-  for (auto [expression, argument] : expressionCaptureArguments) {
+  nested.deferredReport = report;
+  for (auto [expression, capture] : expressions) {
+    CaptureSlot slot = slots.lookup(capture);
     Operation *cloned = mapping.lookupOrNull(expression);
     if (!cloned) {
       outlined.erase();
@@ -1404,7 +1433,11 @@ UnitLowering::outlineForkBranch(
                  << "outlined expression capture is outside the branch",
              failure();
     }
-    nested.expressionCaptures[cloned] = outlined.getArgument(argument);
+    Value value = outlined.getArgument(slot.argument);
+    if (slot.element)
+      value = sim::SimAggregateExtractOp::create(
+          nested.builder, location, capture.getType(), value, *slot.element);
+    nested.expressionCaptures[cloned] = value;
   }
   for (auto [call, argument] : globalFutureCurrentCaptureArguments) {
     Operation *cloned = mapping.lookupOrNull(call);
@@ -1480,6 +1513,12 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
     expressionCaptures.emplace_back(getChildren(call).front(), descriptor);
     explicitCaptures.emplace_back(fileEpochPath, epoch);
   }
+  // A deferred action has already evaluated the arguments of $strobe
+  // (IEEE 1800-2023 16.4). Forward them to the Postponed process too.
+  if (!this->expressionCaptures.empty())
+    for (Operation *argument : getChildren(call))
+      if (Value value = this->expressionCaptures.lookup(argument))
+        expressionCaptures.emplace_back(argument, value);
   FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> outlined =
       outlineForkBranch(call, node, static_cast<unsigned>(ordinal),
                         sim::EventRegion::Postponed,

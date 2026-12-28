@@ -494,6 +494,14 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   };
 
   Location location = getSemanticLocation(op);
+  // A deferred report owns a separate snapshot of each input (IEEE
+  // 1800-2023 7.7, 13.5.1, 16.4). Its single call can take that copy,
+  // even when the callee modifies the formal.
+  auto inputValue = [&](Operation *actual, Value value) {
+    if (deferredReport && expressionCaptures.lookup(actual) == value)
+      return value;
+    return cloneSequentialValue(value, location);
+  };
   SmallVector<Operation *> children = getChildren(op);
   // IEEE 1800-2023 9.4.2, 9.4.3: an event expression or wait condition
   // reading the messages of a mailbox, the keys of a semaphore or the status
@@ -604,7 +612,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           builder.getDenseI32ArrayAttr(descriptor->traceKinds),
           sim::ContainerKind::DynamicArray, 0);
       sim::SimContainerWriteOp::create(builder, location, array, zero,
-                                       cloneSequentialValue(value, location));
+                                       inputValue(source, value));
       if (auto binding = sim::get<sim::metadata::VpiBoxType>(source))
         sim::SimBoxBindTypeOp::create(builder, location, array, binding);
       return sim::SimBoxPackOp::create(builder, location,
@@ -679,7 +687,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                   : FailureOr<Value>(failure());
       if (failed(value))
         return failure();
-      Value held = cloneSequentialValue(*value, location);
+      Value held = inputValue(children[1], *value);
       Block *retry = addBlock();
       retry->addArgument(mailbox, location);
       retry->addArgument(held.getType(), location);
@@ -2522,7 +2530,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                     formalSigned);
         if (failed(converted))
           return failure();
-        arguments.push_back(cloneSequentialValue(*converted, location));
+        arguments.push_back(inputValue(actual, *converted));
         continue;
       }
 
@@ -3099,7 +3107,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           layout->getElementWidth(), layout->getFourState(), false));
       dpiOpenArrayLayouts.push_back(*layout);
       dpiAggregateLayouts.push_back(builder.getUnitAttr());
-      operands.push_back(cloneSequentialValue(value, location));
+      operands.push_back(inputValue(actual, value));
       if (!isInput)
         copyOuts.push_back({actual,
                             {},
@@ -3163,7 +3171,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
           *argument, formalType, isSignedNode(actual), location, formalSigned);
       if (failed(converted))
         return failure();
-      operands.push_back(cloneSequentialValue(*converted, location));
+      operands.push_back(inputValue(actual, *converted));
       continue;
     }
 

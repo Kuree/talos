@@ -819,27 +819,18 @@ static std::optional<std::string> getConstantText(Value string) {
 FailureOr<UnitLowering::LoweredOutputList>
 UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
                                    bool interpretLiteralsAsFormats,
-                                   std::optional<unsigned> designatedFormat) {
+                                   std::optional<unsigned> designatedFormat,
+                                   ArrayRef<char> initialConversions) {
   LoweredOutputList output;
   output.sourceValues.resize(operations.size());
   Type stringType = sim::StringType::get(function.getContext());
-  auto getStringLiteral = [&](Operation *child) {
-    // A cast is an expression, also one of a literal.
-    Operation *spelling = child;
-    while (isa<semantic::SVConversionExpressionOp>(spelling)) {
-      BoolAttr implicit = spelling->getAttrOfType<BoolAttr>("is_implicit");
-      SmallVector<Operation *> convertedChildren = getChildren(spelling);
-      if (!implicit || !implicit.getValue() || convertedChildren.size() != 1)
-        break;
-      spelling = convertedChildren.front();
-    }
-    return dyn_cast<semantic::SVStringLiteralOp>(spelling);
-  };
   // Track which source operand a statically known format conversion consumes.
   // This lets ordinary/default aggregate output keep its old single pattern
   // string, and lets literal %u or %z build only the representation that can
   // actually be selected. A dynamic format conservatively keeps all three.
-  SmallVector<char> pendingConversions;
+  SmallVector<char> pendingConversions(initialConversions);
+  // Marks an argument whose text a deferred report has already.
+  constexpr char formatted = '-';
   unsigned pendingConversion = 0;
   bool dynamicFormatOwnsRemainder = false;
   // Whether the format is a constant that is no literal: the frontend checks
@@ -853,6 +844,9 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       consumingSpecifier = pendingConversions[pendingConversion++];
     else if (dynamicFormatOwnsRemainder)
       consumingSpecifier = '?';
+    // The string of an earlier argument includes this one.
+    if (consumingSpecifier == formatted)
+      continue;
     bool unconsumed = consumingSpecifier == 0;
     if (isa<semantic::SVEmptyArgumentExpressionOp>(child)) {
       if (isFormat) {
@@ -865,29 +859,55 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
     }
     // A string literal consumed by %p prints in quotes (IEEE 1800-2023
     // 21.2.1.6), so it is rendered below rather than passed as text.
-    if (auto literal = getStringLiteral(child);
+    if (auto literal = getOutputLiteral(child);
         literal && (isFormat || interpretLiteralsAsFormats) &&
         (isFormat || consumingSpecifier != 'p')) {
-      output.items.push_back(sim::SimBytesConstantOp::create(
-          builder, getSemanticLocation(literal), literal.getConstantValue()));
-      output.flags.push_back(isFormat ? TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT
-                                      : 0);
+      StringRef format = literal.getConstantValue();
+      std::string rewritten;
       if (unconsumed) {
         pendingConversions.clear();
         pendingConversion = 0;
-        (void)parseOutputConversions(literal.getConstantValue(),
-                                     pendingConversions);
+        (void)parseOutputConversions(format, pendingConversions);
+        // The report has the text of the fields with %v as one string, which
+        // includes the strengths at evaluation (IEEE 1800-2023 16.4,
+        // 21.2.1.4).
+        if (deferredReport) {
+          size_t copied = 0;
+          for (const StrengthField &field :
+               getStrengthFields(format, operations.size() - index - 1)) {
+            if (!expressionCaptures.contains(
+                    operations[index + 1 + field.operand]))
+              continue;
+            rewritten += format.slice(copied, field.begin);
+            rewritten += "%s";
+            copied = field.end;
+            auto taken = MutableArrayRef(pendingConversions)
+                             .slice(field.operand, field.count);
+            llvm::fill(taken, formatted);
+            taken.front() = 's';
+          }
+          if (copied) {
+            rewritten += format.substr(copied);
+            format = rewritten;
+          }
+        }
       }
+      output.items.push_back(sim::SimBytesConstantOp::create(
+          builder, getSemanticLocation(literal), format));
+      output.flags.push_back(isFormat ? TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT
+                                      : 0);
       continue;
     }
 
     // The operand of %v is lowered once for its value and once for its net.
+    // An input already passed by value (16.4) has no live net to select.
+    bool captured = expressionCaptures.contains(child);
     SmallVector<Operation *> capturedOperands;
     llvm::scope_exit releaseOperands([&] {
       for (Operation *operand : capturedOperands)
         expressionCaptures.erase(operand);
     });
-    if ((consumingSpecifier == 'v' || consumingSpecifier == '?') &&
+    if (!captured && (consumingSpecifier == 'v' || consumingSpecifier == '?') &&
         failed(captureSelectOperands(child, capturedOperands)))
       return failure();
     FailureOr<Value> value = lowerExpression(child);
@@ -954,7 +974,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
     auto findNet = [&](Value scalar) -> FailureOr<Value> {
       if (auto read = (*value).getDefiningOp<sim::SimNetReadOp>())
         return read.getNet();
-      if (consumingSpecifier == 'v' || consumingSpecifier == '?')
+      if (!captured && (consumingSpecifier == 'v' || consumingSpecifier == '?'))
         return lowerStrengthNet(child, scalar);
       return Value{};
     };
@@ -1034,7 +1054,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
                                TALOS_RT_OUTPUT_ITEM_STRING_LITERAL);
         continue;
       }
-      if (getStringLiteral(child)) {
+      if (getOutputLiteral(child)) {
         FailureOr<Value> packed =
             toPackedScalar(rendered, getSemanticLocation(child));
         if (failed(packed))

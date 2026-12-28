@@ -1377,23 +1377,7 @@ void SemanticInventory::run() {
   };
 
   semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
-    bool outputCall =
-        call.getIsSystemCall() &&
-        llvm::StringSwitch<bool>(call.getCalleeName())
-            .Cases({"$strobe",   "$strobeb",   "$strobeo",   "$strobeh",
-                    "$fstrobe",  "$fstrobeb",  "$fstrobeo",  "$fstrobeh",
-                    "$monitor",  "$monitorb",  "$monitoro",  "$monitorh",
-                    "$fmonitor", "$fmonitorb", "$fmonitoro", "$fmonitorh",
-                    "$display",  "$displayb",  "$displayo",  "$displayh",
-                    "$write",    "$writeb",    "$writeo",    "$writeh",
-                    "$fdisplay", "$fdisplayb", "$fdisplayo", "$fdisplayh",
-                    "$fwrite",   "$fwriteb",   "$fwriteo",   "$fwriteh",
-                    "$info",     "$warning",   "$error",     "$fatal",
-                    "$swrite",   "$swriteb",   "$swriteo",   "$swriteh",
-                    "$sformat",  "$sformatf",  "$psprintf"},
-                   true)
-            .Default(false);
-    if (outputCall) {
+    if (isOutputCall(call)) {
       if (!call.getCalleeName().starts_with("$sformat") &&
           call.getCalleeName() != "$psprintf")
         warnAboutParameterFormats(call);

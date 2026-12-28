@@ -858,11 +858,33 @@ captureMetadata(::mlir::OpBuilder &builder, sim::CaptureKind kind,
 /// anything whose width the compiler cannot know.
 ::std::optional<uint64_t> fixedBitStreamWidth(::mlir::Type type);
 
+bool isOutputCall(semantic::SVCallExpressionOp call);
+semantic::SVStringLiteralOp getOutputLiteral(::mlir::Operation *child);
+
+/// Bytes [begin, end) of a format specifier and its letter in lower case.
+struct OutputSpecifier {
+  size_t begin, end;
+  char letter;
+};
+
 /// Appends the conversion letter, in lower case, of each format specifier in
 /// `format` that takes an argument (IEEE 1800-2023 21.2.1.1). Returns false
-/// where `format` has an invalid specifier, which ends the walk.
-bool parseOutputConversions(llvm::StringRef format,
-                            llvm::SmallVectorImpl<char> &result);
+/// where `format` has an invalid specifier, which ends the walk. Optionally
+/// records every specifier, also %m and %l.
+bool parseOutputConversions(
+    llvm::StringRef format, llvm::SmallVectorImpl<char> &result,
+    llvm::SmallVectorImpl<OutputSpecifier> *specifiers = nullptr);
+
+/// Bytes [begin, end) of a format, from one %v to another or the same, that
+/// take `count` operands from the one at `operand` on. No text in them depends
+/// on when or where the format is printed.
+struct StrengthField {
+  size_t begin, end;
+  size_t operand, count;
+};
+/// The longest such parts of `format` when `operands` arguments follow it.
+llvm::SmallVector<StrengthField> getStrengthFields(llvm::StringRef format,
+                                                   size_t operands);
 
 } // namespace talos::simlowering
 

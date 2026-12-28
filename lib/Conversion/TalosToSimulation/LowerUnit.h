@@ -910,7 +910,8 @@ private:
   ::mlir::FailureOr<LoweredOutputList>
   lowerOutputListItems(::mlir::ArrayRef<::mlir::Operation *> operations,
                        bool interpretLiteralsAsFormats,
-                       std::optional<unsigned> designatedFormat = std::nullopt);
+                       std::optional<unsigned> designatedFormat = std::nullopt,
+                       ::mlir::ArrayRef<char> initialConversions = {});
   ::mlir::FailureOr<::mlir::Value>
   lowerEnumFormatName(::mlir::Value receiver, ::mlir::ArrayAttr values,
                       ::mlir::ArrayAttr names, ::mlir::Location location);
@@ -978,6 +979,12 @@ private:
   ::mlir::LogicalResult writeGateOutput(::mlir::Operation *output,
                                         ::mlir::Value value,
                                         std::optional<uint32_t> bank);
+  /// The arguments that a deferred assertion's action passes by value, each
+  /// evaluated now.
+  ::mlir::LogicalResult captureReportArguments(
+      semantic::SVCallExpressionOp call,
+      ::llvm::SmallVectorImpl<std::pair<::mlir::Operation *, ::mlir::Value>>
+          &captures);
   ::mlir::LogicalResult
   lowerImmediateAssertion(semantic::SVImmediateAssertionStatementOp op);
   ::mlir::LogicalResult
@@ -1106,8 +1113,7 @@ private:
           explicitCaptures = {},
       ::mlir::SmallVectorImpl<MonitorObservation> *monitorObservations =
           nullptr,
-      bool *monitorObservationComplete = nullptr,
-      ::mlir::ArrayRef<::llvm::StringRef> liveReferencePaths = {});
+      bool *monitorObservationComplete = nullptr);
   /// Record that `thread` runs the source statement `source`: a branch of a
   /// fork or the action block of an assertion. The declarations in it keep
   /// their lexical owner. Helpers that are outlined for other reasons are no
@@ -1861,6 +1867,8 @@ private:
   /// cloned expression. This is used when an expression's source-region value
   /// must not be recomputed in the callback's later scheduling region.
   ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> expressionCaptures;
+  /// The inputs in expressionCaptures belong to this one deferred report.
+  bool deferredReport = false;
   /// How to evaluate a with clause for one element, once its iterator is bound,
   /// where the ordinary lowering would not do: a constraint keeps an evaluation
   /// error as a value.

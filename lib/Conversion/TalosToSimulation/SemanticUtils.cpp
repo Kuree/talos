@@ -12,6 +12,7 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -4273,7 +4274,39 @@ DictionaryAttr captureMetadata(OpBuilder &builder, sim::CaptureKind kind,
   return builder.getDictionaryAttr(values);
 }
 
-bool parseOutputConversions(StringRef format, SmallVectorImpl<char> &result) {
+bool isOutputCall(semantic::SVCallExpressionOp call) {
+  return call.getIsSystemCall() &&
+         llvm::StringSwitch<bool>(call.getCalleeName())
+             .Cases({"$strobe",   "$strobeb",   "$strobeo",   "$strobeh",
+                     "$fstrobe",  "$fstrobeb",  "$fstrobeo",  "$fstrobeh",
+                     "$monitor",  "$monitorb",  "$monitoro",  "$monitorh",
+                     "$fmonitor", "$fmonitorb", "$fmonitoro", "$fmonitorh",
+                     "$display",  "$displayb",  "$displayo",  "$displayh",
+                     "$write",    "$writeb",    "$writeo",    "$writeh",
+                     "$fdisplay", "$fdisplayb", "$fdisplayo", "$fdisplayh",
+                     "$fwrite",   "$fwriteb",   "$fwriteo",   "$fwriteh",
+                     "$info",     "$warning",   "$error",     "$fatal",
+                     "$swrite",   "$swriteb",   "$swriteo",   "$swriteh",
+                     "$sformat",  "$sformatf",  "$psprintf"},
+                    true)
+             .Default(false);
+}
+
+semantic::SVStringLiteralOp getOutputLiteral(Operation *child) {
+  // A cast is an expression, also one of a literal.
+  Operation *spelling = child;
+  while (isa<semantic::SVConversionExpressionOp>(spelling)) {
+    BoolAttr implicit = spelling->getAttrOfType<BoolAttr>("is_implicit");
+    SmallVector<Operation *> convertedChildren = getChildren(spelling);
+    if (!implicit || !implicit.getValue() || convertedChildren.size() != 1)
+      break;
+    spelling = convertedChildren.front();
+  }
+  return dyn_cast<semantic::SVStringLiteralOp>(spelling);
+}
+
+bool parseOutputConversions(StringRef format, SmallVectorImpl<char> &result,
+                            SmallVectorImpl<OutputSpecifier> *specifiers) {
   auto parseUnsigned = [&](size_t &position) -> bool {
     uint64_t value = 0;
     size_t start = position;
@@ -4293,6 +4326,7 @@ bool parseOutputConversions(StringRef format, SmallVectorImpl<char> &result) {
       ++position;
       continue;
     }
+    size_t begin = position - 1;
     bool left = false;
     bool zero = false;
     while (position < format.size()) {
@@ -4339,8 +4373,50 @@ bool parseOutputConversions(StringRef format, SmallVectorImpl<char> &result) {
       return false;
     if (!nonConsuming)
       result.push_back(spec);
+    if (specifiers)
+      specifiers->push_back({begin, position, spec});
   }
   return true;
+}
+
+SmallVector<StrengthField> getStrengthFields(StringRef format,
+                                             size_t operands) {
+  SmallVector<char> conversions;
+  SmallVector<OutputSpecifier> specifiers;
+  (void)parseOutputConversions(format, conversions, &specifiers);
+  SmallVector<StrengthField> fields;
+  bool open = false;
+  size_t operand = 0;
+  for (const OutputSpecifier &specifier : specifiers) {
+    if (operand == operands)
+      break;
+    switch (specifier.letter) {
+    case 'v':
+      if (open &&
+          format.slice(fields.back().end, specifier.begin).contains('\0'))
+        open = false;
+      if (!open)
+        fields.push_back({specifier.begin, 0, operand, 0});
+      open = true;
+      fields.back().end = specifier.end;
+      fields.back().count = operand + 1 - fields.back().operand;
+      break;
+    case 'm': // The scope (IEEE 1800-2023 21.2.1.5) and the library cell.
+    case 'l':
+      open = false;
+      continue;
+    case 't': // The current $timeformat (20.4.3).
+    case 'c': // Bytes of any value. A string cannot hold a zero (6.16).
+    case 'u':
+    case 'z':
+      open = false;
+      break;
+    default:
+      break;
+    }
+    ++operand;
+  }
+  return fields;
 }
 
 } // namespace talos::simlowering

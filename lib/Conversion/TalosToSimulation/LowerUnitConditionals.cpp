@@ -3,6 +3,7 @@
 
 #include "ContainerElementDescriptor.h"
 #include "LowerUnit.h"
+#include "talos/Runtime/OutputItemFlags.h"
 
 #include "mlir/Analysis/Liveness.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -118,9 +119,209 @@ void UnitLowering::emitAssertionCoverageHit(Operation *op, Location location) {
                                       sim::CoveragePointKind::Assertion));
 }
 
+/// The call that is the action of a deferred assertion, or null.
+static semantic::SVCallExpressionOp getActionCall(Operation *action) {
+  while (action && !isa<semantic::SVCallExpressionOp>(action)) {
+    SmallVector<Operation *> children = getChildren(action);
+    action = children.size() == 1 ? children.front() : nullptr;
+  }
+  return cast_or_null<semantic::SVCallExpressionOp>(action);
+}
+
+/// IEEE 1800-2023 16.4: evaluate each input once, with the assertion.
+/// Only the spelling of a literal proves that it needs no evaluation. An
+/// assignment can return a constant (11.3.6), and even $sformatf of the
+/// current time can depend on a changing $timeformat (20.4.3).
+LogicalResult UnitLowering::captureReportArguments(
+    semantic::SVCallExpressionOp call,
+    SmallVectorImpl<std::pair<Operation *, Value>> &captures) {
+  auto capture = [&](Operation *argument) -> LogicalResult {
+    // Neither an omitted argument nor a scope has a value. Keep literal
+    // formats as literals for display tasks (21.2.1).
+    Operation *spelling = argument;
+    while (isa<semantic::SVConversionExpressionOp>(spelling)) {
+      SmallVector<Operation *> children = getChildren(spelling);
+      if (children.size() != 1)
+        break;
+      spelling = children.front();
+    }
+    if (isa<semantic::SVEmptyArgumentExpressionOp,
+            semantic::SVArbitrarySymbolExpressionOp,
+            semantic::SVDataTypeExpressionOp,
+            semantic::SVTypeReferenceExpressionOp,
+            semantic::SVUnboundedLiteralOp, semantic::SVStringLiteralOp,
+            semantic::SVIntegerLiteralOp, semantic::SVRealLiteralOp,
+            semantic::SVTimeLiteralOp,
+            semantic::SVUnbasedUnsizedIntegerLiteralOp>(spelling))
+      return success();
+    FailureOr<Value> value = lowerExpression(argument);
+    if (failed(value))
+      return failure();
+    // A container is passed by value as a copy (13.5.1).
+    Value copy = cloneSequentialValue(*value, getSemanticLocation(argument));
+    captures.emplace_back(argument, copy);
+    return success();
+  };
+
+  // Keep the variable live, but evaluate the expressions that select it
+  // once. For example, a[i++] still names the same element at maturity.
+  auto captureSelectors = [&](Operation *target) -> LogicalResult {
+    SmallVector<Operation *> selectors;
+    while (isa<semantic::SVElementSelectExpressionOp,
+               semantic::SVMemberAccessExpressionOp>(target)) {
+      SmallVector<Operation *> parts = getChildren(target);
+      if (parts.empty())
+        break;
+      if (parts.size() == 2)
+        selectors.push_back(parts[1]);
+      target = parts.front();
+      std::optional<Type> type = queryNormalizedSemanticType(target);
+      if (type && isHandleType(*type)) {
+        selectors.push_back(target);
+        break;
+      }
+    }
+    for (Operation *selector : llvm::reverse(selectors))
+      if (failed(capture(selector)))
+        return failure();
+    return success();
+  };
+
+  SmallVector<Operation *> children = getChildren(call);
+  ArrayRef<Operation *> arguments = children;
+  auto formals = sim::get<sim::metadata::CalleeFormals>(call);
+  if (!formals) {
+    StringRef name = call.getCalleeName();
+    if (arguments.empty())
+      return success();
+    // With an iterator the clause precedes the receiver. It runs for
+    // each item in the method, after the receiver has been selected
+    // (IEEE 1800-2023 7.12, 16.4).
+    if (call.getHasIteratorExpression())
+      return captureSelectors(arguments.back());
+    if (!name.starts_with("$")) {
+      // String and array methods change their receiver in place. An
+      // object handle is itself an input.
+      Operation *object = arguments.front();
+      std::optional<Type> type = queryNormalizedSemanticType(object);
+      if (failed(type && isHandleType(*type) ? capture(object)
+                                             : captureSelectors(object)))
+        return failure();
+      arguments = arguments.drop_front();
+    }
+    // The frontend rejects output and inout arguments (16.4). Of the
+    // built-ins, mailbox get and peek take a ref (15.4.5, 15.4.7), while
+    // the key count of semaphore get is an input (15.3.3).
+    if (call.getHasOutputArguments())
+      return arguments.empty() ? success()
+                               : captureSelectors(arguments.front());
+    // A monitor follows the variables in its list (21.2.3). A file
+    // descriptor is still passed by value.
+    if (name.starts_with("$monitor") || name == "$showvars")
+      return success();
+    if (name.starts_with("$fmonitor"))
+      return capture(arguments.front());
+    // Only %v needs a live net in addition to the value and its type
+    // (21.2.1.1, 21.2.1.4). Format the text from the first to the last %v of
+    // a literal now, with one call. Leave %t to the action's $timeformat
+    // (20.4.3).
+    bool display = isOutputCall(call);
+    SmallVector<char> conversions;
+    size_t next = 0;
+    StringRef format;
+    SmallVector<StrengthField> fields;
+    ArrayRef<StrengthField> remaining;
+    for (size_t index = 0; index < arguments.size(); ++index) {
+      Operation *argument = arguments[index];
+      if (display && next == conversions.size()) {
+        if (auto literal = getOutputLiteral(argument)) {
+          conversions.clear();
+          next = 0;
+          format = literal.getConstantValue();
+          (void)parseOutputConversions(format, conversions);
+          fields = getStrengthFields(format, arguments.size() - index - 1);
+          remaining = fields;
+          continue;
+        }
+      } else if (next < conversions.size()) {
+        if (!remaining.empty() && next == remaining.front().operand) {
+          const StrengthField &field = remaining.front();
+          ArrayRef<Operation *> operands = arguments.slice(index, field.count);
+          auto items = lowerOutputListItems(
+              operands, /*interpretLiteralsAsFormats=*/true, std::nullopt,
+              ArrayRef(conversions).slice(next, field.count));
+          if (failed(items))
+            return failure();
+          Location location = getSemanticLocation(argument);
+          Value text = sim::SimBytesConstantOp::create(
+              builder, location, format.slice(field.begin, field.end));
+          items->items.insert(items->items.begin(), text);
+          items->flags.insert(items->flags.begin(),
+                              TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT);
+          text = sim::SimStringOutputFormatOp::create(
+              builder, location, sim::StringType::get(function.getContext()),
+              function.getArgument(0), items->items, sim::Radix::Decimal,
+              items->flags, getUnitDisplayScope(),
+              call.getSystemLibraryCellAttr(),
+              sim::get<sim::metadata::DelayScale>(function),
+              designTimePrecisionExponent());
+          for (Operation *operand : operands)
+            captures.emplace_back(operand, text);
+          next += field.count;
+          index += field.count - 1;
+          remaining = remaining.drop_front();
+          continue;
+        }
+        ++next;
+      }
+      if ((index == 1 && (name == "$writememb" || name == "$writememh")) ||
+          (index == 2 &&
+           (name.starts_with("$sync$") || name.starts_with("$async$"))))
+        continue;
+      if (failed(capture(argument)))
+        return failure();
+    }
+    return success();
+  }
+
+  // The lowering of the call reports a malformed inventory.
+  if (formals.size() > arguments.size())
+    return success();
+  Value receiver = thisObject;
+  if (formals.size() < arguments.size()) {
+    Operation *object = arguments.front();
+    std::optional<Type> type = queryNormalizedSemanticType(object);
+    if (type && isa<sim::ClassHandleType, sim::VirtualInterfaceType>(*type)) {
+      if (failed(capture(object)))
+        return failure();
+      if (!captures.empty() && isa<sim::ClassHandleType>(*type))
+        receiver = captures.back().second;
+    }
+    arguments = arguments.take_back(formals.size());
+  }
+  std::optional<ArrayRef<int64_t>> defaulted = call.getDefaultedArguments();
+  for (auto [index, argument] : llvm::enumerate(arguments)) {
+    // The default of a method's argument is an expression of its class.
+    bool usesDefault = sim::has<sim::metadata::ClassInstance>(call) &&
+                       defaulted && index < defaulted->size() &&
+                       (*defaulted)[index] != 0;
+    llvm::SaveAndRestore scope(thisObject, usesDefault ? receiver : thisObject);
+    auto direction = cast<sim::CalleeFormalAttr>(formals[index]).getDirection();
+    if (failed(direction == sim::FormalDirection::In
+                   ? capture(argument)
+                   : captureSelectors(argument)))
+      return failure();
+  }
+  return success();
+}
+
 LogicalResult UnitLowering::lowerImmediateAssertion(
     semantic::SVImmediateAssertionStatementOp op) {
   Location location = getSemanticLocation(op);
+  if (sim::has<sim::metadata::AssertionCoverageReport>(op)) {
+    emitAssertionCoverageHit(op, location);
+    return success();
+  }
   if (sim::has<sim::metadata::DefaultAssertionFailure>(op))
     return emitDefaultAssertionFailure(op, location, "immediate assertion");
   SmallVector<Operation *> children = getChildren(op);
@@ -236,9 +437,18 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
              op.getAssertionKind() == semantic::SVAssertionKind::Assume;
     };
 
-    auto scheduleReport = [&](bool passed) -> LogicalResult {
-      if (!hasReport(passed))
-        return success();
+    auto enqueueReport = [&](bool passed, bool coverageOnly) -> LogicalResult {
+      Operation *selectedAction = nullptr;
+      if (passed && !coverageOnly && op.getHasPassAction())
+        selectedAction = children[1];
+      else if (!passed && op.getHasFailAction())
+        selectedAction = children[1 + op.getHasPassAction()];
+      SmallVector<std::pair<Operation *, Value>> argumentCaptures;
+      if (semantic::SVCallExpressionOp call = getActionCall(selectedAction))
+        if (failed(withoutActionSensitivity([&] {
+              return captureReportArguments(call, argumentCaptures);
+            })))
+          return failure();
       auto enqueue = sim::SimDeferredEnqueueOp::create(
           builder, location, builder.getI64IntegerAttr(siteID));
       if (auto targetID = sim::get<sim::metadata::AssertionControlTargetId>(op))
@@ -256,137 +466,47 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
                                                   *deferredAssertionEpoch);
       }
 
-      llvm::StringMap<Value> previousValues;
-      llvm::StringSet<> newlyBoundValues;
-      llvm::StringMap<Operation *> referencedNodes;
-      llvm::SetVector<StringRef> referencePaths;
-      Operation *selectedAction = nullptr;
-      if (passed && op.getHasPassAction())
-        selectedAction = children[1];
-      else if (!passed && op.getHasFailAction())
-        selectedAction = children[1 + op.getHasPassAction()];
-      if (selectedAction)
-        selectedAction->walk([&](semantic::SVNamedValueExpressionOp named) {
-          for (Operation *ancestor = named; ancestor != selectedAction;
-               ancestor = ancestor->getParentOp()) {
-            auto assignment =
-                dyn_cast_or_null<semantic::SVAssignmentExpressionOp>(
-                    ancestor->getParentOp());
-            if (!assignment)
-              continue;
-            SmallVector<Operation *> operands = getChildren(assignment);
-            Operation *operand = ancestor;
-            while (operand->getParentOp() != assignment)
-              operand = operand->getParentOp();
-            if (!operands.empty() && operands.front() == operand)
-              return;
-            break;
-          }
-          // Input actuals are values in a deferred report. Output/inout/ref
-          // and const ref actuals remain references so the matured action
-          // uses or updates their live values (IEEE 1800-2023 16.4). Prepared
-          // direct calls carry one formal record per argument; conservatively
-          // preserve references for an unresolved output-bearing call.
-          for (Operation *ancestor = named; ancestor != selectedAction;
-               ancestor = ancestor->getParentOp()) {
-            auto call = dyn_cast_or_null<semantic::SVCallExpressionOp>(
-                ancestor->getParentOp());
-            if (!call)
-              continue;
-            auto formals = sim::get<sim::metadata::CalleeFormals>(call);
-            if (!formals) {
-              if (!call.getHasOutputArguments())
-                continue;
-              referencePaths.insert(named.getReferencedPath());
-              return;
-            }
-            SmallVector<Operation *> arguments = getChildren(call);
-            Operation *argument = ancestor;
-            while (argument->getParentOp() != call)
-              argument = argument->getParentOp();
-            auto found = llvm::find(arguments, argument);
-            if (found == arguments.end())
-              return;
-            size_t index = static_cast<size_t>(found - arguments.begin());
-            if (index >= formals.size())
-              return;
-            auto formal = cast<sim::CalleeFormalAttr>(formals[index]);
-            if (formal.getDirection() != sim::FormalDirection::In) {
-              referencePaths.insert(named.getReferencedPath());
-              return;
-            }
-            break;
-          }
-          StringRef path = named.getReferencedPath();
-          if (!path.empty() && !referencedNodes.contains(path))
-            referencedNodes[path] = named;
-        });
-      LogicalResult snapshotted = withoutActionSensitivity([&] {
-        for (const auto &entry : referencedNodes) {
-          StringRef path = entry.getKey();
-          Value old = values.lookup(path);
-          if (old)
-            previousValues[path] = old;
-          else
-            newlyBoundValues.insert(path);
-          FailureOr<Value> snapshot =
-              lowerReferencedValue(entry.getValue(), path, /*lvalue=*/false);
-          if (failed(snapshot))
-            return failure();
-          values[path] = *snapshot;
-        }
-        return success();
-      });
-      if (failed(snapshotted))
-        return failure();
-
-      std::string identity =
-          (Twine(siteIdentity) + (passed ? ".pass" : ".fail")).str();
+      StringRef suffix = coverageOnly ? ".coverage"
+                         : passed     ? ".pass"
+                                      : ".fail";
+      std::string identity = (Twine(siteIdentity) + suffix).str();
       auto previousCodeUnit = sim::get<sim::metadata::ForkCodeUnitId>(op);
       BoolAttr previousDeferred = op.getIsDeferredAttr();
+      if (coverageOnly)
+        sim::mark<sim::metadata::AssertionCoverageReport>(op);
       sim::mark<sim::metadata::DeferredEvaluator>(op);
       sim::set<sim::metadata::DeferredResult>(op, builder.getBoolAttr(passed));
       sim::set<sim::metadata::ForkCodeUnitId>(
           op, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
       op->setAttr("is_deferred", builder.getBoolAttr(false));
-      // A variable read as an input and also passed by reference keeps its
-      // snapshot for reads and binds its live storage for the reference.
+      // Each captured input replaces its whole expression. Remaining
+      // references, even to the same variables, use live storage (16.4).
       sim::EventRegion region = op.getIsFinal() ? sim::EventRegion::Postponed
                                                 : sim::EventRegion::Observed;
       FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
           outlineForkBranch(op, node, passed ? 0 : 1, region,
-                            /*captureReferences=*/false, {}, {}, {}, nullptr,
-                            nullptr, referencePaths.getArrayRef());
+                            /*captureReferences=*/true, argumentCaptures);
       op->setAttr("is_deferred", previousDeferred);
+      if (coverageOnly)
+        sim::remove<sim::metadata::AssertionCoverageReport>(op);
       sim::remove<sim::metadata::DeferredEvaluator>(op);
       sim::remove<sim::metadata::DeferredResult>(op);
       if (previousCodeUnit)
         sim::set<sim::metadata::ForkCodeUnitId>(op, previousCodeUnit);
       else
         sim::remove<sim::metadata::ForkCodeUnitId>(op);
-      for (const auto &entry : newlyBoundValues)
-        values.erase(entry.getKey());
-      for (const auto &entry : previousValues)
-        values[entry.getKey()] = entry.getValue();
       if (failed(callback))
         return failure();
 
       sim::SimFuncOp evaluator = callback->first;
-      Value reportActionEnabled = actionEnabled(passed);
       SmallVector<Type> inputTypes(evaluator.getFunctionType().getInputs());
       size_t originalInputCount = inputTypes.size();
-      if (reportActionEnabled)
-        inputTypes.push_back(builder.getI1Type());
       inputTypes.push_back(builder.getI64Type());
       if (capturedEpoch)
         inputTypes.push_back(builder.getI32Type());
       evaluator.setFunctionType(
           FunctionType::get(function.getContext(), inputTypes, TypeRange{}));
       Block &entry = evaluator.getBody().front();
-      BlockArgument capturedActionEnabled;
-      if (reportActionEnabled)
-        capturedActionEnabled =
-            entry.addArgument(builder.getI1Type(), location);
       BlockArgument reportTicket =
           entry.addArgument(builder.getI64Type(), location);
       BlockArgument reportEpoch;
@@ -403,8 +523,6 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       while (argumentAttrs.size() < inputTypes.size())
         argumentAttrs.push_back(formal);
       evaluator.setArgAttrsAttr(builder.getArrayAttr(argumentAttrs));
-      if (reportActionEnabled)
-        callback->second.push_back(reportActionEnabled);
       callback->second.push_back(ticket);
       if (capturedEpoch)
         callback->second.push_back(capturedEpoch);
@@ -425,9 +543,6 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
         current =
             arith::AndIOp::create(entryBuilder, location, current, unflushed);
       }
-      if (capturedActionEnabled)
-        current = arith::AndIOp::create(entryBuilder, location, current,
-                                        capturedActionEnabled);
       cf::CondBranchOp::create(entryBuilder, location, current, body, stale);
       OpBuilder staleBuilder = OpBuilder::atBlockEnd(stale);
       sim::SimReturnOp::create(staleBuilder, location, ValueRange{});
@@ -439,6 +554,28 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
       sim::SimSpawnOp::create(builder, location, evaluator.getSymNameAttr(),
                               callback->second, ArrayAttr{}, ArrayAttr{});
       return success();
+    };
+
+    auto scheduleReport = [&](bool passed) -> LogicalResult {
+      if (!hasReport(passed))
+        return success();
+      // PassOff suppresses the action and its arguments (20.11). Coverage
+      // still counts a success (40.2.2) if the report matures (16.4.1).
+      if (Value enabled = actionEnabled(passed)) {
+        bool count = passed && cov::get<cov::AssertionPointIndex>(op);
+        Block *report = addBlock();
+        Block *disabled = count ? addBlock() : merge;
+        cf::CondBranchOp::create(builder, location, enabled, report,
+                                 ValueRange{}, disabled, ValueRange{});
+        if (count) {
+          setCurrent(disabled);
+          if (failed(enqueueReport(true, /*coverageOnly=*/true)))
+            return failure();
+          emitBranch(merge);
+        }
+        setCurrent(report);
+      }
+      return enqueueReport(passed, /*coverageOnly=*/false);
     };
 
     setCurrent(pass);
@@ -457,22 +594,7 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
     return success();
   }
 
-  FailureOr<Value> condition;
-  if (auto result = sim::get<sim::metadata::DeferredResult>(op))
-    condition = arith::ConstantOp::create(
-                    builder, location, builder.getBoolAttr(result.getValue()))
-                    .getResult();
-  else {
-    FailureOr<Value> value = lowerExpression(children.front());
-    if (failed(value))
-      return failure();
-    condition = truthValue(*value, location);
-    if (failed(condition))
-      return failure();
-  }
-
-  bool reactiveActions =
-      sim::has<sim::metadata::DeferredEvaluator>(op) && !op.getIsFinal();
+  bool reactiveActions = deferredEvaluator && !op.getIsFinal();
   auto lowerAction = [&](Operation *action, unsigned branch) -> LogicalResult {
     if (!reactiveActions)
       return lowerStatement(action);
@@ -482,24 +604,18 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
         (function.getSymName() + ".$reactive_assert_action." + Twine(node) +
          "." + Twine(branch))
             .str();
-    // A variable the report snapshotted for input actuals but also passes by
-    // reference keeps both bindings in the action process.
-    llvm::SetVector<StringRef> liveReferencePaths;
-    action->walk([&](semantic::SVNamedValueExpressionOp named) {
-      StringRef path = named.getReferencedPath();
-      Value snapshot = values.lookup(path);
-      Value reference = lvalues.lookup(path);
-      if (snapshot && reference && snapshot != reference &&
-          !getReferenceElementType(snapshot))
-        liveReferencePaths.insert(path);
+    // The arguments that the report evaluated.
+    SmallVector<std::pair<Operation *, Value>> evaluatedArguments;
+    action->walk([&](Operation *nested) {
+      if (Value value = expressionCaptures.lookup(nested))
+        evaluatedArguments.push_back({nested, value});
     });
     auto previousCodeUnit = sim::get<sim::metadata::ForkCodeUnitId>(action);
     sim::set<sim::metadata::ForkCodeUnitId>(
         action, builder.getI64IntegerAttr(stableCodeUnitID(identity)));
     FailureOr<std::pair<sim::SimFuncOp, SmallVector<Value>>> callback =
         outlineForkBranch(action, node, branch, sim::EventRegion::Reactive,
-                          /*captureReferences=*/true, {}, {}, {}, nullptr,
-                          nullptr, liveReferencePaths.getArrayRef());
+                          /*captureReferences=*/true, evaluatedArguments);
     if (previousCodeUnit)
       sim::set<sim::metadata::ForkCodeUnitId>(action, previousCodeUnit);
     else
@@ -538,6 +654,24 @@ LogicalResult UnitLowering::lowerImmediateAssertion(
     return success();
   };
 
+  // Only the selected action has captured inputs. Never lower the other
+  // action in this report, even in an unreachable block.
+  if (auto result = sim::get<sim::metadata::DeferredResult>(op)) {
+    if (result.getValue()) {
+      emitAssertionCoverageHit(op, location);
+      return op.getHasPassAction() ? lowerAction(children[1], 0) : success();
+    }
+    if (op.getHasFailAction())
+      return lowerAction(children.back(), 1);
+    return lowerDefaultFailure();
+  }
+
+  FailureOr<Value> value = lowerExpression(children.front());
+  if (failed(value))
+    return failure();
+  FailureOr<Value> condition = truthValue(*value, location);
+  if (failed(condition))
+    return failure();
   Block *passBlock = addBlock();
   Block *failBlock = addBlock();
   Block *mergeBlock = addBlock();

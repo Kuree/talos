@@ -373,7 +373,11 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
     WalkResult readOnly = function.getBody().walk([&](Operation *operation) {
       if (isa<SimFuncOp>(operation))
         return WalkResult::skip();
-      if (isa<SimManagedStoreOp, SimManagedNBAEnqueueOp,
+      // A final deferred assertion may call a task (IEEE 1800-2023 16.4).
+      // Its callees must finish without suspending (4.4.2.9). The root
+      // itself may be a monitor waiting for the next change (21.2.3).
+      if ((function != root && isTypedSuspensionOp(operation)) ||
+          isa<SimManagedStoreOp, SimManagedNBAEnqueueOp,
               SimManagedNBAEnqueueMaskedOp, SimReferencePathNBAEnqueueOp,
               SimArgumentRefStoreOp, SimRefStoreOp, SimRefCopyOp,
               SimContinuousUpdateOp, SimDriverDriveOp, SimDriverDriveInertialOp,
@@ -382,8 +386,7 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
               SimDriverDriveInertialPathStrengthPairOp,
               SimDriverDriveDelayedNetOp, SimDriverDriveChangedOp,
               SimMosDriveDelayedOp, SimNBAEnqueueOp, SimSpawnOp,
-              SimEventTriggerOp, SimSuspendDelayOp, SimTaskCallOp,
-              SimClassVirtualTaskCallOp, SimProcessControlOp,
+              SimEventTriggerOp, SimSuspendDelayOp, SimProcessControlOp,
               SimProcessSetRandomStateOp, SimRandomSetStateOp>(operation)) {
         // talos-sim-private-argument-copies replaces these.
         if (writesStaticArgument(operation))
@@ -392,7 +395,7 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
             "is not permitted in a read-only postponed code unit");
         return WalkResult::interrupt();
       }
-      if (auto call = dyn_cast<SimCallOp>(operation)) {
+      auto checkCall = [&](auto call) {
         auto callee = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
             call, call.getCalleeAttr());
         if (!callee || callee.isExternal()) {
@@ -402,17 +405,9 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
           return WalkResult::interrupt();
         }
         pending.push_back(callee);
-      } else if (auto call = dyn_cast<SimClassDirectCallOp>(operation)) {
-        auto callee = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
-            call, call.getCalleeAttr());
-        if (!callee || callee.isExternal()) {
-          call.emitOpError(
-              "cannot prove method call is read-only in a postponed code "
-              "unit");
-          return WalkResult::interrupt();
-        }
-        pending.push_back(callee);
-      } else if (auto call = dyn_cast<SimClassVirtualCallOp>(operation)) {
+        return WalkResult::advance();
+      };
+      auto checkVirtual = [&](auto call) {
         if (!families) {
           families.emplace();
           if (auto design = root->getParentOfType<SimDesignOp>())
@@ -443,8 +438,20 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
           }
           pending.push_back(callee);
         }
-      } else if (auto call = dyn_cast<SimDPICallOp>(operation);
-                 call && !call.getIsPure()) {
+        return WalkResult::advance();
+      };
+      if (auto call = dyn_cast<SimCallOp>(operation))
+        return checkCall(call);
+      if (auto call = dyn_cast<SimTaskCallOp>(operation))
+        return checkCall(call);
+      if (auto call = dyn_cast<SimClassDirectCallOp>(operation))
+        return checkCall(call);
+      if (auto call = dyn_cast<SimClassVirtualCallOp>(operation))
+        return checkVirtual(call);
+      if (auto call = dyn_cast<SimClassVirtualTaskCallOp>(operation))
+        return checkVirtual(call);
+      if (auto call = dyn_cast<SimDPICallOp>(operation);
+          call && !call.getIsPure()) {
         call.emitOpError(
             "impure DPI calls are not permitted in a read-only postponed code "
             "unit");
