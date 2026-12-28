@@ -7314,6 +7314,23 @@ talos_rt_status runScheduler(talos_rt_context *context,
       (context->nativeSchedulePlan->flags &
        TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC);
   std::vector<std::tuple<uint32_t, uint64_t, uint64_t, size_t>> observedBatch;
+  // A batch only saves time: the general selection runs the same processes in
+  // the same order. A process can end its batch, for example if it starts an
+  // assertion attempt that waits. So the processes that ran in the batches of
+  // this time slot must pay for collecting another one. Otherwise n processes
+  // that each end their batch cost n * n.
+  uint64_t observedBatchTime = UINT64_MAX;
+  size_t observedBatchVisits = 0;
+  auto observedBatchPays = [&] {
+    if (observedBatchTime != context->schedulerTime) {
+      observedBatchTime = context->schedulerTime;
+      observedBatchVisits = 0;
+    }
+    // Short batches are common where few assertions act at an edge. The
+    // constant lets a small number of processes always use batches.
+    return observedBatchVisits <=
+           512 + 4 * context->nativePollCandidates.size();
+  };
   // Generated execution can leave the descriptor candidate index dormant.
   // Rebuild once at this real boundary, then maintain it on publications and
   // returned actions rather than rescanning every actor after every action.
@@ -7595,8 +7612,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
           !context->exactEvents && !context->vpiObservationDemand &&
           !context->saif && !context->coverage &&
           !otherRuntimeSlotWorkPending(context) &&
-          nextDueNBABarrierRegionUnlocked(context) == UINT32_MAX) {
+          nextDueNBABarrierRegionUnlocked(context) == UINT32_MAX &&
+          observedBatchPays()) {
         observedBatch.clear();
+        observedBatchVisits += context->nativePollCandidates.size();
         for (uint64_t token : context->nativePollCandidates) {
           auto found = context->scheduledProcessIndices.find(token);
           if (found == context->scheduledProcessIndices.end() ||
@@ -7668,6 +7687,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 nextDueNBABarrierRegionUnlocked(context) != UINT32_MAX)
               break;
           }
+          observedBatchVisits -= std::min(observedBatchVisits, 4 * done);
           if (done)
             continue;
         }
