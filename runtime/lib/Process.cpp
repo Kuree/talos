@@ -6526,13 +6526,40 @@ static void commitContinuous(talos_rt_context *context,
     context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
 }
 
-static bool commitSharedScalarNBA(talos_rt_context *context,
+static bool commitPackedScalarNBA(talos_rt_context *context,
                                   const ScheduledNBA &update, bool &changed,
                                   bool *held) {
   if (update.packedPlaneBit == UINT64_MAX || !update.inlinePacked ||
       context->overridesActive() || context->powerNBAs ||
-      context->clockOccurrences || context->exactEvents ||
-      !sharesPackedNBAImage(context, update))
+      context->clockOccurrences || context->exactEvents)
+    return false;
+  // Without a plan there are no generated fanout rows. Test subscriptions
+  // at this record's FIFO position: a reader can arm another wait after
+  // capture (IEEE 1800-2023 4.3, 4.6, 10.4.2). With no consumer, only the
+  // state images and the barrier's change flag need the update.
+  if (!context->nativeSchedulePlan) {
+    if (update.continuousUpdate || !context->execution ||
+        context->execution->state_bit_count != update.planeBitCount ||
+        context->stateValue.size() < (update.planeBitCount + 63) / 64 ||
+        context->stateUnknown.size() < (update.planeBitCount + 63) / 64 ||
+        context->signalDiagnosticsEnabled || context->vpiState ||
+        !talos_rt_transition_unconsumed_unlocked(context, update.bitOffset))
+      return false;
+    uint64_t bit = update.packedPlaneBit, width = update.bitWidth;
+    uint64_t value = update.inlineValue, unknown = update.inlineUnknown;
+    changed |= loadPackedBits(context->stateValue, bit, width) != value ||
+               loadPackedBits(context->stateUnknown, bit, width) != unknown;
+    storePackedBits(context->stateValue, bit, width, value);
+    storePackedBits(context->stateUnknown, bit, width, unknown);
+    if (update.valuePlane != context->nativeStateValue)
+      storePackedBytes(update.valuePlane, bit, width, value);
+    if (update.unknownPlane != context->nativeStateUnknown)
+      storePackedBytes(update.unknownPlane, bit, width, unknown);
+    if (!storeNativeScheduleStateUnlocked(context, bit, width, value, unknown))
+      context->schedulerStatus = TALOS_RT_LAYOUT_MISMATCH;
+    return true;
+  }
+  if (!sharesPackedNBAImage(context, update))
     return false;
   // This is one ordinary FIFO record. Compare against CURRENT at its own
   // position in the queue, then deliver its edge before applying any later
@@ -8622,7 +8649,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
         auto applyNative = [&](ScheduledNBA &update, bool *held = nullptr,
                                auto... collect) {
           if constexpr (sizeof...(collect) == 0)
-            if (commitSharedScalarNBA(context, update, changed, held))
+            if (commitPackedScalarNBA(context, update, changed, held))
               return;
           SAIFExecutionScope activity(context, update.saifCause);
           bool powerSnapshot = update.powerGuardHalf() &&

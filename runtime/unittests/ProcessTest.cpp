@@ -7313,6 +7313,61 @@ TEST(Scheduler, AOTCleanSuperstepRequiresACompleteStaticPlan) {
   talos_rt_v1_context_destroy(context);
 }
 
+// IEEE 1800-2023 4.4.2.4, 4.6(b), 10.4.2. Both writes stay in order
+// until the barrier. An unwatched object needs no publication sequence.
+TEST(Scheduler, UnwatchedScalarKeepsItsQueuePosition) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 128;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 60, 8),
+            TALOS_RT_OK);
+  uint64_t handle = talos_rt_v1_native_state_static_handle(1);
+  uint8_t value[16]{}, unknown[16]{};
+  for (uint8_t data : {0x10, 0x81}) {
+    uint8_t x = 2;
+    ASSERT_EQ(talos_rt_v1_scheduler_nba(context, value, unknown, 128, handle, 8,
+                                        0, &data, &x),
+              TALOS_RT_OK);
+  }
+  ASSERT_EQ(context->scheduledNBAs.size(), 2u);
+  EXPECT_EQ(context->scheduledNBAs.front().packedPlaneBit, 60u);
+  EXPECT_EQ(value[7], 0u);
+  EXPECT_EQ(value[8], 0u);
+  uint64_t next = context->nextSchedulerSequence;
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->nextSchedulerSequence, next);
+  EXPECT_TRUE(context->scheduledNBAs.empty());
+  EXPECT_EQ(value[7], 0x10u);
+  EXPECT_EQ(value[8], 8u);
+  EXPECT_EQ(unknown[7], 0x20u);
+  EXPECT_EQ(context->stateValue[0], uint64_t{1} << 60);
+  EXPECT_EQ(context->stateValue[1], 8u);
+  EXPECT_EQ(context->stateUnknown[0] >> 60, 2u);
+
+  // A wait armed after capture still sees the falling edge (9.4.2).
+  uint8_t zero = 0;
+  ASSERT_EQ(talos_rt_v1_scheduler_nba(context, value, unknown, 128, handle, 8,
+                                      0, &zero, &zero),
+            TALOS_RT_OK);
+  struct {
+    talos_rt_wait_record_v1 wait;
+    talos_rt_wait_entry_v1 entry;
+  } record{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, 0, 1, 0, 0},
+           {handle, TALOS_RT_WAIT_EDGE_NEGEDGE, 1}};
+  ScheduledProcess waiter;
+  ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+      context, &record.wait, waiter.signalSubscriptions, waiter.signalLatch, 7,
+      false));
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_TRUE(waiter.signalLatch->triggered);
+  talos_rt_unregister_signal_wait_unlocked(context, waiter.signalSubscriptions,
+                                           7, false);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, OrdinaryScalarCaptureSurvivesReleasingItsLayout) {
   AOTTestState state;
   uint64_t ingress = 0, active = 1, value = 0, unknown = 0;

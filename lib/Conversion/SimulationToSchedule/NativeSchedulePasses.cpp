@@ -2877,6 +2877,17 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       }
     }
   }
+  // With inexact fanout partial Auto falls back to the runtime queue below.
+  // The only part of the static NBA plan that could survive that fallback
+  // is direct access to accumulator roots. If all have it already, there is
+  // no need to analyze even the kernel's startup-only enqueues.
+  if (staticNBA && nativeScheduler == schedule::NativeSchedulerMode::Auto &&
+      !aotEligibility.isFullyEligible() && !staticFanoutPlan.exact &&
+      directStaticState &&
+      llvm::all_of(stateLayout->nbaHandles, [&](uint32_t id) {
+        return stateLayout->directHandles.contains(id);
+      }))
+    staticNBA = false;
   if (staticNBA) {
     FailureOr<NativeStaticNBAPlan> plan =
         buildNativeStaticNBAPlan(module, *stateLayout, staticNBACommits, true);

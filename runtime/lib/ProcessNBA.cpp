@@ -1445,64 +1445,77 @@ static std::optional<talos_rt_status>
 enqueueGenericScalar(talos_rt_context *context, uint8_t *valuePlane,
                      uint8_t *unknownPlane, uint64_t planeBitCount,
                      uint64_t bitOffset, uint64_t bitWidth, Captured captured) {
-  // A plain scalar issued by the locked evaluator still goes onto the single
-  // ordered generic queue. Construct its record at the tail, with its sampled
-  // RHS and the same sequence used by every other event (1800-2023 10.4.2).
-  const auto *plan = context && lockedNativeAOTContext == context &&
-                             activeNativeAOTContext == context
-                         ? context->nativeSchedulePlan
-                         : nullptr;
-  if (plan && !context->nativeScheduleDeoptimized && !context->saif &&
-      !context->powerNBAs && !plan->nba_root_count && bitWidth &&
-      bitWidth <= 64 && valuePlane && valuePlane == plan->state_value &&
-      (!unknownPlane || unknownPlane == plan->state_unknown) &&
-      planeBitCount == plan->state_bit_count) {
+  // All ordinary scalar updates use the same ordered queue when there
+  // are no generated captures to hand over (IEEE 1800-2023 4.6, 10.4.2).
+  // The evaluator already holds the lock. For an ordinary process take
+  // the same locks as schedulerNBA before looking up the static bounds.
+  if (!context || !valuePlane || !bitWidth || bitWidth > 64)
+    return std::nullopt;
+  auto enqueue = [&](const talos_rt_native_schedule_plan *plan)
+      -> std::optional<talos_rt_status> {
+    if (context->saif || context->powerNBAs)
+      return std::nullopt;
+    if (plan) {
+      if (context->nativeScheduleDeoptimized || plan->nba_root_count ||
+          valuePlane != plan->state_value ||
+          (unknownPlane && unknownPlane != plan->state_unknown) ||
+          planeBitCount != plan->state_bit_count)
+        return std::nullopt;
+    } else if (context->wakeupCheck) {
+      return std::nullopt;
+    }
     uint32_t id;
     int64_t offset;
     const auto *state = decodeNativeStatic(bitOffset, id, offset)
                             ? findNativeStaticState(context, id)
                             : nullptr;
-    if (state && offset >= 0 && uint64_t(offset) <= state->bitWidth &&
-        bitWidth <= state->bitWidth - uint64_t(offset) &&
-        state->bitOffset <= planeBitCount &&
-        state->bitWidth <= planeBitCount - state->bitOffset &&
-        context->nextSchedulerSequence) {
-      uint32_t region =
-          talos_rt_commit_region(context->activeHomeRegion == UINT32_MAX
-                                     ? uint32_t(TALOS_RT_REGION_ACTIVE)
-                                     : context->activeHomeRegion);
-      if (region != UINT32_MAX) {
-        TALOS_RT_TRY {
-          auto [value, unknown] = captured();
-          auto &update = context->scheduledNBAs.emplace_back();
-          update.sequence = UpdateOrder::withoutCaptures(context);
-          update.execRegion = region;
-          update.dueTime = context->schedulerTime;
-          update.valuePlane = valuePlane;
-          update.unknownPlane = unknownPlane;
-          update.planeBitCount = planeBitCount;
-          update.bitOffset = bitOffset;
-          update.bitWidth = bitWidth;
-          update.inlinePacked = true;
-          update.packedPlaneBit = state->bitOffset + uint64_t(offset);
-          if (id < context->scalarNBAFanoutMasks.size() &&
-              state == &context->nativeScheduleStaticStateIndex[id])
-            update.packedStaticState = id;
-          update.inlineValue = value;
-          update.inlineUnknown = unknown;
-          context->recordNBAEnqueue();
-          return TALOS_RT_OK;
-        }
-        TALOS_RT_CATCH(const std::bad_alloc &) {
-          talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
-          return TALOS_RT_OUT_OF_MEMORY;
-        }
-        TALOS_RT_CATCH_ALL {
-          talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
-          return TALOS_RT_INVALID_ARGUMENT;
-        }
-      }
-    }
+    if (!state || offset < 0 || uint64_t(offset) > state->bitWidth ||
+        bitWidth > state->bitWidth - uint64_t(offset) ||
+        state->bitOffset > planeBitCount ||
+        state->bitWidth > planeBitCount - state->bitOffset ||
+        !context->nextSchedulerSequence)
+      return std::nullopt;
+    uint32_t region =
+        talos_rt_commit_region(context->activeHomeRegion == UINT32_MAX
+                                   ? uint32_t(TALOS_RT_REGION_ACTIVE)
+                                   : context->activeHomeRegion);
+    if (region == UINT32_MAX)
+      return std::nullopt;
+    auto [value, unknown] = captured();
+    auto &update = context->scheduledNBAs.emplace_back();
+    update.sequence = UpdateOrder::withoutCaptures(context);
+    update.execRegion = region;
+    update.dueTime = context->schedulerTime;
+    update.valuePlane = valuePlane;
+    update.unknownPlane = unknownPlane;
+    update.planeBitCount = planeBitCount;
+    update.bitOffset = bitOffset;
+    update.bitWidth = bitWidth;
+    update.inlinePacked = true;
+    update.packedPlaneBit = state->bitOffset + uint64_t(offset);
+    if (plan && id < context->scalarNBAFanoutMasks.size() &&
+        state == &context->nativeScheduleStaticStateIndex[id])
+      update.packedStaticState = id;
+    update.inlineValue = value;
+    update.inlineUnknown = unknown;
+    context->recordNBAEnqueue();
+    return TALOS_RT_OK;
+  };
+  TALOS_RT_TRY {
+    if (lockedNativeAOTContext == context && activeNativeAOTContext == context)
+      return enqueue(context->nativeSchedulePlan);
+    ContextTransaction transaction(context);
+    ContextMutexLock lock(context);
+    if (!context->nativeSchedulePlan)
+      return enqueue(nullptr);
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) {
+    talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
+    return TALOS_RT_OUT_OF_MEMORY;
+  }
+  TALOS_RT_CATCH_ALL {
+    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
+    return TALOS_RT_INVALID_ARGUMENT;
   }
   return std::nullopt;
 }
