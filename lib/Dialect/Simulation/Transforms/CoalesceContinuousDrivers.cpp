@@ -81,6 +81,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/Support/Allocator.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <functional>
@@ -98,7 +99,7 @@ namespace sim = ::talos::sim;
 
 /// Lanes narrower than this are packed into one word per drive.
 constexpr unsigned kWordBits = 64;
-/// Bound on the operation tree the lane matcher explores per word.
+/// Bound on the operation tree of one word.
 constexpr unsigned kMaximumPlanNodes = 4096;
 
 bool isViewOp(Operation *op) {
@@ -306,8 +307,18 @@ struct Plan {
   APInt bits, unknown;       // constant
   // Bitwise / Reduce
   sim::BinaryKind binary = sim::BinaryKind::And;
-  SmallVector<std::unique_ptr<Plan>> children;
+  /// Lanes that occur several times in the tree share one plan.
+  SmallVector<std::shared_ptr<Plan>> children;
 };
+
+/// Same operation name and attributes. Comparing the inherent attributes in
+/// place avoids building and uniquing a dictionary of them.
+bool sameOperation(Operation *a, Operation *b) {
+  return a->getName() == b->getName() &&
+         a->getRawDictionaryAttrs() == b->getRawDictionaryAttrs() &&
+         a->getName().compareOpProperties(a->getPropertiesStorage(),
+                                          b->getPropertiesStorage());
+}
 
 class LaneVectorizer {
 public:
@@ -321,11 +332,18 @@ public:
   Value vectorize(ArrayRef<Value> lanes, unsigned laneWidth, bool fourState,
                   unsigned scalarCost) {
     nodes = 0;
-    std::unique_ptr<Plan> plan = match(lanes, laneWidth, fourState);
-    if (!plan || nodes > scalarCost)
+    exhausted = false;
+    matched.clear();
+    keys.Reset();
+    std::shared_ptr<Plan> plan = match(lanes, laneWidth, fourState);
+    // The last reused plan can exceed the limit without another check.
+    if (!plan || nodes > std::min(scalarCost, kMaximumPlanNodes))
       return {};
     return emit(*plan, fourState);
   }
+
+  /// Lane sets examined so far, over all words.
+  uint64_t getNumExamined() const { return examined; }
 
 private:
   Type flatType(unsigned width, bool fourState) {
@@ -377,8 +395,7 @@ private:
     if (a == b)
       return true;
     Operation *left = a.getDefiningOp(), *right = b.getDefiningOp();
-    if (!depth || !left || !right || left->getName() != right->getName() ||
-        left->getAttrDictionary() != right->getAttrDictionary() ||
+    if (!depth || !left || !right || !sameOperation(left, right) ||
         left->getNumOperands() != right->getNumOperands() ||
         left->getNumRegions() || right->getNumRegions() ||
         left->getResultTypes() != right->getResultTypes() ||
@@ -628,6 +645,13 @@ private:
     Value condition, onTrue, onFalse;
   };
   std::optional<Conditional> conditional(Value lane) {
+    if (auto known = conditionals.find(lane); known != conditionals.end())
+      return known->second;
+    std::optional<Conditional> result = findConditional(lane);
+    conditionals.try_emplace(lane, result);
+    return result;
+  }
+  std::optional<Conditional> findConditional(Value lane) {
     // Candidate conditions: one-bit four-state reads in the lane.
     SmallVector<Value> candidates;
     SmallVector<std::pair<Value, unsigned>> work{{lane, 0}};
@@ -681,26 +705,50 @@ private:
     return std::nullopt;
   }
 
-  std::unique_ptr<Plan> make(Plan::Kind kind, unsigned width) {
+  std::shared_ptr<Plan> make(Plan::Kind kind, unsigned width) {
     ++nodes;
-    auto plan = std::make_unique<Plan>();
+    auto plan = std::make_shared<Plan>();
     plan->kind = kind;
     plan->width = width;
     return plan;
   }
 
-  std::unique_ptr<Plan> match(ArrayRef<Value> rawLanes, unsigned w,
+  /// The plan of a set of lanes, or null. The search tries both operand orders
+  /// of every commutative operation, and expressions share operands, so it
+  /// reaches one set of lanes on many paths: each set is examined once, which
+  /// keeps the search from doubling with every level of the expression.
+  std::shared_ptr<Plan> match(ArrayRef<Value> rawLanes, unsigned w,
                               bool fourState) {
-    if (nodes > kMaximumPlanNodes)
+    // Too large for one word: give up on these lanes as a whole, without
+    // trying other operand orders. The caller continues with each half.
+    exhausted |= nodes > kMaximumPlanNodes;
+    if (exhausted)
       return nullptr;
     SmallVector<Value> stripped;
     for (Value lane : rawLanes)
       stripped.push_back(stripCasts(lane));
-    ArrayRef<Value> lanes = stripped;
-    unsigned n = lanes.size();
-    for (Value lane : lanes)
+    for (Value lane : stripped)
       if (!laneTypeOK(lane, w, fourState))
         return nullptr;
+    // The lanes' types fix `w`, and `fourState` is that of the word.
+    if (auto known = matched.find(ArrayRef<Value>(stripped));
+        known != matched.end()) {
+      nodes += known->second.nodes;
+      return known->second.plan;
+    }
+    ArrayRef<Value> lanes = ArrayRef<Value>(stripped).copy(keys);
+    ++examined;
+    unsigned before = nodes;
+    std::shared_ptr<Plan> plan = matchLanes(lanes, w, fourState);
+    if (!plan)
+      nodes = before;
+    matched[lanes] = {plan, nodes - before};
+    return plan;
+  }
+
+  std::shared_ptr<Plan> matchLanes(ArrayRef<Value> lanes, unsigned w,
+                                   bool fourState) {
+    unsigned n = lanes.size();
     // Constants.
     {
       SmallVector<APInt> values, unknowns;
@@ -836,14 +884,13 @@ private:
     if (!head)
       return nullptr;
     auto sameName = [&](Operation *op) {
-      return op && op->getName() == head->getName() &&
-             op->getAttrDictionary() == head->getAttrDictionary();
+      return op && sameOperation(op, head);
     };
     for (Value lane : lanes)
       if (!sameName(lane.getDefiningOp()))
         return nullptr;
     // Bitwise operations, operand lanes in place or commuted.
-    auto bitwise = [&](sim::BinaryKind kind) -> std::unique_ptr<Plan> {
+    auto bitwise = [&](sim::BinaryKind kind) -> std::shared_ptr<Plan> {
       for (bool swap : {false, true}) {
         // Lane 0 fixes the orientation (swapped on the second attempt);
         // every other lane is oriented to match lane 0's operand shapes.
@@ -978,14 +1025,14 @@ private:
     if ((plan.kind == Plan::Broadcast || plan.kind == Plan::Extract) &&
         !poisonFree(plan.value))
       return false;
-    return llvm::all_of(plan.children, [](const std::unique_ptr<Plan> &child) {
+    return llvm::all_of(plan.children, [](const std::shared_ptr<Plan> &child) {
       return poisonFreePlan(*child);
     });
   }
 
   /// Lane k reduces the bits b(k, 0..J-1) with `kind`; the word is the
   /// `kind` of the J transposed lane vectors.
-  std::unique_ptr<Plan> reduce(ArrayRef<Value> lanes, sim::BinaryKind kind,
+  std::shared_ptr<Plan> reduce(ArrayRef<Value> lanes, sim::BinaryKind kind,
                                bool fourState,
                                function_ref<Value(Operation *)> gathered) {
     unsigned n = lanes.size();
@@ -1147,7 +1194,19 @@ private:
   Location loc;
   const DenseMap<Value, std::pair<BlockArgument, Slice>> &leaves;
   const DenseMap<BlockArgument, uint64_t> &argumentLows;
+  /// Operations of the plan under construction, counted once per use.
   unsigned nodes = 0;
+  /// The plan under construction exceeded kMaximumPlanNodes.
+  bool exhausted = false;
+  /// Result and size of every set of lanes examined for this word.
+  struct Match {
+    std::shared_ptr<Plan> plan;
+    unsigned nodes = 0;
+  };
+  DenseMap<ArrayRef<Value>, Match> matched;
+  llvm::BumpPtrAllocator keys;
+  DenseMap<Value, std::optional<Conditional>> conditionals;
+  uint64_t examined = 0;
 };
 
 /// Operations that only lane `v` uses, up to `limit`: the scalar code a
@@ -1194,6 +1253,8 @@ private:
   llvm::StringMap<SmallVector<Operation *, 1>> usersOf;
   /// Driver IDs whose declarations were merged away.
   SmallVector<uint64_t> freedDrivers;
+  /// Lane sets the vectorizer examined, for the timing report.
+  uint64_t examinedLaneSets = 0;
 };
 
 std::optional<Member>
@@ -2006,6 +2067,7 @@ void TalosSimCoalesceContinuousDriversPass::merge(
     slices.push_back({m->low, concat(pieces, unsigned(width))});
     i = j;
   }
+  examinedLaneSets += vectorizer.getNumExamined();
   // Every value is computed (and every new read issued) before any drive.
   for (auto &[low, value] : slices)
     driveSlice(low, value);
@@ -2115,6 +2177,7 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
   namedDrivers.clear();
   usersOf.clear();
   freedDrivers.clear();
+  examinedLaneSets = 0;
   bool dumpPorts = false, overrides = false;
   DenseMap<uint64_t, sim::SimNetDeclOp> nets;
   DenseMap<uint64_t, sim::SimStorageDeclOp> storages;
@@ -2367,7 +2430,8 @@ void TalosSimCoalesceContinuousDriversPass::runOnOperation() {
   numRuns += runs;
   if (native::has<native::DebugTiming>(design->getParentOfType<ModuleOp>()))
     llvm::errs() << "talos coalesce-drivers: candidates=" << candidates
-                 << " merged=" << merged << " runs=" << runs << '\n';
+                 << " merged=" << merged << " runs=" << runs
+                 << " lane-sets=" << examinedLaneSets << '\n';
 }
 
 } // namespace
