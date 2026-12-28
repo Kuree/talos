@@ -1,4 +1,4 @@
-// RUN: %talos -O2 --explain-scheduler %s -o %t 2>&1 | FileCheck %s --allow-empty --check-prefix=PLAN
+// RUN: %talos -O2 --explain-scheduler %s -o %t 2>&1 | FileCheck %s --check-prefix=PLAN
 // RUN: %t | FileCheck %s
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t 2>&1 | FileCheck %s --check-prefix=LOOP
 // RUN: %talos --execution-tier=bytecode %s -o %t.bytecode
@@ -11,6 +11,10 @@
 // assigned after `event_` in the first instance and before it in the second.
 // CHECK: first: iff=0 element=0 clocking=0 failed=3
 // CHECK-NEXT: second: iff=4 element=4 clocking=4 failed=4
+// The clock loop stays on. The runtime keeps its own copy of the state here,
+// because the disable iff reads signals that processes assign with <=.
+// PLAN-NOT: fast clock loop
+// PLAN: :[[#@LINE+29]]:7: remark: the runtime keeps a second copy of the design state,{{.*}}: a disable iff reads a signal that may be written here
 // PLAN-NOT: remark:
 // LOOP: aot_fallbacks=0
 module conditions #(parameter bit LEVEL_FIRST = 0, parameter string NAME = "")

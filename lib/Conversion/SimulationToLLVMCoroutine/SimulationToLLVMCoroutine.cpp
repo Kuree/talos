@@ -1953,8 +1953,6 @@ LogicalResult NativePipelineAnalysis::prepareFrameInputs() {
   // Freeze this source-shape proof before any function worker threads state.
   ::talos::detail::walkNativeFunctions<sim::SimFuncOp>(
       module, [&](sim::SimFuncOp function) {
-        if (analysis::isConstantPortInitializer(function))
-          constantPortInitializers.insert(function);
         if (auto copy = analysis::getCaptureCopyProcess(function))
           copyActivations.try_emplace(function, *copy);
         frameResults.insert(
@@ -2027,8 +2025,6 @@ LogicalResult NativePipelineAnalysis::restoreFrames() {
         (*frame)->getReplayInputs(function) != inputs)
       return function.emitError(
           "native frame replay rejected changed canonical ABI inputs");
-    if (analysis::isConstantPortInitializer(function))
-      constantPortInitializers.insert(function);
     if (auto copy = analysis::getCaptureCopyProcess(function))
       copyActivations.try_emplace(function, *copy);
     if (auto table = analyzeTableProcess(function, **frame))

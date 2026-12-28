@@ -129,7 +129,6 @@ struct NativePipelineAnalysis {
   // Actor identity and the canonical frame remain owned by analyses above.
   llvm::DenseMap<mlir::Operation *, analysis::CaptureCopyProcess>
       copyActivations;
-  llvm::DenseSet<mlir::Operation *> constantPortInitializers;
   llvm::DenseMap<mlir::Operation *, NativeTableProcess> tableProcesses;
   // Canonical ABI snapshots for the explicit Schedule transfer kernels. They
   // are implementations, not actors: no spawn, owner or descriptor is created.

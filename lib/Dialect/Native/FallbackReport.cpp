@@ -40,7 +40,8 @@ llvm::raw_ostream *reportStream = nullptr;
 bool isDesignWide(const FallbackRecord &record) {
   return llvm::StringSwitch<bool>(record.kind)
       .Cases({"eval-disabled", "aot-disabled", "fanout-disabled",
-              "clock-loop-disabled", "clock-loop-unshared"},
+              "clock-loop-disabled", "clock-loop-unshared",
+              "state-image-separate"},
              true)
       .Default(false);
 }
@@ -90,6 +91,13 @@ llvm::StringRef describeFallbackReason(llvm::StringRef reason) {
       .Case("unshared-clocking-event",
             "<= writes the clock of a clocking block, for which the clock loop "
             "would have to share its time steps with other processes")
+      .Case("assertion-input-writer",
+            "a disable iff reads a signal that may be written here, not "
+            "provably by an assignment of combinational logic that takes "
+            "effect at once")
+      .Case("assertion-input-unproven",
+            "a disable iff reads a signal whose writes are not all known to be "
+            "assignments of combinational logic that take effect at once")
       .Case("event snapshots require runtime publication boundaries",
             "samples an event expression at every change of its operands")
       .Case("dynamic override ownership requires generic ordering",
@@ -110,6 +118,9 @@ void explain(llvm::raw_ostream &os, const FallbackRecord &record) {
             .Case("clock-loop-disabled", "no fast clock loop: ")
             .Case("clock-loop-unshared",
                   "the fast clock loop stops while other processes wait: ")
+            .Case("state-image-separate",
+                  "the runtime keeps a second copy of the design state, which "
+                  "costs time in every time step: ")
             .Default("no fast clock loop for the whole design: ");
   if (!record.process.empty())
     os << record.process << ": ";
@@ -158,7 +169,8 @@ void reportFallback(ModuleOp module, const FallbackRecord &record) {
     static bool explained = false;
     bool repeats = isConsequence(record) && explained;
     explained |= record.kind != "clock-loop-disabled" &&
-                 record.kind != "clock-loop-unshared";
+                 record.kind != "clock-loop-unshared" &&
+                 record.kind != "state-image-separate";
     if (!repeats && printed->insert(remark).second) {
       llvm::errs() << remark;
       llvm::errs().flush();

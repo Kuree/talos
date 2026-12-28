@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph{vpi=off},talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),prepare-native-schedule-inputs,schedule-plan-native-state,prepare-native-process-frames,schedule-plan-native-actors,schedule-specialize-native-captures,convert-simulation-to-native-schedule)' -o /dev/null 2>&1 | FileCheck %s
-// An inverted load is outside the bit-preserving copy shape.
+// The drive of an inverter publishes the net at once, like that of a copy.
 // CHECK: talos eval runtime-calendar eligibility: island=1 exact=1 observers=1 {{.*}} eligible=1
-// CHECK: talos eval assertion inputs: roots=1 forwarded=0
+// CHECK: talos eval assertion inputs: roots=1 forwarded=1
 
 !ctx = !simulation.context
 !ref = !simulation.ref<i1>

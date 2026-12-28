@@ -1,4 +1,4 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=3 stop-after=materialize' | FileCheck %s
+// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval sim-opt-level=2 stop-after=materialize' | FileCheck %s
 
 // The port's 130-bit always_comb output is copied to `bus` through byte
 // snapshots: a handle-addressed transition of the `_bytes` form. The
@@ -14,7 +14,8 @@
 // passes no unknown snapshots, the null pointer, and its slices' unknown
 // words are 0.
 // The input is SystemVerilog because the whole publication depends on the
-// native fanout plan of a computed event expression.
+// native fanout plan of a computed event expression. Level 3 would fuse the
+// copy with the always_comb, which has the value in registers.
 module wide_port(input logic [129:0] left, right, output logic [129:0] bus);
   always_comb bus = left ^ right;
 endmodule

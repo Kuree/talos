@@ -87,40 +87,177 @@ void markInlineWordImports(sim::SimFuncOp body) {
           call, UnitAttr::get(body.getContext()));
 }
 
-// Each storage input has a known HDL writer, and every writer publishes it
-// in the only store of a copy activation or constant port initialization.
-// For a net, the same guarantee requires one whole-wire contribution updated
-// by an immediate copy or constant drive that also publishes the resolved
-// value (IEEE 1800-2023 6.6.1, 9.4.2, 16.12; lrm-2023.txt:5342,14750,28807).
-bool assertionInputsAreCopies(
-    sim::SimDesignOp design, const DenseSet<uint64_t> &storageInputs,
-    const DenseSet<uint64_t> &netInputs, const NativeStateLayout &layout,
-    const analysis::HandleDataflowAnalysis &provenance,
-    const DenseMap<Operation *, analysis::CaptureCopyProcess> &copies,
-    const DenseSet<Operation *> &constantPorts) {
-  if (storageInputs.empty() && netInputs.empty())
+/// The signals that the disable iff predicates of a design read.
+struct AssertionInputs {
+  DenseSet<uint64_t> storage, nets;
+  /// The only driver of each net in `nets`, by net and by its own identity.
+  DenseMap<uint64_t, const NativeStateLayout::Driver *> netDrivers;
+  DenseSet<uint64_t> drivers;
+
+  bool contains(schedule::ComputeResourceKind resource, uint64_t id) const {
+    return (resource == schedule::ComputeResourceKind::Storage &&
+            storage.contains(id)) ||
+           (resource == schedule::ComputeResourceKind::Net &&
+            nets.contains(id));
+  }
+};
+
+/// Whether `writer` is an activation of combinational logic, which runs in the
+/// Active region from its first statement to its only wait, or the initializer
+/// of static variables, which runs before every procedure (IEEE 1800-2023
+/// 6.8). Fusion joins only the former, whatever process names the kernel.
+bool isCombinationalOrInitializer(sim::SimFuncOp writer) {
+  using Kind = sim::EntryKind;
+  return !writer.isExternal() &&
+         writer.getHomeRegion() == sim::EventRegion::Active &&
+         (schedule::has<schedule::Field::EvalFusionGroup>(writer) ||
+          llvm::is_contained({Kind::RootInitializer, Kind::Continuous,
+                              Kind::PortInput, Kind::PortOutput,
+                              Kind::PortInitialize, Kind::AlwaysComb},
+                             writer.getEntryKind()));
+}
+
+/// Finds an operation of `writer` that may write an input of `inputs` without
+/// publishing it before the next statement, or null.
+///
+/// A blocking store and an immediate drive write the state and then publish
+/// it, before the next operation (IEEE 1800-2023 4.6, 4.9.1, 4.9.3). So at
+/// each publication the state holds just the writes up to that statement,
+/// whatever value they store, however many inputs one activation writes, and
+/// also where a store writes only a slice of its variable: the other bits are
+/// current as well. These do not:
+/// - a nonblocking assignment, also as the store that takes its place, since
+///   the updates of one time step are committed together;
+/// - a drive that leaves the resolution of its net to a later operation, or
+///   that only changes the contribution;
+/// - an operation that writes through a reference in a way unknown here;
+/// - any write of a process that is not `admitted`.
+Operation *
+findLateInputWrite(sim::SimFuncOp writer, const AssertionInputs &inputs,
+                   const analysis::HandleDataflowAnalysis &provenance,
+                   const SymbolTable &symbols, bool admitted,
+                   SmallPtrSetImpl<Operation *> &visited) {
+  if (!visited.insert(writer).second)
+    return nullptr;
+  auto facts = provenance.derive(writer);
+  // An unresolved handle may name any input.
+  auto mayNameInput = [&](Value handle) {
+    if (isa<sim::DriverType>(handle.getType())) {
+      auto driver = analysis::getStaticDriverID(handle);
+      return !inputs.drivers.empty() &&
+             (!driver || inputs.drivers.contains(*driver));
+    }
+    auto fact = facts.find(handle);
+    if (fact == facts.end())
+      return isa<sim::RefType, sim::ArgumentRefType, sim::NetType>(
+          handle.getType());
+    return !fact->second.descriptor ||
+           inputs.contains(fact->second.resource, *fact->second.descriptor);
+  };
+  Operation *late = nullptr;
+  writer.walk([&](Operation *op) {
+    if (op == writer.getOperation() || isMemoryEffectFree(op) ||
+        hasSingleEffect<MemoryEffects::Read>(op) || sim::isSuspensionOp(op) ||
+        isa<sim::SimSpawnOp>(op)) // A new process has its own effects.
+      return WalkResult::advance();
+    // Whether a drive of an input covers its net and resolves it at once.
+    auto drivesAtOnce = [&](Value driver, Value value) {
+      auto target = analysis::getExactStaticDriverTarget(driver);
+      auto width = sim::getPackedWidth(value.getType());
+      return admitted && target && !target->lowBit && width &&
+             llvm::any_of(inputs.netDrivers,
+                          [&](const auto &entry) {
+                            return entry.second->id == target->id &&
+                                   entry.second->width == *width;
+                          }) &&
+             !schedule::has<schedule::Field::DeferNetResolution>(op) &&
+             !sim::has<sim::metadata::UserNetRawDrive>(op);
+    };
+    auto storesAtOnce = [&] {
+      return admitted &&
+             !schedule::has<schedule::Field::EvalNbaEquivalentStore>(op);
+    };
+    bool safe = true;
+    if (auto store = dyn_cast<sim::SimRefStoreOp>(op)) {
+      safe = !mayNameInput(store.getReference()) || storesAtOnce();
+    } else if (auto copy = dyn_cast<sim::SimRefCopyOp>(op)) {
+      safe = !mayNameInput(copy.getDestination()) || storesAtOnce();
+    } else if (auto drive = dyn_cast<sim::SimDriverDriveOp>(op)) {
+      safe = !mayNameInput(drive.getDriver()) ||
+             drivesAtOnce(drive.getDriver(), drive.getValue());
+    } else if (auto drive = dyn_cast<sim::SimDriverDriveChangedOp>(op)) {
+      safe = !mayNameInput(drive.getDriver()) ||
+             drivesAtOnce(drive.getDriver(), drive.getValue());
+    } else if (isa<CallOpInterface, sim::SimTaskCallOp,
+                   sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
+                   sim::SimClassVirtualTaskCallOp>(op) ||
+               analysis::mayRunForeignDesignCode(op)) {
+      // The statements of a called function run in place of the call. The
+      // object of a virtual call selects its function, and foreign code may
+      // call an exported one; neither is known here.
+      StringRef name;
+      if (auto call = dyn_cast<sim::SimCallOp>(op))
+        name = call.getCallee();
+      else if (auto call = dyn_cast<sim::SimClassDirectCallOp>(op))
+        name = call.getCallee();
+      auto callee = name.empty() ? sim::SimFuncOp{}
+                                 : symbols.lookup<sim::SimFuncOp>(name);
+      if (callee && !callee.isExternal()) {
+        late = findLateInputWrite(callee, inputs, provenance, symbols, admitted,
+                                  visited);
+        return late ? WalkResult::interrupt() : WalkResult::advance();
+      }
+      safe = false;
+    } else {
+      safe = !isa<sim::SimPublicationBatchBeginOp>(op) &&
+             llvm::none_of(op->getOperands(), mayNameInput);
+    }
+    if (safe)
+      return WalkResult::advance();
+    late = op;
+    return WalkResult::interrupt();
+  });
+  return late;
+}
+
+/// A process, and the operation in it, that may write an input late.
+struct LateInputWrite {
+  sim::SimFuncOp writer;
+  Operation *op = nullptr;
+};
+
+// Whether the predicates of all disable iff can read the state itself. The
+// runtime evaluates them whenever an input is published (IEEE 1800-2023 9.4.2,
+// 16.12; lrm-2023.txt:14750,28807), so every writer of an input must publish
+// each write before the next one: see findLateInputWrite. A net must also have
+// one contribution that covers it, so that a drive is a write of the resolved
+// value (6.6.1; lrm-2023.txt:5342). Otherwise the runtime keeps an image of
+// its own, which each publication brings up to date in source order.
+// `late` is set where a known process prevents it.
+bool publishesAssertionInputsInOrder(
+    sim::SimDesignOp design, AssertionInputs inputs,
+    const NativeStateLayout &layout,
+    const analysis::HandleDataflowAnalysis &provenance, LateInputWrite &late) {
+  if (inputs.storage.empty() && inputs.nets.empty())
     return false;
-  DenseMap<uint64_t, const NativeStateLayout::Driver *> inputDrivers;
-  if (!netInputs.empty()) {
-    for (uint64_t input : netInputs)
+  if (!inputs.nets.empty()) {
+    for (uint64_t input : inputs.nets)
       if (!layout.isolatedSingleDriverNets.contains(input))
         return false;
-    DenseSet<uint64_t> drivers;
     for (const auto &driver : layout.driverLayouts)
-      if (netInputs.contains(driver.netId)) {
-        inputDrivers.try_emplace(driver.netId, &driver);
-        drivers.insert(driver.id);
+      if (inputs.nets.contains(driver.netId)) {
+        inputs.netDrivers.try_emplace(driver.netId, &driver);
+        inputs.drivers.insert(driver.id);
       }
-    // A delayed contribution and a direct store of a resolved net are no copy
-    // that a predicate can read through. Reject either if it can reach a
-    // predicate input.
+    // A delayed contribution and a direct store of a resolved net are no
+    // immediate drive. Reject either if it can reach a predicate input.
     auto complete = design.walk([&](Operation *op) {
       if (auto write = dyn_cast<sim::SimNetWriteOp>(op)) {
         auto owner = write->getParentOfType<sim::SimFuncOp>();
         if (!owner)
           return WalkResult::interrupt();
         auto fact = provenance.derive(owner).lookup(write.getNet());
-        return fact.descriptor && !netInputs.contains(*fact.descriptor)
+        return fact.descriptor && !inputs.nets.contains(*fact.descriptor)
                    ? WalkResult::advance()
                    : WalkResult::interrupt();
       }
@@ -133,7 +270,7 @@ bool assertionInputsAreCopies(
       for (Value operand : op->getOperands())
         if (isa<sim::DriverType>(operand.getType())) {
           auto id = analysis::getStaticDriverID(operand);
-          if (!id || drivers.contains(*id))
+          if (!id || inputs.drivers.contains(*id))
             return WalkResult::interrupt();
         }
       return WalkResult::advance();
@@ -143,11 +280,14 @@ bool assertionInputsAreCopies(
   }
   SymbolTable symbols(design);
   analysis::FormalEffectResolver formals(design, provenance);
-  DenseSet<uint64_t> forwardedStorage, forwardedNets;
+  DenseSet<uint64_t> writtenStorage, writtenNets;
+  DenseSet<Operation *> proven;
   for (Attribute node : design.getComputeGraphAttr().getNodes()) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
     if (!fragment)
       continue;
+    auto writer =
+        symbols.lookup<sim::SimFuncOp>(fragment.getFunction().getValue());
     for (auto effect :
          fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
       using Kind = schedule::ComputeEffectKind;
@@ -159,37 +299,17 @@ bool assertionInputsAreCopies(
       if (effect.getResource() == Resource::Unknown)
         return false;
       if (effect.getResource() != Resource::Storage &&
-          (netInputs.empty() || effect.getResource() != Resource::Net))
+          (inputs.nets.empty() || effect.getResource() != Resource::Net))
         continue;
-      bool valid = true;
+      bool writes = false, valid = true;
       auto check = [&](uint64_t id, schedule::ComputeEffectAttr actual) {
-        bool storage = actual.getResource() == Resource::Storage &&
-                       storageInputs.contains(id);
-        bool net =
-            actual.getResource() == Resource::Net && netInputs.contains(id);
-        if (!storage && !net)
+        if (!inputs.contains(actual.getResource(), id))
           return;
-        auto writer =
-            symbols.lookup<sim::SimFuncOp>(fragment.getFunction().getValue());
-        if (storage) {
-          valid &= writer &&
-                   (copies.contains(writer) || constantPorts.contains(writer));
-          forwardedStorage.insert(id);
-        } else {
-          const auto *driver = inputDrivers.lookup(id);
-          auto drive = writer ? analysis::getNetCopyDrive(writer)
-                              : sim::SimDriverDriveOp{};
-          auto target =
-              drive ? analysis::getExactStaticDriverTarget(drive.getDriver())
-                    : std::nullopt;
-          valid &= driver && target && target->id == driver->id &&
-                   !target->lowBit && actual.getEffect() == Kind::Drive &&
-                   !actual.getDynamic() && !actual.getDeferred() &&
-                   actual.getLow() == 0 && actual.getWidth() == driver->width &&
-                   !schedule::has<schedule::Field::DeferNetResolution>(drive) &&
-                   !sim::has<sim::metadata::UserNetRawDrive>(drive);
-          forwardedNets.insert(id);
-        }
+        writes = true;
+        bool net = actual.getResource() == Resource::Net;
+        (net ? writtenNets : writtenStorage).insert(id);
+        valid &= !actual.getDeferred() &&
+                 actual.getEffect() == (net ? Kind::Drive : Kind::Write);
       };
       if (effect.getTarget() == Target::Descriptor)
         check(effect.getDescriptor(), effect);
@@ -197,12 +317,25 @@ bool assertionInputsAreCopies(
                !formals.resolve(fragment.getFunction().getAttr(), effect, check,
                                 /*ignorePrivate=*/true))
         return false;
-      if (!valid)
+      if (!writes)
+        continue;
+      if (!writer)
         return false;
+      if (valid && proven.contains(writer))
+        continue;
+      bool admitted = isCombinationalOrInitializer(writer);
+      SmallPtrSet<Operation *, 4> visited;
+      Operation *op = findLateInputWrite(writer, inputs, provenance, symbols,
+                                         admitted, visited);
+      if (op || !valid || !admitted) {
+        late = {writer, op};
+        return false;
+      }
+      proven.insert(writer);
     }
   }
-  return forwardedStorage.size() == storageInputs.size() &&
-         forwardedNets.size() == netInputs.size();
+  return writtenStorage.size() == inputs.storage.size() &&
+         writtenNets.size() == inputs.nets.size();
 }
 
 /// These waits are arbitrated after Active/Inactive/NBA by the runtime. In
@@ -1461,7 +1594,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // the runtime, for the fallback report.
     sim::SimFuncOp unsharedObserver;
     sim::SimSuspendDelayOp unsharedDelay;
-    DenseSet<uint64_t> assertionStorageInputs, assertionNetInputs;
+    AssertionInputs assertionInputs;
     bool hasStartupDelay = false;
     bool hasInactiveDelay = false;
     unsigned explainedObservers = 0, explainedDelays = 0;
@@ -1501,7 +1634,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                       net ? stateLayout->nets : stateLayout->storage;
                   auto handle = handles.find(effect.getDescriptor());
                   auto &inputs =
-                      net ? assertionNetInputs : assertionStorageInputs;
+                      net ? assertionInputs.nets : assertionInputs.storage;
                   inputs.insert(effect.getDescriptor());
                   talos_rt_stable_handle_v1 decoded{};
                   return handle != handles.end() &&
@@ -2267,18 +2400,34 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       // The certificate describes HDL writers. The runtime separates the
       // publication image before a VPI mutation (38.34, lrm-2023.txt:73552)
       // or when a live read lease is acquired (38.36, lrm-2023.txt:73967).
-      bool copies = !saif::has<saif::Output>(module) &&
-                    assertionInputsAreCopies(
-                        metadataDesign, assertionStorageInputs,
-                        assertionNetInputs, *stateLayout, provenanceAnalysis,
-                        copyActivations, constantPortInitializers);
+      bool hasSAIF = saif::has<saif::Output>(module);
+      LateInputWrite late;
+      bool shared = !hasSAIF && publishesAssertionInputsInOrder(
+                                    metadataDesign, assertionInputs,
+                                    *stateLayout, provenanceAnalysis, late);
       schedule::set<schedule::Field::EvalAssertionObservers>(
-          module, BoolAttr::get(module.getContext(), copies));
+          module, BoolAttr::get(module.getContext(), shared));
+      size_t roots =
+          assertionInputs.storage.size() + assertionInputs.nets.size();
+      // A fused kernel has the name and the place of one of its processes, but
+      // each operation keeps its own place.
+      if (!shared && !hasSAIF && roots) {
+        bool fused =
+            late.writer &&
+            schedule::has<schedule::Field::EvalFusionGroup>(late.writer);
+        std::optional<Location> location;
+        if (late.op)
+          location = late.op->getLoc();
+        else if (late.writer && !fused)
+          location = late.writer.getLoc();
+        sim::reportProcessFallback(
+            module, "state-image-separate",
+            late.writer ? "assertion-input-writer" : "assertion-input-unproven",
+            fused ? sim::SimFuncOp{} : late.writer, location, {});
+      }
       if (detailedTiming)
-        llvm::errs() << "talos eval assertion inputs: roots="
-                     << assertionStorageInputs.size() +
-                            assertionNetInputs.size()
-                     << " forwarded=" << copies << '\n';
+        llvm::errs() << "talos eval assertion inputs: roots=" << roots
+                     << " forwarded=" << shared << '\n';
     }
   }
   if (schedule::has<schedule::Field::ForceGenericNBA>(module) &&
