@@ -9504,10 +9504,13 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       }
       body.erase(body.begin());
     }
-    if (succeeded(lowered) && !body.empty()) {
+    // The execution of a body without a statement starts and ends too.
+    if (succeeded(lowered)) {
       emitCovergroupBlockEvent(blockEventTargetID.getValue().getZExtValue(),
                                /*eventKind=*/0,
-                               getSemanticLocation(body.front()));
+                               body.empty()
+                                   ? function.getLoc()
+                                   : getSemanticLocation(body.front()));
       coverageBlockEventStarted = true;
       lowered = lowerSequence(body);
     }

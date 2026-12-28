@@ -1831,10 +1831,8 @@ LogicalResult UnitLowering::lowerFork(semantic::SVBlockStatementOp op) {
   if (auto targetID = cov::get<cov::BlockEventTargetId>(op)) {
     if (!targetID.getValue().isStrictlyPositive())
       return op.emitError("coverage block-event target ID must be positive");
-    if (!branches.empty()) {
-      blockEventTargetID = targetID.getValue().getZExtValue();
-      emitCovergroupBlockEvent(*blockEventTargetID, /*eventKind=*/0, location);
-    }
+    blockEventTargetID = targetID.getValue().getZExtValue();
+    emitCovergroupBlockEvent(*blockEventTargetID, /*eventKind=*/0, location);
   }
 
   uint64_t forkNode =
@@ -1902,7 +1900,7 @@ LogicalResult UnitLowering::lowerBlock(semantic::SVBlockStatementOp op) {
           return failure();
         statements.erase(statements.begin());
       }
-      if (blockEventTargetID && !statements.empty())
+      if (blockEventTargetID)
         emitCovergroupBlockEvent(*blockEventTargetID, /*eventKind=*/0,
                                  getSemanticLocation(op));
       return lowerSequence(statements);
@@ -1964,13 +1962,7 @@ LogicalResult UnitLowering::lowerBlock(semantic::SVBlockStatementOp op) {
   if (auto eventTarget = cov::get<cov::BlockEventTargetId>(op)) {
     if (!eventTarget.getValue().isStrictlyPositive())
       return op.emitError("coverage block-event target ID must be positive");
-    SmallVector<Operation *> statements = sequentialContents;
-    while (!statements.empty() &&
-           isa<semantic::SVVariableDeclStatementOp>(statements.front()))
-      statements.erase(statements.begin());
-    if (op.getBlockKind() != semantic::SVStatementBlockKind::Sequential ||
-        !statements.empty())
-      blockEventTargetID = eventTarget.getValue().getZExtValue();
+    blockEventTargetID = eventTarget.getValue().getZExtValue();
   }
   auto enter = sim::SimControlEnterOp::create(
       builder, location, builder.getI64IntegerAttr(targetID));
