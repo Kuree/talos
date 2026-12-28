@@ -27,6 +27,7 @@
 #include "talos/Dialect/Runtime/RuntimeOps.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
@@ -623,6 +624,11 @@ LogicalResult materializeEvalTwoStateVariants(
           coldCheckpointBlocks.insert(operation->getBlock());
       });
       source.walk([&](Operation *operation) {
+        // The status of a cut path is a constant defensive return.
+        // Its block is replaced with the checkpoint answer in the probe.
+        if (isa<runtime::RTStatusFromBitsOp>(operation) &&
+            coldCheckpointBlocks.contains(operation->getBlock()))
+          return;
         if (isManagedRootInstrumentation(operation))
           return;
         if (isDirectOutput(operation)) {
@@ -2307,6 +2313,16 @@ LogicalResult materializeEvalTwoStateVariants(
     variantSymbols.erase(variant);
   }
   variants = std::move(retained);
+
+  // A cut activation is executable only through a retained probe. This
+  // also covers a rejected promotion or an unsupported dry-run prefix.
+  for (sim::SimFuncOp root : roots)
+    if (discardable::has<schedule::ProcessCheckpoint>(root) &&
+        (!schedule::has<schedule::metadata::evalTwoStateVariant>(root) ||
+         !schedule::has<schedule::Field::EvalInheritedTwoStateCheckpoint>(
+             root)))
+      schedule::set<schedule::Field::EvalCheckpointOnly>(root,
+                                                         builder.getUnitAttr());
 
   for (sim::SimFuncOp variant : variants)
     variant.walk([&](sim::SimCallOp call) {

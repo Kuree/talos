@@ -35,8 +35,8 @@ namespace talos::detail {
 /// instruction selection as many nodes as it has words.
 constexpr unsigned maximumScalarAggregateBits = 4096;
 
-/// The largest plane buffer an activation keeps on its stack.
-constexpr uint64_t maximumStackBufferBytes = 16384;
+/// Whether an activation can always keep a plane buffer on its stack.
+inline bool fitsStackBuffer(uint64_t bytes) { return bytes <= 16384; }
 
 /// Whether values of `type` are unpacked aggregates with a plane wider than
 /// that bound.

@@ -1,5 +1,6 @@
 //===- SimulationHandleLowering.cpp - Native handle rewrites ------------===//
 
+#include "NativeHandleChain.h"
 #include "SimulationLocalStorageLowering.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 #include "talos/Conversion/SimulationToLLVMCoroutine.h"
@@ -512,10 +513,7 @@ void lowerNativeHandleOps(ModuleOp module) {
     if (auto it = taggedObjects.find(source); it != taggedObjects.end()) {
       object = it->second;
     } else if (auto bits = detail::resolveCFGConstantInteger(source)) {
-      talos_rt_stable_handle_v1 decoded;
-      if (talos_rt_stable_handle_decode(*bits, &decoded) &&
-          decoded.kind != TALOS_RT_STABLE_HANDLE_GLOBAL)
-        object = talos_rt_stable_handle_encode(decoded.kind, decoded.id, 0);
+      object = detail::nativeHandleObject(*bits);
     }
     if (auto offset = dyn_cast<schedule::NativeHandleOffsetOp>(op)) {
       // An offset proved in bounds neither carries nor borrows in the offset

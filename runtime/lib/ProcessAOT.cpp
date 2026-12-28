@@ -4928,7 +4928,8 @@ nativeCheckpoint:
       // run_until.
       status = drainNativeAOTCurrentSlotUnlocked(
           context, /*returnGeneratedIngress=*/true);
-      if (status == TALOS_RT_AOT_GENERATED_CHECKPOINT)
+      if (status == TALOS_RT_AOT_CHECKPOINT ||
+          status == TALOS_RT_AOT_GENERATED_CHECKPOINT)
         goto nativeCheckpoint;
       if (status != TALOS_RT_OK)
         return status;
@@ -4953,7 +4954,13 @@ nativeCheckpoint:
       }
     }
   checkpointDone:
-    if (status == TALOS_RT_AOT_GENERATED_CHECKPOINT)
+    // The work of a checkpoint can end at the next one in the same slot: it
+    // calls the coordinator, which returns when an owner needs the runtime or
+    // when a signal must resume a process before the next owner, as the end of
+    // disable iff does (IEEE 1800-2023 4.5, 16.12). The remaining ready bits
+    // and the staged NBAs stay where they are.
+    if (status == TALOS_RT_AOT_CHECKPOINT ||
+        status == TALOS_RT_AOT_GENERATED_CHECKPOINT)
       goto nativeCheckpoint;
     if (status != TALOS_RT_OK && status != TALOS_RT_TIER_UNAVAILABLE)
       return status;

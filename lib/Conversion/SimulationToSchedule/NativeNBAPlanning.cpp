@@ -523,10 +523,17 @@ FailureOr<NativeStaticNBAPlan> buildNativeStaticNBAPlan(
         });
   };
   llvm::DenseSet<uint64_t> laterOrigins;
+  plan.generatedWideRoots.assign(plan.roots.size(), false);
   for (sim::SimNBAEnqueueOp enqueue : enqueues) {
     schedule::NBASiteAttr site = enqueue.getSiteAttr();
     if (!site || !plan.siteRoots.count(site.getId()))
       continue;
+    const uint32_t root = plan.siteRoots.lookup(site.getId());
+    auto function = enqueue->getParentOfType<sim::SimFuncOp>();
+    if (function && root < plan.roots.size() &&
+        plan.roots[root].bit_width > 64 &&
+        schedule::has<schedule::Field::EvalRawCaptures>(function))
+      plan.generatedWideRoots[root] = true;
     auto origin = plan.siteSemanticOrigins.find(site.getId());
     uint64_t semantic = origin == plan.siteSemanticOrigins.end()
                             ? site.getId()

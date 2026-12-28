@@ -1,11 +1,17 @@
-// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o /dev/null 2>&1 | FileCheck %s
+// RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=eval timing=true' -o %t.mlir 2> %t.trace
+// RUN: FileCheck %s --check-prefix=TRACE < %t.trace
+// RUN: FileCheck %s < %t.mlir
 
-// Triggering a named event unblocks the processes waiting for it (IEEE
-// 1800-2023 15.5.1, 15.5.2), a runtime service. An eval body that triggers
-// one runs at a runtime checkpoint, outside the generated hot closure, which
-// cannot call the runtime.
-// CHECK: talos eval checkpoint admission: actor={{[0-9]+}} function={{.+}} reason=runtime-state-access operation=simulation.event.trigger
-// CHECK-NOT: hot closure calls runtime
+// Triggering a named event wakes its waiters (IEEE 1800-2023 15.5.1,
+// 15.5.2). The predicate sees the increment privately. The source process
+// performs the increment and the trigger once on the selected edge.
+// TRACE: talos eval executor inventory: tier1=1 tier2=0 runtime_checkpoints=0
+// TRACE-NOT: hot closure calls runtime
+// CHECK: llvm.func @{{.*}}.__talos_eval_body_0(
+// CHECK-SAME: schedule.process_checkpoint
+// CHECK: llvm.func @{{.*}}.__talos_checkpoint_path
+// CHECK: llvm.func @__talos_eval_four_state_fallback_v1_
+// CHECK: llvm.call @talos_rt_v1_scheduler_execute_aot_actor
 
 module top;
   bit clk = 0;

@@ -14,6 +14,7 @@
 #define TALOS_CONVERSION_SIMULATIONTOLLVM_NATIVE_HANDLE_CHAIN_H
 
 #include "mlir/IR/Value.h"
+#include "talos/Runtime/StableHandle.h"
 
 #include "llvm/ADT/SmallVector.h"
 
@@ -21,6 +22,16 @@
 #include <variant>
 
 namespace talos::detail {
+
+/// The object tag that permits offset arithmetic without a runtime call,
+/// including the invalid-selection check (IEEE 1800-2023 11.5.1).
+inline std::optional<uint64_t> nativeHandleObject(uint64_t bits) {
+  talos_rt_stable_handle_v1 decoded{};
+  if (!talos_rt_stable_handle_decode(bits, &decoded) ||
+      decoded.kind == TALOS_RT_STABLE_HANDLE_GLOBAL)
+    return std::nullopt;
+  return talos_rt_stable_handle_encode(decoded.kind, decoded.id, 0);
+}
 
 /// `handle` offset by `amount` bits.
 struct NativeHandleOffset {

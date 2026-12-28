@@ -4337,9 +4337,14 @@ talos_rt_status orderGeneratedNBAsUnlocked(talos_rt_context *context,
     // condition needs the order from the first update on.
     watched |= !hasSharedCalendar(plan) &&
                (plan->flags & TALOS_RT_NATIVE_SCHEDULE_NBA_CONDITIONS);
-    if (!watched && !hasOlderCaptures(context))
+    if (watched || hasOlderCaptures(context))
+      beginOrderedNBAsUnlocked(context);
+    else if (hasSharedCalendar(plan))
       return TALOS_RT_OK;
-    beginOrderedNBAsUnlocked(context);
+    // Where nobody can see the order of all updates, those of one variable
+    // still have one: the last assignment that was executed wins (4.6(b),
+    // 10.4.2). The barrier of a coordinator with a calendar of its own commits
+    // its captures behind the queue, so older ones move there first.
   }
   return takeOverGeneratedNBAsUnlocked(context);
 }
@@ -4428,6 +4433,17 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_static_nba(
                       NBAPayload::Packed, site);
 }
 
+/// Before an assignment enters the accumulator of a variable: what a queue of
+/// generated code holds was executed earlier, so it is committed earlier (IEEE
+/// 1800-2023 4.6(b), 10.4.2). A variable can have both the queue and storage of
+/// its own in generated code; the caller merges the latter.
+static talos_rt_status orderBeforeStageUnlocked(talos_rt_context *context) {
+  if (!context->generatedNBAsOrdered &&
+      !context->nativeSchedulePlan->nba_hand_over)
+    return TALOS_RT_OK;
+  return orderGeneratedNBAsUnlocked(context);
+}
+
 static talos_rt_status stageStaticNBAPacked(
     talos_rt_context *context, uint32_t rootIndex, uint8_t *valuePlane,
     uint8_t *unknownPlane, uint64_t planeBitCount, uint64_t rootOffset,
@@ -4467,14 +4483,11 @@ static talos_rt_status stageStaticNBAPacked(
       context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
       return context->schedulerStatus;
     }
-    if (context->generatedNBAsOrdered ||
-        (plan->nba_hand_over && !root.generated_accumulator &&
-         !root.generated_slot_count))
-      if (talos_rt_status status = orderGeneratedNBAsUnlocked(context);
-          status != TALOS_RT_OK) {
-        context->schedulerStatus = status;
-        return status;
-      }
+    if (talos_rt_status status = orderBeforeStageUnlocked(context);
+        status != TALOS_RT_OK) {
+      context->schedulerStatus = status;
+      return status;
+    }
     if (nativeStaticRootDirty(context, root.static_state) ||
         (context->nativeScopedWrite && context->vpiObservationDemand)) {
       context->staticNBASlowRoots[rootIndex] = 1;
@@ -4745,6 +4758,12 @@ extern "C" void talos_rt_v1_static_nba_stage_wide(
   uint32_t execRegion = talos_rt_v1_nba_commit_region(context);
   if (execRegion == UINT32_MAX)
     return;
+  if (execRegion == TALOS_RT_REGION_NBA && !context->nativeScheduleDeoptimized)
+    if (talos_rt_status status = orderBeforeStageUnlocked(context);
+        status != TALOS_RT_OK) {
+      context->schedulerStatus = status;
+      return;
+    }
   // The accumulators are committed before the queue, so an assignment after one
   // that is there goes there too (IEEE 1800-2023 4.6(b)). So does every one
   // once the plan is given up.

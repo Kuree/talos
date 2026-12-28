@@ -34,6 +34,10 @@ std::mutex &getReportMutex() {
   return *mutex;
 }
 llvm::raw_ostream *reportStream = nullptr;
+llvm::StringSet<> &getReportLines() {
+  static auto *lines = new llvm::StringSet<>;
+  return *lines;
+}
 
 /// Whether a record concerns the scheduling of the whole design rather than
 /// one executor or cohort.
@@ -201,6 +205,11 @@ void reportFallback(ModuleOp module, const FallbackRecord &record) {
   // A report file holds plain JSON lines; stderr tags each line so it reads
   // among other diagnostics.
   if (reportStream) {
+    // A new plan can encounter the same cause at the same site. Keep
+    // each distinct record across attempts, including the rejection
+    // that caused the driver to replan.
+    if (!getReportLines().insert(line).second)
+      return;
     *reportStream << line;
     reportStream->flush();
     return;
@@ -212,6 +221,7 @@ void reportFallback(ModuleOp module, const FallbackRecord &record) {
 void setFallbackReportStream(llvm::raw_ostream *stream) {
   std::lock_guard<std::mutex> lock(getReportMutex());
   reportStream = stream;
+  getReportLines().clear();
 }
 
 } // namespace talos::native

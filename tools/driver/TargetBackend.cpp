@@ -707,14 +707,28 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
         continue;
       unsigned owner = assignments.lookup(&helper);
       llvm::SmallDenseSet<unsigned, 4> callerGroups;
+      auto addCaller = [&](const llvm::Function *function) {
+        auto caller = assignments.find(function);
+        if (caller != assignments.end() && caller->second != owner &&
+            (!thinLTO || nativeObjectGroups.contains(caller->second)))
+          callerGroups.insert(caller->second);
+      };
       for (const llvm::Use &use : helper.uses()) {
         const auto *call = dyn_cast<llvm::CallBase>(use.getUser());
         if (!call || !call->isCallee(&use))
           continue;
-        auto caller = assignments.find(call->getFunction());
-        if (caller != assignments.end() && caller->second != owner &&
-            (!thinLTO || nativeObjectGroups.contains(caller->second)))
-          callerGroups.insert(caller->second);
+        const llvm::Function *caller = call->getFunction();
+        addCaller(caller);
+        // A checkpoint dispatcher is always inlined. Make its direct
+        // eval bodies available where the dispatcher will run, even when
+        // the formatter's cold copy changes the partition boundaries.
+        if (helper.hasFnAttribute(kEvalBodyFnAttr) &&
+            caller->hasFnAttribute(llvm::Attribute::AlwaysInline) &&
+            !call->isNoInline())
+          for (const llvm::Use &outer : caller->uses())
+            if (auto *site = dyn_cast<llvm::CallBase>(outer.getUser());
+                site && site->isCallee(&outer))
+              addCaller(site->getFunction());
       }
       if (!callerGroups.empty() && isImportableNativeHelper(helper, visible))
         for (unsigned group : callerGroups)

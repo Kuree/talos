@@ -4,6 +4,7 @@
 #include "SimulationProcessWrapperLowering.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 
@@ -392,6 +393,8 @@ prepareOrdinaryFunction(sim::SimFuncOp function) {
   if (evalConditionallyTwoState)
     ::talos::schedule::set<::talos::schedule::Field::EvalConditionallyTwoState>(
         replacement, evalConditionallyTwoState);
+  if (discardable::has<schedule::ProcessCheckpoint>(function))
+    discardable::mark<schedule::ProcessCheckpoint>(replacement);
   if (evalPathKnownProbe)
     ::talos::schedule::set<::talos::schedule::Field::EvalPathKnownProbe>(
         replacement, evalPathKnownProbe);

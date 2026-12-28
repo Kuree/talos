@@ -417,9 +417,10 @@ LogicalResult NativeEvalPlanBuilder::verifyOrderedNBAStages() {
   // so an update of an ordered root staged elsewhere would lose its place in
   // the execution order (IEEE 1800-2023 4.6(b), 10.4.2). Under the shared
   // calendar runtime actors stage beside generated ones, and every stage of
-  // such a root must therefore still be typed here. Otherwise only a startup
-  // process does (NativeStaticNBAPlan::startupOrigins), before the first
-  // generated stage.
+  // such a root must therefore still be typed here. Otherwise a startup process
+  // does so before the first generated stage
+  // (NativeStaticNBAPlan::startupOrigins), and the source process of a body
+  // through the runtime, which first takes over what the queue holds.
   if (orderedNBARoots.empty() || !sharedCalendar)
     return success();
   llvm::DenseMap<uint32_t, uint32_t> rootsByState;

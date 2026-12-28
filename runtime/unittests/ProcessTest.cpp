@@ -17150,6 +17150,117 @@ TEST(Scheduler, CapturedNBAsReachTheRuntimeWithTheTimeStep) {
   }
 }
 
+// A body runs several times in a time step, partly as generated code, which
+// captures its assignments, and partly as its source process, which gives them
+// to the runtime. The one that was executed last wins, whether or not a client
+// could watch the variable, and also where the variable has storage of its own
+// in generated code (IEEE 1800-2023 4.6(b), 10.4.2).
+TEST(Scheduler, TheLastAssignmentWinsWhoeverQueuedIt) {
+  using namespace talos::runtime;
+  static EvalNBAQueue queue;
+  static constexpr EvalNBASite sites[] = {{3, 8, 0, 0}};
+  enum Entry { Site, Handle, Claim, Stage };
+  for (Entry entry : {Site, Handle, Claim, Stage})
+    for (bool watchable : {false, true})
+      for (bool storage : {false, true}) {
+        SCOPED_TRACE(testing::Message() << entry << " watchable=" << watchable
+                                        << " storage=" << storage);
+        AOTTestState state;
+        talos_rt_generated_nba_accumulator_256 accumulator{};
+        uint64_t dirty = 0, summary = 0;
+        const talos_rt_static_nba_root root{
+            17, 1, 64, storage ? &accumulator : nullptr, nullptr, 0};
+        const talos_rt_static_nba_site runtimeSite{3, 0, 0};
+        uint64_t valuePlane = 0, unknownPlane = 0;
+        auto *value = reinterpret_cast<uint8_t *>(&valuePlane);
+        auto *unknown = reinterpret_cast<uint8_t *>(&unknownPlane);
+        uint32_t specializationFast = 0;
+        talos_rt_native_schedule_plan plan = makeAOTPlan(state, 1);
+        plan.flags = TALOS_RT_NATIVE_SCHEDULE_DIRECT_STATE |
+                     TALOS_RT_NATIVE_SCHEDULE_STATIC_NBA |
+                     TALOS_RT_NATIVE_SCHEDULE_GUARDED_SPECIALIZATION;
+        if (watchable)
+          plan.flags |= TALOS_RT_NATIVE_SCHEDULE_WATCHABLE_NBAS;
+        plan.state_value = value;
+        plan.state_unknown = unknown;
+        plan.state_bit_count = 64;
+        plan.nba_roots = &root;
+        plan.nba_root_count = 1;
+        plan.nba_sites = &runtimeSite;
+        plan.nba_site_count = 1;
+        plan.nba_commit = aotCommitAllNBARoots;
+        plan.specialization_fast = &specializationFast;
+        plan.nba_dirty_roots = &dirty;
+        plan.nba_dirty_word_count = 1;
+        plan.nba_dirty_summary = &summary;
+        plan.nba_dirty_summary_word_count = 1;
+        plan.nba_hand_over = [](talos_rt_context *context) {
+          return talos_rt_v1_eval_nba_hand_over(context, &queue, sites,
+                                                std::size(sites));
+        };
+
+        talos_rt_execution_descriptor_v1 execution{};
+        execution.version = TALOS_RT_VERSION;
+        execution.state_bit_count = 64;
+        talos_rt_context *context = nullptr;
+        ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+                  TALOS_RT_OK);
+        ASSERT_EQ(
+            talos_rt_v1_native_state_bind_shared(context, value, unknown, 64),
+            TALOS_RT_OK);
+        ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 64),
+                  TALOS_RT_OK);
+        ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan),
+                  TALOS_RT_OK);
+        queue = {};
+        ASSERT_EQ(talos_rt_v1_eval_nba_reserve(context, &queue), TALOS_RT_OK);
+        auto capture = [&](uint64_t bits) {
+          queue.data[queue.size++] = {3, 0, bits, 0};
+        };
+        const int64_t handle = talos_rt_v1_native_state_static_handle(1);
+        auto assign = [&](uint8_t bits) -> talos_rt_status {
+          const uint8_t known = 0;
+          switch (entry) {
+          case Site:
+            return talos_rt_v1_scheduler_static_nba(
+                context, 3, value, unknown, 64, handle, 8, &bits, &known);
+          case Handle:
+            return talos_rt_v1_scheduler_nba(context, value, unknown, 64,
+                                             handle, 8, 0, &bits, &known);
+          case Claim: {
+            NativeAOTContextScope active(context);
+            return talos_rt_v1_static_nba_claim(context, 0, value, unknown, 64,
+                                                0, 8, bits, 0);
+          }
+          case Stage: {
+            NativeAOTContextScope active(context);
+            talos_rt_v1_static_nba_stage_wide(context, 0, 0, 8, bits, 0, 1);
+            return context->schedulerStatus;
+          }
+          }
+          return TALOS_RT_INVALID_ARGUMENT;
+        };
+
+        auto commit = [&](uint64_t expected) {
+          ASSERT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+          EXPECT_EQ(valuePlane, expected);
+          EXPECT_EQ(queue.size, 0u);
+        };
+        capture(1);
+        ASSERT_EQ(assign(2), TALOS_RT_OK);
+        commit(2);
+        ASSERT_EQ(assign(3), TALOS_RT_OK);
+        capture(4);
+        commit(4);
+        capture(5);
+        ASSERT_EQ(assign(6), TALOS_RT_OK);
+        capture(7);
+        ASSERT_EQ(assign(8), TALOS_RT_OK);
+        commit(8);
+        talos_rt_v1_context_destroy(context);
+      }
+}
+
 // A plan that is given up for good keeps the order of all assignments to the
 // end of the simulation, whatever the reason was: in a later round of the NBA
 // region, in a later time step, and for an update that was queued with a delay.
@@ -23401,6 +23512,100 @@ TEST(Scheduler, CoordinatorYieldsItsInactiveCutToRuntimeActiveWork) {
   EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{10, 900, 21, 902, 11, 901}));
   EXPECT_FALSE(context->nativeScheduleCoordinatorYielded);
   EXPECT_EQ(design.yield, TALOS_RT_RUNTIME_YIELD_COMMIT);
+}
+
+// The work of a checkpoint calls the coordinator, which returns for a process
+// that a signal must resume before the next owner, as the end of disable iff
+// does (IEEE 1800-2023 4.5, 16.12). That is another checkpoint of the same
+// slot: the process runs, then the owner whose ready bit the coordinator left.
+// It holds for a generated checkpoint and for a step of the runtime, and
+// whether or not the plan shares its calendar.
+TEST(Scheduler, ACheckpointEndsAtAPrioritySignalInTheSameSlot) {
+  static constexpr talos_rt_native_schedule_node nodes[] = {
+      {0, 0, UINT32_MAX}, {0, 1, UINT32_MAX}};
+  static unsigned runs;
+  static bool inStep;
+  static void (*wake)(talos_rt_context *);
+  wake = [](talos_rt_context *context) {
+    schedulerOrder.push_back(1);
+    *clockCoordinatorIngress = 1;
+    uint8_t before = 0, after = 1;
+    talos_rt_v1_scheduler_signal_transition(context, cachedCohortPrimarySignal,
+                                            1, &before, nullptr, &after,
+                                            nullptr);
+    // As the publication of a disable condition records it.
+    context->prioritySignalPending = true;
+  };
+  for (unsigned kind = 0; kind != 4; ++kind) {
+    SCOPED_TRACE(kind);
+    const bool shared = kind & 1;
+    YieldTestDesign design(/*timeZero=*/false, /*rankedMetadata=*/false,
+                           /*watchedBits=*/2);
+    ASSERT_EQ(design.status, TALOS_RT_OK);
+    talos_rt_context *context = design.context;
+    // The runtime runs a process of its own.
+    design.plan.flags &= ~TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC;
+    if (shared)
+      design.plan.flags |= TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+    // The owner waits for bit 0 of the state, the process for bit 1.
+    cachedCohortPrimarySignal =
+        talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1, 1);
+    cachedCohortSecondaryID = cachedCohortSpawnID = cachedCohortPublishID = 0;
+    cachedCohortTaskCallID = cachedCohortContinueID = 0;
+    cachedCohortFrontierID = 0;
+    cachedCohortNBAPlane = nullptr;
+    SchedulerFixture priority(40);
+    priority.descriptor.native_execute = cachedSignalCohortExecute;
+    ASSERT_EQ(talos_rt_v1_scheduler_add_ranked(
+                  context, makeSchedulerInstance(priority),
+                  TALOS_RT_SCHEDULE_PRIORITY_SIGNAL, 100),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+    ASSERT_TRUE(schedulerOrder.empty());
+    {
+      ContextMutexLock lock(context);
+      ASSERT_EQ(
+          initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+          TALOS_RT_OK);
+    }
+
+    runs = 0;
+    inStep = kind & 2;
+    design.plan.timeslot_coordinator =
+        [](void *, talos_rt_context *context) -> talos_rt_status {
+      if (std::exchange(inStep, false))
+        wake(context);
+      if (talos_rt_v1_scheduler_priority_signal_pending(context))
+        return TALOS_RT_AOT_CHECKPOINT;
+      if (std::exchange(*clockCoordinatorIngress, 0))
+        schedulerOrder.push_back(2);
+      return TALOS_RT_OK;
+    };
+    design.plan.run = [](void *, talos_rt_context *context) -> talos_rt_status {
+      if (++runs != 1)
+        return talos_rt_v1_scheduler_run_aot_nodes(context, nodes,
+                                                   std::size(nodes));
+      if (inStep) {
+        context->nativeScheduleClockIngressPending = true;
+        return TALOS_RT_AOT_CHECKPOINT;
+      }
+      talos_rt_status queued = talos_rt_v1_scheduler_queue_aot_checkpoint(
+          context, 0, 1, [](talos_rt_context *context) -> talos_rt_status {
+            wake(context);
+            return context->nativeSchedulePlan->timeslot_coordinator(nullptr,
+                                                                     context);
+          });
+      return queued == TALOS_RT_OK ? talos_rt_status(TALOS_RT_AOT_CHECKPOINT)
+                                   : queued;
+    };
+    EXPECT_EQ(talos_rt_v1_scheduler_run_aot(context), TALOS_RT_OK);
+    EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{1, 40, 2}));
+    EXPECT_EQ(runs, 2u);
+    EXPECT_EQ(design.ingress, 0u);
+    EXPECT_EQ(context->schedulerTime, 0u);
+    EXPECT_FALSE(context->nativeScheduleDeoptimized);
+    design.ingress = 0;
+  }
 }
 
 // A periodic checkpoint drain cannot call the coordinator (a coordinator that

@@ -1,4 +1,4 @@
-// RUN: not talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' -o /dev/null 2> %t.trace
+// RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(simulation.func(talos-sim-thread-process-cfg),talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' -o /dev/null 2> %t.trace
 // RUN: FileCheck %s < %t.trace
 
 // An effect outside the state inventory orders only what it can depend on: an
@@ -6,11 +6,13 @@
 // every other actor. So the observer below, whose event read is such an effect,
 // is a sink, and the unrelated owner gets no edge from it. Treating it as both
 // would join every owner of the design into one cycle through it (IEEE 1800-2023
-// 4.7 leaves their order free). Lowering then rejects this body's runtime call in
-// the eval closure, which is why the trace stops there.
+// 4.7 leaves their order free). The observer reads the current time step's
+// trigger state (15.5.3) at a checkpoint. Both writers stay direct.
+// CHECK: talos eval checkpoint admission: {{.*}}function=observer {{.*}}operation=simulation.event.triggered
+// CHECK: talos eval executor inventory: tier1=2 tier2=0 runtime_checkpoints=1
 // CHECK: talos eval dependency: owner=0 island=0 body=after.__talos_eval_body_0 successors=2{{$}}
 // CHECK-NEXT: talos eval dependency: owner=1 island=0 body=writer.__talos_eval_body_0 successors=2{{$}}
-// CHECK-NEXT: talos eval boundary: owner=2 island=0 body=observer.__talos_eval_body_0 successors={{$}}
+// CHECK-NEXT: talos eval boundary: owner=2 island=0 body=observer successors={{$}}
 
 !vref = !simulation.ref<i8>
 !eref = !simulation.ref<!simulation.event>

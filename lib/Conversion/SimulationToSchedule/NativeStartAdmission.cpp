@@ -37,6 +37,7 @@
 #include "talos/Analysis/ThreadObservationAnalysis.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeOps.h"
+#include "talos/Dialect/Schedule/ScheduleDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
 
@@ -352,6 +353,18 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
       (staticFanoutPlan.runtimeFrameDelays ||
        (!staticFanoutPlan.runtimeWatches.empty() &&
         !schedule::has<schedule::Field::EvalRuntimeCalendar>(module)));
+  // A generated body that was cut at a process checkpoint hands that path to
+  // its source process, on any edge. Native code of the process stages its
+  // nonblocking assignments where the generated bodies stage theirs. Bytecode
+  // queues them, and to keep the order of IEEE 1800-2023 4.6 the runtime then
+  // takes every staged assignment of the slot over into its queue.
+  SymbolTable designSymbols(metadataDesign);
+  auto handsOff = [&](sim::SimFuncOp actor) {
+    auto name = schedule::get<schedule::Field::EvalBody>(actor);
+    auto body = name ? designSymbols.lookup<sim::SimFuncOp>(name.getValue())
+                     : sim::SimFuncOp{};
+    return body && discardable::has<schedule::ProcessCheckpoint>(body);
+  };
   Builder builder(context);
   for (auto &entry : analyses) {
     auto actor = dyn_cast<sim::SimFuncOp>(entry.first);
@@ -364,16 +377,17 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
     bool initial = false;
     if (!admit(actor, *slot, *entry.second, wait, initial))
       continue;
+    bool keepBody = keepNativeBody || handsOff(actor);
     if (vpi.allowsRead() && !vpi.requiresPublicationGuards()) {
       // A reader may register before the root spawns, or arrive through DPI.
       // Keep the ordinary process, entry and wait for those observation
       // points (IEEE 1800-2023 9.2, 38.15, 38.36). Only its implementation
       // outside the generated coordinator changes.
-      if (!keepNativeBody && runtime::has<runtime::BytecodeFunction>(actor))
+      if (!keepBody && runtime::has<runtime::BytecodeFunction>(actor))
         bytecodeFallbackOwners.insert(actor);
       continue;
     }
-    processSchedules.at(actor).keepNativeBody = keepNativeBody;
+    processSchedules.at(actor).keepNativeBody = keepBody;
     schedule::set<schedule::Field::NativeStartedAt>(
         actor, builder.getI32IntegerAttr(wait.record.continuation));
     if (initial)

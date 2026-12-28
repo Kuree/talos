@@ -19,6 +19,11 @@ def ScheduleDialect : Dialect {
   let useDefaultAttributePrinterParser = 1;
   // Typed scheduling fields name the operation they belong on.
   let hasOperationAttrVerify = 1;
+  let discardableAttrs = (ins
+    // A generated function whose probes hand off to the original actor.
+    // Its private copies retain only the direct paths and defensive exits.
+    "::mlir::UnitAttr":$process_checkpoint
+  );
   // State-plane addresses fold to their plane symbol, like
   // llvm.mlir.addressof, and are rematerialized as state-plane addresses.
   let hasConstantMaterializer = 1;

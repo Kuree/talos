@@ -57,6 +57,7 @@ struct FrontendOptions {
   std::vector<std::string> topModules;
   std::vector<std::string> paramOverrides;
   std::vector<std::string> warningOptions;
+  bool warningsAlreadyReported = false;
   std::vector<std::string> suppressWarningsPaths;
   std::vector<std::string> slangArgs;
   /// Holds standard input once the input '-' has read it, for another

@@ -19,10 +19,9 @@
 // bytes and truncates them, since a load of an integer that is not a whole
 // number of bytes from memory no store of that type wrote is undefined (LLVM
 // LangRef, load).
-// The pipeline stops after materialize-native-processes: the guard is a
-// runtime call that the eval call closure check rejects later, so the driver
-// compiles this design again with the generic scheduler
-// (Driver/generic-scheduler-fallback.sv).
+// The pipeline stops after materialize-native-processes. A guard in the
+// activation fails the later closure check, where auto can replan with
+// the owner at a checkpoint (Driver/generic-scheduler-fallback.sv).
 module leaf(input var logic clk, input var logic [64:0] d,
             output var logic [64:0] q);
   always_ff @(posedge clk) q <= d;

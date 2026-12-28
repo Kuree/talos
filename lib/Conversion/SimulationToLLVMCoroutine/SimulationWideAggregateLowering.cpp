@@ -483,7 +483,7 @@ Operation *getLastMemoryUser(Value value) {
 Value allocatePlaneBuffer(ConversionPatternRewriter &rewriter,
                           Location location, uint64_t bytes,
                           Operation *lastUser) {
-  if (bytes <= maximumStackBufferBytes || !lastUser)
+  if (fitsStackBuffer(bytes) || !lastUser)
     return entryAlloca(rewriter, location, rewriter.getI8Type(), bytes, 8);
   auto call = [&](NativeRuntimeEntry entry, TypeRange results, Value operand) {
     return LLVM::CallOp::create(

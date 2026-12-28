@@ -7548,7 +7548,10 @@ talos_rt_status runScheduler(talos_rt_context *context,
             ((plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
              !context->nativeStaticEvalIslandCertified) ||
             coordinatorAwaitsRuntime(context) ||
-            talos_rt_unstarted_actor_pending(context, 0);
+            talos_rt_unstarted_actor_pending(context, 0) ||
+            // It would return at once for a priority signal, whose process is
+            // selected first below (IEEE 1800-2023 16.12).
+            talos_rt_v1_scheduler_priority_signal_pending(context);
         if (!deferredEvalIngress) {
           auto coordinator = plan->timeslot_coordinator;
           if (!coordinator)

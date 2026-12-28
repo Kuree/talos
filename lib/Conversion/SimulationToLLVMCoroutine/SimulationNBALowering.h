@@ -74,6 +74,15 @@ struct NativeStaticNBAPlan {
     return root < runtimeQueueRoots.size() && runtimeQueueRoots[root] &&
            (roots[root].bit_width > 64 || !mergeSafeRoots[root]);
   }
+  // Wide roots that a generated body assigns: its captures can wait in the
+  // generated ordered queue. The source process of a body runs between two
+  // generated activations when one leaves its rare path to it, so a capture of
+  // a runtime actor that went straight to the accumulator would lose its place
+  // among them (IEEE 1800-2023 4.6(b), 10.4.2). The runtime keeps the order.
+  llvm::SmallVector<bool> generatedWideRoots;
+  bool hasGeneratedWideCaptures(uint32_t root) const {
+    return root < generatedWideRoots.size() && generatedWideRoots[root];
+  }
   // Distinct semantic sites select disjoint fixed root slices / array lanes,
   // or lie on mutually exclusive paths of the same outlined activation.
   // Independent indices cannot alias disjoint lanes. Each site still needs its

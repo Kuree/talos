@@ -78,7 +78,7 @@ bool readsKnownLocation(Operation *operation, bool moduleWide) {
 /// A buffer for a plane of `width` bits, used no later than by `lastUser`.
 Value allocateBulkPlane(ConversionPatternRewriter &rewriter, Location location,
                         uint64_t width, Operation *lastUser) {
-  if (width > maximumStackBufferBytes * 8)
+  if (!fitsStackBuffer((width + 7) / 8))
     return allocatePlaneBuffer(rewriter, location, (width + 7) / 8, lastUser);
   return entryAlloca(rewriter, location, rewriter.getI8Type(), (width + 7) / 8,
                      1);

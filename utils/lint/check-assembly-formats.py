@@ -18,6 +18,7 @@ inputs = [
     ],
 ]
 seen = set()
+simulation_ops = set()
 counts = dict.fromkeys(dialects, 0)
 errors = []
 for td in inputs:
@@ -49,6 +50,8 @@ for td in inputs:
             seen.add((kind, name))
             if kind == "Op":
                 counts[dialect] += 1
+                if dialect == "simulation":
+                    simulation_ops.add(name)
             # Parameterless types and attributes use MLIR's mnemonic-only form.
             elif not record["parameters"]["args"]:
                 continue
@@ -76,6 +79,14 @@ for td in inputs:
                             f"{dialect}: {name} must qualify {directive[0]} "
                             "to preserve the dialect type mnemonic"
                         )
+
+# Even a Pure op can call a runtime service. Check the planner's positive
+# policies against the expanded ODS records, including multiclass instances.
+catalog = source / "lib/Conversion/SimulationToSchedule/NativeEvalOps.def"
+policies = re.findall(r"^TALOS_EVAL_\w+\((\w+)", catalog.read_text(), re.MULTILINE)
+for name in sorted(set(policies)):
+    if name not in simulation_ops or policies.count(name) != 1:
+        errors.append(f"{catalog.name}: expected exactly one policy for {name}")
 
 # These deliberately malformed operations cannot be expressed by their custom
 # parsers. Keep the exceptions narrow so other verifier fixtures also exercise

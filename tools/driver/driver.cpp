@@ -1087,13 +1087,15 @@ buildFrontendOptions(const InputArgList &args, bool &valid,
   return options;
 }
 
-/// What executeCompilation returns for the caller to compile once more with the
-/// generic scheduler, after the first attempt has released all it held.
+/// Release the failed compilation before replanning. Only the rejected
+/// function names and the standard input survive into the next context.
 static constexpr int genericSchedulerRetryStatus = -1;
+static constexpr int checkpointRetryStatus = -2;
 
 static int executeCompilation(const InputArgList &args,
                               const talos::driver::DriverConfiguration &config,
                               std::optional<std::string> &standardInput,
+                              llvm::StringSet<> &rejected,
                               bool genericSchedulerRetry = false) {
   SmallVector<std::string> inputs;
   for (const Arg *arg : args.filtered(OPT_INPUT))
@@ -1107,8 +1109,8 @@ static int executeCompilation(const InputArgList &args,
       buildFrontendOptions(args, valid, config);
   frontendOptions.standardInputCache = &standardInput;
   // The first attempt reported these already.
-  if (genericSchedulerRetry)
-    frontendOptions.warningOptions.emplace_back("none");
+  bool retry = genericSchedulerRetry || !rejected.empty();
+  frontendOptions.warningsAlreadyReported = retry;
   // Command files were already spliced into argv, so anything they contributed
   // is present here as an ordinary input.
   if (inputs.empty()) {
@@ -1227,6 +1229,8 @@ static int executeCompilation(const InputArgList &args,
       genericSchedulerRetry
           ? StringRef("generic")
           : args.getLastArgValue(OPT_native_scheduler_EQ, "auto");
+  if (!rejected.empty() && nativeScheduler == "eval")
+    nativeScheduler = "auto";
   if (!talos::schedule::symbolizeNativeSchedulerMode(nativeScheduler)) {
     emitDriverError(Twine("unsupported native scheduler '") + nativeScheduler +
                     "'; expected auto, generic, aot, or eval");
@@ -1474,8 +1478,7 @@ static int executeCompilation(const InputArgList &args,
   context.getDiagEngine().registerHandler([&](Diagnostic &diagnostic) {
     if (diagnostic.getSeverity() == DiagnosticSeverity::Error)
       reportedError = true;
-    if (genericSchedulerRetry &&
-        diagnostic.getSeverity() != DiagnosticSeverity::Error)
+    if (retry && diagnostic.getSeverity() != DiagnosticSeverity::Error)
       return success();
     std::function<void(Diagnostic &)> print = [&](Diagnostic &entry) {
       llvm::raw_ostream &os = llvm::errs();
@@ -1817,14 +1820,50 @@ static int executeCompilation(const InputArgList &args,
     if (nativeScheduler == "auto" || nativeScheduler == "eval")
       talos::schedule::set<talos::schedule::Field::EvalClosureRetryAllowed>(
           *module, UnitAttr::get(&context));
+    auto retryGeneric = [&](StringRef reason) {
+      talos::native::reportFallback(*module, {"aot-disabled",
+                                              "generic-scheduler-retry",
+                                              {},
+                                              module->getLoc(),
+                                              std::nullopt,
+                                              reason.str()});
+      if (nativeOptions.timing)
+        errs() << "note: " << reason
+               << "; compiling again with the generic scheduler\n";
+      return genericSchedulerRetryStatus;
+    };
+    // Match only exact symbols. A generated clone or coordinator can have
+    // no simulation counterpart. Exclusions only request more checkpoints,
+    // and the new plan must pass the same ownership and closure checks.
+    if (!rejected.empty() && !genericSchedulerRetry) {
+      bool matched = false;
+      talos::sim::forEachDesignOp(*module, [&](talos::sim::SimFuncOp fn) {
+        if (rejected.contains(fn.getSymName())) {
+          talos::schedule::set<talos::schedule::Field::EvalClosureRejected>(
+              fn, UnitAttr::get(&context));
+          matched = true;
+        }
+      });
+      if (!matched)
+        return retryGeneric("no simulation function matches the rejected call");
+    }
     if (succeeded(talos::driver::emitTargetOutput(*module, nativeOptions)))
       return reportUndumpedPass() || reportedError ? 1 : 0;
     if (talos::schedule::has<talos::schedule::Field::EvalClosureRejected>(
             *module)) {
-      if (nativeOptions.timing)
-        errs() << "note: eval call closure check failed; compiling again with "
-                  "the generic scheduler\n";
-      return genericSchedulerRetryStatus;
+      if (!retry) {
+        for (auto fn : module->getOps<LLVM::LLVMFuncOp>())
+          if (talos::schedule::has<talos::schedule::Field::EvalClosureRejected>(
+                  fn))
+            rejected.insert(fn.getSymName());
+        if (!rejected.empty()) {
+          if (nativeOptions.timing)
+            errs() << "note: eval call closure check failed; replanning with "
+                      "runtime checkpoints\n";
+          return checkpointRetryStatus;
+        }
+      }
+      return retryGeneric("eval call closure check failed");
     }
     if (talos::schedule::has<talos::schedule::Field::EvalOwnershipRejected>(
             *module)) {
@@ -1974,9 +2013,12 @@ int talos::driver::runTalosDriver(int argc, char **argv,
   }
 
   std::optional<std::string> standardInput;
-  int status = executeCompilation(args, config, standardInput);
+  llvm::StringSet<> rejected;
+  int status = executeCompilation(args, config, standardInput, rejected);
+  if (status == checkpointRetryStatus)
+    status = executeCompilation(args, config, standardInput, rejected);
   if (status == genericSchedulerRetryStatus)
-    status = executeCompilation(args, config, standardInput,
+    status = executeCompilation(args, config, standardInput, rejected,
                                 /*genericSchedulerRetry=*/true);
   // A reusable Emscripten module does not exit after callMain(), so its libc
   // streams do not get the process-exit flush a native invocation receives.

@@ -21,6 +21,7 @@
 #include "llvm/Support/MemoryBuffer.h"
 
 #include "slang/diagnostics/DeclarationsDiags.h"
+#include "slang/diagnostics/TextDiagnosticClient.h"
 #include "slang/driver/Driver.h"
 #include "slang/util/OS.h"
 #include "slang/util/VersionInfo.h"
@@ -1003,6 +1004,25 @@ importSystemVerilog(ArrayRef<std::string> inputFilenames, MLIRContext &context,
                     llvm::function_ref<bool(const llvm::StringSet<> &)>
                         hasVPIReader) {
   slang::driver::Driver driver;
+  // A scheduler retry has the same source diagnostics. Filter the text
+  // after severity resolution: -Wnone still permits explicit overrides
+  // such as -Wno-error=index-oob. Errors retain all their notes.
+  if (options.warningsAlreadyReported) {
+    struct RetryDiagnostics final : slang::DiagnosticClient {
+      slang::TextDiagnosticClient &output;
+
+      explicit RetryDiagnostics(slang::TextDiagnosticClient &output)
+          : output(output) {}
+
+      void report(const slang::ReportedDiagnostic &diagnostic) override {
+        if (diagnostic.severity != slang::DiagnosticSeverity::Warning)
+          output.report(diagnostic);
+      }
+    };
+    driver.diagEngine.removeClient(driver.textDiagClient);
+    driver.diagEngine.addClient(
+        std::make_shared<RetryDiagnostics>(*driver.textDiagClient));
+  }
   driver.addStandardArgs();
   driver.diagEngine.setMessage(
       slang::diag::DPISpecDisallowed,

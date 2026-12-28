@@ -104,10 +104,17 @@ bool isColdRuntimeCheckpoint(Operation *operation) {
   }
   if (auto spawn = dyn_cast<SimSpawnOp>(operation))
     return isDeferredReportSpawn(spawn) || isPostponedDisplaySpawn(spawn);
+  // Format value snapshots (21.3.3) in the managed checkpoint. A net
+  // can query drive strength (21.2.1.4), and containers need heap access.
+  if (auto format = dyn_cast<SimStringOutputFormatOp>(operation))
+    return llvm::all_of(format.getItems(), [](Value item) {
+      return isa<BytesType, StringType, IntegerType, LogicType, Float64Type>(
+          item.getType());
+    });
   return isa<SimFinishOp, SimStopOp, SimFatalOp, SimProgramExitOp, SimErrorOp,
-             SimStatusCheckOp, SimDisplayOp, SimSampledReadOp,
-             SimSampledHistoryOp, SimClockedSampleReadOp, SimDeferredEnqueueOp>(
-      operation);
+             SimStatusCheckOp, SimDisplayOp, SimStringScanFieldOp,
+             SimSampledReadOp, SimSampledHistoryOp, SimClockedSampleReadOp,
+             SimDeferredEnqueueOp>(operation);
 }
 
 bool isInlineStringOperation(Operation *operation) {

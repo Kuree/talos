@@ -1679,9 +1679,10 @@ public:
       Value value = widen(adaptor.getValue().front());
       uint32_t commitRegion = staticPlan->getStaticNBACommitRegion(function);
       uint64_t rootWidth = staticPlan->roots[staticRoot->second].bit_width;
-      bool directLaneStage = !generatedAccumulator.empty() && *width == 32 &&
-                             adaptor.getValue().size() == 1 &&
-                             (decoded.offset & 31) == 0;
+      bool directLaneStage =
+          !generatedAccumulator.empty() && *width == 32 &&
+          !staticPlan->hasGeneratedWideCaptures(staticRoot->second) &&
+          adaptor.getValue().size() == 1 && (decoded.offset & 31) == 0;
       bool directPartialScalarStage =
           !generatedAccumulator.empty() && rootWidth <= 64;
       bool directGeneratedStage =
