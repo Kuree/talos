@@ -607,8 +607,10 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
           observers[clause.primary_observer];
       if (!primaryAffected(clause.primary_observer))
         continue;
-      // Nothing that happens before it runs changes that it resumes.
-      if (onlyNotesBlockEvents && !process->explicitlySuspended &&
+      // Nothing that happens before a woken waiter runs changes that it
+      // resumes. suspend() desensitizes a waiter to its event expression and
+      // wait condition, which resume() evaluates (IEEE 1800-2023 9.7).
+      if (onlyNotesBlockEvents &&
           (clause.flags & TALOS_RT_COMPUTED_CLAUSE_BLOCK_EVENT) == 0)
         continue;
       bool eventTriggered =
