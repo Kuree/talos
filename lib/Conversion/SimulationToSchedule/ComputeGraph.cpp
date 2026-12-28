@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <optional>
 #include <queue>
 #include <tuple>
@@ -331,24 +332,76 @@ private:
 // Descriptor SSA facts
 //===----------------------------------------------------------------------===//
 
-/// A direct call of a zero-time function: a simulation.call, or the call of a
-/// class method, whose callee has the context as its first argument.
-struct DirectCall {
+/// A call of a zero-time function: a simulation.call, or the call of a class
+/// method, whose callee has the context as its first argument.
+struct FunctionCall {
+  /// The function that runs, unless the object selects it.
   StringRef callee;
+  sim::SimClassVirtualCallOp dispatch;
   OperandRange actuals;
   /// The argument of the callee that gets the first of `actuals`.
   unsigned firstFormal;
 };
 
-std::optional<DirectCall> getDirectCall(Operation *operation) {
+std::optional<FunctionCall> getFunctionCall(Operation *operation) {
   if (auto call = dyn_cast<sim::SimCallOp>(operation))
-    return DirectCall{call.getCallee(), call->getOperands(), 0};
+    return FunctionCall{call.getCallee(), {}, call->getOperands(), 0};
   if (auto call = dyn_cast<sim::SimClassDirectCallOp>(operation))
-    return DirectCall{call.getCallee(), call->getOperands(), 1};
+    return FunctionCall{call.getCallee(), {}, call->getOperands(), 1};
+  if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(operation))
+    return FunctionCall{{}, call, call->getOperands(), 1};
   return std::nullopt;
 }
 
-struct FunctionInfo {
+/// The evaluation of an observer: a call that the scheduler makes with the
+/// captured values. Formal zero of the evaluator is the implicit context.
+FunctionCall getEvaluation(sim::SimObserverBindOp binding) {
+  return FunctionCall{binding.getEvaluator(), {}, binding.getCaptures(), 1};
+}
+
+bool isDirectCall(Operation *operation) {
+  return isa<sim::SimCallOp, sim::SimClassDirectCallOp>(operation);
+}
+
+/// What a function does when it is called, also through the functions that it
+/// calls.
+struct Summary {
+  SmallVector<ComputeEffect> effects;
+  /// Those of `effects` that a call has to translate.
+  SmallVector<ComputeEffect> formalEffects;
+  /// Functions that it starts as an independent process, directly or through a
+  /// zero-time call. Indices into `ProgramAnalysis::functions`.
+  SmallVector<unsigned> spawns;
+
+  /// Whether the effects changed.
+  bool setEffects(SmallVector<ComputeEffect> next) {
+    if (next == effects)
+      return false;
+    effects = std::move(next);
+    formalEffects.clear();
+    llvm::copy_if(effects, std::back_inserter(formalEffects),
+                  [](const ComputeEffect &effect) {
+                    return effect.target.formal.has_value();
+                  });
+    return true;
+  }
+  bool setSpawns(SmallVector<unsigned> next) {
+    llvm::sort(next);
+    next.erase(llvm::unique(next), next.end());
+    if (next == spawns)
+      return false;
+    spawns = std::move(next);
+    return true;
+  }
+};
+
+/// What code does that nothing is known about.
+void appendUnknown(SmallVectorImpl<ComputeEffect> &effects) {
+  effects.push_back({schedule::ComputeEffectKind::Read});
+  effects.push_back({schedule::ComputeEffectKind::Write});
+}
+
+struct FunctionInfo : Summary {
   explicit FunctionInfo(sim::SimFuncOp function) : function(function) {}
   /// Op handles have value semantics, so hand out a mutable copy: a const
   /// analysis reference still needs to query the IR it describes.
@@ -357,14 +410,9 @@ struct FunctionInfo {
   sim::SimFuncOp function;
   DenseMap<Value, HandleFact> provenance;
   SmallVector<ComputeEffect> baseEffects;
-  SmallVector<ComputeEffect> summary;
-  SmallVector<DirectCall> calls;
-  SmallVector<sim::SimTaskCallOp> taskCalls;
+  SmallVector<FunctionCall> calls;
   bool inExportClosure = false;
   SmallVector<sim::SimObserverBindOp> observerBindings;
-  /// Functions this one starts as an independent process, directly or through
-  /// a zero-time call. Indices into `ProgramAnalysis::functions`.
-  SmallVector<unsigned> spawns;
   /// The processes each resolved `process.event_pending` query may name.
   /// Indices into `ProgramAnalysis::functions`; unresolved queries are absent.
   DenseMap<Operation *, SmallVector<unsigned>> pendingTargets;
@@ -671,7 +719,7 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
         })
         .Default([&](Operation *op) {
           if (!info.inExportClosure ||
-              isa<sim::SimFuncOp, sim::SimDPICallOp>(op) || getDirectCall(op))
+              isa<sim::SimFuncOp, sim::SimDPICallOp>(op) || isDirectCall(op))
             return;
           // A fork can execute design writes independently of the export
           // activation. The export summary has no capture substitution for
@@ -709,9 +757,11 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
 }
 
 /// Rewrite a callee effect on formal `n` into the caller's own address space.
+/// With `wholeActual`, the effect reaches all that the actual refers to.
 ComputeEffect substituteEffect(const ComputeEffect &effect,
-                               const DirectCall &call,
-                               const FunctionInfo &caller) {
+                               const FunctionCall &call,
+                               const FunctionInfo &caller,
+                               bool wholeActual = false) {
   if (!effect.target.formal)
     return effect;
   // A site inside a shared zero-time function has one stable fragment ABI
@@ -732,6 +782,8 @@ ComputeEffect substituteEffect(const ComputeEffect &effect,
     return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
   HandleFact target = effect.target.dynamic || actual->second.dynamic
                           ? widenDynamic(actual->second)
+                      : wholeActual
+                          ? actual->second
                           : narrowProvenance(actual->second, effect.target.low,
                                              effect.target.width);
   return {effect.kind, target, effect.trigger, effect.deferred};
@@ -740,38 +792,14 @@ ComputeEffect substituteEffect(const ComputeEffect &effect,
 /// Append the effects of a callee, as the caller sees them. An actual that is
 /// private to the caller, or a class property, adds none, as in a direct
 /// access by the caller (appendEffect).
-void appendCallEffects(ArrayRef<ComputeEffect> summary, const DirectCall &call,
-                       const FunctionInfo &caller,
+void appendCallEffects(ArrayRef<ComputeEffect> summary,
+                       const FunctionCall &call, const FunctionInfo &caller,
                        SmallVectorImpl<ComputeEffect> &effects) {
   for (const ComputeEffect &effect : summary) {
     ComputeEffect actual = substituteEffect(effect, call, caller);
     if (accessesDesignState(actual.kind, actual.target))
       effects.push_back(actual);
   }
-}
-
-/// Rewrite an observer evaluator effect into the waiting process's address
-/// space. Observer formal zero is the implicit context; serialized captures
-/// begin at formal one.
-ComputeEffect substituteObserverEffect(const ComputeEffect &effect,
-                                       sim::SimObserverBindOp binding,
-                                       const FunctionInfo &waiter) {
-  if (!effect.target.formal)
-    return effect;
-  if (effect.kind == schedule::ComputeEffectKind::NBA ||
-      (effect.kind == schedule::ComputeEffectKind::Trigger && effect.deferred))
-    return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
-  unsigned formal = *effect.target.formal;
-  if (formal == 0 || formal - 1 >= binding.getCaptures().size())
-    return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
-  auto actual = waiter.provenance.find(binding.getCaptures()[formal - 1]);
-  if (actual == waiter.provenance.end())
-    return {effect.kind, HandleFact{}, effect.trigger, effect.deferred};
-  HandleFact target = effect.target.dynamic || actual->second.dynamic
-                          ? widenDynamic(actual->second)
-                          : narrowProvenance(actual->second, effect.target.low,
-                                             effect.target.width);
-  return {effect.kind, target, effect.trigger, effect.deferred};
 }
 
 /// The data a `process.event_pending` query on `target` depends on. The
@@ -786,7 +814,7 @@ ComputeEffect substituteObserverEffect(const ComputeEffect &effect,
 /// process, so it stays an unknown read.
 void appendPendingReads(const FunctionInfo &target,
                         SmallVectorImpl<ComputeEffect> &effects) {
-  for (const ComputeEffect &effect : target.summary) {
+  for (const ComputeEffect &effect : target.effects) {
     if (effect.kind != schedule::ComputeEffectKind::Watch &&
         effect.kind != schedule::ComputeEffectKind::Read)
       continue;
@@ -859,6 +887,107 @@ struct ProgramAnalysis {
   DenseMap<std::pair<unsigned, unsigned>,
            std::optional<SmallVector<HandleFact>>>
       captureTargets;
+
+  /// The implementations that a virtual call can run: those that an object of
+  /// the static class of the handle, or of a class derived from it, selects
+  /// (IEEE 1800-2023 8.20, 8.22, 8.26). Calls with the same static class and
+  /// the same method share one set, and the set stands for its implementations
+  /// in the call graph. So their effects are joined once, not at every call.
+  struct DispatchSet {
+    /// Indices into `functions`.
+    SmallVector<unsigned> targets;
+    /// Some class has no known implementation, which may do anything.
+    bool incomplete = false;
+    Summary summary;
+  };
+  SmallVector<DispatchSet, 0> dispatchSets;
+
+  /// The nodes of the call graph are the functions and, after them, the
+  /// dispatch sets.
+  unsigned getNumCallees() const {
+    return functions.size() + dispatchSets.size();
+  }
+  Summary &getSummary(unsigned callee) {
+    return callee < functions.size()
+               ? static_cast<Summary &>(functions[callee])
+               : dispatchSets[callee - functions.size()].summary;
+  }
+  const Summary &getSummary(unsigned callee) const {
+    return callee < functions.size()
+               ? static_cast<const Summary &>(functions[callee])
+               : dispatchSets[callee - functions.size()].summary;
+  }
+
+  /// The node that `call` runs, or nullopt if nothing is known about it.
+  std::optional<unsigned> findCallee(const FunctionCall &call) const {
+    if (call.dispatch) {
+      auto found = dispatchIndex.find(getDispatchKey(call.dispatch));
+      if (found == dispatchIndex.end())
+        return std::nullopt;
+      return found->second;
+    }
+    auto found = functionIndex.find(call.callee);
+    if (found == functionIndex.end())
+      return std::nullopt;
+    return found->second;
+  }
+
+  /// Find the implementations of every virtual call.
+  void resolveDispatch() {
+    std::map<std::pair<SmallVector<unsigned>, bool>, unsigned> known;
+    for (const FunctionInfo &info : functions)
+      for (const FunctionCall &call : info.calls) {
+        if (!call.dispatch)
+          continue;
+        DispatchKey key = getDispatchKey(call.dispatch);
+        if (dispatchIndex.contains(key))
+          continue;
+        DispatchSet set;
+        for (sim::SimClassMethodDeclOp method :
+             classDispatch.compatibleImplementations(
+                 classDispatch.lookup(std::get<0>(key)), std::get<1>(key),
+                 std::get<2>(key), /*isTask=*/false, &set.incomplete)) {
+          auto target = functionIndex.find(*method.getImplementation());
+          if (target == functionIndex.end())
+            set.incomplete = true;
+          else
+            set.targets.push_back(target->second);
+        }
+        llvm::sort(set.targets);
+        if (set.targets.size() == 1 && !set.incomplete) {
+          dispatchIndex[key] = set.targets.front();
+          continue;
+        }
+        auto [found, inserted] =
+            known.try_emplace({set.targets, set.incomplete}, getNumCallees());
+        dispatchIndex[key] = found->second;
+        if (inserted)
+          dispatchSets.push_back(std::move(set));
+      }
+  }
+
+  /// Append what `calls`, made by `caller`, do. Calls of a node for which
+  /// `skip` holds are left out.
+  void appendCalls(ArrayRef<FunctionCall> calls, const FunctionInfo &caller,
+                   SmallVectorImpl<ComputeEffect> &effects,
+                   llvm::function_ref<bool(unsigned)> skip = {}) const {
+    // Only the effects on formals differ between two calls of one function.
+    DenseSet<unsigned> called;
+    for (const FunctionCall &call : calls) {
+      std::optional<unsigned> callee = findCallee(call);
+      if (!callee) {
+        appendUnknown(effects);
+        continue;
+      }
+      if (skip && skip(*callee))
+        continue;
+      const Summary &summary = getSummary(*callee);
+      appendCallEffects(called.insert(*callee).second
+                            ? ArrayRef(summary.effects)
+                            : ArrayRef(summary.formalEffects),
+                        call, caller, effects);
+    }
+  }
 
   /// Built on first use: designs without such queries or captures pay
   /// nothing for the symbol-use walk.
@@ -1036,7 +1165,16 @@ struct ProgramAnalysis {
   }
 
 private:
+  using DispatchKey = std::tuple<StringRef, uint64_t, uint64_t>;
+  static DispatchKey getDispatchKey(sim::SimClassVirtualCallOp call) {
+    auto type = cast<sim::ClassHandleType>(call.getReceiver().getType());
+    return {type.getClassName().getRootReference().getValue(), call.getSlot(),
+            call.getSignatureId()};
+  }
+
   std::optional<SpawnEntries> spawnEntries;
+  /// The node of each virtual call.
+  DenseMap<DispatchKey, unsigned> dispatchIndex;
 };
 
 /// The processes a `process.event_pending` handle may name, as indices into
@@ -1104,6 +1242,186 @@ resolvePendingTargets(sim::SimDesignOp design,
   return resolved;
 }
 
+/// Append what an observer's evaluation does, as the waiting process sees it.
+void appendEvaluation(const ProgramAnalysis &analysis,
+                      sim::SimObserverBindOp binding,
+                      const FunctionInfo &waiter,
+                      SmallVectorImpl<ComputeEffect> &effects) {
+  FunctionCall evaluation = getEvaluation(binding);
+  std::optional<unsigned> evaluator = analysis.findCallee(evaluation);
+  if (!evaluator) {
+    appendUnknown(effects);
+    return;
+  }
+  for (const ComputeEffect &effect : analysis.getSummary(*evaluator).effects)
+    effects.push_back(substituteEffect(effect, evaluation, waiter));
+}
+
+/// The nodes that `info` runs in zero time, sorted.
+SmallVector<unsigned> getCallees(const ProgramAnalysis &analysis,
+                                 const FunctionInfo &info) {
+  SmallVector<unsigned> callees;
+  for (const FunctionCall &call : info.calls)
+    if (std::optional<unsigned> callee = analysis.findCallee(call))
+      callees.push_back(*callee);
+  for (sim::SimObserverBindOp binding : info.observerBindings)
+    if (std::optional<unsigned> evaluator =
+            analysis.findCallee(getEvaluation(binding)))
+      callees.push_back(*evaluator);
+  llvm::sort(callees);
+  callees.erase(llvm::unique(callees), callees.end());
+  return callees;
+}
+
+/// Summarize one node of the call graph from the summaries of its callees.
+/// Calls within its own recursive component may do anything. Return whether
+/// the summary changed.
+bool summarize(ProgramAnalysis &analysis, unsigned node,
+               llvm::function_ref<bool(unsigned)> isMember,
+               ArrayRef<SmallVector<unsigned>> directSpawns) {
+  SmallVector<ComputeEffect> effects;
+  SmallVector<unsigned> spawns;
+  if (node >= analysis.functions.size()) {
+    // Every implementation has the formals of the method that it overrides
+    // (IEEE 1800-2023 8.20), so their effects join without a translation.
+    const auto &set = analysis.dispatchSets[node - analysis.functions.size()];
+    if (set.incomplete || llvm::any_of(set.targets, isMember))
+      appendUnknown(effects);
+    for (unsigned target : set.targets) {
+      if (!isMember(target))
+        llvm::append_range(effects, analysis.functions[target].effects);
+      llvm::append_range(spawns, analysis.functions[target].spawns);
+    }
+  } else {
+    const FunctionInfo &info = analysis.functions[node];
+    effects = info.baseEffects;
+    spawns = directSpawns[node];
+    if (llvm::any_of(info.calls, [&](const FunctionCall &call) {
+          std::optional<unsigned> callee = analysis.findCallee(call);
+          return callee && isMember(*callee);
+        }))
+      appendUnknown(effects);
+    analysis.appendCalls(info.calls, info, effects, isMember);
+    for (sim::SimObserverBindOp binding : info.observerBindings)
+      appendEvaluation(analysis, binding, info, effects);
+    for (unsigned callee : getCallees(analysis, info))
+      llvm::append_range(spawns, analysis.getSummary(callee).spawns);
+    for (const SmallVector<unsigned> &targets :
+         llvm::make_second_range(info.pendingTargets))
+      for (unsigned target : targets)
+        appendPendingReads(analysis.functions[target], effects);
+    analysis.resolveCaptures(node, effects);
+    analysis.expandConnectivity(effects);
+  }
+  normalizeEffects(effects);
+  Summary &summary = analysis.getSummary(node);
+  bool changed = summary.setEffects(std::move(effects));
+  changed |= summary.setSpawns(std::move(spawns));
+  return changed;
+}
+
+/// Summarize a recursive component whose members call each other. Each one
+/// reaches all the others, so all of them do to named state what any of them
+/// does. An effect on a formal follows the calls to the actuals. Within the
+/// component it is taken to reach the whole actual: a recursion can narrow a
+/// reference at each level, and this way every actual is followed once.
+void summarizeRecursion(ProgramAnalysis &analysis, ArrayRef<unsigned> members,
+                        llvm::function_ref<bool(unsigned)> isMember,
+                        ArrayRef<SmallVector<unsigned>> directSpawns) {
+  struct Caller {
+    unsigned node;
+    /// Absent for a dispatch set, which has the formals of its targets.
+    std::optional<FunctionCall> call;
+  };
+  DenseMap<unsigned, SmallVector<Caller>> callers;
+  DenseMap<unsigned, SmallVector<ComputeEffect>> formalEffects;
+  SmallVector<std::pair<unsigned, ComputeEffect>> pending;
+  SmallVector<ComputeEffect> shared;
+  SmallVector<unsigned> spawns;
+  auto add = [&](unsigned node, const ComputeEffect &effect) {
+    if (!effect.target.formal) {
+      shared.push_back(effect);
+      return;
+    }
+    SmallVector<ComputeEffect> &known = formalEffects[node];
+    if (llvm::is_contained(known, effect))
+      return;
+    known.push_back(effect);
+    pending.push_back({node, effect});
+  };
+
+  for (unsigned member : members) {
+    SmallVector<ComputeEffect> effects;
+    if (member >= analysis.functions.size()) {
+      const auto &set =
+          analysis.dispatchSets[member - analysis.functions.size()];
+      if (set.incomplete)
+        appendUnknown(effects);
+      for (unsigned target : set.targets) {
+        if (isMember(target)) {
+          callers[target].push_back({member, std::nullopt});
+          continue;
+        }
+        llvm::append_range(effects, analysis.functions[target].effects);
+        llvm::append_range(spawns, analysis.functions[target].spawns);
+      }
+    } else {
+      const FunctionInfo &info = analysis.functions[member];
+      effects = info.baseEffects;
+      llvm::append_range(spawns, directSpawns[member]);
+      analysis.appendCalls(info.calls, info, effects, isMember);
+      for (const FunctionCall &call : info.calls)
+        if (std::optional<unsigned> callee = analysis.findCallee(call);
+            callee && isMember(*callee))
+          callers[*callee].push_back({member, call});
+      for (sim::SimObserverBindOp binding : info.observerBindings) {
+        FunctionCall evaluation = getEvaluation(binding);
+        std::optional<unsigned> evaluator = analysis.findCallee(evaluation);
+        if (evaluator && isMember(*evaluator))
+          callers[*evaluator].push_back({member, evaluation});
+        else
+          appendEvaluation(analysis, binding, info, effects);
+      }
+      for (unsigned callee : getCallees(analysis, info))
+        if (!isMember(callee))
+          llvm::append_range(spawns, analysis.getSummary(callee).spawns);
+      for (const SmallVector<unsigned> &targets :
+           llvm::make_second_range(info.pendingTargets))
+        for (unsigned target : targets)
+          appendPendingReads(analysis.functions[target], effects);
+      analysis.resolveCaptures(member, effects);
+    }
+    for (const ComputeEffect &effect : effects)
+      add(member, effect);
+  }
+
+  while (!pending.empty()) {
+    auto [callee, effect] = pending.pop_back_val();
+    for (const Caller &caller : callers[callee]) {
+      if (!caller.call) {
+        add(caller.node, effect);
+        continue;
+      }
+      ComputeEffect actual = substituteEffect(effect, *caller.call,
+                                              analysis.functions[caller.node],
+                                              /*wholeActual=*/true);
+      if (accessesDesignState(actual.kind, actual.target))
+        add(caller.node, actual);
+    }
+  }
+
+  analysis.expandConnectivity(shared);
+  normalizeEffects(shared);
+  for (unsigned member : members) {
+    SmallVector<ComputeEffect> effects = shared;
+    llvm::append_range(effects, formalEffects[member]);
+    normalizeEffects(effects);
+    Summary &summary = analysis.getSummary(member);
+    summary.setEffects(std::move(effects));
+    summary.setSpawns(spawns);
+  }
+}
+
 ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
                                bool includeForces = true) {
   ProgramAnalysis analysis(design);
@@ -1125,8 +1443,8 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
       if (!exportClosure.insert(function).second)
         continue;
       function.walk([&](Operation *operation) {
-        std::optional<DirectCall> call = getDirectCall(operation);
-        if (!call)
+        std::optional<FunctionCall> call = getFunctionCall(operation);
+        if (!call || call->dispatch)
           return;
         if (auto callee = symbols.lookup<sim::SimFuncOp>(call->callee))
           pending.push_back(callee);
@@ -1163,10 +1481,9 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
         auto targets = pendingTargets.find(query);
         if (targets != pendingTargets.end())
           info.pendingTargets.insert({query, targets->second});
-      } else if (std::optional<DirectCall> call = getDirectCall(operation)) {
+      } else if (std::optional<FunctionCall> call =
+                     getFunctionCall(operation)) {
         info.calls.push_back(*call);
-      } else if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
-        info.taskCalls.push_back(call);
       } else if (auto observe = dyn_cast<sim::SimSuspendObserveOp>(operation)) {
         llvm::SetVector<Operation *> bindings;
         for (Value observer : observe.getPrimaries())
@@ -1205,53 +1522,47 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
       info.baseEffects = collectDirectEffects(info, nullptr, includeForces);
       analysis.expandConnectivity(info.baseEffects);
     }
-    info.summary = info.baseEffects;
   });
 
-  SmallVector<SmallVector<unsigned>> callsFrom(analysis.functions.size());
+  analysis.resolveDispatch();
+  unsigned numNodes = analysis.getNumCallees();
+  SmallVector<SmallVector<unsigned>> callsFrom(numNodes);
   for (unsigned caller = 0; caller != analysis.functions.size(); ++caller) {
-    for (const DirectCall &call : analysis.functions[caller].calls) {
-      auto callee = analysis.functionIndex.find(call.callee);
-      if (callee != analysis.functionIndex.end())
-        callsFrom[caller].push_back(callee->second);
-    }
-    for (sim::SimObserverBindOp binding :
-         analysis.functions[caller].observerBindings) {
-      auto evaluator = analysis.functionIndex.find(binding.getEvaluator());
-      if (evaluator != analysis.functionIndex.end())
-        callsFrom[caller].push_back(evaluator->second);
-    }
+    const FunctionInfo &info = analysis.functions[caller];
+    for (const FunctionCall &call : info.calls)
+      if (std::optional<unsigned> callee = analysis.findCallee(call))
+        callsFrom[caller].push_back(*callee);
+    for (sim::SimObserverBindOp binding : info.observerBindings)
+      if (std::optional<unsigned> evaluator =
+              analysis.findCallee(getEvaluation(binding)))
+        callsFrom[caller].push_back(*evaluator);
     // A pending-event query reads its target's completed summary.
     for (const SmallVector<unsigned> &targets :
-         llvm::make_second_range(analysis.functions[caller].pendingTargets))
+         llvm::make_second_range(info.pendingTargets))
       llvm::append_range(callsFrom[caller], targets);
   }
+  for (auto [index, set] : llvm::enumerate(analysis.dispatchSets))
+    callsFrom[analysis.functions.size() + index] = set.targets;
 
   SmallVector<unsigned> callNodes;
   DenseMap<unsigned, SmallVector<unsigned>> callAdjacency;
-  for (unsigned function = 0; function != analysis.functions.size();
-       ++function) {
-    callNodes.push_back(function);
-    llvm::sort(callsFrom[function]);
-    callsFrom[function].erase(
-        std::unique(callsFrom[function].begin(), callsFrom[function].end()),
-        callsFrom[function].end());
-    callAdjacency.try_emplace(function, callsFrom[function]);
+  for (unsigned node = 0; node != numNodes; ++node) {
+    callNodes.push_back(node);
+    llvm::sort(callsFrom[node]);
+    callsFrom[node].erase(llvm::unique(callsFrom[node]), callsFrom[node].end());
+    callAdjacency.try_emplace(node, callsFrom[node]);
   }
   SmallVector<SmallVector<unsigned>> callComponents =
       computeStronglyConnectedComponents<unsigned>(callNodes, callAdjacency);
-  SmallVector<int> callComponent(analysis.functions.size(), -1);
+  SmallVector<unsigned> callComponent(numNodes);
   for (auto [component, members] : llvm::enumerate(callComponents))
     for (unsigned member : members)
-      callComponent[member] = static_cast<int>(component);
+      callComponent[member] = component;
 
   // Publish summaries in callee-before-caller order over the SCC condensation
-  // graph. The old whole-program fixed point revisited and re-sorted every
-  // function for every level of a long call chain, which made class-heavy UVM
-  // designs quadratic. Only a genuinely recursive component needs iteration.
-  // Calls within such a component and unresolved external calls
-  // conservatively touch all state. Spawn sets remain an exact finite-symbol
-  // fixed point inside the component.
+  // graph, so that each function is summarized once. A recursive component is
+  // solved as a whole (summarizeRecursion), unless a pending-event query is
+  // part of it.
   SmallVector<SmallVector<unsigned>> directSpawns(analysis.functions.size());
   for (unsigned index = 0; index != analysis.functions.size(); ++index)
     analysis.functions[index].function.walk([&](sim::SimSpawnOp spawn) {
@@ -1263,7 +1574,7 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
   SmallVector<SmallVector<unsigned>> componentDependencies(
       callComponents.size());
   SmallVector<SmallVector<unsigned>> componentCallers(callComponents.size());
-  for (unsigned caller = 0; caller != analysis.functions.size(); ++caller) {
+  for (unsigned caller = 0; caller != numNodes; ++caller) {
     unsigned callerComponent = callComponent[caller];
     for (unsigned callee : callsFrom[caller]) {
       unsigned calleeComponent = callComponent[callee];
@@ -1297,68 +1608,33 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
     ready.pop();
     ++processedComponents;
 
-    bool hasInternalDependency = callComponents[component].size() > 1;
-    if (!hasInternalDependency) {
-      unsigned function = callComponents[component].front();
-      hasInternalDependency = llvm::is_contained(callsFrom[function], function);
+    ArrayRef<unsigned> members = callComponents[component];
+    auto isMember = [&](unsigned node) {
+      return callComponent[node] == component;
+    };
+    bool recursive =
+        members.size() > 1 ||
+        llvm::is_contained(callsFrom[members.front()], members.front());
+    // A query passes only what its target reads, not all that it does.
+    bool queriesMember =
+        recursive && llvm::any_of(members, [&](unsigned member) {
+          return member < analysis.functions.size() &&
+                 llvm::any_of(
+                     analysis.functions[member].pendingTargets,
+                     [&](const auto &query) {
+                       return llvm::any_of(query.second, isMember);
+                     });
+        });
+    if (recursive && !queriesMember) {
+      summarizeRecursion(analysis, members, isMember, directSpawns);
+    } else {
+      bool changed;
+      do {
+        changed = false;
+        for (unsigned member : members)
+          changed |= summarize(analysis, member, isMember, directSpawns);
+      } while (recursive && changed);
     }
-
-    bool changed;
-    do {
-      changed = false;
-      for (unsigned caller : callComponents[component]) {
-        FunctionInfo &info = analysis.functions[caller];
-        SmallVector<ComputeEffect> nextEffects = info.baseEffects;
-        SmallVector<unsigned> nextSpawns = directSpawns[caller];
-        for (const DirectCall &call : info.calls) {
-          auto callee = analysis.functionIndex.find(call.callee);
-          if (callee == analysis.functionIndex.end() ||
-              callComponent[callee->second] == callComponent[caller]) {
-            nextEffects.push_back({schedule::ComputeEffectKind::Read});
-            nextEffects.push_back({schedule::ComputeEffectKind::Write});
-            if (callee == analysis.functionIndex.end())
-              continue;
-          } else {
-            appendCallEffects(analysis.functions[callee->second].summary, call,
-                              info, nextEffects);
-          }
-          llvm::append_range(nextSpawns,
-                             analysis.functions[callee->second].spawns);
-        }
-        for (sim::SimObserverBindOp binding : info.observerBindings) {
-          auto evaluator = analysis.functionIndex.find(binding.getEvaluator());
-          if (evaluator == analysis.functionIndex.end()) {
-            nextEffects.push_back({schedule::ComputeEffectKind::Read});
-            nextEffects.push_back({schedule::ComputeEffectKind::Write});
-            continue;
-          }
-          for (const ComputeEffect &effect :
-               analysis.functions[evaluator->second].summary)
-            nextEffects.push_back(
-                substituteObserverEffect(effect, binding, info));
-          llvm::append_range(nextSpawns,
-                             analysis.functions[evaluator->second].spawns);
-        }
-        for (const SmallVector<unsigned> &targets :
-             llvm::make_second_range(info.pendingTargets))
-          for (unsigned target : targets)
-            appendPendingReads(analysis.functions[target], nextEffects);
-        analysis.resolveCaptures(caller, nextEffects);
-        analysis.expandConnectivity(nextEffects);
-        normalizeEffects(nextEffects);
-        llvm::sort(nextSpawns);
-        nextSpawns.erase(std::unique(nextSpawns.begin(), nextSpawns.end()),
-                         nextSpawns.end());
-        if (nextEffects != info.summary) {
-          info.summary = std::move(nextEffects);
-          changed = true;
-        }
-        if (nextSpawns != info.spawns) {
-          info.spawns = std::move(nextSpawns);
-          changed = true;
-        }
-      }
-    } while (hasInternalDependency && changed);
 
     for (unsigned caller : componentCallers[component])
       if (--pendingDependencies[caller] == 0)
@@ -1373,19 +1649,11 @@ SmallVector<ComputeEffect>
 collectFragmentEffects(const ProgramAnalysis &analysis,
                        const FunctionInfo &info, Block &block) {
   SmallVector<ComputeEffect> effects = collectDirectEffects(info, &block);
-  for (Operation &operation : block) {
-    std::optional<DirectCall> call = getDirectCall(&operation);
-    if (!call)
-      continue;
-    auto callee = analysis.functionIndex.find(call->callee);
-    if (callee == analysis.functionIndex.end()) {
-      effects.push_back({schedule::ComputeEffectKind::Read});
-      effects.push_back({schedule::ComputeEffectKind::Write});
-      continue;
-    }
-    appendCallEffects(analysis.functions[callee->second].summary, *call, info,
-                      effects);
-  }
+  SmallVector<FunctionCall> calls;
+  for (Operation &operation : block)
+    if (std::optional<FunctionCall> call = getFunctionCall(&operation))
+      calls.push_back(*call);
+  analysis.appendCalls(calls, info, effects);
   for (sim::SimSuspendObserveOp observe :
        block.getOps<sim::SimSuspendObserveOp>()) {
     llvm::SetVector<Operation *> bindings;
@@ -1396,18 +1664,9 @@ collectFragmentEffects(const ProgramAnalysis &analysis,
       if (auto binding = observer.getDefiningOp<sim::SimObserverBindOp>())
         bindings.insert(binding);
     size_t first = effects.size();
-    for (Operation *operation : bindings) {
-      auto binding = cast<sim::SimObserverBindOp>(operation);
-      auto evaluator = analysis.functionIndex.find(binding.getEvaluator());
-      if (evaluator == analysis.functionIndex.end()) {
-        effects.push_back({schedule::ComputeEffectKind::Read});
-        effects.push_back({schedule::ComputeEffectKind::Write});
-        continue;
-      }
-      for (const ComputeEffect &effect :
-           analysis.functions[evaluator->second].summary)
-        effects.push_back(substituteObserverEffect(effect, binding, info));
-    }
+    for (Operation *operation : bindings)
+      appendEvaluation(analysis, cast<sim::SimObserverBindOp>(operation), info,
+                       effects);
     markEventEffects(MutableArrayRef(effects).drop_front(first));
   }
   for (sim::SimProcessEventPendingOp query :
@@ -2123,12 +2382,11 @@ void ComputeGraphBuilder::buildControlEdges() {
         spawned.push_back(callee->second);
     }
     for (Operation &operation : *fragment.block) {
-      std::optional<DirectCall> call = getDirectCall(&operation);
+      std::optional<FunctionCall> call = getFunctionCall(&operation);
       if (!call)
         continue;
-      auto callee = analysis.functionIndex.find(call->callee);
-      if (callee != analysis.functionIndex.end())
-        llvm::append_range(spawned, analysis.functions[callee->second].spawns);
+      if (std::optional<unsigned> callee = analysis.findCallee(*call))
+        llvm::append_range(spawned, analysis.getSummary(*callee).spawns);
     }
     llvm::sort(spawned);
     spawned.erase(std::unique(spawned.begin(), spawned.end()), spawned.end());
@@ -2178,14 +2436,9 @@ void ComputeGraphBuilder::buildDataEdges() {
       });
     }
 
-  // Select one stable ordering for conflicting active-region producers. This
-  // is a legal SystemVerilog interleaving and makes repeated builds identical.
-  EffectIndex activeEffects;
-  for (unsigned fragment = 0; fragment != fragments.size(); ++fragment)
-    for (const ComputeEffect &effect : fragments[fragment].effects)
-      if (effect.kind != schedule::ComputeEffectKind::Watch &&
-          effect.kind != schedule::ComputeEffectKind::NBA)
-        activeEffects.add(fragment, effect);
+  // Select one stable ordering for conflicting active-region producers below.
+  // This is a legal SystemVerilog interleaving and makes repeated builds
+  // identical.
   auto settles = [&](uint32_t id) {
     return isSettlingEntryKind(fragments[id].function.getEntryKind());
   };
@@ -2263,26 +2516,76 @@ void ComputeGraphBuilder::buildDataEdges() {
       std::swap(lhs, rhs);
     conflictParent[rhs] = lhs;
   };
-  for (unsigned lhs = 0; lhs != fragments.size(); ++lhs)
-    for (const ComputeEffect &left : fragments[lhs].effects) {
-      if (left.kind == schedule::ComputeEffectKind::Watch ||
-          left.kind == schedule::ComputeEffectKind::NBA)
-        continue;
+  // The fragments of one function in one group conflict with the same others,
+  // so they are compared together, as one actor. Actors with equal effects are
+  // compared once: in a class library most processes call methods that reach
+  // the same large set of variables.
+  struct Actor {
+    Operation *function;
+    sim::EventRegion homeRegion;
+    unsigned group;
+  };
+  llvm::MapVector<std::tuple<Operation *, unsigned, unsigned>,
+                  SmallVector<ComputeEffect>>
+      actorEffects;
+  for (Fragment &fragment : fragments)
+    llvm::copy_if(fragment.effects,
+                  std::back_inserter(
+                      actorEffects[{fragment.function.getOperation(),
+                                    static_cast<unsigned>(fragment.homeRegion),
+                                    controlGroupForFragment[fragment.id]}]),
+                  [](const ComputeEffect &effect) {
+                    return effect.kind != schedule::ComputeEffectKind::Watch &&
+                           effect.kind != schedule::ComputeEffectKind::NBA;
+                  });
+  auto lessEffects = [](ArrayRef<ComputeEffect> lhs,
+                        ArrayRef<ComputeEffect> rhs) {
+    return std::lexicographical_compare(lhs.begin(), lhs.end(), rhs.begin(),
+                                        rhs.end(), effectLess);
+  };
+  std::map<SmallVector<ComputeEffect>, SmallVector<Actor>,
+           decltype(lessEffects)>
+      actorsByEffects(lessEffects);
+  for (auto &[key, effects] : actorEffects) {
+    if (effects.empty())
+      continue;
+    normalizeEffects(effects);
+    auto [function, region, group] = key;
+    actorsByEffects[std::move(effects)].push_back(
+        {function, static_cast<sim::EventRegion>(region), group});
+  }
+  EffectIndex activeEffects;
+  SmallVector<ArrayRef<Actor>> actorSets;
+  for (const auto &[effects, actors] : actorsByEffects) {
+    for (const ComputeEffect &effect : effects)
+      activeEffects.add(actorSets.size(), effect);
+    actorSets.push_back(actors);
+  }
+  auto recordConflicts = [&](ArrayRef<Actor> lhs, ArrayRef<Actor> rhs) {
+    for (const Actor &left : lhs)
+      for (const Actor &right : rhs) {
+        if (left.group == right.group || left.function == right.function ||
+            left.homeRegion != right.homeRegion)
+          continue;
+        participatesInConflict[left.group] = true;
+        participatesInConflict[right.group] = true;
+        uniteConflicts(left.group, right.group);
+      }
+  };
+  // The last set that each set was found to conflict with.
+  SmallVector<unsigned> compared(actorSets.size(), actorSets.size());
+  unsigned current = 0;
+  for (const auto &entry : actorsByEffects) {
+    for (const ComputeEffect &left : entry.first)
       activeEffects.forEachAlias(left.target, [&](IndexedEffect right) {
-        if (right.owner <= lhs ||
-            fragments[right.owner].function == fragments[lhs].function ||
-            fragments[right.owner].homeRegion != fragments[lhs].homeRegion ||
+        if (right.owner < current || compared[right.owner] == current ||
             !activeEffectsConflict(left, *right.effect))
           return;
-        unsigned leftGroup = controlGroupForFragment[lhs];
-        unsigned rightGroup = controlGroupForFragment[right.owner];
-        if (leftGroup == rightGroup)
-          return;
-        participatesInConflict[leftGroup] = true;
-        participatesInConflict[rightGroup] = true;
-        uniteConflicts(leftGroup, rightGroup);
+        compared[right.owner] = current;
+        recordConflicts(entry.second, actorSets[right.owner]);
       });
-    }
+    ++current;
+  }
   llvm::MapVector<unsigned, SmallVector<unsigned>> conflictSets;
   for (unsigned group = 0; group != controlGroups.size(); ++group)
     if (participatesInConflict[group])
@@ -2691,7 +2994,7 @@ FailureOr<ComputeGraphResult> ComputeGraphBuilder::derive() {
                     schedule::ComputeTriggerKind::None, true})));
   for (const FunctionInfo &info : analysis.functions) {
     result.effectSummaries[info.getFunction().getOperation()] =
-        getEffectArrayAttr(builder, info.summary);
+        getEffectArrayAttr(builder, info.effects);
     result.fragmentAbis[info.getFunction().getOperation()] =
         schedule::FragmentABIAttr::get(
             design.getContext(), schedule::metadata::schemaVersion,
@@ -2919,7 +3222,7 @@ deriveAssignmentEffects(sim::SimDesignOp design) {
   auto analysis = analyzeProgram(design, /*includeForces=*/false);
   for (const FunctionInfo &info : analysis.functions)
     effects[info.getFunction().getOperation()] =
-        getEffectArrayAttr(builder, info.summary);
+        getEffectArrayAttr(builder, info.effects);
   return effects;
 }
 

@@ -1,9 +1,11 @@
 #include "talos/Analysis/NBAInfluenceAnalysis.h"
 #include "mlir/Analysis/DataFlowFramework.h"
 #include "mlir/IR/SymbolTable.h"
+#include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "llvm/ADT/SetVector.h"
 
 using namespace mlir;
 namespace talos::analysis {
@@ -22,9 +24,10 @@ public:
 };
 using Dependencies = DenseMap<Operation *, SmallVector<Operation *>>;
 
-// One sparse lattice per declared root, rather than a dense root bitvector at
-// every instruction. Solver dependencies revisit predecessors when an observer
-// reaches their successors. A root is never certified before convergence.
+// One sparse lattice per declared root and per process, rather than a dense
+// root bitvector at every instruction. Solver dependencies revisit predecessors
+// when an observer reaches their successors. A root is never certified before
+// convergence.
 class InfluenceDataflow final : public DataFlowAnalysis {
 public:
   InfluenceDataflow(DataFlowSolver &solver, const Dependencies &dependencies,
@@ -115,6 +118,31 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
   HandleDataflowAnalysis provenance(design);
   FormalEffectResolver formals(design, provenance);
   SymbolTable symbols(design);
+  std::optional<ClassDispatchAnalysis> dispatch;
+  DenseMap<std::tuple<Type, uint64_t, uint64_t>, SmallVector<sim::SimFuncOp>>
+      implementations;
+  auto implementationsOf =
+      [&](sim::SimClassVirtualTaskCallOp call) -> ArrayRef<sim::SimFuncOp> {
+    auto type = cast<sim::ClassHandleType>(call.getReceiver().getType());
+    auto [found, inserted] = implementations.try_emplace(
+        {type, call.getSlot(), call.getSignatureId()});
+    if (!inserted)
+      return found->second;
+    if (!dispatch)
+      dispatch.emplace(design);
+    bool incomplete = false;
+    for (sim::SimClassMethodDeclOp method : dispatch->compatibleImplementations(
+             dispatch->lookup(type), call.getSlot(), call.getSignatureId(),
+             /*isTask=*/true, &incomplete)) {
+      if (auto target =
+              symbols.lookup<sim::SimFuncOp>(*method.getImplementation()))
+        found->second.push_back(target);
+      else
+        incomplete = true;
+    }
+    resolved &= !incomplete;
+    return found->second;
+  };
   sim::forEachDesignOp(design, [&](sim::SimFuncOp function) {
     // Task-call scheduling edges do not instantiate the task's effects in
     // its caller summary. In particular, the implicit output copy-out reads
@@ -129,7 +157,7 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
     if (function.getEntryKind() == sim::EntryKind::Function ||
         function.getEntryKind() == sim::EntryKind::RootInitializer)
       return;
-    SmallVector<Operation *> inputs, outputs;
+    llvm::SetVector<Operation *> inputs, outputs;
     auto record = [&](schedule::ComputeEffectAttr effect, bool input) {
       auto found =
           declarations.find({effect.getResource(), effect.getDescriptor()});
@@ -137,7 +165,7 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
         resolved = false;
         return;
       }
-      (input ? inputs : outputs).push_back(found->second);
+      (input ? inputs : outputs).insert(found->second);
       if (input)
         readers.insert({effect.getResource(), effect.getDescriptor()});
     };
@@ -156,6 +184,12 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
         continue;
       }
       current.walk([&](Operation *operation) {
+        // A virtual task call runs the implementation that the object selects
+        // (IEEE 1800-2023 8.20), so it may transfer what any of them does.
+        if (auto call = dyn_cast<sim::SimClassVirtualTaskCallOp>(operation)) {
+          llvm::append_range(pending, implementationsOf(call));
+          return;
+        }
         FlatSymbolRefAttr callee;
         // Function effects are already instantiated at each call site in the
         // caller's summary. Resolving a function's formals again would union
@@ -208,9 +242,11 @@ NBAInfluenceAnalysis::NBAInfluenceAnalysis(sim::SimDesignOp design,
         record(effect, input);
       }
     }
-    for (Operation *input : inputs) {
-      llvm::append_range(dependencies[input], outputs);
-    }
+    // Every input reaches every output. The function stands between them, so
+    // that the edges do not grow with the product of both.
+    for (Operation *input : inputs)
+      dependencies[input].push_back(function);
+    dependencies[function] = outputs.takeVector();
   });
   if (!resolved)
     return;

@@ -348,17 +348,22 @@ ClassDispatchAnalysis::compatibleConcreteClasses(
 SmallVector<sim::SimClassMethodDeclOp>
 ClassDispatchAnalysis::compatibleImplementations(
     sim::SimClassDeclOp staticClass, uint64_t slot, uint64_t signatureId,
-    bool isTask) const {
+    bool isTask, bool *incomplete) const {
   SmallVector<sim::SimClassMethodDeclOp> result;
   llvm::StringSet<> seen;
+  if (incomplete)
+    *incomplete = !staticClass;
   for (sim::SimClassDeclOp candidate : compatibleConcreteClasses(staticClass)) {
     sim::SimClassMethodDeclOp method = resolve(candidate, slot, signatureId);
     if (!method || method.getIsPure() || method.getIsTask() != isTask ||
         !method.getImplementationAttr() || !method.getSignatureIdAttr() ||
-        method.getSignatureId() != signatureId ||
-        !seen.insert(*method.getImplementation()).second)
+        method.getSignatureId() != signatureId) {
+      if (incomplete)
+        *incomplete = true;
       continue;
-    result.push_back(method);
+    }
+    if (seen.insert(*method.getImplementation()).second)
+      result.push_back(method);
   }
   return result;
 }
