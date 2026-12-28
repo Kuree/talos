@@ -1719,6 +1719,9 @@ extern "C" const char *talos_rt_v1_status_string(talos_rt_status status) {
     return "current process killed by a called subroutine";
   case TALOS_RT_NOT_CONVERGED:
     return "the design did not converge";
+  case TALOS_RT_INVALID_ROUTE:
+    return "internal error in Talos, not in the design: generated code took a "
+           "path that needs the runtime; --execution-tier=bytecode avoids it";
   case TALOS_RT_NULL_HANDLE:
     return "null object handle dereferenced";
   case TALOS_RT_INVALID_LIFECYCLE:

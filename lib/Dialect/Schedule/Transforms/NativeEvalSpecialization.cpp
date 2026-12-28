@@ -1899,15 +1899,16 @@ LogicalResult materializeEvalTwoStateVariants(
       return sim::SimFuncOp{};
     }
 
-    SmallVector<Operation *> publications;
-    probe.walk([&](Operation *operation) {
-      if (isa<sim::SimNBAEnqueueOp, sim::SimRefStoreOp, sim::SimDriverDriveOp,
-              sim::SimDriverDriveDelayedNetOp, sim::SimDriverDriveChangedOp>(
-              operation))
-        publications.push_back(operation);
-    });
+    // The check above leaves two kinds of writes. An NBA has no effect within
+    // the activation (IEEE 1800-2023 10.4.2), so the probe does not stage it.
+    // A store to an automatic variable (6.21) publishes nothing, but later
+    // reads and branches of the probe depend on it: keep it, or the probe can
+    // answer for another path than the one that the body takes.
+    SmallVector<sim::SimNBAEnqueueOp> publications;
+    probe.walk(
+        [&](sim::SimNBAEnqueueOp nba) { publications.push_back(nba); });
     if (!trackKnownState) {
-      for (Operation *publication : publications)
+      for (sim::SimNBAEnqueueOp publication : publications)
         publication->erase();
       SmallVector<sim::SimReturnOp> returns;
       probe.walk([&](sim::SimReturnOp returnOp) {
@@ -2018,7 +2019,7 @@ LogicalResult materializeEvalTwoStateVariants(
       }
       outgoingKnown[&block] = knownSoFar;
     }
-    for (Operation *publication : publications)
+    for (sim::SimNBAEnqueueOp publication : publications)
       publication->erase();
 
     SmallVector<Operation *> branches;

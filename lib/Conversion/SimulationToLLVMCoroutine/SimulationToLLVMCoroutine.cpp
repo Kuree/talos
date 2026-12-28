@@ -3328,7 +3328,7 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
       LLVM::ReturnOp::create(builder, function.getLoc(),
                              detail::llvmConstant(builder, function.getLoc(),
                                                   builder.getI32Type(),
-                                                  TALOS_RT_INVALID_DESIGN));
+                                                  TALOS_RT_INVALID_ROUTE));
     }
     IRRewriter rewriter(context);
     (void)eraseUnreachableBlocks(rewriter, function.getBody());

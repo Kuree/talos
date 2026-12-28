@@ -84,6 +84,10 @@ typedef int32_t talos_rt_status;
 #define TALOS_RT_NULL_HANDLE INT32_C(24)
 // A process ran more often within one time slot than --converge-limit allows.
 #define TALOS_RT_NOT_CONVERGED INT32_C(25)
+// Generated code entered a path that only the runtime can execute, although a
+// check before it selects the runtime for every such path (IEEE 1800-2023 4.6).
+// No design may cause this: it is always an error of the compiler.
+#define TALOS_RT_INVALID_ROUTE INT32_C(26)
 
 // Combine two IEEE 1800-2017 Figure 28-2 strength ranges. Bit positions 0..14
 // represent supply0..highz..supply1. Generated native code and bytecode use

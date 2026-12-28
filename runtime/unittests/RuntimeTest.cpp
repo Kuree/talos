@@ -1018,6 +1018,9 @@ TEST(RuntimeABI, ReportsEveryStatusAndReleasesBuffersIdempotently) {
       {TALOS_RT_INVALID_LIFECYCLE, "invalid process lifecycle transition"},
       {TALOS_RT_INVALID_FRAME, "invalid process frame record"},
       {TALOS_RT_INVALID_DESIGN, "invalid design metadata"},
+      {TALOS_RT_INVALID_ROUTE,
+       "internal error in Talos, not in the design: generated code took a "
+       "path that needs the runtime; --execution-tier=bytecode avoids it"},
       {TALOS_RT_PERMISSION_DENIED, "permission denied"},
       {TALOS_RT_DPI_DISABLE_UNSUPPORTED, "DPI task disable is unsupported"},
       {TALOS_RT_FATAL, "fatal SystemVerilog diagnostic"},
