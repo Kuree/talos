@@ -55,7 +55,7 @@ endmodule
 // CHECK: %[[ITEM:.*]] = simulation.aggregate.default : !simulation.unpacked_struct<[#simulation.field<name = "s"
 // CHECK-NEXT: %[[ITEM_STRINGS:.*]] = simulation.aggregate.create_strings %[[ITEM]]
 // CHECK-NEXT: %[[MISSING:.*]] = simulation.aggregate.extract %[[ITEM_STRINGS]][0]
-// CHECK-NEXT: arith.select %{{.*}}, %{{.*}}, %[[MISSING]] : !simulation.string
+// CHECK-NEXT: cf.cond_br %{{.*}}, ^[[REST:bb[0-9]+]](%{{.*}} : !simulation.string), ^[[REST]](%[[MISSING]] : !simulation.string)
 
 // CHECK-LABEL: simulation.func private @__talos_class_{{.*}}holder_implicit_new(
 // CHECK: %[[DEFAULT:.*]] = simulation.aggregate.default : !simulation.unpacked_struct<[#simulation.field<name = "s"

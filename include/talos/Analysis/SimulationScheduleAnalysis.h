@@ -23,8 +23,19 @@
 
 namespace talos::analysis {
 
-/// Resolve a compute-graph block ordinal, excluding transient observer capture
-/// bridge blocks that are not part of the graph ABI.
+/// A compute-graph fragment names its block by its ordinal among the blocks of
+/// the function that belong to the graph. The functions below are the only
+/// definition of that numbering. A pass that runs while the graph is in use
+/// may append blocks to a function that the graph covers, but must not insert,
+/// split, merge, erase or reorder its blocks: it would have to drop the graph
+/// (see simlowering::verifyComputeGraphBlocks).
+///
+/// The block that only pins the captures of an observer while its process
+/// waits is not part of the graph. Its mark decides, not its operations: a
+/// later pass releases the captures in it.
+bool isObserverCaptureBridge(mlir::Block &block);
+
+/// Resolve a compute-graph block ordinal.
 mlir::Block *lookupComputeGraphBlock(sim::SimFuncOp function, uint32_t ordinal);
 
 /// Resolves many compute-graph block ordinals against one IR revision. Each
@@ -34,6 +45,8 @@ mlir::Block *lookupComputeGraphBlock(sim::SimFuncOp function, uint32_t ordinal);
 class ComputeGraphBlockIndex {
 public:
   mlir::Block *lookup(sim::SimFuncOp function, uint32_t ordinal);
+  /// The blocks of `function` that belong to the graph, by ordinal.
+  llvm::ArrayRef<mlir::Block *> getBlocks(sim::SimFuncOp function);
 
 private:
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Block *>> blocks;

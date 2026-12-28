@@ -76,6 +76,13 @@ deriveAssignmentEffects(sim::SimDesignOp design);
 validateComputeGraphStructure(sim::SimDesignOp design,
                               schedule::ComputeGraphAttr graph);
 
+/// Check that the fragments of the design's compute graph, if it has one, still
+/// name the blocks they were derived from: each fragment ends as its block
+/// does. A pass may append blocks that only branch, such as those that emit a
+/// pending nonblocking assignment, but none that waits or returns. A graph that
+/// fails this check would attribute effects, waits and ranks to other blocks.
+::mlir::LogicalResult verifyComputeGraphBlocks(sim::SimDesignOp design);
+
 } // namespace talos::simlowering
 
 #endif // TALOS_CONVERSION_SIMULATIONTOSCHEDULE_COMPUTEGRAPH_H

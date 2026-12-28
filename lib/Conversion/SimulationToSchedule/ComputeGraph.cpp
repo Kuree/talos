@@ -2063,19 +2063,10 @@ private:
       nbaFrontierSites, eventSites;
 };
 
-bool isObserverCaptureBridge(Block *block) {
-  if (!block || block->getOperations().size() != 1)
-    return false;
-  Operation *terminator = block->getTerminator();
-  return isa<cf::BranchOp>(terminator) &&
-         ::talos::schedule::has<
-             ::talos::schedule::Field::ObserverCaptureBridge>(terminator) &&
-         terminator->getNumSuccessors() == 1;
-}
-
 Block *skipObserverCaptureBridges(Block *block) {
   llvm::SmallPtrSet<Block *, 4> visited;
-  while (isObserverCaptureBridge(block) && visited.insert(block).second)
+  while (block && analysis::isObserverCaptureBridge(*block) &&
+         visited.insert(block).second)
     block = block->getTerminator()->getSuccessor(0);
   return block;
 }
@@ -2104,7 +2095,7 @@ LogicalResult ComputeGraphBuilder::buildFragments() {
       continue;
     uint32_t ordinal = 0;
     for (Block &block : info.getFunction().getBody()) {
-      if (isObserverCaptureBridge(&block))
+      if (analysis::isObserverCaptureBridge(block))
         continue;
       if (nextId > maxNodeId)
         return design.emitOpError(
@@ -3019,6 +3010,51 @@ FailureOr<ComputeGraphResult> ComputeGraphBuilder::derive() {
 }
 
 } // namespace
+
+LogicalResult verifyComputeGraphBlocks(sim::SimDesignOp design) {
+  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  if (!graph)
+    return success();
+  llvm::StringMap<sim::SimFuncOp> functions;
+  for (auto function : design.getBody().front().getOps<sim::SimFuncOp>())
+    functions[function.getSymName()] = function;
+  analysis::ComputeGraphBlockIndex blocks;
+  llvm::MapVector<Operation *, size_t> covered;
+  auto reject = [](Operation *at) {
+    return at->emitError("the compute graph no longer names the blocks of this "
+                         "process: a pass changed them after the graph was "
+                         "derived");
+  };
+  for (Attribute node : graph.getNodes()) {
+    auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
+    if (!fragment)
+      continue;
+    sim::SimFuncOp function =
+        functions.lookup(fragment.getFunction().getValue());
+    if (!function)
+      return design.emitError("the compute graph names the missing process ")
+             << fragment.getFunction();
+    Block *block = blocks.lookup(function, fragment.getBlock());
+    if (!block)
+      return reject(function);
+    // A pass may replace one kind of wait by another in its block.
+    Operation *terminator = block->getTerminator();
+    schedule::ComputeActionKind action = fragment.getAction();
+    bool waits = action != schedule::ComputeActionKind::Continue &&
+                 action != schedule::ComputeActionKind::Terminate;
+    if (getFragmentActionKind(terminator) != action &&
+        !(waits && sim::isSuspensionOp(terminator)))
+      return reject(function);
+    ++covered[function];
+  }
+  for (auto [operation, count] : covered) {
+    auto function = cast<sim::SimFuncOp>(operation);
+    for (Block *block : blocks.getBlocks(function).drop_front(count))
+      if (!isa<cf::BranchOp, cf::CondBranchOp>(block->getTerminator()))
+        return reject(function);
+  }
+  return success();
+}
 
 LogicalResult validateComputeGraphStructure(sim::SimDesignOp design,
                                             schedule::ComputeGraphAttr graph) {

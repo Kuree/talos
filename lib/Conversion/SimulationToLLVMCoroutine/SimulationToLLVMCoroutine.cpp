@@ -667,6 +667,60 @@ collectInactiveResumptions(ModuleOp module) {
   return resumptions;
 }
 
+/// See NativePipelineAnalysis::continuationFragments. A function without
+/// fragments has no entry: its body stays with the runtime.
+detail::ContinuationFragments collectContinuationFragments(ModuleOp module) {
+  detail::ContinuationFragments result;
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
+    schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+    if (!graph)
+      return;
+    SymbolTable symbols(design);
+    analysis::ComputeGraphBlockIndex graphBlocks;
+    DenseMap<Block *, uint32_t> fragments;
+    for (Attribute node : graph.getNodes())
+      if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node))
+        if (auto function = symbols.lookup<sim::SimFuncOp>(
+                fragment.getFunction().getValue()))
+          if (Block *block = graphBlocks.lookup(function, fragment.getBlock()))
+            fragments.try_emplace(block, fragment.getId());
+    for (auto [wait, id] : fragments) {
+      Operation *suspension = wait->getTerminator();
+      if (!isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+               sim::SimSuspendAnyOp, sim::SimSuspendObserveOp,
+               schedule::NativeSuspendChangeOp, schedule::NativeSuspendEdgeOp,
+               schedule::NativeSuspendAnyOp, schedule::NativeSuspendObserveOp>(
+              suspension))
+        continue;
+      auto site =
+          suspension->getAttrOfType<schedule::ContinuationSiteAttr>("site");
+      if (!site)
+        continue;
+      auto function = cast<sim::SimFuncOp>(wait->getParentOp());
+      SmallVector<uint32_t> &members =
+          result[{function.getSymNameAttr(), site.getId()}];
+      members.push_back(id);
+      SmallVector<Block *> pending(wait->getSuccessors());
+      DenseSet<Block *> visited{wait};
+      while (!pending.empty()) {
+        Block *block = pending.pop_back_val();
+        if (!visited.insert(block).second)
+          continue;
+        if (auto found = fragments.find(block); found != fragments.end())
+          members.push_back(found->second);
+        if (!sim::isSuspensionOp(block->getTerminator()))
+          llvm::append_range(pending, block->getSuccessors());
+      }
+    }
+  });
+  // Several suspensions of a function may share one continuation.
+  for (auto &[continuation, members] : result) {
+    llvm::sort(members);
+    members.erase(std::unique(members.begin(), members.end()), members.end());
+  }
+  return result;
+}
+
 FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
     ModuleOp module, sim::SimDesignOp design,
     const DenseMap<uint64_t, uint32_t> &actorSlotsByCodeUnit,
@@ -676,6 +730,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
     const DenseSet<uint64_t> &generatedRegionCodeUnits,
     const DenseSet<std::pair<uint64_t, uint32_t>>
         &runtimeCheckpointContinuations,
+    const detail::ContinuationFragments &continuationFragments,
     SmallVectorImpl<detail::DeferredDirectFragmentWrapper> &deferredWrappers,
     bool enabled) {
   SmallVector<NativeDirectFragment> result;
@@ -759,91 +814,8 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
     if (!inserted && owner->second.slot != *actorSlot)
       return function.emitOpError("has a duplicate physical code-unit ID");
   }
-  struct ContinuationFragmentCoverage {
-    SmallVector<uint32_t> members;
-  };
-  // Each function's graph fragments in graph order, so a coverage query does
-  // not scan the whole graph. Rebuilt if the design's graph is replaced.
-  schedule::ComputeGraphAttr indexedGraph;
-  DenseMap<StringAttr, SmallVector<schedule::ComputeFragmentAttr>>
-      fragmentsByFunction;
-  auto fragmentsOf =
-      [&](schedule::ComputeGraphAttr graph,
-          sim::SimFuncOp actor) -> ArrayRef<schedule::ComputeFragmentAttr> {
-    if (graph != indexedGraph) {
-      indexedGraph = graph;
-      fragmentsByFunction.clear();
-      for (Attribute attribute : graph.getNodes())
-        if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute))
-          fragmentsByFunction[fragment.getFunction().getAttr()].push_back(
-              fragment);
-    }
-    auto found = fragmentsByFunction.find(actor.getSymNameAttr());
-    if (found == fragmentsByFunction.end())
-      return {};
-    return found->second;
-  };
-  auto fragmentCoverageFor = [&](sim::SimFuncOp actor, uint32_t continuation) {
-    ContinuationFragmentCoverage coverage;
-    schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
-    if (!graph)
-      return coverage;
-    DenseMap<Block *, uint32_t> fragmentByBlock;
-    Block *anchorBlock = nullptr;
-    analysis::ComputeGraphBlockIndex graphBlocks;
-    for (schedule::ComputeFragmentAttr fragment : fragmentsOf(graph, actor)) {
-      Block *block = graphBlocks.lookup(actor, fragment.getBlock());
-      if (!block)
-        continue;
-      uint32_t fragmentID = fragment.getId();
-      fragmentByBlock.try_emplace(block, fragmentID);
-      schedule::ContinuationSiteAttr site;
-      if (auto suspend =
-              dyn_cast<schedule::NativeSuspendChangeOp>(block->getTerminator()))
-        site = suspend.getSiteAttr();
-      else if (auto suspend = dyn_cast<schedule::NativeSuspendEdgeOp>(
-                   block->getTerminator()))
-        site = suspend.getSiteAttr();
-      else if (auto suspend = dyn_cast<schedule::NativeSuspendAnyOp>(
-                   block->getTerminator()))
-        site = suspend.getSiteAttr();
-      else if (auto suspend = dyn_cast<schedule::NativeSuspendObserveOp>(
-                   block->getTerminator()))
-        site = suspend.getSiteAttr();
-      if (site && site.getId() == continuation) {
-        coverage.members.push_back(fragmentID);
-        anchorBlock = block;
-      }
-    }
-    if (anchorBlock) {
-      SmallVector<Block *> pending;
-      for (Block *successor : anchorBlock->getSuccessors())
-        pending.push_back(successor);
-      DenseSet<Block *> visited;
-      visited.insert(anchorBlock);
-      while (!pending.empty()) {
-        Block *block = pending.pop_back_val();
-        if (!visited.insert(block).second ||
-            block->getParent() != &actor.getBody())
-          continue;
-        if (auto found = fragmentByBlock.find(block);
-            found != fragmentByBlock.end())
-          coverage.members.push_back(found->second);
-        if (sim::isSuspensionOp(block->getTerminator()))
-          continue;
-        for (Block *successor : block->getSuccessors())
-          pending.push_back(successor);
-      }
-    }
-    // Ownership is meaningful only for the current compute-graph generation.
-    // A body absent from that graph remains runtime-owned; FragmentABI may
-    // contain ordinals from an earlier graph rebuild and must not participate
-    // in exact fanout matching.
-    llvm::sort(coverage.members);
-    coverage.members.erase(
-        std::unique(coverage.members.begin(), coverage.members.end()),
-        coverage.members.end());
-    return coverage;
+  auto fragmentsFrom = [&](sim::SimFuncOp actor, uint32_t continuation) {
+    return continuationFragments.lookup({actor.getSymNameAttr(), continuation});
   };
   SmallVector<sim::SimFuncOp> currentActors;
   ::talos::detail::walkNativeFunctions<sim::SimFuncOp>(
@@ -977,8 +949,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
           (Twine("__talos_direct_fragment_") + Twine(*actorSlot) + "_" +
            Twine(continuationID) + ".__talos_execute")
               .toVector(wrapperName);
-          ContinuationFragmentCoverage coverage =
-              fragmentCoverageFor(actor, continuationID);
+          SmallVector<uint32_t> coverage = fragmentsFrom(actor, continuationID);
           pendingEvalWrappers.push_back({actor,
                                          {},
                                          actor,
@@ -988,7 +959,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
                                          continuationID,
                                          &frameAnalysis,
                                          /*initialActivation=*/false,
-                                         std::move(coverage.members),
+                                         std::move(coverage),
                                          /*runtimeCheckpoint=*/true});
           // A runtime-observed writer must publish at its certified boundary.
           // Only a standalone activation of this same stateless edge wait can
@@ -1072,13 +1043,12 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
           return evalBody.emitOpError("references a missing two-state body");
         twoStateWrapper = wrapper + ".two_state";
       }
-      ContinuationFragmentCoverage coverage =
-          fragmentCoverageFor(actor, continuationID);
+      SmallVector<uint32_t> coverage = fragmentsFrom(actor, continuationID);
       pendingEvalWrappers.push_back(
           {evalBody, twoStateBody, actor, std::move(wrapper),
            std::move(twoStateWrapper), *actorSlot, continuationID,
            &frameAnalysis,
-           /*initialActivation=*/false, std::move(coverage.members)});
+           /*initialActivation=*/false, std::move(coverage)});
       // Each handoff continuation is an eval owner of the same actor, at the
       // handoff's current site (MaterializeComputeFusion,
       // materializeHandoffEvalBodies).
@@ -1107,13 +1077,12 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
               return body.emitOpError("references a missing two-state body");
             bodyTwoStateWrapper = bodyWrapper + ".two_state";
           }
-          ContinuationFragmentCoverage bodyCoverage =
-              fragmentCoverageFor(actor, siteID);
+          SmallVector<uint32_t> bodyCoverage = fragmentsFrom(actor, siteID);
           pendingEvalWrappers.push_back(
               {body, bodyTwoState, actor, std::move(bodyWrapper),
                std::move(bodyTwoStateWrapper), *actorSlot, siteID,
                &frameAnalysis,
-               /*initialActivation=*/false, std::move(bodyCoverage.members)});
+               /*initialActivation=*/false, std::move(bodyCoverage)});
         }
       }
       continue;
@@ -1168,8 +1137,8 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
         (Twine("__talos_direct_fragment_") + Twine(*actorSlot) + "_" +
          Twine(suspension.continuationID) + ".__talos_execute")
             .toVector(wrapperName);
-        ContinuationFragmentCoverage coverage =
-            fragmentCoverageFor(actor, suspension.continuationID);
+        SmallVector<uint32_t> coverage =
+            fragmentsFrom(actor, suspension.continuationID);
         pendingEvalWrappers.push_back({actor,
                                        {},
                                        actor,
@@ -1179,7 +1148,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
                                        suspension.continuationID,
                                        &frameAnalysis,
                                        /*initialActivation=*/false,
-                                       std::move(coverage.members),
+                                       std::move(coverage),
                                        /*runtimeCheckpoint=*/true});
         continue;
       }
@@ -1365,8 +1334,8 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
       analysis::propagateActivationValueRoots(body);
 
       std::string wrapper = (Twine(bodyName) + ".__talos_execute").str();
-      ContinuationFragmentCoverage coverage =
-          fragmentCoverageFor(actor, suspension.continuationID);
+      SmallVector<uint32_t> coverage =
+          fragmentsFrom(actor, suspension.continuationID);
       pendingEvalWrappers.push_back({body,
                                      {},
                                      actor,
@@ -1376,7 +1345,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
                                      suspension.continuationID,
                                      &frameAnalysis,
                                      generatedRegionBody,
-                                     std::move(coverage.members)});
+                                     std::move(coverage)});
     }
   }
   // Adding LLVM wrapper operations while walking the process-analysis map can
@@ -2061,6 +2030,7 @@ LogicalResult NativePipelineAnalysis::prepareRoots(
   scheduleRanks = analysis::SimulationScheduleAnalysis::compute(module);
   if (failed(scheduleRanks))
     return failure();
+  continuationFragments = collectContinuationFragments(module);
   // Certify before packed lowering turns scalar storage accesses into runtime
   // ABI calls and pointers. Those implementation details are not managed heap
   // use. Generated bodies added later conservatively retain a managed scope.
@@ -2393,7 +2363,8 @@ LogicalResult NativePipelineAnalysis::prepareFragments(
   directFragments = materializeDirectFragments(
       module, metadataDesign, aotActorSlotsByCodeUnit, analyses,
       aotBytecodeContinuations, preLowerGeneratedRegionCodeUnits,
-      runtimeCheckpointContinuations, deferredDirectWrappers,
+      runtimeCheckpointContinuations, continuationFragments,
+      deferredDirectWrappers,
       useAOT && cleanSuperstep && staticFanoutPlan.exact &&
           (cleanWritableEval || !guardedAOTSpecialization));
   if (failed(directFragments))

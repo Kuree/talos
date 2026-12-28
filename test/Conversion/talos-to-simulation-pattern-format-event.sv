@@ -22,14 +22,16 @@ endmodule
 // CHECK: %[[IS_NULL:.*]] = simulation.event.equal %arg{{[0-9]+}}, %[[NULL]]
 // CHECK: %[[NULL_TEXT:.*]] = simulation.string.literal "null"
 // CHECK: %[[EVENT_TEXT:.*]] = simulation.string.literal "event"
-// CHECK: %[[TEXT:.*]] = arith.select %[[IS_NULL]], %[[NULL_TEXT]], %[[EVENT_TEXT]] : !simulation.string
+// CHECK: cf.cond_br %[[IS_NULL]], ^[[SHOW:bb[0-9]+]](%[[NULL_TEXT]] : !simulation.string), ^[[SHOW]](%[[EVENT_TEXT]] : !simulation.string)
+// CHECK: ^[[SHOW]](%[[TEXT:.*]]: !simulation.string):
 // CHECK: simulation.display %arg0 to %{{.*}}(%{{.*}}, %[[TEXT]])
 // CHECK: %[[MEMBER:.*]] = simulation.ref.load %{{.*}} : !simulation.ref<!simulation.event> -> !simulation.event
 // CHECK: %[[MEMBER_NULL:.*]] = simulation.event.equal %[[MEMBER]], %[[NULL]]
-// CHECK: %[[MEMBER_TEXT:.*]] = arith.select %[[MEMBER_NULL]]
+// CHECK: cf.cond_br %[[MEMBER_NULL]], ^[[FORMAT:bb[0-9]+]]
+// CHECK: ^[[FORMAT]](%[[MEMBER_TEXT:.*]]: !simulation.string):
 // CHECK: simulation.string.output_format %arg0(%[[PATTERN]], %{{.*}}, %[[MEMBER_TEXT]])
 // CHECK: %[[ENTRY:.*]] = simulation.container.read %{{.*}} : (!simulation.queue<!simulation.event, 0>, i64) -> !simulation.event
 // CHECK: %[[ENTRY_NULL:.*]] = simulation.event.equal %[[ENTRY]], %{{.*}}
 // CHECK: %[[ENTRY_NULL_TEXT:.*]] = simulation.string.literal "null"
 // CHECK: %[[ENTRY_EVENT_TEXT:.*]] = simulation.string.literal "event"
-// CHECK: arith.select %[[ENTRY_NULL]], %[[ENTRY_NULL_TEXT]], %[[ENTRY_EVENT_TEXT]] : !simulation.string
+// CHECK: cf.cond_br %[[ENTRY_NULL]], ^[[NEXT:bb[0-9]+]](%[[ENTRY_NULL_TEXT]] : !simulation.string), ^[[NEXT]](%[[ENTRY_EVENT_TEXT]] : !simulation.string)

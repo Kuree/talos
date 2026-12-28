@@ -622,6 +622,27 @@ LogicalResult normalizeClassDirectCalls(Operation *root, uint64_t *count) {
   return success();
 }
 
+bool expandManagedSelects(Operation *root) {
+  SmallVector<arith::SelectOp> selects;
+  root->walk([&](arith::SelectOp select) {
+    if (isManagedHandleType(select.getType()))
+      selects.push_back(select);
+  });
+  IRRewriter rewriter(root->getContext());
+  for (arith::SelectOp select : selects) {
+    Block *head = select->getBlock();
+    Block *continuation = rewriter.splitBlock(head, select->getIterator());
+    BlockArgument merged =
+        continuation->addArgument(select.getType(), select.getLoc());
+    rewriter.setInsertionPointToEnd(head);
+    cf::CondBranchOp::create(rewriter, select.getLoc(), select.getCondition(),
+                             continuation, ValueRange{select.getTrueValue()},
+                             continuation, ValueRange{select.getFalseValue()});
+    rewriter.replaceOp(select, merged);
+  }
+  return !selects.empty();
+}
+
 /// Enforce unconditional simulation legality for every MLIR inlining client
 /// and supply CFG/SSA rewriting mechanics. The Talos pass separately owns
 /// profitability, budgets, diagnostics, and statistics.

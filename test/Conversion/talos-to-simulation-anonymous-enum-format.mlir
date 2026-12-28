@@ -8,9 +8,9 @@
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: %[[EMPTY:.*]] = simulation.string.literal ""
 // CHECK: %[[A:.*]] = simulation.string.literal "A"
-// CHECK: arith.select {{.*}}, %[[A]], %[[EMPTY]] : !simulation.string
+// CHECK: cf.cond_br {{.*}}, ^[[REST:bb[0-9]+]](%[[A]] : !simulation.string), ^[[REST]](%[[EMPTY]] : !simulation.string)
 // CHECK: %[[B:.*]] = simulation.string.literal "B"
-// CHECK: arith.select {{.*}}, %[[B]], {{.*}} : !simulation.string
+// CHECK: cf.cond_br {{.*}}, ^[[REST:bb[0-9]+]](%[[B]] : !simulation.string), ^[[REST]]({{.*}} : !simulation.string)
 // CHECK: simulation.display
 
 module {

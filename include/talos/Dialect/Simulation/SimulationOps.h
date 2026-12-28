@@ -84,6 +84,11 @@ InlineLegality getInlineLegality(SimCallOp call, SimFuncOp callee,
 ::mlir::LogicalResult normalizeClassDirectCalls(::mlir::Operation *root,
                                                 uint64_t *count = nullptr);
 
+/// Replace each select of a managed handle in `root` by a conditional branch to
+/// the rest of its block. The arithmetic dialect does not lower a select of
+/// these types. Returns whether it replaced one.
+bool expandManagedSelects(::mlir::Operation *root);
+
 /// Validate the transient source-name bindings frozen onto a prepared
 /// simulation function. This is shared by the operation verifier and passes
 /// that must remain defensive when verification between passes is disabled.

@@ -19,20 +19,20 @@
 // CHECK: %[[EMPTY_LOGIC:.*]] = simulation.string.literal ""
 // CHECK: simulation.logic.compare case_eq
 // CHECK: %[[RED:.*]] = simulation.string.literal "RED"
-// CHECK: arith.select {{.*}}, %[[RED]], %[[EMPTY_LOGIC]] : !simulation.string
+// CHECK: cf.cond_br {{.*}}, ^[[REST:bb[0-9]+]](%[[RED]] : !simulation.string), ^[[REST]](%[[EMPTY_LOGIC]] : !simulation.string)
 // CHECK: simulation.logic.compare case_eq
 // CHECK: %[[XVAL:.*]] = simulation.string.literal "XVAL"
-// CHECK: arith.select {{.*}}, %[[XVAL]], {{.*}} : !simulation.string
+// CHECK: cf.cond_br {{.*}}, ^[[REST:bb[0-9]+]](%[[XVAL]] : !simulation.string), ^[[REST]]({{.*}} : !simulation.string)
 // CHECK: simulation.logic.compare case_eq
 // CHECK: %[[BLUE:.*]] = simulation.string.literal "BLUE"
-// CHECK: arith.select {{.*}}, %[[BLUE]], {{.*}} : !simulation.string
+// CHECK: cf.cond_br {{.*}}, ^[[REST:bb[0-9]+]](%[[BLUE]] : !simulation.string), ^[[REST]]({{.*}} : !simulation.string)
 // CHECK: %[[EMPTY_INT:.*]] = simulation.string.literal ""
 // CHECK: arith.cmpi eq
 // CHECK: %[[START:.*]] = simulation.string.literal "START"
-// CHECK: arith.select {{.*}}, %[[START]], %[[EMPTY_INT]] : !simulation.string
+// CHECK: cf.cond_br {{.*}}, ^[[REST:bb[0-9]+]](%[[START]] : !simulation.string), ^[[REST]](%[[EMPTY_INT]] : !simulation.string)
 // CHECK: arith.cmpi eq
 // CHECK: %[[STOP:.*]] = simulation.string.literal "STOP"
-// CHECK: arith.select {{.*}}, %[[STOP]], {{.*}} : !simulation.string
+// CHECK: cf.cond_br {{.*}}, ^[[REST:bb[0-9]+]](%[[STOP]] : !simulation.string), ^[[REST]]({{.*}} : !simulation.string)
 // CHECK: simulation.ref.store %[[RED_VALUE]] to {{.*}}
 // CHECK: simulation.ref.store %[[BLUE_VALUE]] to {{.*}}
 // CHECK: arith.extui {{.*}} : i32 to i64

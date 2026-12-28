@@ -29,7 +29,7 @@
       region = observed, action = continue, tier = native, cost = 1,
       lane = 0, twoState = true, effects = []>,
     #schedule.fragment<id = 2, function = @coordinator, block = 1,
-      region = observed, action = suspend_any, tier = native, cost = 1,
+      region = observed, action = terminate, tier = native, cost = 1,
       lane = 0, twoState = true, effects = [
         #schedule.effect<effect = watch, resource = storage,
           target = descriptor, descriptor = 0, formal = 0, low = 0,

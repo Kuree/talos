@@ -4628,14 +4628,8 @@ FailureOr<sim::SimFuncOp> materializeFusion(
         resume == resumeTargets.end())
       return rejectEval("actor/spawn/resume eligibility");
 
-    Block *wait = nullptr;
-    uint32_t blockIndex = 0;
-    for (Block &block : function.getBody()) {
-      if (blockIndex++ == fragment.getBlock()) {
-        wait = &block;
-        break;
-      }
-    }
+    Block *wait =
+        analysis::lookupComputeGraphBlock(function, fragment.getBlock());
     bool coverageWait =
         wait &&
         llvm::all_of(wait->without_terminator(), [](Operation &operation) {

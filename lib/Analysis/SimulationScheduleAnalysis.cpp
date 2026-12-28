@@ -23,14 +23,6 @@ using namespace mlir;
 namespace talos::analysis {
 namespace {
 
-bool isObserverCaptureBridge(Block &block) {
-  if (block.getOperations().size() != 1)
-    return false;
-  auto branch = dyn_cast<cf::BranchOp>(block.getTerminator());
-  return branch && ::talos::schedule::has<
-                       ::talos::schedule::Field::ObserverCaptureBridge>(branch);
-}
-
 bool isScheduledRegion(schedule::ComputeRegionKind kind) {
   return kind == schedule::ComputeRegionKind::Active ||
          kind == schedule::ComputeRegionKind::Observed ||
@@ -444,6 +436,12 @@ SmallVector<schedule::ComputeEdgeAttr> projectActivationSchedulingEdges(
   return projected;
 }
 
+bool isObserverCaptureBridge(Block &block) {
+  auto branch = dyn_cast<cf::BranchOp>(block.getTerminator());
+  return branch && ::talos::schedule::has<
+                       ::talos::schedule::Field::ObserverCaptureBridge>(branch);
+}
+
 Block *lookupComputeGraphBlock(sim::SimFuncOp function, uint32_t ordinal) {
   for (Block &block : function.getBody()) {
     if (isObserverCaptureBridge(block))
@@ -454,14 +452,19 @@ Block *lookupComputeGraphBlock(sim::SimFuncOp function, uint32_t ordinal) {
   return nullptr;
 }
 
-Block *ComputeGraphBlockIndex::lookup(sim::SimFuncOp function,
-                                      uint32_t ordinal) {
+ArrayRef<Block *> ComputeGraphBlockIndex::getBlocks(sim::SimFuncOp function) {
   auto [found, inserted] = blocks.try_emplace(function.getOperation());
   if (inserted)
     for (Block &block : function.getBody())
       if (!isObserverCaptureBridge(block))
         found->second.push_back(&block);
-  return ordinal < found->second.size() ? found->second[ordinal] : nullptr;
+  return found->second;
+}
+
+Block *ComputeGraphBlockIndex::lookup(sim::SimFuncOp function,
+                                      uint32_t ordinal) {
+  ArrayRef<Block *> ordered = getBlocks(function);
+  return ordinal < ordered.size() ? ordered[ordinal] : nullptr;
 }
 
 FailureOr<SimulationScheduleAnalysis>
@@ -715,6 +718,7 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
     }
   }
   uint32_t rank = 0;
+  DenseSet<Block *> ranked;
   for (Attribute regionAttribute : graph.getRegions()) {
     auto region = dyn_cast<schedule::ComputeRegionAttr>(regionAttribute);
     if (!region || !isScheduledRegion(region.getKind()))
@@ -753,6 +757,7 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
               "compute-graph fragment block is out of range");
         Block *block = blocks[fragment.getBlock()];
         result.blockRanks[block] = rank;
+        ranked.insert(block);
         if (fragment.getBlock() == 0)
           result.entryRanks[function.getOperation()] = rank;
         if (refined && rank != std::numeric_limits<uint32_t>::max())
@@ -761,6 +766,21 @@ SimulationScheduleAnalysis::compute(sim::SimDesignOp design) {
       if (!refined && rank != std::numeric_limits<uint32_t>::max())
         ++rank;
     }
+  }
+  // A process may resume in a block outside the graph that only forwards the
+  // edge, such as one that releases automatic storage. It resumes for the
+  // fragment that the block leads to, so it has that rank.
+  for (auto &[block, value] : result.blockRanks) {
+    if (ranked.contains(block))
+      continue;
+    llvm::SmallPtrSet<Block *, 4> visited;
+    Block *target = block;
+    while (target && !ranked.contains(target) && visited.insert(target).second)
+      target = isa<cf::BranchOp>(target->getTerminator())
+                   ? target->getSuccessor(0)
+                   : nullptr;
+    if (target && ranked.contains(target))
+      value = result.blockRanks.lookup(target);
   }
   equalizeCreationOrderedRanks(design, result.entryRanks, result.blockRanks);
   SmallVector<Operation *> preemptions;

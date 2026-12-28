@@ -19,6 +19,10 @@ struct NativeFunctionFrameResult {
   std::unique_ptr<SimulationProcessFrameAnalysis> frame;
   std::optional<NativeTableProcess> table;
 };
+/// Compute fragment IDs by function name and continuation ID.
+using ContinuationFragments =
+    llvm::DenseMap<std::pair<mlir::StringAttr, uint32_t>,
+                   llvm::SmallVector<uint32_t>>;
 /// Target frame facts are captured before specialization and intentionally
 /// survive the certified rewrites in this pipeline. Recomputing them from a
 /// specialized body would change the native/bytecode fallback ABI. Each pass
@@ -158,6 +162,10 @@ struct NativePipelineAnalysis {
   llvm::SmallVector<uint32_t> writableVPIUnscopedActors;
   mlir::FailureOr<analysis::SimulationScheduleAnalysis> scheduleRanks =
       mlir::failure();
+  /// The compute fragments that a process may run from the wait (function,
+  /// continuation ID) until it suspends again, with the one of the wait itself.
+  /// Taken before packed lowering splits the blocks that fragments name.
+  ContinuationFragments continuationFragments;
   bool guardedAOTSpecialization = false, cleanWritableEval = false;
   /// Captured before export/frame lowering. The body computes constants only;
   /// this does not relax context-import or live VPI guards.

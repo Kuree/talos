@@ -6,6 +6,7 @@
 #include "talos/Analysis/DescriptorOrdering.h"
 #include "talos/Analysis/ManagedClassLayoutAnalysis.h"
 #include "talos/Analysis/NativeStorageLayout.h"
+#include "talos/Conversion/SimulationToSchedule/ComputeGraph.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
@@ -1100,38 +1101,6 @@ prepareManagedClassInventory(ModuleOp module,
   return success();
 }
 
-/// Arithmetic selects only support arithmetic and shaped result types. The
-/// simulation dialect nevertheless permits class handles to flow through SSA
-/// merges, and a conditional class assignment can therefore be represented as
-/// an arith.select before native type conversion. Do not rely on the arithmetic
-/// folder seeing that foreign type: spell these selects as ordinary CFG joins
-/// while their managed type and root liveness are still visible.
-void expandManagedSelectsToCFG(ModuleOp module) {
-  SmallVector<arith::SelectOp> selects;
-  module.walk([&](arith::SelectOp select) {
-    if (sim::isManagedHandleType(select.getType()))
-      selects.push_back(select);
-  });
-
-  IRRewriter rewriter(module.getContext());
-  for (arith::SelectOp select : selects) {
-    Block *head = select->getBlock();
-    Block *continuation = rewriter.splitBlock(head, select->getIterator());
-    BlockArgument merged =
-        continuation->addArgument(select.getType(), select.getLoc());
-    select.getResult().replaceAllUsesWith(merged);
-    Value condition = select.getCondition();
-    Value trueValue = select.getTrueValue();
-    Value falseValue = select.getFalseValue();
-    rewriter.eraseOp(select);
-
-    rewriter.setInsertionPointToEnd(head);
-    cf::CondBranchOp::create(rewriter, merged.getLoc(), condition, continuation,
-                             ValueRange{trueValue}, continuation,
-                             ValueRange{falseValue});
-  }
-}
-
 } // namespace
 
 /// IEEE 1800-2023 7.2.2 and Table 7-1: an element whose unpacked struct type
@@ -1225,8 +1194,16 @@ LogicalResult prepareManagedLowering(ModuleOp module,
     return success();
   if (failed(sim::normalizeClassDirectCalls(module)))
     return failure();
-  expandManagedSelectsToCFG(module);
-  return success();
+  // No function that the compute graph covers may still select a managed handle
+  // here: TalosSimExpandManagedSelectsPass expands those before the final graph
+  // is derived. This expands them in evaluator bodies and callees, which have
+  // no fragments.
+  sim::expandManagedSelects(module);
+  bool stale = false;
+  sim::forEachDesignOp(module, [&](sim::SimDesignOp design) {
+    stale |= failed(simlowering::verifyComputeGraphBlocks(design));
+  });
+  return failure(stale);
 }
 
 } // namespace talos::detail

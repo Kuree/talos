@@ -170,6 +170,22 @@ def TalosSimThreadSuspensionPass
   ];
 }
 
+def TalosSimExpandManagedSelectsPass
+    : Pass<"talos-sim-expand-managed-selects", "talos::sim::SimDesignOp"> {
+  let summary = "Branch on a selected string, container or class handle";
+  let description = [{
+    Native lowering needs a branch where a process selects a managed handle, and
+    the branch splits a block. A compute graph names the blocks of processes by
+    their position, so this pass runs before the final graph is derived. It
+    changes only functions with graph fragments, and drops the current graph if
+    it changes one.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+}
+
 def TalosSimPrivateArgumentCopiesPass
     : Pass<"talos-sim-private-argument-copies", "talos::sim::SimDesignOp"> {
   let summary = "Give callers that must not write private arguments of static functions";

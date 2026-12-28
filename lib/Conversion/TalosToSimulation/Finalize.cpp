@@ -1297,6 +1297,8 @@ static void buildTalosToSimulationPipelineImpl(
       designManager.nest<sim::SimFuncOp>().addPass(
           createTalosSimThreadSuspensionPass(preemptionFrames));
     }
+    if (optLevel == 0)
+      designManager.addPass(createTalosSimExpandManagedSelectsPass());
     TalosSimBuildComputeGraphPassOptions primitiveGraphOptions;
     primitiveGraphOptions.workers = workers;
     primitiveGraphOptions.vpi = vpiMode.str();
@@ -1397,6 +1399,9 @@ static void buildTalosToSimulationPipelineImpl(
     // and promote them before rebuilding effects and the final compute graph;
     // canonical actors must retain their frozen continuation operands.
     designManager.addPass(createPromoteEvalStoragePass());
+    // No later pass canonicalizes the bodies of processes, which would restore
+    // the selects.
+    designManager.addPass(createTalosSimExpandManagedSelectsPass());
     TalosSimBuildComputeGraphPassOptions fusedGraphOptions;
     fusedGraphOptions.workers = workers;
     fusedGraphOptions.vpi = vpiMode.str();

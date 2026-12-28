@@ -37,7 +37,8 @@
 // CHECK: %[[LIT:.*]] = simulation.string.output_format %arg0(%{{.*}}, %{{.*}}) radix = <decimal> flags = [32, 136]
 // CHECK: simulation.chandle.equal
 // CHECK: simulation.string.literal "null"
-// CHECK: %[[H:.*]] = arith.select
+// CHECK: cf.cond_br %{{.*}}, ^[[SHOW:bb[0-9]+]](%{{.*}} : !simulation.string), ^[[SHOW]]
+// CHECK: ^[[SHOW]](%[[H:.*]]: !simulation.string):
 // CHECK: %[[CAST:.*]] = simulation.string.literal "ONE"
 // CHECK: simulation.display %arg0 to %{{.*}}(%{{.*}}, %[[P]], %[[Q]], %[[S]], %[[LIT]], %[[H]], %{{.*}}, %[[CAST]]) newline = true radix = <decimal> flags = [0, 8, 8, 8, 8, 8, 1025]
 

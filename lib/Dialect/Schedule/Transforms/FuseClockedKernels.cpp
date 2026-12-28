@@ -38,6 +38,7 @@
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/NativeStateLayoutAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
@@ -412,10 +413,7 @@ sim::SimSpawnOp ClockedKernelFusion::rootSpawn(sim::SimFuncOp function) {
 }
 
 Block *ClockedKernelFusion::blockAt(sim::SimFuncOp function, uint32_t index) {
-  for (Block &block : function.getBody())
-    if (index-- == 0)
-      return &block;
-  return nullptr;
+  return analysis::lookupComputeGraphBlock(function, index);
 }
 
 std::optional<SmallVector<uint64_t>>
@@ -1284,21 +1282,17 @@ void ClockedKernelFusion::collectMembers() {
       }
     }
     bool native = true;
-    uint32_t bodyIndex = 0;
-    for (auto [index, block] : llvm::enumerate(function.getBody()))
-      if (&block == member.body)
-        bodyIndex = index;
     llvm::DenseSet<Block *> body(member.bodyBlocks.begin(),
                                  member.bodyBlocks.end());
     for (schedule::ComputeFragmentAttr fragment :
          fragments.lookup(function.getSymNameAttr())) {
       native &= fragment.getTier() == schedule::ComputeTierKind::Native;
-      if (fragment.getBlock() == bodyIndex) {
+      Block *block = blockAt(function, fragment.getBlock());
+      if (block && block == member.body) {
         auto order = scheduleOrder.find(fragment.getId());
         if (order != scheduleOrder.end())
           member.order = order->second;
       }
-      Block *block = blockAt(function, fragment.getBlock());
       if (!block || !body.contains(block))
         continue;
       for (auto effect :
@@ -1519,13 +1513,16 @@ void ClockedKernelFusion::collectEdgeBodies() {
       if (directed) {
         EdgeBodies &bodies =
             edgeBodies[{key.first, static_cast<unsigned>(edge)}];
+        analysis::ComputeGraphBlockIndex graphBlocks;
         DenseMap<Block *, uint32_t> position;
-        for (auto [index, block] : llvm::enumerate(member.function.getBody()))
-          position[&block] = index;
+        for (auto [index, block] :
+             llvm::enumerate(graphBlocks.getBlocks(member.function)))
+          position[block] = index;
         for (Block *block : member.bodyBlocks) {
           bodies.blocks.insert(block);
-          bodies.indices.insert(
-              {member.function.getSymNameAttr(), position.lookup(block)});
+          if (auto index = position.find(block); index != position.end())
+            bodies.indices.insert(
+                {member.function.getSymNameAttr(), index->second});
         }
       }
       SmallVector<uint64_t> &roots = classClockRoots[key.first];

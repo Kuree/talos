@@ -6,6 +6,7 @@
 #include "talos/Analysis/NetConnectivityAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PeriodicClock.h"
+#include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -702,15 +703,16 @@ ActivationPhaseAnalysis::ActivationPhaseAnalysis(
   if (!graph)
     return;
   Shared &facts = *shared;
+  ComputeGraphBlockIndex graphBlocks;
   for (sim::SimFuncOp function :
        design.getBody().front().getOps<sim::SimFuncOp>()) {
     if (function.getEntryKind() == sim::EntryKind::RootInitializer)
       facts.rootInitializer = function;
     auto &blocks = facts.blocks[function.getSymNameAttr()];
-    for (Block &block : function.getBody()) {
-      facts.blockIndices[&block] = blocks.size();
-      blocks.push_back(&block);
-    }
+    // Number the blocks as the fragments of the graph do.
+    llvm::append_range(blocks, graphBlocks.getBlocks(function));
+    for (auto [index, block] : llvm::enumerate(blocks))
+      facts.blockIndices[block] = index;
   }
   for (Attribute attribute : graph.getNodes())
     if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute))
