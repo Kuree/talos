@@ -4875,13 +4875,16 @@ def SimProcessEventPendingOp : SimOp<"process.event_pending", [
 }
 
 def SimProcessRandomStateOp : SimOp<"process.random_state", [
-    MemoryEffects<[MemRead<SimSchedulerResource>, MemRead<SimProcessResource>]>
+    MemoryEffects<[MemRead<SimSchedulerResource>, MemRead<SimProcessResource>,
+                   MemRead<SimRNGResource>]>
   ]> {
   let summary = "read one IEEE process object's random stream state";
   let description = [{
     Returns the two opaque words comprising the selected process's random
-    stream. Process identities retain this state after FINISHED or KILLED, so
-    a referenced process tombstone continues to support random-state methods.
+    stream. That is the active stream when the process is the current one, so
+    a draw between two reads changes the state (IEEE 1800-2023 18.14). Process
+    identities retain this state after FINISHED or KILLED, so a referenced
+    process tombstone continues to support random-state methods.
   }];
   let arguments = (ins SimProcessType:$process);
   let results = (outs I64:$state, I64:$increment);
@@ -4891,7 +4894,8 @@ def SimProcessRandomStateOp : SimOp<"process.random_state", [
 
 def SimProcessSetRandomStateOp : SimOp<"process.set_random_state", [
     MemoryEffects<[MemRead<SimSchedulerResource>,
-                   MemRead<SimProcessResource>, MemWrite<SimProcessResource>]>
+                   MemRead<SimProcessResource>, MemWrite<SimProcessResource>,
+                   MemWrite<SimRNGResource>]>
   ]> {
   let summary = "restore one IEEE process object's random stream state";
   let arguments = (ins SimProcessType:$process, I64:$state, I64:$increment);
