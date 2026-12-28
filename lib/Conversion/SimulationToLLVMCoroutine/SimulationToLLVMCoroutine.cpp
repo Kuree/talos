@@ -7,6 +7,7 @@
 #include "SimulationEvalNBAQueue.h"
 #include "SimulationEvalReadySet.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
+#include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Native/FallbackReport.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Runtime/RuntimeDialect.h"
@@ -224,19 +225,108 @@ using detail::prepareSuspendableProcess;
 using detail::stableProcessID;
 using detail::threadProcessStateThroughCFG;
 
+// An outlined checkpoint is called with a context and returns a status.
+// Unlike the source actor, it has no executing process (9.7, 16.9.3).
+bool hasCheckpointABI(LLVM::LLVMFuncOp function) {
+  auto type = function.getFunctionType();
+  return !type.isVarArg() && type.getReturnType().isInteger(32) &&
+         type.getParams().size() == 1 &&
+         type.getParams().front() ==
+             LLVM::LLVMPointerType::get(function.getContext());
+}
+
+// Whether a function reports a runtime status to its caller. The status
+// follows the values of the function (threadRuntimeStatuses), so a function
+// with values returns a struct with the status last.
+bool returnsRuntimeStatus(LLVM::LLVMFuncOp function) {
+  Type result = function.getFunctionType().getReturnType();
+  if (auto results = dyn_cast<LLVM::LLVMStructType>(result))
+    return !results.getBody().empty() &&
+           results.getBody().back().isInteger(32);
+  return result.isInteger(32);
+}
+
+// Calls intercepted by a path probe and executed only by its cold copy.
+// The same list controls the cut and verification of the complete copy.
+bool isEvalCallbackCall(LLVM::CallOp call, const SymbolTable &symbols) {
+  auto name = call.getCallee();
+  auto entry = name ? getNativeRuntimeEntry(*name) : std::nullopt;
+  if (!entry)
+    return false;
+  using Entry = NativeRuntimeEntry;
+  switch (*entry) {
+  case Entry::Display:
+  case Entry::FileEpoch:
+  case Entry::SchedulerStop:
+  case Entry::DeferredEnqueue:
+  case Entry::DeferredEnqueueForAssertion:
+  case Entry::ImportCallNoncontext:
+  case Entry::ImportCallNoncontextGuarded:
+    return true;
+  case Entry::ImportCallWords: {
+    // Only materializeDPIWordAdapters supplies a closed executable with
+    // these noncontext function adapters (IEEE 1800-2023 35.5.1.3).
+    // Require the actual adapter and its word signature. An inline call
+    // retains its own site permission and is never a cut.
+    auto args = call.getArgOperands();
+    if (!native::has<native::ClosedExecutable>(
+            call->getParentOfType<ModuleOp>()) ||
+        schedule::has<schedule::Field::EvalInlineWordImport>(call) ||
+        args.size() != 5 || call->use_empty())
+      return false;
+    auto address = args[3].getDefiningOp<LLVM::AddressOfOp>();
+    auto adapter =
+        address ? symbols.lookup<LLVM::LLVMFuncOp>(address.getGlobalName())
+                : LLVM::LLVMFuncOp{};
+    if (!adapter || adapter.isExternal() || dpi::has<dpi::Context>(adapter) ||
+        dpi::has<dpi::Task>(adapter))
+      return false;
+    auto signature = dpi::get<dpi::ABISignature>(adapter);
+    auto inputs = dpi::get<dpi::LogicalInputs>(adapter);
+    APInt hash;
+    return signature && inputs && dpi::isWordSignature(signature) &&
+           matchPattern(args[2], m_ConstantInt(&hash)) &&
+           hash == dpi::getSignatureHash(signature, inputs.getUInt());
+  }
+  default:
+    return false;
+  }
+}
+
+// No rejected module is emitted. A fresh plan excludes the original body,
+// also when it was a two-state or a checkpoint copy that failed the check.
+LogicalResult rejectEvalBody(ModuleOp module, LLVM::LLVMFuncOp function,
+                             Operation *where, StringRef reason) {
+  if (!schedule::has<schedule::Field::EvalClosureRetryAllowed>(module))
+    return where->emitError(reason);
+  auto mark = UnitAttr::get(module.getContext());
+  schedule::set<schedule::Field::EvalClosureRejected>(module, mark);
+  schedule::set<schedule::Field::EvalClosureRejected>(function, mark);
+  if (native::has<native::DebugTiming>(module))
+    llvm::errs() << "talos native eval closure rejection: " << reason << '\n';
+  native::reportFallback(module, {"checkpoint",
+                                  "eval-closure-rejected",
+                                  {},
+                                  where->getLoc(),
+                                  std::nullopt,
+                                  reason.str()});
+  return failure();
+}
+
 // Runtime calls admitted to a generated eval activation's call closure.
-// None executes actors, suspends, or advances time, so the activation and its
-// route bodies retain them; any other runtime call is a checkpoint leaf. An
-// entry that is EvalInline for every call stays; the others stay only for the
-// argument forms and contexts below.
+// A call needs an unconditional permission or a proof for its actual
+// arguments, caller and calendar. Unproved calls reject the activation.
 bool isEvalClosureRuntimeCall(LLVM::CallOp call, LLVM::LLVMFuncOp function,
-                              ModuleOp module) {
+                              ModuleOp module, const SymbolTable &symbols) {
   std::optional<StringRef> callee = call.getCallee();
   std::optional<NativeRuntimeEntry> entry =
       callee ? getNativeRuntimeEntry(*callee) : std::nullopt;
   if (!entry)
     return false;
-  if (getNativeRuntimeEffects(*entry) & native_runtime::EvalInline)
+  if (detail::isEvalInline(*entry))
+    return true;
+  if (schedule::has<schedule::Field::EvalCheckpointOnly>(function) &&
+      hasCheckpointABI(function) && isEvalCallbackCall(call, symbols))
     return true;
   bool runtimeCalendar =
       schedule::has<schedule::Field::EvalRuntimeCalendar>(module);
@@ -264,12 +354,13 @@ bool isEvalClosureRuntimeCall(LLVM::CallOp call, LLVM::LLVMFuncOp function,
     // may terminate, so the coordinator tests for termination after the
     // owner: no further owner runs, the slot's NBAs stay uncommitted, and the
     // runtime runs the final procedures (9.2.3).
-    return true;
+    // A function that also returns values passes the status on after them, and
+    // its caller checks it.
+    return returnsRuntimeStatus(function) && !call->use_empty();
   case Entry::GcCurrentLane:
-    // Only where an eval body entered the lane, or in the eval body itself,
-    // whose queries become its lazy acquire (materializeEvalGcLanes).
-    return schedule::has<schedule::Field::EvalLaneHeld>(call) ||
-           schedule::hasEvalRoles(function, schedule::EvalRole::EvalBody);
+    // The owner has already replaced its own queries with acquisitions.
+    // Only helpers reached under that acquisition can use a current lane.
+    return schedule::has<schedule::Field::EvalLaneHeld>(call);
   case Entry::ImportCallWords:
     return native::has<native::ClosedExecutable>(module) &&
            schedule::has<schedule::Field::EvalInlineWordImport>(call);
@@ -286,8 +377,8 @@ bool isEvalClosureRuntimeCall(LLVM::CallOp call, LLVM::LLVMFuncOp function,
     // point is the compiler-maintained epoch (16.4.2). A pending generated
     // report makes the runtime take its region handoff before the Observed
     // region, where the report's evaluator runs.
-    return ::talos::schedule::has<::talos::schedule::Field::EvalDirectOutput>(
-        call);
+    return schedule::has<schedule::Field::EvalDirectOutput>(call) &&
+           returnsRuntimeStatus(function);
   case Entry::SchedulerGenericNbaPending:
   case Entry::SchedulerGenericNbaWords:
     // The generic queue captures the RHS and destination here. Its barrier
@@ -356,7 +447,24 @@ LogicalResult materializeEvalGcLanes(ModuleOp module) {
       getNativeRuntimeSymbol(NativeRuntimeEntry::GcCurrentLane);
   SymbolTable symbols(module);
   auto owner = [](LLVM::LLVMFuncOp function) {
-    return schedule::hasEvalRoles(function, schedule::EvalRole::EvalBody);
+    return schedule::hasEvalRoles(function, schedule::EvalRole::EvalBody) ||
+           schedule::has<schedule::Field::EvalCheckpointOnly>(function);
+  };
+  // An indirect call needs the lane if any of its targets needs it.
+  // The verifier rejects missing or malformed target sets.
+  auto visitHelpers = [&](LLVM::CallOp call, auto visit) {
+    auto follow = [&](StringRef name) {
+      auto target = symbols.lookup<LLVM::LLVMFuncOp>(name);
+      if (target && !target.isExternal() && !owner(target))
+        visit(target);
+    };
+    if (auto name = call.getCallee())
+      follow(*name);
+    else if (auto allowed =
+                 schedule::get<schedule::Field::EvalAllowedCallees>(call))
+      for (Attribute attr : allowed)
+        if (auto target = dyn_cast<FlatSymbolRefAttr>(attr))
+          follow(target.getValue());
   };
   // Helpers, called from eval bodies, that use the current lane themselves
   // or through another helper: reachability over the call graph, stopping at
@@ -368,17 +476,14 @@ LogicalResult materializeEvalGcLanes(ModuleOp module) {
     if (function.isExternal() || owner(function))
       continue;
     function.walk([&](LLVM::CallOp call) {
-      std::optional<StringRef> callee = call.getCallee();
-      if (!callee)
-        return;
-      if (*callee == currentLane) {
+      if (call.getCallee() == currentLane) {
         if (laneHelpers.insert(function).second)
           reached.push_back(function);
         return;
       }
-      auto target = symbols.lookup<LLVM::LLVMFuncOp>(*callee);
-      if (target && !target.isExternal() && !owner(target))
+      visitHelpers(call, [&](LLVM::LLVMFuncOp target) {
         helperCallers[target].push_back(function);
+      });
     });
   }
   while (!reached.empty())
@@ -397,12 +502,10 @@ LogicalResult materializeEvalGcLanes(ModuleOp module) {
       reached.push_back(function);
   while (!reached.empty())
     reached.pop_back_val().walk([&](LLVM::CallOp call) {
-      std::optional<StringRef> callee = call.getCallee();
-      auto target =
-          callee ? symbols.lookup<LLVM::LLVMFuncOp>(*callee) : LLVM::LLVMFuncOp{};
-      if (target && laneHelpers.contains(target) &&
-          unheld.insert(target).second)
-        reached.push_back(target);
+      visitHelpers(call, [&](LLVM::LLVMFuncOp target) {
+        if (laneHelpers.contains(target) && unheld.insert(target).second)
+          reached.push_back(target);
+      });
     });
   for (auto function : module.getOps<LLVM::LLVMFuncOp>())
     if (laneHelpers.contains(function) && !unheld.contains(function))
@@ -420,13 +523,15 @@ LogicalResult materializeEvalGcLanes(ModuleOp module) {
       continue;
     SmallVector<LLVM::CallOp> laneCalls, helperCalls;
     function.walk([&](LLVM::CallOp call) {
-      std::optional<StringRef> callee = call.getCallee();
-      if (!callee)
-        return;
-      if (*callee == currentLane)
+      if (call.getCallee() == currentLane) {
         laneCalls.push_back(call);
-      else if (auto target = symbols.lookup<LLVM::LLVMFuncOp>(*callee);
-               target && laneHelpers.contains(target))
+        return;
+      }
+      bool needsLane = false;
+      visitHelpers(call, [&](LLVM::LLVMFuncOp target) {
+        needsLane |= laneHelpers.contains(target);
+      });
+      if (needsLane)
         helperCalls.push_back(call);
     });
     if (laneCalls.empty() && helperCalls.empty())
@@ -524,20 +629,38 @@ LogicalResult verifyGeneratedEvalCallClosures(ModuleOp module) {
       continue;
     definitionIndex.try_emplace(function, definitions.size());
     definitions.push_back(function);
-    if (::talos::schedule::has<schedule::metadata::evalCallClosureRoot>(
-            function))
+    // A callback is entered by address from the runtime, so no call
+    // from a dispatcher leads to it.
+    if (schedule::has<schedule::metadata::evalCallClosureRoot>(function) ||
+        schedule::has<schedule::Field::EvalCheckpointOnly>(function))
       pending.push_back(function);
   }
   SmallVector<CallSummary> summaries(definitions.size());
   auto summarize = [&](size_t index) {
     LLVM::LLVMFuncOp function = definitions[index];
     CallSummary &summary = summaries[index];
-    auto reject = [&](LLVM::CallOp call, const Twine &message) {
+    auto reject = [&](Operation *call, const Twine &message) {
       summary.violation = call;
       summary.message = message.str();
       return WalkResult::interrupt();
     };
-    function.walk([&](LLVM::CallOp call) {
+    bool callback =
+        schedule::has<schedule::Field::EvalCheckpointOnly>(function);
+    if (callback &&
+        schedule::has<schedule::metadata::evalCallClosureRoot>(function)) {
+      reject(function, "generated eval root cannot be a cold callback");
+      return;
+    }
+    if (callback && !hasCheckpointABI(function)) {
+      reject(function, "checkpoint callback body must have type i32 (ptr)");
+      return;
+    }
+    function.walk([&](Operation *operation) {
+      if (isa<LLVM::InvokeOp>(operation))
+        return reject(operation, "generated eval closure contains an invoke");
+      auto call = dyn_cast<LLVM::CallOp>(operation);
+      if (!call)
+        return WalkResult::advance();
       SmallVector<FlatSymbolRefAttr> targets;
       if (std::optional<StringRef> callee = call.getCallee()) {
         // Owner code may sit in a coordinator segment function.
@@ -572,7 +695,7 @@ LogicalResult verifyGeneratedEvalCallClosures(ModuleOp module) {
           }
         }
         if (isNativeRuntimeSymbol(*callee)) {
-          if (isEvalClosureRuntimeCall(call, function, module))
+          if (isEvalClosureRuntimeCall(call, function, module, symbols))
             return WalkResult::advance();
           return reject(call, "generated eval hot closure calls runtime "
                               "symbol " +
@@ -581,8 +704,14 @@ LogicalResult verifyGeneratedEvalCallClosures(ModuleOp module) {
         // Starting an epoch-armed report's evaluator only queues that
         // Observed-region process (IEEE 1800-2023 16.4.1); its spawn helper
         // is not part of the activation's call closure.
-        if (::talos::schedule::has<::talos::schedule::Field::EvalDirectOutput>(
-                call)) {
+        if (schedule::has<schedule::Field::EvalDirectOutput>(call) ||
+            (callback && (sim::has<sim::metadata::PostponedDisplay>(call) ||
+                          llvm::any_of(call.getArgOperands(), [](Value value) {
+                            auto ticket = value.getDefiningOp<LLVM::CallOp>();
+                            return ticket &&
+                                   detail::hasNativeRuntimeEffect(
+                                       ticket, native_runtime::ReportsStatus);
+                          })))) {
           auto target = symbols.lookup<LLVM::LLVMFuncOp>(*callee);
           if (target &&
               schedule::hasEvalRoles(target, schedule::EvalRole::SpawnHelper))
@@ -591,6 +720,8 @@ LogicalResult verifyGeneratedEvalCallClosures(ModuleOp module) {
         targets.push_back(call.getCalleeAttr());
       } else if (auto allowed =
                      ::talos::schedule::get<allowedCalleesAttr>(call)) {
+        if (allowed.empty())
+          return reject(call, "generated eval indirect call has no targets");
         for (Attribute attribute : allowed) {
           auto target = dyn_cast<FlatSymbolRefAttr>(attribute);
           if (!target)
@@ -618,11 +749,14 @@ LogicalResult verifyGeneratedEvalCallClosures(ModuleOp module) {
                                     target.getValue());
           continue;
         }
+        if (schedule::has<schedule::Field::EvalCheckpointOnly>(callee))
+          return reject(call, "generated eval closure enters a cold callback");
         if (callee.isExternal() && !callee.getSymName().starts_with("llvm."))
           return reject(call,
                         "generated eval hot closure calls external symbol " +
                             callee.getSymName());
-        summary.callees.push_back(callee);
+        if (!callee.isExternal())
+          summary.callees.push_back(callee);
       }
       return WalkResult::advance();
     });
@@ -3082,14 +3216,17 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
   if (routes.empty())
     return success();
 
+  auto isContextImport = [](LLVM::CallOp call) {
+    return callsNativeRuntime(call, NativeRuntimeEntry::ImportCall) ||
+           callsNativeRuntime(call, NativeRuntimeEntry::ImportCallGuarded);
+  };
   DenseSet<Operation *> contextImportCallers;
-  if (!native::has<native::NoVPIApplication>(module) &&
-      (native::has<native::ReadableEvalState>(module) ||
-       schedule::has<schedule::Field::EvalWritableVpi>(module))) {
+  // A context import needs its caller's process even in an executable
+  // with no VPI application (IEEE 1800-2023 35.5.3).
+  {
     SmallVector<LLVM::LLVMFuncOp> pending;
     module.walk([&](LLVM::CallOp call) {
-      if (callsNativeRuntime(call, NativeRuntimeEntry::ImportCall) ||
-          callsNativeRuntime(call, NativeRuntimeEntry::ImportCallGuarded))
+      if (isContextImport(call))
         if (auto caller = call->getParentOfType<LLVM::LLVMFuncOp>())
           pending.push_back(caller);
     });
@@ -3293,16 +3430,16 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
         NativeRuntimeEntry::SchedulerTerminationRequested);
   LLVM::LLVMFuncOp syncCheckpointStateFunction;
   LLVM::LLVMFuncOp executeCheckpointActor;
-  auto fractureCheckpoints = [&](LLVM::LLVMFuncOp function) {
+  auto fractureCheckpoints = [&](LLVM::LLVMFuncOp function, bool runsActor) {
     llvm::MapVector<Block *, Operation *> checkpointBlocks;
     function.walk([&](LLVM::CallOp call) {
-      // Keep every call the eval call closure admits, e.g. the unknown
-      // summary refresh of a gated known-activation copy. Only the
-      // remaining runtime calls, and the start of a $strobe display
-      // (21.2.2), are checkpoint leaves.
-      if (std::optional<StringRef> callee = call.getCallee();
-          (callee && isNativeRuntimeSymbol(*callee) &&
-           !isEvalClosureRuntimeCall(call, function, module)) ||
+      // An unrecognized call must survive for the verifier. It cannot
+      // justify cutting off a path the probe may not intercept.
+      // A context import can be cut only when the scheduler runs the
+      // original actor with its process token (35.5.1.3, 38.36.1).
+      if ((runsActor && isContextImport(call)) ||
+          (isEvalCallbackCall(call, inputSymbols) &&
+           !isEvalClosureRuntimeCall(call, function, module, inputSymbols)) ||
           sim::has<sim::metadata::PostponedDisplay>(call))
         checkpointBlocks.try_emplace(call->getBlock(), call.getOperation());
     });
@@ -3367,12 +3504,9 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
             !isProbeType(route.checkpointPathProbe.getFunctionType()))
           return route.twoState.emitError(
               "checkpoint path probe ABI does not match its eval body");
-        if (bodyType.getReturnType() != builder.getI32Type())
-          return route.twoState.emitError(
-              "checkpointed eval body must return a runtime status");
-        if (bodyType.getParams().size() != 1 ||
-            bodyType.getParams().front() != pointer)
-          return route.fourState.emitError(
+        if (!hasCheckpointABI(route.fourState))
+          return rejectEvalBody(
+              module, route.fourState, route.fourState,
               "checkpoint callback body must have type i32 (ptr)");
 
         // Context imports may access the design through VPI (IEEE
@@ -3381,7 +3515,8 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
         // publish to the new watch (38.36.1, lines 74042-74048). The
         // side-effect-free path probe reaches this checkpoint before the
         // activation executes; other paths can keep their generated bodies.
-        if (contextImportCallers.contains(route.fourState)) {
+        bool runsActor = contextImportCallers.contains(route.fourState);
+        if (runsActor) {
           if (!executeCheckpointActor)
             executeCheckpointActor = declareNativeRuntime(
                 module, NativeRuntimeEntry::SchedulerExecuteAotActor);
@@ -3391,11 +3526,15 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
           // The copy runs only after a checkpoint, off the hot path: none of
           // the body's roles applies to it.
           schedule::remove<schedule::Field::EvalRole>(route.checkpointBody);
+          schedule::set<schedule::Field::EvalCheckpointOnly>(
+              route.checkpointBody, builder.getUnitAttr());
+          schedule::set<schedule::Field::EvalFourStateSource>(
+              route.checkpointBody, FlatSymbolRefAttr::get(route.fourState));
           route.checkpointBody.setPrivate();
           module.getBody()->push_back(route.checkpointBody);
         }
-        if (failed(fractureCheckpoints(route.twoState)) ||
-            failed(fractureCheckpoints(route.fourState)))
+        if (failed(fractureCheckpoints(route.twoState, runsActor)) ||
+            failed(fractureCheckpoints(route.fourState, runsActor)))
           return failure();
         route.checkpointFallback =
             declareHelper(route.fourState, route.fourStateFallbackName);

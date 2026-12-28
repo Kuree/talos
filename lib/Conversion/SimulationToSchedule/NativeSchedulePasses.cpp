@@ -36,9 +36,11 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/StableHandle.h"
+#include "llvm/ADT/EquivalenceClasses.h"
 #include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 using namespace mlir;
 namespace talos::detail {
@@ -1089,6 +1091,151 @@ bool hasOnlyConstantDPIQueryExports(ModuleOp module) {
   });
   return found && valid;
 }
+
+// A force hides all drivers of a net until release (IEEE 1800-2023
+// 10.6.2). Keep each target, its aliases and collapsed ports (10.11,
+// 23.3.3.7) and every contribution to that group on the runtime path.
+// A continuous assignment from a variable is a separate driver (4.9.1).
+bool collectOverriddenNets(sim::SimDesignOp design,
+                           const NativeStateLayout &layout,
+                           ArrayRef<Operation *> overrides,
+                           DenseSet<uint64_t> &nets) {
+  using Resource = schedule::ComputeResourceKind;
+  analysis::HandleDataflowAnalysis provenance(design);
+  DenseMap<Operation *, std::unique_ptr<analysis::HandleDataflowResult>> cache;
+  auto handlesFor = [&](sim::SimFuncOp function) -> const auto & {
+    auto [it, inserted] = cache.try_emplace(function);
+    if (inserted)
+      it->second = std::make_unique<analysis::HandleDataflowResult>(
+          provenance.analyze(function));
+    return *it->second;
+  };
+
+  SmallVector<std::pair<sim::SimFuncOp, uint64_t>> captures;
+  for (Operation *op : overrides) {
+    auto function = op->getParentOfType<sim::SimFuncOp>();
+    if (!function)
+      return false;
+    Value target = op->getOperand(0);
+    const auto &handles = handlesFor(function);
+    auto fact = handles.facts.lookup(target);
+    if (fact.dynamic || !fact.descriptor ||
+        !staticRoot(layout, fact.resource, *fact.descriptor))
+      return false;
+    if (fact.resource == Resource::Net) {
+      nets.insert(*fact.descriptor);
+      if (!handles.certificates.lookup(target).projected)
+        captures.emplace_back(function, *fact.descriptor);
+    }
+  }
+
+  // A capture descriptor alone does not prove its binding. Check every
+  // source of this root through subroutine calls and forked processes
+  // (IEEE 1800-2023 13.5, 9.3.2).
+  analysis::SymbolUsers users;
+  SymbolTableCollection tables;
+  if (!captures.empty() && failed(users.build(tables, design)))
+    return false;
+  DenseSet<std::pair<Operation *, uint64_t>> visited;
+  while (!captures.empty()) {
+    auto [function, net] = captures.pop_back_val();
+    if (!visited.insert({function, net}).second)
+      continue;
+    auto sites = users.getUsers(function);
+    if (!function.isPrivate() || sites.empty())
+      return false;
+    const auto &handles = handlesFor(function);
+    for (BlockArgument arg : function.getArguments()) {
+      if (!isa<sim::NetType>(arg.getType()) ||
+          handles.facts.lookup(arg).descriptor != net)
+        continue;
+      for (Operation *site : sites) {
+        auto caller = site->getParentOfType<sim::SimFuncOp>();
+        StringRef callee =
+            llvm::TypeSwitch<Operation *, StringRef>(site)
+                .Case<sim::SimCallOp, sim::SimSpawnOp, sim::SimTaskCallOp>(
+                    [](auto call) { return call.getCallee(); })
+                .Default(StringRef{});
+        if (!caller || callee != function.getSymName())
+          return false;
+        Value actual = site->getOperand(arg.getArgNumber());
+        const auto &source = handlesFor(caller);
+        auto fact = source.facts.lookup(actual);
+        if (fact.dynamic || fact.descriptor != net)
+          return false;
+        if (!source.certificates.lookup(actual).projected)
+          captures.emplace_back(caller, net);
+      }
+    }
+  }
+
+  if (nets.empty())
+    return true;
+
+  // Handle permissions cover whole descriptors, including connections
+  // between different slices of an intermediate vector.
+  llvm::EquivalenceClasses<uint64_t> groups;
+  for (auto connection : design.getOps<sim::SimNetConnectDeclOp>())
+    groups.unionSets(connection.getLhsNetId(), connection.getRhsNetId());
+  for (const auto *group : groups) {
+    auto members = groups.members(*group);
+    if (llvm::any_of(members, [&](uint64_t id) { return nets.contains(id); }))
+      nets.insert(members.begin(), members.end());
+  }
+  return true;
+}
+
+// Active processes can run in either order (IEEE 1800-2023 4.7). A net
+// access that runs at a checkpoint can be dispatched directly on the clock
+// edge. Moving output off that path can let a concurrent $finish (20.2)
+// run first. Preserve the checkpoint for peers on the same static edge.
+DenseSet<uint32_t> competingOutputSlots(const NativePipelineAnalysis &plan) {
+  DenseSet<uint32_t> outputs, finishes, peers;
+  auto design = plan.metadataDesign;
+  design.walk([&](Operation *op) {
+    if (!isa<sim::SimDisplayOp, sim::SimFinishOp>(op))
+      return;
+    if (auto slot = plan.aotActorSlotFor(op->getParentOfType<sim::SimFuncOp>()))
+      (isa<sim::SimFinishOp>(op) ? finishes : outputs).insert(*slot);
+  });
+  if (outputs.empty() || finishes.empty())
+    return peers;
+
+  auto key = [](const talos_rt_static_fanout_entry &row) {
+    return std::tuple{row.static_state, row.low_bit, row.edge};
+  };
+  // Two distinct slots suffice: at least one differs from any given slot.
+  struct Edge {
+    SmallVector<uint32_t, 2> outputs, finishes;
+  };
+  DenseMap<std::tuple<uint32_t, uint64_t, uint32_t>, Edge> edges;
+  for (const auto &row : plan.staticFanoutPlan.entries) {
+    if (row.edge != TALOS_RT_WAIT_EDGE_POSEDGE &&
+        row.edge != TALOS_RT_WAIT_EDGE_NEGEDGE)
+      continue;
+    auto record = [&](auto &slots) {
+      if (slots.size() < 2 && !llvm::is_contained(slots, row.actor_slot))
+        slots.push_back(row.actor_slot);
+    };
+    if (outputs.contains(row.actor_slot))
+      record(edges[key(row)].outputs);
+    if (finishes.contains(row.actor_slot))
+      record(edges[key(row)].finishes);
+  }
+  for (const auto &row : plan.staticFanoutPlan.entries) {
+    auto found = edges.find(key(row));
+    if (found == edges.end())
+      continue;
+    auto hasPeer = [&](ArrayRef<uint32_t> slots) {
+      return slots.size() == 2 ||
+             (!slots.empty() && slots.front() != row.actor_slot);
+    };
+    if ((outputs.contains(row.actor_slot) && hasPeer(found->second.finishes)) ||
+        (finishes.contains(row.actor_slot) && hasPeer(found->second.outputs)))
+      peers.insert(row.actor_slot);
+  }
+  return peers;
+}
 } // namespace
 
 LogicalResult NativePipelineAnalysis::planState() {
@@ -1097,19 +1244,13 @@ LogicalResult NativePipelineAnalysis::planState() {
   vpi = analysis::SimulationVPIAnalysis::compute(metadataDesign);
   stateLayout->retainContinuousHistory =
       analysis::needsContinuousContributionHistory(metadataDesign);
-  // Resolved nets and driver contributions occupy the same canonical native
-  // planes as storage.  With no external writer their fixed handles are
-  // always safe to address directly; publication and resolution still flow
-  // through the ordinary scheduler boundaries. Writable VPI retains guarded
-  // net accesses when there are no language observers/overrides. Driver
-  // contributions need a whole-resolution clean guard, not a per-root guard:
-  // a forced net must retain subsequent unforced driver updates for release.
+  SmallVector<Operation *> overrides;
   bool hasPowerUpdates = false;
   module.walk([&](Operation *operation) {
     hasPowerUpdates |=
         isa<sim::SimPowerNBAOp, sim::SimPowerNBAViewOp>(operation);
-    hasLanguageOverride |= isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
-                               sim::SimReleaseOverrideOp>(operation);
+    if (isa<sim::SimOverrideOp, sim::SimReleaseOverrideOp>(operation))
+      overrides.push_back(operation);
     hasDynamicLanguageOverride |= isa<sim::SimDynamicOverrideOp>(operation);
     if (auto function = dyn_cast<sim::SimFuncOp>(operation))
       hasLanguageObserver |=
@@ -1121,6 +1262,7 @@ LogicalResult NativePipelineAnalysis::planState() {
             sim::SimDumpPortsOp, sim::SimDumpPortsControlOp,
             sim::SimMonitorRegisterOp>(operation);
   });
+  hasLanguageOverride = hasDynamicLanguageOverride || !overrides.empty();
   // A dump file is opened (IEEE 1800-2023 21.7, 21.7.3) and a $monitor started
   // (21.2.3) only by these tasks, so a generated periodic loop needs
   // end-of-slot postponed hooks only in a design that contains one.
@@ -1150,23 +1292,24 @@ LogicalResult NativePipelineAnalysis::planState() {
       !sim::has<sim::metadata::SnapshotPublications>(module);
   stateLayout->directSubscriberReads =
       stateLayout->directActivationReads && !hasLanguageObserver;
-  if (!hasLanguageOverride &&
-      (!vpi.requiresPublicationGuards() || !hasLanguageObserver)) {
-    auto authorizeFixedHandles = [&](const auto &descriptors) {
-      for (const auto &[descriptor, handle] : descriptors) {
-        (void)descriptor;
-        talos_rt_stable_handle_v1 decoded{};
-        if (talos_rt_stable_handle_decode(handle, &decoded) &&
-            decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC &&
-            decoded.offset == 0)
-          (vpi.requiresPublicationGuards() ? stateLayout->guardedHandles
-                                           : stateLayout->directHandles)
-              .insert(decoded.id);
-      }
-    };
-    authorizeFixedHandles(stateLayout->nets);
-    if (!vpi.requiresPublicationGuards())
-      authorizeFixedHandles(stateLayout->drivers);
+  DenseSet<uint64_t> overriddenNets;
+  bool guarded = vpi.requiresPublicationGuards();
+  bool allowNets = !guarded || !hasLanguageObserver;
+  if (hasLanguageOverride)
+    allowNets = !guarded && !hasPowerUpdates && !stateLayout->hasPassSwitch &&
+                !hasDynamicLanguageOverride && metadataDesign &&
+                collectOverriddenNets(metadataDesign, *stateLayout, overrides,
+                                      overriddenNets);
+  if (allowNets) {
+    auto &handles =
+        guarded ? stateLayout->guardedHandles : stateLayout->directHandles;
+    for (const auto &net : stateLayout->netLayouts)
+      if (!overriddenNets.contains(net.id))
+        handles.insert(net.handleID);
+    if (!guarded)
+      for (const auto &driver : stateLayout->driverLayouts)
+        if (!overriddenNets.contains(driver.netId))
+          handles.insert(driver.handleID);
   }
   if (staticSuperstep &&
       (!metadataDesign || staticSuperstep.getSourceGraph() !=
@@ -1965,6 +2108,14 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                    << " constant-query-exports=" << constantDPIQueryExports
                    << " coverage=" << coverage
                    << " eligible=" << runtimeCalendar << '\n';
+    bool directNetsWithOverrides =
+        hasLanguageOverride &&
+        llvm::any_of(stateLayout->netLayouts, [&](const auto &net) {
+          return stateLayout->directHandles.contains(net.handleID);
+        });
+    DenseSet<uint32_t> orderedOutput;
+    if (directNetsWithOverrides)
+      orderedOutput = competingOutputSlots(*this);
     DenseMap<Operation *, bool> runtimeStateFunctions;
     DenseMap<Operation *, Operation *> runtimeStateOperations;
     // Every runtime-requiring operation of a function, for fallback reports.
@@ -2058,9 +2209,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             return handle != handles.end() &&
                    talos_rt_stable_handle_decode(handle->second, &decoded) &&
                    decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC &&
-                   (stateLayout->directHandles.contains(decoded.id) ||
-                    (allowGuarded &&
-                     stateLayout->guardedHandles.contains(decoded.id)));
+                   stateLayout->canAddress(decoded.id, allowGuarded);
           };
           // A guarded root's direct dynamic store runs only in the clean
           // eval clone, which the owner guard enters only while none of the
@@ -2092,20 +2241,39 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                 vpi.requiresPublicationGuards() && !hasLanguageOverride &&
                     (!vpi.allowsWrite() || !continuous || directStaticState));
           };
-          // IEEE 1800-2023 10.6.2: with a procedural force or assign in the
-          // design no net has a direct-state certificate (planState), so an
-          // access to such a net, its drive included, which reads the current
-          // value, stays on the runtime planes.
-          auto uncertifiedNet = [&](uint64_t descriptor) {
-            return hasLanguageOverride &&
+          // The driver and its resolved net have the same permission
+          // across the entire group (IEEE 1800-2023 10.6.2).
+          bool keepCheckpoint = !orderedOutput.empty() && current == function &&
+                                orderedOutput.contains(*aotActorSlotFor(actor));
+          auto runtimeNet = [&](Value value, uint64_t descriptor) {
+            // A net read or drive needs the resolved net or contribution
+            // address (IEEE 1800-2023 6.6.1). A helper's capture can name a
+            // descriptor without being a constant handle in that function.
+            const auto &proofs = writeAnalysis.getHandles().certificates;
+            if (isa<sim::NetType>(value.getType())
+                    ? !proofs.lookup(value).projected
+                    : current != function &&
+                          !value.getDefiningOp<sim::SimContextDriverOp>())
+              return true;
+            return keepCheckpoint ||
                    !certified(stateLayout->nets, descriptor, true);
           };
-          auto uncertifiedNetValue = [&](Value net) {
+          auto runtimeNetValue = [&](Value net) {
             auto found = provenance.find(net);
             return found == provenance.end() || !found->second.descriptor ||
                    found->second.resource !=
                        schedule::ComputeResourceKind::Net ||
-                   uncertifiedNet(*found->second.descriptor);
+                   runtimeNet(net, *found->second.descriptor);
+          };
+          // A guarded variable still needs its force or assign mask, even
+          // when its value feeds a direct net (IEEE 1800-2023 10.6).
+          auto guardedStorage = [&](uint64_t descriptor) {
+            if (!directNetsWithOverrides)
+              return false;
+            auto root =
+                staticRoot(*stateLayout, schedule::ComputeResourceKind::Storage,
+                           descriptor);
+            return root && stateLayout->guardedHandles.contains(*root);
           };
           // `dynamicStore`, when given, is the blocking store to
           // `destination`, which may then keep a direct dynamic selection.
@@ -2128,7 +2296,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             // include aliases whose resolved transition wakes a waiter.
             if (found->second.resource == schedule::ComputeResourceKind::Net)
               return runtimeObservedNets.contains(*found->second.descriptor) ||
-                     uncertifiedNet(*found->second.descriptor);
+                     runtimeNet(destination, *found->second.descriptor);
+            if (guardedStorage(*found->second.descriptor))
+              return true;
             const auto &handles = stateLayout->storage;
             auto handle = handles.find(*found->second.descriptor);
             talos_rt_stable_handle_v1 decoded{};
@@ -2144,14 +2314,15 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             bool ownedPublication = runtimeCalendar && current == function &&
                                     width &&
                                     (!found->second.dynamic || *width <= 64);
-            return handle != handles.end() &&
-                   talos_rt_stable_handle_decode(handle->second, &decoded) &&
-                   decoded.kind == TALOS_RT_STABLE_HANDLE_STATIC &&
-                   ((!requireStaticNBA && !ownedPublication &&
-                     staticFanoutPlan.runtimeTransitionStates.contains(
-                         decoded.id)) ||
-                    (requireStaticNBA &&
-                     !stateLayout->nbaHandles.contains(decoded.id)));
+            if (handle == handles.end() ||
+                !talos_rt_stable_handle_decode(handle->second, &decoded) ||
+                decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC)
+              return true;
+            if (requireStaticNBA)
+              return !stateLayout->nbaHandles.contains(decoded.id);
+            return !ownedPublication &&
+                   staticFanoutPlan.runtimeTransitionStates.contains(
+                       decoded.id);
           };
           current.walk([&, &classification =
                                classification](Operation *operation) {
@@ -2197,17 +2368,17 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             // service checkpoint; it is not a bytecode or coroutine
             // requirement. This also preserves notifications from managed field
             // stores.
-            // A reference into design storage reaches a managed root when its
-            // provenance names one, or, without known provenance, when the
-            // value it carries holds a managed handle.
-            auto managedRootAccess = [&](Value reference, Type value) {
+            // Managed and guarded roots need a checkpoint even for a
+            // reference to just one packed field.
+            auto runtimeRootAccess = [&](Value reference, Type value) {
               if (locals.lookup(reference))
                 return false;
               auto found = provenance.find(reference);
               if (found != provenance.end() && found->second.descriptor &&
                   found->second.resource ==
                       schedule::ComputeResourceKind::Storage)
-                return managedRoots.contains(*found->second.descriptor);
+                return managedRoots.contains(*found->second.descriptor) ||
+                       guardedStorage(*found->second.descriptor);
               return holdsManaged(value);
             };
             // A whole static string variable whose word, a slot of the state
@@ -2254,18 +2425,16 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                                    .getElementType());
             else if (auto load = dyn_cast<sim::SimRefLoadOp>(operation))
               requiresRuntime = !stringRoot(load.getReference()) &&
-                                managedRootAccess(load.getReference(),
+                                runtimeRootAccess(load.getReference(),
                                                   load.getResult().getType());
             else if (auto load = dyn_cast<sim::SimArgumentRefLoadOp>(operation))
               requiresRuntime = holdsManaged(load.getResult().getType());
-            else if (auto read = dyn_cast<sim::SimNetReadOp>(operation);
-                     read && hasLanguageOverride)
+            else if (auto read = dyn_cast<sim::SimNetReadOp>(operation))
               requiresRuntime = holdsManaged(read.getResult().getType()) ||
-                                uncertifiedNetValue(read.getNet());
-            else if (auto read = dyn_cast<sim::SimDriverReadOp>(operation);
-                     read && hasLanguageOverride)
+                                runtimeNetValue(read.getNet());
+            else if (auto read = dyn_cast<sim::SimDriverReadOp>(operation))
               requiresRuntime = holdsManaged(read.getResult().getType()) ||
-                                uncertifiedNetValue(read.getDriver());
+                                runtimeNetValue(read.getDriver());
             else if (isa<sim::SimClassAllocOp, sim::SimClassCopyOp,
                          sim::SimManagedLoadOp, sim::SimManagedStoreOp,
                          sim::SimManagedBitsDynStoreOp,
@@ -2279,7 +2448,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                   isa<sim::StringType>(store.getValue().getType())
                       ? !quietStringStore(store.getReference()) ||
                             runtimeStore(store.getReference())
-                      : managedRootAccess(store.getReference(),
+                      : runtimeRootAccess(store.getReference(),
                                           store.getValue().getType()) ||
                             runtimeStore(store.getReference(), true, false,
                                          store);
@@ -2287,8 +2456,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
               Type copied = cast<sim::RefType>(copy.getDestination().getType())
                                 .getElementType();
               requiresRuntime =
-                  managedRootAccess(copy.getDestination(), copied) ||
-                  managedRootAccess(copy.getSource(), copied) ||
+                  runtimeRootAccess(copy.getDestination(), copied) ||
+                  runtimeRootAccess(copy.getSource(), copied) ||
                   runtimeStore(copy.getDestination());
             } else if (auto store = dyn_cast<sim::SimNetWriteOp>(operation))
               requiresRuntime = runtimeStore(store.getNet());
@@ -2312,7 +2481,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             // A subroutine reference into a managed root reaches it too.
             else if (auto alias =
                          dyn_cast<sim::SimArgumentRefFromRefOp>(operation))
-              requiresRuntime = managedRootAccess(
+              requiresRuntime = runtimeRootAccess(
                   alias.getInput(),
                   cast<sim::RefType>(alias.getInput().getType())
                       .getElementType());

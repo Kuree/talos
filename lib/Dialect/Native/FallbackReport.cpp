@@ -77,6 +77,8 @@ llvm::StringRef describeFallbackReason(llvm::StringRef reason) {
             "the runtime owns it and the processes it launches")
       .Case("mostly-runtime-design",
             "less than half of the design has generated code")
+      .Case("eval-closure-rejected",
+            "the generated body calls a service that needs the runtime")
       .Cases({"no-generated-executor", "no-executors"},
              "no process of the design has code that the clock loop can run")
       .Case("zero-or-computed-delay",

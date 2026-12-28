@@ -118,10 +118,9 @@ resolveDirectStaticStateRange(Value handle, unsigned width,
   if (!talos_rt_stable_handle_decode(*value, &decoded) ||
       decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC || decoded.offset < 0)
     return std::nullopt;
-  bool direct = layout->directHandles.contains(decoded.id);
-  bool guarded = layout->guardedHandles.contains(decoded.id);
-  if (!direct && !guarded)
+  if (!layout->canAddress(decoded.id, /*allowGuarded=*/true))
     return std::nullopt;
+  bool guarded = layout->guardedHandles.contains(decoded.id);
   const auto *bound = layout->findBound(decoded.id);
   // Direct accesses are authorized either by the specialization policy or by
   // a fully static VPI-off wide-NBA plan, which records its roots in the same
@@ -207,10 +206,9 @@ resolveDirectDynamicStateRange(Value handle, unsigned width,
   if (!base || !talos_rt_stable_handle_decode(*base, &decoded) ||
       decoded.kind != TALOS_RT_STABLE_HANDLE_STATIC || decoded.offset < 0)
     return std::nullopt;
-  bool direct = layout->directHandles.contains(decoded.id);
-  bool guarded = layout->guardedHandles.contains(decoded.id);
-  if (!direct && !guarded)
+  if (!layout->canAddress(decoded.id, /*allowGuarded=*/true))
     return std::nullopt;
+  bool guarded = layout->guardedHandles.contains(decoded.id);
   const auto *bound = layout->findBound(decoded.id);
   uint64_t localOffset = static_cast<uint64_t>(decoded.offset);
   if (!bound || localOffset > bound->width ||

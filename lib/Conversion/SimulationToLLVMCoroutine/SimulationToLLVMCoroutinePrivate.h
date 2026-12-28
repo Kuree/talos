@@ -201,10 +201,27 @@ struct SignedI64Index {
   mlir::Value representable;
 };
 
+// Generated activations and their cold copies have no executing process.
+// A cold declaration by itself says nothing about this permission.
+inline bool isEvalInline(NativeRuntimeEntry entry) {
+  auto effects = getNativeRuntimeEffects(entry);
+  return (effects &
+          (native_runtime::EvalInline | native_runtime::ObservesThread)) ==
+         native_runtime::EvalInline;
+}
+
 struct NativeStateLayout : analysis::NativeStateLayoutAnalysis {
   std::shared_ptr<const PackedStorageLayout> packedStorage;
   llvm::DenseSet<uint32_t> directHandles;
   llvm::DenseSet<uint32_t> guardedHandles;
+
+  /// The same root permission for planning and for both fixed and
+  /// variable selections in the state-plane lowering (10.6.2, 11.5.1).
+  bool canAddress(uint32_t id, bool allowGuarded) const {
+    return directHandles.contains(id) ||
+           (allowGuarded && guardedHandles.contains(id));
+  }
+
   llvm::DenseSet<uint32_t> nbaHandles;
   llvm::DenseSet<uint32_t> genericNBAHoldRoots;
   struct NBAHoldTarget {

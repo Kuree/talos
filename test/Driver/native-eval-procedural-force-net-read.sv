@@ -1,11 +1,9 @@
 // RUN: talos -O3 --vpi=full %s -o %t.exe
 // RUN: %t.exe | FileCheck %s
 
-// IEEE 1800-2023 10.6.2, 10.4.2: with a procedural force anywhere in the
-// design, no net has a direct-state certificate, so generated evaluators that
-// read a net or drive one (a continuous assignment reads the net it drives)
-// keep those accesses on the runtime's planes. The design compiles and an NBA
-// of the net's value commits as on every other route.
+// With writable VPI and a language override, the runtime resolves nets
+// and preserves their drivers through release (IEEE 1800-2023 10.6.2).
+// An NBA samples the wire before the counter update (10.4.2).
 module native_eval_procedural_force_net_read;
   logic clk = 0;
   logic [7:0] cnt = 0, r = 0, v = 0;

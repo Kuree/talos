@@ -1811,7 +1811,10 @@ static int executeCompilation(const InputArgList &args,
     nativeOptions.target = targetName == "wasm32"
                                ? talos::driver::TargetKind::Wasm
                                : talos::driver::TargetKind::Native;
-    if (nativeScheduler == "auto")
+    // A late rejection is an implementation detail, also for an explicitly
+    // selected eval schedule. Replan with Auto so a lost last executor or
+    // ownership proof can still take the ordinary scheduler.
+    if (nativeScheduler == "auto" || nativeScheduler == "eval")
       talos::schedule::set<talos::schedule::Field::EvalClosureRetryAllowed>(
           *module, UnitAttr::get(&context));
     if (succeeded(talos::driver::emitTargetOutput(*module, nativeOptions)))
