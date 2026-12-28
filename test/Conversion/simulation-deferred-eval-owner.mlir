@@ -3,10 +3,10 @@
 // RUN: FileCheck %s --check-prefix=TABLE < %t.mlir
 // RUN: FileCheck %s --check-prefix=ROUNDS < %t.mlir
 
-// IEEE 1800-2023 4.4.2.3 and 4.5: a deferred kernel resumes in the Inactive
-// region, so the eval coordinator runs it only after the edge's Active work.
-// Deferred owners take the highest bits; the lowest pending bit is deferred
-// only once no Active owner is pending.
+// Deferred owners take the highest bits. The coordinator runs them after
+// the edge's ordinary Active work. The runtime distinguishes an Inactive
+// resumption from a kernel deferred to the end of Active (IEEE 1800-2023
+// 4.4.2.3, 4.5).
 //
 // IEEE 1800-2023 9.2.3 and 20.2: after `$finish` no remaining event of the
 // slot runs, including a deferred owner. A coordinator without a runtime
@@ -24,9 +24,8 @@
 // PLAN: talos eval boundary: owner=0 {{.*}}body=finisher.__talos_eval_body_0 successors=0{{$}}
 // PLAN-NEXT: talos eval boundary: owner=1 {{.*}}body=kernel.__talos_eval_body_0 successors={{$}}
 
-// The runtime learns from flag 8 which owners belong to the Inactive region:
-// it does not return to the coordinator for them before it runs its own
-// Inactive work.
+// An explicit Inactive resumption without the clocked kernel role gets
+// flag 8. The runtime can drain its own Inactive work before it.
 // TABLE-LABEL: @__talos_aot_merged_fragments_v1() {{.*}}array<2 x
 // TABLE: insertvalue {{.*}}[4]
 // TABLE-NEXT: %[[ACTIVE:.*]] = llvm.mlir.constant(0 : i32) : i32
@@ -132,7 +131,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.ref.store %new to %clk : i1, !clk
       cf.br ^wait
     }
-    // `always @(posedge clk) q <= q + 1` as a deferred clocked kernel.
+    // An Inactive resumption, as after `@(posedge clk) #0`.
     simulation.func @kernel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
       cf.br ^wait
     ^wait:
@@ -172,7 +171,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 
 // The finisher is a runtime-owned `initial` loop, so the coordinator keeps a
 // runtime calendar. A deferred bit first takes the NBA cut, which drains
-// runtime Active and Inactive work. A cut that ran the `$finish` (and the
+// runtime Active work before the kernel. A cut that ran the `$finish` (and the
 // final procedures) reports TALOS_RT_EVAL_NBA_TERMINATED (-2): the coordinator
 // returns OK at once, running no owner and committing nothing. Otherwise,
 // once quiescent, it runs the lowest pending deferred owner without polling
@@ -180,9 +179,15 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 
 // PLAN: talos eval owner: bit=0 {{.*}} deferred{{$}}
 
+// The kernel is last in the dispatch order but still Active for the drain.
+// TABLE-LABEL: @__talos_aot_merged_fragments_v1() {{.*}}array<1 x
+// TABLE: insertvalue {{.*}}[4]
+// TABLE-NEXT: %[[KERNEL:.*]] = llvm.mlir.constant(0 : i32) : i32
+// TABLE-NEXT: insertvalue %[[KERNEL]], %{{[0-9]+}}[5]
+
 // LOWER-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // LOWER: %[[INGRESS:.*]] = llvm.mlir.addressof @__talos_aot_model_ingress_v1
-// LOWER: llvm.call @talos_rt_v1_scheduler_prepare_eval_nba(%arg1, %[[REGION:[0-9]+]])
+// LOWER: llvm.call @talos_rt_v1_scheduler_drain_clocked_active(%arg1, %[[REGION:[0-9]+]],
 // LOWER: %[[EMPTY:.*]] = llvm.icmp "eq" %{{.*}}, %{{.*}} : i64
 // LOWER-NEXT: llvm.cond_br %[[EMPTY]], ^[[CUT:bb[0-9]+]], ^[[SELECT:bb[0-9]+]]
 // LOWER: ^[[SELECT]]:
@@ -239,7 +244,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       cf.br ^wait
     }
     // `always @(posedge clk) q <= q + 1` as a deferred clocked kernel.
-    simulation.func @kernel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
+    simulation.func @kernel(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clk {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %q: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> attributes {schedule.eval.role = #schedule.eval_role<clocked_kernel>} {
       cf.br ^wait
     ^wait:
       simulation.suspend.edge posedge %clk to ^body <{resume_region = 3 : i32, site = #schedule.continuation<id = 2>}> {schedule.procedural_event_wait, schedule.repeating_always_wait} : !clk

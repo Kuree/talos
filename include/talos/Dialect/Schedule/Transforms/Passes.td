@@ -166,13 +166,13 @@ def TalosSimFuseClockedKernelsPass
     Requires VPI off and a single worker; invalidates the compute graph when
     it changes the design.
 
-    With `defer`, a kernel's wait may instead resume it in the Inactive
-    region (`resume_region = inactive`, as `@(edge) #0` would), after every
-    Active event of its pass (IEEE 1800 4.4.2.3, 4.5). Then only what
-    its own updates wake, other kernels and other Inactive events of its
-    phase can observe its stores, so same-edge readers, testbench delays and
-    their `$finish` no longer keep NBAs. The driver pipeline enables it
-    (`--clocked-kernels=deferred`, the default).
+    With `defer`, the kernel can run last among the Active events of
+    its pass (IEEE 1800-2023 4.7). The clocked kernel role and
+    `resume_region = inactive` together give it that priority. It and
+    the Active events it wakes precede a real `#0` (4.4.2.3, 4.5).
+    The direct-store proof covers those wakes, other kernels and later
+    events in the phase. The driver enables this by default with
+    `--clocked-kernels=deferred`.
 
     Matching multi-edge controls, including clock-or-asynchronous-reset
     controls, can form deferred kernels. The complete event control and each

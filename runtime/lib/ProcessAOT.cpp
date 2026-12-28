@@ -3807,7 +3807,8 @@ talos_rt_v1_scheduler_prepare_eval_nba(talos_rt_context *context,
 __attribute__((always_inline)) static inline talos_rt_status
 prepareEvalNBALocal(talos_rt_context *context, uint32_t localRegion,
                     uint32_t *outRegion, bool writable,
-                    bool *drainedIdle = nullptr, bool selectBarrier = true) {
+                    RuntimeDrain *drained = nullptr,
+                    bool selectBarrier = true) {
   if (localRegion != UINT32_MAX && localRegion != TALOS_RT_REGION_NBA)
     return TALOS_RT_INVALID_ARGUMENT;
   if (!context || !outRegion || activeNativeAOTContext != context ||
@@ -3825,7 +3826,7 @@ prepareEvalNBALocal(talos_rt_context *context, uint32_t localRegion,
   options.stopBeforeNBA = true;
   options.localPendingNBARegion = localRegion;
   options.stopBeforeUnscopedActors = writable;
-  auto status = runScheduler(context, options, drainedIdle);
+  auto status = runScheduler(context, options, drained);
   if (status != TALOS_RT_OK)
     return status;
   if (context->nativeScheduleDeoptimized)
@@ -3856,17 +3857,17 @@ static talos_rt_status prepareQuietEvalNBA(talos_rt_context *context,
       !(context->nativeSchedulePlan->flags &
         TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL))
     return TALOS_RT_INVALID_LIFECYCLE;
-  // While a generated activation holds the calendar lock, pure register
-  // captures can stage NBAs and set generated ingress. They cannot wake a
-  // runtime Active/Inactive actor. Select a barrier only if requested;
-  // the coordinator still checks every generated ingress bit (4.4.2, 4.5).
+  // Under the calendar lock only quiet captures preserve the stamp.
+  // They cannot wake runtime work. A drain that left #0 waiting expires
+  // with the last generated Active bit (IEEE 1800-2023 4.4.2.3, 4.5).
   if (cut[0] && cut[0] == context->schedulerSelectionGeneration &&
       cut[1] == context->schedulerTime &&
-      cut[2] == context->schedulerSlotProgress &&
+      (cut[2] >> 1) == context->schedulerSlotProgress &&
       cut[3] == context->schedulerEpoch &&
       cut[4] == context->nextSchedulerSequence &&
       context->schedulerStatus == TALOS_RT_OK && vpiQuietBeforeNBA(context) &&
-      !context->schedulerFinishRequested.load(std::memory_order_relaxed)) {
+      !context->schedulerFinishRequested.load(std::memory_order_relaxed) &&
+      ((cut[2] & 1) || generatedActivePending(context))) {
     const uint32_t region =
         selectBarrier ? nextDueNBABarrierRegionUnlocked(context) : UINT32_MAX;
     if (region >= TALOS_RT_REGION_NBA) {
@@ -3878,11 +3879,13 @@ static talos_rt_status prepareQuietEvalNBA(talos_rt_context *context,
     }
   }
   cut[0] = 0;
-  bool drainedIdle = false;
+  RuntimeDrain drained = RuntimeDrain::None;
   auto status = prepareEvalNBALocal(context, UINT32_MAX, outRegion, false,
-                                    &drainedIdle, selectBarrier);
-  if (drainedIdle && status == TALOS_RT_OK &&
-      *outRegion != TALOS_RT_EVAL_NBA_TERMINATED &&
+                                    &drained, selectBarrier);
+  // Keep the five-word cut ABI. Skip caching if progress needs all 64 bits.
+  if (drained != RuntimeDrain::None && status == TALOS_RT_OK &&
+      context->schedulerSlotProgress <= UINT64_MAX / 2 &&
+      !context->wakeupCheck && *outRegion != TALOS_RT_EVAL_NBA_TERMINATED &&
       !context->nativeScheduleSingleStep && !context->schedulerCohortEnabled &&
       !context->nativeStaticEvalIslandCertified &&
       !context->activeNativeProcess && !context->designTaskExecuting &&
@@ -3899,7 +3902,8 @@ static talos_rt_status prepareQuietEvalNBA(talos_rt_context *context,
             context->nativeSchedulePlan->state_unknown))) {
     cut[0] = context->schedulerSelectionGeneration;
     cut[1] = context->schedulerTime;
-    cut[2] = context->schedulerSlotProgress;
+    cut[2] = (context->schedulerSlotProgress << 1) |
+             (drained == RuntimeDrain::ActiveAndInactive);
     cut[3] = context->schedulerEpoch;
     cut[4] = context->nextSchedulerSequence;
   }

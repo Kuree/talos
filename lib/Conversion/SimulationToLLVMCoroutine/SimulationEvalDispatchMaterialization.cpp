@@ -735,8 +735,8 @@ materializeNativeEvalDispatch(ModuleOp module,
                                   periodicTerminationName),
         8);
   }
-  // IEEE 1800-2023 4.4.2.3-4.4.2.4, 4.5: deferred (#0) owners run only once
-  // the Active region is empty and NBA events only once Active and Inactive
+  // IEEE 1800-2023 4.4.2.3-4.4.2.4, 4.5: deferred owners wait for
+  // ordinary Active work and NBA events wait until Active and Inactive
   // are, runtime processes included; the runtime's own NBA events join the
   // same batch, so a commit also waits for them (talos_rt_native_schedule_plan
   // .runtime_yield). At such a cut a runtime scheduler call (yield word
@@ -1060,11 +1060,9 @@ materializeNativeEvalDispatch(ModuleOp module,
   }
 
   builder.setInsertionPointToStart(scanReady);
-  // Owners at or above firstDeferredBit resume in the Inactive region (IEEE
-  // 1800-2023 4.4.2.3). Planning gives them the highest bits, so they run
-  // only once no Active owner is pending: this closure is quiescent. With a
-  // runtime calendar, runtime-owned Active and Inactive work must also drain
-  // first, which the NBA cut below performs.
+  // Owners at or above firstDeferredBit wait for ordinary Active work on
+  // both calendars. The NBA cut returns for a deferred clocked kernel before
+  // promoting Inactive work (IEEE 1800-2023 4.4.2.3, 4.5).
   bool runtimeCalendar =
       ::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
           module);
@@ -1098,7 +1096,7 @@ materializeNativeEvalDispatch(ModuleOp module,
   Block *switchBlock = new Block;
   Value bit = switchBlock->addArgument(i64, location);
   fastCoordinator.getBody().push_back(switchBlock);
-  // Enter the deferred owner `selected` once no Active owner is pending.
+  // Enter the deferred owner `selected` after ordinary Active work.
   auto enterDeferred = [&](Value selected) {
     if (runtimeCalendar) {
       cf::BranchOp::create(builder, location, commit);
@@ -1112,10 +1110,8 @@ materializeNativeEvalDispatch(ModuleOp module,
     emitRuntimeCut(TALOS_RT_REGION_INACTIVE, TALOS_RT_RUNTIME_YIELD_DEFERRED,
                    switchBlock, ValueRange{selected});
   };
-  // The word sweep's selection: the lowest dirty word holding Active owners,
-  // then its gate. See runtime::DirtyReadySetLayout; a dirty bit only bounds
-  // its pending children, so a reader that finds a child without Active work
-  // clears the bit and searches again. Blocks are filled in below.
+  // DirtyReadySetLayout indexes the whole set, including deferred owners.
+  // Only a completely empty child permits clearing its parent's bit.
   auto constant = [&](uint64_t value) {
     return llvmConstant(builder, location, i64, value);
   };
@@ -1125,47 +1121,37 @@ materializeNativeEvalDispatch(ModuleOp module,
       index = arith::AddIOp::create(builder, location, index, constant(offset));
     return index;
   };
-  // Children of the words of `level` that cover Active owners, a prefix of
-  // each level: owner bits for level 0, words of level - 1 above it. The
-  // flat top level scans activeChildren[levels] words.
-  SmallVector<uint64_t> activeChildren(readyLayout.levels + 1);
-  activeChildren[0] = activeBits;
-  for (unsigned level = 1; level <= readyLayout.levels; ++level)
-    activeChildren[level] = (activeChildren[level - 1] + 63) / 64;
-  // The Active children of word `index` of `level` (level 0: owner bits).
-  // Without deferred owners every child that can be set is Active.
-  auto activeMask = [&](unsigned level, Value index) -> Value {
-    uint64_t children = activeChildren[level];
-    if (!hasDeferred || children % 64 == 0)
-      return constant(UINT64_MAX);
-    return arith::SelectOp::create(
-        builder, location,
-        arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                              index, constant(children / 64)),
-        constant((uint64_t{1} << (children % 64)) - 1), constant(UINT64_MAX));
-  };
-  // Whether a word holding Active owners may be pending. Exact after the
-  // sweep found none, until an owner consumes again: every add sets its bits.
   auto newCoordinatorBlock = [&] {
     Block *block = new Block;
     fastCoordinator.getBody().push_back(block);
     return block;
   };
+  // Test the ordinary prefix. A summary bit can stand
+  // for a whole subtree of ordinary owners. For a subtree shared with
+  // deferred owners, use the prefix of the child word itself at each
+  // level, down to the shared leaf (IEEE 1800-2023 4.5).
   auto activeDirty = [&]() -> Value {
     unsigned top = readyLayout.levels - 1;
     Value any = constant(0);
-    for (uint64_t word = 0; word != activeChildren[top + 1]; ++word) {
+    uint64_t children = activeBits;
+    auto include = [&](unsigned level, uint64_t word, unsigned count) {
       Value bits = loadReadyWord(builder, location, ingressSet,
-                                 readyLayout.offsets[top] + word);
-      uint64_t children = activeChildren[top] - word * 64;
-      if (children < 64)
+                                 readyLayout.offsets[level] + word);
+      if (count < 64)
         bits = arith::AndIOp::create(builder, location, bits,
-                                     constant((uint64_t{1} << children) - 1));
+                                     constant((uint64_t{1} << count) - 1));
       any = arith::OrIOp::create(builder, location, any, bits);
+    };
+    for (unsigned level = 0; level < top; ++level) {
+      if (hasDeferred && children % 64)
+        include(level, children / 64, children % 64);
+      children = hasDeferred ? children / 64 : readyLayout.counts[level];
     }
+    for (uint64_t word = 0; word * 64 < children; ++word)
+      include(top, word, std::min<uint64_t>(64, children - word * 64));
     return any;
   };
-  // No Active owner is pending: the lowest pending deferred owner runs next,
+  // Ordinary Active work is done. The lowest deferred owner runs next,
   // or the closure is quiescent. A runtime calendar's NBA cut drains the
   // deferred owners itself.
   auto emitActiveEmpty = [&] {
@@ -1258,7 +1244,7 @@ materializeNativeEvalDispatch(ModuleOp module,
       cf::BranchOp::create(builder, location, switchBlock,
                            ValueRange{selectedBit});
     }
-  } else if (activeChildren[readyLayout.levels] == 0) {
+  } else if (activeBits == 0) {
     // Every owner is deferred: none is swept.
     emitActiveEmpty();
   } else {
@@ -1271,7 +1257,7 @@ materializeNativeEvalDispatch(ModuleOp module,
       return block;
     };
     // clearFrom[level](child): clear child's bit in `level`; continue upward
-    // while the word keeps no Active child, then dispatch again.
+    // while the whole word is empty, then dispatch again.
     SmallVector<Block *> clearFrom(readyLayout.levels, nullptr);
     for (unsigned level = 1; level <= top; ++level)
       clearFrom[level] = newBlock(1);
@@ -1295,10 +1281,7 @@ materializeNativeEvalDispatch(ModuleOp module,
         continue;
       }
       Value kept = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::ne,
-          arith::AndIOp::create(builder, location, next,
-                                activeMask(level, parent)),
-          constant(0));
+          builder, location, arith::CmpIPredicate::ne, next, constant(0));
       cf::CondBranchOp::create(builder, location, kept, dispatch, ValueRange{},
                                clearFrom[level + 1], ValueRange{parent});
     }
@@ -1307,16 +1290,30 @@ materializeNativeEvalDispatch(ModuleOp module,
     Block *activeEmpty = newBlock();
     Block *descend = newBlock(1);
     builder.setInsertionPointToStart(scanReady);
-    for (uint64_t word = 0; word != activeChildren[top + 1]; ++word) {
+    auto nonzero = [&](Value value) -> Value {
+      return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                   value, constant(0));
+    };
+    const uint64_t span = uint64_t{1} << (6 * top);
+    const uint64_t topChildren = (activeBits + span - 1) / span;
+    if (hasDeferred && activeBits % span) {
+      // A stale ordinary summary still precedes every deferred owner.
+      // Nothing runs before descent, so a live leaf here must start
+      // with ordinary work (IEEE 1800-2023 4.5).
+      Block *ordinary = newBlock();
+      cf::CondBranchOp::create(builder, location, nonzero(activeDirty()),
+                               ordinary, ValueRange{}, activeEmpty, ValueRange{});
+      builder.setInsertionPointToStart(ordinary);
+    }
+    for (uint64_t word = 0; word * 64 < topChildren; ++word) {
       Value bits = loadReadyWord(builder, location, ingressSet,
                                  readyLayout.offsets[top] + word);
-      uint64_t children = activeChildren[top] - word * 64;
+      uint64_t children = topChildren - word * 64;
       if (children < 64)
         bits = arith::AndIOp::create(builder, location, bits,
                                      constant((uint64_t{1} << children) - 1));
       Block *found = newBlock();
-      Block *next =
-          word + 1 == activeChildren[top + 1] ? activeEmpty : newBlock();
+      Block *next = children <= 64 ? activeEmpty : newBlock();
       cf::CondBranchOp::create(builder, location,
                                arith::CmpIOp::create(builder, location,
                                                      arith::CmpIPredicate::ne,
@@ -1335,11 +1332,9 @@ materializeNativeEvalDispatch(ModuleOp module,
     Value child = descend->getArgument(0);
     for (unsigned level = top - 1; level != 0; --level) {
       // `child` names a word of `level`.
-      Value bits = arith::AndIOp::create(
-          builder, location,
+      Value bits =
           loadReadyWordAt(builder, location, ingressSet,
-                          ingressWord(child, readyLayout.offsets[level])),
-          activeMask(level, child));
+                          ingressWord(child, readyLayout.offsets[level]));
       Block *lower = newBlock();
       cf::CondBranchOp::create(
           builder, location,
@@ -1353,46 +1348,12 @@ materializeNativeEvalDispatch(ModuleOp module,
                                              true),
           arith::ShLIOp::create(builder, location, child, constant(6)));
     }
-    // `child` names a leaf word: run it unless its Active owners are idle.
-    // Branch on whether leaf word `word` holds a pending Active owner. Only
-    // the word shared with the first deferred owners needs a mask, so test
-    // it on the nonempty path alone.
-    auto branchOnActive = [&](Value word, Block *active,
-                              ValueRange activeOperands, Block *idle,
-                              ValueRange idleOperands) {
-      Value leaf = loadReadyWordAt(builder, location, ingressSet, word);
-      auto nonzero = [&](Value value) -> Value {
-        return arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::ne, value, constant(0));
-      };
-      if (!hasDeferred || activeBits % 64 == 0) {
-        cf::CondBranchOp::create(builder, location, nonzero(leaf), active,
-                                 activeOperands, idle, idleOperands);
-        return;
-      }
-      Block *nonempty = newBlock(), *shared = newBlock();
-      cf::CondBranchOp::create(builder, location, nonzero(leaf), nonempty,
-                               ValueRange{}, idle, idleOperands);
-      builder.setInsertionPointToStart(nonempty);
-      cf::CondBranchOp::create(
-          builder, location,
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                word, constant(activeBits / 64)),
-          shared, ValueRange{}, active, activeOperands);
-      builder.setInsertionPointToStart(shared);
-      cf::CondBranchOp::create(
-          builder, location,
-          nonzero(arith::AndIOp::create(
-              builder, location, leaf,
-              constant((uint64_t{1} << (activeBits % 64)) - 1))),
-          active, activeOperands, idle, idleOperands);
-    };
     wordSwitch = newBlock(1);
-    branchOnActive(child, wordSwitch, ValueRange{child}, clearFrom[1],
-                   ValueRange{child});
-    // After a word: poll termination once (ranked groups do not poll; an
-    // oscillating group returns here every visit), then keep the word's
-    // dirty bit only while Active work remains.
+    Value leaf = loadReadyWordAt(builder, location, ingressSet, child);
+    cf::CondBranchOp::create(builder, location, nonzero(leaf), wordSwitch,
+                             ValueRange{child}, clearFrom[1], ValueRange{child});
+    // A word can wake earlier owners. Poll termination and restart at
+    // the lowest dirty word even when only deferred bits remain here.
     afterWord = newBlock(1);
     afterWord->addArgument(i32, location);
     builder.setInsertionPointToStart(afterWord);
@@ -1408,8 +1369,9 @@ materializeNativeEvalDispatch(ModuleOp module,
     pollTermination(terminationWord, stopping, recheck, stopped);
     builder.setInsertionPointToStart(recheck);
     Value word = afterWord->getArgument(0);
-    branchOnActive(word, dispatch, ValueRange{}, clearFrom[1],
-                   ValueRange{word});
+    Value remaining = loadReadyWordAt(builder, location, ingressSet, word);
+    cf::CondBranchOp::create(builder, location, nonzero(remaining), dispatch,
+                             ValueRange{}, clearFrom[1], ValueRange{word});
     builder.setInsertionPointToStart(activeEmpty);
     emitActiveEmpty();
   }
@@ -2463,9 +2425,8 @@ materializeNativeEvalDispatch(ModuleOp module,
         llvmConstant(builder, location, ingress.getType(), 0));
     Block *quiescent = performCommit;
     if (hasDeferred) {
-      // Every Active and Inactive event of this pass has run. Execute the
-      // lowest pending deferred owner, then settle what it wakes before the
-      // cut is taken again.
+      // Execute the lowest pending deferred owner, then settle what it
+      // wakes before taking the cut again (IEEE 1800-2023 4.5).
       quiescent = new Block;
       fastCoordinator.getBody().push_back(quiescent);
     }

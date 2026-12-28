@@ -15,12 +15,10 @@
 // kernel must run at most once per phase, with clock changes from one atomic
 // source. Clocks that can repeat through Inactive events retain their NBAs.
 //
-// With `defer`, the kernel resumes in Inactive after its pass's Active work.
-// PostKernelAnalysis checks accesses by later activations and their consumers.
-// Unordered Inactive peers must not change kernel inputs, and no later work may
-// change its clock. Roots read by final procedures remain protected when a
-// later activation can finish the simulation; deferred kernels are skipped
-// after a finish request.
+// With `defer`, the kernel runs last in Active, before #0 (IEEE 1800-2023
+// 4.4.2.3, 4.5, 4.7). PostKernelAnalysis checks accesses by later activations
+// and their consumers. No later work may change the clock. A possible finish
+// protects roots read by final procedures.
 //
 // Requires one worker and VPI off. Overrides and DPI calls that may access
 // design state disable fusion; transparent DPI calls are permitted.

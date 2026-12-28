@@ -1496,6 +1496,12 @@ resolveNativeEvalPlan(ModuleOp module,
                                       entry.kernel, bit, entry.compute_node, 0,
                                       nullptr});
     result.deferredOwners.push_back(direct.deferred);
+    // Fusion uses an Inactive resumption to place a clocked body last in
+    // Active (IEEE 1800-2023 4.7). On a shared calendar, keep it in the
+    // runtime's Active mask so the pre-NBA drain returns for it before
+    // promoting #0 (4.4.2.3, 4.5).
+    if (direct.deferred && !direct.clockedKernel)
+      result.mergedFragments.back().flags |= TALOS_RT_MERGED_FRAGMENT_DEFERRED;
     result.mergedExecutors.push_back(direct.wrapper);
     result.mergedTwoStateExecutors.push_back(direct.twoStateWrapper);
     result.mergedPromotionRanges.emplace_back();
@@ -1886,10 +1892,9 @@ resolveNativeEvalPlan(ModuleOp module,
     order[slot] = owner;
   reorderOwners(result, order);
 
-  // Owners that resume in the Inactive region (IEEE 1800-2023 4.4.2.3) take
-  // the highest bits, in their existing relative order. The lowest pending
-  // bit is then deferred only when no Active owner is pending. They execute
-  // alone: no executor may consume another owner's deferred activation.
+  // The lowest ready bit selects ordinary Active work, then one deferred
+  // clocked kernel, then Inactive work (IEEE 1800-2023 4.4.2.3, 4.5). Each
+  // deferred owner runs alone so the next selection sees what it woke.
   if (llvm::is_contained(result.deferredOwners, true)) {
     for (auto [owner, deferred] : llvm::enumerate(result.deferredOwners)) {
       if (!deferred)
@@ -1905,14 +1910,21 @@ resolveNativeEvalPlan(ModuleOp module,
     }
     SmallVector<uint32_t> partition(result.mergedFragments.size());
     std::iota(partition.begin(), partition.end(), 0u);
-    std::stable_partition(
+    auto deferred = std::stable_partition(
         partition.begin(), partition.end(),
         [&](uint32_t owner) { return !result.deferredOwners[owner]; });
+    std::stable_partition(deferred, partition.end(), [&](uint32_t owner) {
+      return !(result.mergedFragments[owner].flags &
+               TALOS_RT_MERGED_FRAGMENT_DEFERRED);
+    });
+    // A coordinator without a shared calendar yields at Inactive with
+    // its deferred bits still set. The runtime calls it back before #0
+    // (4.5). Counting those bits as new ingress would immediately repeat
+    // the yield without letting the runtime run its Active work.
+    if (!schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
+      for (auto it = deferred; it != partition.end(); ++it)
+        result.mergedFragments[*it].flags |= TALOS_RT_MERGED_FRAGMENT_DEFERRED;
     reorderOwners(result, partition);
-    for (auto [record, deferred] :
-         llvm::zip_equal(result.mergedFragments, result.deferredOwners))
-      if (deferred)
-        record.flags |= TALOS_RT_MERGED_FRAGMENT_DEFERRED;
   }
 
   // An Active handoff's ranked selection (IEEE 1800-2023 4.7): the actor that

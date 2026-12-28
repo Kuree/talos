@@ -269,8 +269,9 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
   Operation *suspend = builder.clone(*members[waitMember].wait->getTerminator(),
                                      mappings[waitMember]);
   suspend->setSuccessor(activation, 0);
-  // A deferred kernel resumes in the Inactive region of its iteration, as
-  // `@(edge) #0` would (4.4.2.3): after every Active event of its pass.
+  // The Inactive marker puts the kernel after ordinary Active readers.
+  // Its ClockedKernel role keeps it ahead of the actual #0 batch and
+  // lets its writes wake more Active work (IEEE 1800-2023 4.5, 4.7).
   if (plan.deferred)
     suspend->setAttr("resume_region",
                      sim::EventRegionAttr::get(design.getContext(),

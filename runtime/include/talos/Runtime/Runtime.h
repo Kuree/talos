@@ -2163,12 +2163,19 @@ typedef struct talos_rt_fragment_action_v1 {
 // process's home region set that follows the Observed region -- an Active-home
 // process after all Observed work and before Reactive, a Reactive-home process
 // in Reactive. The region is relative to the running process, so a task
-// resumes in its caller's region. Exclusive with RESUME_REGION_VALID.
+// resumes in its caller's region. With RESUME_REGION_VALID the region
+// bits encode the two special positions below.
 #define TALOS_RT_ACTION_RESUME_POST_OBSERVED (UINT32_C(1) << 5)
 // Resume after the other Observed work, before post-Observed resumptions.
 // IEEE 1800-2023 14.10 and 14.13 (lrm-2023.txt:23310-23312, 23484-23499).
 #define TALOS_RT_ACTION_RESUME_OBSERVED_END                                     \
   (TALOS_RT_ACTION_RESUME_POST_OBSERVED | TALOS_RT_ACTION_RESUME_REGION_VALID)
+
+// At the Inactive boundary, run one deferred clocked body and settle
+// its Active wakes before promoting #0 (IEEE 1800-2023 4.4.2.3, 4.5).
+#define TALOS_RT_ACTION_RESUME_DEFERRED_CLOCK                                  \
+  (TALOS_RT_ACTION_RESUME_POST_OBSERVED |                                      \
+   TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_INACTIVE))
 
 typedef talos_rt_status (*talos_rt_native_fragment_v1)(
     talos_rt_context *context, void *frame, uint64_t frame_size,
@@ -4218,8 +4225,8 @@ typedef struct talos_rt_native_clock_kernel {
 // `execute` only returns a checkpoint: the runtime runs the activation, so its
 // writes reach every runtime subscription in any calendar.
 #define TALOS_RT_MERGED_FRAGMENT_CHECKPOINT UINT32_C(4)
-// The activation belongs to the Inactive region (IEEE 1800-2023 4.4.2.3), as
-// after `#0`. In a ready set these bits are above those of all Active ones.
+// Excluded from the runtime Active check: #0 on shared calendars, also
+// clocks yielding before #0 on separate calendars (IEEE 1800-2023 4.5).
 #define TALOS_RT_MERGED_FRAGMENT_DEFERRED UINT32_C(8)
 typedef struct talos_rt_native_merged_fragment {
   uint32_t actor_slot;
@@ -4641,7 +4648,7 @@ talos_rt_v1_scheduler_run_clock_coordinator(talos_rt_context *context);
 talos_rt_status
 talos_rt_v1_scheduler_prepare_eval_nba(talos_rt_context *context,
                                        uint32_t *out_region);
-// Reuse a drained Active/Inactive cut across generated register captures.
+// Reuse the runtime Active check across generated register captures.
 // The coordinator owns this array for one invocation. It clears word zero
 // on entry and before any unproved call, publication, or barrier service.
 #define TALOS_RT_EVAL_NBA_CUT_WORDS 5

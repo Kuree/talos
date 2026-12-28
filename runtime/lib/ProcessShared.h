@@ -497,9 +497,12 @@ struct SchedulerRunOptions {
   bool stopBeforeUnscopedActors = false;
 };
 static_assert(sizeof(SchedulerRunOptions) <= 16);
+// A pre-NBA drain can certify that runtime Active work is exhausted
+// even if generated Active work still holds back the Inactive batch.
+enum class RuntimeDrain { None, Active, ActiveAndInactive };
 talos_rt_status runScheduler(talos_rt_context *context,
                              SchedulerRunOptions options = {},
-                             bool *drainedIdle = nullptr);
+                             RuntimeDrain *drained = nullptr);
 talos_rt_status executeNativeAOTNodeUnlocked(talos_rt_context *context,
                                              uint32_t actorSlot);
 talos_rt_status runPreponedHooks(talos_rt_context *context,
@@ -525,6 +528,73 @@ inline uint32_t schedulerCohortRegion(uint32_t region) {
 inline bool isInactiveSchedulerRegion(uint32_t region) {
   return region == TALOS_RT_REGION_INACTIVE ||
          region == TALOS_RT_REGION_RE_INACTIVE;
+}
+inline bool pollIndicesComplete(const talos_rt_context *context) {
+  return context->scheduledProcessIndices.size() ==
+             context->scheduledProcesses.size() &&
+         context->scheduledDesignTaskIndices.size() ==
+             context->scheduledDesignTasks.size();
+}
+
+// An indexed calendar admits every wake to the poll set before selection
+// (IEEE 1800-2023 4.5, 9.4). Only an unindexed promotion must insert it.
+// Stop when visit returns true, e.g. after promoting one deferred clock.
+template <typename Frame, typename Visit>
+bool visitInactiveCandidates(talos_rt_context *context, uint32_t region,
+                             std::vector<Frame> &frames,
+                             const talos::runtime::FlatU64Map<size_t> &indices,
+                             talos::runtime::FlatU64Set &poll,
+                             uint64_t Frame::*key, Visit visit) {
+  bool indexed = pollIndicesComplete(context);
+  uint32_t phase = context->schedulerRunningFinals ? 1u : 0u;
+  auto check = [&](Frame &frame) {
+    if (context->signalDiagnosticsEnabled)
+      ++context->signalDiagnostics.candidateInventoryVisits;
+    if (frame.queuedRegion != region || !frame.started || frame.phase != phase)
+      return false;
+    bool stop = visit(frame);
+    if (!indexed && frame.queuedRegion != region)
+      poll.insert(frame.*key);
+    return stop;
+  };
+  if (!indexed) {
+    for (auto &frame : frames)
+      if (check(frame))
+        return true;
+  } else {
+    for (uint64_t id : poll) {
+      auto it = indices.find(id);
+      if (it != indices.end() && it->second < frames.size() &&
+          frames[it->second].*key == id && check(frames[it->second]))
+        return true;
+    }
+  }
+  return false;
+}
+
+// At the Inactive boundary a selected clock runs alone. A real #0 can
+// also run without restarting selection if it is the entire batch: no
+// other process in either index and no competing update (IEEE 1800-2023
+// 4.4.2.3, 4.5). Leave cohort changes to the general admission path.
+template <typename Scheduled>
+inline bool tryResumeAtInactiveBoundary(talos_rt_context *context,
+                                        Scheduled &selected, uint32_t limit) {
+  if (selected.queuedRegion != TALOS_RT_REGION_INACTIVE ||
+      context->schedulerCohortEnabled || limit <= TALOS_RT_REGION_INACTIVE)
+    return false;
+  if (selected.observedResumption != ObservedResumption::DeferredClock) {
+    size_t candidates = context->nativePollCandidates.size() +
+                        context->designPollCandidates.size();
+    if (selected.suspendKind != TALOS_RT_SUSPEND_DELAY || candidates != 1 ||
+        !pollIndicesComplete(context))
+      return false;
+  }
+  // Only the selected frame moves, and the caller consumes it now.
+  // The remaining candidates keep their order and generation. Any wake
+  // from executing this frame still goes through normal publication.
+  selected.queuedRegion = TALOS_RT_REGION_ACTIVE;
+  selected.observedResumption = ObservedResumption::Ordinary;
+  return true;
 }
 // IEEE 1800-2023 4.5: Inactive events move to Active as one set, so a later #0
 // cannot overtake a pending sibling of the current batch; that sets `retry`, as

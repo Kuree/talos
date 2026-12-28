@@ -1561,6 +1561,7 @@ FailureOr<SmallVector<NativeDirectFragment>> materializeDirectFragments(
          pending.runtimeCheckpoint,
          inactiveResumptions.contains(
              {pending.actor.getOperation(), pending.continuation}),
+         schedule::hasEvalRoles(pending.actor, schedule::EvalRole::ClockedKernel),
          /*readClockCaptureOnly=*/false, /*handoffActor=*/false,
          /*handoffContinuation=*/false, /*handoffPeerSlots=*/{}});
     if (ArrayAttr handoffs =

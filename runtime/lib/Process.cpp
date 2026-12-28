@@ -1194,6 +1194,12 @@ nativeWaitReadyImpl(talos_rt_context &context,
   }
 }
 
+template <typename Scheduled>
+static bool signalWaitTriggered(const Scheduled &scheduled) {
+  return scheduled.signalTriggered ||
+         (scheduled.signalLatch && scheduled.signalLatch->triggered);
+}
+
 template <bool RecordSchedulerEffects>
 __attribute__((always_inline)) static inline bool
 nativeProcessReadyImpl(talos_rt_context &context,
@@ -1213,8 +1219,7 @@ nativeProcessReadyImpl(talos_rt_context &context,
   // before unification. All executors now use the same constant-time check.
   if (process.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
       process.suspendKind == TALOS_RT_SUSPEND_EDGE)
-    return process.signalTriggered ||
-           (process.signalLatch && process.signalLatch->triggered);
+    return signalWaitTriggered(process);
   return nativeWaitReadyImpl<RecordSchedulerEffects>(context, process);
 }
 
@@ -1229,17 +1234,41 @@ talos_rt_status promoteInactiveResumptionsUnlocked(talos_rt_context *context,
   // currently pending queue as a batch. A second #0 issued by one of these
   // actors must follow its already-pending siblings and their Active routing.
   uint32_t target = schedulerCohortRegion(region);
-  uint32_t phase = context->schedulerRunningFinals ? 1u : 0u;
-  bool promoted = false;
-  for (ScheduledProcess &process : context->scheduledProcesses) {
-    if (!process.instance || !process.started || process.phase != phase ||
-        process.queuedRegion != region ||
-        !nativeProcessReadyImpl<false>(*context, process))
-      continue;
-    process.queuedRegion = target;
-    context->nativePollCandidates.insert(process.token);
-    promoted = true;
+  auto visitNative = [&](auto visit) {
+    return visitInactiveCandidates(
+        context, region, context->scheduledProcesses,
+        context->scheduledProcessIndices, context->nativePollCandidates,
+        &ScheduledProcess::token, visit);
+  };
+  // Run one clock and settle its Active wakes before promoting any #0,
+  // including those of the other tier (IEEE 1800-2023 4.5, 4.7).
+  if (region == TALOS_RT_REGION_INACTIVE) {
+    auto resumeClock = [&](auto &process) {
+      if (process.observedResumption != ObservedResumption::DeferredClock ||
+          process.explicitlySuspended || !signalWaitTriggered(process))
+        return false;
+      process.queuedRegion = target;
+      process.observedResumption = ObservedResumption::Ordinary;
+      if (++context->schedulerSelectionGeneration == 0)
+        context->schedulerSelectionGeneration = 1;
+      return true;
+    };
+    if (visitNative([&](auto &p) { return p.instance && resumeClock(p); }) ||
+        visitInactiveCandidates(
+            context, region, context->scheduledDesignTasks,
+            context->scheduledDesignTaskIndices, context->designPollCandidates,
+            &ScheduledDesignTask::id,
+            [&](auto &t) { return !t.terminated && resumeClock(t); }))
+      return TALOS_RT_OK;
   }
+  bool promoted = false;
+  visitNative([&](ScheduledProcess &process) {
+    if (process.instance && nativeProcessReadyImpl<false>(*context, process)) {
+      process.queuedRegion = target;
+      promoted = true;
+    }
+    return false;
+  });
   talos_rt_status status = talos_rt_promote_inactive_design_tasks_unlocked(
       context, region, promoted);
   if (status != TALOS_RT_OK)
@@ -2587,7 +2616,10 @@ static bool validProcessStart(const talos_rt_frame_layout_v1 &layout,
       (start.flags & ~TALOS_RT_PROCESS_START_TIME_ZERO) != 0 ||
       !validContinuation(layout, start.continuation) ||
       (start.action_flags & TALOS_RT_ACTION_FRAME_WAIT_RECORD) == 0 ||
-      (start.action_flags & TALOS_RT_ACTION_RESUME_POST_OBSERVED) != 0 ||
+      (start.action_flags & kResumeActionFlags) ==
+          TALOS_RT_ACTION_RESUME_POST_OBSERVED ||
+      (start.action_flags & kResumeActionFlags) ==
+          TALOS_RT_ACTION_RESUME_OBSERVED_END ||
       (start.action_flags &
        ~(TALOS_RT_ACTION_FRAME_WAIT_RECORD | kResumeActionFlags)) != 0 ||
       !talos_rt_valid_resume_action_flags(start.action_flags) ||
@@ -5431,12 +5463,6 @@ void unparkSignalWait(talos_rt_context *context, ScheduledProcess &scheduled) {
 }
 
 template <typename Scheduled>
-static bool signalWaitTriggered(const Scheduled &scheduled) {
-  return scheduled.signalTriggered ||
-         (scheduled.signalLatch && scheduled.signalLatch->triggered);
-}
-
-template <typename Scheduled>
 static void forgetSignalWake(Scheduled &scheduled) {
   scheduled.signalTriggered = false;
   if (scheduled.signalLatch)
@@ -5471,8 +5497,8 @@ static void suspendWait(talos_rt_context *context, Scheduled &scheduled,
       context->postObservedResumptions.push_back(logical);
     }
   }
-  if (!namesBlock &&
-      scheduled.observedResumption != ObservedResumption::Ordinary)
+  if (!namesBlock && (scheduled.postObserved() ||
+                      scheduled.observedResumption == ObservedResumption::End))
     context->suspendedObservedWaiters.insert(logical);
 }
 
@@ -5529,7 +5555,8 @@ static void resensitizeWait(talos_rt_context *context, Scheduled &scheduled,
     // The clocking event of a clocking block has occurred, but the event of
     // the block that the process waits for has not (14.10): it would have
     // dropped the wake.
-    if (scheduled.observedResumption != ObservedResumption::Ordinary &&
+    if ((scheduled.postObserved() ||
+         scheduled.observedResumption == ObservedResumption::End) &&
         signalWaitTriggered(scheduled))
       return;
     forgetSignalWake(scheduled);
@@ -5969,12 +5996,9 @@ otherRuntimeSlotWorkPending(const talos_rt_context *context,
          context->nativeScheduleProcessFilterActive ||
          context->nativeScheduleControlOnly ||
          context->nativeScheduleStopAtCleanBoundary ||
-         context->scheduledProcessIndices.size() !=
-             context->scheduledProcesses.size() ||
+         !pollIndicesComplete(context) ||
          !context->designPollCandidates.empty() ||
          (context->designReadyCohort && context->designReadyCohort->valid) ||
-         context->scheduledDesignTaskIndices.size() !=
-             context->scheduledDesignTasks.size() ||
          (!context->scheduledNBAs.empty() &&
           (!leaveNBA || context->scheduledNBARegionLowerBound == UINT32_MAX ||
            context->scheduledNBARegionLowerBound < TALOS_RT_REGION_NBA)) ||
@@ -6610,7 +6634,11 @@ static bool unchangedSharedPackedNBA(const talos_rt_context *context,
 constexpr size_t maxLinearNativeCandidates = 16;
 
 static auto nativeRankAndSequence(const ScheduledProcess &process, bool signal) {
-  bool priority = signal && process.prioritySignal;
+  // Select a waiting clock first at the Inactive boundary so it can run
+  // immediately, leaving all #0 resumptions queued (IEEE 1800-2023 4.5).
+  bool priority = signal && (process.prioritySignal ||
+                             process.observedResumption ==
+                                 ObservedResumption::DeferredClock);
   return std::pair{priority ? 0u : talos_rt_scheduler_rank(process),
                    priority ? uint64_t{0} : process.insertionSequence};
 }
@@ -6638,15 +6666,15 @@ static talos_rt_status evalCutHandoffUnlocked(talos_rt_context *context) {
 // another region or a side-effectful wait.
 template <bool BeforeNBA>
 static std::optional<size_t>
-selectSimpleWaiterUnlocked(talos_rt_context *context) {
+selectSimpleWaiterUnlocked(talos_rt_context *context, RuntimeDrain *drained) {
   constexpr uint32_t cut =
       BeforeNBA ? TALOS_RT_REGION_NBA : TALOS_RT_REGION_OBSERVED + 1;
   // The general loop runs a larger Observed cohort as one batch.
   constexpr size_t maxCandidates = BeforeNBA ? maxLinearNativeCandidates : 2;
   // Observed waits for all Active and NBA work, generated or not (4.5).
-  if (!BeforeNBA && (context->nativeScheduleClockIngressPending ||
-                     context->nativePollCandidates.empty() ||
-                     !context->processStateWatches.empty()))
+  if (!context->processStateWatches.empty() ||
+      (!BeforeNBA && (context->nativeScheduleClockIngressPending ||
+                      context->nativePollCandidates.empty())))
     return std::nullopt;
   if (context->nativeScheduleDeoptimized ||
       context->nativeStaticEvalIslandCertified ||
@@ -6669,7 +6697,7 @@ selectSimpleWaiterUnlocked(talos_rt_context *context) {
     return std::nullopt;
   if (!BeforeNBA && nextDueNBABarrierRegionUnlocked(context) != UINT32_MAX)
     return std::nullopt;
-  size_t selected = SIZE_MAX;
+  size_t selected = SIZE_MAX, urgent = SIZE_MAX;
   uint32_t bestRegion = cut;
   bool bestSignal = false;
   const auto &processes = context->scheduledProcesses;
@@ -6679,7 +6707,10 @@ selectSimpleWaiterUnlocked(talos_rt_context *context) {
       return std::nullopt;
     const auto &process = processes[index];
     if (!process.instance || !process.started || process.phase ||
-        process.postObserved() || process.explicitlySuspended || process.urgent ||
+        process.postObserved() || process.explicitlySuspended ||
+        (process.urgent &&
+         (!BeforeNBA || urgent != SIZE_MAX ||
+          process.queuedRegion != TALOS_RT_REGION_ACTIVE)) ||
         (process.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          process.suspendKind != TALOS_RT_SUSPEND_EDGE &&
          process.suspendKind != TALOS_RT_SUSPEND_NONE &&
@@ -6691,8 +6722,12 @@ selectSimpleWaiterUnlocked(talos_rt_context *context) {
     if (process.queuedRegion >= cut ||
         !nativeProcessReadyImpl<false>(*context, process))
       continue;
-    bool signal = process.signalTriggered ||
-                  (process.signalLatch && process.signalLatch->triggered);
+    // One urgent Active continuation wins without a cursor tie break.
+    if (process.urgent) {
+      urgent = index;
+      continue;
+    }
+    bool signal = signalWaitTriggered(process);
     // Rank and insertion sequence only break ties within the earliest
     // runnable region. Preserve the first member on equal keys (4.4, 4.5).
     uint32_t region = schedulerOrderingRegion(*context, process, signal);
@@ -6705,10 +6740,29 @@ selectSimpleWaiterUnlocked(talos_rt_context *context) {
     bestSignal = signal;
     selected = index;
   }
-  if (selected == SIZE_MAX)
+  if (urgent != SIZE_MAX) {
+    selected = urgent;
+    bestRegion = TALOS_RT_REGION_ACTIVE;
+  }
+  if (selected == SIZE_MAX) {
+    if (drained)
+      *drained = RuntimeDrain::ActiveAndInactive;
     return selected;
+  }
+  // No runtime Active waiter remains. Leave the entire Inactive batch
+  // queued while the coordinator runs generated Active work (4.5).
+  auto &process = context->scheduledProcesses[selected];
+  if (BeforeNBA && bestRegion == TALOS_RT_REGION_INACTIVE) {
+    if (context->wakeupCheck)
+      return std::nullopt;
+    if (generatedActivePending(context)) {
+      if (drained)
+        *drained = RuntimeDrain::Active;
+      return SIZE_MAX;
+    }
+    return selected;
+  }
   // A resumption at the end of Observed moves its peers as well.
-  const auto &process = processes[selected];
   if (process.suspendedAOTActorSlot != UINT32_MAX ||
       (bestRegion != TALOS_RT_REGION_ACTIVE &&
        (bestRegion != TALOS_RT_REGION_OBSERVED ||
@@ -6910,7 +6964,8 @@ executeSelectedAOT(talos_rt_context *context, size_t selectedIndex,
 template <bool BeforeNBA>
 static std::optional<talos_rt_status>
 drainSimpleWaiters(talos_rt_context *context,
-                   const SchedulerRunOptions &options, bool *drainedIdle) {
+                   const SchedulerRunOptions &options,
+                   RuntimeDrain *drained) {
   auto readmit = [](const ScheduledProcess &, size_t, bool) {};
   // A waiter can change what $monitor reads, end the last program or begin to
   // watch the status of a process. The general loop then ends the slot (9.4.3,
@@ -6922,7 +6977,7 @@ drainSimpleWaiters(talos_rt_context *context,
       return std::nullopt;
     return idleCurrentSlotResult(context, options);
   };
-  while (auto index = selectSimpleWaiterUnlocked<BeforeNBA>(context)) {
+  while (auto index = selectSimpleWaiterUnlocked<BeforeNBA>(context, drained)) {
     if (context->signalDiagnosticsEnabled) {
       ++context->signalDiagnostics.schedulerIterations;
       context->signalDiagnostics.candidateScans +=
@@ -6932,11 +6987,21 @@ drainSimpleWaiters(talos_rt_context *context,
     if (*index == SIZE_MAX) {
       if constexpr (!BeforeNBA)
         return endSlot();
-      if (drainedIdle)
-        *drainedIdle = true;
       return TALOS_RT_OK;
     }
     auto &process = context->scheduledProcesses[*index];
+    if (BeforeNBA && process.queuedRegion == TALOS_RT_REGION_INACTIVE) {
+      if (process.suspendedAOTActorSlot != UINT32_MAX)
+        return std::nullopt;
+      if (!tryResumeAtInactiveBoundary(context, process, TALOS_RT_REGION_NBA)) {
+        // Promote the whole #0 batch and rank it again here (4.5).
+        auto status =
+            promoteInactiveResumptionsUnlocked(context, process.queuedRegion);
+        if (status != TALOS_RT_OK)
+          return status;
+        continue;
+      }
+    }
     if (!BeforeNBA && process.queuedRegion == TALOS_RT_REGION_OBSERVED)
       talos_rt_observed_region_passed_unlocked(context);
     talos_rt_status status;
@@ -7009,9 +7074,10 @@ __attribute__((noinline, cold)) void SchedulerRunHold::release() {
 }
 
 talos_rt_status runScheduler(talos_rt_context *context,
-                             SchedulerRunOptions options, bool *drainedIdle) {
-  if (drainedIdle)
-    *drainedIdle = false;
+                             SchedulerRunOptions options,
+                             RuntimeDrain *drained) {
+  if (drained)
+    *drained = RuntimeDrain::None;
   if (!context)
     return TALOS_RT_INVALID_ARGUMENT;
   if (options.nativePlan &&
@@ -7020,8 +7086,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
     return TALOS_RT_INVALID_LIFECYCLE;
   if (std::optional<talos_rt_status> idle =
           idleCurrentSlotResult(context, options)) {
-    if (drainedIdle)
-      *drainedIdle = *idle == TALOS_RT_OK;
+    if (drained && *idle == TALOS_RT_OK)
+      *drained = RuntimeDrain::ActiveAndInactive;
     return *idle;
   }
   // Keep this thread's managed lane entered from the run's first activation
@@ -7038,10 +7104,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
       (context->nativeSchedulePlan->flags &
        TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) &&
       !context->nativeReadyPublicationBatch)
-    if (auto status =
-            options.stopBeforeNBA
-                ? drainSimpleWaiters<true>(context, options, drainedIdle)
-                : drainSimpleWaiters<false>(context, options, drainedIdle))
+    if (auto status = options.stopBeforeNBA
+                          ? drainSimpleWaiters<true>(context, options, drained)
+                          : drainSimpleWaiters<false>(context, options, drained))
       return *status;
   NativeReadyPublicationBatch publications;
   struct PublicationBatchScope {
@@ -8124,6 +8189,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
       // as for a timed callback above, the continuation exports them, and
       // the runtime runs the work and re-enters the plan (run_aot).
       if (generatedActiveIsNext) {
+        if (drained)
+          *drained = RuntimeDrain::Active;
         if (context->wakeupCheck) [[unlikely]]
           talos_rt_note_return_for_active_unlocked(context);
         return TALOS_RT_OK;
@@ -8320,7 +8387,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
         }
         if ((isInactiveSchedulerRegion(candidate.queuedRegion) ||
              context->schedulerCohortEnabled) &&
-            !afterObserved) {
+            !afterObserved &&
+            (options.stopBeforeUnscopedActors ||
+             !tryResumeAtInactiveBoundary(context, candidate, barrierRegion))) {
           bool retry = false;
           talos_rt_status status = admitSchedulerRegionUnlocked(
               context, candidate.queuedRegion, retry);

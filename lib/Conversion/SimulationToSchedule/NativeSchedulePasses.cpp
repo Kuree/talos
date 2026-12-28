@@ -3701,15 +3701,13 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
   return success();
 }
 
-/// The runtime's drain before an NBA commit returns to the coordinator for each
-/// ready owner that is not marked as deferred, and the coordinator runs all of
-/// these before it asks again. Neither would make progress if the mark differed
-/// from the region in which the owner's waits resume, or from the order of the
-/// bits (IEEE 1800-2023 4.4.2.2, 4.4.2.3, 4.5).
+/// The coordinator drains ordinary Active owners before it asks the runtime
+/// to drain. It runs a deferred clocked kernel on return, before either side
+/// resumes a #0 (IEEE 1800-2023 4.4.2.2, 4.4.2.3, 4.5).
 static LogicalResult
 verifyDeferredOwners(ModuleOp module,
                      const DenseMap<uint64_t, uint32_t> &actorSlotsByCodeUnit,
-                     ArrayRef<talos_rt_native_merged_fragment> owners) {
+                     const ResolvedNativeEvalPlan &plan) {
   // Continuations inside a generated body, after an Active handoff. Only the
   // coordinator can run them, at any point of a time step (4.7).
   DenseSet<std::pair<uint32_t, uint32_t>> handoffs;
@@ -3741,8 +3739,8 @@ verifyDeferredOwners(ModuleOp module,
     }
   });
   uint32_t pastActive = 0, firstDeferred = UINT32_MAX;
-  for (const talos_rt_native_merged_fragment &owner : owners) {
-    bool deferred = owner.flags & TALOS_RT_MERGED_FRAGMENT_DEFERRED;
+  for (auto [owner, deferred] :
+       llvm::zip_equal(plan.mergedFragments, plan.deferredOwners)) {
     auto [inactive, active] =
         resumptions.lookup({owner.actor_slot, owner.continuation});
     if (!shared && handoffs.contains({owner.actor_slot, owner.continuation}))
@@ -3816,7 +3814,7 @@ LogicalResult NativePipelineAnalysis::resolveEval(NativeRankTrial *trial) {
       if (failed(resolvedEval))
         return failure();
       if (failed(verifyDeferredOwners(module, aotActorSlotsByCodeUnit,
-                                      resolvedEval->mergedFragments)))
+                                      *resolvedEval)))
         return failure();
       const bool refineForwardPublications =
           (native::has<native::ReadableEvalState>(module) ||

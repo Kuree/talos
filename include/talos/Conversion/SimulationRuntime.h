@@ -7,6 +7,7 @@
 #ifndef TALOS_CONVERSION_SIMULATIONRUNTIME_H
 #define TALOS_CONVERSION_SIMULATIONRUNTIME_H
 
+#include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Simulation/SimulationAttrs.h"
 #include "talos/Runtime/Runtime.h"
 
@@ -63,6 +64,10 @@ inline uint32_t getRuntimeResumeActionFlags(mlir::Operation *operation) {
   auto region = operation->getAttrOfType<sim::EventRegionAttr>("resume_region");
   if (!region)
     return 0;
+  if (region.getValue() == sim::EventRegion::Inactive &&
+      schedule::hasEvalRoles(operation->getParentOp(),
+                             schedule::EvalRole::ClockedKernel))
+    return TALOS_RT_ACTION_RESUME_DEFERRED_CLOCK;
   if (region.getValue() == sim::EventRegion::PostObserved)
     return TALOS_RT_ACTION_RESUME_POST_OBSERVED;
   if (region.getValue() == sim::EventRegion::ObservedEnd)

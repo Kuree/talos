@@ -2491,9 +2491,9 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // An initial signal waiter belongs to the Active queue even if every one
   // of its operations can compile natively. It is not part of the periodic
   // model closure; that closure must not drain NBA before the waiter reads
-  // pre-NBA state (IEEE 1800-2023 4.4.2, 4.5, 10.4.2). Nor may it run an
-  // activation that resumes in the Inactive region, such as a deferred
-  // clocked kernel, before the waiter's Active read (4.4.2.3).
+  // pre-NBA state (IEEE 1800-2023 4.4.2, 4.5, 10.4.2). A deferred clocked
+  // kernel can store an NBA result directly only after the waiter's
+  // ordinary Active read (4.5, 4.7).
   bool hasPostActiveWork = llvm::any_of(nodes, [](Attribute node) {
     return isa<schedule::ComputeNBACommitAttr>(node);
   });

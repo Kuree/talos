@@ -2,13 +2,10 @@
 // RUN: FileCheck %s < %t.mlir
 // RUN: FileCheck %s --check-prefix=REPORT < %t.log
 
-// IEEE 1800-2023 4.4.2.3, 4.5 and 4.7: a deferred kernel's wait resumes it
-// in the Inactive region, as `@(posedge clk) #0` would: after every Active
-// event of its pass. The original may run its
-// members last in that pass, so this is equivalent when no other Inactive
-// event shares the phase. Activations that ran first, such as a same-edge
-// sampler or a testbench delay of that slot, read values before the kernel's
-// stores. Only what the kernel's own updates wake runs after it.
+// The Inactive marker orders a clocked kernel after ordinary Active
+// readers, such as a same-edge sampler or a testbench delay of that slot.
+// The clocked kernel and the Active work it wakes precede a real #0
+// (IEEE 1800-2023 4.4.2.3, 4.5, 4.7).
 
 // A blocking clock wakes the sampler and the kernel in the same phase as
 // every testbench delay. Deferred, both roots are stored directly.
@@ -235,8 +232,8 @@ module attributes {native.debug_timing} {
 // -----
 
 // `strobe` flips `en` after a `#0`, an Inactive event of the kernel's phase.
-// It may run before a deferred kernel, whose member `follow` would then read
-// the new `en` where the original reads the old one, so deferral is refused.
+// The phase proof checks both orders and refuses deferral because the
+// kernel reads `en` (IEEE 1800-2023 4.5).
 // The immediate kernel keeps the NBA of `r`, which the testbench delay reads
 // in the kernel's phase, and stores `q` directly.
 

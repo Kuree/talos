@@ -2,8 +2,8 @@
 //
 // ClockedKernelFusion's plans: for each group of clocked members, whether one
 // kernel may run them and which NBA roots it may store directly, immediately or
-// deferred to the Inactive region (PostKernelAnalysis), and the order of its
-// members; and the reset layout their reset arms suggest.
+// deferred to the end of Active (PostKernelAnalysis), the order of the
+// members and the reset layout their reset arms suggest.
 //
 //===----------------------------------------------------------------------===//
 
@@ -83,8 +83,8 @@ public:
   }
 };
 
-/// IEEE 1800-2023 4.4.2.3 and 4.5: a deferred kernel resumes in the Inactive
-/// region, after every Active event of its pass. Within its phase, what may run
+/// A deferred kernel runs last among ordinary Active events (IEEE 1800-2023
+/// 4.4.2.3, 4.5, 4.7). Within its phase, what may run
 /// after it is what updates made after it wake: its own blocking writes and
 /// direct stores, and transitively the blocking writes and event triggers of
 /// every activation they wake. NBAs land in the next phase and positive delays
@@ -560,12 +560,9 @@ void ClockedKernelFusion::planKernel(
     });
   }();
 
-  // A deferred kernel resumes in the Inactive region, after every Active
-  // event of its pass (4.4.2.3, 4.5). The original could run its members
-  // last in that pass (4.7). Then only what its own updates wake, other
-  // kernels, and other Inactive events of its phase with what they wake can
-  // run after it. The window analysis covers the whole design, so it runs
-  // only when deferral could store more roots (see below).
+  // After ordinary Active readers, the kernel's wakes, other kernels,
+  // Inactive resumptions and their wakes may follow (4.4.2.3, 4.5, 4.7).
+  // Analyze the whole design only if deferral could store more roots.
   PostKernelAnalysis::Config windowConfig{design.getOperation(),
                                           *phases,
                                           kernelPhases,
@@ -599,11 +596,9 @@ void ClockedKernelFusion::planKernel(
   // Returns why this kernel cannot be deferred, or an empty string.
   auto analyzeDeferral =
       [&, &members = members](const ObserverModel &model) -> StringRef {
-    // An Inactive event of the phase (a zero or variable delay) and what it
-    // wakes run in a later iteration than the original members, so they
-    // may run before the deferred kernel only if it reads nothing they
-    // write. The window below places them after it as well, which covers
-    // their accesses, writers and finishes.
+    // A phase can contain multiple Active passes (4.5). Conservatively
+    // check both orders for a zero or variable delay in the phase. The
+    // window below also covers work that follows the kernel.
     bool inactiveShared = false;
     for (auto &[block, info] : phases->getBlockInfos()) {
       using Transfer = analysis::ActivationPhaseAnalysis::BlockInfo::Transfer;
@@ -1127,7 +1122,7 @@ void ClockedKernelFusion::planKernel(
       (!immediate ||
        immediateReasons.count("root accessed by event activation") ||
        immediateReasons.count("root writers"))) {
-    // A deferred kernel resumes in Inactive in both models.
+    // Both models must allow the kernel to run last in Active (4.7).
     StringRef blocker = analyzeDeferral(*primary);
     if (blocker.empty() && armed)
       blocker = analyzeDeferral(real);

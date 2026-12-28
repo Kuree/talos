@@ -1,7 +1,7 @@
 // RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-fuse-clocked-kernels{defer=true},talos-sim-build-compute-graph,talos-sim-verify-compute-graph))' | FileCheck %s
 
-// An Inactive (#0) reset writer may run on either side of a deferred kernel, so
-// the member could read different reset values (IEEE 1800-2023 4.4.2.3, 4.5).
+// A #0 reset writer can change the input in the same phase. The phase
+// proof conservatively checks both orders (IEEE 1800-2023 4.4.2.3, 4.5).
 // CHECK-LABEL: simulation.design @inactive_reset
 // CHECK-NOT: __talos_clocked_
 // CHECK: simulation.nba.enqueue

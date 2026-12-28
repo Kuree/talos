@@ -10884,6 +10884,102 @@ TEST(Scheduler, FutureDelaysLeavePollCandidatesUntilTheirTimeSlot) {
   talos_rt_v1_context_destroy(context);
 }
 
+// The next Inactive batch waits for both tiers' clocked bodies and the
+// Active work they can wake (IEEE 1800-2023 4.4.2.3, 4.5).
+TEST(Scheduler, DeferredClocksPrecedeInactivePromotion) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_process_instance_v1 instances[3]{};
+  context->scheduledProcesses.resize(3);
+  for (unsigned index = 0; index != 3; ++index) {
+    auto &process = context->scheduledProcesses[index];
+    process.instance = &instances[index];
+    process.token = index + 1;
+    process.started = true;
+  }
+  auto &delay = context->scheduledProcesses[0];
+  delay.suspendKind = TALOS_RT_SUSPEND_DELAY;
+  delay.queuedRegion = TALOS_RT_REGION_INACTIVE;
+  auto wake = [](auto &waiter, uint32_t flags) {
+    waiter.started = true;
+    waiter.signalTriggered = true;
+    waiter.suspendKind = TALOS_RT_SUSPEND_EDGE;
+    EXPECT_TRUE(talos_rt_next_queued_region(
+        TALOS_RT_REGION_ACTIVE, waiter.suspendKind, 1, flags,
+        waiter.queuedRegion, waiter.observedResumption));
+  };
+  auto &inactive = context->scheduledProcesses[1];
+  wake(inactive, TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_INACTIVE));
+  auto &native = context->scheduledProcesses[2];
+  wake(native, TALOS_RT_ACTION_RESUME_DEFERRED_CLOCK);
+  auto &bytecode = context->scheduledDesignTasks.emplace_back();
+  bytecode.id = 1;
+  wake(bytecode, TALOS_RT_ACTION_RESUME_DEFERRED_CLOCK);
+  for (unsigned count = 1; count <= 2; ++count) {
+    EXPECT_EQ(
+        promoteInactiveResumptionsUnlocked(context, TALOS_RT_REGION_INACTIVE),
+        TALOS_RT_OK);
+    unsigned active = (native.queuedRegion == TALOS_RT_REGION_ACTIVE) +
+                      (bytecode.queuedRegion == TALOS_RT_REGION_ACTIVE);
+    EXPECT_EQ(active, count);
+    EXPECT_EQ(delay.queuedRegion, TALOS_RT_REGION_INACTIVE);
+    EXPECT_EQ(inactive.queuedRegion, TALOS_RT_REGION_INACTIVE);
+  }
+  EXPECT_EQ(
+      promoteInactiveResumptionsUnlocked(context, TALOS_RT_REGION_INACTIVE),
+      TALOS_RT_OK);
+  EXPECT_EQ(delay.queuedRegion, TALOS_RT_REGION_ACTIVE);
+  EXPECT_EQ(inactive.queuedRegion, TALOS_RT_REGION_ACTIVE);
+  context->scheduledProcesses.clear();
+  context->scheduledDesignTasks.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, InactivePromotionVisitsOnlyPollCandidates) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  context->signalDiagnosticsEnabled = true;
+  talos_rt_process_instance_v1 instances[16]{};
+  for (auto &instance : instances) {
+    auto &process = context->scheduledProcesses.emplace_back();
+    process.instance = &instance;
+    process.token = context->scheduledProcesses.size();
+    process.started = true;
+    process.suspendKind = TALOS_RT_SUSPEND_EDGE;
+  }
+  auto &delay = context->scheduledProcesses.back();
+  delay.suspendKind = TALOS_RT_SUSPEND_DELAY;
+  delay.queuedRegion = TALOS_RT_REGION_INACTIVE;
+  rebuildNativeSchedulerIndexUnlocked(context);
+  auto &clock = context->scheduledDesignTasks.emplace_back();
+  clock.id = 1;
+  clock.started = clock.signalTriggered = true;
+  clock.suspendKind = TALOS_RT_SUSPEND_EDGE;
+  clock.queuedRegion = TALOS_RT_REGION_INACTIVE;
+  clock.observedResumption = ObservedResumption::DeferredClock;
+  context->scheduledDesignTaskIndices[clock.id] = 0;
+  context->designPollCandidates.insert(clock.id);
+  EXPECT_EQ(
+      promoteInactiveResumptionsUnlocked(context, TALOS_RT_REGION_INACTIVE),
+      TALOS_RT_OK);
+  EXPECT_EQ(clock.queuedRegion, TALOS_RT_REGION_ACTIVE);
+  EXPECT_EQ(delay.queuedRegion, TALOS_RT_REGION_INACTIVE);
+  EXPECT_EQ(context->signalDiagnostics.candidateInventoryVisits, 2u);
+  // Both #0 waits move together without visiting the sleepers (4.5).
+  clock.suspendKind = TALOS_RT_SUSPEND_DELAY;
+  clock.signalTriggered = false;
+  clock.queuedRegion = TALOS_RT_REGION_INACTIVE;
+  EXPECT_EQ(
+      promoteInactiveResumptionsUnlocked(context, TALOS_RT_REGION_INACTIVE),
+      TALOS_RT_OK);
+  EXPECT_EQ(delay.queuedRegion, TALOS_RT_REGION_ACTIVE);
+  EXPECT_EQ(clock.queuedRegion, TALOS_RT_REGION_ACTIVE);
+  EXPECT_EQ(context->signalDiagnostics.candidateInventoryVisits, 6u);
+  context->scheduledProcesses.clear();
+  context->scheduledDesignTasks.clear();
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, AOTZeroDelayUsesInactiveBeforeNBAWithoutWholePlanFallback) {
   AOTTestState state;
   talos_rt_native_schedule_plan plan = makeAOTPlan(state, 2);
@@ -14884,6 +14980,10 @@ TEST(Scheduler, QuietEvalCutRechecksNBAAndDrainsNewInactiveWork) {
   uint32_t ordered = 0;
   plan.nba_ordered_count = &ordered;
   context->nativeSchedulePlan = &plan;
+  uint64_t ingress = 1, enabled = 0;
+  talos_rt_native_clock_kernel clock{
+      1, TALOS_RT_WAIT_EDGE_CHANGE, 0, 1, &ingress, 1, 0, &enabled};
+  context->nativeScheduleActiveSets = {{&clock, {1}}};
   context->stateValue.bind(nullptr, 0);
   context->signalDiagnosticsEnabled = true;
   {
@@ -14900,6 +15000,8 @@ TEST(Scheduler, QuietEvalCutRechecksNBAAndDrainsNewInactiveWork) {
         TALOS_RT_OK);
     EXPECT_EQ(region, UINT32_MAX);
     ASSERT_NE(cut[0], 0u);
+    // The last capture ran with no #0 waiting (IEEE 1800-2023 4.5).
+    ingress = 0;
     ordered = 1;
     ASSERT_EQ(
         talos_rt_v1_scheduler_prepare_quiet_eval_nba(context, &region, cut),
@@ -15031,6 +15133,61 @@ TEST(Scheduler, WakeupCheckReportsACutWithoutProgress) {
     EXPECT_EQ(status, TALOS_RT_INVALID_LIFECYCLE);
     EXPECT_EQ(returns, 1000000u);
     EXPECT_EQ(context->events.count(1), 0u);
+  }
+  talos_rt_v1_context_destroy(context);
+}
+
+// Two quiet captures can share the runtime Active check. A publication
+// between captures invalidates it, and the last capture must let the
+// runtime promote #0 (IEEE 1800-2023 4.4.2.3, 4.5).
+TEST(Scheduler, CoincidentClocksShareOnlyTheActiveCheck) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  uint64_t ingress = 15, enabled = 0;
+  talos_rt_native_clock_kernel clock{
+      1, TALOS_RT_WAIT_EDGE_CHANGE, 0, 1, &ingress, 1, 0, &enabled};
+  talos_rt_native_schedule_plan plan{};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  context->nativeSchedulePlan = &plan;
+  context->nativeScheduleActiveSets = {{&clock, {15}}};
+  context->stateValue.bind(nullptr, 0);
+  context->signalDiagnosticsEnabled = true;
+  {
+    ContextMutexLock lock(context);
+    NativeAOTContextScope aot(context);
+    NativeAOTMutexScope mutex(context);
+    uint64_t cut[TALOS_RT_EVAL_NBA_CUT_WORDS]{};
+    auto trigger = [&](uint64_t id, uint32_t region) {
+      ScheduledDesignEvent event;
+      event.stableID = id;
+      event.execRegion = region;
+      event.sequence = UpdateOrder::withoutCaptures(context);
+      context->scheduledDesignEvents.push_back(event);
+    };
+    auto drain = [&] {
+      uint32_t region = 0;
+      ASSERT_EQ(
+          talos_rt_v1_scheduler_drain_clocked_active(context, &region, cut),
+          TALOS_RT_OK);
+      EXPECT_EQ(region, UINT32_MAX);
+      EXPECT_EQ(context->events.count(1), ingress ? 0u : 1u);
+    };
+    trigger(1, TALOS_RT_REGION_INACTIVE);
+    drain();
+    ingress = 14;
+    drain();
+    EXPECT_EQ(context->signalDiagnostics.reusedNBACuts, 1u);
+    ingress = 12;
+    trigger(2, TALOS_RT_REGION_ACTIVE);
+    drain();
+    EXPECT_EQ(context->events.count(2), 1u);
+    EXPECT_EQ(context->signalDiagnostics.reusedNBACuts, 1u);
+    ingress = 8;
+    drain();
+    EXPECT_EQ(context->signalDiagnostics.reusedNBACuts, 2u);
+    ingress = 0;
+    drain();
+    EXPECT_EQ(context->signalDiagnostics.reusedNBACuts, 2u);
   }
   talos_rt_v1_context_destroy(context);
 }

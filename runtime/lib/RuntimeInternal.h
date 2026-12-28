@@ -612,14 +612,15 @@ inline constexpr uint32_t kResumeActionFlags =
     TALOS_RT_ACTION_RESUME_REGION_VALID | TALOS_RT_ACTION_RESUME_REGION_MASK |
     TALOS_RT_ACTION_RESUME_POST_OBSERVED;
 
-/// An ordinary resumption, or work ordered at the end of or after Observed.
+/// A resumption with a distinct position in the Active or Observed region.
 /// A process that is Promoted was ordered after Observed, which has passed: it
 /// has been woken and is queued in its home region.
 enum class ObservedResumption : uint8_t {
   Ordinary = 0,
   Post = 1,
   End = 2,
-  Promoted = 3
+  Promoted = 3,
+  DeferredClock = 4
 };
 
 /// Whether the resume bits of `flags` request at most one region override.
@@ -629,7 +630,7 @@ inline bool talos_rt_valid_resume_action_flags(uint32_t flags) {
   if ((flags & TALOS_RT_ACTION_RESUME_REGION_VALID) == 0)
     return region == 0;
   if ((flags & TALOS_RT_ACTION_RESUME_POST_OBSERVED) != 0)
-    return region == 0;
+    return region == 0 || region == TALOS_RT_REGION_INACTIVE;
   return talos_rt_is_process_resume_region(region);
 }
 
@@ -671,6 +672,14 @@ talos_rt_next_queued_region(uint32_t homeRegion, uint32_t suspendKind,
     return true;
   }
   if ((actionFlags & TALOS_RT_ACTION_RESUME_POST_OBSERVED) != 0) {
+    if ((actionFlags & kResumeActionFlags) ==
+        TALOS_RT_ACTION_RESUME_DEFERRED_CLOCK) {
+      queuedRegion = TALOS_RT_REGION_INACTIVE;
+      observedResumption = ObservedResumption::DeferredClock;
+      return homeRegion == TALOS_RT_REGION_ACTIVE &&
+             (suspendKind == TALOS_RT_SUSPEND_CHANGE ||
+              suspendKind == TALOS_RT_SUSPEND_EDGE);
+    }
     // Post-Observed returns to the home iteration. An Observed-end check
     // runs after sampling while still in Observed (IEEE 1800-2023 14.13,
     // lrm-2023.txt:23484-23499).
@@ -928,7 +937,7 @@ struct ScheduledProcess {
   // Executable event-region ordinal. Normally the immutable home region,
   // temporarily an inactive region after #0 or an explicit resume override.
   uint32_t queuedRegion = 0;
-  // Meaningful while queuedRegion is Observed (talos_rt_scheduler_rank).
+  // The position within Observed or at the end of Active.
   ObservedResumption observedResumption = ObservedResumption::Ordinary;
   bool postObserved() const {
     return observedResumption == ObservedResumption::Post;

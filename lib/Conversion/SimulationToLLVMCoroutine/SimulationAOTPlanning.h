@@ -167,10 +167,10 @@ struct NativeDirectFragment {
   bool initialActivation = false;
   bool tier2Convergence = false;
   bool runtimeCheckpoint = false;
-  /// The source wait resumes in the Inactive region (IEEE 1800-2023
-  /// 4.4.2.3), so the coordinator runs this body only after every Active
-  /// event of its pass.
+  /// The coordinator runs this body after ordinary Active work. A clocked
+  /// kernel still belongs to Active and precedes #0 (IEEE 1800-2023 4.5).
   bool deferred = false;
+  bool clockedKernel = false;
   // Exact source clock kernel consisting only of reads and NBA captures.
   bool readClockCaptureOnly = false;
   /// A body of an actor with Active handoffs (schedule EvalHandoffBodies):
@@ -430,8 +430,8 @@ struct ResolvedNativeEvalPlan {
   uint32_t nbaTaintWordCount = 0;
   llvm::SmallVector<llvm::SmallVector<uint64_t>> recordNBATaintMasks;
   llvm::BitVector nbaTaintedRecords;
-  /// For each merged owner, whether it resumes in the Inactive region.
-  /// Deferred owners hold the highest ready bits.
+  /// Deferred owners hold the highest ready bits, with clocked kernels
+  /// below Inactive resumptions (IEEE 1800-2023 4.4.2.3).
   llvm::SmallVector<bool> deferredOwners;
   /// For each merged owner of an Active handoff's ranked selection, the
   /// lower-ranked owners of that selection; it waits while one is pending.
@@ -478,8 +478,7 @@ struct NativeEvalCoordinatorPlan {
   /// size of talos_rt_native_owner_revocation.
   mlir::ArrayRef<talos_rt_native_owner_root> ownerRoots{};
   uint32_t ownerRevocationSize = 0;
-  /// Owners at or above this bit resume in the Inactive region. The lowest
-  /// pending bit is one of them only when every other owner is idle.
+  /// Owners at or above this bit wait for ordinary Active work to drain.
   uint32_t firstDeferredBit = UINT32_MAX;
   /// See ResolvedNativeEvalPlan::handoffPredecessorMasks.
   mlir::ArrayRef<llvm::APInt> handoffPredecessorMasks{};

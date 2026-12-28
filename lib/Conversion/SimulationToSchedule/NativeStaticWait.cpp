@@ -75,7 +75,8 @@ FailureOr<StaticRuntimeWait> getStaticRuntimeWait(Operation *operation) {
   if (watched.empty() || watched.size() != result.edges.size() || !widths ||
       static_cast<size_t>(widths.size()) != watched.size() || !continuation ||
       !waitOffset || !waitSize || actionFlags == UINT32_MAX ||
-      (actionFlags & TALOS_RT_ACTION_RESUME_POST_OBSERVED) ||
+      actionFlags == TALOS_RT_ACTION_RESUME_POST_OBSERVED ||
+      actionFlags == TALOS_RT_ACTION_RESUME_OBSERVED_END ||
       watched.size() != schedule::getNativeWaitEntryCount(operation))
     return failure();
   for (Value value : watched) {

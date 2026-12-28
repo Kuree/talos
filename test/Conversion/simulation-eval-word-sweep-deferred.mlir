@@ -6,22 +6,33 @@
 // DEFERRED-PLAN: talos eval owner: bit=128 {{.*}} group=- {{.*}}{{$}}
 // DEFERRED-PLAN-NEXT: talos eval owner: bit=129 {{.*}} deferred{{$}}
 
-// Word 2 holds Active owner 128 and deferred owner 129. The sweep gates that
-// word (and only that word) on its Active bit; once no Active word is dirty, the coordinator
-// scans the deferred bits directly, checks for a finish request, takes the
-// Inactive cut and runs the deferred owner from the per-owner switch.
+// Word 2 holds ordinary owner 128 and deferred owner 129. Check the
+// ordinary prefix before descending so a clock alone goes straight to
+// the Inactive cut, without clearing its summary (IEEE 1800-2023 4.5).
 // DEFERRED-LABEL: llvm.func @__talos_eval_dispatch_v1(
+// DEFERRED: %[[SET:.*]] = llvm.mlir.addressof @__talos_aot_model_ingress_v1
+// DEFERRED: llvm.return
+// DEFERRED: %[[LAST:.*]] = llvm.getelementptr %[[SET]][16]
+// DEFERRED-NEXT: %[[WORD:.*]] = llvm.load %[[LAST]]
+// DEFERRED-NEXT: %[[ONE:.*]] = llvm.mlir.constant(1 : i64)
+// DEFERRED-NEXT: %[[TAIL:.*]] = llvm.and %[[WORD]], %[[ONE]]
+// DEFERRED-NEXT: %[[INDEX:.*]] = llvm.getelementptr %[[SET]][24]
+// DEFERRED-NEXT: %[[DIRTY:.*]] = llvm.load %[[INDEX]]
+// DEFERRED-NEXT: %[[THREE:.*]] = llvm.mlir.constant(3 : i64)
+// DEFERRED-NEXT: %[[PREFIX:.*]] = llvm.and %[[DIRTY]], %[[THREE]]
+// DEFERRED-NEXT: %[[ANY:.*]] = llvm.or %[[TAIL]], %[[PREFIX]]
+// DEFERRED: %[[ORDINARY:.*]] = llvm.icmp "ne" %[[ANY]],
+// DEFERRED-NEXT: llvm.cond_br %[[ORDINARY]], ^{{bb[0-9]+}}, ^[[CUT:bb[0-9]+]]
 // DEFERRED: llvm.switch %[[DEFERRED_BIT:.*]] : i64, ^{{bb[0-9]+}} [
 // DEFERRED-NEXT: 129: ^
 // DEFERRED-NEXT: ]
+// DEFERRED: ^[[CUT]]:
 // DEFERRED: %[[INACTIVE:.*]] = llvm.mlir.constant(2 : i64)
 // DEFERRED: %[[PENDING:.*]] = llvm.and %{{.*}}, %[[INACTIVE]]
-// DEFERRED: %[[MIXED:.*]] = llvm.mlir.constant(2 : i64)
-// DEFERRED-NEXT: %[[IS_MIXED:.*]] = llvm.icmp "eq" %{{.*}}, %[[MIXED]]
-// DEFERRED-NEXT: llvm.cond_br %[[IS_MIXED]], ^[[SHARED:bb[0-9]+]], ^{{bb[0-9]+}}(
-// DEFERRED-NEXT: ^[[SHARED]]:
-// DEFERRED: %[[ACTIVE:.*]] = llvm.mlir.constant(1 : i64)
-// DEFERRED-NEXT: llvm.and %{{.*}}, %[[ACTIVE]]
+// DEFERRED: %[[LEAF:.*]] = llvm.load %{{.*}} -> i64
+// DEFERRED: %[[LIVE:.*]] = llvm.icmp "ne" %[[LEAF]],
+// DEFERRED-NEXT: llvm.cond_br %[[LIVE]], ^{{bb[0-9]+}}({{.*}}), ^{{bb[0-9]+}}(
+// DEFERRED-NOT: "llvm.intr.cttz"(%[[LEAF]])
 // DEFERRED: "llvm.intr.cttz"(%[[PENDING]])
 // DEFERRED: llvm.call @talos_rt_v1_scheduler_termination_requested(
 // DEFERRED-LABEL: llvm.func @__talos_eval_dispatch_v1.word_2(

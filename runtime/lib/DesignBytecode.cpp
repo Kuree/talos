@@ -8518,22 +8518,25 @@ talos_rt_status talos_rt_promote_inactive_design_tasks_unlocked(
     talos_rt_context *context, uint32_t region, bool &promoted) {
   uint32_t phase = context->schedulerRunningFinals ? 1u : 0u;
   uint32_t unstarted = talos_rt_peek_unstarted_actor_region(context, phase);
-  for (ScheduledDesignTask &task : context->scheduledDesignTasks) {
-    if (task.terminated || !task.started || task.phase != phase ||
-        task.queuedRegion != region)
-      continue;
-    DesignTaskReadiness readiness;
-    talos_rt_status status = inspectDesignTaskReadiness(
-        context, task, phase, unstarted, false, readiness);
-    if (status != TALOS_RT_OK)
-      return status;
-    if (!readiness.runnable)
-      continue;
-    task.queuedRegion = schedulerCohortRegion(region);
-    context->designPollCandidates.insert(task.id);
-    promoted = true;
-  }
-  return TALOS_RT_OK;
+  talos_rt_status status = TALOS_RT_OK;
+  visitInactiveCandidates(
+      context, region, context->scheduledDesignTasks,
+      context->scheduledDesignTaskIndices, context->designPollCandidates,
+      &ScheduledDesignTask::id, [&](ScheduledDesignTask &task) {
+        if (task.terminated)
+          return false;
+        DesignTaskReadiness readiness;
+        status = inspectDesignTaskReadiness(context, task, phase, unstarted,
+                                             false, readiness);
+        if (status != TALOS_RT_OK)
+          return true;
+        if (readiness.runnable) {
+          task.queuedRegion = schedulerCohortRegion(region);
+          promoted = true;
+        }
+        return false;
+      });
+  return status;
 }
 
 bool talos_rt_design_task_pending_before_read_only_unlocked(
@@ -8963,7 +8966,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
            context->schedulerCohortEnabled) &&
           !context->nativeScheduleDesignTaskFilterActive &&
           !(found->postObserved() &&
-            found->queuedRegion == TALOS_RT_REGION_OBSERVED)) {
+            found->queuedRegion == TALOS_RT_REGION_OBSERVED) &&
+          !tryResumeAtInactiveBoundary(context, *found, maximumRegion)) {
         bool retry = false;
         talos_rt_status status =
             admitSchedulerRegionUnlocked(context, found->queuedRegion, retry);

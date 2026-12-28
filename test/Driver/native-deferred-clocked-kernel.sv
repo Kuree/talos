@@ -6,8 +6,8 @@
 // RUN: FileCheck %s --check-prefix=BOOTSTRAP-PLAN < %t/bootstrap.plan
 // RUN: %t/bootstrap | FileCheck %s --check-prefix=BOOTSTRAP
 
-// IEEE 1800-2023 4.4.2.3, 4.5 and 4.7: a deferred clocked kernel resumes in
-// the Inactive region, after every Active event woken by its edge. Its NBAs
+// IEEE 1800-2023 4.4.2.3, 4.5 and 4.7 allow a clocked kernel to run last
+// in Active, after ordinary Active work woken by its edge. Its NBAs
 // become stores at their statements, so each scheduler must still run it
 // after the edge's other readers.
 //
