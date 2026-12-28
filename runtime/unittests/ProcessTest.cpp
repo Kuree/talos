@@ -15060,6 +15060,91 @@ TEST(Scheduler, SlotDrainRunsObservedWaiterAfterActive) {
   talos_rt_v1_context_destroy(context);
 }
 
+// A slot drain resumes a task that waits in a called frame and, when the task
+// returns, its caller before another waiter of the same edge. It does not set
+// up the general scheduler loop for this.
+TEST(Scheduler, SlotDrainRunsReturnedTaskCaller) {
+  schedulerOrder.clear();
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  schedulerWaitKind = TALOS_RT_SUSPEND_CHANGE;
+  schedulerWaitEdge = TALOS_RT_WAIT_EDGE_CHANGE;
+  schedulerWaitWidth = 1;
+  schedulerWaitHandle = 413;
+  enum : uint64_t { caller = 1, peer, task };
+  // The general loop invalidates a batch of ready processes that is open when
+  // it starts.
+  static NativeReadyPublicationBatch batch;
+  static bool general;
+  batch = {};
+  general = true;
+  std::vector<std::unique_ptr<SchedulerFixture>> fixtures;
+  for (uint64_t id : {caller, peer, task}) {
+    fixtures.push_back(std::make_unique<SchedulerFixture>(id));
+    fixtures.back()->descriptor.native_execute =
+        +[](talos_rt_process_instance_v1 *instance) -> talos_rt_status {
+      talos_rt_context *context = instance->context;
+      uint64_t id = instance->descriptor->handle.id;
+      bool resumed = instance->continuation != 0;
+      if (resumed)
+        schedulerOrder.push_back(id);
+      if (id == caller && !resumed) {
+        talos_rt_process_instance_v1 *callee = nullptr;
+        talos_rt_status status = talos_rt_v1_process_instance_create(
+            cachedCohortTaskCallee, &callee);
+        instance->native_handle = instance;
+        *instance->action = {TALOS_RT_FRAGMENT_TASK_CALL,
+                             TALOS_RT_SUSPEND_NONE,
+                             1,
+                             0,
+                             reinterpret_cast<uintptr_t>(callee),
+                             0};
+        return status;
+      }
+      if (id == task && resumed) {
+        batch.valid = true;
+        context->nativeReadyPublicationBatch = &batch;
+        *instance->action = {
+            TALOS_RT_FRAGMENT_TERMINATE, TALOS_RT_SUSPEND_NONE, 0, 0, 0, 0};
+        return TALOS_RT_OK;
+      }
+      if (id == caller) {
+        general = !batch.valid;
+        context->nativeReadyPublicationBatch = nullptr;
+      }
+      // Wait, again after every activation.
+      instance->continuation = 0;
+      return schedulerExecute(instance);
+    };
+  }
+  cachedCohortTaskCallee = &fixtures.back()->descriptor;
+  for (size_t index : {0, 1})
+    ASSERT_EQ(talos_rt_v1_scheduler_add_ranked(
+                  context, makeSchedulerInstance(*fixtures[index]), 0,
+                  static_cast<uint32_t>(index)),
+              TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_TRUE(schedulerOrder.empty());
+  talos_rt_native_schedule_plan plan{};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL |
+               TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC;
+  context->nativeSchedulePlan = &plan;
+  context->stateValue.bind(nullptr, 0);
+  talos_rt_v1_scheduler_signal(context, schedulerWaitHandle, 1,
+                               TALOS_RT_SIGNAL_CHANGE);
+  {
+    ContextMutexLock lock(context);
+    NativeAOTContextScope aot(context);
+    NativeAOTMutexScope mutex(context);
+    talos_rt_native_periodic_control_v1 control{};
+    (void)talos_rt_v1_scheduler_drain_periodic_aot(context, &control);
+  }
+  EXPECT_EQ(schedulerOrder, (std::vector<uint64_t>{task, caller, peer}));
+  EXPECT_FALSE(general);
+  cachedCohortTaskCallee = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, EvalNBACutRetainsCanonicalNBAs) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);

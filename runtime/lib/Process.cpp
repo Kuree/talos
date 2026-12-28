@@ -6709,7 +6709,7 @@ selectSimpleWaiterUnlocked(talos_rt_context *context, RuntimeDrain *drained) {
     if (!process.instance || !process.started || process.phase ||
         process.postObserved() || process.explicitlySuspended ||
         (process.urgent &&
-         (!BeforeNBA || urgent != SIZE_MAX ||
+         (urgent != SIZE_MAX ||
           process.queuedRegion != TALOS_RT_REGION_ACTIVE)) ||
         (process.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          process.suspendKind != TALOS_RT_SUSPEND_EDGE &&
