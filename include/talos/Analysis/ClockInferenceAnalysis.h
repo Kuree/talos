@@ -52,6 +52,20 @@ struct PeriodicClockSeed {
   uint64_t period;
 };
 
+/// Physical writers used by the clock proof, before restricting it to
+/// single-bit waveforms. A null update means that the write cannot be
+/// attributed to an ordinary store, drive or same-slot NBA in the CFG.
+struct ClockWriter {
+  mlir::Operation *owner;
+  uint64_t low, width;
+  mlir::Operation *update = nullptr;
+};
+
+struct ClockWriterIndex {
+  llvm::DenseMap<uint32_t, llvm::SmallVector<ClockWriter>> byHandle;
+  bool unknownWriter = false;
+};
+
 struct ClockInferenceResult {
   llvm::DenseMap<ClockBit, ClockFact> waveforms;
   /// Sources whose other writers finish in the initial time slot. This
@@ -67,7 +81,8 @@ class ClockInferenceAnalysis {
 public:
   ClockInferenceAnalysis(mlir::ModuleOp module,
                          const NativeStateLayoutAnalysis &layout,
-                         mlir::ArrayRef<PeriodicClockSeed> seeds);
+                         mlir::ArrayRef<PeriodicClockSeed> seeds,
+                         ClockWriterIndex *writerIndex = nullptr);
 
   ClockFact lookup(ClockBit bit) const;
   /// Follows pure copies independently of any seed. A bit without an

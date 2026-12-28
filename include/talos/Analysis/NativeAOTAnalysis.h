@@ -16,6 +16,7 @@
 #include "llvm/ADT/SmallVector.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace mlir {
@@ -29,6 +30,7 @@ class SimDesignOp;
 class SimDPICallOp;
 class SimFuncOp;
 class SimSpawnOp;
+class SimSuspendDelayOp;
 } // namespace talos::sim
 
 namespace talos::analysis {
@@ -114,7 +116,23 @@ class NativeAOTAnalysis {
 public:
   NativeAOTAnalysis() = default;
 
+  /// Follows the choice that the static superstep records (RuntimeWaiters).
   static NativeAOTAnalysis compute(mlir::ModuleOp module);
+
+  /// Makes that choice: the runtime keeps the always procedures that wait in
+  /// more than one place if the rest of the design can then share a generated
+  /// plan's calendar with them, and if this is the better plan. Any other
+  /// design gets the plan without the split, whole.
+  static NativeAOTAnalysis choose(mlir::ModuleOp module);
+
+  /// choose(module).isAOTCostEffective(), without the second plan where the
+  /// first one already answers.
+  static bool choosesCostEffectivePlan(mlir::ModuleOp module);
+
+  /// Whether the runtime keeps an always procedure only because it waits in
+  /// more than one place. Such a plan has to share its calendar (IEEE
+  /// 1800-2023 4.5, 9.4.2).
+  bool splitsWaiters() const { return !runtimeWaiters.empty(); }
 
   bool isEligible() const { return eligible; }
   bool isFullyEligible() const { return fullyEligible; }
@@ -187,6 +205,14 @@ public:
   }
 
 private:
+  static NativeAOTAnalysis compute(mlir::ModuleOp module, bool splitWaiters);
+  /// A split plan when the shared calendar pays for the waiting processes.
+  static std::optional<NativeAOTAnalysis>
+  chooseSplit(mlir::ModuleOp module);
+  bool hasLightWaiters(sim::SimDesignOp design) const;
+
+  /// The processes of splitsWaiters().
+  llvm::DenseSet<mlir::Operation *> runtimeWaiters;
   bool eligible = false;
   bool fullyEligible = false;
   bool forcedHybridEligible = false;
@@ -208,6 +234,24 @@ private:
   llvm::DenseSet<mlir::Operation *> negativeTimingFanoutActors;
   llvm::DenseSet<mlir::Operation *> observedEndActors;
 };
+
+/// How a zero or computed delay fits a clock loop. All fields are false for a
+/// constant positive delay, which is an ordinary deadline.
+struct DelayRole {
+  bool mayBeZero = false;
+  bool constant = false;
+  /// A zero delay by which the compiler ranks processes in Active.
+  bool activeHandoff = false;
+  /// The only wait of an initial procedure, which startup reaches.
+  bool startup = false;
+  /// The process waits in its runtime frame.
+  bool runtimeFrame = false;
+  /// The process may enter Inactive in a slot of generated code, so the clock
+  /// loop cannot share its calendar with the runtime (IEEE 1800-2023 4.4-4.5).
+  bool unshared = false;
+};
+DelayRole classifyDelay(sim::SimSuspendDelayOp delay,
+                        const NativeAOTAnalysis &plan);
 
 } // namespace talos::analysis
 

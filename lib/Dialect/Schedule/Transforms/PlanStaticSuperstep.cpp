@@ -40,6 +40,7 @@ void TalosSimPlanStaticSuperstepPass::runOnOperation() {
     return signalPassFailure();
   }
   ::talos::schedule::remove<schedule::metadata::staticSuperstep>(design);
+  ::talos::schedule::remove<schedule::Field::RuntimeWaiters>(design);
   // This pass only publishes plan metadata; function identities are fixed.
   // Resolve every graph fragment through one symbol index.
   SymbolTable symbols(design);
@@ -47,7 +48,7 @@ void TalosSimPlanStaticSuperstepPass::runOnOperation() {
   // bytecode fragment can belong to an otherwise admitted actor, while an
   // excluded actor must never acquire a static slot here.
   analysis::NativeAOTAnalysis admission =
-      analysis::NativeAOTAnalysis::compute(design->getParentOfType<ModuleOp>());
+      analysis::NativeAOTAnalysis::choose(design->getParentOfType<ModuleOp>());
   const auto &actorSlots = admission.getActorSlots();
   const auto &bytecodeFragments = admission.getBytecodeFragments();
 
@@ -136,6 +137,9 @@ void TalosSimPlanStaticSuperstepPass::runOnOperation() {
       design, schedule::StaticSuperstepAttr::get(
                   design.getContext(), schedule::metadata::schemaVersion, graph,
                   ArrayAttr::get(design.getContext(), actors)));
+  if (admission.splitsWaiters())
+    ::talos::schedule::set<schedule::Field::RuntimeWaiters>(
+        design, UnitAttr::get(design.getContext()));
 }
 
 } // namespace

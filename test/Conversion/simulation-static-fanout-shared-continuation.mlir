@@ -1,14 +1,13 @@
 // RUN: talos-opt %s --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s
 
-// `either` waits for the next change of %clk in one of two places, by its value,
-// and both waits resume in ^body. They share its continuation, so that a row of
-// the static fanout cannot tell which edge the process waits for (IEEE 1800-2023
-// 9.4.2, 12.4): it would also wake on the other one. The design has no static
-// fanout then.
-// CHECK-NOT: @__talos_aot_static_fanout_v1
-// CHECK: llvm.func {{.*}}@either
+// Both arms of `either` resume at ^body. The continuation alone cannot
+// identify the selected edge (IEEE 1800-2023 9.4.2, 12.4). The process
+// subscribes to that edge at runtime. Only the counter has a fanout row.
+// CHECK-DAG: @__talos_aot_static_fanout_v1{{.*}} : !llvm.array<1 x
+// CHECK-DAG: llvm.func {{.*}}@either
+// CHECK-DAG: llvm.func @__talos_eval_dispatch_v1
 
-module attributes {llvm.data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", native.closed_executable, native.optimization_level = 2 : i32, schedule.native_scheduler = 0 : i32} {
+module attributes {llvm.data_layout = "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128", native.closed_executable, native.optimization_level = 2 : i32, schedule.native_scheduler = 3 : i32} {
   simulation.design @shared_continuation {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i1 design

@@ -34,5 +34,6 @@ module native_nba_ordered_cross_root;
   always @(posedge (a & ~b)) edges = edges + 1;
 endmodule
 
+// Auto keeps the rising-edge writer in this small graph.
 // TIER: native eligibility: eligible=1 {{.*}} cost_effective=1
 // CHECK: a=1 b=1 edges=0

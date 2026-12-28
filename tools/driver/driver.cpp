@@ -1679,7 +1679,9 @@ static int executeCompilation(const InputArgList &args,
     talos::schedule::NativeSchedulerMode pipelineScheduler =
         *talos::schedule::symbolizeNativeSchedulerMode(nativeScheduler);
     if (pipelineScheduler == talos::schedule::NativeSchedulerMode::Auto) {
-      if (!args.hasArg(OPT_execution_tier_EQ))
+      // Selecting native execution explicitly still leaves the scheduler
+      // on Auto. Plan the same actor slots here and in backend admission.
+      if (executionTier != "bytecode")
         ::talos::schedule::set<
             ::talos::schedule::Field::NativeSchedulerAutoRequested>(
             (*module), UnitAttr::get(&context));

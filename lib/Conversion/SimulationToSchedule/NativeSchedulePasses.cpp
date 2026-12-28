@@ -1958,65 +1958,21 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       }
     });
     metadataDesign.walk([&](sim::SimSuspendDelayOp delay) {
-      auto constant = analysis::getConstantDelayBound(delay.getDelay());
-      if (!constant || !*constant) {
-        auto actor = delay->getParentOfType<sim::SimFuncOp>();
-        bool activeHandoff =
-            constant && delay.getResumeRegion() == sim::EventRegion::Active &&
-            (schedule::has<schedule::Field::ActivePreemptionAfter>(delay) ||
-             schedule::has<schedule::Field::ActivePreemptionRuns>(delay));
-        // A ranked Active continuation returns to the runtime at its exact
-        // checkpoint, or is another generated eval owner of the same actor
-        // (EvalHandoffBodies). Its zero duration never enters Inactive.
-        bool ranked =
-            activeHandoff &&
-            (aotEligibility.getRuntimeCheckpointActors().contains(actor) ||
-             schedule::has<schedule::Field::EvalHandoffBodies>(actor));
-        // A zero wait for this time step's clocking block event resumes
-        // after the Observed region, so no Inactive region intervenes
-        // (1800-2023 14.10, 14.11). The runtime owns it (hasRuntimeRegionWait).
-        bool lateResume = constant && !analysis::resumesInEvalRegion(delay);
-        // An initial's only suspension, reached once, sets its deadline
-        // during startup. A zero delay settles in the bootstrap drain,
-        // before the clock loop takes ownership. A positive delay is an
-        // ordinary runtime deadline. Keep the exclusive loop when no
-        // signal waiter needs the runtime (IEEE 1800-2023 4.4.2.3, 9.2.1,
-        // 9.4.1, lrm-2023.txt:3524-3530, 14011-14013, 14730-14736).
-        bool initial = actor.getEntryKind() == sim::EntryKind::Initial;
-        bool once =
-            initial && !constant &&
-            classifyInitialBootstrapWait(delay) == InitialBootstrap::Once;
-        auto frame = analyses.find(actor);
-        bool startupDelay = once &&
-                            aotEligibility.getActorSlots().contains(actor) &&
-                            frame != analyses.end() &&
-                            frame->second->getSuspensions().size() == 1;
-        hasStartupDelay |= startupDelay;
-        // Fork children, tasks and one-shot stimulus suspend on their
-        // runtime frame. The shared calendar keeps a positive deadline in
-        // the delay heap and drains a zero delay in Inactive before the NBA
-        // barrier (IEEE 1800-2023 4.4.2.3-4, 4.5, 9.3.2, 9.4.1).
-        bool runtimeFrameDelay =
-            (actor.getEntryKind() == sim::EntryKind::Fork ||
-             actor.getEntryKind() == sim::EntryKind::Task ||
-             (once && !startupDelay) ||
-             (initial && constant &&
-              schedule::has<schedule::Field::ForceGenericNBA>(module))) &&
-            actor.getHomeRegion() == sim::EventRegion::Active &&
-            !schedule::has<schedule::Field::EvalBody>(actor) &&
-            (!delay.getResumeRegion() ||
-             delay.getResumeRegion() == sim::EventRegion::Inactive);
-        staticFanoutPlan.runtimeFrameDelays |= runtimeFrameDelay && !constant;
-        hasInactiveDelay |=
-            !ranked && !runtimeFrameDelay && !lateResume && !startupDelay;
+      auto role = analysis::classifyDelay(delay, aotEligibility);
+      if (role.mayBeZero) {
+        hasStartupDelay |= role.startup;
+        staticFanoutPlan.computedFrameDelay |=
+            role.runtimeFrame && !role.constant;
+        hasInactiveDelay |= role.unshared;
         if (hasInactiveDelay && !unsharedDelay)
           unsharedDelay = delay;
         if (detailedTiming && explainedDelays++ < 3)
           llvm::errs() << "talos eval runtime-calendar delay: actor="
                        << delay->getParentOfType<sim::SimFuncOp>().getSymName()
                        << " kind="
-                       << (activeHandoff ? "active-handoff"
-                                         : (constant ? "zero" : "nonconstant"))
+                       << (role.activeHandoff ? "active-handoff"
+                           : role.constant    ? "zero"
+                                              : "nonconstant")
                        << " source=" << delay.getLoc() << '\n';
       }
     });
@@ -2075,12 +2031,17 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       for (const UnsharedCause &cause : unsharedCauses)
         sim::reportProcessFallback(module, "clock-loop-unshared", cause.reason,
                                    cause.process, cause.location, {});
-    bool runtimeCalendar = canShare && staticEvalIsland && !hasStartupDelay;
+    // A split waiter needs the shared calendar even when its only events
+    // are data changes after the clock edge (IEEE 1800-2023 4.5, 9.4.2).
+    bool split = aotEligibility.splitsWaiters();
+    bool runtimeCalendar =
+        canShare && staticEvalIsland && (split || !hasStartupDelay);
     // A computed deadline alone makes the design a partial island. The
     // exclusive loop hands back a deadline at or before the next edge
     // (IEEE 1800-2023 4.5, 9.4.1). Keep sharing for independent reasons
     // and whenever a generated transition could reach the runtime (9.4.2).
-    if (canShare && staticEvalIsland && staticFanoutPlan.runtimeFrameDelays)
+    if (canShare && staticEvalIsland && !split &&
+        staticFanoutPlan.computedFrameDelay)
       runtimeCalendar =
           periodicClocks.empty() || callableExports ||
           !rankedActiveActors.empty() ||

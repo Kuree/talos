@@ -146,11 +146,7 @@ SmallVector<bool> proveSingleWrites(
   return single;
 }
 
-struct Writer {
-  Operation *owner;
-  uint64_t low, width;
-  bool sameSlot = false;
-};
+using Writer = ClockWriter;
 struct Transfer {
   ClockBit source, target;
   Operation *owner;
@@ -240,7 +236,7 @@ std::optional<uint8_t> constantBit(Value value) {
 
 ClockInferenceAnalysis::ClockInferenceAnalysis(
     ModuleOp module, const NativeStateLayoutAnalysis &layout,
-    ArrayRef<PeriodicClockSeed> seeds)
+    ArrayRef<PeriodicClockSeed> seeds, ClockWriterIndex *writerIndex)
     : layout(layout) {
   SmallVector<Transfer> transfers;
   DenseMap<uint32_t, SmallVector<Writer>> writers;
@@ -406,12 +402,12 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
         auto p = provenance.find(reference);
         return p == provenance.end() ? std::nullopt : getBit(p->second);
       };
-      auto recordWriter = [&](Value reference, bool sameSlot = false) {
+      auto recordWriter = [&](Value reference, Operation *update = nullptr) {
         if (initializer)
           return;
         if (auto r = range(reference)) {
           if (const auto *bound = boundAt(boundsByOffset, r->low)) {
-            r->sameSlot = sameSlot;
+            r->update = update;
             writers[bound->handleID].push_back(*r);
           }
           return;
@@ -501,7 +497,8 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
             sameSlot = !nba.getClockingOutputAttr() &&
                        (!delay || (time && !time.getValue()));
           }
-          recordWriter(destination, sameSlot);
+          recordWriter(destination,
+                       sameSlot || isa<sim::SimDriverDriveOp>(op) ? op : nullptr);
           auto [copied, complement] = stripClockTransfer(value);
           auto load = copied ? copied.getDefiningOp<sim::SimRefLoadOp>()
                              : sim::SimRefLoadOp{};
@@ -637,7 +634,9 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
   // update can outlive the procedure (3534-3538).
   auto startupStore = [](const Writer &writer) {
     auto actor = dyn_cast<sim::SimFuncOp>(writer.owner);
-    return writer.sameSlot && actor &&
+    return isa_and_nonnull<sim::SimRefStoreOp, sim::SimNBAEnqueueOp>(
+               writer.update) &&
+           actor &&
            actor.getEntryKind() == sim::EntryKind::Initial &&
            hasFiniteControlFlow(actor.getBody());
   };
@@ -730,6 +729,13 @@ ClockInferenceAnalysis::ClockInferenceAnalysis(
         fact = {ClockFact::Kind::Unknown};
       join(transfer.target, fact);
     }
+  }
+  if (writerIndex) {
+    for (auto &[handle, ranges] : exportWriters)
+      for (auto [low, width] : ranges)
+        writers[handle].push_back({nullptr, low, width});
+    writerIndex->byHandle = std::move(writers);
+    writerIndex->unknownWriter = unknownWriter;
   }
 }
 

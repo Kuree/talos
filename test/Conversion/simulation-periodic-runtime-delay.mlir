@@ -7,15 +7,16 @@
 // evaluates to zero (IEEE 1800-2023 4.4.2.3, 9.3.2, 9.4.1). A schema for
 // procedural sampling alone adds no event (19.8). In both cases the loop
 // shares slots with the parent, which the flop's NBA can wake (9.4.2),
-// and hands coincident edges to the scheduler.
+// including coincident edges. Only strictly earlier edges can run quietly.
+// The generated reader keeps its bytecode fallback (4.5, 4.7).
 // CHECK-LABEL: module attributes
 // CHECK-SAME: schedule.eval.runtime_calendar
-// CHECK: llvm.mlir.addressof @flop.__talos_table_body
+// CHECK: llvm.mlir.addressof @flop.__talos_bytecode_entry
+// CHECK-NOT: @flop.__talos_table_body
 // CHECK: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // CHECK: llvm.call @talos_rt_v1_scheduler_drain_periodic_aot
-// CHECK: llvm.icmp "eq" %[[D:[0-9]+]], %[[EDGE:[0-9]+]] : i64
-// CHECK-NEXT: llvm.mlir.constant(21 : i32)
-// CHECK: llvm.icmp "ule" %[[D]], %[[EDGE]] : i64
+// CHECK: llvm.icmp "ult" %[[D:[0-9]+]], %{{[0-9]+}} : i64
+// CHECK: llvm.icmp "ult" %{{[0-9]+}}, %[[D]] : i64
 
 // The closure has one immediate NBA and no runtime effects. The same
 // dispatcher runs both modes, including the canonical commit for q. The

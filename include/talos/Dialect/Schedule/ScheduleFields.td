@@ -324,6 +324,11 @@ def NativeSchedulerAutoRequested : ScheduleField<"NativeSchedulerAutoRequested",
 // AOT admission, and lowering does not try the eval form.
 def NativeSchedulerEvalDeclined : ScheduleField<"NativeSchedulerEvalDeclined", "schedule.native_scheduler.eval_declined",
     "::mlir::UnitAttr">;
+// On the design: its static superstep leaves to the runtime the repeating
+// procedures that wait in more than one place (NativeAOTAnalysis::choose).
+// Every later stage follows it.
+def RuntimeWaiters : ScheduleField<"RuntimeWaiters", "schedule.runtime_waiters",
+    "::mlir::UnitAttr">;
 def NbaMergeExempt : ScheduleField<"NbaMergeExempt", "schedule.nba.merge_exempt",
     "::mlir::DenseI64ArrayAttr">;
 def NbaChangeWatched : ScheduleField<"NbaChangeWatched", "schedule.nba.change_watched",

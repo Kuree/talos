@@ -7,6 +7,7 @@
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PeriodicClock.h"
+#include "talos/Dialect/Schedule/EvalRoles.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
@@ -14,6 +15,8 @@
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Analysis/TaskActivationAnalysis.h"
+#include "talos/Analysis/WaiterLoadAnalysis.h"
+#include "talos/Dialect/Coverage/CoverageDialect.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -27,6 +30,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/Support/MathExtras.h"
 
 #include <algorithm>
 #include <functional>
@@ -1000,12 +1004,214 @@ bool resumesInEvalRegion(Operation *wait) {
          region.getValue() == sim::EventRegion::Inactive;
 }
 
+// An eval body starts at one event control. A second suspension or a
+// resumable exit from a named block needs the process frame (IEEE 1800-2023
+// 9.2.2, 9.4.2, 9.6.2). A delay alone has no signal fanout to own.
+static bool needsRuntimeContinuation(sim::SimFuncOp function,
+                                     const DenseSet<Block *> &uncertified) {
+  using Kind = sim::EntryKind;
+  auto kind = function.getEntryKind();
+  if ((kind != Kind::Always && kind != Kind::AlwaysFF &&
+       kind != Kind::AlwaysComb && kind != Kind::AlwaysLatch) ||
+      function.getHomeRegion() != sim::EventRegion::Active)
+    return false;
+  unsigned continuations = 0;
+  bool signalWait = false;
+  for (Block &block : function.getBody()) {
+    // An uncertified fragment gives the entire actor a checkpoint.
+    if (uncertified.contains(&block))
+      return false;
+    Operation *op = block.getTerminator();
+    if (!sim::isSuspensionOp(op))
+      continue;
+    // A later region already gives the runtime every continuation of this
+    // process (hasRuntimeRegionWait).
+    if (!resumesInEvalRegion(op))
+      return false;
+    ++continuations;
+    signalWait |= isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+                      sim::SimSuspendAnyOp>(op);
+  }
+  return signalWait && continuations > 1;
+}
+
 bool mayBecomeEvalPlan(ModuleOp module) {
   auto scheduler = schedule::get<schedule::Field::NativeScheduler>(module);
   return scheduler &&
          (scheduler.getValue() == schedule::NativeSchedulerMode::Eval ||
           scheduler.getValue() == schedule::NativeSchedulerMode::Auto) &&
          !schedule::has<schedule::Field::NativeSchedulerEvalDeclined>(module);
+}
+
+DelayRole classifyDelay(sim::SimSuspendDelayOp delay,
+                        const NativeAOTAnalysis &plan) {
+  DelayRole role;
+  auto bound = getConstantDelayBound(delay.getDelay());
+  if (bound && *bound)
+    return role;
+  role.mayBeZero = true;
+  role.constant = bound.has_value();
+  auto actor = delay->getParentOfType<sim::SimFuncOp>();
+  role.activeHandoff =
+      role.constant && delay.getResumeRegion() == sim::EventRegion::Active &&
+      (schedule::has<schedule::Field::ActivePreemptionAfter>(delay) ||
+       schedule::has<schedule::Field::ActivePreemptionRuns>(delay));
+  // A ranked Active continuation returns to the runtime at its exact
+  // checkpoint, or is another generated eval owner of the same actor
+  // (EvalHandoffBodies). Its zero duration never enters Inactive.
+  bool ranked = role.activeHandoff &&
+                (plan.getRuntimeCheckpointActors().contains(actor) ||
+                 schedule::has<schedule::Field::EvalHandoffBodies>(actor));
+  // A zero wait for this time step's clocking block event resumes
+  // after the Observed region, so no Inactive region intervenes
+  // (1800-2023 14.10, 14.11). The runtime owns it (hasRuntimeRegionWait).
+  bool lateResume = role.constant && !resumesInEvalRegion(delay);
+  // An initial's only suspension, reached once, sets its deadline
+  // during startup. A zero delay settles in the bootstrap drain,
+  // before the clock loop takes ownership. A positive delay is an
+  // ordinary runtime deadline (IEEE 1800-2023 4.4.2.3, 9.2.1, 9.4.1).
+  bool slotted = plan.getActorSlots().contains(actor);
+  bool initial = actor.getEntryKind() == sim::EntryKind::Initial;
+  bool once = initial && !role.constant &&
+              classifyInitialBootstrapWait(delay) == InitialBootstrap::Once;
+  role.startup = once && slotted &&
+                 llvm::count_if(actor.getBody(), [](Block &block) {
+                   return sim::isSuspensionOp(block.getTerminator());
+                 }) == 1;
+  // Fork children, tasks, always procedures without a slot and one-shot
+  // stimulus suspend on their runtime frame. The shared calendar puts
+  // positive delays on the heap and drains #0 in Inactive before the NBA
+  // barrier (IEEE 1800-2023 4.4.2.3-4, 4.5, 9.3.2, 9.4.1).
+  auto module = actor->getParentOfType<ModuleOp>();
+  role.runtimeFrame =
+      (actor.getEntryKind() == sim::EntryKind::Fork ||
+       actor.getEntryKind() == sim::EntryKind::Task ||
+       (actor.getEntryKind() == sim::EntryKind::Always && !slotted) ||
+       (once && !role.startup) ||
+       (initial && role.constant &&
+        schedule::has<schedule::Field::ForceGenericNBA>(module))) &&
+      actor.getHomeRegion() == sim::EventRegion::Active &&
+      !schedule::has<schedule::Field::EvalBody>(actor) &&
+      (!delay.getResumeRegion() ||
+       delay.getResumeRegion() == sim::EventRegion::Inactive);
+  role.unshared =
+      !ranked && !role.runtimeFrame && !lateResume && !role.startup;
+  return role;
+}
+
+// A separate evaluator has a fixed cost even for a single flop.
+static constexpr uint64_t minimumIslandCost = 1024;
+
+// A split also pays for the shared calendar and the runtime subscriptions.
+// Require enough generated work to save at least 8000 instructions per
+// period, even with only a single light waiter (see hasLightWaiters).
+static constexpr uint64_t minimumSplitCost = 4096;
+
+static bool hasSplitCost(schedule::ComputeGraphAttr graph) {
+  uint64_t cost = 0;
+  if (graph)
+    for (Attribute node : graph.getNodes())
+      if (auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
+          fragment && fragment.getTier() == schedule::ComputeTierKind::Native)
+        cost += std::max<uint64_t>(fragment.getCost(), 1);
+  return cost >= minimumSplitCost;
+}
+
+// A plan with repeating processes on the runtime pays only if the generated
+// closure shares its time slots with them. An exclusive clock loop starts
+// when the runtime waits for nothing that generated code writes, which such a
+// process does on every pass, and the generic scheduler runs the whole design
+// (IEEE 1800-2023 4.5, 9.4.2). Every fact that native planning needs to share
+// the calendar has to hold in the two functions below; it decides the same
+// from the physical plan. The first has the facts that no plan changes.
+static bool mayShareCalendar(ModuleOp module, sim::SimDesignOp design,
+                             ArrayRef<sim::SimFuncOp> functions) {
+  if (cov::has<cov::Metrics>(module))
+    return false;
+  // Where VPI can write, a generated body may have to ask the runtime before
+  // an access or pass its nonblocking assignments to it (10.6.2, 38.34). Only
+  // the lowering finds out, and a plan of such bodies is worse than none.
+  if (design.getComputeGraphAttr().getVpi() == schedule::ComputeVPIMode::Full)
+    return false;
+  return llvm::none_of(functions, [](sim::SimFuncOp function) {
+    // A foreign caller can enter through an export at any point (35.5.3).
+    if (dpi::has<dpi::Export>(function))
+      return true;
+    // Only the predicate of a disable iff has its complete read set on the
+    // transition bridge (16.12).
+    if (function.getEntryKind() == sim::EntryKind::Observer &&
+        !schedule::has<schedule::Field::ConcurrentCancelObserver>(function))
+      return true;
+    return function
+        .walk([](Operation *op) {
+          return isa<sim::SimCovergroupClockEventRegisterOp,
+                     sim::SimCovergroupBlockEventRegisterOp>(op)
+                     ? WalkResult::interrupt()
+                     : WalkResult::advance();
+        })
+        .wasInterrupted();
+  });
+}
+
+static bool canShareCalendar(sim::SimDesignOp design,
+                             ArrayRef<sim::SimFuncOp> functions,
+                             const NativeAOTAnalysis &plan) {
+  schedule::ComputeGraphAttr graph = design.getComputeGraphAttr();
+  llvm::StringMap<sim::SimFuncOp> actors;
+  for (sim::SimFuncOp function : functions)
+    actors.try_emplace(function.getSymName(), function);
+  ComputeGraphBlockIndex blocks;
+  for (Attribute node : graph.getNodes()) {
+    auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
+    if (!fragment)
+      continue;
+    auto actor = actors.lookup(fragment.getFunction().getValue());
+    if (!actor)
+      return false;
+    bool slotted = plan.getActorSlots().contains(actor);
+    bool runtimeFanout = plan.getRuntimeOwnedFanoutActors().contains(actor);
+    bool watches = false;
+    for (auto effect :
+         fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
+      if (effect.getEffect() != schedule::ComputeEffectKind::Watch)
+        continue;
+      watches = true;
+      if (!slotted && isRuntimeWakeup(effect))
+        continue;
+      if (!isExactWatch(effect))
+        return false;
+    }
+    if (!watches || runtimeFanout)
+      continue;
+    // A generated owner needs one of the waits with a fanout row. The runtime
+    // also tests the condition of an edge and counts repeated events.
+    Block *block = blocks.lookup(actor, fragment.getBlock());
+    Operation *wait = block ? block->getTerminator() : nullptr;
+    auto clocks = dyn_cast_or_null<sim::SimSuspendClockSetOp>(wait);
+    if (!isa_and_nonnull<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+                         sim::SimSuspendAnyOp>(wait) &&
+        (slotted || !(isa_and_nonnull<sim::SimSuspendEdgeIffOp,
+                                      sim::SimSuspendEventOp>(wait) ||
+                      (clocks && clocks.getRepeatEvent()))))
+      return false;
+  }
+  return llvm::none_of(functions, [&](sim::SimFuncOp function) {
+    bool slotted = plan.getActorSlots().contains(function);
+    return function
+        .walk([&](Operation *op) {
+          auto delay = dyn_cast<sim::SimSuspendDelayOp>(op);
+          // Generated fanout covers no process that computes with reals.
+          bool real =
+              slotted && (llvm::any_of(op->getOperandTypes(),
+                                       llvm::IsaPred<FloatType>) ||
+                          llvm::any_of(op->getResultTypes(),
+                                       llvm::IsaPred<FloatType>));
+          return real || (delay && classifyDelay(delay, plan).unshared)
+                     ? WalkResult::interrupt()
+                     : WalkResult::advance();
+        })
+        .wasInterrupted();
+  });
 }
 
 bool isRuntimeClockCoordinator(sim::SimFuncOp function) {
@@ -1023,16 +1229,128 @@ bool isRuntimeClockCoordinator(sim::SimFuncOp function) {
   return clockWaits == 1;
 }
 
+bool NativeAOTAnalysis::hasLightWaiters(sim::SimDesignOp design) const {
+  if (!periodicClockCandidate || nativeGraphCost < minimumSplitCost)
+    return false;
+
+  // Retired instructions per slowest period. With one sampler the loop
+  // saved about 6000 at 80 registers and 38000 at 2000. Allow 6000 for
+  // scheduler dispatch and half an instruction per native graph cost unit
+  // (the bank grew from 2100 to 52000 units). Count only admitted work.
+  uint64_t saving = 6000 + nativeGraphCost / 2;
+  // Every split process needs at least one resume. Avoid the clock and
+  // writer analysis altogether for a large population of waiters.
+  constexpr uint64_t safetyFactor = 4;
+  constexpr uint64_t resumeCost = 500;
+  if (runtimeWaiters.size() > saving / (safetyFactor * resumeCost))
+    return false;
+
+  WaiterLoadAnalysis loads(design);
+  WaiterLoad total;
+  for (Operation *actor : runtimeWaiters) {
+    auto load = loads.compute(cast<sim::SimFuncOp>(actor));
+    if (!load)
+      return false;
+    total.add(*load);
+  }
+
+  // Going from one to five delayed samples on an edge used up about
+  // 3000 of the saving: 500 per resume plus the queue cost of a word.
+  uint64_t cost =
+      llvm::SaturatingMultiplyAdd(total.wakeups, resumeCost, total.queueCost);
+  // A list of 64-bit variables changing together costs about 2000
+  // instructions per published update, even with only one wakeup.
+  cost = llvm::SaturatingMultiplyAdd(total.variablePublications, uint64_t{2000},
+                                     cost);
+  // Publishing a watched net can send its driver through a checkpoint.
+  // A clock copy toggling twice per period lost about 10000 instructions
+  // relative to waiting on the clock directly. Each driver pays to
+  // publish even when several changes end just one wait.
+  cost =
+      llvm::SaturatingMultiplyAdd(total.netPublications, uint64_t{5000}, cost);
+  // Settling and rearming can cause more than one wake-up in a wave.
+  // Keep the unsplit plan unless the saving covers four times the estimate.
+  return saving > llvm::SaturatingMultiply(cost, safetyFactor);
+}
+
+static bool isExplicitEval(ModuleOp module) {
+  return schedule::get<schedule::Field::NativeScheduler>(module).getValue() ==
+             schedule::NativeSchedulerMode::Eval &&
+         !schedule::has<schedule::Field::NativeSchedulerAutoRequested>(module);
+}
+
 NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
-  NativeAOTAnalysis result;
-  // A process counting the occurrences of a repeat event control (IEEE
-  // 1800-2023 9.4.5) waits on exact occurrence cohorts like a coordinator.
-  llvm::SmallDenseSet<Operation *> repeatEventCounters;
-  module.walk([&](sim::SimSuspendClockSetOp clocks) {
-    if (clocks.getRepeatEvent())
-      if (auto function = clocks->getParentOfType<sim::SimFuncOp>())
-        repeatEventCounters.insert(function);
+  // Explicit eval has no other executor for a process with several waits.
+  bool split = false;
+  if (mayBecomeEvalPlan(module))
+    split = isExplicitEval(module) ||
+            llvm::any_of(module.getOps<sim::SimDesignOp>(), [](auto design) {
+              return schedule::has<schedule::Field::RuntimeWaiters>(design);
+            });
+  return compute(module, split);
+}
+
+// Whether a plan can leave a process to the runtime for its waits alone: the
+// tests of compute() that need no other analysis.
+static bool mayNeedRuntimeWaiter(sim::SimFuncOp function) {
+  if (needsRuntimeContinuation(function, /*uncertified=*/{}))
+    return true;
+  return function.getEntryKind() != sim::EntryKind::Initial &&
+         function
+             .walk([](sim::SimSuspendClockSetOp clocks) {
+               return clocks.getRepeatEvent() ? WalkResult::interrupt()
+                                              : WalkResult::advance();
+             })
+             .wasInterrupted();
+}
+
+std::optional<NativeAOTAnalysis>
+NativeAOTAnalysis::chooseSplit(ModuleOp module) {
+  SmallVector<sim::SimFuncOp> functions;
+  sim::SimDesignOp design;
+  walkOutsideFunctionBodies(module, [&](Operation *operation) {
+    if (auto function = dyn_cast<sim::SimFuncOp>(operation))
+      functions.push_back(function);
+    else if (auto candidate = dyn_cast<sim::SimDesignOp>(operation))
+      design = candidate;
   });
+  if (!design || !hasSplitCost(design.getComputeGraphAttr()) ||
+      llvm::none_of(functions, mayNeedRuntimeWaiter) ||
+      !mayShareCalendar(module, design, functions))
+    return std::nullopt;
+  NativeAOTAnalysis plan = compute(module, /*splitWaiters=*/true);
+  // Even without clocked kernels the alternative may already be a partial
+  // schedule. Keep it whenever a waiter's rate cannot be bounded.
+  if (!plan.splitsWaiters() || !plan.isAOTCostEffective() ||
+      !canShareCalendar(design, functions, plan) ||
+      !plan.hasLightWaiters(design))
+    return std::nullopt;
+  return plan;
+}
+
+NativeAOTAnalysis NativeAOTAnalysis::choose(ModuleOp module) {
+  bool mayBeEval = mayBecomeEvalPlan(module);
+  bool explicitEval = mayBeEval && isExplicitEval(module);
+  if (mayBeEval && !explicitEval)
+    if (auto split = chooseSplit(module))
+      return std::move(*split);
+  return compute(module, /*splitWaiters=*/explicitEval);
+}
+
+bool NativeAOTAnalysis::choosesCostEffectivePlan(ModuleOp module) {
+  bool mayBeEval = mayBecomeEvalPlan(module);
+  bool explicitEval = mayBeEval && isExplicitEval(module);
+  NativeAOTAnalysis whole = compute(module, /*splitWaiters=*/explicitEval);
+  // choose() replaces a plan only by another cost-effective one.
+  return whole.isAOTCostEffective() ||
+         (mayBeEval && !explicitEval && chooseSplit(module));
+}
+
+NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
+                                             bool splitWaiters) {
+  NativeAOTAnalysis result;
+  bool evalSchedulerRequested = mayBecomeEvalPlan(module);
+  llvm::SmallDenseSet<Operation *> repeatEventCounters;
   auto isRuntimeClockActor = [&](sim::SimFuncOp function) {
     return isRuntimeClockCoordinator(function) ||
            (function && repeatEventCounters.contains(function));
@@ -1246,6 +1564,18 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   if (graph.getWorkers() != 1)
     rejectPlan("AOT scheduling requires one worker");
   ArrayAttr nodes = graph.getNodes();
+  // The AOT scheduler treats a repeat event counter as a clock coordinator.
+  // When splitting waiters, eval can publish its primaries to the runtime
+  // (9.4.5). Spawning a counter for an NBA needs a checkpoint (10.4.2).
+  module.walk([&](sim::SimSuspendClockSetOp clocks) {
+    auto function = clocks->getParentOfType<sim::SimFuncOp>();
+    if (!function || !clocks.getRepeatEvent())
+      return;
+    if (!splitWaiters || function.getEntryKind() == sim::EntryKind::Initial)
+      repeatEventCounters.insert(function);
+    else
+      result.runtimeWaiters.insert(function);
+  });
   // Fragments ending in a latch whose termination the bounded-loop marker
   // proved (IEEE 1800-2023 12.7.1). Their process-order edge is the loop
   // backedge.
@@ -1741,7 +2071,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
                    sim::SimDPICallOp, sim::SimCallOp, sim::SimTaskCallOp,
                    sim::SimClassDirectCallOp, sim::SimProcessCurrentOp,
                    sim::SimProcessStatusOp, sim::SimSuspendAwaitOp,
-                   sim::SimStorageDeclOp, sim::SimPassSwitchDeclOp>(operation);
+                   sim::SimStorageDeclOp, sim::SimPassSwitchDeclOp,
+                   sim::SimDisplayOp, sim::SimFinishOp>(operation);
       });
   DenseMap<StringRef, unsigned> rootSpawnCounts;
   DenseMap<StringRef, unsigned> totalSpawnCounts;
@@ -1888,7 +2219,6 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // with auto_requested until it selects a backend: a missed owner would
   // disable its eval plan altogether. Without VPI most enables of a task that
   // never suspends are ordinary calls by now (TalosSimInline).
-  bool evalSchedulerRequested = mayBecomeEvalPlan(module);
   TaskActivationAnalysis taskActivations(design, dpiCallMayReenter);
   auto isNonSuspendingTask = [&](sim::SimFuncOp task) {
     return taskActivations.isNonSuspending(
@@ -2095,11 +2425,12 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       requireBytecodeFragment(operation,
                               "managed or automatic NBA destination");
       excludeBytecodeActor(operation);
-    } else if (isa<sim::SimSuspendClockSetOp>(operation)) {
+    } else if (auto clocks = dyn_cast<sim::SimSuspendClockSetOp>(operation)) {
       // Exact occurrence cohorts retain publication-wave state in the generic
       // scheduler. Keep only the feature coordinator in hybrid bytecode; all
       // ordinary assertion and procedural actors remain statically eligible.
-      if (!isRuntimeClockActor(findContainingFunction(operation))) {
+      if (!clocks.getRepeatEvent() &&
+          !isRuntimeClockCoordinator(findContainingFunction(operation))) {
         rejectPlan("clock cohort wait lacks exact coordinator provenance",
                    operation);
       } else {
@@ -2585,6 +2916,28 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
       noteReason(actorReasons[function.getOperation()], internReason(reason));
       onlyConcurrentColdBoundaries = false;
     }
+  // One runtime process arms just the wait it has reached, including on
+  // return to the outer event control (IEEE 1800-2023 9.2.2.1, 9.4.2).
+  // Without a slot, every watch needs the ordinary transition bridge proof
+  // in buildNativeStaticFanoutPlan. A ranked Active handoff already has a
+  // checkpoint or generated bodies for its continuations (4.7).
+  if (splitWaiters)
+    for (sim::SimFuncOp function : functions) {
+      if (bytecodeActors.contains(function) ||
+          dynamicActors.contains(function) ||
+          result.runtimeCheckpointActors.contains(function) ||
+          schedule::has<schedule::Field::EvalHandoffBodies>(function) ||
+          !needsRuntimeContinuation(function, uncertifiedBlocks))
+        continue;
+      constexpr StringLiteral reason =
+          "repeating procedure requires a runtime continuation";
+      result.runtimeWaiters.insert(function);
+      bytecodeActors.insert(function);
+      result.reasons.emplace_back(reason);
+      noteReason(actorReasons[function], internReason(reason));
+      onlyConcurrentColdBoundaries = false;
+    }
+
   // IEEE 1800-2023 9.2.1, 9.4.2: an eval body starts from the one suspension
   // of its process. An initial procedure with more of them has none, and a
   // signal wait of it that is not part of a finite bootstrap prefix has no
@@ -2862,7 +3215,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module) {
   // tiny clockless partial schedule just to reach that same scheduler. Require
   // at least 1024 native cost units and more than three quarters of the graph.
   bool largeClocklessIsland =
-      result.nativeGraphCost >= 1024 &&
+      result.nativeGraphCost >= minimumIslandCost &&
       result.nativeGraphCost >
           result.totalGraphCost - result.totalGraphCost / 4;
   // A cold process may stay with the runtime beside a generated plan.

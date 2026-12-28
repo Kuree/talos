@@ -344,15 +344,15 @@ LogicalResult NativePipelineAnalysis::admitStartedOwners() {
     return true;
   };
 
-  // An exclusive clock loop waits for runtime subscriptions to its writes
-  // to end. A shared loop yields the slot when a delay ties a clock edge.
-  // Either can require the source executor on every edge, so keep its
-  // native body and frame at the same wait (IEEE 1800-2023 4.5, 9.4.1-2).
+  // An exclusive loop waits for runtime subscriptions to its writes to
+  // end, and hands back computed deadlines. The source executor can run
+  // on every edge there. Shared slots keep generated owners throughout,
+  // even when a delay expires on an edge (IEEE 1800-2023 4.5, 9.4.1-2).
   bool keepNativeBody =
       !periodicClocks.empty() &&
-      (staticFanoutPlan.runtimeFrameDelays ||
-       (!staticFanoutPlan.runtimeWatches.empty() &&
-        !schedule::has<schedule::Field::EvalRuntimeCalendar>(module)));
+      !schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
+      (staticFanoutPlan.computedFrameDelay ||
+       !staticFanoutPlan.runtimeWatches.empty());
   // A generated body that was cut at a process checkpoint hands that path to
   // its source process, on any edge. Native code of the process stages its
   // nonblocking assignments where the generated bodies stage theirs. Bytecode

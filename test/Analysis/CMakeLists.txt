@@ -14,6 +14,7 @@ add_mlir_library(TalosAnalysisTestPasses
   LocalUnknownAnalysisTestPass.cpp
   SteadyUnknownAnalysisTestPass.cpp
   NativeAOTAnalysisTestPass.cpp
+  WaiterLoadTestPass.cpp
   NativeMethodEligibilityAnalysisTestPass.cpp
   NativeSizeCensusTestPass.cpp
   NativeStateLayoutAnalysisTestPass.cpp

@@ -15,6 +15,7 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
 #include "talos/Analysis/WaitStabilityAnalysis.h"
+#include "talos/Analysis/WaiterLoadAnalysis.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
@@ -1103,6 +1104,12 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
         function.walk([&](Operation *operation) {
           if (isa<sim::SimSuspendObserveOp>(operation) && postponedMonitor)
             return;
+          // A repeat event control has no condition and resumes in the
+          // caller's region (SimSuspendClockSetOp::verify). The runtime
+          // counts occurrences of the primary watches bound below (9.4.5).
+          if (auto clocks = dyn_cast<sim::SimSuspendClockSetOp>(operation);
+              clocks && clocks.getRepeatEvent())
+            return;
           if (isa<sim::SimSuspendClockSetOp, sim::SimSuspendObserveOp,
                   sim::SimCovergroupClockEventRegisterOp,
                   sim::SimEventSnapshotRegisterOp>(operation)) {
@@ -1173,17 +1180,10 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
       // Every runtime-owned input still requires publication, including
       // inputs of actors with no slot in the generated plan.
       for (schedule::ComputeEffectAttr effect : watches) {
-        // The runtime wakes the process itself where an object changes or a
-        // named event is triggered, which generated code asks it to do, too.
-        if (effect.getResource() == schedule::ComputeResourceKind::Object ||
-            effect.getTrigger() == schedule::ComputeTriggerKind::Event ||
+        if (analysis::isRuntimeWakeup(effect) ||
             watchesAutomaticCell(function, block, effect))
           continue;
-        if (effect.getTarget() != schedule::ComputeTargetKind::Descriptor ||
-            effect.getDynamic() || effect.getDeferred() ||
-            (effect.getResource() != schedule::ComputeResourceKind::Storage &&
-             effect.getResource() != schedule::ComputeResourceKind::Net) ||
-            effect.getWidth() == 0) {
+        if (!analysis::isExactWatch(effect)) {
           disableExactFanout("runtime watch is not statically bound", function,
                              block->getTerminator(), "dynamic-wait");
           continue;

@@ -22,6 +22,7 @@ void registerLocalStorageAnalysisTestPass();
 void registerLocalUnknownAnalysisTestPass();
 void registerSteadyUnknownAnalysisTestPass();
 void registerNativeAOTAnalysisTestPass();
+void registerWaiterLoadTestPass();
 void registerNativeSizeCensusTestPass();
 void registerNativeStateLayoutAnalysisTestPass();
 void registerRandomProgramTestPass();

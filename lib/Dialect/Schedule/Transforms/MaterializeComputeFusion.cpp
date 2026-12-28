@@ -277,7 +277,7 @@ bool useEvalBodyFusion(sim::SimDesignOp design) {
   // representations must restrict that work to designs already certified as
   // fully closed and cost-effective, so dynamic/UVM-heavy models do not pay
   // the code-size and cloning cost of an unusable evaluator.
-  return analysis::NativeAOTAnalysis::compute(module).isAOTCostEffective();
+  return analysis::NativeAOTAnalysis::choosesCostEffectivePlan(module);
 }
 
 bool isPrimitiveContinuousFusion(SymbolTable &symbols,

@@ -1,28 +1,28 @@
 // RUN: talos -emit-slang %s | talos-opt --test-talos-native-backend='scheduler=auto timing=true fallback-report=true' -o %t.mlir 2> %t.trace
 // RUN: FileCheck %s --check-prefix=TRACE < %t.trace
-// RUN: FileCheck %s --check-prefix=FALLBACK < %t.trace
 // RUN: FileCheck %s < %t.mlir
+// RUN: talos -emit-slang -GW=128 %s | talos-opt --test-talos-native-backend='scheduler=auto timing=true fallback-report=true' -o /dev/null 2> %t.small
+// RUN: FileCheck %s --check-prefix=SMALL < %t.small
 
-// A concurrent assertion is an Observed-region process that forks its failure
-// report (IEEE 1800-2023 16.14.1), so eval owns this design only in part. The
-// always that waits on two different edges gets no eval body, which starts
-// from one wait, and no runtime checkpoint either, so both of its waits are
-// fanout owners without a direct body. That forces fallback: Auto keeps the
-// generic scheduler.
-// TRACE: partial eval disabled: fanout owner without a direct body
-// FALLBACK: talos fallback: {"detail":"continuation={{[0-9]+}}","kind":"eval-disabled","loc":"{{.*}}","owner":"{{unit_[0-9]+}}","reason":"fanout-owner-without-direct-body"}
-// FALLBACK: talos fallback: {"detail":"continuation={{[0-9]+}}","kind":"eval-disabled","loc":"{{.*}}","owner":"{{unit_[0-9]+}}","reason":"fanout-owner-without-direct-body"}
-// FALLBACK: talos fallback: {"detail":"bytecode-fanout-owner","kind":"aot-disabled","loc":"{{.*}}","reason":"partial-auto-fallback"}
-// FALLBACK-NOT: talos fallback:
-// TRACE-NOT: partial eval ownership failed
-// CHECK-NOT: __talos_eval_dispatch_v1
+// The assertion already requires a partial plan. The always procedure
+// alternates between its two event controls (IEEE 1800-2023 9.2.2.1,
+// 9.4.2). Neither has an independent generated activation. A small
+// bank cannot pay for the split, so Auto falls back to the runtime.
+// SMALL: partial eval disabled: fanout owner without a direct body
+// SMALL: talos fallback: {{.*}}"reason":"partial-auto-fallback"
+// TRACE: withheld actor: {{.*}}reason=repeating procedure requires a runtime continuation
+// TRACE-NOT: partial eval disabled
+// TRACE: talos eval executor inventory: tier1={{[1-9][0-9]*}}
+// CHECK: llvm.func @__talos_eval_dispatch_v1
 
-module partial_no_direct_body;
+module partial_no_direct_body #(parameter W=384);
   bit clk = 0, f = 1;
   bit [2:0] c = 0;
-  int d;
+  int d, bank[W];
   always #5 clk = ~clk;
   always_ff @(posedge clk) c <= c + 1;
+  for (genvar i = 0; i < W; ++i)
+    always_ff @(posedge clk) bank[i] <= bank[i] + c + i;
   always begin
     @(posedge clk) d <= 1;
     @(negedge clk) d <= 2;

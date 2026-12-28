@@ -1,12 +1,14 @@
 // RUN: talos -O3 --vpi=off %s -o %t
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t 2>&1 | FileCheck %s --check-prefix=CHILD --check-prefix=CHECK
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 TALOS_RT_CHECK_QUIET=1 %t 2>&1 | FileCheck %s
 // RUN: talos -O3 --vpi=off -DCLOCK_FIRST %s -o %t.clock
-// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.clock 2>&1 | FileCheck %s --check-prefix=CLOCK --check-prefix=CHECK
+// RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.clock 2>&1 | FileCheck %s
+// RUN: talos -O3 --native-scheduler=generic --vpi=off %s -o %t.generic
+// RUN: %t.generic | FileCheck %s --check-prefix=CHILD
 
-// The clock and a fork child are both due at 25. Preserve the runtime's
-// Active order in both arrangements, including the process the edge wakes
-// (IEEE 1800-2023 4.5, 4.7, 9.4.1-2). A successful preparation can precede
-// the first delay, so check that the loop drains slots after the tie too.
+// The clock and a fork child are both due at 25. The shared loop takes
+// the clock first in either source order. The generic scheduler can run
+// the child first. Both orders must read cycles before the NBA update
+// (IEEE 1800-2023 4.5, 4.7, 9.4.1-2).
 module top;
   bit clk;
   int cycles, value, delay = 25;
@@ -43,7 +45,9 @@ endmodule
 
 // CHILD: deadline 25 0 2
 // CHILD-NEXT: edge 9
-// CLOCK: edge 0
-// CLOCK-NEXT: deadline 25 1 2
+// CHILD-NEXT: end 80 8 24
+// CHECK: edge 0
+// CHECK-NEXT: deadline 25 1 2
 // CHECK-NEXT: end 80 8 24
-// CHECK: periodic_slot_drains={{1[0-9]}}
+// CHECK: periodic_preparations=1 periodic_clocks_high_water=1
+// CHECK-SAME: periodic_slot_drains={{1[0-9]}}

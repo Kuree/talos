@@ -559,10 +559,9 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
 
     // In a shared calendar only fixed immediate captures are indexed by
     // the dirty summary alone (IEEE 1800-2023 4.6(b), 4.9.4). Keep the
-    // decision bounded to one ingress word and one summary word. The same
-    // timed checkpoint arbitrates ties in both modes (4.5, 9.4.1).
+    // decision bounded to one ingress word and one summary word.
     auto canTryQuietEdges = [&] {
-      if (!sharedPeriodic || !staticFanoutPlan.runtimeFrameDelays ||
+      if (!sharedPeriodic || !staticFanoutPlan.computedFrameDelay ||
           vpi.allowsRead() || !native::has<native::ClosedExecutable>(module) ||
           !staticFanoutPlan.exact || !periodicAliases.empty() ||
           firstDeferredBit < mergedFragments.size() ||
@@ -1098,9 +1097,12 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       runtimeDeadline = LLVM::LoadOp::create(
           builder, location, i64,
           fieldGEP(builder, location, control, controlType, 2), 8);
-    bool arbitrateTies = staticFanoutPlan.runtimeFrameDelays;
-    auto due = sharedPeriodic && !arbitrateTies ? arith::CmpIPredicate::ult
-                                                : arith::CmpIPredicate::ule;
+    // On a tie the shared loop takes all due clock sources first in
+    // Active (IEEE 1800-2023 4.7). The ordinary shared dispatcher drains
+    // runtime work and rechecks generated ingress before the NBA barrier
+    // (4.4.2.2-4, 4.5, 4.6). An exclusive loop has no such cut.
+    auto due = sharedPeriodic ? arith::CmpIPredicate::ult
+                              : arith::CmpIPredicate::ule;
     Value runtimeDue = arith::CmpIOp::create(builder, location, due,
                                              runtimeDeadline, nextTime);
     step->addArgument(i64, location);
@@ -1108,21 +1110,6 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       cf::CondBranchOp::create(builder, location, runtimeDue, runtimeSlot,
                                ValueRange{}, step, ValueRange{nextTime});
       builder.setInsertionPointToStart(runtimeSlot);
-      if (arbitrateTies) {
-        // A delay and a clock source can resume in either order in Active
-        // (IEEE 1800-2023 4.5, 4.7, 9.4.1). Restore the source frames before
-        // entering that slot so the scheduler sees their ordinary ranks.
-        Block *between = new Block;
-        run.getBody().push_back(between);
-        Value tie =
-            arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                  runtimeDeadline, nextTime);
-        Value timed =
-            llvmConstant(builder, location, i32, TALOS_RT_AOT_TIMED_CHECKPOINT);
-        cf::CondBranchOp::create(builder, location, tie, handoff,
-                                 ValueRange{timed}, between, ValueRange{});
-        builder.setInsertionPointToStart(between);
-      }
       LLVM::StoreOp::create(builder, location, runtimeDeadline,
                             preparedTimeAddress, 8);
       cf::BranchOp::create(builder, location, drainSlot);
@@ -1170,12 +1157,22 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       run.getBody().push_back(toggle);
       if (grant) {
         auto *ask = new Block, *decided = new Block;
-        auto *local = new Block, *enterSlot = new Block;
+        auto *before = new Block, *local = new Block, *enterSlot = new Block;
         quietEnd = new Block;
-        for (Block *block : {ask, decided, local, enterSlot, quietEnd})
+        for (Block *block : {before, ask, decided, local, enterSlot, quietEnd})
           run.getBody().push_back(block);
         Type flag = builder.getI1Type();
         quiet = decided->addArgument(flag, location);
+        // A quiet edge bypasses the runtime cut. Even a cached grant
+        // cannot cover a slot with a deadline of its own (4.5).
+        Value no = llvmConstant(builder, location, flag, 0);
+        Value alone = arith::CmpIOp::create(builder, location,
+                                             arith::CmpIPredicate::ult,
+                                             step->getArgument(0),
+                                             runtimeDeadline);
+        cf::CondBranchOp::create(builder, location, alone, before,
+                                 ValueRange{}, decided, ValueRange{no});
+        builder.setInsertionPointToStart(before);
         Value expired =
             LLVM::LoadOp::create(builder, location, flag, stale, 1);
         Value granted =
@@ -1193,7 +1190,6 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         granted = arith::CmpIOp::create(
             builder, location, arith::CmpIPredicate::ne, mode, zero);
         LLVM::StoreOp::create(builder, location, granted, grant, 1);
-        Value no = llvmConstant(builder, location, flag, 0);
         LLVM::StoreOp::create(builder, location, no, stale, 1);
         cf::BranchOp::create(builder, location, decided, ValueRange{granted});
         builder.setInsertionPointToStart(decided);

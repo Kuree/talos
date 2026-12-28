@@ -59,6 +59,7 @@ add_mlir_library(TalosSimulationAnalysis
   ContributionMirrorAnalysis.cpp
   StorageWriteAnalysis.cpp
   WaitStabilityAnalysis.cpp
+  WaiterLoadAnalysis.cpp
 
   DEPENDS
   TalosSimulationOpsIncGen
