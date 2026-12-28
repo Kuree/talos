@@ -621,6 +621,13 @@ SmallVector<ComputeEffect> collectDirectEffects(const FunctionInfo &info,
             appendEffect(info, schedule::ComputeEffectKind::Read, condition,
                          effects);
         })
+        .Case<sim::SimCovergroupBlockEventFireOp>([&](auto) {
+          // Each covergroup with this block event samples its coverpoints
+          // here, before the process goes on (IEEE 1800-2023 19.3, 19.5).
+          // Which of them exist is known only at run time.
+          effects.push_back({schedule::ComputeEffectKind::Read});
+          effects.push_back({schedule::ComputeEffectKind::Write});
+        })
         .Case<sim::SimSuspendObserveOp>([&](auto op) {
           for (Value observerValue : op.getPrimaries()) {
             auto binding =
