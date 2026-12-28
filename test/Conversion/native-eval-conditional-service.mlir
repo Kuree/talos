@@ -24,7 +24,7 @@
 // CHECK-DAG: arith.constant 2 : i8
 
 // LLVM: llvm.call @talos_rt_v1_plusarg_test
-// LLVM-LABEL: llvm.func @guarded.__talos_eval_body_0(
+// LLVM-LABEL: llvm.func @guarded.__talos_eval_body_0.__talos_two_state_0(
 // LLVM-NOT: llvm.call @talos_rt_v1_plusarg_test
 // LLVM-LABEL: llvm.func @__talos_eval_four_state_fallback_v1_
 // LLVM: llvm.call @talos_rt_v1_scheduler_execute_aot_actor

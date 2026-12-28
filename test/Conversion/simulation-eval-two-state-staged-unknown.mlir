@@ -38,6 +38,14 @@
 // CHECK: llvm.mlir.addressof @__talos_eval_step_four_state_fallback_v1
 // CHECK: llvm.load %[[LITERAL_ROOTS]]
 
+// The coordinator keeps the check for a four-state payload on the cold
+// arm. A known payload can still rejoin the fast path there.
+// CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
+// CHECK: llvm.cond_br %{{.*}} weights([1, 1048575]), ^[[RECHECK:bb[0-9]+]], ^[[FAST:bb[0-9]+]]
+// CHECK: ^[[RECHECK]]:
+// CHECK: %[[KNOWN:.*]] = llvm.call @__talos_eval_nba_known_v1(
+// CHECK-NEXT: llvm.cond_br %[[KNOWN]], ^[[FAST]],
+
 !clk = !simulation.ref<i1>
 !l6 = !simulation.logic<6>
 !r6 = !simulation.ref<!simulation.logic<6>>

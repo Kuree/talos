@@ -2,8 +2,6 @@
 
 // The formatter itself selects the checkpoint, even without a display
 // (IEEE 1800-2023 21.3.3). Only the checked copy formats into the GC lane.
-// CHECK-LABEL: llvm.func @guarded.__talos_eval_body_0(
-// CHECK-NOT: llvm.call @talos_rt_v1_{{string_output|scheduler_time|string_scan}}
 // CHECK-LABEL: llvm.func @guarded.__talos_eval_body_0.__talos_two_state_
 // CHECK-NOT: llvm.call @talos_rt_v1_{{string_output|scheduler_time|string_scan}}
 // CHECK-LABEL: llvm.func @guarded.__talos_eval_body_0.__talos_path_known_

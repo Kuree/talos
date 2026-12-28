@@ -1475,6 +1475,9 @@ materializeNativeEvalDispatch(ModuleOp module,
                        segmentStopped};
     return segment;
   };
+  // The execution of each owner in the coordinator's quiet switch. An owner
+  // that the mixed switch has found not revoked runs the same code.
+  llvm::DenseMap<unsigned, Block *> quietExecutions;
   // One owner's activation protocol, entered at the builder's insertion
   // point with its pending bit set; it continues at targets.dispatch.
   auto emitOwnerExecution = [&](unsigned recordIndex,
@@ -1571,15 +1574,30 @@ materializeNativeEvalDispatch(ModuleOp module,
       }
       builder.setInsertionPointToStart(clean);
     }
-    Value ownerBit =
-        llvmConstant(builder, location, i64, uint64_t{1} << (record.bit % 64));
-    Value ownerPending = arith::AndIOp::create(
-        builder, location, ownerBit,
-        loadMaskWord(builder, location, schedule::EvalMask::PromotionPending,
-                     record.bit / 64));
-    Value selectedPromotionPending = arith::CmpIOp::create(
-        builder, location, arith::CmpIPredicate::ne, ownerPending,
-        llvmConstant(builder, location, i64, 0));
+    if (revocable && targets.body == coordinatorTargets.body &&
+        targets.dispatch == coordinatorTargets.dispatch) {
+      if (emitMixed) {
+        cf::BranchOp::create(builder, location,
+                             quietExecutions.lookup(recordIndex));
+        return;
+      }
+      Block *execution = new Block;
+      targets.body->push_back(execution);
+      cf::BranchOp::create(builder, location, execution);
+      builder.setInsertionPointToStart(execution);
+      quietExecutions[recordIndex] = execution;
+    }
+    // A word's mixed function runs only while the runtime has revoked one of
+    // its owners. Its other owners call the executors that the quiet function
+    // inlines, which would otherwise exist twice.
+    auto callExecutor = [&](StringRef name) {
+      auto call = LLVM::CallOp::create(builder, location, TypeRange{i32},
+                                       SymbolRefAttr::get(context, name),
+                                       ValueRange{targets.context});
+      if (emitMixed)
+        call.setNoInline(true);
+      return call.getResult();
+    };
     if (mergedTwoStateExecutors[recordIndex].empty()) {
       LLVM::StoreOp::create(
           builder, location,
@@ -1613,7 +1631,11 @@ materializeNativeEvalDispatch(ModuleOp module,
     if (consumeFirst)
       clearIngressMask(consumed);
     Value executeStatus;
-    if (!mergedTwoStateExecutors[recordIndex].empty()) {
+    if (plan.alwaysKnownOwners.test(recordIndex)) {
+      executeStatus = callExecutor(mergedTwoStateExecutors[recordIndex]);
+      ::talos::schedule::set<::talos::schedule::Field::EvalProvenTwoStateCall>(
+          executeStatus.getDefiningOp(), builder.getUnitAttr());
+    } else if (!mergedTwoStateExecutors[recordIndex].empty()) {
       Block *checkPromotion = new Block;
       Block *executeFourState = new Block;
       Block *executeTwoState = new Block;
@@ -1623,6 +1645,15 @@ materializeNativeEvalDispatch(ModuleOp module,
       targets.body->push_back(executeFourState);
       targets.body->push_back(executeTwoState);
       targets.body->push_back(executeJoin);
+      Value ownerBit = llvmConstant(builder, location, i64,
+                                    uint64_t{1} << (record.bit % 64));
+      Value ownerPending = arith::AndIOp::create(
+          builder, location, ownerBit,
+          loadMaskWord(builder, location, schedule::EvalMask::PromotionPending,
+                       record.bit / 64));
+      Value selectedPromotionPending = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, ownerPending,
+          llvmConstant(builder, location, i64, 0));
       cf::CondBranchOp::create(builder, location, selectedPromotionPending,
                                checkPromotion, ValueRange{}, executeTwoState,
                                ValueRange{});
@@ -1639,21 +1670,11 @@ materializeNativeEvalDispatch(ModuleOp module,
           targets.fourStateFallback, 1);
       if (ownerMayTaintNBA(recordIndex))
         markOwnerNBATaint(recordIndex);
-      Value fourStateStatus =
-          LLVM::CallOp::create(
-              builder, location, TypeRange{i32},
-              SymbolRefAttr::get(context, executors[recordIndex]),
-              ValueRange{targets.context})
-              .getResult();
+      Value fourStateStatus = callExecutor(executors[recordIndex]);
       cf::BranchOp::create(builder, location, executeJoin,
                            ValueRange{fourStateStatus});
       builder.setInsertionPointToStart(executeTwoState);
-      Value twoStateStatus =
-          LLVM::CallOp::create(
-              builder, location, TypeRange{i32},
-              SymbolRefAttr::get(context, mergedTwoStateExecutors[recordIndex]),
-              ValueRange{targets.context})
-              .getResult();
+      Value twoStateStatus = callExecutor(mergedTwoStateExecutors[recordIndex]);
       ::talos::schedule::set<::talos::schedule::Field::EvalProvenTwoStateCall>(
           twoStateStatus.getDefiningOp(), builder.getUnitAttr());
       cf::BranchOp::create(builder, location, executeJoin,
@@ -1661,11 +1682,7 @@ materializeNativeEvalDispatch(ModuleOp module,
       builder.setInsertionPointToStart(executeJoin);
       executeStatus = executeJoin->getArgument(0);
     } else {
-      executeStatus = LLVM::CallOp::create(
-                          builder, location, TypeRange{i32},
-                          SymbolRefAttr::get(context, executors[recordIndex]),
-                          ValueRange{targets.context})
-                          .getResult();
+      executeStatus = callExecutor(executors[recordIndex]);
     }
     if (!consumeFirst)
       clearIngressMask(consumed);
@@ -1942,6 +1959,10 @@ materializeNativeEvalDispatch(ModuleOp module,
              (emitMixed ? ".mixed" : ""))
                 .str(),
             LLVM::LLVMFunctionType::get(i32, {pointer, pointer}, false));
+        // The words are separate functions to bound the size of one function.
+        // Each has one caller, which would take in all of them again.
+        if (activeBits > 64)
+          function.setNoInline(true);
         schedule::addEvalRoles(function, schedule::EvalRole::Dispatch);
         Block *entry = function.addEntryBlock(builder);
         Block *wordFailed = new Block, *wordStopped = new Block;
@@ -2726,8 +2747,11 @@ materializeNativeEvalDispatch(ModuleOp module,
     };
     Value usedFallback = LLVM::LoadOp::create(
         builder, location, builder.getI1Type(), fourStateFallback, 1);
-    cf::CondBranchOp::create(builder, location, usedFallback, checkFallbackNBA,
-                             ValueRange{}, selectFastNBA, ValueRange{});
+    // In the promoted clock loop, rechecking a four-state payload is
+    // exceptional. Keep that work off the path to the certified commit.
+    markLikelyFalse(cf::CondBranchOp::create(
+        builder, location, usedFallback, checkFallbackNBA, ValueRange{},
+        selectFastNBA, ValueRange{}));
     auto markCurrentDirtyRootsFast = [&] {
       for (uint32_t word = 0; word != nbaTaintWordCount; ++word) {
         Value dirty = loadNBAIndex(builder, location,

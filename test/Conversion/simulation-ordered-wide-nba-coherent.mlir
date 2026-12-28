@@ -24,19 +24,19 @@
 // in the switch that starts an iteration. A chunk record branches on its
 // source site, then on its chunk number: the chunk of source 1 never meets
 // the packed site with the same low 48 bits.
-// DRAIN-LABEL: llvm.func internal @__talos_eval_ordered_nba_commit_v1(
+// DRAIN-LABEL: llvm.func internal @__talos_aot_ordered_nba_drain_v1(
+// DRAIN-DAG: %[[ZERO:.*]] = llvm.mlir.constant(0 : i64) : i64
+// DRAIN-DAG: %[[SOURCE_BITS:.*]] = llvm.mlir.constant(281474976710655 : i64) : i64
+// DRAIN-DAG: %[[SHIFT:.*]] = llvm.mlir.constant(48 : i64) : i64
+// DRAIN-DAG: %[[CHUNK_BITS:.*]] = llvm.mlir.constant(32767 : i64) : i64
 // DRAIN: llvm.switch %[[SITE:.*]] : i64, ^[[CHUNKED:bb[0-9]+]] [
 // DRAIN-NEXT: 4611686018427387905: ^bb{{[0-9]+}},
 // DRAIN-NEXT: 4611686018427387906: ^bb{{[0-9]+}}
 // DRAIN-NEXT: ] {native.state_bases_per_iteration}
 // DRAIN: ^[[CHUNKED]]:
-// DRAIN-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i64) : i64
 // DRAIN-NEXT: llvm.icmp "slt" %[[SITE]], %[[ZERO]] : i64
-// DRAIN: %[[SOURCE_BITS:.*]] = llvm.mlir.constant(281474976710655 : i64) : i64
-// DRAIN-NEXT: %[[SOURCE:.*]] = llvm.and %[[SITE]], %[[SOURCE_BITS]] : i64
-// DRAIN-NEXT: %[[SHIFT:.*]] = llvm.mlir.constant(48 : i64) : i64
+// DRAIN: %[[SOURCE:.*]] = llvm.and %[[SITE]], %[[SOURCE_BITS]] : i64
 // DRAIN-NEXT: %[[SHIFTED:.*]] = llvm.lshr %[[SITE]], %[[SHIFT]] : i64
-// DRAIN-NEXT: %[[CHUNK_BITS:.*]] = llvm.mlir.constant(32767 : i64) : i64
 // DRAIN-NEXT: %[[CHUNK:.*]] = llvm.and %[[SHIFTED]], %[[CHUNK_BITS]] : i64
 // DRAIN-NEXT: llvm.switch %[[SOURCE]] : i64, ^bb{{[0-9]+}} [
 // DRAIN-NEXT: 1: ^[[SOURCE1:bb[0-9]+]],

@@ -715,6 +715,12 @@ FailureOr<SmallVector<std::string>> materializeNativeRankedGroups(
                           readyLayout, owner / 64, bit, /*clear=*/true);
       bool twoState =
           !node->twoStateBody.empty() && !plan.twoStateExecutors[owner].empty();
+      if (twoState && plan.alwaysKnownOwners.test(owner)) {
+        rawCall(node->twoStateBody, owner);
+        cf::BranchOp::create(builder, loc, next);
+        builder.setInsertionPointToStart(next);
+        continue;
+      }
       Block *four = execute;
       if (twoState) {
         four = new Block;

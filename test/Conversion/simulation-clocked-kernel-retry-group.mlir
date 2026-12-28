@@ -20,15 +20,16 @@
 // ROLES-DAG: llvm.func @__talos_clocked_7_1_0.__talos_eval_body_0.__talos_two_state_0({{.*}}passthrough = ["schedule.clocked_kernel", "schedule.eval_body"],{{.*}}schedule.eval.role = #schedule.eval_role<clocked_kernel|eval_body>
 
 !clock = !simulation.ref<i1>
-!word = !simulation.ref<i8>
+!logic8 = !simulation.logic<8>
+!word = !simulation.ref<!logic8>
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu", schedule.native_scheduler = 3 : i32, native.debug_timing} {
   simulation.design @ranked_retry {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i1 design
     simulation.storage.decl 1 in 0 : i1 design
-    simulation.storage.decl 2 in 0 : i8 design
-    simulation.storage.decl 3 in 0 : i8 design
-    simulation.storage.decl 4 in 0 : i8 design
+    simulation.storage.decl 2 in 0 : !simulation.logic<8> design
+    simulation.storage.decl 3 in 0 : !simulation.logic<8> design
+    simulation.storage.decl 4 in 0 : !simulation.logic<8> design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always hierarchy "clock0"
     simulation.code_unit.decl 4 in 0 always hierarchy "rise_a"
@@ -59,10 +60,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.suspend.edge posedge %clk to ^body : !clock
     ^body:
       %out = simulation.context.storage %ctx[2] : !word
-      %old = simulation.ref.load %out : !word -> i8
-      %one = arith.constant 1 : i8
-      %next = arith.addi %old, %one : i8
-      simulation.nba.enqueue %next to %out : (i8, !word) -> ()
+      %old = simulation.ref.load %out : !word -> !logic8
+      %one = simulation.logic.constant 1 : i8, 0 : i8 : !logic8
+      %next = simulation.logic.binary add %old, %one : !logic8
+      simulation.nba.enqueue %next to %out : (!logic8, !word) -> ()
       cf.br ^wait
     }
     simulation.func @rise_b(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %other: !clock {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
@@ -71,13 +72,13 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.suspend.edge posedge %clk to ^body : !clock
     ^body:
       %out = simulation.context.storage %ctx[3] : !word
-      %old = simulation.ref.load %out : !word -> i8
-      %one = arith.constant 1 : i8
-      %next = arith.addi %old, %one : i8
+      %old = simulation.ref.load %out : !word -> !logic8
+      %one = simulation.logic.constant 1 : i8, 0 : i8 : !logic8
+      %next = simulation.logic.binary add %old, %one : !logic8
       %temp = simulation.context.storage %ctx[4] : !word
-      simulation.ref.store %next to %temp : i8, !word
-      %reload = simulation.ref.load %temp : !word -> i8
-      simulation.nba.enqueue %reload to %out : (i8, !word) -> ()
+      simulation.ref.store %next to %temp : !logic8, !word
+      %reload = simulation.ref.load %temp : !word -> !logic8
+      simulation.nba.enqueue %reload to %out : (!logic8, !word) -> ()
       cf.br ^wait
     }
   }

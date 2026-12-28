@@ -19,12 +19,12 @@
 // CHECK: %[[NEW:.*]] = llvm.load %{{.*}} -> i64
 // CHECK: %[[DELTA:.*]] = llvm.xor %[[OLD]], %[[NEW]] : i64
 // CHECK: llvm.cond_br
-// CHECK: llvm.mlir.addressof @__talos_eval_promotion_window_88_v1
-// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1(%{{.*}}, %{{.*}}, %[[DELTA]], %[[NEW]])
+// CHECK: %[[WINDOW88:.*]] = llvm.mlir.constant(0 : i64)
+// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1(%[[WINDOW88]], %{{.*}}, %[[DELTA]], %[[NEW]])
 // CHECK: llvm.load %{{.*}} -> i16
 // CHECK: llvm.load %{{.*}} -> i16
-// CHECK: llvm.mlir.addressof @__talos_eval_promotion_window_152_v1
-// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1
+// CHECK: %[[WINDOW152:.*]] = llvm.mlir.constant(1 : i64)
+// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1(%[[WINDOW152]],
 // CHECK: "llvm.intr.memcpy"(%[[DST]],
 // 600-bit destination at byte 96: nine words in a loop, then a 24-bit tail.
 // CHECK: %[[WIDE_UNKNOWN:.*]] = llvm.mlir.addressof @__talos_state_unknown
@@ -35,8 +35,8 @@
 // CHECK: llvm.load %{{.*}} -> i64
 // CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_unknown_v1
 // CHECK: llvm.load %{{.*}} -> i24
-// CHECK: llvm.mlir.addressof @__talos_eval_promotion_window_1344_v1
-// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1
+// CHECK: %[[WINDOW1344:.*]] = llvm.mlir.constant(11 : i64)
+// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1(%[[WINDOW1344]],
 // CHECK: "llvm.intr.memcpy"(%[[WIDE]],
 // The proven two-state copy keeps the X/Z plane and publishes nothing.
 // CHECK-LABEL: llvm.func @copy.__talos_eval_body_0.__talos_two_state_0(
@@ -58,8 +58,8 @@
 // FILL: %[[DELTA:.*]] = llvm.xor %[[OLD]], %[[NEW]] : i64
 // FILL: llvm.call preserve_mostcc @__talos_eval_promotion_publish_unknown_v1(%{{.*}}, %[[DELTA]], %[[NEW]])
 // FILL: llvm.load %{{.*}} -> i24
-// FILL: llvm.mlir.addressof @__talos_eval_promotion_window_1344_v1
-// FILL: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1
+// FILL: %[[WINDOW1344:.*]] = llvm.mlir.constant(11 : i64)
+// FILL: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1(%[[WINDOW1344]],
 // FILL: "llvm.intr.memset"(%[[PLANE]], %[[FILL]], %[[BYTES]])
 
 !record = !simulation.packed_struct<[

@@ -7,7 +7,7 @@
 // until the region's updates are complete: after the runtime commit (then
 // complete_eval_nba), or, when the cut reports no NBA barrier, at once.
 
-// CHECK-LABEL: llvm.func {{.*}}@kernel.__talos_eval_body_0(
+// CHECK-LABEL: llvm.func {{.*}}@kernel.__talos_eval_body_0.__talos_two_state_0(
 // CHECK-NOT: @__talos_aot_model_ingress_v1
 // CHECK: llvm.mlir.addressof @__talos_eval_nba_held_wakes_v1
 // CHECK-NOT: @__talos_aot_model_ingress_v1

@@ -25,10 +25,11 @@
 // RANGE-DAG: llvm.mlir.global internal constant @__talos_eval_proof_certificates_v1
 // Constant-offset stores publish through windows resolved at compile time:
 // (mask, certificate) pairs, two dependencies of one certificate merged.
-// RANGE-DAG: llvm.mlir.global internal constant @__talos_eval_promotion_window_432_v1(dense<[255, 0, 65280, 1]> : tensor<4xi64>)
-// RANGE-DAG: llvm.mlir.global internal constant @__talos_eval_promotion_window_296_v1(dense<[-16777215, 3]> : tensor<2xi64>)
+// All windows share one table, and a call names its window with two numbers.
+// RANGE-DAG: llvm.mlir.global internal constant @__talos_eval_promotion_windows_v1(dense<[-1, 3, -1, 3, -16777215, 3, {{.*}}, 255, 0, 65280, 1, 255, 1]> : tensor<20xi64>)
 // RANGE-DAG: llvm.func preserve_mostcc @__talos_eval_promotion_publish_window_v1({{.*}}passthrough = ["cold", "noinline"]
-// RANGE-DAG: llvm.call @talos_rt_v1_native_promotion_publish_window(%arg0, %arg1, %{{.*}}, %{{.*}}, %{{.*}}, %arg2, %arg3, %{{.*}})
+// RANGE-DAG: %[[FIRST:.*]] = llvm.getelementptr inbounds %{{.*}}[%arg0] : (!llvm.ptr, i64) -> !llvm.ptr, !llvm.array<2 x i64>
+// RANGE-DAG: llvm.call @talos_rt_v1_native_promotion_publish_window(%[[FIRST]], %arg1, %{{.*}}, %{{.*}}, %{{.*}}, %arg2, %arg3, %{{.*}})
 // RANGE-LABEL: llvm.func @__talos_eval_promotion_invalidate_range_v1
 // RANGE: llvm.call @talos_rt_v1_native_promotion_invalidate_ranges
 

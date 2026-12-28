@@ -1091,7 +1091,8 @@ void reuseQuietNBACuts(ModuleOp module) {
     }
     cuts.push_back(op);
   });
-  if (checks.empty() || quietClocked < 2)
+  // One owner is enough: the coordinator visits the cut before and after it.
+  if (checks.empty() || quietClocked == 0)
     return;
   OpBuilder b = OpBuilder::atBlockBegin(&dispatch.getBody().front());
   Location loc = dispatch.getLoc();

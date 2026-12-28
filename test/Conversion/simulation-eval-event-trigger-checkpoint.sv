@@ -7,7 +7,7 @@
 // performs the increment and the trigger once on the selected edge.
 // TRACE: talos eval executor inventory: tier1=1 tier2=0 runtime_checkpoints=0
 // TRACE-NOT: hot closure calls runtime
-// CHECK: llvm.func @{{.*}}.__talos_eval_body_0(
+// CHECK: llvm.func @{{.*}}.__talos_eval_body_0.__talos_two_state_0(
 // CHECK-SAME: schedule.process_checkpoint
 // CHECK: llvm.func @{{.*}}.__talos_checkpoint_path
 // CHECK: llvm.func @__talos_eval_four_state_fallback_v1_

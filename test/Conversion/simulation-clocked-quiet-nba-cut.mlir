@@ -199,14 +199,17 @@ module attributes {schedule.eval.runtime_calendar, native.closed_executable} {
 
 // A record pointer read from memory is not proved to be a generated record:
 // a store through it may write any state. The body that makes one is not
-// quiet; with one quiet body left, every prepare keeps its own cut
-// (1800-2023 4.4.2.3-4, 4.5).
+// quiet and forgets the cut before it. The one quiet body left keeps the cut
+// that precedes it (1800-2023 4.4.2.3-4, 4.5).
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
-// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_prepare_eval_nba(
+// CHECK: %[[NONE:.*]] = llvm.mlir.constant(0 : i64)
+// CHECK-NEXT: llvm.store %[[NONE]], %[[STAMP:[0-9]+]]
+// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_prepare_quiet_eval_nba(%arg0, %arg1, %[[STAMP]])
 // CHECK-NEXT: llvm.call @__talos_clocked_a(
-// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_prepare_eval_nba(
+// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_prepare_quiet_eval_nba(%arg0, %arg1, %[[STAMP]])
+// CHECK-NEXT: llvm.store %[[NONE]], %[[STAMP]]
 // CHECK-NEXT: llvm.call @__talos_clocked_b(
-// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_prepare_eval_nba(
+// CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_prepare_quiet_eval_nba(%arg0, %arg1, %[[STAMP]])
 module attributes {schedule.eval.runtime_calendar, native.closed_executable} {
   llvm.mlir.global internal @acc0(dense<0> : tensor<136xi8>) : !llvm.array<136 x i8>
   llvm.mlir.global internal @records() : !llvm.ptr {

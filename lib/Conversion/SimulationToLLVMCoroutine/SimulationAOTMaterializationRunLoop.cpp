@@ -1793,7 +1793,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         bool twoState = !mergedTwoStateExecutors[recordIndex].empty();
         bool pathGuarded =
             pathGuardedOwnerMask[mergedFragments[recordIndex].bit];
-        if (twoState && !pathGuarded &&
+        if (twoState && !pathGuarded && !alwaysKnownOwners.test(recordIndex) &&
             written.meets(mergedPromotionRanges[recordIndex]))
           retestDirectOwner.set(recordIndex);
         auto members = executorMembers.find(mergedExecutors[recordIndex]);
@@ -1835,12 +1835,21 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       for (unsigned recordIndex : directOwnerRecords)
         if (!mergedTwoStateExecutors[recordIndex].empty())
           directPromotionMask.setBit(mergedFragments[recordIndex].bit);
+      // Without an owner to test, the hybrid sequence below would repeat the
+      // promoted one.
+      const bool needsHybrid =
+          llvm::any_of(directOwnerRecords, [&](unsigned recordIndex) {
+            return !mergedTwoStateExecutors[recordIndex].empty() &&
+                   !alwaysKnownOwners.test(recordIndex);
+          });
       // This ingress sequence checks only its participating owner proofs.
       cf::BranchOp::create(builder, location, prepareDirectHybrid);
       builder.setInsertionPointToStart(prepareDirectHybrid);
       resetStepFourStateTracking();
       Value pendingOwners;
-      if (canCompressSilentFall) {
+      if (!needsHybrid) {
+        pendingOwners = llvmConstant(builder, location, i64, 0);
+      } else if (canCompressSilentFall) {
         pendingOwners = maskedMaskWords(
             builder, location, schedule::EvalMask::PromotionPending,
             directPromotionMask & ~pathGuardedOwnerMask);
@@ -1861,12 +1870,16 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
               arith::OrIOp::create(builder, location, pendingOwners, pending);
         }
       }
-      Value directOwnersPromoted = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, pendingOwners,
-          llvmConstant(builder, location, i64, 0));
-      cf::CondBranchOp::create(builder, location, directOwnersPromoted,
-                               executeDirectTwoState, ValueRange{},
-                               executeDirectHybrid, ValueRange{});
+      if (needsHybrid) {
+        Value directOwnersPromoted = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, pendingOwners,
+            llvmConstant(builder, location, i64, 0));
+        cf::CondBranchOp::create(builder, location, directOwnersPromoted,
+                                 executeDirectTwoState, ValueRange{},
+                                 executeDirectHybrid, ValueRange{});
+      } else {
+        cf::BranchOp::create(builder, location, executeDirectTwoState);
+      }
       auto selectDirectOwner = [&](unsigned recordIndex) -> Block * {
         if (canCompressSilentFall)
           return nullptr;
@@ -1944,7 +1957,9 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       cf::BranchOp::create(builder, location, afterDirectSequence);
 
       Block *hybridCursor = executeDirectHybrid;
-      for (unsigned recordIndex : directOwnerRecords) {
+      for (unsigned recordIndex : needsHybrid
+                                      ? ArrayRef<unsigned>(directOwnerRecords)
+                                      : ArrayRef<unsigned>()) {
         // Consecutive infallible owners share this block. Append each call in
         // source order; restarting at the block front would put the eventual
         // branch before earlier calls and leave an invalid CFG.
@@ -1956,19 +1971,26 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         }
         Block *nextSelectedOwner = selectDirectOwner(recordIndex);
         handoffPrioritySignal();
-        if (mergedTwoStateExecutors[recordIndex].empty()) {
-          LLVM::StoreOp::create(
-              builder, location,
-              llvmConstant(builder, location, builder.getI8Type(), 1),
-              stepFourStateFallback, 1);
-          if (ownerMayTaintNBA(recordIndex))
-            markOwnerNBATaint(recordIndex);
-          Value status =
-              LLVM::CallOp::create(
-                  builder, location, TypeRange{i32},
-                  SymbolRefAttr::get(context, mergedExecutors[recordIndex]),
-                  ValueRange{runEntry->getArgument(1)})
-                  .getResult();
+        const bool alwaysKnown = alwaysKnownOwners.test(recordIndex);
+        if (alwaysKnown || mergedTwoStateExecutors[recordIndex].empty()) {
+          if (!alwaysKnown) {
+            LLVM::StoreOp::create(
+                builder, location,
+                llvmConstant(builder, location, builder.getI8Type(), 1),
+                stepFourStateFallback, 1);
+            if (ownerMayTaintNBA(recordIndex))
+              markOwnerNBATaint(recordIndex);
+          }
+          auto call = LLVM::CallOp::create(
+              builder, location, TypeRange{i32},
+              SymbolRefAttr::get(
+                  context, alwaysKnown ? mergedTwoStateExecutors[recordIndex]
+                                       : mergedExecutors[recordIndex]),
+              ValueRange{runEntry->getArgument(1)});
+          if (alwaysKnown)
+            schedule::set<schedule::Field::EvalProvenTwoStateCall>(
+                call, builder.getUnitAttr());
+          Value status = call.getResult();
           clearDirectOwner(recordIndex);
           hybridCursor = builder.getInsertionBlock();
           if (directOwnerNeedsStatusCheck(recordIndex)) {
@@ -2042,8 +2064,12 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
           hybridCursor = nextSelectedOwner;
         }
       }
-      builder.setInsertionPointToEnd(hybridCursor);
-      cf::BranchOp::create(builder, location, afterDirectSequence);
+      if (needsHybrid) {
+        builder.setInsertionPointToEnd(hybridCursor);
+        cf::BranchOp::create(builder, location, afterDirectSequence);
+      } else {
+        executeDirectHybrid->erase();
+      }
       builder.setInsertionPointToStart(afterDirectSequence);
     }
     if (!canShareDirectProof)
@@ -2066,7 +2092,20 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         builder.setInsertionPointToStart(executeDirect);
         StringRef fourState = mergedExecutors[recordIndex];
         StringRef twoState = mergedTwoStateExecutors[recordIndex];
-        if (!twoState.empty() && twoState != fourState) {
+        if (alwaysKnownOwners.test(recordIndex)) {
+          auto call =
+              LLVM::CallOp::create(builder, location, TypeRange{i32},
+                                   SymbolRefAttr::get(context, twoState),
+                                   ValueRange{runEntry->getArgument(1)});
+          schedule::set<schedule::Field::EvalProvenTwoStateCall>(
+              call, builder.getUnitAttr());
+          clearDirectOwner(recordIndex);
+          Block *afterExecute = new Block;
+          run.getBody().push_back(afterExecute);
+          continueAfterDirectOwner(call.getResult(), afterExecute,
+                                   directOwnerNeedsStatusCheck(recordIndex));
+          builder.setInsertionPointToStart(afterExecute);
+        } else if (!twoState.empty() && twoState != fourState) {
           Block *selectTransientVariant = new Block;
           Block *executeFourState = new Block;
           Block *executeTwoState = new Block;
@@ -2555,10 +2594,11 @@ LogicalResult NativeEvalPlanBuilder::planCoordinatorAndEmitDispatch() {
   NativeEvalCoordinatorPlan coordinatorPlan{
       clockKernels,          mergedFragments,
       mergedExecutors,       mergedTwoStateExecutors,
-      ownerSubsumptionMasks, resolved->rankedNodes,
-      recordNBATaintMasks,   nbaTaintedRecords,
-      nbaTaintWordCount,     prioritySignalHandoff,
-      hasDynamicNBASlots,    hasOrderedNBA};
+      alwaysKnownOwners,     ownerSubsumptionMasks,
+      resolved->rankedNodes, recordNBATaintMasks,
+      nbaTaintedRecords,     nbaTaintWordCount,
+      prioritySignalHandoff, hasDynamicNBASlots,
+      hasOrderedNBA};
   coordinatorPlan.firstDeferredBit = firstDeferredBit;
   coordinatorPlan.handoffPredecessorMasks = handoffPredecessorMasks;
   coordinatorPlan.publishingNBACommit = needsPublishingNBACommit();

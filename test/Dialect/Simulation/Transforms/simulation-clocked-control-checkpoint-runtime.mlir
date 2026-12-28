@@ -16,6 +16,8 @@
 // STATE-LABEL: simulation.func @report
 // PLAN: __talos_eval_body
 // PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
+// PLAN: llvm.call @__talos_eval_path_dispatch_v1_1(%arg1) {schedule.eval.direct_call}
+// PLAN: llvm.call @__talos_eval_path_dispatch_v1_0(%arg1) {schedule.eval.direct_call}
 // Ingress bit 0 is the checkpointing `report`, bit 1 the clock-control owner
 // `z_consumer`. After an owner runs, the dispatcher clears only that owner's
 // bit and returns a nonzero (checkpoint) status at once: `report` is not
@@ -26,8 +28,9 @@
 // PLAN: llvm.switch %{{.*}} : i64, ^{{bb[0-9]+}} [
 // PLAN-NEXT: 0: ^{{bb[0-9]+}},
 // PLAN-NEXT: 1: ^{{bb[0-9]+}}
-// PLAN: llvm.call @__talos_direct_fragment_2_5.__talos_execute(%arg1)
-// PLAN: ^{{bb[0-9]+}}(%[[REPORT_STATUS:.*]]: i32):
+// PLAN: %[[REPORT:.*]] = llvm.call @__talos_eval_path_dispatch_v1_1.shared(%arg1) {no_inline, schedule.eval.direct_call}
+// PLAN-NEXT: llvm.br ^[[AFTER:bb[0-9]+]](%[[REPORT]] : i32)
+// PLAN: ^[[AFTER]](%[[REPORT_STATUS:.*]]: i32):
 // PLAN: %[[PENDING:.*]] = llvm.load %[[INGRESS]]
 // PLAN: %[[NOT_REPORT:.*]] = llvm.mlir.constant(-2 : i64)
 // PLAN-NEXT: %[[LEFT:.*]] = llvm.and %[[PENDING]], %[[NOT_REPORT]]
@@ -35,8 +38,7 @@
 // PLAN-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i32)
 // PLAN-NEXT: %[[CONTINUE:.*]] = llvm.icmp "eq" %[[REPORT_STATUS]], %[[ZERO]]
 // PLAN-NEXT: llvm.cond_br %[[CONTINUE]], ^{{bb[0-9]+}}, ^[[RETURN:bb[0-9]+]](%[[REPORT_STATUS]] : i32)
-// PLAN: llvm.call @__talos_direct_fragment_1_16.__talos_execute(%arg1)
-// PLAN: ^{{bb[0-9]+}}(%[[OWNER_STATUS:.*]]: i32):
+// PLAN: %[[OWNER_STATUS:.*]] = llvm.call @__talos_eval_path_dispatch_v1_0.shared(%arg1) {no_inline, schedule.eval.direct_call}
 // PLAN: %[[OWNER_PENDING:.*]] = llvm.load %[[INGRESS]]
 // PLAN: %[[NOT_OWNER:.*]] = llvm.mlir.constant(-3 : i64)
 // PLAN-NEXT: %[[OWNER_LEFT:.*]] = llvm.and %[[OWNER_PENDING]], %[[NOT_OWNER]]

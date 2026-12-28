@@ -7,9 +7,10 @@
 // watch first registered in a time slot after the owner below staged its NBA
 // updates receives each change those updates make, in order. Under --vpi=read
 // the coordinator's NBA cut takes the runtime's answer
-// TALOS_RT_RUNTIME_WORK_PUBLISH (2) to a copy of the four-state barrier that
-// captures before each queued record and once after the barrier. Only that
-// answer pays the extra test; --vpi=off emits neither the copy nor the test.
+// TALOS_RT_RUNTIME_WORK_PUBLISH (2) to an entry of the four-state barrier that
+// captures before each queued record and once after the barrier. A flag that the
+// entry sets selects the captures; --vpi=off emits neither the entry nor the
+// tests.
 
 !words = !simulation.unpacked_array<0 : 31 x !simulation.logic<32>>
 
@@ -108,6 +109,18 @@ module attributes {
   }
 }
 
+// The entry sets the flag for the duration of the call, whatever it returns.
+// READ-LABEL: llvm.func internal @__talos_aot_static_nba_commit_publishing_v1(
+// READ-SAME: passthrough = ["noinline", "cold"]
+// READ-NEXT: %[[SET:.*]] = llvm.mlir.constant(1 : i8) : i8
+// READ-NEXT: %[[FLAG:.*]] = llvm.mlir.addressof @__talos_eval_nba_publishing_v1
+// READ-NEXT: llvm.store %[[SET]], %[[FLAG]]
+// READ-NEXT: %[[RESULT:.*]] = llvm.call @__talos_aot_static_nba_commit_v1(%arg0, %arg1, %arg2, %arg3)
+// READ-NEXT: %[[CLEAR:.*]] = llvm.mlir.constant(0 : i8) : i8
+// READ-NEXT: %[[FLAG_AGAIN:.*]] = llvm.mlir.addressof @__talos_eval_nba_publishing_v1
+// READ-NEXT: llvm.store %[[CLEAR]], %[[FLAG_AGAIN]]
+// READ-NEXT: llvm.return %[[RESULT]] : i32
+
 // The NBA cut, the coordinator's only runtime query here, proceeds on 0,
 // tests for PUBLISH on any other answer, and yields otherwise.
 // READ-LABEL: llvm.func @__talos_eval_dispatch_v1(
@@ -130,21 +143,41 @@ module attributes {
 // READ-NEXT: %[[CAPTURED:.*]] = llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[LAST]], %[[NONEXT]]) : (!llvm.ptr, i32, i32) -> i32
 // READ-NEXT: llvm.br ^[[JOIN]](%[[CAPTURED]] : i32)
 
-// The barrier itself captures nothing.
+// The barrier itself captures nothing. With the flag it enters the drain also
+// for an empty queue, since the drain captures once after the last record.
 // READ-LABEL: llvm.func @__talos_aot_static_nba_commit_v1(
 // READ-NOT: capture_nba_commit
+// READ: %[[QUEUED:.*]] = llvm.icmp "ne"
+// READ-NEXT: %[[MODE:.*]] = llvm.mlir.addressof @__talos_eval_nba_publishing_v1
+// READ-NEXT: %[[MODE_BYTE:.*]] = llvm.load %[[MODE]]
+// READ-NEXT: %[[UNSET:.*]] = llvm.mlir.constant(0 : i8) : i8
+// READ-NEXT: %[[PUBLISHING:.*]] = llvm.icmp "ne" %[[MODE_BYTE]], %[[UNSET]] : i8
+// READ-NEXT: %[[ENTER:.*]] = llvm.or %[[QUEUED]], %[[PUBLISHING]] : i1
+// READ-NEXT: llvm.cond_br %[[ENTER]], ^[[DRAIN:bb[0-9]+]], ^{{bb[0-9]+}}
+// READ: ^[[DRAIN]]:
+// READ: llvm.call @__talos_aot_ordered_nba_drain_v1(
 // READ: llvm.return
 
-// The copy captures where its drain loads the queue size: before each record
-// and after the last. A failed capture returns its status at once.
-// READ-LABEL: llvm.func internal @__talos_aot_static_nba_commit_publishing_v1(
-// READ-SAME: passthrough = ["noinline", "cold"]
+// The two-state barrier runs only without a client, and does not test the flag.
+// READ-LABEL: llvm.func internal @__talos_aot_static_nba_commit_two_state_fast_v1(
+// READ-NOT: @__talos_eval_nba_publishing_v1
+// READ: {{^  }}llvm.func
+
+// The drain captures where it loads the queue size: before each record and
+// after the last. A failed capture returns its status at once.
+// READ-LABEL: llvm.func internal @__talos_aot_ordered_nba_drain_v1(
 // READ: %[[SIZE:.*]] = llvm.getelementptr %{{.*}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i32, i32, i32)>
+// READ-NEXT: %[[DRAIN_FLAG:.*]] = llvm.mlir.addressof @__talos_eval_nba_publishing_v1
+// READ-NEXT: %[[DRAIN_BYTE:.*]] = llvm.load %[[DRAIN_FLAG]]
+// READ-NEXT: %[[DRAIN_UNSET:.*]] = llvm.mlir.constant(0 : i8) : i8
+// READ-NEXT: %[[CAPTURES:.*]] = llvm.icmp "ne" %[[DRAIN_BYTE]], %[[DRAIN_UNSET]] : i8
+// READ-NEXT: llvm.cond_br %[[CAPTURES]], ^[[TAKE:bb[0-9]+]], ^[[LOAD:bb[0-9]+]]
+// READ-NEXT: ^[[TAKE]]:
 // READ-NEXT: %[[BEFORE:.*]] = llvm.mlir.constant(0 : i32) : i32
-// READ-NEXT: %[[CAPTURE:.*]] = llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg1, %[[BEFORE]], %{{.*}}) : (!llvm.ptr, i32, i32) -> i32
+// READ-NEXT: %[[CAPTURE:.*]] = llvm.call @talos_rt_v1_vpi_capture_nba_commit(%arg0, %[[BEFORE]], %{{.*}}) : (!llvm.ptr, i32, i32) -> i32
 // READ-NEXT: %[[CLEAN:.*]] = llvm.mlir.constant(0 : i32) : i32
 // READ-NEXT: %[[KEEP:.*]] = llvm.icmp "eq" %[[CAPTURE]], %[[CLEAN]] : i32
-// READ-NEXT: llvm.cond_br %[[KEEP]], ^[[LOAD:bb[0-9]+]], ^[[STOP:bb[0-9]+]]
+// READ-NEXT: llvm.cond_br %[[KEEP]], ^[[LOAD]], ^[[STOP:bb[0-9]+]]
 // READ-NEXT: ^[[STOP]]:
 // READ-NEXT: llvm.return %[[CAPTURE]] : i32
 // READ-NEXT: ^[[LOAD]]:

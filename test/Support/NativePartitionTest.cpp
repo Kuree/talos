@@ -419,7 +419,7 @@ TEST(NativeSplitClusters, PrivateCalleesJoinTheirSoleCaller) {
   call("ring_b", "ring_a");
   call("body", "recursive"); // Its own recursion is no other caller.
   call("recursive", "recursive");
-  call("entry", "entry_callee"); // An exported caller: its own unit.
+  call("entry", "entry_callee"); // An exported caller leads its cluster.
   call("execute", "passed");     // Also passed as an argument: its own unit.
   builder.SetInsertPoint(functions["execute"]->getEntryBlock().getTerminator());
   builder.CreateCall(consume, {functions["passed"]});
@@ -455,7 +455,7 @@ TEST(NativeSplitClusters, PrivateCalleesJoinTheirSoleCaller) {
   EXPECT_EQ(rootOf("ring_a"), "ring_a");
   EXPECT_EQ(rootOf("ring_b"), "ring_a");
   EXPECT_EQ(rootOf("ring_tail"), "ring_a");
-  EXPECT_EQ(rootOf("entry_callee"), "entry_callee");
+  EXPECT_EQ(rootOf("entry_callee"), "entry");
   EXPECT_EQ(rootOf("passed"), "passed");
   EXPECT_FALSE(roots.count(external));
   EXPECT_FALSE(roots.count(consume));

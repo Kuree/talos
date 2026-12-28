@@ -24,7 +24,10 @@
 // that starts each drain iteration has no exact site. A chunk record branches
 // on its source site (the low 48 bits), then on its chunk number (bits 48-62),
 // with a case for each of its two chunks.
+// All commit functions that find a record in the queue call one drain.
 // CHECK-LABEL: llvm.func internal @__talos_eval_ordered_nba_commit_v1(
+// CHECK: llvm.call @__talos_aot_ordered_nba_drain_v1(
+// CHECK-LABEL: llvm.func internal @__talos_aot_ordered_nba_drain_v1(
 // CHECK-DAG: %[[CHUNK_MASK:.*]] = llvm.mlir.constant(32767 : i64) : i64
 // CHECK-DAG: %[[CHUNK_SHIFT:.*]] = llvm.mlir.constant(48 : i64) : i64
 // CHECK-DAG: %[[SOURCE_MASK:.*]] = llvm.mlir.constant(281474976710655 : i64) : i64

@@ -150,11 +150,17 @@ module attributes {
 // CHECK: llvm.mlir.addressof @__talos_eval_kernel_promotion_latched_v1
 // CHECK: llvm.call @__talos_eval_kernel_promotion_scan_v1
 
-// Path probes and checkpoint continuation remain local to their executor.
-// CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1
+// The clock loop gets the inline route. Both value domains in the
+// coordinator meet at a single call to its cold copy.
+// CHECK-LABEL: llvm.func @__talos_aot_schedule_run_v1(
+// CHECK: llvm.call @__talos_eval_path_dispatch_v1_0(%arg1) {schedule.eval.direct_call}
+// CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // CHECK-NEXT: %[[DISPATCH_PENDING:.*]] = llvm.mlir.addressof @__talos_eval_promotion_pending_mask_v1
+// CHECK-NOT: llvm.call @__talos_eval_path_dispatch_v1_0
 // CHECK: llvm.load %[[DISPATCH_PENDING]]
-// CHECK: llvm.call @__talos_direct_fragment_{{[0-9]+}}_{{[0-9]+}}.__talos_execute
+// CHECK-NOT: llvm.call @__talos_eval_path_dispatch_v1_0
+// CHECK: llvm.call @__talos_eval_path_dispatch_v1_0.shared(%arg1) {no_inline, schedule.eval.direct_call}
+// CHECK-NOT: llvm.call @__talos_eval_path_dispatch_v1_0
 // CHECK-LABEL: llvm.func @__talos_eval_checkpoint_body_v1_0(
 // CHECK: llvm.call @talos_rt_v1_scheduler_time
 // CHECK: llvm.call @talos_rt_v1_display

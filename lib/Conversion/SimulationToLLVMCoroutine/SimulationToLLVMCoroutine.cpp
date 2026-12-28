@@ -3186,6 +3186,160 @@ DenseI64ArrayAttr canonicalPromotionCoverage(DenseI64ArrayAttr ranges) {
   return DenseI64ArrayAttr::get(ranges.getContext(), merged);
 }
 
+/// Whether `first` and `second` are the same constant.
+static bool isSameConstant(Value first, Value second) {
+  Operation *lhs = first.getDefiningOp(), *rhs = second.getDefiningOp();
+  return lhs && rhs && lhs->getNumResults() == 1 &&
+         lhs->hasTrait<OpTrait::ConstantLike>() &&
+         OperationEquivalence::isEquivalentTo(
+             lhs, rhs, OperationEquivalence::IgnoreLocations);
+}
+
+/// Compares two continuations from a dispatcher call through the blocks
+/// entered only by that path. Stop where the paths meet.
+class EqualContinuations {
+public:
+  EqualContinuations(LLVM::CallOp first, LLVM::CallOp second)
+      : first(first), second(second) {}
+
+  void join(Region &discarded) {
+    if (first->getBlock() == second->getBlock() || !compare(first, second) ||
+        original.hasExternalUses() || duplicate.hasExternalUses())
+      return;
+    Block *origin = first->getBlock();
+    Block *shared = origin->splitBlock(first);
+    // A constant next to the first call need not dominate the second path.
+    // Copy it into the shared blocks, also where the first call uses it.
+    for (OpOperand *operand : constants) {
+      OpBuilder builder(operand->getOwner());
+      operand->set(
+          builder.clone(*operand->get().getDefiningOp())->getResult(0));
+    }
+    Block *other = second->getBlock();
+    duplicate.blocks.push_back(other->splitBlock(second));
+    for (Block *block : {origin, other}) {
+      OpBuilder builder = OpBuilder::atBlockEnd(block);
+      LLVM::BrOp::create(builder, first.getLoc(), ValueRange{}, shared);
+    }
+    // Keep all indexed calls alive until the last comparison, even calls of
+    // other dispatchers in the suffix or its successors.
+    for (Block *block : duplicate.blocks) {
+      block->dropAllReferences();
+      block->moveBefore(&discarded, discarded.end());
+    }
+  }
+
+private:
+  struct Path {
+    llvm::SmallPtrSet<Operation *, 16> operations;
+    SmallVector<Block *> blocks;
+
+    // Neither path may export a definition except through a branch operand.
+    // The duplicate disappears. In a loop, entering the original again can
+    // replace a value that a later use expects from an earlier iteration.
+    bool hasExternalUses() const {
+      auto escapes = [&](Value value) {
+        return llvm::any_of(value.getUsers(), [&](Operation *user) {
+          return !operations.contains(user);
+        });
+      };
+      for (Operation *operation : operations)
+        if (llvm::any_of(operation->getResults(), escapes))
+          return true;
+      for (Block *block : blocks)
+        if (llvm::any_of(block->getArguments(), escapes))
+          return true;
+      return false;
+    }
+
+    Operation *skipConstants(Operation *op) {
+      while (op && op->hasTrait<OpTrait::ConstantLike>()) {
+        operations.insert(op);
+        op = op->getNextNode();
+      }
+      return op;
+    }
+  };
+
+  bool compare(Operation *lhs, Operation *rhs) {
+    auto same = [&](Value left, Value right) {
+      return success(left == right || equal.lookup(right) == left ||
+                     isSameConstant(left, right));
+    };
+    for (;; lhs = lhs->getNextNode(), rhs = rhs->getNextNode()) {
+      lhs = original.skipConstants(lhs);
+      rhs = duplicate.skipConstants(rhs);
+      if (!lhs || !rhs)
+        return !lhs && !rhs;
+      if (lhs->getNumRegions() ||
+          lhs->getNumSuccessors() != rhs->getNumSuccessors() ||
+          !OperationEquivalence::isEquivalentTo(
+              lhs, rhs, same,
+              [&](Value left, Value right) { equal[right] = left; },
+              OperationEquivalence::IgnoreLocations |
+                  OperationEquivalence::IgnoreCommutativity))
+        return false;
+      original.operations.insert(lhs);
+      duplicate.operations.insert(rhs);
+      for (auto [left, right] :
+           llvm::zip_equal(lhs->getOpOperands(), rhs->getOperands()))
+        if (left.get() != right && equal.lookup(right) != left.get())
+          constants.push_back(&left);
+      for (auto [left, right] :
+           llvm::zip_equal(lhs->getSuccessors(), rhs->getSuccessors())) {
+        if (left == right)
+          continue;
+        auto isStart = [&](Block *block) {
+          return block == first->getBlock() || block == second->getBlock();
+        };
+        if (isStart(left) || isStart(right) || !left->getSinglePredecessor() ||
+            !right->getSinglePredecessor() ||
+            left->getArgumentTypes() != right->getArgumentTypes())
+          return false;
+        original.blocks.push_back(left);
+        duplicate.blocks.push_back(right);
+        for (auto [source, copy] :
+             llvm::zip_equal(left->getArguments(), right->getArguments()))
+          equal[copy] = source;
+        if (!compare(&left->front(), &right->front()))
+          return false;
+      }
+    }
+  }
+
+  LLVM::CallOp first, second;
+  Path original, duplicate;
+  /// The value of the first path for each one of the second.
+  DenseMap<Value, Value> equal;
+  SmallVector<OpOperand *> constants;
+};
+
+/// Gives the calls of each route dispatcher in a function one common
+/// continuation where they had equal ones. An owner's four-state and two-state
+/// branches both enter the dispatcher of a path-guarded route, which chooses
+/// the value domain itself; it is inlined, with the bodies that it selects, at
+/// each call.
+static void joinRouteDispatcherCalls(ModuleOp module,
+                                     const llvm::StringSet<> &dispatchers) {
+  for (auto function : module.getOps<LLVM::LLVMFuncOp>()) {
+    llvm::MapVector<StringRef, SmallVector<LLVM::CallOp>> calls;
+    for (LLVM::CallOp call : function.getBody().getOps<LLVM::CallOp>())
+      if (auto callee = call.getCallee();
+          callee && dispatchers.contains(*callee))
+        calls[*callee].push_back(call);
+
+    Region discarded;
+    for (auto &[callee, sites] : calls)
+      for (auto [index, first] : llvm::enumerate(sites)) {
+        if (first->getParentRegion() == &discarded)
+          continue;
+        for (LLVM::CallOp second : llvm::drop_begin(sites, index + 1))
+          if (second->getParentRegion() != &discarded)
+            EqualContinuations(first, second).join(discarded);
+      }
+  }
+}
+
 LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
   // Variants are prepared before the final coordinator eligibility proof.
   // A declined plan has no generated callers or same-slot resume target.
@@ -3341,6 +3495,64 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
   });
   if (routeError)
     return failure();
+  if (routes.empty())
+    return success();
+
+  // An inductive proof without a range holds in every state: the body reads
+  // and writes only two-state variables (IEEE 1800-2023 6.3.1, 6.11.2). Its
+  // two-state copy then stands for the original everywhere, and no route
+  // chooses between them.
+  auto alwaysKnown = [](const Route &route) {
+    return route.independentEntry && route.ranges.empty();
+  };
+  llvm::StringMap<StringRef> replacedBodies;
+  DenseSet<Operation *> replacedSources;
+  for (Route &route : routes) {
+    if (!alwaysKnown(route))
+      continue;
+    replacedSources.insert(route.fourState);
+    // A route to a checkpoint stays, with one body for its other paths.
+    if (!route.pathKnownProbe ||
+        schedule::has<schedule::Field::EvalInfallible>(route.twoState))
+      replacedBodies.try_emplace(route.fourState.getSymName(),
+                                 route.twoState.getSymName());
+  }
+  if (!replacedBodies.empty()) {
+    module.walk([&](LLVM::CallOp call) {
+      if (auto callee = call.getCallee())
+        if (auto found = replacedBodies.find(*callee);
+            found != replacedBodies.end())
+          call.setCallee(found->second);
+    });
+    llvm::erase_if(routes, [&](Route &route) {
+      return replacedBodies.contains(route.fourState.getSymName());
+    });
+  }
+  // Bodies that no code can enter any more.
+  llvm::scope_exit eraseReplacedSources([&] {
+    if (replacedSources.empty())
+      return;
+    auto keep = [&](StringRef name) {
+      if (auto function = inputSymbols.lookup<LLVM::LLVMFuncOp>(name))
+        replacedSources.erase(function);
+    };
+    module.walk([&](Operation *operation) {
+      if (auto address = dyn_cast<LLVM::AddressOfOp>(operation))
+        return keep(address.getGlobalName());
+      auto call = dyn_cast<LLVM::CallOp>(operation);
+      if (!call)
+        return;
+      if (call.getCallee())
+        keep(*call.getCallee());
+      if (auto allowed =
+              schedule::get<schedule::Field::EvalAllowedCallees>(call))
+        for (Attribute attribute : allowed)
+          if (auto target = dyn_cast<FlatSymbolRefAttr>(attribute))
+            keep(target.getValue());
+    });
+    for (Operation *source : replacedSources)
+      source->erase();
+  });
   if (routes.empty())
     return success();
 
@@ -3557,6 +3769,7 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
         builder, module.getLoc(),
         NativeRuntimeEntry::SchedulerTerminationRequested);
   LLVM::LLVMFuncOp syncCheckpointStateFunction;
+  LLVM::LLVMFuncOp finishCheckpointFunction;
   LLVM::LLVMFuncOp executeCheckpointActor;
   auto fractureCheckpoints = [&](LLVM::LLVMFuncOp function, bool runsActor) {
     llvm::MapVector<Block *, Operation *> checkpointBlocks;
@@ -3677,9 +3890,17 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
           return failure();
         route.checkpointFallback =
             declareHelper(route.fourState, route.fourStateFallbackName);
-        if (!syncCheckpointStateFunction)
+        if (!syncCheckpointStateFunction) {
           syncCheckpointStateFunction =
               declareNativeRuntime(module, NativeRuntimeEntry::NativeStateSync);
+          builder.setInsertionPointToEnd(module.getBody());
+          finishCheckpointFunction = LLVM::LLVMFuncOp::create(
+              builder, module.getLoc(), "__talos_eval_finish_checkpoint_v1",
+              LLVM::LLVMFunctionType::get(builder.getI32Type(),
+                                          {pointer, builder.getI32Type()},
+                                          false));
+          finishCheckpointFunction.setPrivate();
+        }
       }
       route.dispatcher = declareHelper(route.twoState, route.dispatcherName);
       route.dispatcher->setAttr(
@@ -3703,6 +3924,139 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
                         context, route.ranges,
                         builder.getI64IntegerAttr(route.pendingBit)));
     }
+  }
+
+  // What follows a checkpoint's body is the same for every route: one function
+  // finishes the activation of each callback.
+  if (finishCheckpointFunction) {
+    LLVM::LLVMFuncOp resumeCoordinator =
+        inputSymbols.lookup<LLVM::LLVMFuncOp>(detail::evalDispatchName);
+    LLVM::GlobalOp mutableState = inputSymbols.lookup<LLVM::GlobalOp>(
+        detail::evalCheckpointMutableStateName);
+    if (!resumeCoordinator || !mutableState)
+      return module.emitError(
+          "checkpoint route has no same-slot generated resume");
+    Location location = finishCheckpointFunction.getLoc();
+    Block *entry = finishCheckpointFunction.addEntryBlock(builder);
+    Value bodyStatus = entry->getArgument(1);
+    Block *resume = new Block;
+    Block *publishNextCheckpoint = new Block;
+    Block *returnResumeStatus = new Block;
+    returnResumeStatus->addArgument(builder.getI32Type(), location);
+    Block *returnBodyStatus = new Block;
+    returnBodyStatus->addArgument(builder.getI32Type(), location);
+    for (Block *block :
+         {resume, publishNextCheckpoint, returnResumeStatus, returnBodyStatus})
+      finishCheckpointFunction.getBody().push_back(block);
+    builder.setInsertionPointToStart(entry);
+    Value bodyOK = LLVM::ICmpOp::create(
+        builder, location, LLVM::ICmpPredicate::eq, bodyStatus,
+        detail::llvmConstant(builder, location, builder.getI32Type(),
+                             TALOS_RT_OK));
+    // A taken $finish/$fatal (or batch-mode $stop) has already ended the
+    // active phase. Re-entering the generated same-slot coordinator here
+    // can execute another ready activation before its post-body termination
+    // check, or commit an NBA that the generic finish transaction discards.
+    // Synchronize the planes and let the runtime enter final procedures.
+    // This query is confined to the cold callback, not the generated loop.
+    Value terminating =
+        LLVM::CallOp::create(builder, location, terminationRequested,
+                             ValueRange{entry->getArgument(0)})
+            .getResult();
+    Value continuing = LLVM::ICmpOp::create(
+        builder, location, LLVM::ICmpPredicate::eq, terminating,
+        detail::llvmConstant(builder, location, builder.getI32Type(), 0));
+    bodyOK = LLVM::AndOp::create(builder, location, bodyOK, continuing);
+    LLVM::CondBrOp::create(builder, location, bodyOK, resume, ValueRange{},
+                           returnBodyStatus, ValueRange{bodyStatus});
+    builder.setInsertionPointToStart(resume);
+    Value mutableStateValue = LLVM::LoadOp::create(
+        builder, location, pointer,
+        LLVM::AddressOfOp::create(builder, location, pointer,
+                                  mutableState.getSymName()),
+        8);
+    SmallVector<Value> resumeArgs{mutableStateValue, entry->getArgument(0)};
+    if (resumeCoordinator.getNumArguments() == 3)
+      resumeArgs.push_back(
+          detail::llvmConstant(builder, location, builder.getI1Type(), 0));
+    Value resumeStatus =
+        LLVM::CallOp::create(builder, location, resumeCoordinator, resumeArgs)
+            .getResult();
+    Value resumedAtCheckpoint = LLVM::ICmpOp::create(
+        builder, location, LLVM::ICmpPredicate::eq, resumeStatus,
+        detail::llvmConstant(builder, location, builder.getI32Type(),
+                             TALOS_RT_AOT_GENERATED_CHECKPOINT));
+    LLVM::CondBrOp::create(builder, location, resumedAtCheckpoint,
+                           publishNextCheckpoint, ValueRange{},
+                           returnResumeStatus, ValueRange{resumeStatus});
+    builder.setInsertionPointToStart(publishNextCheckpoint);
+    Value nextActor = LLVM::LoadOp::create(
+        builder, location, builder.getI32Type(),
+        LLVM::AddressOfOp::create(builder, location, pointer,
+                                  detail::evalCheckpointActorName),
+        4);
+    Value nextContinuation = LLVM::LoadOp::create(
+        builder, location, builder.getI32Type(),
+        LLVM::AddressOfOp::create(builder, location, pointer,
+                                  detail::evalCheckpointContinuationName),
+        4);
+    Value nextCallback = LLVM::LoadOp::create(
+        builder, location, pointer,
+        LLVM::AddressOfOp::create(builder, location, pointer,
+                                  detail::evalCheckpointCallbackName),
+        8);
+    Value queueStatus =
+        LLVM::CallOp::create(
+            builder, location, TypeRange{builder.getI32Type()},
+            getNativeRuntimeCallee(
+                context, NativeRuntimeEntry::SchedulerQueueAotCheckpoint),
+            ValueRange{entry->getArgument(0), nextActor, nextContinuation,
+                       nextCallback})
+            .getResult();
+    Value queued = LLVM::ICmpOp::create(
+        builder, location, LLVM::ICmpPredicate::eq, queueStatus,
+        detail::llvmConstant(builder, location, builder.getI32Type(),
+                             TALOS_RT_OK));
+    Value publishedStatus = LLVM::SelectOp::create(builder, location, queued,
+                                                   resumeStatus, queueStatus);
+    LLVM::ReturnOp::create(builder, location, publishedStatus);
+    builder.setInsertionPointToStart(returnResumeStatus);
+    // The cold body and same-slot coordinator commit into generated planes.
+    // Publish those commits before the runtime drains the slot and exports
+    // its canonical image, otherwise that export restores pre-checkpoint
+    // values (and the next activation repeats the same checkpoint forever).
+    auto syncCheckpointState = [&] {
+      auto stateBits = runtime::get<runtime::StateBits>(module);
+      return LLVM::CallOp::create(
+                 builder, location, TypeRange{builder.getI32Type()},
+                 getNativeRuntimeCallee(context,
+                                        NativeRuntimeEntry::NativeStateSync),
+                 ValueRange{
+                     entry->getArgument(0),
+                     detail::createStatePlaneAddress(
+                         builder, location, schedule::StatePlane::Value),
+                     detail::createStatePlaneAddress(
+                         builder, location, schedule::StatePlane::Unknown),
+                     detail::llvmConstant(builder, location,
+                                          builder.getI64Type(),
+                                          stateBits.getUInt())})
+          .getResult();
+    };
+    Value syncStatus = syncCheckpointState();
+    Value resumeOK = LLVM::ICmpOp::create(
+        builder, location, LLVM::ICmpPredicate::eq,
+        returnResumeStatus->getArgument(0),
+        detail::llvmConstant(builder, location, builder.getI32Type(),
+                             TALOS_RT_OK));
+    LLVM::ReturnOp::create(
+        builder, location,
+        LLVM::SelectOp::create(builder, location, resumeOK, syncStatus,
+                               returnResumeStatus->getArgument(0)));
+    builder.setInsertionPointToStart(returnBodyStatus);
+    (void)syncCheckpointState();
+    LLVM::ReturnOp::create(builder, location, returnBodyStatus->getArgument(0));
+    // The body may publish held NBA wakes; the runtime resumes after this.
+    detail::releaseNBAHeldWakesBeforeReturns(finishCheckpointFunction);
   }
 
   auto materializeRouteBody = [&](Route &route) -> LogicalResult {
@@ -3780,31 +4134,11 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
       // The side-effect-free route probe selects this callback before either
       // generated body executes, so NBA staging and other prefix work run
       // exactly once in the runtime transaction.
-      LLVM::LLVMFuncOp resumeCoordinator =
-          inputSymbols.lookup<LLVM::LLVMFuncOp>(detail::evalDispatchName);
-      LLVM::GlobalOp mutableState = inputSymbols.lookup<LLVM::GlobalOp>(
-          detail::evalCheckpointMutableStateName);
-      if (!resumeCoordinator || !mutableState)
-        return route.fourState.emitError(
-            "checkpoint route has no same-slot generated resume");
-
       // The runtime invokes this cold thunk outside the generated hot call
       // graph. Execute the original activation once, then resume the same
       // generated slot coordinator so staged NBAs and downstream ready bits
       // reach the shared barrier before the next periodic edge.
       Block *callbackEntry = route.checkpointFallback.addEntryBlock(builder);
-      Block *resume = new Block;
-      Block *publishNextCheckpoint = new Block;
-      Block *returnResumeStatus = new Block;
-      returnResumeStatus->addArgument(builder.getI32Type(),
-                                      route.fourState.getLoc());
-      Block *returnBodyStatus = new Block;
-      returnBodyStatus->addArgument(builder.getI32Type(),
-                                    route.fourState.getLoc());
-      route.checkpointFallback.getBody().push_back(resume);
-      route.checkpointFallback.getBody().push_back(publishNextCheckpoint);
-      route.checkpointFallback.getBody().push_back(returnResumeStatus);
-      route.checkpointFallback.getBody().push_back(returnBodyStatus);
       builder.setInsertionPointToStart(callbackEntry);
       // This callback executes the original four-state body outside the hot
       // closure. Preserve the same NBA provenance as an ordinary four-state
@@ -3845,132 +4179,12 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
       // recording four-state NBA provenance and before resuming the slot.
       bodyCall.setNoInline(true);
       Value bodyStatus = bodyCall.getResult();
-      Value bodyOK = LLVM::ICmpOp::create(
-          builder, route.fourState.getLoc(), LLVM::ICmpPredicate::eq,
-          bodyStatus,
-          detail::llvmConstant(builder, route.fourState.getLoc(),
-                               builder.getI32Type(), TALOS_RT_OK));
-      // A taken $finish/$fatal (or batch-mode $stop) has already ended the
-      // active phase. Re-entering the generated same-slot coordinator here
-      // can execute another ready activation before its post-body termination
-      // check, or commit an NBA that the generic finish transaction discards.
-      // Synchronize the planes and let the runtime enter final procedures.
-      // This query is confined to the cold callback, not the generated loop.
-      Value terminating =
-          LLVM::CallOp::create(builder, route.fourState.getLoc(),
-                               terminationRequested,
-                               ValueRange{callbackEntry->getArgument(0)})
-              .getResult();
-      Value continuing = LLVM::ICmpOp::create(
-          builder, route.fourState.getLoc(), LLVM::ICmpPredicate::eq,
-          terminating,
-          detail::llvmConstant(builder, route.fourState.getLoc(),
-                               builder.getI32Type(), 0));
-      bodyOK = LLVM::AndOp::create(builder, route.fourState.getLoc(), bodyOK,
-                                   continuing);
-      LLVM::CondBrOp::create(builder, route.fourState.getLoc(), bodyOK, resume,
-                             ValueRange{}, returnBodyStatus,
-                             ValueRange{bodyStatus});
-      builder.setInsertionPointToStart(resume);
-      Value mutableStateValue = LLVM::LoadOp::create(
-          builder, route.fourState.getLoc(), pointer,
-          LLVM::AddressOfOp::create(builder, route.fourState.getLoc(), pointer,
-                                    mutableState.getSymName()),
-          8);
-      SmallVector<Value> resumeArgs{mutableStateValue,
-                                    callbackEntry->getArgument(0)};
-      if (resumeCoordinator.getNumArguments() == 3)
-        resumeArgs.push_back(detail::llvmConstant(
-            builder, route.fourState.getLoc(), builder.getI1Type(), 0));
-      Value resumeStatus =
-          LLVM::CallOp::create(builder, route.fourState.getLoc(),
-                               resumeCoordinator, resumeArgs)
-              .getResult();
-      Value resumedAtCheckpoint = LLVM::ICmpOp::create(
-          builder, route.fourState.getLoc(), LLVM::ICmpPredicate::eq,
-          resumeStatus,
-          detail::llvmConstant(builder, route.fourState.getLoc(),
-                               builder.getI32Type(),
-                               TALOS_RT_AOT_GENERATED_CHECKPOINT));
-      LLVM::CondBrOp::create(builder, route.fourState.getLoc(),
-                             resumedAtCheckpoint, publishNextCheckpoint,
-                             ValueRange{}, returnResumeStatus,
-                             ValueRange{resumeStatus});
-      builder.setInsertionPointToStart(publishNextCheckpoint);
-      Value nextActor = LLVM::LoadOp::create(
-          builder, route.fourState.getLoc(), builder.getI32Type(),
-          LLVM::AddressOfOp::create(builder, route.fourState.getLoc(), pointer,
-                                    detail::evalCheckpointActorName),
-          4);
-      Value nextContinuation = LLVM::LoadOp::create(
-          builder, route.fourState.getLoc(), builder.getI32Type(),
-          LLVM::AddressOfOp::create(builder, route.fourState.getLoc(), pointer,
-                                    detail::evalCheckpointContinuationName),
-          4);
-      Value nextCallback = LLVM::LoadOp::create(
-          builder, route.fourState.getLoc(), pointer,
-          LLVM::AddressOfOp::create(builder, route.fourState.getLoc(), pointer,
-                                    detail::evalCheckpointCallbackName),
-          8);
-      Value queueStatus =
+      Value status =
           LLVM::CallOp::create(
-              builder, route.fourState.getLoc(),
-              TypeRange{builder.getI32Type()},
-              getNativeRuntimeCallee(
-                  context, NativeRuntimeEntry::SchedulerQueueAotCheckpoint),
-              ValueRange{callbackEntry->getArgument(0), nextActor,
-                         nextContinuation, nextCallback})
+              builder, route.fourState.getLoc(), finishCheckpointFunction,
+              ValueRange{callbackEntry->getArgument(0), bodyStatus})
               .getResult();
-      Value queued = LLVM::ICmpOp::create(
-          builder, route.fourState.getLoc(), LLVM::ICmpPredicate::eq,
-          queueStatus,
-          detail::llvmConstant(builder, route.fourState.getLoc(),
-                               builder.getI32Type(), TALOS_RT_OK));
-      Value publishedStatus = LLVM::SelectOp::create(
-          builder, route.fourState.getLoc(), queued, resumeStatus, queueStatus);
-      LLVM::ReturnOp::create(builder, route.fourState.getLoc(),
-                             publishedStatus);
-      builder.setInsertionPointToStart(returnResumeStatus);
-      // The cold body and same-slot coordinator commit into generated planes.
-      // Publish those commits before the runtime drains the slot and exports
-      // its canonical image, otherwise that export restores pre-checkpoint
-      // values (and the next activation repeats the same checkpoint forever).
-      auto syncCheckpointState = [&] {
-        auto stateBits = runtime::get<runtime::StateBits>(module);
-        return LLVM::CallOp::create(
-                   builder, route.fourState.getLoc(),
-                   TypeRange{builder.getI32Type()},
-                   getNativeRuntimeCallee(context,
-                                          NativeRuntimeEntry::NativeStateSync),
-                   ValueRange{callbackEntry->getArgument(0),
-                              detail::createStatePlaneAddress(
-                                  builder, route.fourState.getLoc(),
-                                  schedule::StatePlane::Value),
-                              detail::createStatePlaneAddress(
-                                  builder, route.fourState.getLoc(),
-                                  schedule::StatePlane::Unknown),
-                              detail::llvmConstant(
-                                  builder, route.fourState.getLoc(),
-                                  builder.getI64Type(), stateBits.getUInt())})
-            .getResult();
-      };
-      Value syncStatus = syncCheckpointState();
-      Value resumeOK = LLVM::ICmpOp::create(
-          builder, route.fourState.getLoc(), LLVM::ICmpPredicate::eq,
-          returnResumeStatus->getArgument(0),
-          detail::llvmConstant(builder, route.fourState.getLoc(),
-                               builder.getI32Type(), TALOS_RT_OK));
-      LLVM::ReturnOp::create(
-          builder, route.fourState.getLoc(),
-          LLVM::SelectOp::create(builder, route.fourState.getLoc(), resumeOK,
-                                 syncStatus,
-                                 returnResumeStatus->getArgument(0)));
-      builder.setInsertionPointToStart(returnBodyStatus);
-      (void)syncCheckpointState();
-      LLVM::ReturnOp::create(builder, route.fourState.getLoc(),
-                             returnBodyStatus->getArgument(0));
-      // The body may publish held NBA wakes; the runtime resumes after this.
-      detail::releaseNBAHeldWakesBeforeReturns(route.checkpointFallback);
+      LLVM::ReturnOp::create(builder, route.fourState.getLoc(), status);
 
       Block *entry = route.dispatcher.addEntryBlock(builder);
       Block *twoState = new Block;
@@ -4026,8 +4240,11 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
       Value known = LLVM::ICmpOp::create(
           builder, route.twoState.getLoc(), LLVM::ICmpPredicate::eq, path,
           detail::llvmConstant(builder, route.twoState.getLoc(), i8, 1));
-      LLVM::CondBrOp::create(builder, route.twoState.getLoc(), known, twoState,
-                             fourState);
+      if (alwaysKnown(route))
+        LLVM::BrOp::create(builder, route.twoState.getLoc(), twoState);
+      else
+        LLVM::CondBrOp::create(builder, route.twoState.getLoc(), known,
+                               twoState, fourState);
       builder.setInsertionPointToStart(checkpoint);
       // A promoted body executes against a certified two-state view and
       // deliberately leaves the canonical unknown plane untouched.  Before
@@ -4131,7 +4348,10 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
                                call.getResults());
       };
       emitTailCall(twoState, route.twoState, false);
-      emitTailCall(fourState, route.fourState, true);
+      if (alwaysKnown(route))
+        fourState->erase();
+      else
+        emitTailCall(fourState, route.fourState, true);
     } else {
       // Route selection must report a four-state leaf to the shared
       // NBA barrier. The cold branch calls a wrapper that records the
@@ -4395,8 +4615,9 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
         use.set(boundaryCall.getResult());
   }
   SmallVector<LLVM::ReturnOp> coordinatorReturns;
-  if (LLVM::LLVMFuncOp coordinator =
-          inputSymbols.lookup<LLVM::LLVMFuncOp>(detail::evalDispatchName))
+  auto coordinator =
+      inputSymbols.lookup<LLVM::LLVMFuncOp>(detail::evalDispatchName);
+  if (coordinator)
     coordinator.walk([&](LLVM::ReturnOp returnOp) {
       if (returnOp.getNumOperands() == 1)
         coordinatorReturns.push_back(returnOp);
@@ -4626,31 +4847,115 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
   // alwaysinline attribute cannot apply, so each activation would take an
   // extra out-of-line branch. Inline such a trivial body at its proven call
   // sites; the wrapper then stays only for address uses.
-  for (auto [wrapper, wrapperCalls] : trustedClones) {
-    if (!wrapper.getBody().hasOneBlock())
-      continue;
+  auto forwardedCall = [](LLVM::LLVMFuncOp wrapper) -> LLVM::CallOp {
+    if (wrapper.isExternal() || !wrapper.getBody().hasOneBlock())
+      return {};
+    LLVM::CallOp forwarded;
+    for (Operation &operation : wrapper.getBody().front()) {
+      if (auto call = dyn_cast<LLVM::CallOp>(operation)) {
+        if (forwarded || !call.getCallee() || !call.getOpBundleSizes().empty())
+          return {};
+        forwarded = call;
+      } else if (!isa<LLVM::ConstantOp, LLVM::ZeroOp, LLVM::UndefOp,
+                      LLVM::ReturnOp>(operation)) {
+        return {};
+      }
+    }
+    return forwarded;
+  };
+  auto inlineWrapper = [&](LLVM::LLVMFuncOp wrapper, LLVM::CallOp call) {
     Block &body = wrapper.getBody().front();
-    unsigned forwardedCalls = 0;
-    bool trivial = llvm::all_of(body, [&](Operation &operation) {
-      if (auto call = dyn_cast<LLVM::CallOp>(operation))
-        return call.getCallee() && call.getOpBundleSizes().empty() &&
-               ++forwardedCalls == 1;
-      return isa<LLVM::ConstantOp, LLVM::ZeroOp, LLVM::UndefOp, LLVM::ReturnOp>(
-          operation);
+    IRMapping mapping;
+    mapping.map(body.getArguments(), call.getArgOperands());
+    builder.setInsertionPoint(call);
+    for (Operation &operation : body.without_terminator()) {
+      Operation *copy = builder.clone(operation, mapping);
+      // A cold caller shares the code of what it calls
+      // (materializeNativeEvalDispatch), so it shares the selected body too.
+      if (auto forwarded = dyn_cast<LLVM::CallOp>(copy);
+          forwarded && call.getNoInline())
+        forwarded.setNoInline(true);
+    }
+    for (auto [result, value] : llvm::zip_equal(
+             call.getResults(), body.getTerminator()->getOperands()))
+      result.replaceAllUsesWith(mapping.lookupOrDefault(value));
+    call.erase();
+  };
+  for (auto [wrapper, wrapperCalls] : trustedClones)
+    if (forwardedCall(wrapper))
+      for (LLVM::CallOp call : wrapperCalls)
+        inlineWrapper(wrapper, call);
+
+  // The wrapper of a four-state entry forwards to the same dispatcher.
+  llvm::StringSet<> dispatchers;
+  for (Route &route : routes)
+    if (route.dispatcher)
+      dispatchers.insert(route.dispatcher.getSymName());
+  if (!dispatchers.empty()) {
+    DenseMap<Operation *, bool> forwards;
+    SmallVector<std::pair<LLVM::LLVMFuncOp, LLVM::CallOp>> forwardingCalls;
+    module.walk([&](LLVM::CallOp call) {
+      auto callee =
+          call.getCallee()
+              ? wrapperSymbols.lookup<LLVM::LLVMFuncOp>(*call.getCallee())
+              : LLVM::LLVMFuncOp{};
+      if (!callee)
+        return;
+      auto [found, inserted] = forwards.try_emplace(callee, false);
+      if (inserted)
+        if (LLVM::CallOp forwarded = forwardedCall(callee))
+          found->second = dispatchers.contains(*forwarded.getCallee());
+      if (found->second)
+        forwardingCalls.push_back({callee, call});
     });
-    if (!trivial || forwardedCalls != 1)
-      continue;
-    auto terminator = cast<LLVM::ReturnOp>(body.getTerminator());
-    for (LLVM::CallOp call : wrapperCalls) {
-      IRMapping mapping;
-      mapping.map(body.getArguments(), call.getArgOperands());
-      builder.setInsertionPoint(call);
-      for (Operation &operation : body.without_terminator())
-        builder.clone(operation, mapping);
-      for (auto [result, value] :
-           llvm::zip_equal(call.getResults(), terminator.getOperands()))
-        result.replaceAllUsesWith(mapping.lookupOrDefault(value));
-      call.erase();
+    for (auto [wrapper, call] : forwardingCalls)
+      inlineWrapper(wrapper, call);
+    // What remains of such a wrapper is its address, by which the runtime
+    // enters a single owner. It needs no second copy of the dispatcher.
+    for (auto wrapper : module.getOps<LLVM::LLVMFuncOp>())
+      if (LLVM::CallOp forwarded = forwardedCall(wrapper);
+          forwarded && dispatchers.contains(*forwarded.getCallee()))
+        forwarded.setNoInline(true);
+    joinRouteDispatcherCalls(module, dispatchers);
+
+    // A direct clock activation already inlines its dispatcher in the run
+    // loop. Keep the coordinator's copy for pending work out of line.
+    llvm::StringSet<> direct;
+    for (auto call : run.getBody().getOps<LLVM::CallOp>())
+      if (auto callee = call.getCallee();
+          callee && dispatchers.contains(*callee) && !call.getNoInline())
+        direct.insert(*callee);
+
+    // A dispatcher is inlined into its hot callers, and LLVM may inline a
+    // small body along with it. The cold callers share one function, which
+    // calls that body: otherwise the body would exist there once more.
+    llvm::MapVector<StringRef, std::array<SmallVector<LLVM::CallOp>, 2>> uses;
+    module.walk([&](LLVM::CallOp call) {
+      auto callee = call.getCallee();
+      if (!callee || !dispatchers.contains(*callee))
+        return;
+      if (call->getParentOp() == coordinator && direct.contains(*callee))
+        call.setNoInline(true);
+      uses[*callee][call.getNoInline()].push_back(call);
+    });
+    for (Route &route : routes) {
+      if (!route.dispatcher)
+        continue;
+      auto found = uses.find(route.dispatcher.getSymName());
+      if (found == uses.end() || found->second[0].empty() ||
+          found->second[1].empty())
+        continue;
+      builder.setInsertionPointAfter(route.dispatcher);
+      auto shared = cast<LLVM::LLVMFuncOp>(builder.clone(*route.dispatcher));
+      shared.setSymName((route.dispatcher.getSymName() + ".shared").str());
+      shared.setAlwaysInline(false);
+      shared.setPassthroughAttr(builder.getStrArrayAttr({"cold", "noinline"}));
+      shared.walk([&](LLVM::CallOp call) {
+        if (call.getCallee() == route.twoState.getSymName())
+          call.setNoInline(true);
+      });
+      for (LLVM::CallOp call : found->second[1])
+        call.setCallee(shared.getSymName());
     }
   }
 
@@ -4662,6 +4967,53 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
   // destination used to publish X-to-known transitions and partial writes.
 
   return success();
+}
+
+/// Give the barrier of the promoted clock loop its own code of the ordered
+/// queue drain. Every cycle of the steady state enters it, where a call costs
+/// as much as the commit of several records. The other barriers share the
+/// drain.
+static void inlineOrderedNBADrain(ModuleOp module, LLVM::LLVMFuncOp barrier) {
+  auto drain =
+      module.lookupSymbol<LLVM::LLVMFuncOp>(detail::orderedNBADrainName);
+  if (!drain)
+    return;
+  SmallVector<LLVM::CallOp> calls;
+  barrier.walk([&](LLVM::CallOp call) {
+    if (call.getCallee() == drain.getSymName())
+      calls.push_back(call);
+  });
+  for (LLVM::CallOp call : calls) {
+    Block *before = call->getBlock();
+    Block *after = before->splitBlock(call->getNextNode());
+    Value status =
+        after->addArgument(call.getResult().getType(), call.getLoc());
+    call.getResult().replaceAllUsesWith(status);
+    IRMapping mapping;
+    drain.getBody().cloneInto(&barrier.getBody(), after->getIterator(),
+                              mapping);
+    for (Block &block : drain.getBody())
+      if (auto result = dyn_cast<LLVM::ReturnOp>(
+              mapping.lookup(&block)->getTerminator())) {
+        OpBuilder builder(result);
+        cf::BranchOp::create(builder, result.getLoc(), after,
+                             result.getOperands());
+        result.erase();
+      }
+    // A stack slot stays in the frame of the function.
+    Block *entry = mapping.lookup(&drain.getBody().front());
+    Block &frame = barrier.getBody().front();
+    SmallVector<LLVM::AllocaOp> slots(entry->getOps<LLVM::AllocaOp>());
+    for (LLVM::AllocaOp slot : slots) {
+      Operation *size = slot.getArraySize().getDefiningOp();
+      OpBuilder builder = OpBuilder::atBlockBegin(&frame);
+      slot.getArraySizeMutable().assign(builder.clone(*size)->getResult(0));
+      slot->moveBefore(&frame, builder.getInsertionPoint());
+    }
+    OpBuilder builder(call);
+    cf::BranchOp::create(builder, call.getLoc(), entry, call.getArgOperands());
+    call.erase();
+  }
 }
 
 /// Define the two-state variants of an NBA barrier from its source: the fast
@@ -4770,6 +5122,9 @@ LogicalResult materializeEvalNBACommitVariants(
   }
   for (Operation *store : canonicalUnknownStores)
     store->erase();
+  // After the rewrites above: they hold for the fixed roots, while a queued
+  // record can meet a destination whose old value is still unknown.
+  inlineOrderedNBADrain(module, fastClone);
   // Keep the generated eval loop's hottest call boundaries on an I-cache line
   // regardless of unrelated runtime/string table growth: their placement at
   // the target's minimum function alignment would make steady-state
@@ -4811,19 +5166,18 @@ LogicalResult materializeEvalNBACommitVariants(
 
 /// A single indexed part-select is one update event (IEEE 1800-2023
 /// 11.5.1, lrm-2023.txt:19012-19013,19022-19035 and 4.9.4, 3924-3929).
-/// In the publishing copy only, bypass capture and the termination poll
-/// between its chunks. Sparse staging can omit even the first or last
-/// lane. Within a group the site is constant and lane numbers increase.
-/// A later execution of the same site finds the root pending and stages
-/// every lane starting at zero (pendingBeforeCapture).
-static Block *guardNBAChunkBoundary(OpBuilder &builder, LLVM::LoadOp size,
-                                    Block *resume) {
+/// Enter `capture` from `from` unless the record at the queue loop's cursor
+/// continues the assignment of the record before it; enter `resume` then.
+/// Sparse staging can omit even the first or last lane. Within a group the
+/// site is constant and lane numbers increase. A later execution of the same
+/// site finds the root pending and stages every lane starting at zero
+/// (pendingBeforeCapture).
+static void guardNBAChunkBoundary(OpBuilder &builder, LLVM::LoadOp size,
+                                  Block *from, Block *capture, Block *resume) {
   Location loc = size.getLoc();
-  Block *head = size->getBlock();
-  Value cursor = head->getArgument(0);
-  Block *compare = builder.createBlock(resume);
-  Block *capture = builder.createBlock(resume);
-  builder.setInsertionPointToEnd(head);
+  Value cursor = size->getBlock()->getArgument(0);
+  Block *compare = builder.createBlock(capture);
+  builder.setInsertionPointToEnd(from);
   Value zero = detail::llvmConstant(builder, loc, builder.getI32Type(), 0);
   Value first = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
                                       cursor, zero);
@@ -4854,85 +5208,143 @@ static Block *guardNBAChunkBoundary(OpBuilder &builder, LLVM::LoadOp size,
   cf::CondBranchOp::create(builder, loc,
                            arith::AndIOp::create(builder, loc, same, advances),
                            resume, capture);
-  return capture;
 }
 
-/// Only the publishing copy captures changes between assignments (38.36.1,
-/// lrm-2023.txt:74042-74048; 4.6(b), 9.4.2). Remove the markers before cloning
-/// other variants.
+/// Define the publishing barrier, which captures the changes between
+/// assignments (38.36.1, lrm-2023.txt:74042-74048; 4.6(b), 9.4.2). It is the
+/// four-state barrier with a flag set: the barrier and its queue drain test
+/// the flag at each boundary of an assignment, so that no second copy of
+/// their commits exists for the few slots that begin with a new watch.
+/// The two-state variants never publish. Call this after they are defined.
 static LogicalResult materializeEvalPublishingNBACommit(ModuleOp module) {
-  auto source =
-      module.lookupSymbol<LLVM::LLVMFuncOp>(detail::staticNBACommitName);
-  auto declared = module.lookupSymbol<LLVM::LLVMFuncOp>(
-      detail::staticNBACommitPublishingName);
-  if (declared && declared.isExternal()) {
-    if (!source || source.isExternal())
-      return declared.emitError("NBA barrier variant has no defined source ")
-             << detail::staticNBACommitName;
-    LLVM::LLVMFuncOp publishing = detail::defineNBABarrierVariant(
-        module, source, detail::staticNBACommitPublishingName);
-    // Runs only in a slot with a new watch: keep it out of the hot layout.
-    OpBuilder builder(publishing);
-    publishing->setAttr("passthrough",
-                        builder.getArrayAttr({builder.getStringAttr("noinline"),
-                                              builder.getStringAttr("cold")}));
-    // The coordinator's capture after the barrier has declared its entry.
-    bool toVPI = bool(module.lookupSymbol(getNativeRuntimeSymbol(
-        NativeRuntimeEntry::VpiCaptureNbaCommit)));
-    Value context = publishing.getBody().front().getArgument(1);
-    SmallVector<LLVM::LoadOp> boundaries;
-    publishing.walk([&](LLVM::LoadOp load) {
-      if (schedule::remove<schedule::Field::EvalNbaRecordBoundary>(load) ||
-          schedule::has<schedule::Field::EvalNbaChunkBoundary>(load))
-        boundaries.push_back(load);
-    });
-    // A failed capture stops the barrier where it stands, as a failed record
-    // commit does: no later record is applied past a lost publication.
-    Type i32 = builder.getI32Type();
-    for (LLVM::LoadOp boundary : boundaries) {
-      Location location = boundary->getLoc();
-      Block *before = boundary->getBlock();
-      // The head of the queue's loop carries the index of the next record. A
-      // fixed latch has none.
-      Value next;
-      if (!before->isEntryBlock() && before->getNumArguments() == 1 &&
-          before->getArgument(0).getType() == i32)
-        next = before->getArgument(0);
-      bool chunked = bool(
-          schedule::remove<schedule::Field::EvalNbaChunkBoundary>(boundary));
-      Block *rest = before->splitBlock(chunked ? boundary->getNextNode()
-                                               : boundary.getOperation());
-      if (chunked)
-        before = guardNBAChunkBoundary(builder, boundary, rest);
-      auto *failed = new Block;
-      publishing.getBody().getBlocks().insert(Region::iterator(rest), failed);
-      builder.setInsertionPointToEnd(before);
-      Value status = detail::emitNBACommitCapture(
-          builder, location, module, context, toVPI, /*last=*/false, next);
-      Value ok = arith::CmpIOp::create(
-          builder, location, arith::CmpIPredicate::eq, status,
-          detail::llvmConstant(builder, location, i32, TALOS_RT_OK));
-      cf::CondBranchOp::create(builder, location, ok, rest, ValueRange{},
-                               failed, ValueRange{});
-      builder.setInsertionPointToStart(failed);
-      LLVM::ReturnOp::create(builder, location, status);
-    }
-    publishing.walk([](Operation *operation) {
-      detail::clearNativeLatchDestination(operation);
+  auto lookup = [&](StringRef name) {
+    return module.lookupSymbol<LLVM::LLVMFuncOp>(name);
+  };
+  LLVM::LLVMFuncOp source = lookup(detail::staticNBACommitName);
+  LLVM::LLVMFuncOp drain = lookup(detail::orderedNBADrainName);
+  LLVM::LLVMFuncOp publishing = lookup(detail::staticNBACommitPublishingName);
+  const bool publishes = publishing && publishing.isExternal();
+  if (publishes && (!source || source.isExternal()))
+    return publishing.emitError("NBA barrier variant has no defined source ")
+           << detail::staticNBACommitName;
+
+  // Each boundary, and whether it lies between the chunks of one queue.
+  SmallVector<std::pair<LLVM::LoadOp, bool>> boundaries;
+  for (LLVM::LLVMFuncOp function :
+       {source, drain, lookup(detail::staticNBACommitTwoStateName),
+        lookup(detail::staticNBACommitFastName)}) {
+    if (!function)
+      continue;
+    const bool captures =
+        publishes && (function == source || function == drain);
+    function.walk([&](LLVM::LoadOp load) {
+      bool record(
+          schedule::remove<schedule::Field::EvalNbaRecordBoundary>(load));
+      bool chunk(schedule::remove<schedule::Field::EvalNbaChunkBoundary>(load));
+      if (captures && (record || chunk))
+        boundaries.emplace_back(load, chunk);
     });
   }
-  // The barrier was the only holder of boundaries.
-  if (source)
-    source.walk([](LLVM::LoadOp load) {
-      schedule::remove<schedule::Field::EvalNbaRecordBoundary>(load);
-      schedule::remove<schedule::Field::EvalNbaChunkBoundary>(load);
-    });
+  if (!publishes)
+    return success();
+
+  constexpr StringLiteral flagName = "__talos_eval_nba_publishing_v1";
+  OpBuilder builder(source);
+  Type i8 = builder.getI8Type(), i32 = builder.getI32Type();
+  LLVM::GlobalOp::create(builder, source.getLoc(), i8, false,
+                         LLVM::Linkage::Internal, flagName,
+                         builder.getI8IntegerAttr(0), 1);
+  auto flag = [&](Location location) -> Value {
+    return LLVM::AddressOfOp::create(
+        builder, location, LLVM::LLVMPointerType::get(module.getContext()),
+        flagName);
+  };
+  auto isPublishing = [&](Location location) -> Value {
+    Value value =
+        LLVM::LoadOp::create(builder, location, i8, flag(location), 1);
+    Value zero = detail::llvmConstant(builder, location, i8, 0);
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                 value, zero);
+  };
+
+  // Runs only in a slot with a new watch: keep it out of the hot layout.
+  publishing.setLinkage(LLVM::Linkage::Internal);
+  publishing->setAttr("passthrough",
+                      builder.getArrayAttr({builder.getStringAttr("noinline"),
+                                            builder.getStringAttr("cold")}));
+  Block *entry = publishing.addEntryBlock(builder);
+  builder.setInsertionPointToStart(entry);
+  Location loc = publishing.getLoc();
+  auto setFlag = [&](bool value) {
+    Value bit = detail::llvmConstant(builder, loc, i8, value);
+    LLVM::StoreOp::create(builder, loc, bit, flag(loc), 1);
+  };
+  setFlag(true);
+  Value status =
+      LLVM::CallOp::create(builder, loc, source, entry->getArguments())
+          .getResult();
+  setFlag(false);
+  LLVM::ReturnOp::create(builder, loc, status);
+
+  // The capture before the first record also separates the updates of this
+  // barrier from the changes before it, so a publishing barrier enters the
+  // drain with an empty queue too.
+  source.walk([&](LLVM::CallOp call) {
+    if (call.getCallee() != detail::orderedNBADrainName)
+      return;
+    auto test = cast<cf::CondBranchOp>(
+        call->getBlock()->getSinglePredecessor()->getTerminator());
+    assert(test.getTrueDest() == call->getBlock() &&
+           "the barrier drains a queue that is not empty");
+    builder.setInsertionPoint(test);
+    Value publishes = isPublishing(test.getLoc());
+    test.getConditionMutable().assign(arith::OrIOp::create(
+        builder, test.getLoc(), test.getCondition(), publishes));
+  });
+
+  // The coordinator's capture after the barrier has declared its entry.
+  const bool toVPI = bool(module.lookupSymbol(
+      getNativeRuntimeSymbol(NativeRuntimeEntry::VpiCaptureNbaCommit)));
+  // A failed capture stops the barrier where it stands, as a failed record
+  // commit does: no later record is applied past a lost publication.
+  for (auto [boundary, chunked] : boundaries) {
+    Location location = boundary->getLoc();
+    Block *before = boundary->getBlock();
+    auto function = boundary->getParentOfType<LLVM::LLVMFuncOp>();
+    Value context = function.getArgument(function == source ? 1 : 0);
+    // The head of the queue's loop carries the index of the next record. A
+    // fixed latch has none.
+    Value next;
+    if (!before->isEntryBlock() && before->getNumArguments() == 1 &&
+        before->getArgument(0).getType() == i32)
+      next = before->getArgument(0);
+    Block *rest = before->splitBlock(chunked ? boundary->getNextNode()
+                                             : boundary.getOperation());
+    Block *capture = builder.createBlock(rest);
+    Block *failed = builder.createBlock(rest);
+    Block *taken = capture;
+    if (chunked) {
+      taken = builder.createBlock(capture);
+      guardNBAChunkBoundary(builder, boundary, taken, capture, rest);
+    }
+    builder.setInsertionPointToEnd(before);
+    cf::CondBranchOp::create(builder, location, isPublishing(location), taken,
+                             ValueRange{}, rest, ValueRange{});
+    builder.setInsertionPointToEnd(capture);
+    Value captured = detail::emitNBACommitCapture(
+        builder, location, module, context, toVPI, /*last=*/false, next);
+    Value ok = arith::CmpIOp::create(
+        builder, location, arith::CmpIPredicate::eq, captured,
+        detail::llvmConstant(builder, location, i32, TALOS_RT_OK));
+    cf::CondBranchOp::create(builder, location, ok, rest, ValueRange{}, failed,
+                             ValueRange{});
+    builder.setInsertionPointToStart(failed);
+    LLVM::ReturnOp::create(builder, location, captured);
+  }
   return success();
 }
 
 LogicalResult materializeEvalTwoStateNBACommit(ModuleOp module) {
-  if (failed(materializeEvalPublishingNBACommit(module)))
-    return failure();
   llvm::StringMap<StringRef> redirects;
   if (failed(materializeEvalNBACommitVariants(
           module, detail::staticNBACommitName,
@@ -4942,7 +5354,8 @@ LogicalResult materializeEvalTwoStateNBACommit(ModuleOp module) {
           module, detail::staticNBAPublicationName,
           detail::staticNBAPublicationTwoStateName,
           detail::staticNBAPublicationFastName, /*keepOutOfLine=*/false,
-          /*twoStateAlignment=*/0, redirects)))
+          /*twoStateAlignment=*/0, redirects)) ||
+      failed(materializeEvalPublishingNBACommit(module)))
     return failure();
   // One walk over the barrier calls: callers of a canonical variant equal to
   // its source call the source, and a fast variant runs only in the NBA

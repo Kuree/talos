@@ -12,7 +12,7 @@
 // CHECK-NEXT: llvm.insertvalue %[[FLAGS]], %{{[0-9]+}}[5]
 // CHECK: llvm.func @writer.__talos_coro_ramp(
 // CHECK: llvm.mlir.addressof @__talos_nba_queued_roots_v1
-// CHECK: llvm.func internal @writer.__talos_eval_body_0.__talos_eval_values(
+// CHECK: llvm.func @writer.__talos_eval_body_0.__talos_two_state_0(
 // CHECK: llvm.mlir.addressof @__talos_aot_nba_dirty_roots_v1
 // CHECK-NOT: @__talos_nba_queued_roots_v1
 
@@ -22,9 +22,6 @@
 // READ: @__talos_aot_schedule_plan_v1
 // READ: %[[FLAGS:[0-9]+]] = llvm.mlir.constant(1588350 : i32)
 // READ-NEXT: llvm.insertvalue %[[FLAGS]], %{{[0-9]+}}[5]
-// READ: llvm.func @writer.__talos_eval_body_0(
-// READ: llvm.mlir.addressof @__talos_aot_nba_dirty_roots_v1
-// READ: llvm.mlir.addressof @__talos_nba_queued_roots_v1
 // READ: llvm.func @writer.__talos_eval_body_0.__talos_two_state_0(
 // READ: llvm.mlir.addressof @__talos_aot_nba_dirty_roots_v1
 // READ: llvm.mlir.addressof @__talos_nba_queued_roots_v1

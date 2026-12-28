@@ -59,6 +59,7 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
@@ -378,6 +379,9 @@ struct NativeModuleSplitPlan {
   llvm::DenseMap<unsigned, uint64_t> weights;
   /// Additional bodies for the optimizer, emitted only by their owners.
   llvm::DenseMap<unsigned, SmallVector<const llvm::Function *>> helperImports;
+  /// The helpers whose imported bodies are private copies: no object defines
+  /// them for the others.
+  llvm::SmallPtrSet<const llvm::Function *, 16> replicated;
 };
 
 // Use the same budget as the native outlier's helper affinity. It bounds the
@@ -385,12 +389,10 @@ struct NativeModuleSplitPlan {
 constexpr unsigned kSmallNativeHelperInstructions = 256;
 
 // Whether a copy of `function` in another object would behave as the original:
-// a body that names only intrinsics and globals `visible` from every object.
-// Its stack, the memory it reaches through its arguments and the functions it
-// calls are the same wherever the copy runs.
-bool isImportableNativeHelper(
-    const llvm::Function &function,
-    llvm::function_ref<bool(const llvm::GlobalValue &)> visible) {
+// its stack, the memory it reaches through its arguments, the globals it names
+// and the functions it calls are the same wherever the copy runs. The split
+// gives every global that a copy names one identity.
+bool isImportableNativeHelper(const llvm::Function &function) {
   if (function.hasFnAttribute(llvm::Attribute::NoInline) ||
       function.isPresplitCoroutine() || function.hasComdat() ||
       function.hasSection() || function.hasPersonalityFn() ||
@@ -417,12 +419,8 @@ bool isImportableNativeHelper(
   }
   while (!work.empty()) {
     const llvm::Constant *constant = work.pop_back_val();
-    if (const auto *global = dyn_cast<llvm::GlobalValue>(constant)) {
-      const auto *callee = dyn_cast<llvm::Function>(global);
-      if (!(callee && callee->isIntrinsic()) && !visible(*global))
-        return false;
+    if (isa<llvm::GlobalValue>(constant))
       continue;
-    }
     if (isa<llvm::BlockAddress, llvm::DSOLocalEquivalent, llvm::NoCFIValue>(
             constant))
       return false;
@@ -646,6 +644,114 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
     }
   }
 
+  const bool hasInlineAsm = !module.getModuleInlineAsm().empty();
+  // Import a small helper into each other object that calls it, so its callers
+  // can inline it wherever balancing put it. An eligible helper had no external
+  // identity. The copy only gives the optimizer a body: the helper keeps its
+  // one address, which any other reference still names.
+  llvm::DenseMap<unsigned, SmallVector<const llvm::Function *>> helperImports;
+  // A helper that every caller must inline and whose address nothing takes
+  // needs no shared identity either. Each object with a caller gets a private
+  // copy, so that no object emits the body after its callers have taken it.
+  llvm::SmallPtrSet<const llvm::Function *, 16> replicated;
+  // What a copy names in an object that does not own it.
+  llvm::DenseSet<const llvm::GlobalValue *> namedByImports;
+  if (optimizePartitions && !hasInlineAsm) {
+    llvm::MapVector<const llvm::Function *, llvm::SmallSetVector<unsigned, 4>>
+        importGroups;
+    for (const llvm::Function &helper : module) {
+      if (helper.isDeclaration() || !helper.hasLocalLinkage() ||
+          !ownerByValue.contains(&helper) || helper.isUsedByMetadata() ||
+          functionSizes.lookup(&helper) > kSmallNativeHelperInstructions)
+        continue;
+      unsigned owner = assignments.lookup(&helper);
+      bool onlyInlined = helper.hasFnAttribute(llvm::Attribute::AlwaysInline);
+      llvm::SmallSetVector<unsigned, 4> callerGroups;
+      auto addCaller = [&](const llvm::Function *function) {
+        auto caller = assignments.find(function);
+        if (caller != assignments.end() && caller->second != owner)
+          callerGroups.insert(caller->second);
+      };
+      for (const llvm::Use &use : helper.uses()) {
+        const auto *call = dyn_cast<llvm::CallBase>(use.getUser());
+        if (!call || !call->isCallee(&use)) {
+          onlyInlined = false;
+          continue;
+        }
+        const llvm::Function *caller = call->getFunction();
+        if (call->isNoInline() || caller == &helper) {
+          onlyInlined = false;
+          continue;
+        }
+        addCaller(caller);
+        // A checkpoint dispatcher is always inlined. Make its direct
+        // eval bodies available where the dispatcher will run, even when
+        // the formatter's cold copy changes the partition boundaries.
+        if (helper.hasFnAttribute(kEvalBodyFnAttr) &&
+            caller->hasFnAttribute(llvm::Attribute::AlwaysInline) &&
+            !call->isNoInline())
+          for (const llvm::Use &outer : caller->uses())
+            if (auto *site = dyn_cast<llvm::CallBase>(outer.getUser());
+                site && site->isCallee(&outer))
+              addCaller(site->getFunction());
+      }
+      // ThinLTO imports the shared definition into its own shards.
+      if (thinLTO && !onlyInlined)
+        callerGroups.remove_if([&](unsigned group) {
+          return !nativeObjectGroups.contains(group);
+        });
+      if ((callerGroups.empty() && !onlyInlined) ||
+          !isImportableNativeHelper(helper))
+        continue;
+      if (onlyInlined)
+        replicated.insert(&helper);
+      importGroups[&helper] = std::move(callerGroups);
+    }
+    // A copy calls helpers as well. A replicated one has no shared definition,
+    // so it follows its callers' copies.
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (auto &[helper, groups] : importGroups) {
+        if (!replicated.contains(helper))
+          continue;
+        unsigned owner = assignments.lookup(helper);
+        for (const llvm::User *user : helper->users()) {
+          auto caller =
+              importGroups.find(cast<llvm::CallBase>(user)->getFunction());
+          if (caller == importGroups.end())
+            continue;
+          for (unsigned group : caller->second)
+            changed |= group != owner && groups.insert(group);
+        }
+      }
+    }
+    for (auto &[helper, groups] : importGroups) {
+      for (unsigned group : groups)
+        helperImports[group].push_back(helper);
+      if (groups.empty())
+        continue;
+      SmallVector<const llvm::Constant *, 8> work;
+      llvm::SmallPtrSet<const llvm::Constant *, 16> seen;
+      auto add = [&](const llvm::Use &operand) {
+        if (auto *constant = dyn_cast<llvm::Constant>(operand);
+            constant && seen.insert(constant).second)
+          work.push_back(constant);
+      };
+      for (const llvm::Instruction &instruction : llvm::instructions(*helper))
+        for (const llvm::Use &operand : instruction.operands())
+          add(operand);
+      while (!work.empty()) {
+        const llvm::Constant *constant = work.pop_back_val();
+        if (auto *global = dyn_cast<llvm::GlobalValue>(constant)) {
+          namedByImports.insert(global);
+          continue;
+        }
+        for (const llvm::Use &operand : constant->operands())
+          add(operand);
+      }
+    }
+  }
+
   // Physical balancing can cut any semantic owner boundary. Promote a local
   // definition when another object must name it. A closed reader often has
   // thousands of frame descriptors and helpers used only in their own shard.
@@ -654,7 +760,8 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
   auto privateToGroup = [&](const llvm::GlobalValue &definition) {
     auto group = assignments.find(&definition);
     if (group == assignments.end() || definition.isUsedByMetadata() ||
-        exported.contains(definition.getName()))
+        exported.contains(definition.getName()) ||
+        namedByImports.contains(&definition))
       return false;
     SmallVector<const llvm::User *, 8> work(definition.user_begin(),
                                             definition.user_end());
@@ -680,61 +787,13 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
   SmallVector<llvm::GlobalValue *> localDefinitions;
   for (llvm::GlobalValue &value : module.global_values())
     if (!value.isDeclaration() && value.hasLocalLinkage() &&
-        !(keepPrivateReadDefinitions && module.getModuleInlineAsm().empty() &&
-          privateToGroup(value)))
+        !replicated.contains(dyn_cast<llvm::Function>(&value)) &&
+        !(keepPrivateReadDefinitions && !hasInlineAsm && privateToGroup(value)))
       localDefinitions.push_back(&value);
   llvm::sort(localDefinitions,
              [](const llvm::GlobalValue *lhs, const llvm::GlobalValue *rhs) {
                return lhs->getName() < rhs->getName();
              });
-  // Import a small helper into each other object that calls it, so its callers
-  // can inline it wherever balancing put it. An eligible helper had no external
-  // identity and its copy names only globals already promoted. The copy only
-  // gives the optimizer a body: the helper keeps its one address, which any
-  // other reference still names.
-  llvm::DenseMap<unsigned, SmallVector<const llvm::Function *>> helperImports;
-  if (optimizePartitions && module.getModuleInlineAsm().empty()) {
-    llvm::DenseSet<const llvm::GlobalValue *> promoted(
-        localDefinitions.begin(), localDefinitions.end());
-    auto visible = [&](const llvm::GlobalValue &global) {
-      return !global.hasLocalLinkage() || promoted.contains(&global);
-    };
-    for (const llvm::Function &helper : module) {
-      if (helper.isDeclaration() || !helper.hasLocalLinkage() ||
-          !promoted.contains(&helper) || !ownerByValue.contains(&helper) ||
-          helper.isUsedByMetadata() ||
-          functionSizes.lookup(&helper) > kSmallNativeHelperInstructions)
-        continue;
-      unsigned owner = assignments.lookup(&helper);
-      llvm::SmallDenseSet<unsigned, 4> callerGroups;
-      auto addCaller = [&](const llvm::Function *function) {
-        auto caller = assignments.find(function);
-        if (caller != assignments.end() && caller->second != owner &&
-            (!thinLTO || nativeObjectGroups.contains(caller->second)))
-          callerGroups.insert(caller->second);
-      };
-      for (const llvm::Use &use : helper.uses()) {
-        const auto *call = dyn_cast<llvm::CallBase>(use.getUser());
-        if (!call || !call->isCallee(&use))
-          continue;
-        const llvm::Function *caller = call->getFunction();
-        addCaller(caller);
-        // A checkpoint dispatcher is always inlined. Make its direct
-        // eval bodies available where the dispatcher will run, even when
-        // the formatter's cold copy changes the partition boundaries.
-        if (helper.hasFnAttribute(kEvalBodyFnAttr) &&
-            caller->hasFnAttribute(llvm::Attribute::AlwaysInline) &&
-            !call->isNoInline())
-          for (const llvm::Use &outer : caller->uses())
-            if (auto *site = dyn_cast<llvm::CallBase>(outer.getUser());
-                site && site->isCallee(&outer))
-              addCaller(site->getFunction());
-      }
-      if (!callerGroups.empty() && isImportableNativeHelper(helper, visible))
-        for (unsigned group : callerGroups)
-          helperImports[group].push_back(&helper);
-    }
-  }
   for (llvm::GlobalValue *value : localDefinitions) {
     std::string originalName = value->getName().str();
     if (!value->hasLocalLinkage())
@@ -763,9 +822,10 @@ planNativeModuleSplit(llvm::Module &module, const NativePartitionPlan &plan,
     groups.push_back(group);
     weights[group] = groupWeights[group];
   }
-  return NativeModuleSplitPlan{std::move(assignments), std::move(groups),
-                               std::move(nativeObjectGroups),
-                               std::move(weights), std::move(helperImports)};
+  return NativeModuleSplitPlan{
+      std::move(assignments),        std::move(groups),
+      std::move(nativeObjectGroups), std::move(weights),
+      std::move(helperImports),      std::move(replicated)};
 }
 
 // Declares, on first use, a global that a partition definition references but
@@ -939,7 +999,9 @@ takeNativeModulePartition(llvm::Module &module,
       CloneFunctionInto(copy, helper, mapping,
                         CloneFunctionChangeType::DifferentModule, returns, "",
                         nullptr, nullptr, &materializer);
-      copy->setLinkage(llvm::GlobalValue::AvailableExternallyLinkage);
+      copy->setLinkage(plan.replicated.contains(helper)
+                           ? llvm::GlobalValue::InternalLinkage
+                           : llvm::GlobalValue::AvailableExternallyLinkage);
     }
   }
   return result;
@@ -1918,6 +1980,9 @@ LogicalResult emitTargetOutput(ModuleOp module,
       return failure();
     }
     splitPlan = std::move(*plan);
+    if (options.timing)
+      errs() << "talos backend timing: helpers with private copies: "
+             << splitPlan->replicated.size() << '\n';
   }
   if (failed(inlineLiveTerminationQueries(*llvmModule)))
     return failure();

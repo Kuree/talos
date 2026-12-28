@@ -5,7 +5,8 @@
 // entry point after staging the pending NBA, and returns the runtime status
 // instead of continuing the body. The checkpoint driver polls the runtime
 // after every body and stops dispatching once termination was requested, so
-// no further activation or NBA commit runs in that time step.
+// no further activation or NBA commit runs in that time step. All routes share
+// the function that does so.
 //
 // A $finish or $fatal (an implicit $finish, 20.10) also runs inline in the
 // generated eval bodies: the owner's wrapper may terminate, so the dispatcher
@@ -57,7 +58,10 @@
 // CHECK-NEXT: llvm.cond_br %[[CONTINUE]]
 // CHECK-LABEL: llvm.func @__talos_eval_four_state_fallback_v1_0(
 // CHECK: %[[BODY:.*]] = llvm.call @__talos_eval_checkpoint_body_v1_0(%arg0)
-// CHECK: %[[IDLE:.*]] = llvm.icmp "eq" %[[BODY]],
+// CHECK-NEXT: %[[RESULT:.*]] = llvm.call @__talos_eval_finish_checkpoint_v1(%arg0, %[[BODY]])
+// CHECK-NEXT: llvm.return %[[RESULT]]
+// CHECK-LABEL: llvm.func @__talos_eval_finish_checkpoint_v1(
+// CHECK: %[[IDLE:.*]] = llvm.icmp "eq" %arg1,
 // CHECK: %[[REQUESTED:.*]] = llvm.call @talos_rt_v1_scheduler_termination_requested(%arg0)
 // CHECK: %[[RUNNING:.*]] = llvm.icmp "eq" %[[REQUESTED]],
 // CHECK: %[[NEXT:.*]] = llvm.and %[[IDLE]], %[[RUNNING]]
@@ -144,7 +148,10 @@ module attributes {
 // CHECK-NEXT: llvm.cond_br %[[CONTINUE]]
 // CHECK-LABEL: llvm.func @__talos_eval_four_state_fallback_v1_0(
 // CHECK: %[[BODY:.*]] = llvm.call @__talos_eval_checkpoint_body_v1_0(%arg0)
-// CHECK: %[[IDLE:.*]] = llvm.icmp "eq" %[[BODY]],
+// CHECK-NEXT: %[[RESULT:.*]] = llvm.call @__talos_eval_finish_checkpoint_v1(%arg0, %[[BODY]])
+// CHECK-NEXT: llvm.return %[[RESULT]]
+// CHECK-LABEL: llvm.func @__talos_eval_finish_checkpoint_v1(
+// CHECK: %[[IDLE:.*]] = llvm.icmp "eq" %arg1,
 // CHECK: %[[REQUESTED:.*]] = llvm.call @talos_rt_v1_scheduler_termination_requested(%arg0)
 // CHECK: %[[RUNNING:.*]] = llvm.icmp "eq" %[[REQUESTED]],
 // CHECK: %[[NEXT:.*]] = llvm.and %[[IDLE]], %[[RUNNING]]
@@ -231,7 +238,10 @@ module attributes {
 // CHECK-NEXT: llvm.cond_br %[[CONTINUE]]
 // CHECK-LABEL: llvm.func @__talos_eval_four_state_fallback_v1_0(
 // CHECK: %[[BODY:.*]] = llvm.call @__talos_eval_checkpoint_body_v1_0(%arg0)
-// CHECK: %[[IDLE:.*]] = llvm.icmp "eq" %[[BODY]],
+// CHECK-NEXT: %[[RESULT:.*]] = llvm.call @__talos_eval_finish_checkpoint_v1(%arg0, %[[BODY]])
+// CHECK-NEXT: llvm.return %[[RESULT]]
+// CHECK-LABEL: llvm.func @__talos_eval_finish_checkpoint_v1(
+// CHECK: %[[IDLE:.*]] = llvm.icmp "eq" %arg1,
 // CHECK: %[[REQUESTED:.*]] = llvm.call @talos_rt_v1_scheduler_termination_requested(%arg0)
 // CHECK: %[[RUNNING:.*]] = llvm.icmp "eq" %[[REQUESTED]],
 // CHECK: %[[NEXT:.*]] = llvm.and %[[IDLE]], %[[RUNNING]]
@@ -305,7 +315,7 @@ module attributes {
 
 // -----
 
-// CHECK-LABEL: llvm.func @work.__talos_eval_body_0(
+// CHECK-LABEL: llvm.func @work.__talos_eval_body_0.__talos_two_state_0(
 // CHECK: llvm.mlir.addressof @__talos_aot_nba_dirty_roots_v1
 // CHECK: %[[STATUS:.*]] = llvm.call @talos_rt_v1_scheduler_fatal(%arg0,
 // CHECK-NEXT: %[[ZERO:.*]] = llvm.mlir.constant(0 : i32)
@@ -328,7 +338,7 @@ module attributes {
 // CHECK: ^[[ENTERED]]:
 // CHECK-NEXT: %[[ADDRESS:.*]] = llvm.mlir.addressof @__talos_periodic_termination_v1
 // CHECK-NEXT: %[[WORD:.*]] = llvm.load %[[ADDRESS]]
-// CHECK: llvm.call @work.__talos_eval_body_0
+// CHECK: llvm.call @__talos_direct_fragment_2_6.__talos_execute.two_state(%arg1)
 // CHECK: %[[REQUESTED:.*]] = llvm.load %[[WORD]]
 // CHECK-NEXT: %[[NONE:.*]] = llvm.mlir.constant(0 : i32)
 // CHECK-NEXT: %[[STOPPING:.*]] = llvm.icmp "ne" %[[REQUESTED]], %[[NONE]]

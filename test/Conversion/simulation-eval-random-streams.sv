@@ -45,15 +45,15 @@ endmodule
 // direct paths. The six unconditional process operations do not.
 // TRACE: talos eval executor inventory: tier1=4 tier2=0 runtime_checkpoints=6
 
-// CHECK-LABEL: llvm.func @__talos_fused_0_0.__talos_eval_body_0(
-// CHECK-COUNT-2: llvm.call @talos_rt_v1_random_distribution(%arg0,
-// CHECK-LABEL: llvm.func @unit_5.__talos_eval_body_0(
+// CHECK-LABEL: llvm.func @unit_5.__talos_eval_body_0.__talos_two_state_0(
 // Neither result is read, yet each call still advances the global stream.
 // CHECK-COUNT-2: llvm.call @talos_rt_v1_random_legacy(%arg0,
 // CHECK: llvm.return
-// CHECK-LABEL: llvm.func @unit_14.__talos_eval_body_0(
-// CHECK-SAME: schedule.process_checkpoint
-// CHECK-LABEL: llvm.func @unit_15.__talos_eval_body_0(
+// CHECK-LABEL: llvm.func @unit_14.__talos_eval_body_0.__talos_two_state_0(
 // CHECK-SAME: schedule.process_checkpoint
 // CHECK: llvm.func @unit_14.__talos_eval_body_0.__talos_checkpoint_path
+// CHECK-LABEL: llvm.func @unit_15.__talos_eval_body_0.__talos_two_state_0(
+// CHECK-SAME: schedule.process_checkpoint
 // CHECK: llvm.func @unit_15.__talos_eval_body_0.__talos_checkpoint_path
+// CHECK-LABEL: llvm.func @__talos_fused_0_0.__talos_eval_body_0.__talos_two_state_0(
+// CHECK-COUNT-2: llvm.call @talos_rt_v1_random_distribution(%arg0,

@@ -2,7 +2,7 @@
 
 // The noncontext word adapter may have side effects (IEEE 1800-2023
 // 35.5.1.3). Only the checkpoint copy may invoke it on this route.
-// CHECK-LABEL: llvm.func @guarded.__talos_eval_body_0(
+// CHECK-LABEL: llvm.func @guarded.__talos_eval_body_0.__talos_two_state_0(
 // CHECK-NOT: llvm.call @talos_rt_v1_import_call_words
 // CHECK-LABEL: llvm.func @__talos_eval_checkpoint_body_v1_
 // CHECK: llvm.call @talos_rt_v1_import_call_words
@@ -11,7 +11,6 @@
 // CHECK-DAG: llvm.call @guarded.__talos_eval_body_0.__talos_checkpoint_path
 // CHECK-DAG: llvm.mlir.addressof @__talos_eval_four_state_fallback_v1_
 // CHECK-DAG: llvm.call @guarded.__talos_eval_body_0.__talos_two_state
-// CHECK-DAG: llvm.call @guarded.__talos_eval_body_0(
 
 #arg = #dpi.abi<kind = int, direction = input, width = 32, fourState = false, isSigned = true>
 #res = #dpi.abi<kind = int, direction = result, width = 32, fourState = false, isSigned = true>

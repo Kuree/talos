@@ -67,6 +67,8 @@
 // Skip an idle eight-owner group. Each live member still tests its own
 // bit in rank order and polls termination after running.
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1.word_0(%arg0: !llvm.ptr, %arg1: !llvm.ptr) -> i32
+// More than 64 owners: a word stays a function of its own.
+// CHECK-SAME: no_inline
 // CHECK-SAME: schedule.eval.role = #schedule.eval_role<dispatch>
 // CHECK: %[[LEAF0:.*]] = llvm.load
 // CHECK-NEXT: %[[GROUP:.*]] = llvm.mlir.constant(255 : i64)
@@ -80,10 +82,13 @@
 // CHECK: %[[SECOND:.*]] = llvm.mlir.constant(2 : i64)
 // CHECK: llvm.and %{{.*}}, %[[SECOND]]
 // CHECK: llvm.store %{{.*}}, %arg1 {{.*}} : i1, !llvm.ptr
-// CHECK-NEXT: llvm.call @__talos_direct_fragment_{{.*}}.__talos_execute(%arg0)
-// The proven two-state call's trivial trusted wrapper is inlined, so the
-// word calls the owner's path dispatcher directly.
-// CHECK: llvm.call @__talos_eval_path_dispatch_v1_{{[0-9]+}}(%arg0) {schedule.eval.direct_call}
+// The owner's trivial wrappers are inlined, and its path dispatcher tests the
+// value domain itself. The arm that needs four states joins the other one
+// before a single call of it.
+// CHECK-NEXT: llvm.br ^[[ROUTE:bb[0-9]+]]
+// CHECK-NEXT: ^[[ROUTE]]:
+// CHECK-NEXT: llvm.call @__talos_eval_path_dispatch_v1_[[OWNER:[0-9]+]](%arg0) {schedule.eval.direct_call}
+// CHECK-NOT: @__talos_eval_path_dispatch_v1_[[OWNER]](
 // CHECK: llvm.mlir.addressof @__talos_periodic_termination_v1
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1.word_8(
 // CHECK-NOT: llvm.func
@@ -92,7 +97,8 @@
 // CHECK: llvm.return
 
 !clk = !simulation.ref<i1>
-!int = !simulation.ref<i32>
+!word = !simulation.logic<32>
+!int = !simulation.ref<!word>
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu", schedule.native_scheduler = 3 : i32, native.closed_executable} {
   simulation.design @segments {
     simulation.scope.decl 0 hierarchy "t"
@@ -100,7 +106,7 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     simulation.code_unit.decl 2 in 0 always hierarchy "t.clock"
     simulation.code_unit.decl 3 in 0 always hierarchy "t.counter#" {test.replicate = 513 : i64, test.replicate_stride = {id = 1 : i64}}
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.storage.decl 1 in 0 : i32 design {test.replicate = 513 : i64, test.replicate_stride = {id = 1 : i64}}
+    simulation.storage.decl 1 in 0 : !word design {test.replicate = 513 : i64, test.replicate_stride = {id = 1 : i64}}
     simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %clk = simulation.context.storage %ctx[0] : !clk
       %false = arith.constant false
@@ -127,12 +133,12 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^wait:
       simulation.suspend.edge posedge %clk to ^body <{site = #schedule.continuation<id = 2>}> {schedule.procedural_event_wait, schedule.repeating_always_wait} : !clk
     ^body:
-      %old = simulation.ref.load %n : !int -> i32
-      %one = arith.constant 1 : i32
-      %new = arith.addi %old, %one : i32
-      simulation.ref.store %new to %n : i32, !int
-      %three = arith.constant 3 : i32
-      %done = arith.cmpi eq, %new, %three : i32
+      %old = simulation.ref.load %n : !int -> !word
+      %one = simulation.logic.constant 1 : i32, 0 : i32 : !word
+      %new = simulation.logic.binary add %old, %one : !word
+      simulation.ref.store %new to %n : !word, !int
+      %three = simulation.logic.constant 3 : i32, 0 : i32 : !word
+      %done = simulation.logic.compare case_eq %new, %three : (!word, !word) -> i1
       cf.cond_br %done, ^finish, ^wait
     ^finish:
       %status = arith.constant 1 : i32

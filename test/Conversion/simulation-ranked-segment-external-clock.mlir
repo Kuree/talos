@@ -3,23 +3,30 @@
 
 // Twelve copy actors cross native size-budget splits. Writable VPI retains
 // their fine ingress: in a mixed dispatch unit a revoked owner uses the shared
-// Tier 2/3 actor selector, while an unaffected owner still calls its original
-// Tier 1 executor.
+// Tier 2/3 actor selector, while an unaffected owner goes on in the code that
+// the quiet form has for it.
 // PLAN-NOT: llvm.func @__talos_eval_ranked_group_
 // PLAN-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // PLAN: llvm.mlir.addressof @__talos_eval_mixed_units_v1
 // PLAN: llvm.cond_br %{{.*}}, ^[[MIXED:bb[0-9]+]], ^[[QUIET:bb[0-9]+]]
 // PLAN: ^[[QUIET]]:
-// PLAN-NEXT: llvm.switch
+// PLAN-NEXT: llvm.switch %{{.*}} : i64, ^{{bb[0-9]+}} [
+// PLAN-NEXT: 0: ^[[QUIET_OWNER:bb[0-9]+]],
 // PLAN: ^[[MIXED]]:
 // PLAN-NEXT: llvm.switch %{{.*}} : i64, ^{{bb[0-9]+}} [
 // PLAN-NEXT: 0: ^[[OWNER:bb[0-9]+]],
+// PLAN: ^[[QUIET_OWNER]]:
+// PLAN-NEXT: llvm.br ^[[EXECUTE:bb[0-9]+]]
+// PLAN: ^[[EXECUTE]]:
+// PLAN: llvm.call @__talos_direct_fragment_{{[0-9_]+}}.__talos_execute(
 // PLAN: ^[[OWNER]]:
 // PLAN-NEXT: llvm.mlir.addressof @__talos_eval_revoked_owners_v1
-// PLAN: llvm.cond_br %{{.*}}, ^{{bb[0-9]+}}, ^[[FINE:bb[0-9]+]]
+// PLAN: llvm.cond_br %{{.*}}, ^[[SHARED:bb[0-9]+]], ^[[FINE:bb[0-9]+]]
+// PLAN: ^[[SHARED]]:
+// PLAN-NEXT: llvm.br ^[[EXECUTE]]
 // PLAN: ^[[FINE]]:
+// PLAN-NOT: llvm.call @__talos_direct_fragment_
 // PLAN: llvm.call @talos_rt_v1_scheduler_execute_aot_actor(
-// PLAN: llvm.call @__talos_direct_fragment_{{[0-9_]+}}.__talos_execute(
 
 module attributes {schedule.native.max_inline_ops = 700 : i64,
   llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128",

@@ -119,14 +119,14 @@ module attributes {
 // CHECK-NEXT: %[[OLD:.*]] = llvm.load %[[MIDDLE]] {alignment = 1 : i64} : !llvm.ptr -> i64
 // CHECK: %[[CHANGED:.*]] = llvm.xor %[[OLD]], %[[NEW:.*]] : i64
 // CHECK-NEXT: llvm.store %[[NEW]], %[[MIDDLE]] {alignment = 1 : i64} : i64, !llvm.ptr
-// CHECK: llvm.mlir.addressof @__talos_eval_promotion_window_208_v1
-// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1(%{{.*}}, %{{.*}}, %[[CHANGED]], %[[NEW]])
+// CHECK: %[[WINDOW208:.*]] = llvm.mlir.constant(2 : i64)
+// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1(%[[WINDOW208]], %{{.*}}, %[[CHANGED]], %[[NEW]])
 // CHECK: %[[TAIL:.*]] = llvm.getelementptr %{{.*}}[34]
 // CHECK-NEXT: %[[TAIL_OLD:.*]] = llvm.load %[[TAIL]] {alignment = 1 : i64} : !llvm.ptr -> i64
 // CHECK: %[[TAIL_CHANGED:.*]] = llvm.xor %[[TAIL_OLD]], %[[TAIL_NEW:.*]] : i64
 // CHECK-NEXT: llvm.store %[[TAIL_NEW]], %[[TAIL]] {alignment = 1 : i64} : i64, !llvm.ptr
-// CHECK: llvm.mlir.addressof @__talos_eval_promotion_window_272_v1
-// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1(%{{.*}}, %{{.*}}, %[[TAIL_CHANGED]], %[[TAIL_NEW]])
+// CHECK: %[[WINDOW272:.*]] = llvm.mlir.constant(3 : i64)
+// CHECK: llvm.call preserve_mostcc @__talos_eval_promotion_publish_window_v1(%[[WINDOW272]], %{{.*}}, %[[TAIL_CHANGED]], %[[TAIL_NEW]])
 
 !bits = !simulation.logic<128>
 !req = !simulation.packed_struct<[

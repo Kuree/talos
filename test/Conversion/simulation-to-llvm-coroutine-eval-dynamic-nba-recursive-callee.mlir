@@ -74,10 +74,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
 // CHECK-LABEL: llvm.func @update.__talos_table_body(
 // CHECK: llvm.call @talos_rt_v1_scheduler_nba
 // CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_fail
-// CHECK-LABEL: llvm.func @update.__talos_eval_body_0(
 // CHECK-LABEL: llvm.func @recursive_eval(
 // CHECK: llvm.call @talos_rt_v1_scheduler_nba
 // CHECK-NEXT: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK: llvm.call @recursive_helper
 // CHECK-LABEL: llvm.func @recursive_helper(
 // CHECK: llvm.call @recursive_eval
+// CHECK-LABEL: llvm.func @update.__talos_eval_body_0.__talos_two_state_0(

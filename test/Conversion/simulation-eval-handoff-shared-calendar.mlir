@@ -14,7 +14,7 @@
 // IR: llvm.mlir.addressof @__talos_direct_fragment_2_4.__talos_execute
 // IR: llvm.mlir.addressof @__talos_direct_fragment_1_2.__talos_execute
 // IR: llvm.func @__talos_eval_dispatch_v1(
-// IR: llvm.call @__talos_direct_fragment_1_2.__talos_execute(
+// IR: llvm.call @__talos_direct_fragment_1_2.__talos_execute.two_state(
 
 !ctx = !simulation.context
 !ref = !simulation.ref<i1>

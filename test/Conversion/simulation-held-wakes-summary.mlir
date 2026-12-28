@@ -13,7 +13,7 @@
 // 66 readers cross one leaf-word boundary, which suffices to require a dirty
 // level. Every leaf can hold; more readers only repeat the same merge loop.
 // CHECK: llvm.mlir.global internal @__talos_eval_nba_held_wakes_v1() {{.*}}schedule.eval.nba_held_words = array<i32: 0, 1>} : !llvm.array<3 x i64>
-// CHECK-LABEL: llvm.func {{.*}}@writer.__talos_eval_body_0(
+// CHECK-LABEL: llvm.func {{.*}}@writer.__talos_eval_body_0.__talos_two_state_0(
 // CHECK-NOT: @__talos_aot_model_ingress_v1
 // CHECK: llvm.mlir.addressof @__talos_eval_nba_held_wakes_v1
 // CHECK-NOT: @__talos_aot_model_ingress_v1

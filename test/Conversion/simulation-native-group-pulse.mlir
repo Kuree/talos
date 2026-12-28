@@ -5,7 +5,7 @@
 // step1 publishes 255 and then restores the old value before step2 runs.
 // The restore ORs its change bits into the pending activation set and the
 // ingress update ORs that set in, so the pulse's activation is never cleared.
-// PULSE-LABEL: llvm.func @step1.__talos_eval_body_0(
+// PULSE-LABEL: llvm.func @step1.__talos_eval_body_0.__talos_two_state_0(
 // PULSE: %[[PULSE_READY:.*]] = llvm.select %{{.*}}, %{{.*}}, %{{.*}} : i1, i64
 // Change-first stores write only when the value changes, so the group's
 // promoted state also carries the output's current value through the join.

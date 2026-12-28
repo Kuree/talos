@@ -800,6 +800,8 @@ void populateDriverToLLVMConversionPatterns(
     bool directState);
 void materializeNativeSchedulerGlobals(mlir::ModuleOp module);
 void markLikelyTrue(mlir::cf::CondBranchOp branch);
+/// Marks `branch` as one that almost never takes its true arm.
+void markLikelyFalse(mlir::cf::CondBranchOp branch);
 /// Whether `branch` directly follows the `schedule.known.roots` test that is
 /// its condition and the test's only use, so the test lowers as branches to
 /// the two successors.

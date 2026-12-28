@@ -370,9 +370,14 @@ inline constexpr llvm::StringLiteral staticNBACommitFastName =
     "__talos_aot_static_nba_commit_two_state_fast_v1";
 // The four-state barrier with a VPI value-change capture between ordered
 // assignments, including those spanning several chunks. The coordinator
-// selects it on TALOS_RT_RUNTIME_WORK_PUBLISH at the NBA cut.
+// selects it on TALOS_RT_RUNTIME_WORK_PUBLISH at the NBA cut. It sets a flag
+// that the four-state barrier and the queue drain test at each boundary.
 inline constexpr llvm::StringLiteral staticNBACommitPublishingName =
     "__talos_aot_static_nba_commit_publishing_v1";
+// The drain of the ordered queue, which the barrier shares with its canonical
+// two-state variant.
+inline constexpr llvm::StringLiteral orderedNBADrainName =
+    "__talos_aot_ordered_nba_drain_v1";
 inline constexpr llvm::StringLiteral staticNBAPublicationName =
     "__talos_eval_static_nba_publication_v1";
 inline constexpr llvm::StringLiteral staticNBAPublicationTwoStateName =
@@ -450,6 +455,10 @@ struct NativeEvalCoordinatorPlan {
   mlir::ArrayRef<talos_rt_native_merged_fragment> fragments;
   mlir::ArrayRef<std::string> fourStateExecutors;
   mlir::ArrayRef<std::string> twoStateExecutors;
+  /// Owners whose two-state executor needs no known bit: it can always run, so
+  /// no code selects the four-state executor. A body that reads and writes
+  /// only two-state variables is one (IEEE 1800-2023 6.3.1, 6.11.2).
+  const llvm::BitVector &alwaysKnownOwners;
   mlir::ArrayRef<llvm::APInt> ownerSubsumptionMasks;
   mlir::ArrayRef<NativeRankedEvalNode> rankedNodes;
   mlir::ArrayRef<llvm::SmallVector<uint64_t>> nbaTaintMasks;

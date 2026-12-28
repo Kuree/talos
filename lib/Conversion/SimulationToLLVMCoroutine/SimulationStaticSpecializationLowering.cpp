@@ -38,6 +38,11 @@ void markLikelyTrue(cf::CondBranchOp branch) {
       ArrayRef<int32_t>{likelyBranchWeight, unlikelyBranchWeight});
 }
 
+void markLikelyFalse(cf::CondBranchOp branch) {
+  branch.setBranchWeights(
+      ArrayRef<int32_t>{unlikelyBranchWeight, likelyBranchWeight});
+}
+
 Value staticSpecializationGuard(ConversionPatternRewriter &rewriter,
                                 Location location, uint32_t staticID,
                                 uint32_t flags) {

@@ -298,7 +298,7 @@ module attributes {
 // Reset becomes an always process (code unit 4). Its immutable forwarded
 // captures need no coroutine state, even without a previously supplied
 // certificate. Extraction proves their reconstruction.
-// LIVE-ARG-LABEL: llvm.func @reset.__talos_eval_body_0(
+// LIVE-ARG-LABEL: llvm.func @reset.__talos_eval_body_0.__talos_two_state_0(
 // LIVE-ARG: llvm.return
 
 // Without the reconstruction certificate the region body still lowers to an

@@ -26,8 +26,7 @@ void NativeEvalPlanBuilder::emitOrderedNBADispatch(
     Value site, ArrayRef<std::pair<uint64_t, Block *>> cases, Block *invalid) {
   auto block = [&]() {
     auto *result = new Block;
-    nbaCommit.getBody().getBlocks().insert(Region::iterator(genericNBACommit),
-                                           result);
+    orderedDrain.getBody().push_back(result);
     return result;
   };
   auto dispatch = [&](Value key, Block *otherwise,

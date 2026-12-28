@@ -7,45 +7,45 @@
 // PLAN-LABEL: llvm.func @__talos_eval_ranked_group_0(
 // PLAN-SAME: schedule.eval.control_flow_dataflow
 // PLAN-LABEL: llvm.func @__talos_eval_ranked_group_0.fallback(
-// PLAN-SAME: schedule.eval.ranked_members = array<i32: 0, 1, {{.*}}32, 33>
-// The group budget counts a typed state access as one operation, the machine
-// access it becomes, so the first chunk takes 34 members. Deferred readiness
-// is charged before expansion, and the remaining budget admits 33 state
-// ranges using their actual joins and memory cuts. Promotion queries read
-// only the unknown plane and are no value-plane cut.
-// PLAN-SAME: schedule.eval.ssa_value_ranges = 33 : i64
+// PLAN-SAME: schedule.eval.materialized_group_calls = 56 : i64
+// PLAN-SAME: schedule.eval.ranked_members = array<i32: 0, 1, {{.*}}26, 27>
+// The two bodies per member leave room for 28 members in the first
+// chunk and for promoting 26 of the 27 links between them.
+// PLAN-SAME: schedule.eval.ssa_value_ranges = 26 : i64
+// PLAN: ^{{bb[0-9]+}}({{.*}}, %[[INPUT:[0-9]+]]: i8):
+// PLAN: llvm.add %[[INPUT]], %{{.*}} : i8
 // PLAN-LABEL: llvm.func @__talos_eval_ranked_group_1(
 // PLAN-SAME: schedule.eval.control_flow_dataflow
 // PLAN-LABEL: llvm.func @__talos_eval_ranked_group_1.fallback(
-// PLAN-SAME: schedule.eval.ranked_members = array<i32: 34, 35, {{.*}}66, 67>
+// PLAN-SAME: schedule.eval.ranked_members = array<i32: 28, 29, {{.*}}54, 55>
+// PLAN-SAME: schedule.eval.ssa_value_ranges = 27 : i64
 // PLAN-NOT: schedule.ready.
-// The last member forms a chunk of its own, too small for a dataflow body.
+// The last chunk crosses the ready-word boundary.
 // PLAN-LABEL: llvm.func @__talos_eval_ranked_group_2(
-// PLAN-SAME: schedule.eval.ranked_members = array<i32: 68>
-// The chain spans two ready words, so the coordinator's word sweep calls the
-// chunks in rank order instead of a segment wrapper; the chunk that crosses
-// the word boundary starts in word 0 and runs again from word 1 only if its
-// members there are pending.
+// PLAN-SAME: schedule.eval.ranked_members = array<i32: 56, 57, {{.*}}67, 68>
+// PLAN-LABEL: llvm.func @__talos_eval_ranked_group_2.fallback(
+// PLAN-SAME: schedule.eval.ssa_value_ranges = 12 : i64
+// The sweep calls that chunk from both words.
 // PLAN-NOT: .segment(
 // PLAN-LABEL: llvm.func @__talos_eval_dispatch_v1.word_0(
 // PLAN: llvm.call @__talos_eval_ranked_group_0(
 // PLAN: llvm.call @__talos_eval_ranked_group_1(
 // PLAN-NOT: llvm.func
-// PLAN-NOT: @__talos_eval_ranked_group_2(
+// PLAN: llvm.call @__talos_eval_ranked_group_2(
 // PLAN-LABEL: llvm.func @__talos_eval_dispatch_v1.word_1(
-// PLAN-NOT: llvm.func
-// PLAN: llvm.call @__talos_eval_ranked_group_1(
+// PLAN-NOT: @__talos_eval_ranked_group_1(
 // PLAN-NOT: llvm.func
 // PLAN: llvm.call @__talos_eval_ranked_group_2(
 
 !ref = !simulation.ref<i1>
-!vref = !simulation.ref<i8>
+!logic8 = !simulation.logic<8>
+!vref = !simulation.ref<!logic8>
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", llvm.target_triple = "x86_64-unknown-linux-gnu", schedule.native_scheduler = 3 : i32} {
   simulation.design @forward_chain {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : i1 design
-    simulation.storage.decl 1 in 0 : i8 design
-    simulation.storage.decl 2 in 0 : i8 design {test.replicate = 69 : i64, test.replicate_stride = {id = 1 : i64}}
+    simulation.storage.decl 1 in 0 : !logic8 design
+    simulation.storage.decl 2 in 0 : !logic8 design {test.replicate = 69 : i64, test.replicate_stride = {id = 1 : i64}}
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always hierarchy "clock"
     simulation.code_unit.decl 3 in 0 always hierarchy "step1"
@@ -83,10 +83,11 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       simulation.suspend.change %input to ^body <{site = #schedule.continuation<id = 2>}> : !ref
     ^body:
       %v = simulation.ref.load %input : !ref -> i1
-      %wide = arith.extui %v : i1 to i8
-      %one = arith.constant 1 : i8
-      %next = arith.addi %wide, %one : i8
-      simulation.ref.store %next to %output : i8, !vref
+      %bits = arith.extui %v : i1 to i8
+      %wide = simulation.logic.from_bits %bits : i8 -> !logic8
+      %one = simulation.logic.constant 1 : i8, 0 : i8 : !logic8
+      %next = simulation.logic.binary add %wide, %one : !logic8
+      simulation.ref.store %next to %output : !logic8, !vref
       cf.br ^wait
     }
     simulation.func @"link#"(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %input: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %output: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> attributes {test.replicate = 69 : i64, test.replicate_stride = {code_unit_id = 1 : i64, simulation.descriptor_id = 1 : i64}} {
@@ -94,10 +95,10 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
     ^wait:
       simulation.suspend.change %input to ^body : !vref
     ^body:
-      %v = simulation.ref.load %input : !vref -> i8
-      %one = arith.constant 1 : i8
-      %next = arith.addi %v, %one : i8
-      simulation.ref.store %next to %output : i8, !vref
+      %v = simulation.ref.load %input : !vref -> !logic8
+      %one = simulation.logic.constant 1 : i8, 0 : i8 : !logic8
+      %next = simulation.logic.binary add %v, %one : !logic8
+      simulation.ref.store %next to %output : !logic8, !vref
       cf.br ^wait
     }
     simulation.func @check(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 1 : i32, code_unit_id = 73 : i64}> {
@@ -105,17 +106,17 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", l
       %delay = simulation.time.constant 3
       simulation.suspend.delay %delay to ^first
     ^first:
-      %a = simulation.ref.load %output : !vref -> i8
+      %a = simulation.ref.load %output : !vref -> !logic8
       %fmt = simulation.bytes.constant "chain %0d"
       %channel = arith.constant 1 : i32
-      simulation.display %ctx to %channel(%fmt, %a) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, i8
+      simulation.display %ctx to %channel(%fmt, %a) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, !logic8
       %again = simulation.time.constant 2
       simulation.suspend.delay %again to ^done
     ^done:
-      %b = simulation.ref.load %output : !vref -> i8
+      %b = simulation.ref.load %output : !vref -> !logic8
       %fmt2 = simulation.bytes.constant "chain %0d"
       %channel2 = arith.constant 1 : i32
-      simulation.display %ctx to %channel2(%fmt2, %b) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, i8
+      simulation.display %ctx to %channel2(%fmt2, %b) newline = true radix = <decimal> flags = [0, 0] : !simulation.bytes, !logic8
       %zero = arith.constant 0 : i32
       simulation.finish %ctx, %zero
       simulation.return

@@ -240,8 +240,13 @@ private:
   /// Creates the NBA commit function, decides scalar and grouped commits,
   /// creates the activation words, and opens the ordered queue drain.
   void beginNBACommitFunction();
+  /// Emits the barrier's call of the ordered queue drain, continues the barrier
+  /// at the publication entry, and opens the drain's function. The variants of
+  /// the barrier share that function; the fast one has a copy of its own.
+  void beginOrderedNBAQueueDrain();
+  void simplifyOrderedNBAQueueDrain();
   /// Emits the ordered queue drain: each record, in staging order, branches to
-  /// its site's commit case; the drain then continues at the publication entry.
+  /// its site's commit case.
   void emitOrderedNBAQueueDrain();
   /// Whether nonblocking assignments can wait in storage that only generated
   /// code reads. With the shared calendar, the runtime reaches it through the
@@ -465,6 +470,8 @@ private:
   mlir::LLVM::GlobalOp promotionLatched;
   mlir::LLVM::GlobalOp promotionKernelLatched;
   llvm::APInt initialPromotionPendingMask;
+  // See NativeEvalCoordinatorPlan::alwaysKnownOwners.
+  llvm::BitVector alwaysKnownOwners;
 
   // The promotion invalidation function.
   mlir::LLVM::LLVMFuncOp promotionInvalidate;
@@ -520,6 +527,9 @@ private:
   static constexpr bool forcedTwoStateEval = false;
   llvm::SmallVector<NativeNBAPublicationAction> publicationActions;
   mlir::Block *publicationEntry;
+  // The ordered queue's drain (runtime, activated nodes, activated fragments)
+  // -> status, null without ordered records.
+  mlir::LLVM::LLVMFuncOp orderedDrain;
   mlir::Block *queueAdvance = nullptr;
   mlir::Value queueOffset, queueValue, queueUnknown;
   mlir::Value orderedDirectGuard;

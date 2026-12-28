@@ -13,11 +13,11 @@
 // packed offset. The shared NBA root makes same-slot process ordering
 // observable, while the independent counters catch lost or duplicated edges.
 module clock_sink(input bit clock2, input bit clock3, input bit clock2n);
-  int count2;
-  int count3;
-  int count2n;
-  int shared;
-  int either;
+  integer count2 = 0;
+  integer count3 = 0;
+  integer count2n = 0;
+  integer shared = 0;
+  integer either = 0;
   always @(posedge clock2) begin
     count2 <= count2 + 1;
     shared <= shared + 1;

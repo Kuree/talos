@@ -1271,11 +1271,16 @@ LogicalResult materializeNativePromotionWindows(ModuleOp module) {
   Type pointer = LLVM::LLVMPointerType::get(context);
   Type i64 = builder.getI64Type();
   Type voidType = LLVM::LLVMVoidType::get(context);
+  // The records of all windows, one window after the other. A call names its
+  // window with two small numbers: the address of a table of its own would be
+  // one more value that a barrier with many stores keeps in a register, or
+  // computes before its first store.
+  constexpr StringLiteral kWindowsName = "__talos_eval_promotion_windows_v1";
   auto runtimeWindow = declareNativeRuntime(
       module, NativeRuntimeEntry::NativePromotionPublishWindow);
   auto window = getOrDeclareGeneratedFunction(
       module, "__talos_eval_promotion_publish_window_v1", voidType,
-      {pointer, i64, i64, i64});
+      {i64, i64, i64, i64});
   // Cold, like the range publication it replaces, and preserving the
   // caller's scratch registers so the store's frame stays in its cold block.
   window->setAttr("passthrough",
@@ -1290,9 +1295,13 @@ LogicalResult materializeNativePromotionWindows(ModuleOp module) {
     auto address = [&](StringRef name) -> Value {
       return LLVM::AddressOfOp::create(builder, location, pointer, name);
     };
+    Value first = LLVM::GEPOp::create(
+        builder, location, pointer, LLVM::LLVMArrayType::get(i64, 2),
+        address(kWindowsName), ValueRange{entry->getArgument(0)},
+        LLVM::GEPNoWrapFlags::inbounds);
     LLVM::CallOp::create(
         builder, location, runtimeWindow,
-        ValueRange{entry->getArgument(0), entry->getArgument(1),
+        ValueRange{first, entry->getArgument(1),
                    address("__talos_eval_proof_certificates_v1"),
                    address("__talos_eval_proof_aggregate_invalidate_v1"),
                    address("__talos_eval_proof_aggregate_recheck_v1"),
@@ -1303,44 +1312,46 @@ LogicalResult materializeNativePromotionWindows(ModuleOp module) {
     LLVM::ReturnOp::create(builder, location, ValueRange{});
   }
 
-  llvm::DenseMap<uint64_t, std::pair<LLVM::GlobalOp, uint64_t>> windows;
+  struct Window {
+    uint64_t first, count;
+  };
+  llvm::DenseMap<uint64_t, Window> windows;
+  SmallVector<uint64_t> table;
   for (LLVM::CallOp call : calls) {
     APInt constant;
     if (!matchPattern(call.getArgOperands()[0], m_ConstantInt(&constant)) ||
         constant.getActiveBits() > 64)
       return call.emitError("window publication needs a constant offset");
     uint64_t low = constant.getZExtValue();
-    auto found = windows.find(low);
-    if (found == windows.end()) {
+    auto [found, added] = windows.try_emplace(low);
+    if (added) {
       SmallVector<uint64_t> records = resolve(low);
-      LLVM::GlobalOp global;
-      if (!records.empty()) {
-        builder.setInsertionPointToStart(module.getBody());
-        auto type = LLVM::LLVMArrayType::get(i64, records.size());
-        global = LLVM::GlobalOp::create(
-            builder, location, type, true, LLVM::Linkage::Internal,
-            ("__talos_eval_promotion_window_" + llvm::Twine(low) + "_v1")
-                .str(),
-            DenseIntElementsAttr::get(
-                RankedTensorType::get({int64_t(records.size())}, i64),
-                ArrayRef<uint64_t>(records)),
-            8);
-      }
-      found = windows.try_emplace(low, global, records.size() / 2).first;
+      found->second = {table.size() / 2, records.size() / 2};
+      llvm::append_range(table, records);
     }
-    auto [global, count] = found->second;
-    builder.setInsertionPoint(call);
-    // No proof reads this window: its X/Z changes break no certificate.
-    if (global) {
-      Value records = LLVM::AddressOfOp::create(builder, call.getLoc(),
-                                                pointer, global.getSymName());
-      LLVM::CallOp::create(
-          builder, call.getLoc(), window,
-          ValueRange{records, llvmConstant(builder, call.getLoc(), i64, count),
-                     call.getArgOperands()[1], call.getArgOperands()[2]})
+    // No proof reads an empty window: its X/Z changes break no certificate.
+    if (Window records = found->second; records.count) {
+      builder.setInsertionPoint(call);
+      Value first = llvmConstant(builder, call.getLoc(), i64, records.first);
+      Value count = llvmConstant(builder, call.getLoc(), i64, records.count);
+      LLVM::CallOp::create(builder, call.getLoc(), window,
+                           ValueRange{first, count, call.getArgOperands()[1],
+                                      call.getArgOperands()[2]})
           .setCConv(LLVM::cconv::CConv::PreserveMost);
     }
     call.erase();
+  }
+  if (table.empty()) {
+    window.erase();
+  } else {
+    builder.setInsertionPointToStart(module.getBody());
+    auto type = LLVM::LLVMArrayType::get(i64, table.size());
+    LLVM::GlobalOp::create(
+        builder, location, type, true, LLVM::Linkage::Internal, kWindowsName,
+        DenseIntElementsAttr::get(
+            RankedTensorType::get({int64_t(table.size())}, i64),
+            ArrayRef<uint64_t>(table)),
+        8);
   }
   publishAt.erase();
   if (native::has<native::DebugTiming>(module))

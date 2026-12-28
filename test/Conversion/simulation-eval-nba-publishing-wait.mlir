@@ -5,8 +5,8 @@
 // runs, can begin its wait in the middle of a time slot, after @update staged
 // its NBA updates. The generated barrier wakes only generated readers, so that
 // without VPI too the coordinator's NBA cut takes the answer
-// TALOS_RT_RUNTIME_WORK_PUBLISH (2) to a copy of the barrier that publishes
-// each queued record to the runtime.
+// TALOS_RT_RUNTIME_WORK_PUBLISH (2) to an entry of the barrier that sets a flag,
+// with which the barrier publishes each queued record to the runtime.
 
 !words = !simulation.unpacked_array<0 : 31 x !simulation.logic<32>>
 
@@ -123,6 +123,11 @@ module attributes {
   }
 }
 
+// CHECK-LABEL: llvm.func internal @__talos_aot_static_nba_commit_publishing_v1(
+// CHECK-SAME: passthrough = ["noinline", "cold"]
+// CHECK: llvm.mlir.addressof @__talos_eval_nba_publishing_v1
+// CHECK: llvm.call @__talos_aot_static_nba_commit_v1(%arg0, %arg1, %arg2, %arg3)
+
 // CHECK-LABEL: llvm.func @__talos_eval_dispatch_v1(
 // CHECK: %[[ANSWER:.*]] = llvm.call @talos_rt_v1_scheduler_runtime_work_pending(%arg1, %{{.*}})
 // CHECK-NEXT: %[[NONE:.*]] = llvm.mlir.constant(0 : i32) : i32
@@ -141,11 +146,14 @@ module attributes {
 // CHECK-NOT: publish_nba_commit
 // CHECK: llvm.return
 
-// The copy publishes before each record and after the last, and names the
-// record that comes next.
-// CHECK-LABEL: llvm.func internal @__talos_aot_static_nba_commit_publishing_v1(
-// CHECK-SAME: passthrough = ["noinline", "cold"]
+// With the flag the drain publishes before each record and after the last, and
+// names the record that comes next.
+// CHECK-LABEL: llvm.func internal @__talos_aot_ordered_nba_drain_v1(
 // CHECK: %[[SIZE:.*]] = llvm.getelementptr %{{.*}}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(ptr, i32, i32, i32)>
-// CHECK-NEXT: %[[DONE:.*]] = llvm.call @talos_rt_v1_scheduler_publish_nba_commit(%arg1, %[[NEXT:.*]]) : (!llvm.ptr, i32) -> i32
+// CHECK-NEXT: %[[FLAG:.*]] = llvm.mlir.addressof @__talos_eval_nba_publishing_v1
+// CHECK-NEXT: %[[BYTE:.*]] = llvm.load %[[FLAG]]
+// CHECK: llvm.cond_br %{{.*}}, ^[[TAKE:bb[0-9]+]], ^{{bb[0-9]+}}
+// CHECK-NEXT: ^[[TAKE]]:
+// CHECK-NEXT: %[[DONE:.*]] = llvm.call @talos_rt_v1_scheduler_publish_nba_commit(%arg0, %[[NEXT:.*]]) : (!llvm.ptr, i32) -> i32
 // CHECK: %[[COUNT:.*]] = llvm.load %[[SIZE]]
 // CHECK-NEXT: llvm.icmp "ult" %[[NEXT]], %[[COUNT]]

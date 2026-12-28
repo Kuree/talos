@@ -27,6 +27,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
@@ -159,11 +160,87 @@ void NativeEvalPlanBuilder::beginNBACommitFunction() {
   builder.setInsertionPointToStart(orderedEntry);
 }
 
+void NativeEvalPlanBuilder::beginOrderedNBAQueueDrain() {
+  auto block = [&]() {
+    auto *result = new Block;
+    nbaCommit.getBody().getBlocks().insert(Region::iterator(publicationEntry),
+                                           result);
+    return result;
+  };
+  Block *call = block(), *drained = block(), *failed = block();
+  // An empty queue without a latched failure has nothing to commit. A
+  // publishing barrier drains it too (materializeEvalPublishingNBACommit).
+  Value count = evalNBAQueueSize(builder, location);
+  Value error = LLVM::LoadOp::create(
+      builder, location, i32, evalNBAQueueField(builder, location, 3), 4);
+  Value work = arith::OrIOp::create(builder, location, count, error);
+  Value none = llvmConstant(builder, location, i32, 0);
+  Value pending = arith::CmpIOp::create(builder, location,
+                                        arith::CmpIPredicate::ne, work, none);
+  cf::CondBranchOp::create(builder, location, pending, call, ValueRange{},
+                           publicationEntry, ValueRange{});
+
+  // The drain collects its wakes in words of its own. The commit's own words
+  // are empty here, so they take over the collected ones, and their address
+  // stays inside the commit. A set beyond the flat limit stays in memory
+  // anyway and is passed directly.
+  builder.setInsertionPointToStart(call);
+  auto passWords = [&](Value words, uint32_t count) -> Value {
+    if (!words)
+      return LLVM::ZeroOp::create(builder, location, pointer);
+    if (count > runtime::ReadySetLayout::flatWordLimit)
+      return words;
+    Value collected = entryAlloca(builder, location, i64, count, 8);
+    Value zero = llvmConstant(builder, location, i64, 0);
+    for (uint32_t word = 0; word != count; ++word)
+      storeAt(builder, location, collected, uint64_t{word} * sizeof(uint64_t),
+              zero, 8);
+    return collected;
+  };
+  Value nodes = passWords(activatedNodes, activationWordCount);
+  Value direct = passWords(activatedDirect, directActivationWordCount);
+  Value status = LLVM::CallOp::create(
+                     builder, location, TypeRange{i32},
+                     SymbolRefAttr::get(context, orderedNBADrainName),
+                     ValueRange{nbaCommitEntry->getArgument(1), nodes, direct})
+                     .getResult();
+  Value ok = llvmConstant(builder, location, i32, TALOS_RT_OK);
+  Value succeeded = arith::CmpIOp::create(builder, location,
+                                          arith::CmpIPredicate::eq, status, ok);
+  cf::CondBranchOp::create(builder, location, succeeded, drained, ValueRange{},
+                           failed, ValueRange{});
+  builder.setInsertionPointToStart(failed);
+  LLVM::ReturnOp::create(builder, location, status);
+  builder.setInsertionPointToStart(drained);
+  auto takeWords = [&](Value words, Value collected, uint32_t count) {
+    if (!words || words == collected)
+      return;
+    for (uint32_t word = 0; word != count; ++word) {
+      uint64_t offset = uint64_t{word} * sizeof(uint64_t);
+      Value bits = loadAt(builder, location, collected, offset, i64, 8);
+      storeAt(builder, location, words, offset, bits, 8);
+    }
+  };
+  takeWords(activatedNodes, nodes, activationWordCount);
+  takeWords(activatedDirect, direct, directActivationWordCount);
+  cf::BranchOp::create(builder, location, publicationEntry);
+
+  builder.setInsertionPointAfter(nbaCommit);
+  orderedDrain = LLVM::LLVMFuncOp::create(
+      builder, location, orderedNBADrainName,
+      LLVM::LLVMFunctionType::get(i32, {pointer, pointer, pointer}, false));
+  orderedDrain.setLinkage(LLVM::Linkage::Internal);
+  builder.setInsertionPointToStart(orderedDrain.addEntryBlock(builder));
+}
+
 void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
   const bool checkWakeups = native::has<native::CheckWakeups>(module);
   // Drain records in staging order. No actor executes within the NBA barrier,
   // so the allocation and payload stay stable until the drain is complete.
-  if (hasOrderedNBA) {
+  if (!hasOrderedNBA) {
+    cf::BranchOp::create(builder, location, publicationEntry);
+  } else {
+    beginOrderedNBAQueueDrain();
     if (::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
             module)) {
       Value guard =
@@ -171,7 +248,7 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
               builder, location, TypeRange{i32},
               getNativeRuntimeCallee(
                   context, NativeRuntimeEntry::StaticNbaDirectCommitGuard),
-              ValueRange{nbaCommitEntry->getArgument(1)})
+              ValueRange{orderedDrain.getArgument(0)})
               .getResult();
       orderedDirectGuard =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
@@ -179,8 +256,7 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
     }
     auto block = [&]() {
       auto *result = new Block;
-      nbaCommit.getBody().getBlocks().insert(Region::iterator(genericNBACommit),
-                                             result);
+      orderedDrain.getBody().push_back(result);
       return result;
     };
     Block *head = block(), *select = block(), *done = block(),
@@ -301,7 +377,7 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
                     checkWakeups
                         ? NativeRuntimeEntry::StaticNbaCommitWideOrderedChecked
                         : NativeRuntimeEntry::StaticNbaCommitWideOrdered),
-                ValueRange{nbaCommitEntry->getArgument(1),
+                ValueRange{orderedDrain.getArgument(0),
                            llvmConstant(builder, location, i32, root),
                            llvmConstant(builder, location, i64, width), record,
                            available})
@@ -340,9 +416,25 @@ void NativeEvalPlanBuilder::emitOrderedNBAQueueDrain() {
           builder, location, pending, zero,
           llvmConstant(builder, location, i64, fifoWords * 8), false);
     }
+    LLVM::ReturnOp::create(builder, location,
+                           llvmConstant(builder, location, i32, TALOS_RT_OK));
   }
-  cf::BranchOp::create(builder, location, publicationEntry);
   builder.setInsertionPointToStart(publicationEntry);
+}
+
+/// Folds the range tests of the commit cases. A record of a fixed target has a
+/// constant offset, which leaves one of the aligned and unaligned merges. The
+/// variants of the barrier share this function: a record holds both planes of
+/// its value and can meet any destination, so its commit is the same in all of
+/// them.
+void NativeEvalPlanBuilder::simplifyOrderedNBAQueueDrain() {
+  orderedDrain.walk(
+      [](Operation *operation) { clearNativeLatchDestination(operation); });
+  RewritePatternSet patterns(context);
+  cf::CondBranchOp::getCanonicalizationPatterns(patterns, context);
+  GreedyRewriteConfig config;
+  config.setRegionSimplificationLevel(GreedySimplifyRegionLevel::Normal);
+  (void)applyPatternsGreedily(orderedDrain, std::move(patterns), config);
 }
 
 LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
@@ -360,6 +452,19 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
     auto legacyIP = builder.saveInsertionPoint();
     Value validAddress, active;
     Block *nextDynamic;
+    // A record's commit case belongs to the ordered drain, a latch's commit to
+    // the barrier itself.
+    auto insertBlock = [&](Block *block) {
+      if (entry.queued)
+        orderedDrain.getBody().push_back(block);
+      else
+        nbaCommit.getBody().getBlocks().insert(
+            Region::iterator(genericNBACommit), block);
+    };
+    Value nodes =
+        entry.queued ? Value(orderedDrain.getArgument(1)) : activatedNodes;
+    Value directNodes =
+        entry.queued ? Value(orderedDrain.getArgument(2)) : activatedDirect;
     if (entry.queued) {
       Block *commit = queueCases.lookup(entry.site);
       if (!emittedCommitCases.insert(commit).second)
@@ -367,12 +472,9 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
       builder.setInsertionPointToStart(commit);
       if (orderedDirectGuard) {
         Block *direct = new Block, *canonical = new Block, *failed = new Block;
-        nbaCommit.getBody().getBlocks().insert(
-            Region::iterator(genericNBACommit), direct);
-        nbaCommit.getBody().getBlocks().insert(
-            Region::iterator(genericNBACommit), canonical);
-        nbaCommit.getBody().getBlocks().insert(
-            Region::iterator(genericNBACommit), failed);
+        insertBlock(direct);
+        insertBlock(canonical);
+        insertBlock(failed);
         // LRM 4.5, 9.4.2, 10.4.2: ordered commits to a runtime-watched root
         // must notify its live waits at this barrier. Generated ingress alone
         // does not deliver a testbench task's clock event.
@@ -396,7 +498,7 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
                         ? NativeRuntimeEntry::StaticNbaCommitOrderedChecked
                         : NativeRuntimeEntry::StaticNbaCommitOrdered),
                 ValueRange{
-                    nbaCommitEntry->getArgument(1),
+                    orderedDrain.getArgument(0),
                     llvmConstant(builder, location, i32, entry.rootIndex),
                     queueOffset,
                     llvmConstant(builder, location, i64, entry.width),
@@ -430,10 +532,8 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
       // An empty latch must not read its stale payload.
       Block *commitDynamic = new Block;
       nextDynamic = new Block;
-      nbaCommit.getBody().getBlocks().insert(Region::iterator(genericNBACommit),
-                                             commitDynamic);
-      nbaCommit.getBody().getBlocks().insert(Region::iterator(genericNBACommit),
-                                             nextDynamic);
+      insertBlock(commitDynamic);
+      insertBlock(nextDynamic);
       auto dispatch =
           cf::CondBranchOp::create(builder, location, active, commitDynamic,
                                    ValueRange{}, nextDynamic, ValueRange{});
@@ -534,12 +634,9 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
       Block *aligned = new Block;
       Block *unaligned = new Block;
       dynamicJoin = new Block;
-      auto beforeGeneric = Region::iterator(genericNBACommit);
-      nbaCommit.getBody().getBlocks().insert(beforeGeneric, aligned);
-      beforeGeneric = Region::iterator(genericNBACommit);
-      nbaCommit.getBody().getBlocks().insert(beforeGeneric, unaligned);
-      beforeGeneric = Region::iterator(genericNBACommit);
-      nbaCommit.getBody().getBlocks().insert(beforeGeneric, dynamicJoin);
+      insertBlock(aligned);
+      insertBlock(unaligned);
+      insertBlock(dynamicJoin);
       Value byteAligned =
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                                 bitInByte,
@@ -766,8 +863,7 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
       // a reader (9.4.2), even when the record's target is dynamic. Preserve
       // every wake collected by earlier records in the same NBA barrier.
       Block *publish = new Block;
-      nbaCommit.getBody().getBlocks().insert(Region::iterator(nextDynamic),
-                                             publish);
+      insertBlock(publish);
       cf::CondBranchOp::create(
           builder, location,
           arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
@@ -815,7 +911,7 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
         uint32_t bit = direct ? fanout.merged_bit : fanout.compute_node;
         if (bit / 64 >=
                 (direct ? directActivationWordCount : activationWordCount) ||
-            !(direct ? activatedDirect : activatedNodes))
+            !(direct ? directNodes : nodes))
           return module.emitError(
               "fixed NBA fanout has no generated activation target");
         wakes[{fanout.edge, mask, direct, bit / 64}] |= uint64_t{1}
@@ -847,8 +943,7 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
       }
       for (auto &addition : additions) {
         auto [direct, word] = addition.first;
-        Value address = byteGEP(builder, location,
-                                direct ? activatedDirect : activatedNodes,
+        Value address = byteGEP(builder, location, direct ? directNodes : nodes,
                                 uint64_t{word} * sizeof(uint64_t));
         Value prior = LLVM::LoadOp::create(builder, location, i64, address, 8);
         LLVM::StoreOp::create(
@@ -933,7 +1028,7 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
         bool direct = fanoutRoute(fanout) == TALOS_RT_FANOUT_DIRECT &&
                       fanout.merged_bit < directActivationWordCount * 64 &&
                       directActivationWordCount != 0;
-        Value activation = direct ? activatedDirect : activatedNodes;
+        Value activation = direct ? directNodes : nodes;
         uint32_t activationBit =
             direct ? fanout.merged_bit : fanout.compute_node;
         uint32_t activationWords =
@@ -964,6 +1059,8 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
     else
       builder.setInsertionPointToStart(nextDynamic);
   }
+  if (orderedDrain)
+    simplifyOrderedNBAQueueDrain();
   // Every fixed slot was consumed above, and the commit runs no actor before
   // this store, so no slot is restaged before the coordinator's next
   // quiescence test (applying the whole batch first is an order IEEE

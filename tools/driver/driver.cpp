@@ -1854,8 +1854,13 @@ static int executeCompilation(const InputArgList &args,
       if (!retry) {
         for (auto fn : module->getOps<LLVM::LLVMFuncOp>())
           if (talos::schedule::has<talos::schedule::Field::EvalClosureRejected>(
-                  fn))
+                  fn)) {
             rejected.insert(fn.getSymName());
+            // A two-state body can stand for its source, which is gone then.
+            if (auto source = talos::schedule::get<
+                    talos::schedule::Field::EvalFourStateSource>(fn))
+              rejected.insert(source.getValue());
+          }
         if (!rejected.empty()) {
           if (nativeOptions.timing)
             errs() << "note: eval call closure check failed; replanning with "

@@ -28,7 +28,7 @@
 // PRIORITY-NEXT: %[[PREFIX:.*]] = llvm.and %[[DIRTY]], %[[THREE]]
 // PRIORITY-NEXT: llvm.or %[[TAIL]], %[[PREFIX]]
 // PRIORITY-LABEL: llvm.func @__talos_eval_dispatch_v1.word_0(
-// PRIORITY-DAG: %[[PENDING:.*]] = llvm.call @talos_rt_v1_scheduler_priority_signal_pending(%arg0)
+// PRIORITY: %[[PENDING:.*]] = llvm.call @talos_rt_v1_scheduler_priority_signal_pending(%arg0)
 // PRIORITY-DAG: %[[ZERO:.*]] = llvm.mlir.constant(0 : i32)
 // PRIORITY-DAG: %[[CHECKPOINT:.*]] = llvm.mlir.constant(20 : i32)
 // PRIORITY-DAG: %[[HAS_PRIORITY:.*]] = llvm.icmp "ne" %[[PENDING]], %[[ZERO]]

@@ -150,9 +150,16 @@ void NativeEvalPlanBuilder::emitScheduleStateGlobals() {
       LLVM::ZeroOp::create(builder, location, kernelLatchType));
 
   initialPromotionPendingMask = APInt(ownerCount, 0);
-  for (auto [index, executor] : llvm::enumerate(mergedTwoStateExecutors))
-    if (!executor.empty())
+  alwaysKnownOwners.resize(mergedFragments.size());
+  for (auto [index, executor] : llvm::enumerate(mergedTwoStateExecutors)) {
+    if (executor.empty())
+      continue;
+    // A proof without a range has nothing to wait for.
+    if (mergedPromotionRanges[index].empty())
+      alwaysKnownOwners.set(index);
+    else
       initialPromotionPendingMask.setBit(mergedFragments[index].bit);
+  }
   builder.setInsertionPointToStart(module.getBody());
   Type pendingMaskType =
       LLVM::LLVMArrayType::get(i64, initialPromotionPendingMask.getNumWords());

@@ -28,4 +28,4 @@ endmodule
 // CHECK-NEXT: ^[[DISPATCH]]:
 // CHECK-NEXT: llvm.call @__talos_eval_dispatch_v1(
 // CHECK: ^[[DIRECT]]:
-// CHECK: llvm.call @__talos_fused_{{.*}}.__talos_clean
+// CHECK: llvm.call @__talos_direct_fragment_2_2.__talos_execute.two_state(

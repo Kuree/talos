@@ -32,7 +32,7 @@ module top;
     #82 $finish;
 endmodule
 
-// CHECK-LABEL: llvm.func @__talos_fused_{{[0-9_]+}}.__talos_eval_body_{{[0-9]+}}.__talos_clean(
+// CHECK-LABEL: llvm.func @__talos_fused_{{[0-9_]+}}.__talos_eval_body_{{[0-9]+}}.__talos_clean.__talos_two_state_0(
 // CHECK-DAG: %[[INGRESS:[a-zA-Z0-9_]+]] = llvm.mlir.addressof @__talos_aot_model_ingress_v1
 // CHECK-DAG: %[[SHARED:[a-zA-Z0-9_]+]] = llvm.mlir.constant(-1 : i32)
 // CHECK: %[[PREV:[a-zA-Z0-9_]+]] = llvm.load %[[INGRESS]] {alignment = 8 : i64} : !llvm.ptr -> i64

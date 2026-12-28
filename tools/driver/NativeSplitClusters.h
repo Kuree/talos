@@ -37,7 +37,7 @@ inline const llvm::Function *soleNativeCaller(const llvm::Function &callee) {
 
 /// Each defined function's split cluster, by the cluster's root: the function
 /// together with the callees that exist only for it, transitively. A function
-/// joins its sole caller's cluster (soleNativeCaller) when neither is
+/// joins its sole caller's cluster (soleNativeCaller) when it is not
 /// `exported`, both have the same `owner`, and neither is an `outlier`, a body
 /// compiled on its own: an outlier is a cluster by itself. A physical split
 /// that keeps a cluster in one unit never separates a function from such a
@@ -56,8 +56,7 @@ nativeSplitClusterRoots(
         outlier(function))
       continue;
     const llvm::Function *caller = soleNativeCaller(function);
-    if (caller && !exported.contains(caller->getName()) &&
-        owner(caller) == owner(&function) && !outlier(*caller))
+    if (caller && owner(caller) == owner(&function) && !outlier(*caller))
       parents[&function] = caller;
   }
   llvm::DenseMap<const llvm::Function *, const llvm::Function *> roots;
