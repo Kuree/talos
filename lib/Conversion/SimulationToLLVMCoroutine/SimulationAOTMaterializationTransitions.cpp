@@ -1137,49 +1137,70 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
         uint64_t expectedPrefix =
             TALOS_RT_STABLE_HANDLE_STATIC_TAG |
             (uint64_t{staticNBAPlan.roots[root->second].static_state} << 32);
-        Value basePrefix = arith::AndIOp::create(
-            nbaBuilder, nbaStage.getLoc(), encodedBase,
-            llvmConstant(nbaBuilder, nbaStage.getLoc(), i64,
-                         UINT64_C(0xffffffff00000000)));
-        Value baseValid = arith::CmpIOp::create(
-            nbaBuilder, nbaStage.getLoc(), arith::CmpIPredicate::eq, basePrefix,
-            llvmConstant(nbaBuilder, nbaStage.getLoc(), i64, expectedPrefix));
-        Value baseOffset = LLVM::SExtOp::create(
-            nbaBuilder, nbaStage.getLoc(), i64,
-            LLVM::TruncOp::create(nbaBuilder, nbaStage.getLoc(), i32,
-                                  encodedBase));
-        // Compare the dynamic amount against base-adjusted bounds instead of
-        // first adding it to the signed 32-bit base.  Thus even an extreme
-        // representable source index cannot overflow before being rejected.
-        Value lower = arith::SubIOp::create(
-            nbaBuilder, nbaStage.getLoc(),
-            llvmConstant(nbaBuilder, nbaStage.getLoc(), i64,
-                         -static_cast<int64_t>(width)),
-            baseOffset);
-        Value upper = arith::SubIOp::create(
-            nbaBuilder, nbaStage.getLoc(),
-            llvmConstant(nbaBuilder, nbaStage.getLoc(), i64, rootWidth),
-            baseOffset);
-        Value aboveLower =
-            arith::CmpIOp::create(nbaBuilder, nbaStage.getLoc(),
-                                  arith::CmpIPredicate::sgt, dynamicBit, lower);
-        Value overlaps = arith::AndIOp::create(
-            nbaBuilder, nbaStage.getLoc(), aboveLower,
-            arith::CmpIOp::create(nbaBuilder, nbaStage.getLoc(),
-                                  arith::CmpIPredicate::slt, dynamicBit,
-                                  upper));
-        overlaps = arith::AndIOp::create(nbaBuilder, nbaStage.getLoc(),
-                                         baseValid, overlaps);
-        if (dynamicValid)
-          overlaps = arith::AndIOp::create(nbaBuilder, nbaStage.getLoc(),
-                                           dynamicValid, overlaps);
         Value zero64 = llvmConstant(nbaBuilder, nbaStage.getLoc(), i64, 0);
-        Value safeDynamic = arith::SelectOp::create(
-            nbaBuilder, nbaStage.getLoc(), overlaps, dynamicBit,
-            arith::SubIOp::create(nbaBuilder, nbaStage.getLoc(), zero64,
-                                  baseOffset));
-        Value requestedStart = arith::AddIOp::create(
-            nbaBuilder, nbaStage.getLoc(), safeDynamic, baseOffset);
+        Value overlaps, requestedStart;
+        APInt constantBase, constantBit;
+        if (!dynamicValid &&
+            matchPattern(encodedBase, m_ConstantInt(&constantBase)) &&
+            matchPattern(dynamicBit, m_ConstantInt(&constantBit))) {
+          // A fixed destination: decide here what the code below decides for
+          // a computed one.
+          uint64_t encoded = constantBase.getZExtValue();
+          int64_t base = static_cast<int32_t>(encoded);
+          int64_t bit = constantBit.getSExtValue();
+          bool inside =
+              (encoded & UINT64_C(0xffffffff00000000)) == expectedPrefix &&
+              bit > -static_cast<int64_t>(width) - base &&
+              bit < static_cast<int64_t>(rootWidth) - base;
+          overlaps = llvmConstant(nbaBuilder, nbaStage.getLoc(),
+                                  nbaBuilder.getI1Type(), inside);
+          requestedStart = llvmConstant(nbaBuilder, nbaStage.getLoc(), i64,
+                                        inside ? bit + base : 0);
+        } else {
+          Value basePrefix = arith::AndIOp::create(
+              nbaBuilder, nbaStage.getLoc(), encodedBase,
+              llvmConstant(nbaBuilder, nbaStage.getLoc(), i64,
+                           UINT64_C(0xffffffff00000000)));
+          Value baseValid = arith::CmpIOp::create(
+              nbaBuilder, nbaStage.getLoc(), arith::CmpIPredicate::eq,
+              basePrefix,
+              llvmConstant(nbaBuilder, nbaStage.getLoc(), i64, expectedPrefix));
+          Value baseOffset = LLVM::SExtOp::create(
+              nbaBuilder, nbaStage.getLoc(), i64,
+              LLVM::TruncOp::create(nbaBuilder, nbaStage.getLoc(), i32,
+                                    encodedBase));
+          // Compare the dynamic amount against base-adjusted bounds instead of
+          // first adding it to the signed 32-bit base.  Thus even an extreme
+          // representable source index cannot overflow before being rejected.
+          Value lower = arith::SubIOp::create(
+              nbaBuilder, nbaStage.getLoc(),
+              llvmConstant(nbaBuilder, nbaStage.getLoc(), i64,
+                           -static_cast<int64_t>(width)),
+              baseOffset);
+          Value upper = arith::SubIOp::create(
+              nbaBuilder, nbaStage.getLoc(),
+              llvmConstant(nbaBuilder, nbaStage.getLoc(), i64, rootWidth),
+              baseOffset);
+          Value aboveLower = arith::CmpIOp::create(
+              nbaBuilder, nbaStage.getLoc(), arith::CmpIPredicate::sgt,
+              dynamicBit, lower);
+          overlaps = arith::AndIOp::create(
+              nbaBuilder, nbaStage.getLoc(), aboveLower,
+              arith::CmpIOp::create(nbaBuilder, nbaStage.getLoc(),
+                                    arith::CmpIPredicate::slt, dynamicBit,
+                                    upper));
+          overlaps = arith::AndIOp::create(nbaBuilder, nbaStage.getLoc(),
+                                           baseValid, overlaps);
+          if (dynamicValid)
+            overlaps = arith::AndIOp::create(nbaBuilder, nbaStage.getLoc(),
+                                             dynamicValid, overlaps);
+          Value safeDynamic = arith::SelectOp::create(
+              nbaBuilder, nbaStage.getLoc(), overlaps, dynamicBit,
+              arith::SubIOp::create(nbaBuilder, nbaStage.getLoc(), zero64,
+                                    baseOffset));
+          requestedStart = arith::AddIOp::create(nbaBuilder, nbaStage.getLoc(),
+                                                 safeDynamic, baseOffset);
+        }
         // Compare the entire captured RHS (both planes) before staging its
         // first chunk. In the shared calendar even a one-word ordered record
         // marks its root dirty, so an equal second write still restores the
@@ -1316,8 +1337,8 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
                          nbaStage.getRuntimeContext(),
                          staticNBAPlan.roots[root->second].static_state,
                          overlaps, needed);
-          overlaps = arith::AndIOp::create(nbaBuilder, nbaStage.getLoc(),
-                                           overlaps, needed);
+          overlaps = nbaBuilder.createOrFold<arith::AndIOp>(nbaStage.getLoc(),
+                                                            needed, overlaps);
         }
         auto registerOrderedRecord = [&](uint64_t key, uint64_t bits,
                                          uint64_t atomicWidth) {
@@ -1621,17 +1642,24 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
                   (Twine("__talos_eval_nba_valid_") + Twine(slotSite)).str();
               // Each field's global names its slot and field, so later
               // passes do not recover them from the global's name.
-              auto makeZero = [&, &nbaStage = nbaStage](
-                                  StringRef name, Type type, unsigned alignment,
-                                  schedule::NBASlotField field) {
+              auto initialOffset = [&](uint64_t offset) -> Attribute {
+                return nbaBuilder.getI64IntegerAttr(offset);
+              };
+              auto makeGlobal = [&, &nbaStage =
+                                        nbaStage](StringRef name, Type type,
+                                                  unsigned alignment,
+                                                  schedule::NBASlotField field,
+                                                  Attribute value = {}) {
                 OpBuilder globalBuilder =
                     OpBuilder::atBlockBegin(module.getBody());
                 auto global = LLVM::GlobalOp::create(
                     globalBuilder, nbaStage.getLoc(), type, false,
-                    LLVM::Linkage::Internal, name, Attribute{}, alignment);
+                    LLVM::Linkage::Internal, name, value, alignment);
                 schedule::set<schedule::Field::NbaSlot>(
                     global,
                     schedule::NBASlotAttr::get(context, slotSite, field));
+                if (value)
+                  return;
                 Block *initializer = new Block;
                 global.getInitializerRegion().push_back(initializer);
                 OpBuilder initBuilder = OpBuilder::atBlockBegin(initializer);
@@ -1639,16 +1667,23 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
                     initBuilder, nbaStage.getLoc(),
                     LLVM::ZeroOp::create(initBuilder, nbaStage.getLoc(), type));
               };
-              makeZero(entry.offsetName, i64, 8,
-                       schedule::NBASlotField::Offset);
-              makeZero(entry.valueName, i64, 8, schedule::NBASlotField::Value);
-              makeZero(entry.unknownName, i64, 8,
-                       schedule::NBASlotField::Unknown);
-              makeZero(entry.validName, i32, 4, schedule::NBASlotField::Valid);
-              makeZero(entry.validName + ".transition",
-                       LLVM::LLVMArrayType::get(
-                           i64, native::get<native::TwoState>(module) ? 2 : 4),
-                       8, schedule::NBASlotField::Transition);
+              // The runtime reads a fixed destination too; no staging has to
+              // store it.
+              makeGlobal(
+                  entry.offsetName, i64, 8, schedule::NBASlotField::Offset,
+                  entry.constantOffset ? initialOffset(*entry.constantOffset)
+                                       : Attribute{});
+              makeGlobal(entry.valueName, i64, 8,
+                         schedule::NBASlotField::Value);
+              makeGlobal(entry.unknownName, i64, 8,
+                         schedule::NBASlotField::Unknown);
+              makeGlobal(entry.validName, i32, 4,
+                         schedule::NBASlotField::Valid);
+              makeGlobal(
+                  entry.validName + ".transition",
+                  LLVM::LLVMArrayType::get(
+                      i64, native::get<native::TwoState>(module) ? 2 : 4),
+                  8, schedule::NBASlotField::Transition);
               dynamicEvalNBAs.push_back(std::move(entry));
             }
             const auto *existing = &dynamicEvalNBAs[position->second];
@@ -1661,14 +1696,15 @@ LogicalResult NativeEvalPlanBuilder::rewriteClockKernelTransitions() {
                                                               pointer, name),
                                     alignment);
             };
-            Value chunkStart =
-                index == 0 ? requestedStart
-                           : arith::AddIOp::create(
-                                 nbaBuilder, nbaStage.getLoc(), requestedStart,
-                                 llvmConstant(nbaBuilder, nbaStage.getLoc(),
-                                              i64, index * 64))
-                                 .getResult();
-            storeGlobal(existing->offsetName, chunkStart, 8);
+            if (!existing->constantOffset) {
+              Value chunkStart = requestedStart;
+              if (index != 0)
+                chunkStart = arith::AddIOp::create(
+                    nbaBuilder, nbaStage.getLoc(), requestedStart,
+                    llvmConstant(nbaBuilder, nbaStage.getLoc(), i64,
+                                 index * 64));
+              storeGlobal(existing->offsetName, chunkStart, 8);
+            }
             storeGlobal(existing->valueName,
                         chunks == 1 ? staged64
                                     : loadChunk(nbaStage.getValue(), index),

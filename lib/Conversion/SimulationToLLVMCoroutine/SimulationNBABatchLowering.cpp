@@ -333,6 +333,7 @@ private:
     PlaneBase base;
     Value dynamicByte;
     uint64_t staticByte;
+    /// The window's bits, and the first wanted one's position: none for zero.
     Value packed, shift;
     IntegerType type;
   };
@@ -349,7 +350,8 @@ private:
     unsigned bits;
     if (fixed) {
       staticByte = *fixed / 8;
-      shift = c(*fixed % 8);
+      if (*fixed % 8)
+        shift = c(*fixed % 8);
       bits = ((*fixed % 8 + width + 7) / 8) * 8;
     } else {
       byte = arith::ShRUIOp::create(b, loc, offset, c(3));
@@ -364,24 +366,43 @@ private:
                   b, loc, type, *base.plane, byte, staticByte, 1))
             : Value(LLVM::LoadOp::create(
                   b, loc, type, windowAddress(base, byte, staticByte), 1));
-    return {base, byte, staticByte, packed, resize(shift, type), type};
+    if (shift)
+      shift = resize(shift, type);
+    return {base, byte, staticByte, packed, shift, type};
+  }
+  /// Whether a write under `writeMask` replaces the whole window.
+  static bool replaces(const Plane &p, Value writeMask) {
+    APInt bits;
+    return !p.shift && p.type.getWidth() <= 64 &&
+           matchPattern(writeMask, m_ConstantInt(&bits)) &&
+           bits.countr_one() >= p.type.getWidth();
   }
   Value unpack(const Plane &p, Value writeMask) {
-    return band(resize(arith::ShRUIOp::create(b, loc, p.packed, p.shift), i64),
-                writeMask);
+    if (replaces(p, writeMask))
+      return resize(p.packed, i64);
+    Value bits = p.packed;
+    if (p.shift)
+      bits = arith::ShRUIOp::create(b, loc, bits, p.shift);
+    return band(resize(bits, i64), writeMask);
   }
+  Value position(const Plane &p, Value bits) {
+    bits = resize(bits, p.type);
+    return p.shift ? Value(arith::ShLIOp::create(b, loc, bits, p.shift)) : bits;
+  }
+  /// Write `value`, which has no bit outside `writeMask`.
   void pack(const Plane &p, Value value, Value writeMask) {
-    Value positioned =
-        arith::ShLIOp::create(b, loc, resize(writeMask, p.type), p.shift);
+    if (replaces(p, writeMask))
+      return storeWindow(p, resize(value, p.type));
+    Value positioned = position(p, writeMask);
     Value inverse = arith::XOrIOp::create(
         b, loc, positioned,
         LLVM::ConstantOp::create(
             b, loc, p.type,
             IntegerAttr::get(p.type, APInt::getAllOnes(p.type.getWidth()))));
-    Value next =
-        bor(band(p.packed, inverse),
-            arith::ShLIOp::create(
-                b, loc, resize(band(value, writeMask), p.type), p.shift));
+    Value kept = band(p.packed, inverse);
+    storeWindow(p, bor(kept, position(p, value)));
+  }
+  void storeWindow(const Plane &p, Value next) {
     if (p.base.plane)
       schedule::NativeStateStoreOp::create(b, loc, next, *p.base.plane,
                                            p.dynamicByte, p.staticByte, 1);
@@ -391,7 +412,7 @@ private:
   }
   Value commitChunk(Value offset, std::optional<uint64_t> fixed,
                     unsigned maxWidth, Value width, Value writeMask,
-                    Value value, Value unknown, Value transient) {
+                    Value value, Value unknown, Value transient = {}) {
     Plane vp = plane(valuePlane, offset, fixed, maxWidth);
     Plane up = plane(unknownPlane, offset, fixed, maxWidth);
     Value oldValue = unpack(vp, writeMask), oldUnknown = unpack(up, writeMask);
@@ -399,7 +420,8 @@ private:
           newUnknown = band(unknown, writeMask);
     Value unknownChange = bxor(oldUnknown, newUnknown);
     Value difference = bor(bxor(oldValue, newValue), unknownChange);
-    Value observed = bor(difference, band(transient, writeMask));
+    Value observed =
+        transient ? bor(difference, band(transient, writeMask)) : difference;
     store(bor(load(changed), observed), changed);
     Block *write = block(), *after = block();
     cf::CondBranchOp::create(b, loc, ne(difference, c(0)), write, after);
@@ -585,11 +607,15 @@ private:
       if (auto fixed = slot.getConstantOffset()) {
         uint64_t local = fixed.getValue().getZExtValue();
         uint64_t offset = root.getOffset() + local;
-        Value observed = commitChunk(
-            c(offset), offset, slot.getWidth(), c(slot.getWidth()),
-            c(mask(slot.getWidth())), load(address(slot.getValue())),
-            load(address(slot.getUnknown())), c(0));
-        activate(root, c(local), c(slot.getWidth()), observed, local);
+        Value position = c(offset);
+        Value width = c(slot.getWidth());
+        Value lanes = c(mask(slot.getWidth()));
+        Value value = load(address(slot.getValue()));
+        Value unknown = load(address(slot.getUnknown()));
+        Value observed = commitChunk(position, offset, slot.getWidth(), width,
+                                     lanes, value, unknown);
+        Value start = c(local);
+        activate(root, start, width, observed, local);
         increment(stages, c(1));
         increment(commits, c(1));
         cf::BranchOp::create(b, loc, next);
@@ -618,7 +644,7 @@ private:
           b, loc, load(address(slot.getUnknown())), source);
       Value offset = add(c(root.getOffset()), destination);
       Value observed = commitChunk(offset, {}, slot.getWidth(), width,
-                                   widthMask(width), value, unknown, c(0));
+                                   widthMask(width), value, unknown);
       activate(root, destination, width, observed);
       increment(stages, c(1));
       increment(commits, c(1));

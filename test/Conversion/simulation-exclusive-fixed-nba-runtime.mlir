@@ -5,10 +5,20 @@
 // Verify non-byte-aligned / cross-word slots and four-state publication. On
 // the second edge only the OTHER two slots are valid; stale first-edge values
 // must not be replayed over them.
-// PLAN-COUNT-4: llvm.mlir.global internal @__talos_eval_nba_valid_{{[0-9]+}}()
+// The runtime can read a slot's target too, so that its global holds it from the
+// start. Staging stores no target.
+// PLAN-DAG: llvm.mlir.global internal @__talos_eval_nba_offset_1(34 : i64)
+// PLAN-DAG: llvm.mlir.global internal @__talos_eval_nba_offset_3(34 : i64)
+// PLAN-DAG: llvm.mlir.global internal @__talos_eval_nba_offset_2(0 : i64)
+// PLAN-DAG: llvm.mlir.global internal @__talos_eval_nba_offset_0(0 : i64)
+// PLAN-DAG: llvm.mlir.global internal @__talos_eval_nba_valid_0()
+// PLAN-DAG: llvm.mlir.global internal @__talos_eval_nba_valid_1()
+// PLAN-DAG: llvm.mlir.global internal @__talos_eval_nba_valid_2()
+// PLAN-DAG: llvm.mlir.global internal @__talos_eval_nba_valid_3()
 // Every activation rewrites all four slot-valid flags from its arm, so the
 // second edge leaves only the second arm's slots valid.
 // PLAN-LABEL: llvm.func @update.__talos_eval_body_0(
+// PLAN-NOT: @__talos_eval_nba_offset_
 // PLAN: %[[VALID2:.*]] = llvm.mlir.addressof @__talos_eval_nba_valid_2 : !llvm.ptr
 // PLAN-NEXT: llvm.store %{{.*}}, %[[VALID2]] {{.*}} : i32, !llvm.ptr
 // PLAN: %[[VALID3:.*]] = llvm.mlir.addressof @__talos_eval_nba_valid_3 : !llvm.ptr
@@ -17,6 +27,8 @@
 // PLAN-NEXT: llvm.store %{{.*}}, %[[VALID0]] {{.*}} : i32, !llvm.ptr
 // PLAN: %[[VALID1:.*]] = llvm.mlir.addressof @__talos_eval_nba_valid_1 : !llvm.ptr
 // PLAN-NEXT: llvm.store %{{.*}}, %[[VALID1]] {{.*}} : i32, !llvm.ptr
+// PLAN-NOT: @__talos_eval_nba_offset_
+// PLAN: llvm.return
 // PLAN-LABEL: llvm.func @__talos_aot_schedule_run_v1(
 // PLAN: llvm.call @talos_rt_v2_scheduler_prepare_periodic_aot
 // The commit applies a staged slot only while its flag is set, then clears it.

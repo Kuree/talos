@@ -127,7 +127,7 @@ endmodule
 // 1800-2023 10.4.2): the first eight bytes, then the last byte truncated to
 // the high bit, since the payload is one store of an i65.
 // CHECK: llvm.store %{{[0-9]+}}, %[[PAYLOAD:[0-9]+]] {alignment = 1 : i64} : i65, !llvm.ptr
-// CHECK: llvm.mlir.addressof @__talos_eval_nba_offset_{{[0-9]+}}
+// CHECK: schedule.nba.index.load
 // CHECK: %[[LOW:[0-9]+]] = llvm.load %[[PAYLOAD]] {alignment = 1 : i64} : !llvm.ptr -> i64
 // CHECK-NEXT: %[[LOW_SLOT:[0-9]+]] = llvm.mlir.addressof @__talos_eval_nba_value_{{[0-9]+}} : !llvm.ptr
 // CHECK-NEXT: llvm.store %[[LOW]], %[[LOW_SLOT]] {alignment = 8 : i64} : i64, !llvm.ptr
