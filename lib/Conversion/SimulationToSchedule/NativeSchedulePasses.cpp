@@ -36,6 +36,7 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Runtime/StableHandle.h"
+#include "llvm/ADT/SetOperations.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringSet.h"
 
@@ -90,9 +91,14 @@ void markInlineWordImports(sim::SimFuncOp body) {
 /// The signals that the disable iff predicates of a design read.
 struct AssertionInputs {
   DenseSet<uint64_t> storage, nets;
-  /// The only driver of each net in `nets`, by net and by its own identity.
-  DenseMap<uint64_t, const NativeStateLayout::Driver *> netDrivers;
-  DenseSet<uint64_t> drivers;
+  /// The only driver that reaches each net in `nets`, by its own identity.
+  DenseMap<uint64_t, const NativeStateLayout::Driver *> drivers;
+
+  /// Finds the driver of every net in `nets` and adds the nets that ports
+  /// connect to it. Returns false if a net has no driver, or several, or one
+  /// that does not cover it.
+  bool collectDrivers(const NativeStateLayout &layout,
+                      const analysis::HandleDataflowAnalysis &provenance);
 
   bool contains(schedule::ComputeResourceKind resource, uint64_t id) const {
     return (resource == schedule::ComputeResourceKind::Storage &&
@@ -101,6 +107,57 @@ struct AssertionInputs {
             nets.contains(id));
   }
 };
+
+// Nets that ports connect are one simulated net, whose drivers are the drivers
+// of all of them (IEEE 1800-2023 23.3.3.7). With one strong driver for all bits
+// of the net that a predicate reads, each drive gives every connected net its
+// value and only then publishes the changes (SimulationDriverLowering.cpp). So
+// no predicate sees two of them differ, and the drive is one write, just as
+// for a net that no port connects.
+bool AssertionInputs::collectDrivers(
+    const NativeStateLayout &layout,
+    const analysis::HandleDataflowAnalysis &provenance) {
+  DenseMap<uint64_t, SmallVector<const NativeStateLayout::Driver *, 1>> owned;
+  for (const auto &driver : layout.driverLayouts)
+    owned[driver.netId].push_back(&driver);
+  DenseMap<uint64_t, unsigned> widths;
+  for (const auto &net : layout.netLayouts)
+    widths[net.id] = net.width;
+  const SmallVector<uint64_t> read(nets.begin(), nets.end());
+  for (uint64_t net : read) {
+    unsigned width = widths.lookup(net);
+    const NativeStateLayout::Driver *only = nullptr;
+    // Every bit has exactly one contribution, so a driver that is the only one
+    // to reach any bit of the net covers it.
+    auto add = [&](uint64_t member, uint64_t low, uint64_t size) {
+      nets.insert(member);
+      for (const auto *driver : owned.lookup(member)) {
+        if (driver->drivenLow >= low + size ||
+            low >= uint64_t(driver->drivenLow) + driver->drivenWidth)
+          continue;
+        if ((only && only != driver) || driver->drivenLow ||
+            driver->drivenWidth != driver->width)
+          return false;
+        only = driver;
+      }
+      return true;
+    };
+    if (!layout.isolatedSingleDriverNets.contains(net)) {
+      auto ranges = layout.connectedExclusiveDriverRanges.find(net);
+      if (!width || ranges == layout.connectedExclusiveDriverRanges.end() ||
+          ranges->second.front() != std::pair<uint64_t, uint64_t>(0, width))
+        return false;
+      for (const auto &alias :
+           provenance.getExclusiveDriveAliases(net, 0, width))
+        if (!add(alias.net, alias.low, alias.width))
+          return false;
+    }
+    if (!add(net, 0, width) || !only)
+      return false;
+    drivers.try_emplace(only->id, only);
+  }
+  return true;
+}
 
 /// Whether `writer` is an activation of combinational logic, which runs in the
 /// Active region from its first statement to its only wait, or the initializer
@@ -164,12 +221,10 @@ findLateInputWrite(sim::SimFuncOp writer, const AssertionInputs &inputs,
     auto drivesAtOnce = [&](Value driver, Value value) {
       auto target = analysis::getExactStaticDriverTarget(driver);
       auto width = sim::getPackedWidth(value.getType());
-      return admitted && target && !target->lowBit && width &&
-             llvm::any_of(inputs.netDrivers,
-                          [&](const auto &entry) {
-                            return entry.second->id == target->id &&
-                                   entry.second->width == *width;
-                          }) &&
+      const NativeStateLayout::Driver *whole =
+          target ? inputs.drivers.lookup(target->id) : nullptr;
+      return admitted && whole && !target->lowBit && width &&
+             whole->width == *width &&
              !schedule::has<schedule::Field::DeferNetResolution>(op) &&
              !sim::has<sim::metadata::UserNetRawDrive>(op);
     };
@@ -231,8 +286,9 @@ struct LateInputWrite {
 // 16.12; lrm-2023.txt:14750,28807), so every writer of an input must publish
 // each write before the next one: see findLateInputWrite. A net must also have
 // one contribution that covers it, so that a drive is a write of the resolved
-// value (6.6.1; lrm-2023.txt:5342). Otherwise the runtime keeps an image of
-// its own, which each publication brings up to date in source order.
+// value (6.6.1; lrm-2023.txt:5342): see collectDrivers. Otherwise the runtime
+// keeps an image of its own, which each publication brings up to date in
+// source order.
 // `late` is set where a known process prevents it.
 bool publishesAssertionInputsInOrder(
     sim::SimDesignOp design, AssertionInputs inputs,
@@ -240,15 +296,10 @@ bool publishesAssertionInputsInOrder(
     const analysis::HandleDataflowAnalysis &provenance, LateInputWrite &late) {
   if (inputs.storage.empty() && inputs.nets.empty())
     return false;
+  const DenseSet<uint64_t> readNets = inputs.nets;
   if (!inputs.nets.empty()) {
-    for (uint64_t input : inputs.nets)
-      if (!layout.isolatedSingleDriverNets.contains(input))
-        return false;
-    for (const auto &driver : layout.driverLayouts)
-      if (inputs.nets.contains(driver.netId)) {
-        inputs.netDrivers.try_emplace(driver.netId, &driver);
-        inputs.drivers.insert(driver.id);
-      }
+    if (!inputs.collectDrivers(layout, provenance))
+      return false;
     // A delayed contribution and a direct store of a resolved net are no
     // immediate drive. Reject either if it can reach a predicate input.
     auto complete = design.walk([&](Operation *op) {
@@ -335,7 +386,7 @@ bool publishesAssertionInputsInOrder(
     }
   }
   return writtenStorage.size() == inputs.storage.size() &&
-         writtenNets.size() == inputs.nets.size();
+         llvm::set_is_subset(readNets, writtenNets);
 }
 
 /// These waits are arbitrated after Active/Inactive/NBA by the runtime. In

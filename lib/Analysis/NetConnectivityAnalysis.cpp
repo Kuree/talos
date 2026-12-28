@@ -264,7 +264,9 @@ computeIsolatedWireDriverTopology(sim::SimDesignOp design) {
         bool extended = false;
         for (unsigned index : open) {
           auto &run = runs[index];
-          if (run.member != member.net)
+          // A port can connect this bit to several bits of one member. A run
+          // takes one of them, the others start runs of their own.
+          if (run.member != member.net || run.low + run.width != bit)
             continue;
           // A one-bit run takes the direction of its second bit.
           bool ascending = (run.width == 1 || !run.reversed) &&
