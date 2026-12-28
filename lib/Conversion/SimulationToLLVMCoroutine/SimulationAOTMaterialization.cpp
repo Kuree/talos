@@ -73,10 +73,12 @@ static FailureOr<StringRef> makeRuntimeCoordinatorEntry(ModuleOp module) {
   done->addArgument(i32, location);
   builder.setInsertionPointToStart(body);
   Value state = body->getArgument(0), runtime = body->getArgument(1);
+  SmallVector<Value> args{state, runtime};
+  if (module.lookupSymbol(periodicQuietName))
+    args.push_back(llvmConstant(builder, location, builder.getI1Type(), 0));
   Value status =
       LLVM::CallOp::create(builder, location, TypeRange{i32},
-                           SymbolRefAttr::get(context, evalDispatchName),
-                           ValueRange{state, runtime})
+                           SymbolRefAttr::get(context, evalDispatchName), args)
           .getResult();
   Value checkpoint = arith::CmpIOp::create(
       builder, location, arith::CmpIPredicate::eq, status,

@@ -17,6 +17,19 @@
 // CHECK-NEXT: llvm.mlir.constant(21 : i32)
 // CHECK: llvm.icmp "ule" %[[D]], %[[EDGE]] : i64
 
+// The closure has one immediate NBA and no runtime effects. The same
+// dispatcher runs both modes, including the canonical commit for q. The
+// loop asks the runtime when an edge is due, not after each deadline that
+// it drains, since many of them can lie between two edges.
+// CHECK: llvm.call @__talos_periodic_quiet_v1
+// CHECK-NOT: llvm.call @__talos_periodic_quiet_v1
+// CHECK: llvm.call @talos_rt_v1_scheduler_enter_periodic_aot
+// CHECK-NOT: llvm.call @__talos_periodic_quiet_v1
+// CHECK: llvm.call @talos_rt_v1_periodic_quiet(
+// CHECK: llvm.func @__talos_eval_dispatch_v1({{.*}}i1)
+// CHECK-COUNT-1: llvm.call @__talos_aot_runtime_nba_commit_v1
+// CHECK-NOT: llvm.call @__talos_aot_runtime_nba_commit_v1
+
 // With coverage instrumentation the loop has its own calendar. While
 // the parent waits for q (9.4.2), the scheduler needs the source executor.
 // EXCLUSIVE-NOT: schedule.eval.runtime_calendar

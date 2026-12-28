@@ -557,6 +557,68 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       }
     }
 
+    // In a shared calendar only fixed immediate captures are indexed by
+    // the dirty summary alone (IEEE 1800-2023 4.6(b), 4.9.4). Keep the
+    // decision bounded to one ingress word and one summary word. The same
+    // timed checkpoint arbitrates ties in both modes (4.5, 9.4.1).
+    auto canTryQuietEdges = [&] {
+      if (!sharedPeriodic || !staticFanoutPlan.runtimeFrameDelays ||
+          vpi.allowsRead() || !native::has<native::ClosedExecutable>(module) ||
+          !staticFanoutPlan.exact || !periodicAliases.empty() ||
+          firstDeferredBit < mergedFragments.size() ||
+          mergedFragments.size() > 64 || hasOrderedNBA ||
+          module.lookupSymbol(evalNBAHeldWakesName) ||
+          schedule::has<schedule::Field::ForceGenericNBA>(module) ||
+          sim::has<sim::metadata::SnapshotPublications>(module) ||
+          nbaDirtySummaryWordCount > 1 ||
+          nbaTaintWordCount != nbaDirtyWordCount ||
+          generatedNBARoots.size() != nbaRoots.size())
+        return false;
+      for (auto [root, captured] : llvm::enumerate(generatedNBARoots))
+        if (captured && (staticNBAPlan.generatedCommitRegions[root] !=
+                             TALOS_RT_REGION_NBA ||
+                         (staticNBAPlan.generatedAccumulators[root].empty() &&
+                          rootSlots[root].empty())))
+          return false;
+      return true;
+    };
+
+    // Only the final executor closure can authorize a grant. Until then
+    // the query returns false. A runtime or checkpoint invocation of the
+    // dispatcher never inherits the clock loop's decision. The runtime may
+    // run many deadlines between two edges (9.4.1): a drain only marks the
+    // decision stale, and the next edge asks for it.
+    Value grant, stale;
+    if (canTryQuietEdges()) {
+      grant = entryAlloca(builder, location, builder.getI1Type(), 1, 1);
+      stale = entryAlloca(builder, location, builder.getI1Type(), 1, 1);
+      declareNativeRuntime(module, NativeRuntimeEntry::PeriodicQuietEnd);
+      OpBuilder stub = OpBuilder::atBlockEnd(module.getBody());
+      auto query = LLVM::LLVMFuncOp::create(
+          stub, location, periodicQuietName,
+          LLVM::LLVMFunctionType::get(i32, {pointer}, false));
+      query.setLinkage(LLVM::Linkage::Internal);
+      stub.setInsertionPointToStart(query.addEntryBlock(stub));
+      Value denied = llvmConstant(stub, location, i32, 0);
+      LLVM::ReturnOp::create(stub, location, denied);
+    }
+    auto expireGrant = [&] {
+      if (!grant)
+        return;
+      Value yes = llvmConstant(builder, location, builder.getI1Type(), 1);
+      LLVM::StoreOp::create(builder, location, yes, stale, 1);
+    };
+    auto dispatch = [&](Value quiet = {}) -> Value {
+      SmallVector<Value> args(runEntry->getArguments());
+      if (grant)
+        args.push_back(
+            quiet ? quiet
+                  : llvmConstant(builder, location, builder.getI1Type(), 0));
+      return LLVM::CallOp::create(builder, location, TypeRange{i32},
+                                  evalDispatchName, args)
+          .getResult();
+    };
+
     Value nextEdges =
         entryAlloca(builder, location, i64, periodicClocks.size(), 8);
     Type controlType = LLVM::LLVMStructType::getLiteral(
@@ -976,12 +1038,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       // clock edge. The runtime cold prefix may end immediately after a
       // clocked reset continuation; deferring these level-sensitive owners
       // until the first edge lets clocked logic sample stale canonical nets.
-      Value initialStatus =
-          LLVM::CallOp::create(
-              builder, location, TypeRange{i32},
-              SymbolRefAttr::get(context, evalDispatchName),
-              ValueRange{runEntry->getArgument(0), runEntry->getArgument(1)})
-              .getResult();
+      Value initialStatus = dispatch();
       Value initialized = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, initialStatus,
           llvmConstant(builder, location, i32, TALOS_RT_OK));
@@ -990,6 +1047,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
                                ValueRange{}, afterStep,
                                ValueRange{initialStatus});
     } else {
+      expireGrant();
       cf::BranchOp::create(builder, location, promotedSlotEnd());
     }
     if (promoted != loop) {
@@ -1105,7 +1163,47 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     };
 
     builder.setInsertionPointToStart(step);
+    Value quiet;
+    Block *quietEnd = nullptr;
     if (sharedPeriodic) {
+      Block *toggle = new Block;
+      run.getBody().push_back(toggle);
+      if (grant) {
+        auto *ask = new Block, *decided = new Block;
+        auto *local = new Block, *enterSlot = new Block;
+        quietEnd = new Block;
+        for (Block *block : {ask, decided, local, enterSlot, quietEnd})
+          run.getBody().push_back(block);
+        Type flag = builder.getI1Type();
+        quiet = decided->addArgument(flag, location);
+        Value expired =
+            LLVM::LoadOp::create(builder, location, flag, stale, 1);
+        Value granted =
+            LLVM::LoadOp::create(builder, location, flag, grant, 1);
+        cf::CondBranchOp::create(builder, location, expired, ask, ValueRange{},
+                                 decided, ValueRange{granted});
+        // This edge is strictly before the runtime's next deadline, and
+        // simulation time has not advanced yet (4.5).
+        builder.setInsertionPointToStart(ask);
+        Value mode = LLVM::CallOp::create(builder, location, TypeRange{i32},
+                                          periodicQuietName,
+                                          ValueRange{runEntry->getArgument(1)})
+                         .getResult();
+        Value zero = llvmConstant(builder, location, i32, 0);
+        granted = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::ne, mode, zero);
+        LLVM::StoreOp::create(builder, location, granted, grant, 1);
+        Value no = llvmConstant(builder, location, flag, 0);
+        LLVM::StoreOp::create(builder, location, no, stale, 1);
+        cf::BranchOp::create(builder, location, decided, ValueRange{granted});
+        builder.setInsertionPointToStart(decided);
+        cf::CondBranchOp::create(builder, location, quiet, local, enterSlot);
+        builder.setInsertionPointToStart(local);
+        LLVM::StoreOp::create(builder, location, step->getArgument(0),
+                              preparedTimeAddress, 8);
+        cf::BranchOp::create(builder, location, toggle);
+        builder.setInsertionPointToStart(enterSlot);
+      }
       auto capture = makePeriodicSampleCopy(module, stateLayout.bitCount);
       if (mlir::failed(capture))
         return mlir::failure();
@@ -1127,8 +1225,6 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       Value ok = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, entered,
           llvmConstant(builder, location, i32, TALOS_RT_OK));
-      Block *toggle = new Block;
-      run.getBody().push_back(toggle);
       cf::CondBranchOp::create(builder, location, ok, toggle, ValueRange{},
                                afterStep, ValueRange{entered});
       builder.setInsertionPointToStart(toggle);
@@ -1164,6 +1260,15 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
           absoluteBit - bound->offset >= bound->width)
         return module.emitError(
             "runtime-owned periodic observer has an invalid static root");
+      Block *skip = nullptr;
+      if (quiet) {
+        auto *publish = new Block;
+        skip = new Block;
+        run.getBody().push_back(publish);
+        run.getBody().push_back(skip);
+        cf::CondBranchOp::create(builder, location, quiet, skip, publish);
+        builder.setInsertionPointToStart(publish);
+      }
       Value oldValue = arith::ExtUIOp::create(builder, location, i64, oldSet);
       Value newValue = arith::ExtUIOp::create(builder, location, i64, newSet);
       // The loop wakes every direct reader, even without forwarded copies.
@@ -1185,6 +1290,10 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
               llvmConstant(builder, location, i32, staticState),
               llvmConstant(builder, location, i64, absoluteBit - bound->offset),
               oldValue, newValue});
+      if (skip) {
+        cf::BranchOp::create(builder, location, skip);
+        builder.setInsertionPointToStart(skip);
+      }
       return success();
     };
     for (auto [clockIndex, clock] : llvm::enumerate(periodicClocks)) {
@@ -1481,8 +1590,16 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         silentSlotEnd = new Block;
         run.getBody().push_back(silentSlotEnd);
       }
+      Block *silent = silentSlotEnd;
+      if (quiet) {
+        silent = new Block;
+        run.getBody().push_back(silent);
+        OpBuilder check = OpBuilder::atBlockBegin(silent);
+        cf::CondBranchOp::create(check, location, quiet, quietEnd,
+                                 silentSlotEnd);
+      }
       cf::CondBranchOp::create(builder, location, hasIngress, dispatchStep,
-                               ValueRange{}, silentSlotEnd, ValueRange{});
+                               ValueRange{}, silent, ValueRange{});
       if (silentSlotEnd != loop) {
         OpBuilder::InsertionGuard guard(builder);
         builder.setInsertionPointToStart(silentSlotEnd);
@@ -2041,12 +2158,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     builder.setInsertionPointToStart(executeStep);
     // One dispatcher owns Active/NBA iteration. Value-domain selection is
     // local to the selected executor, never another model-wide controller.
-    Value stepStatus =
-        LLVM::CallOp::create(
-            builder, location, TypeRange{i32},
-            SymbolRefAttr::get(context, evalDispatchName),
-            ValueRange{runEntry->getArgument(0), runEntry->getArgument(1)})
-            .getResult();
+    Value stepStatus = dispatch(quiet);
     cf::BranchOp::create(builder, location, completeStep,
                          ValueRange{stepStatus});
 
@@ -2056,8 +2168,31 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       Value ok = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, completedStatus,
           llvmConstant(builder, location, i32, TALOS_RT_OK));
-      cf::CondBranchOp::create(builder, location, ok, drainSlot, ValueRange{},
+      Block *settle = drainSlot;
+      Block *localDone = nullptr;
+      if (quiet) {
+        settle = new Block;
+        localDone = new Block;
+        run.getBody().push_back(settle);
+        run.getBody().push_back(localDone);
+      }
+      cf::CondBranchOp::create(builder, location, ok, settle, ValueRange{},
                                afterStep, ValueRange{completedStatus});
+      if (quiet) {
+        builder.setInsertionPointToStart(settle);
+        cf::CondBranchOp::create(builder, location, quiet, quietEnd, drainSlot);
+        builder.setInsertionPointToStart(quietEnd);
+        Value ended =
+            LLVM::CallOp::create(
+                builder, location, TypeRange{i32},
+                getNativeRuntimeSymbol(NativeRuntimeEntry::PeriodicQuietEnd),
+                ValueRange{runEntry->getArgument(1)})
+                .getResult();
+        Value zero = llvmConstant(builder, location, i32, 0);
+        Value done = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::ne, ended, zero);
+        cf::CondBranchOp::create(builder, location, done, localDone, drainSlot);
+      }
       builder.setInsertionPointToStart(drainSlot);
       Value drained =
           LLVM::CallOp::create(
@@ -2081,6 +2216,11 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
           arith::AndIOp::create(builder, location, drainedOK, running),
           collectSlot, ValueRange{}, afterStep, ValueRange{drained});
       builder.setInsertionPointToStart(collectSlot);
+      if (quiet) {
+        expireGrant();
+        cf::BranchOp::create(builder, location, localDone);
+        builder.setInsertionPointToStart(localDone);
+      }
       emitCollection(loop, Value(), std::nullopt, 0, /*posedge=*/false);
     } else {
       Value stepOK = arith::CmpIOp::create(

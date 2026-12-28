@@ -100,6 +100,8 @@ talos_rt_status talos_rt_v1_dump_bind_aliases(talos_rt_context *context,
 // The exclusive clock loop holds the context lock from successful
 // preparation through handoff.
 uint32_t talos_rt_v1_periodic_handoff_pending(talos_rt_context *context);
+uint32_t talos_rt_v1_periodic_quiet(talos_rt_context *context);
+uint32_t talos_rt_v1_periodic_quiet_end(talos_rt_context *context);
 
 // Select the prepared clock's forwarding table. An observed alias keeps
 // its original source writer and ordinary fanout on that run.

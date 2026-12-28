@@ -3630,10 +3630,14 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
           LLVM::AddressOfOp::create(builder, route.fourState.getLoc(), pointer,
                                     mutableState.getSymName()),
           8);
+      SmallVector<Value> resumeArgs{mutableStateValue,
+                                    callbackEntry->getArgument(0)};
+      if (resumeCoordinator.getNumArguments() == 3)
+        resumeArgs.push_back(detail::llvmConstant(
+            builder, route.fourState.getLoc(), builder.getI1Type(), 0));
       Value resumeStatus =
-          LLVM::CallOp::create(
-              builder, route.fourState.getLoc(), resumeCoordinator,
-              ValueRange{mutableStateValue, callbackEntry->getArgument(0)})
+          LLVM::CallOp::create(builder, route.fourState.getLoc(),
+                               resumeCoordinator, resumeArgs)
               .getResult();
       Value resumedAtCheckpoint = LLVM::ICmpOp::create(
           builder, route.fourState.getLoc(), LLVM::ICmpPredicate::eq,

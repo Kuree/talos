@@ -108,6 +108,8 @@ inline constexpr llvm::StringLiteral evalCheckpointCallbackName =
     "__talos_eval_checkpoint_callback_v1";
 inline constexpr llvm::StringLiteral evalCheckpointMutableStateName =
     "__talos_eval_checkpoint_mutable_state_v1";
+inline constexpr llvm::StringLiteral periodicQuietName =
+    "__talos_periodic_quiet_v1";
 inline constexpr llvm::StringLiteral evalDispatchName =
     "__talos_eval_dispatch_v1";
 /// One bit per owner whose clean body must not run

@@ -6150,6 +6150,159 @@ idleCurrentSlotResult(talos_rt_context *context,
 }
 } // namespace
 
+// A shared periodic plan has one generated ingress set. Its compiler
+// certificate bounds both summaries to one word and excludes deferred owners
+// and the ordered queue. A runtime row that owns a wait needs no subscription
+// (IEEE 1800-2023 9.4.2), so it vetoes the grant independently.
+static bool periodicQuiet(talos_rt_context *context) {
+  // Plain tests come before those that search a set or a calendar.
+  //
+  // Queued updates, and waits: direct and computed signal waits, events,
+  // semaphores and mailboxes of both tiers. Direct waits can leave the poll
+  // sets (9.4.2-3).
+  if (!context || context->liveSignalSubscriptions ||
+      !context->scheduledNBAs.empty() ||
+      !context->scheduledDesignEvents.empty() ||
+      !context->nativePollCandidates.empty() ||
+      !context->mailboxWaiters.empty() ||
+      !context->managedWatchWaiters.empty() ||
+      !context->suspendedObservedWaiters.empty() ||
+      !context->pendingNativeComputedWaiters.empty() ||
+      !context->pendingDesignComputedWaiters.empty() ||
+      !context->nativePeriodicOwnedFanoutIndices.empty() ||
+      context->activeComputedObserverWaiterCount || context->observerDepth ||
+      context->observerForcesCanonicalPlane || context->clockOccurrences ||
+      context->exactEvents || context->noChangeChecks)
+    return 0;
+
+  // Observers of the slot, such as a dump file (21.7.1), and overrides.
+  if (context->wakeupCheck || context->vpiState || context->vpiNBACapture ||
+      context->preponedSlotHooks || context->postponedSlotHooks ||
+      context->postponedObserversPending ||
+      context->monitorLogicalProcessToken || !context->fileMonitors.empty() ||
+      !context->signalValueSnapshots.empty() || context->coverage ||
+      context->saif || context->vcdState || context->evcdState ||
+      context->overridesActive())
+    return 0;
+
+  // The deadline includes runtime frames, including bytecode tasks. A
+  // nonempty update calendar stays shared even for a future update (4.5,
+  // 4.9.4). Only immediate generated captures can appear inside the step.
+  const auto *plan = context->nativeSchedulePlan;
+  if (!plan || !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC) ||
+      activeNativeAOTContext != context || lockedNativeAOTContext != context ||
+      context->nativePeriodicRuntimeDeadline <= context->schedulerTime ||
+      context->schedulerDrainingNBAQueues || context->powerNBAs ||
+      context->nbaOrderUsed ||
+      (plan->nba_ordered_count && *plan->nba_ordered_count) ||
+      (plan->nba_root_count &&
+       (!plan->nba_dirty_roots || plan->nba_dirty_summary_word_count != 1 ||
+        !plan->nba_dirty_summary || *plan->nba_dirty_summary)))
+    return 0;
+
+  // Work of the runtime that is under way or due.
+  if (context->nativeScheduleDeoptimized || context->nativeScheduleSingleStep ||
+      context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed) ||
+      context->nativeScheduleCheckpointCallback ||
+      context->nativeScheduleClockIngressPending ||
+      !context->nativeScheduleStartedPending.empty() ||
+      !context->unstartedActiveActors.empty() ||
+      context->nativeScheduleActiveSets.size() > 1 ||
+      context->prioritySignalPending || context->nativeReadyPublicationBatch ||
+      context->publicationBatch.staticID || context->schedulerCohortEnabled ||
+      context->activeLogicalProcessToken || context->activeNativeProcess ||
+      context->designTaskExecuting ||
+      otherRuntimeSlotWorkPending(context) ||
+      talos_rt_owner_revocation_any_transferred(context) ||
+      context->nativeScheduleReadyNodes.findFirst() != UINT32_MAX ||
+      generatedActivePending(context) ||
+      (plan->nba_root_count && !talos_rt_v1_static_nba_barrier_guard(
+                                   context, plan, TALOS_RT_REGION_NBA)))
+    return 0;
+
+  return context->stateValue.shared() && context->stateUnknown.shared() &&
+         reinterpret_cast<uint8_t *>(context->stateValue.data()) ==
+             plan->state_value &&
+         reinterpret_cast<uint8_t *>(context->stateUnknown.data()) ==
+             plan->state_unknown &&
+         nativePeriodicAOTEnvironmentClean(context);
+}
+
+extern "C" uint32_t talos_rt_v1_periodic_quiet(talos_rt_context *context) {
+  // A refusal is always correct. Many have a reason that lasts, such as a
+  // waiter or a dump file. After eight in a row the loop asks again only
+  // after 1, 2, 4 and then 8 further edges. That bounds the cost whatever
+  // the reason is, and finds the end of a short one soon.
+  constexpr uint32_t patience = 8, longest = 3;
+  if (!context)
+    return 0;
+  if (context->quietEdgesToSkip) {
+    --context->quietEdgesToSkip;
+    return 0;
+  }
+  if (periodicQuiet(context)) {
+    context->quietRefusals = 0;
+    return 1;
+  }
+  if (context->quietRefusals < patience + longest)
+    ++context->quietRefusals;
+  if (context->quietRefusals >= patience)
+    context->quietEdgesToSkip = 1u << (context->quietRefusals - patience);
+  return 0;
+}
+
+// Check the buckets independently of the live count. Ask the real slot
+// drain's empty-slot path, which checks every calendar and the NBA barrier
+// (4.5). Falling through to arbitration would mean a missed event.
+static bool checkQuietEdge(talos_rt_context *context) {
+  verifyNativeUnknownSummaryUnlocked(context);
+  for (const auto &bucket : context->signalSubscriptionBuckets)
+    for (const auto &entry : bucket.second)
+      if (entry.subscription && !entry.subscription->parked)
+        return false;
+  const auto *plan = context->nativeSchedulePlan;
+  for (uint32_t i = 0; i < plan->nba_dirty_word_count; ++i)
+    if (plan->nba_dirty_roots[i])
+      return false;
+  if (!periodicQuiet(context) ||
+      (!context->scheduledProcessDelayHeap.empty() &&
+       context->scheduledProcessDelayHeap.front().first <=
+           context->schedulerTime))
+    return false;
+  SchedulerRunOptions options;
+  options.nativePlan = true;
+  options.currentSlotOnly = true;
+  return idleCurrentSlotResult(context, options) == TALOS_RT_OK;
+}
+
+extern "C" uint32_t talos_rt_v1_periodic_quiet_end(talos_rt_context *context) {
+  // No slot hooks, cohort, due delays or ordered updates (4.5). A batch
+  // can notify the outer trampoline even though this dispatcher has already
+  // consumed the corresponding ingress. Keep the notification on interruption.
+  if (context->nativePeriodicTerminationRequested ||
+      context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed) ||
+      context->schedulerStatus != TALOS_RT_OK)
+    return 0;
+  if (context->nativeScheduleClockIngressPending &&
+      !generatedActivePending(context))
+    context->nativeScheduleClockIngressPending = false;
+  context->schedulerPreponedTime = context->schedulerTime;
+  context->schedulerSlotProgress = 0;
+  context->schedulerSlotWatch = context->schedulerSlotWatchStart;
+  if (context->checkQuietEdges && !checkQuietEdge(context)) {
+    std::fprintf(stderr, "talos: runtime work after quiet edge at %llu\n",
+                 static_cast<unsigned long long>(context->schedulerTime));
+    context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+    return 0;
+  }
+  if (context->nativeScheduleClockIngressPending ||
+      talos_rt_v1_periodic_handoff_pending(context))
+    return 0;
+  if (context->signalDiagnosticsEnabled)
+    ++context->periodicQuietEdges;
+  return 1;
+}
+
 // Test the captured value at its actual position in the NBA queue. Earlier
 // updates, including a pulse that returns to this value, have already run
 // (1800-2023 4.6(b), 9.4.2, 10.4.2). Detached mirrors, driver resolution,

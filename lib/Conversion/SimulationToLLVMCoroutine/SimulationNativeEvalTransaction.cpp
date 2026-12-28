@@ -396,15 +396,17 @@ ArrayAttr extendArgAttrs(MLIRContext *context, ArrayAttr original, unsigned n) {
   return ArrayAttr::get(context, attrs);
 }
 
-static LLVM::LLVMFuncOp moveBodyWithPointerArgument(LLVM::LLVMFuncOp original,
-                                                    StringRef suffix,
-                                                    ArrayAttr argumentAttrs,
-                                                    SymbolTable &symbols) {
+static LLVM::LLVMFuncOp moveBodyWithArgument(LLVM::LLVMFuncOp original,
+                                             StringRef suffix,
+                                             ArrayAttr argumentAttrs,
+                                             SymbolTable &symbols,
+                                             Type extra = {}) {
   OpBuilder b(original);
   Location loc = original.getLoc();
-  auto ptr = LLVM::LLVMPointerType::get(original.getContext());
+  if (!extra)
+    extra = LLVM::LLVMPointerType::get(original.getContext());
   SmallVector<Type> args(original.getArgumentTypes());
-  args.push_back(ptr);
+  args.push_back(extra);
   auto type = LLVM::LLVMFunctionType::get(
       original.getFunctionType().getReturnType(), args);
   auto core = LLVM::LLVMFuncOp::create(
@@ -418,7 +420,7 @@ static LLVM::LLVMFuncOp moveBodyWithPointerArgument(LLVM::LLVMFuncOp original,
   if (argumentAttrs)
     core.setArgAttrsAttr(argumentAttrs);
   core.getBody().takeBody(original.getBody());
-  core.getBody().front().addArgument(ptr, loc);
+  core.getBody().front().addArgument(extra, loc);
   return core;
 }
 
@@ -507,6 +509,216 @@ static bool accessesOnlyGeneratedStorage(Operation *op) {
              schedule::NativeNBAIndexLoadOp, schedule::NativeNBAIndexStoreOp,
              schedule::NativeReadyReadOp, schedule::NativeReadyUpdateOp,
              schedule::NativeReadyCommitOp, schedule::NativeReadyMergeOp>(op);
+}
+
+// The runtime grants an interval with no live subscribers or other
+// observers. Check what the generated step can start in that interval
+// (IEEE 1800-2023 4.5, 9.4.2). Calls made by the loop outside the step
+// and the shared coordinator cuts are never legal inside an executor.
+static bool quietRuntimeCall(NativeRuntimeEntry entry, bool loop, bool dispatch,
+                             bool commit) {
+  using E = NativeRuntimeEntry;
+  switch (entry) {
+  case E::SchedulerPreparePeriodicAot:
+  case E::SchedulerHandoffPeriodicAot:
+  case E::SchedulerRunAotNodes:
+  case E::SchedulerQueueAotCheckpoint:
+  case E::SchedulerEnterPeriodicAot:
+  case E::SchedulerEnterSampledPeriodicAot:
+  case E::SchedulerPeriodicTransition:
+  case E::SchedulerPostponedSlotAot:
+  case E::SchedulerDrainPeriodicAot:
+  case E::PeriodicQuietEnd:
+  case E::GcDesignate:
+  case E::GcCollectPending:
+    return loop;
+  case E::SchedulerPrepareEvalNba:
+  case E::SchedulerCompleteEvalNba:
+    return dispatch;
+  case E::StaticNbaBatchWordGuard:
+  case E::StaticNbaBatchGuard:
+  case E::StaticNbaPrefixGuard:
+  case E::StaticNbaBarrierGuard:
+  case E::StaticNbaCheckBatch:
+  case E::StaticNbaBatchKnownness:
+  case E::StaticNbaBatchFinish:
+  case E::StaticNbaBarrierFinish:
+  case E::StaticNbaCommitRoots:
+    return commit;
+  case E::SchedulerCountGeneratedRuns:
+  case E::NativePromotionPublishWindow:
+  case E::NativeStateMarkUnknown:
+  case E::SchedulerTerminationWord:
+  case E::SchedulerTime:
+  case E::ContextNoteGeneratedSleep:
+  case E::ContextNoteNbaLeftOut:
+  case E::ContextNoteNbaCapture:
+  case E::ContextNoteNbaEnd:
+    return true;
+  // With no subscriptions or ranked runtime waits only the generated
+  // ingress can receive a publication. Keep its original publication and
+  // knownness updates, also on the four-state route.
+  case E::SchedulerStaticTransitionOwned:
+  case E::SchedulerStaticTransitionProjected:
+    return true;
+  // Direct output and termination without VPI have no callbacks
+  // (20.2, 20.10, 21.2.1). The caller still tests status and termination
+  // after the owner. Deferred reports (16.4.1) require the scheduler.
+  case E::EvalDisplay:
+  case E::SchedulerError:
+  case E::SchedulerFinish:
+  case E::SchedulerFatal:
+    return true;
+  default:
+    return false;
+  }
+}
+
+// The runtime's callback keeps its four-argument ABI and always enters in
+// shared mode. Only the dispatcher forwards a grant to the same body. Keep
+// the typed index accesses here so local NBA frames see exactly the same
+// captures as the canonical committer (IEEE 1800-2023 4.6(b), 4.9.4).
+static void guardPeriodicCommit(LLVM::LLVMFuncOp commit,
+                                LLVM::LLVMFuncOp dispatch,
+                                SymbolTable &symbols) {
+  SmallVector<LLVM::CallOp> guards;
+  LLVM::CallOp canonical;
+  commit.walk([&](LLVM::CallOp call) {
+    if (callsNativeRuntime(call, NativeRuntimeEntry::StaticNbaCommitRoots))
+      canonical = call;
+    if (callsNativeRuntime(call, NativeRuntimeEntry::StaticNbaBatchWordGuard) ||
+        callsNativeRuntime(call, NativeRuntimeEntry::StaticNbaPrefixGuard))
+      guards.push_back(call);
+  });
+  if (guards.empty() || !canonical)
+    return;
+
+  Location loc = commit.getLoc();
+  OpBuilder builder(commit);
+  auto body = moveBodyWithArgument(commit, ".__talos_periodic", {}, symbols,
+                                   builder.getI1Type());
+  Block *entry = commit.addEntryBlock(builder);
+  builder.setInsertionPointToStart(entry);
+  SmallVector<Value> args(entry->getArguments());
+  args.push_back(llvmConstant(builder, loc, builder.getI1Type(), 0));
+  auto call = LLVM::CallOp::create(builder, loc, body, args);
+  LLVM::ReturnOp::create(builder, loc, call.getResults());
+  dispatch.walk([&](LLVM::CallOp call) {
+    if (call.getCallee() == commit.getSymName()) {
+      call.setCallee(body.getSymName());
+      call.getCalleeOperandsMutable().append(dispatch.getArgument(2));
+    }
+  });
+
+  // Admission includes the stronger barrier guard. While the grant holds,
+  // no observer, runtime accumulator, override or detached plane can
+  // appear. The batch itself tests each dirty word before consuming it.
+  Value quiet = body.getArgument(4);
+  for (auto guard : guards) {
+    Block *head = guard->getBlock();
+    Block *check = head->splitBlock(Block::iterator(guard));
+    Block *next = check->splitBlock(std::next(Block::iterator(guard)));
+    Value result = next->addArgument(builder.getI32Type(), loc);
+    guard.getResult().replaceAllUsesWith(result);
+    builder.setInsertionPointToEnd(head);
+    Value yes = llvmConstant(builder, loc, builder.getI32Type(), 1);
+    LLVM::CondBrOp::create(builder, loc, quiet, next, ValueRange{yes}, check,
+                           ValueRange{});
+    builder.setInsertionPointToEnd(check);
+    LLVM::BrOp::create(builder, loc, ValueRange{guard.getResult()}, next);
+  }
+
+  // Only the batch's own bits have been cleared. A root outside either
+  // batch (for example one a later event control watches) retains its
+  // captured update and the canonical publication path.
+  Block *head = canonical->getBlock();
+  Block *slow = head->splitBlock(Block::iterator(canonical));
+  Block *check = builder.createBlock(&body.getBody(), slow->getIterator());
+  Value pending =
+      loadNBAIndex(builder, loc, schedule::NBAIndex::DirtySummary, 0);
+  Value zero = constant(builder, loc, 0);
+  Value empty = LLVM::ICmpOp::create(builder, loc, LLVM::ICmpPredicate::eq,
+                                     pending, zero);
+  auto *done = new Block;
+  body.getBody().push_back(done);
+  LLVM::CondBrOp::create(builder, loc, empty, done, slow);
+  builder.setInsertionPointToStart(done);
+  Value ok = llvmConstant(builder, loc, builder.getI32Type(), TALOS_RT_OK);
+  LLVM::ReturnOp::create(builder, loc, ok);
+  builder.setInsertionPointToEnd(head);
+  LLVM::CondBrOp::create(builder, loc, quiet, check, slow);
+}
+
+// Inspect the actual call graph after routing, group materialization and
+// proof publication. Include direct clock prefixes and cold paths. A
+// checkpoint returns out of this graph before the runtime executes it.
+// The capture localization below rewrites the dirty index and the payload
+// together, including the summary read that selects the quiet barrier.
+static void certifyQuietEdges(ModuleOp module) {
+  auto query = module.lookupSymbol<LLVM::LLVMFuncOp>(periodicQuietName);
+  if (!query)
+    return;
+  SymbolTable symbols(module);
+  auto run = symbols.lookup<LLVM::LLVMFuncOp>("__talos_aot_schedule_run_v1");
+  auto dispatch = symbols.lookup<LLVM::LLVMFuncOp>(evalDispatchName);
+  auto commit =
+      symbols.lookup<LLVM::LLVMFuncOp>("__talos_aot_runtime_nba_commit_v1");
+  if (!run || !dispatch || !commit || query.isExternal())
+    return;
+  llvm::SetVector<Operation *> work;
+  work.insert(run);
+  for (size_t i = 0; i < work.size(); ++i) {
+    auto fn = cast<LLVM::LLVMFuncOp>(work[i]);
+    auto closed = [&](Operation *op) {
+      auto call = dyn_cast<LLVM::CallOp>(op);
+      if (!call) {
+        if (op == fn || accessesOnlyGeneratedStorage(op))
+          return true;
+        // The loop stores time through the preparation result. The
+        // committer writes its caller's change flag.
+        if (auto store = dyn_cast<LLVM::StoreOp>(op))
+          return fn == run ||
+                 (fn == commit && store.getAddr() == fn.getArgument(3));
+        return false;
+      }
+      auto name = call.getCallee();
+      if (!name)
+        return false;
+      if (auto entry = getNativeRuntimeEntry(*name))
+        return quietRuntimeCall(*entry, fn == run, fn == dispatch,
+                                fn == commit);
+      auto callee = symbols.lookup<LLVM::LLVMFuncOp>(*name);
+      if (!callee || callee.isExternal() || callee == run ||
+          (callee == dispatch && fn != run) ||
+          (callee == commit && fn != dispatch) ||
+          (callee == query && fn != run))
+        return false;
+      work.insert(callee);
+      return true;
+    };
+    if (fn.walk([&](Operation *op) {
+            if (closed(op))
+              return WalkResult::advance();
+            if (native::has<native::DebugTiming>(module))
+              llvm::errs() << "talos quiet edge: shared in " << fn.getSymName()
+                           << " at " << *op << '\n';
+            return WalkResult::interrupt();
+          }).wasInterrupted())
+      return;
+  }
+  if (!work.contains(dispatch) || !work.contains(commit))
+    return;
+  guardPeriodicCommit(commit, dispatch, symbols);
+  declareNativeRuntime(module, NativeRuntimeEntry::PeriodicQuiet);
+  auto ret = cast<LLVM::ReturnOp>(query.getBody().front().getTerminator());
+  OpBuilder builder(ret);
+  auto granted = LLVM::CallOp::create(
+      builder, ret.getLoc(), TypeRange{builder.getI32Type()},
+      getNativeRuntimeSymbol(NativeRuntimeEntry::PeriodicQuiet),
+      ValueRange{query.getArgument(0)});
+  ret->setOperand(0, granted.getResult());
+  if (native::has<native::DebugTiming>(module))
+    llvm::errs() << "talos quiet edge: certified\n";
 }
 
 // Generated storage, or a capture record of the ordered NBA queue.
@@ -672,8 +884,8 @@ static void shareGenericQueueView(ModuleOp module) {
       extended.push_back(b.getDictionaryAttr({}));
       argumentAttrs = b.getArrayAttr(extended);
     }
-    auto core = moveBodyWithPointerArgument(original, ".__talos_queue_view",
-                                            argumentAttrs, symbols);
+    auto core = moveBodyWithArgument(original, ".__talos_queue_view",
+                                     argumentAttrs, symbols);
     Body &info = bodies[operation];
     info.implementation = core;
     Block *entry = original.addEntryBlock(b);
@@ -956,7 +1168,7 @@ void reuseQuietNBACuts(ModuleOp module) {
     for (Operation *op : conditionalBodies) {
       auto original = cast<LLVM::LLVMFuncOp>(op);
       Location at = original.getLoc();
-      auto core = moveBodyWithPointerArgument(
+      auto core = moveBodyWithArgument(
           original, ".__talos_clock_cut",
           extendArgAttrs(module.getContext(), original.getArgAttrsAttr(),
                          original.getArgumentTypes().size()),
@@ -1314,6 +1526,7 @@ void elideQuietOwnerPolls(ModuleOp module) {
 }
 
 LogicalResult materializeNativeEvalTransactions(ModuleOp module) {
+  certifyQuietEdges(module);
   if (schedule::has<schedule::Field::ForceGenericNBA>(module) &&
       schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
       native::has<native::ClosedExecutable>(module))
@@ -1673,8 +1886,8 @@ LogicalResult materializeNativeEvalTransactions(ModuleOp module) {
   for (auto original : originals) {
     auto attrs = extendArgAttrs(context, original.getArgAttrsAttr(),
                                 original.getNumArguments());
-    auto core = moveBodyWithPointerArgument(original, ".__talos_pending", attrs,
-                                            symbols);
+    auto core =
+        moveBodyWithArgument(original, ".__talos_pending", attrs, symbols);
     cores.try_emplace(original.getOperation(), core);
   }
 

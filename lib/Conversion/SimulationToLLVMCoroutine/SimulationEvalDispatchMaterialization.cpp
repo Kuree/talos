@@ -639,7 +639,10 @@ materializeNativeEvalDispatch(ModuleOp module,
                              LLVM::ZeroOp::create(values, location, type));
     }
   }
+  bool quietEdges = module.lookupSymbol(periodicQuietName);
   SmallVector<Type> coordinatorArguments{pointer, pointer};
+  if (quietEdges)
+    coordinatorArguments.push_back(builder.getI1Type());
   auto fastCoordinator = LLVM::LLVMFuncOp::create(
       builder, location, functionName,
       LLVM::LLVMFunctionType::get(i32, coordinatorArguments, false));
@@ -2398,6 +2401,32 @@ materializeNativeEvalDispatch(ModuleOp module,
     declareNativeRuntime(module, NativeRuntimeEntry::SchedulerPrepareEvalNba);
     declareNativeRuntime(module, NativeRuntimeEntry::SchedulerCompleteEvalNba);
     Value region = entryAlloca(builder, location, i32, 1, 4);
+    // The shared commit consumes both modes' captures, including any
+    // residual roots outside the generated batch. A quiet owner can add
+    // only generated ingress and immediate NBA captures (4.5, 4.9.4).
+    if (quietEdges) {
+      auto *local = new Block, *shared = new Block;
+      fastCoordinator.getBody().push_back(local);
+      fastCoordinator.getBody().push_back(shared);
+      cf::CondBranchOp::create(builder, location, fastEntry->getArgument(2),
+                               local, shared);
+      builder.setInsertionPointToStart(local);
+      Value zero = llvmConstant(builder, location, i32, TALOS_RT_OK);
+      if (nbaTaintWordCount) {
+        Value dirty = loadNBAIndex(builder, location,
+                                   schedule::NBAIndex::DirtySummary, 0);
+        Value clear = llvmConstant(builder, location, i64, 0);
+        Value any = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::ne, dirty, clear);
+        Value nba = llvmConstant(builder, location, i32, TALOS_RT_REGION_NBA);
+        LLVM::StoreOp::create(builder, location, nba, region, 4);
+        cf::CondBranchOp::create(builder, location, any, performCommit,
+                                 ValueRange{}, complete, ValueRange{zero});
+      } else {
+        cf::BranchOp::create(builder, location, complete, ValueRange{zero});
+      }
+      builder.setInsertionPointToStart(shared);
+    }
     Value prepareStatus =
         LLVM::CallOp::create(
             builder, location, TypeRange{i32},
@@ -2510,6 +2539,13 @@ materializeNativeEvalDispatch(ModuleOp module,
     cf::CondBranchOp::create(builder, location, prefixOK, afterCommit,
                              ValueRange{}, failed, ValueRange{prefixStatus});
     builder.setInsertionPointToStart(afterCommit);
+    if (quietEdges) {
+      auto *shared = new Block;
+      fastCoordinator.getBody().push_back(shared);
+      cf::CondBranchOp::create(builder, location, fastEntry->getArgument(2),
+                               dispatch, shared);
+      builder.setInsertionPointToStart(shared);
+    }
     if (native::has<native::CheckWakeups>(module)) {
       declareNativeRuntime(module, NativeRuntimeEntry::ContextNoteNbaEnd);
       LLVM::CallOp::create(

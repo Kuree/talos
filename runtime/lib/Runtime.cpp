@@ -268,6 +268,8 @@ bool coverageSchemaCounts(const talos::coverage::Database &schema,
 } // namespace
 
 talos_rt_context::talos_rt_context() {
+  if (const char *check = std::getenv("TALOS_RT_CHECK_QUIET"))
+    checkQuietEdges = *check && std::strcmp(check, "0") != 0;
   if (const char *diagnostics = std::getenv("TALOS_RT_SIGNAL_DIAGNOSTICS")) {
     signalDiagnosticsEnabled =
         diagnostics[0] != '\0' && std::strcmp(diagnostics, "0") != 0;
@@ -315,8 +317,9 @@ void talos_rt_report_signal_diagnostics_unlocked(talos_rt_context *context) {
       "aot_state_fast_paths=%llu aot_state_slow_paths=%llu "
       "aot_deadline_high_water=%llu aot_fallbacks=%llu "
       "aot_checkpoints=%llu aot_terminal_checkpoints=%llu "
-      "candidate_inventory_visits=%llu eval_dispatches=%llu "
-      "periodic_preparations=%llu periodic_clocks_high_water=%llu "
+      "candidate_inventory_visits=%llu periodic_quiet_edges=%llu "
+      "eval_dispatches=%llu periodic_preparations=%llu "
+      "periodic_clocks_high_water=%llu "
       "periodic_slot_drains=%llu\n",
       static_cast<unsigned long long>(context->signalDiagnostics.publications),
       static_cast<unsigned long long>(
@@ -361,6 +364,7 @@ void talos_rt_report_signal_diagnostics_unlocked(talos_rt_context *context) {
           context->signalDiagnostics.aotTerminalCheckpoints),
       static_cast<unsigned long long>(
           context->signalDiagnostics.candidateInventoryVisits),
+      static_cast<unsigned long long>(context->periodicQuietEdges),
       static_cast<unsigned long long>(
           context->signalDiagnostics.evalDispatches),
       static_cast<unsigned long long>(

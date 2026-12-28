@@ -101,6 +101,7 @@ bool appendSignalSubscriptionUnlocked(
   subscription->bucketSlots.reserve(wide ? 1 : static_cast<size_t>(pageCount));
   subscriptions.push_back(std::move(subscription));
   SignalSubscription &stored = *subscriptions.back();
+  ++context->liveSignalSubscriptions;
   if (target == SignalSubscription::NativeDirectWait &&
       context->nativeSchedulePlan) {
     ScheduledProcess *process = findScheduledProcess(context, waiterToken);
@@ -452,6 +453,7 @@ bool appendManagedSubscriptionUnlocked(
     subscriptions.pop_back();
     TALOS_RT_RETHROW;
   }
+  ++context->liveSignalSubscriptions;
   if (context->nativeSchedulePlan &&
       context->nativeSchedulePlan->specialization_fast)
     *context->nativeSchedulePlan->specialization_fast = 0;
@@ -1613,6 +1615,8 @@ void talos_rt_unregister_signal_wait_unlocked(
     if (!owned)
       continue;
     SignalSubscription &subscription = *owned;
+    if (!subscription.parked)
+      --context->liveSignalSubscriptions;
     if (subscription.target == SignalSubscription::NativeManagedWait ||
         subscription.target == SignalSubscription::DesignManagedWait) {
       auto waiters = context->managedWatchWaiters.find(subscription.stableID);
@@ -1694,8 +1698,10 @@ void talos_rt_park_signal_wait_unlocked(
     talos_rt_context *context,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions) {
   for (const std::unique_ptr<SignalSubscription> &owned : subscriptions)
-    if (owned)
+    if (owned && !owned->parked) {
       owned->parked = true;
+      --context->liveSignalSubscriptions;
+    }
   auto onlyParked =
       [](const std::vector<SignalSubscriptionBucketEntry> &bucket) {
         return bucket.size() <= kParkedBucketScanLimit &&
@@ -1729,6 +1735,7 @@ void talos_rt_unpark_signal_wait_unlocked(
         talos_rt_index_static_signal_bucket(context, slot.key, &bucket->second);
     }
     owned->parked = false;
+    ++context->liveSignalSubscriptions;
   }
 }
 

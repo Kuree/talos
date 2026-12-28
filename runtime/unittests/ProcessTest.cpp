@@ -6098,6 +6098,110 @@ TEST(Scheduler, RangeSyncInstallOutOfMemoryCopiesWholePlanes) {
   }
 }
 
+TEST(Scheduler, QuietPeriodicAdmission) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 64;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  alignas(uint64_t) uint8_t value[8]{}, unknown[8]{};
+  ASSERT_EQ(talos_rt_v1_native_state_bind_shared(context, value, unknown, 64),
+            TALOS_RT_OK);
+  talos_rt_native_schedule_plan plan{};
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_EVAL |
+               TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC |
+               TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL;
+  plan.state_value = value;
+  plan.state_unknown = unknown;
+  plan.state_bit_count = 64;
+  context->nativeSchedulePlan = &plan;
+  context->schedulerPreponedTime = context->schedulerTime;
+  auto admit = [&] { return talos_rt_v1_periodic_quiet(context); };
+  EXPECT_FALSE(admit());
+  {
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    EXPECT_TRUE(admit());
+    // Each wait counts once, including a bytecode wait on the same range
+    // (IEEE 1800-2023 9.4.2). A delay disarms its subscriptions (9.4.1).
+    struct {
+      talos_rt_wait_record_v1 wait;
+      talos_rt_wait_entry_v1 entry;
+    } record{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_EDGE, 0, 1, 0, 0},
+             {0, TALOS_RT_WAIT_EDGE_CHANGE, 1}};
+    for (bool design : {false, true}) {
+      std::vector<std::unique_ptr<SignalSubscription>> waits;
+      std::unique_ptr<SignalWaitLatch> latch;
+      auto arm = [&] {
+        return talos_rt_register_signal_wait_unlocked(context, &record.wait,
+                                                      waits, latch, 7, design);
+      };
+      ASSERT_TRUE(arm());
+      EXPECT_FALSE(admit());
+      talos_rt_park_signal_wait_unlocked(context, waits);
+      talos_rt_park_signal_wait_unlocked(context, waits);
+      EXPECT_TRUE(admit());
+      talos_rt_unpark_signal_wait_unlocked(context, waits);
+      EXPECT_FALSE(admit());
+      talos_rt_unregister_signal_wait_unlocked(context, waits);
+      EXPECT_TRUE(admit());
+      ASSERT_TRUE(arm());
+      talos_rt_park_signal_wait_unlocked(context, waits);
+      talos_rt_unregister_signal_wait_unlocked(context, waits);
+      EXPECT_TRUE(admit());
+    }
+
+    context->nativePeriodicOwnedFanoutIndices.push_back(0);
+    EXPECT_FALSE(admit());
+    context->nativePeriodicOwnedFanoutIndices.clear();
+    context->nativeScheduleCoordinatorYielded = true;
+    EXPECT_FALSE(admit());
+    context->nativeScheduleCoordinatorYielded = false;
+    context->nativeScheduleClockIngressPending = true;
+    EXPECT_FALSE(admit());
+    context->nativeScheduleClockIngressPending = false;
+    context->nativeScheduleExternalWritePending = true;
+    EXPECT_FALSE(admit());
+    context->nativeScheduleExternalWritePending = false;
+    context->scheduledNBAs.emplace_back();
+    EXPECT_FALSE(admit());
+    context->scheduledNBAs.clear();
+    EXPECT_TRUE(admit());
+
+    // A lasting reason is looked for ever more rarely, but at least at
+    // every ninth edge. The first grant ends that.
+    context->nativeScheduleCoordinatorYielded = true;
+    for (int edge = 0; edge != 1000; ++edge)
+      EXPECT_FALSE(admit());
+    EXPECT_LE(context->quietEdgesToSkip, 8u);
+    context->nativeScheduleCoordinatorYielded = false;
+    int edges = 0;
+    while (!admit())
+      ASSERT_LE(++edges, 8);
+    EXPECT_GT(edges, 0);
+    context->nativeScheduleCoordinatorYielded = true;
+    EXPECT_FALSE(admit());
+    context->nativeScheduleCoordinatorYielded = false;
+    EXPECT_TRUE(admit());
+
+    // Even an inconsistent summary cannot hide a capture from the
+    // independent check at the end of a quiet edge (4.9.4).
+    uint64_t dirty = 1, summary = 1;
+    plan.nba_root_count = plan.nba_dirty_word_count = 1;
+    plan.nba_dirty_roots = &dirty;
+    plan.nba_dirty_summary_word_count = 1;
+    plan.nba_dirty_summary = &summary;
+    EXPECT_FALSE(admit());
+    summary = 0;
+    context->checkQuietEdges = true;
+    EXPECT_FALSE(talos_rt_v1_periodic_quiet_end(context));
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_INVALID_LIFECYCLE);
+  }
+  context->nativeSchedulePlan = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, PeriodicWriteFootprintTracksInstalledPlanOwnership) {
   AOTTestState state;
   uint64_t ingress = 0;

@@ -4495,6 +4495,15 @@ struct talos_rt_context {
   // The time step whose rest the runtime runs without the coordinator
   // (endReadyBitsUnlocked).
   uint64_t runtimeStepTime = UINT64_MAX;
+  // Each armed subscription counts once, irrespective of its page count
+  // or tier. A delay parks the old event control (IEEE 1800-2023 9.4.1-2).
+  uint64_t liveSignalSubscriptions = 0;
+  uint64_t periodicQuietEdges = 0;
+  // Refusals in a row, and the edges before the next question
+  // (talos_rt_v1_periodic_quiet).
+  uint32_t quietRefusals = 0;
+  uint32_t quietEdgesToSkip = 0;
+  bool checkQuietEdges = false;
 };
 
 /// Whether the runtime holds the activation running now: a process

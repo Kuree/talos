@@ -67,6 +67,10 @@ TALOS_NATIVE_RUNTIME(SchedulerHandoffPending,
 TALOS_NATIVE_RUNTIME(PeriodicHandoffPending,
                      talos_rt_v1_periodic_handoff_pending, SIG(I32, Ptr),
                      PendingTransparent)
+TALOS_NATIVE_RUNTIME(PeriodicQuiet, talos_rt_v1_periodic_quiet, SIG(I32, Ptr),
+                     None)
+TALOS_NATIVE_RUNTIME(PeriodicQuietEnd, talos_rt_v1_periodic_quiet_end,
+                     SIG(I32, Ptr), None)
 TALOS_NATIVE_RUNTIME(SchedulerSignalWaitArmed,
                      talos_rt_v1_scheduler_signal_wait_armed,
                      SIG(I32, Ptr, I32, I32),
