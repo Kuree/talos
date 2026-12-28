@@ -1673,7 +1673,7 @@ LogicalResult materializeNativeEvalTransactions(ModuleOp module) {
         record ? record.getAs<DenseI64ArrayAttr>("sites") : DenseI64ArrayAttr{};
     if (!info || info.size() != 8 || !name || !sites)
       return module.emitError("invalid source eval transaction certificate");
-    // A root staged only before every armed block is armed is pending in no
+    // A root staged only before the startup guard opens is pending in no
     // steady-state activation; a private copy would only add transfers.
     if (record.get("pre_arming"))
       continue;

@@ -4,14 +4,33 @@
 // `k`, so a block that only pins the captures of the wait follows it. That
 // block is no compute fragment, and the fragments after it still name their
 // own blocks: `reader` reads `q` at a later edge of `clk`, before the NBA
-// region updates it (IEEE 1800-2023 4.4.2.4, 10.4.2). The kernel must keep the
-// nonblocking assignment to `q`. No process reads `r` at an edge of `clk`, so
-// its assignment can become a store.
+// region updates it (IEEE 1800-2023 4.4.2.4, 10.4.2). Only after the reader
+// returns (9.2.1) may the kernel store q directly. No process reads r at
+// an edge of clk, so r needs no guard.
+// CHECK-LABEL: simulation.func private @reader(
+// CHECK: simulation.display
+// CHECK-NEXT: %[[COUNTER:.*]] = simulation.context.storage %arg0[[[ID:[0-9]+]]]
+// CHECK-NEXT: %[[OLD:.*]] = simulation.ref.load %[[COUNTER]]
+// CHECK-NEXT: %[[ONE:.*]] = arith.constant 1 : i32
+// CHECK-NEXT: %[[SUM:.*]] = arith.addi %[[OLD]], %[[ONE]]
+// CHECK-NEXT: simulation.ref.store %[[SUM]] to %[[COUNTER]]
+// CHECK-NEXT: simulation.return
 // CHECK-LABEL: simulation.func private @__talos_clocked_0_1_0(
 // CHECK-SAME: %[[Q:[^:,]*]]: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}
 // CHECK-SAME: %[[R:[^:,]*]]: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}
+// CHECK: simulation.suspend.edge posedge
+// CHECK: %[[REF:.*]] = simulation.context.storage %arg0[[[ID]]]
+// CHECK-NEXT: %[[RETURNED:.*]] = simulation.ref.load %[[REF]]
+// CHECK-NEXT: %[[ALL:.*]] = arith.constant 1 : i32
+// CHECK-NEXT: %[[DONE:.*]] = arith.cmpi eq, %[[RETURNED]], %[[ALL]]
 // CHECK-NOT: to %[[Q]] {schedule.eval.nba_equivalent_store}
-// CHECK: simulation.nba.enqueue %{{.*}} to %[[Q]]
+// CHECK: cf.cond_br %[[DONE]], ^[[DIRECT:bb[0-9]+]], ^[[QUEUE:bb[0-9]+]]
+// CHECK-NEXT: ^[[QUEUE]]:
+// CHECK-NEXT: simulation.nba.enqueue %[[NEW:.*]] to %[[Q]] {{.*}}schedule.pre_arming_nba
+// CHECK-NEXT: cf.br ^[[NEXT:bb[0-9]+]]
+// CHECK-NEXT: ^[[DIRECT]]:
+// CHECK-NEXT: simulation.ref.store %[[NEW]] to %[[Q]] {schedule.eval.nba_equivalent_store}
+// CHECK-NEXT: cf.br ^[[NEXT]]
 // CHECK: simulation.ref.store %{{.*}} to %[[R]] {schedule.eval.nba_equivalent_store}
 
 !ctx = !simulation.context

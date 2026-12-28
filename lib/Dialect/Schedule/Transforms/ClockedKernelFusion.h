@@ -746,6 +746,15 @@ private:
   // A bound on activations per slot. Even a process that never waits
   // can qualify, independently of periodic clock recognition.
   bool hasOnlyPositiveDelays(mlir::StringAttr name);
+  /// A root-spawned initial procedure whose return ends its only execution.
+  bool isStartupReader(mlir::StringAttr name);
+  /// The internal count of the readers that returned, shared by the kernels
+  /// that wait for the same ones.
+  mlir::IntegerAttr
+  completionCounter(llvm::ArrayRef<sim::SimFuncOp> readers);
+  llvm::DenseMap<mlir::ArrayAttr, mlir::IntegerAttr> completionCounters;
+  llvm::DenseMap<uint64_t, uint64_t> codeUnitScopes;
+  uint64_t nextStorage = 0;
 
   // Waits of every planned member, which a deferred kernel resumes after.
   llvm::DenseSet<mlir::Operation *> memberWaits;
@@ -804,8 +813,10 @@ private:
     GroupKey key;
     std::vector<Member> *members;
     /// The roots the kernel stores directly in some state of the design,
-    /// those it stores once every armed block is armed, and those before.
+    /// those it stores after the guard opens (all blocks armed or all
+    /// readers below returned), and those before.
     llvm::DenseSet<uint64_t> eligibleRoots, openRoots, closedRoots;
+    llvm::SmallVector<sim::SimFuncOp> readers;
     bool deferred = false;
     llvm::SmallVector<unsigned> sequence;
     unsigned waitMember = 0;

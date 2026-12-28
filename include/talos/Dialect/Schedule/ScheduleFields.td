@@ -460,8 +460,8 @@ def ArmingGuard : ScheduleField<"ArmingGuard", "schedule.arming_guard", "::mlir:
 // have seen their first event, and the number of armed blocks. Every block is
 // armed once the counter equals that number.
 def ArmingCounter : ScheduleField<"ArmingCounter", "schedule.arming_counter", "::mlir::DenseI64ArrayAttr">;
-// An NBA of a clocked kernel's cold body, which runs only before every armed
-// block is armed: no steady-state activation stages it.
+// A clocked kernel stages this NBA only until its event blocks are armed
+// or its one-shot readers have returned.
 def PreArmingNba : ScheduleField<"PreArmingNba", "schedule.pre_arming_nba", "::mlir::UnitAttr">;
 def ConcurrentAbort : ScheduleField<"ConcurrentAbort", "schedule.concurrent_abort", "::mlir::UnitAttr">;
 def ConcurrentCancelLevelTrue : ScheduleField<"ConcurrentCancelLevelTrue", "schedule.concurrent_cancel_level_true", "::mlir::UnitAttr">;

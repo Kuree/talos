@@ -661,10 +661,23 @@ void ClockedKernelFusion::planKernel(
   // The roots one kernel mode may store directly. `mayFollow` holds for
   // every activation that may run between the kernel and its NBA region.
   enum class Mode { Immediate, Deferred };
-  auto planRoots =
-      [&, &members = members](
-          ObserverModel &model, Mode mode, llvm::StringMap<uint64_t> &reasons,
-          DenseSet<StringAttr> &trailing) -> std::optional<DenseSet<uint64_t>> {
+  // A kernel whose edge cannot occur at time zero runs in no time-zero
+  // phase, so nothing there follows it or shares its NBA region.
+  auto mayFollow = [&](Mode mode, StringAttr function, uint32_t block) {
+    return mode == Mode::Deferred
+               ? isAfter(function, block)
+               : meetsPhases(function, block, edgeKernelPhases);
+  };
+  // Before the first direct store, a one-shot reader can be suspended
+  // anywhere, including at #0. After it returns (9.2.1) only its ordinary
+  // accesses disappear. Event-time reads, children, writer conflicts and
+  // final procedures are checked in both states.
+  auto planRoots = [&, &members = members](
+                       ObserverModel &model, Mode mode,
+                       llvm::StringMap<uint64_t> &reasons,
+                       DenseSet<StringAttr> &trailing,
+                       const DenseSet<StringAttr> *returned =
+                           nullptr) -> std::optional<DenseSet<uint64_t>> {
     CombinationalFusionAnalysis &combinational = *model.combinational;
     const DenseSet<uint64_t> &glitchInsensitive = *model.glitchInsensitive;
     const DenseSet<uint64_t> &heldInsensitive = *model.heldInsensitive;
@@ -676,13 +689,6 @@ void ClockedKernelFusion::planKernel(
     auto &fragmentsOf = model.fragmentsOf;
     auto &observedRootsBy = model.observedRootsBy;
     auto refuse = [&](StringRef reason) { ++reasons[reason]; };
-    bool deferred = mode == Mode::Deferred;
-    // A kernel whose edge cannot occur at time zero runs in no time-zero
-    // phase, so nothing there follows it or shares its NBA region.
-    auto mayFollow = [&](StringAttr function, uint32_t block) {
-      return deferred ? isAfter(function, block)
-                      : meetsPhases(function, block, edgeKernelPhases);
-    };
     // Whether `root` may change, with an event, between the kernel and the
     // moment its NBAs would apply, or among them. The edge that starts the
     // kernel is before it, also for the other waits of that very root; an
@@ -707,8 +713,9 @@ void ClockedKernelFusion::planKernel(
         return true;
       if (root == classRoot && !multiEvent)
         return false;
-      return deferred ? changedAfter(root)
-                      : phases->getChangePhases(root).meets(edgeKernelPhases);
+      return mode == Mode::Deferred
+                 ? changedAfter(root)
+                 : phases->getChangePhases(root).meets(edgeKernelPhases);
     };
     // (d) Accesses by activations that may follow the kernel.
     SmallVector<uint64_t> seeds(clockRoots);
@@ -727,14 +734,15 @@ void ClockedKernelFusion::planKernel(
         }
         llvm::append_range(seeds, fragment.atEvent);
       }
-      if (!mayFollow(fragment.function, fragment.block) ||
+      if (!mayFollow(mode, fragment.function, fragment.block) ||
           isTransparent(fragment.function))
         continue;
       if (fragment.unknown) {
         refuse("unknown event access");
         return std::nullopt;
       }
-      llvm::append_range(seeds, fragment.accessed);
+      if (!returned || !returned->contains(fragment.function))
+        llvm::append_range(seeds, fragment.accessed);
     }
     // An activation that may follow the kernel and end the simulation lets
     // final procedures read a direct store before its NBA would apply. So does
@@ -744,7 +752,7 @@ void ClockedKernelFusion::planKernel(
         llvm::any_of(endingFragments, [&](const auto &fragment) {
           return !memberNames.contains(fragment.first) &&
                  fragment.first != rootInitializer.getSymNameAttr() &&
-                 mayFollow(fragment.first, fragment.second);
+                 mayFollow(mode, fragment.first, fragment.second);
         })) {
       if (unknownFinalRead) {
         refuse("unknown final procedure access");
@@ -773,7 +781,7 @@ void ClockedKernelFusion::planKernel(
         return true;
       if (write.kind == schedule::ComputeEffectKind::NBA)
         return meetsPhases(write.function, write.block, edgeKernelPhases);
-      return mayFollow(write.function, write.block);
+      return mayFollow(mode, write.function, write.block);
     };
     DenseSet<uint64_t> eligible;
     // Roots only held-state observers see, decided after the others.
@@ -1143,6 +1151,66 @@ void ClockedKernelFusion::planKernel(
         rejections[reason] += total;
     return;
   }
+  // Test the full design first: a deferred kernel may already avoid
+  // every reader, in which case it needs no guard. Otherwise try the
+  // narrowest proven window once more for the state after startup.
+  Plan plan;
+  std::optional<DenseSet<uint64_t>> steady;
+  DenseSet<StringAttr> steadyTrailing;
+  const auto &best = useDeferred ? *deferred : *immediate;
+  const auto &reasons = deferred ? deferredReasons : immediateReasons;
+  // Only a kernel that exists without the guard can use it. A kernel for the
+  // guard alone costs more in every cycle in which a reader still waits, and
+  // also later if its members rarely write.
+  bool exists = !best.empty() || (readable && members.size() > 1);
+  if (exists && reasons.count("root accessed by event activation")) {
+    Mode mode = deferred ? Mode::Deferred : Mode::Immediate;
+    DenseSet<uint64_t> pending;
+    for (Member &member : members)
+      for (uint64_t root : member.nbaWrites)
+        if (!best.contains(root))
+          pending.insert(root);
+    // Include indirect readers of combinational outputs. This cone only
+    // selects guards to try. planRoots proves the result from scratch.
+    DataFlowSolver cone;
+    SmallVector<uint64_t> roots(pending.begin(), pending.end());
+    bool indirect = !real.exposureProcesses.empty();
+    if (indirect) {
+      cone.load<ConeAnalysis>(design.getOperation(), real.exposureProcesses,
+                              roots, ConeAnalysis::Direction::Readers);
+      indirect = succeeded(cone.initializeAndRun(design));
+    }
+    auto seesPending = [&](uint64_t root) {
+      return pending.contains(root) ||
+             (indirect && ConeAnalysis::contains(cone, design, root));
+    };
+    DenseSet<StringAttr> checked, returned;
+    for (const FragmentAccesses &fragment : fragmentAccesses) {
+      StringAttr name = fragment.function;
+      if (memberNames.contains(name) ||
+          llvm::none_of(fragment.accessed, seesPending) ||
+          !mayFollow(mode, name, fragment.block) ||
+          !checked.insert(name).second || !isStartupReader(name))
+        continue;
+      returned.insert(name);
+      plan.readers.push_back(symbols->lookup<sim::SimFuncOp>(name));
+    }
+    if (!returned.empty()) {
+      llvm::StringMap<uint64_t> steadyReasons;
+      // Use only one guard. Requiring both arming and completion could
+      // hold up stores on an unrelated event that never happens. Prove the
+      // new plan without assuming arming, and keep every old direct root.
+      steady = planRoots(real, mode, steadyReasons, steadyTrailing, &returned);
+      if (steady && steady->size() > best.size() &&
+          llvm::all_of(best,
+                       [&](uint64_t root) { return steady->contains(root); }))
+        useDeferred = deferred.has_value();
+      else {
+        plan.readers.clear();
+        steady.reset();
+      }
+    }
+  }
   for (auto &[reason, total] : useDeferred ? deferredReasons : immediateReasons)
     rejections[reason] += total;
   auto recordHeldProof = [&](ObserverModel &model,
@@ -1161,8 +1229,8 @@ void ClockedKernelFusion::planKernel(
       std::move(useDeferred ? *deferred : *immediate);
   recordHeldProof(*primary, openRoots,
                   useDeferred ? deferredTrailing : immediateTrailing);
-  // Until every block is armed, the design as it is decides which roots
-  // the kernel stores directly, in the same mode (see ObserverModel).
+  // Before the guard opens, the design as it is decides which roots the
+  // kernel stores directly, in the same mode (see ObserverModel).
   DenseSet<uint64_t> closedRoots = openRoots;
   if (armed) {
     llvm::StringMap<uint64_t> unarmedReasons;
@@ -1172,6 +1240,10 @@ void ClockedKernelFusion::planKernel(
                   unarmedReasons, unarmedTrailing);
     closedRoots = unarmed ? std::move(*unarmed) : DenseSet<uint64_t>();
     recordHeldProof(real, closedRoots, unarmedTrailing);
+  }
+  if (steady) {
+    openRoots = std::move(*steady);
+    recordHeldProof(real, openRoots, steadyTrailing);
   }
   DenseSet<uint64_t> eligibleRoots = openRoots;
   eligibleRoots.insert(closedRoots.begin(), closedRoots.end());
@@ -1268,7 +1340,6 @@ void ClockedKernelFusion::planKernel(
   if (eligibleRoots.empty() && (!readable || members.size() < 2))
     return;
 
-  Plan plan;
   plan.key = key;
   plan.members = &members;
   plan.eligibleRoots = std::move(eligibleRoots);

@@ -20,6 +20,7 @@
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/Transforms/Passes.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/SimulationTypes.h"
 
@@ -164,6 +165,51 @@ private:
 };
 
 } // namespace
+
+IntegerAttr
+ClockedKernelFusion::completionCounter(ArrayRef<sim::SimFuncOp> readers) {
+  sim::SimFuncOp first = readers.front();
+  OpBuilder builder(first);
+  SmallVector<Attribute> names;
+  for (sim::SimFuncOp reader : readers)
+    names.push_back(reader.getSymNameAttr());
+  auto &id = completionCounters[builder.getArrayAttr(names)];
+  if (id)
+    return id;
+  // A private two-state counter starts at zero (IEEE 1800-2023 Table 6-7).
+  // A reader runs once and returns at most once. A skipped return keeps the
+  // count below the number of readers and so the queue in place.
+  Type count = builder.getI32Type();
+  uint64_t index = nextStorage++;
+  id = builder.getI64IntegerAttr(index);
+  if (codeUnitScopes.empty())
+    for (auto unit : design.getOps<sim::SimCodeUnitDeclOp>())
+      codeUnitScopes.try_emplace(unit.getId(), unit.getScopeId());
+  uint64_t scope = codeUnitScopes.lookup(*first.getCodeUnitId());
+  auto declaration = sim::SimStorageDeclOp::create(
+      builder, first.getLoc(), index, scope, count,
+      sim::Lifetime::Design, StringAttr{}, StringAttr{},
+      schedule::ComputeObservabilityKindAttr::get(
+          design.getContext(), schedule::ComputeObservabilityKind::Invisible),
+      sim::VPITypeSemanticsAttr{});
+  sim::set<sim::metadata::InternalState>(declaration, builder.getUnitAttr());
+  for (sim::SimFuncOp reader : readers)
+    for (Block &block : reader.getBody()) {
+      if (!isa<sim::SimReturnOp>(block.getTerminator()))
+        continue;
+      builder.setInsertionPoint(block.getTerminator());
+      Location loc = block.getTerminator()->getLoc();
+      Value ref = sim::SimContextStorageOp::create(
+          builder, loc, sim::RefType::get(design.getContext(), count),
+          reader.getArgument(0), id);
+      Value returned = sim::SimRefLoadOp::create(builder, loc, count, ref);
+      Value one = arith::ConstantOp::create(builder, loc,
+                                            builder.getI32IntegerAttr(1));
+      Value next = arith::AddIOp::create(builder, loc, returned, one);
+      sim::SimRefStoreOp::create(builder, loc, next, ref);
+    }
+  return id;
+}
 
 void ClockedKernelFusion::buildKernel(Plan &plan) {
   std::vector<Member> &members = *plan.members;
@@ -725,8 +771,8 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
     if (!lateReads[index].empty() || opaqueLate.test(index))
       if (!snapshots.count(index) && !delayed.test(index))
         unsupported.set(index);
-  // The roots the kernel stores directly once every armed block is armed,
-  // and before (see ObserverModel). The held-state proof (planRoots) of each
+  // The roots the kernel stores directly before and after startup
+  // (see ObserverModel). The held-state proof (planRoots) of each
   // model assumed every root of a held cone its plan admits is stored. If
   // one keeps its NBA here, every other one keeps its NBA too in that model:
   // a member could otherwise store one and keep another, which the proof's
@@ -748,47 +794,54 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
           direct.reset(index);
     return direct;
   };
-  llvm::BitVector openDirect = directIn(*primary, plan.openRoots);
+  llvm::BitVector openDirect =
+      directIn(plan.readers.empty() ? *primary : real, plan.openRoots);
   llvm::BitVector closedDirect = directIn(real, plan.closedRoots);
   // A root stored early in only one state branches at each of its NBA
-  // statements on whether every armed block is armed, which the activation
-  // reads once from the arming counter. Without the counter, the kernel
-  // stores what the design as it is admits, which holds in every state; an
-  // intersection of the two plans could split a held cone.
+  // statements on the same guard. Without a guard use the full design's
+  // plan, which holds in every state. Intersecting plans could split a
+  // held cone.
   Value kernelContext;
   for (BlockArgument argument : entry.getArguments())
     if (isa<sim::ContextType>(argument.getType()))
       kernelContext = argument;
-  if (!kernelContext || !armingCounter)
+  if (!kernelContext || (!armingCounter && plan.readers.empty()))
     openDirect = closedDirect;
   llvm::BitVector gated = openDirect;
   gated ^= closedDirect;
   for (unsigned index = 0; index != rootList.size(); ++index)
     if (!openDirect.test(index) && !closedDirect.test(index))
       unsupported.set(index);
-  // Whether every armed block is armed in this activation: the arming
-  // counter changes only between activations (ArmEventCombinational.cpp).
+  // Each activation samples the guard once. A reader suspended before its
+  // return, even at #0, still needs the old value (4.4.2.3, 4.4.2.4).
   Value open;
   if (gated.any()) {
     OpBuilder gateBuilder(activation->getTerminator());
+    IntegerAttr id;
+    int32_t all;
+    if (plan.readers.empty()) {
+      id = gateBuilder.getI64IntegerAttr(armingCounter.asArrayRef()[0]);
+      all = armingCounter.asArrayRef()[1];
+    } else {
+      id = completionCounter(plan.readers);
+      all = plan.readers.size();
+    }
     Type count = gateBuilder.getI32Type();
     Value counter = sim::SimContextStorageOp::create(
         gateBuilder, location, sim::RefType::get(design.getContext(), count),
-        kernelContext,
-        gateBuilder.getI64IntegerAttr(armingCounter.asArrayRef()[0]));
-    Value armedBlocks =
+        kernelContext, id);
+    Value reached =
         sim::SimRefLoadOp::create(gateBuilder, location, count, counter);
-    open = arith::CmpIOp::create(
-        gateBuilder, location, arith::CmpIPredicate::eq, armedBlocks,
-        arith::ConstantOp::create(
-            gateBuilder, location,
-            gateBuilder.getI32IntegerAttr(armingCounter.asArrayRef()[1])));
+    Value total = arith::ConstantOp::create(gateBuilder, location,
+                                            gateBuilder.getI32IntegerAttr(all));
+    open = arith::CmpIOp::create(gateBuilder, location,
+                                 arith::CmpIPredicate::eq, reached, total);
     gatedRoots += gated.count();
   }
   // Splits the block of `site` so that it runs only in the state in which
   // its root keeps its NBA; returns a builder for the block that runs in
   // the other state instead.
-  auto splitOnArming = [&](Operation *site, unsigned root) {
+  auto splitOnGuard = [&](Operation *site, unsigned root) {
     Block *head = site->getBlock();
     Block *kept = head->splitBlock(site);
     Block *rest = kept->splitBlock(std::next(Block::iterator(site)));
@@ -850,7 +903,7 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
       auto enqueue = cast<sim::SimNBAEnqueueOp>(event.operation);
       bool both = !gated.test(event.root);
       OpBuilder storeBuilder =
-          both ? OpBuilder(enqueue) : splitOnArming(enqueue, event.root);
+          both ? OpBuilder(enqueue) : splitOnGuard(enqueue, event.root);
       auto store = sim::SimRefStoreOp::create(storeBuilder, enqueue.getLoc(),
                                               enqueue.getValue(),
                                               enqueue.getDestination());
@@ -873,7 +926,7 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
     Value unset = arith::ConstantOp::create(builder, location,
                                             builder.getBoolAttr(false));
     // Every path that ends the activation commits first, including the
-    // blocks that splitting sites on the arming state created.
+    // blocks that splitting sites on the guard created.
     Block *commit = new Block;
     kernel.getBody().push_back(commit);
     SmallVector<Block *> ending;
@@ -918,7 +971,7 @@ void ClockedKernelFusion::buildKernel(Plan &plan) {
       bool both = !gated.test(site.root);
       {
         OpBuilder siteBuilder = both ? OpBuilder(site.enqueue)
-                                     : splitOnArming(site.enqueue, site.root);
+                                     : splitOnGuard(site.enqueue, site.root);
         for (auto &[value, slot] : slots)
           sim::SimRefStoreOp::create(siteBuilder, siteLocation, value, slot);
         Value set = arith::ConstantOp::create(siteBuilder, siteLocation,

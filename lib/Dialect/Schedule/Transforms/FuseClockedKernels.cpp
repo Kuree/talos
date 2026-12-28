@@ -58,6 +58,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SCCIterator.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/raw_ostream.h"
@@ -726,6 +727,36 @@ void ClockedKernelFusion::buildModel(ObserverModel &model, bool assumeArmed) {
   }
 }
 
+bool ClockedKernelFusion::isStartupReader(StringAttr name) {
+  auto function = symbols->lookup<sim::SimFuncOp>(name);
+  if (!function || function.isExternal() ||
+      function.getEntryKind() != sim::EntryKind::Initial ||
+      !rootSpawn(function) || symbolUseCounts.lookup(name) != 1 ||
+      symbolUseCounts.lookup(rootInitializer.getSymNameAttr()) != 0 ||
+      !function.getCodeUnitId() || !function.getNumArguments() ||
+      !isa<sim::ContextType>(function.getArgument(0).getType()) ||
+      EndsSimulationAnalysis::ends(endingSolver, function))
+    return false;
+
+  // Only a return from the initial procedure itself ends its execution
+  // (IEEE 1800-2023 9.2.1). Keep loops and resumable control on the
+  // ordinary path. A child has its own fragments and is never a root spawn.
+  for (auto scc = llvm::scc_begin(&function.getBody()); !scc.isAtEnd(); ++scc)
+    if (scc.hasCycle())
+      return false;
+  bool returns = false;
+  for (Block &block : function.getBody()) {
+    returns |= isa<sim::SimReturnOp>(block.getTerminator());
+    for (Operation &op : block)
+      if (isa<sim::SimTaskCallOp, sim::SimClassVirtualTaskCallOp,
+              sim::SimProcessCurrentOp, sim::SimProcessControlOp,
+              sim::SimControlEnterOp, sim::SimControlDisableOp,
+              sim::SimControlDisableSelectedOp, sim::SimDisableChildrenOp>(op))
+        return false;
+  }
+  return returns;
+}
+
 bool ClockedKernelFusion::hasOnlyPositiveDelays(StringAttr name) {
   auto function = symbols->lookup<sim::SimFuncOp>(name);
   if (!function || function.isExternal() || !rootSpawn(function) ||
@@ -1031,8 +1062,10 @@ void ClockedKernelFusion::formClockClasses() {
 
 void ClockedKernelFusion::indexRootTypes() {
   for (auto declaration :
-       design.getBody().front().getOps<sim::SimStorageDeclOp>())
+       design.getBody().front().getOps<sim::SimStorageDeclOp>()) {
     storageTypes[declaration.getId()] = declaration.getType();
+    nextStorage = std::max<uint64_t>(nextStorage, declaration.getId() + 1);
+  }
   for (auto declaration : design.getBody().front().getOps<sim::SimNetDeclOp>())
     netTypes[declaration.getId()] = declaration.getType();
 }

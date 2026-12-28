@@ -54,7 +54,7 @@ struct NativeStaticNBAPlan {
   llvm::DenseMap<uint64_t, uint64_t> siteSemanticOrigins;
   llvm::DenseMap<uint64_t, uint64_t> siteWidths;
   // Sites only a clocked kernel's cold body stages, which runs only before
-  // every armed block is armed (schedule.pre_arming_nba).
+  // the startup guard opens (schedule.pre_arming_nba).
   llvm::DenseSet<uint64_t> preArmingSites;
   // Semantic origins whose every NBA is reached by an initial procedure's
   // first activation before any suspension. They execute before the eval
