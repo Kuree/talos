@@ -1451,7 +1451,11 @@ enqueueGenericScalar(talos_rt_context *context, uint8_t *valuePlane,
   // the same locks as schedulerNBA before looking up the static bounds.
   if (!context || !valuePlane || !bitWidth || bitWidth > 64)
     return std::nullopt;
+  // Keep the capture inline on the locked evaluator path. Passing both
+  // closures out of line spills the scalar and its destination on every
+  // update, including those that take the ordinary queue below.
   auto enqueue = [&](const talos_rt_native_schedule_plan *plan)
+      __attribute__((always_inline))
       -> std::optional<talos_rt_status> {
     if (context->saif || context->powerNBAs)
       return std::nullopt;
