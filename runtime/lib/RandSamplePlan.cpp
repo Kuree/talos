@@ -2302,9 +2302,11 @@ public:
           for (const auto *row : *rows) {
             if (!row || !orderIntersects(row->references, connected))
               continue;
+            // Only an argument still to be drawn delays its row. Inactive
+            // variables and earlier stages are state (18.8, 18.5.11).
             bool ready = true;
             for (size_t w = 0; w < stage.size(); ++w)
-              if (row->arguments[w] ||
+              if ((row->arguments[w] & (stage[w] | later[w])) ||
                   (row->references[w] & later[w] & ~eligible[w])) {
                 ready = false;
                 break;

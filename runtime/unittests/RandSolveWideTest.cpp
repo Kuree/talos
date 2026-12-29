@@ -1293,6 +1293,33 @@ TEST_F(RandSolveWideTest, PackedArgumentDrawFollowsOnlyEnabledRows) {
   }
 }
 
+TEST_F(RandSolveWideTest, FrozenFunctionInputAllowsPackedStage) {
+  using talos::runtime::FunctionStageSampleRequest;
+  using talos::runtime::SamplerResult;
+  // f(v[0]) == 1, v[1:0] == g(w). Bit 64 (w) is state and g(w) is 3.
+  // Both bits of v must be fixed before evaluating f (18.5.11, 18.8).
+  auto bytes =
+      program(65, 2,
+              {{TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 0},
+               {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 2},
+               {TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 2, 0, 1},
+               {TALOS_RT_RANDOM_EQ_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 0}},
+              TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM |
+                  TALOS_RT_RANDOM_PROGRAM_HAS_SOLVE_BEFORE |
+                  TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_PRIORITY,
+              {}, {}, {}, {{1, {1, 0}, {1, 0}}, {5, {3, 1}, {0, 1}}}, {{0, 2}});
+  talos_rt_random_state_v1 state{17, 3};
+  std::vector<uint64_t> result(2);
+  FunctionStageSampleRequest stage;
+  ASSERT_EQ(sampleFunctionStage(bytes, {0, 0}, {3, 0}, {0, 3}, {1, 2}, state,
+                                result, stage),
+            SamplerResult::Satisfiable);
+  EXPECT_EQ(stage.remainingMask, (std::vector<uint64_t>{0, 0}));
+  EXPECT_EQ(result[0], 3u);
+}
+
 TEST_F(RandSolveWideTest, YieldedFunctionStagesMatchWholeCallFailureSemantics) {
   using talos::runtime::FunctionStageSampleRequest;
   using talos::runtime::SamplerResult;
