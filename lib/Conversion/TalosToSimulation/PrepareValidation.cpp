@@ -93,9 +93,10 @@ bool isSupportedClockingCoverageEvent(
     const size_t expected = event.getHasIff() ? 2 : 1;
     if (children.size() != expected)
       return false;
-    std::optional<unsigned> primaryWidth =
-        getPackedCoverageEventWidth(children.front());
-    if (!primaryWidth)
+    FailureOr<Type> primaryType = queryNormalizedSemanticType(children.front());
+    const bool namedEvent =
+        succeeded(primaryType) && isa<sim::EventType>(*primaryType);
+    if (!namedEvent && !getPackedCoverageEventWidth(children.front()))
       return false;
     return !event.getHasIff() ||
            getPackedCoverageEventWidth(children.back()).has_value();

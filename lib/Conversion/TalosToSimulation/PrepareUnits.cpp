@@ -1404,9 +1404,14 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       SmallVector<Operation *> children = getChildren(event);
       if (children.empty())
         continue;
-      observerCandidates.push_back({children.front(), ObserverResult::Value,
-                                    "coverage_event_primary", parentID,
-                                    hierarchy});
+      // Named-event primaries are bound directly from their event handle at
+      // covergroup construction (IEEE 1800-2023 19.3, 15.5.5.1).
+      FailureOr<Type> primaryType =
+          queryNormalizedSemanticType(children.front());
+      if (!succeeded(primaryType) || !isa<sim::EventType>(*primaryType))
+        observerCandidates.push_back({children.front(), ObserverResult::Value,
+                                      "coverage_event_primary", parentID,
+                                      hierarchy});
       if (event.getHasIff() && children.size() == 2)
         observerCandidates.push_back({children[1], ObserverResult::Truth,
                                       "coverage_event_iff", parentID,

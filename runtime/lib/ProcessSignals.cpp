@@ -928,7 +928,18 @@ void eraseExactEventRegistrationUnlocked(talos_rt_context *context,
       if (bucket->second.empty())
         feature.subscriptionBuckets.erase(bucket);
     }
-    if (!clause.bucketSlots.empty() && context->signalDiagnosticsEnabled &&
+    for (uint64_t eventKey : clause.eventKeys) {
+      auto bucket = feature.eventBuckets.find(eventKey);
+      if (bucket == feature.eventBuckets.end())
+        continue;
+      auto &entries = bucket->second;
+      entries.erase(std::remove(entries.begin(), entries.end(), &clause),
+                    entries.end());
+      if (entries.empty())
+        feature.eventBuckets.erase(bucket);
+    }
+    if ((!clause.bucketSlots.empty() || !clause.eventKeys.empty()) &&
+        context->signalDiagnosticsEnabled &&
         context->signalDiagnostics.subscriptionsCurrent != 0)
       --context->signalDiagnostics.subscriptionsCurrent;
   }
@@ -946,8 +957,9 @@ void eraseExactEventRegistrationUnlocked(talos_rt_context *context,
       ++bucket;
   }
   if (feature.registrations.empty() && feature.subscriptionBuckets.empty() &&
-      feature.snapshots.empty() && !feature.dispatchDepth &&
-      !feature.flushingSnapshots && !feature.collectingSnapshotNotifications)
+      feature.eventBuckets.empty() && feature.snapshots.empty() &&
+      !feature.dispatchDepth && !feature.flushingSnapshots &&
+      !feature.collectingSnapshotNotifications)
     context->exactEvents.reset();
 }
 
@@ -1165,9 +1177,15 @@ talos_rt_status registerExactEvent(
         covergroupHandle = capture.stable_id;
         continue;
       }
-      if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_EVENT &&
-          talos_rt_stable_handle_is_dynamic_event(capture.stable_id))
-        return TALOS_RT_INVALID_DESIGN;
+      if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_EVENT) {
+        if (capture.stable_id == UINT64_MAX ||
+            talos_rt_stable_handle_is_dynamic_event(capture.stable_id))
+          continue;
+        talos_rt_stable_handle_v1 decoded;
+        if (!talos_rt_stable_handle_decode(capture.stable_id, &decoded))
+          return TALOS_RT_INVALID_DESIGN;
+        continue;
+      }
       talos_rt_stable_handle_v1 decoded;
       if (!talos_rt_stable_handle_decode(capture.stable_id, &decoded))
         return TALOS_RT_INVALID_DESIGN;
@@ -1269,10 +1287,17 @@ talos_rt_status registerExactEvent(
             capture.payload2 != 0)
           return TALOS_RT_INVALID_DESIGN;
         if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_COVERGROUP ||
-            abi.kind == TALOS_RT_OBSERVER_CAPTURE_VALUE ||
-            (abi.kind == TALOS_RT_OBSERVER_CAPTURE_EVENT &&
-             talos_rt_stable_handle_is_dynamic_event(capture.stable_id)))
+            abi.kind == TALOS_RT_OBSERVER_CAPTURE_VALUE)
           return TALOS_RT_INVALID_DESIGN;
+        if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_EVENT) {
+          if (capture.stable_id == UINT64_MAX ||
+              talos_rt_stable_handle_is_dynamic_event(capture.stable_id))
+            continue;
+          talos_rt_stable_handle_v1 decoded;
+          if (!talos_rt_stable_handle_decode(capture.stable_id, &decoded))
+            return TALOS_RT_INVALID_DESIGN;
+          continue;
+        }
         talos_rt_stable_handle_v1 decoded;
         if (!talos_rt_stable_handle_decode(capture.stable_id, &decoded))
           return TALOS_RT_INVALID_DESIGN;
@@ -1292,6 +1317,20 @@ talos_rt_status registerExactEvent(
           if (dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED) {
             if (dependency.stable_id == 0 || dependency.width != 1)
               return TALOS_RT_INVALID_DESIGN;
+            continue;
+          }
+          if (!snapshot &&
+              dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT) {
+            if (dependency.width != 1)
+              return TALOS_RT_INVALID_DESIGN;
+            if (dependency.stable_id != UINT64_MAX &&
+                !talos_rt_stable_handle_is_dynamic_event(
+                    dependency.stable_id)) {
+              talos_rt_stable_handle_v1 decoded;
+              if (!talos_rt_stable_handle_decode(dependency.stable_id,
+                                                 &decoded))
+                return TALOS_RT_INVALID_DESIGN;
+            }
             continue;
           }
           if (dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL ||
@@ -1389,6 +1428,18 @@ talos_rt_status registerExactEvent(
             storedDependencies[primary.dependency_begin + dependencyIndex];
         if (dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED)
           continue;
+        if (dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT) {
+          // IEEE 1800-2023 15.5.5.2: a null event never triggers.
+          if (dependency.stable_id == UINT64_MAX)
+            continue;
+          if (std::find(storedClause->eventKeys.begin(),
+                        storedClause->eventKeys.end(),
+                        dependency.stable_id) == storedClause->eventKeys.end()) {
+            storedClause->eventKeys.push_back(dependency.stable_id);
+            feature.eventBuckets[dependency.stable_id].push_back(storedClause);
+          }
+          continue;
+        }
         if (dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL) {
           rollback();
           return TALOS_RT_INVALID_DESIGN;
@@ -1478,7 +1529,8 @@ talos_rt_status registerExactEvent(
                                              /*tracked=*/false);
         }
       }
-      if (!storedClause->bucketSlots.empty() &&
+      if ((!storedClause->bucketSlots.empty() ||
+           !storedClause->eventKeys.empty()) &&
           context->signalDiagnosticsEnabled) {
         ++context->signalDiagnostics.subscriptionsCurrent;
         context->signalDiagnostics.subscriptionsHighWater =

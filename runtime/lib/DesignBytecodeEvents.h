@@ -114,6 +114,7 @@ decodeExactEventRegistration(const Image &image, Frame &frame,
   };
   std::vector<ObserverMeta> metadata;
   std::vector<uint32_t> edges;
+  std::vector<uint32_t> clauseFlags;
   std::vector<int32_t> conditionIndices;
   std::vector<talos_rt_computed_capture_v1> samplerCaptures;
   std::vector<talos_rt_event_snapshot_target_v1> targets;
@@ -171,12 +172,19 @@ decodeExactEventRegistration(const Image &image, Frame &frame,
     if (!hasInputs(uint64_t{clauseCount} * 2))
       return TALOS_RT_INVALID_BYTECODE;
     edges.resize(clauseCount);
+    clauseFlags.assign(clauseCount, 0);
     conditionIndices.resize(clauseCount);
-    for (uint32_t &edge : edges) {
+    for (uint32_t index = 0; index != clauseCount; ++index) {
       auto value = scalar(cursor++);
-      if (!value || *value > TALOS_RT_WAIT_EDGE_BOTH)
+      uint64_t rawEdge = value ? (*value & 0xffffffffu) : UINT64_MAX;
+      uint64_t rawFlags = value ? (*value >> 32) : UINT64_MAX;
+      if (!value || rawEdge > TALOS_RT_WAIT_EDGE_BOTH ||
+          (rawFlags &
+           ~(snapshot ? uint64_t{0}
+                      : uint64_t{TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY})) != 0)
         return TALOS_RT_INVALID_BYTECODE;
-      edge = static_cast<uint32_t>(*value);
+      edges[index] = static_cast<uint32_t>(rawEdge);
+      clauseFlags[index] = static_cast<uint32_t>(rawFlags);
     }
     uint32_t nextCondition = 0;
     for (int32_t &condition : conditionIndices) {
@@ -267,7 +275,7 @@ decodeExactEventRegistration(const Image &image, Frame &frame,
           conditionIndices[index] < 0
               ? TALOS_RT_OBSERVER_CONDITION_NONE
               : clauseCount + static_cast<uint32_t>(conditionIndices[index]),
-          edges[index], 0};
+          edges[index], clauseFlags[index]};
       writeRecord(clausesOffset +
                       uint64_t{index} * sizeof(talos_rt_computed_clause_v1),
                   &clause, sizeof(clause));

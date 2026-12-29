@@ -1939,6 +1939,7 @@ struct ExactEventClause {
   uint32_t clauseIndex = 0;
   uint64_t lastExaminedSequence = 0;
   std::vector<SignalSubscriptionBucketSlot> bucketSlots;
+  std::vector<uint64_t> eventKeys;
 };
 
 struct ExactEventRegistration {
@@ -1978,6 +1979,7 @@ struct ExactEventFeatureState {
                      std::vector<ExactEventBucketEntry>,
                      SignalSubscriptionBucketKeyHash>
       subscriptionBuckets;
+  std::unordered_map<uint64_t, std::vector<ExactEventClause *>> eventBuckets;
   uint64_t pendingStrobeCount = 0;
   std::deque<EventSnapshotBatch> snapshots;
   // Installed by the optional snapshot provider. Ordinary runtime objects
@@ -6122,6 +6124,8 @@ bool talos_rt_index_native_observer_wait_unlocked(
     const talos_rt_computed_wait_record_v1 &wait);
 bool talos_rt_evaluate_covergroup_managed_clock_events_unlocked(
     talos_rt_context *context, uint64_t token);
+bool talos_rt_evaluate_covergroup_event_clock_events_unlocked(
+    talos_rt_context *context, uint64_t stableID);
 void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
                                    uint64_t selector, uint64_t size = 0);

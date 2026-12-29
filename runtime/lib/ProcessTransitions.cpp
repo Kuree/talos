@@ -453,6 +453,11 @@ bool evaluateExactEventsNowUnlocked(
         for (const auto &clause : registration->clauses)
           considerClause(clause.get());
       }
+    } else if (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT) {
+      auto bucket = feature->eventBuckets.find(stableID);
+      if (bucket != feature->eventBuckets.end())
+        for (ExactEventClause *clause : bucket->second)
+          considerClause(clause);
     } else {
       __int128 pageCount = static_cast<__int128>(lastPage) - firstPage + 1;
       if (pageCount <= kMaximumIndexedSignalPages) {
@@ -604,9 +609,15 @@ bool evaluateExactEventsNowUnlocked(
       previousValue[limb] = value[limb];
       previousUnknown[limb] = unknown[limb];
     }
-    bool occurrence = clause.edge == TALOS_RT_WAIT_EDGE_CHANGE
-                          ? changed
-                          : signalEdgeMatches(clause.edge, observedEdges);
+    // IEEE 1800-2023 19.3, 9.4.2: a named-event clause fires on every trigger
+    // of its event (including repeated triggers in the same time slot), whereas
+    // packed-signal clauses compare value changes and edge kinds.
+    bool occurrence =
+        (clause.flags & TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY) != 0
+            ? dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT
+            : (clause.edge == TALOS_RT_WAIT_EDGE_CHANGE
+                   ? changed
+                   : signalEdgeMatches(clause.edge, observedEdges));
     if (!occurrence)
       continue;
     if (clause.condition_observer != TALOS_RT_OBSERVER_CONDITION_NONE) {
@@ -1017,6 +1028,26 @@ bool talos_rt_evaluate_covergroup_managed_clock_events_unlocked(
   return evaluateExactEventsUnlocked(context, sequence,
                                      TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, 0, 0,
                                      0, 0, token, 1, nullptr);
+}
+
+bool talos_rt_evaluate_covergroup_event_clock_events_unlocked(
+    talos_rt_context *context, uint64_t stableID) {
+  if (!context || !context->exactEvents ||
+      context->exactEvents->eventBuckets.empty() || stableID == UINT64_MAX)
+    return context != nullptr;
+  if (context->exactEvents->eventBuckets.find(stableID) ==
+      context->exactEvents->eventBuckets.end())
+    return true;
+  if (context->nextSchedulerSequence == 0) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
+    return false;
+  }
+  uint64_t sequence = context->nextSchedulerSequence++;
+  if (context->signalDiagnosticsEnabled)
+    ++context->signalDiagnostics.publications;
+  return evaluateExactEventsUnlocked(context, sequence,
+                                     TALOS_RT_OBSERVER_DEPENDENCY_EVENT, 0, 0,
+                                     0, 0, stableID, 1, nullptr);
 }
 
 talos_rt_status

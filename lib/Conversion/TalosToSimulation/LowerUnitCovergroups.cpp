@@ -2041,8 +2041,26 @@ LogicalResult materializeCovergroupClockingSamplers(
         FunctionType::get(design.getContext(), inputs, TypeRange{}),
         sim::EntryKind::Fork, attributes, argumentAttrs);
     SymbolTable::setSymbolVisibility(sampler, SymbolTable::Visibility::Private);
+    OpBuilder declarationBuilder(sampler);
+    sim::SimCodeUnitDeclOp evaluatorDecl = sim::SimCodeUnitDeclOp::create(
+        declarationBuilder, plan.getLoc(), evaluatorCodeUnitID, scopeID,
+        sim::EntryKind::Observer,
+        declarationBuilder.getStringAttr(evaluatorHierarchy),
+        declarationBuilder.getStringAttr("covergroup event sample evaluator"),
+        declarationBuilder.getUnitAttr());
+    sim::SimCodeUnitDeclOp samplerDecl = sim::SimCodeUnitDeclOp::create(
+        declarationBuilder, plan.getLoc(), codeUnitID, scopeID,
+        sim::EntryKind::Fork, declarationBuilder.getStringAttr(hierarchy),
+        declarationBuilder.getStringAttr("covergroup clocking-event sampler"),
+        declarationBuilder.getUnitAttr());
 
-    UnitLowering nested(sampler, loweringInputs);
+    auto abortSampler = [&] {
+      samplerDecl.erase();
+      evaluatorDecl.erase();
+      sampler.erase();
+      evaluator.erase();
+    };
+    UnitLowering nested(sampler, loweringInputs, design, samplerDecl);
     UnitLowering::DeclarationTimeScale timeScale(nested, covergroup);
 
     SmallVector<semantic::SVSignalEventControlOp> events;
@@ -2059,38 +2077,53 @@ LogicalResult materializeCovergroupClockingSamplers(
     for (semantic::SVSignalEventControlOp event : events) {
       SmallVector<Operation *> children = getChildren(event);
       UnitLowering::ClockingIndices indices{nested, {}};
-      if (failed(indices.capture(children.front())))
+      if (failed(indices.capture(children.front()))) {
+        abortSampler();
         return failure();
+      }
       llvm::SetVector<Value> evaluatedDependencies;
       llvm::SetVector<Value> *savedDependencies = nested.observedDependencies;
       nested.observedDependencies = &evaluatedDependencies;
       FailureOr<Value> initial = nested.lowerExpression(children.front());
       nested.observedDependencies = savedDependencies;
-      if (succeeded(initial))
-        initial = nested.toPackedScalar(*initial,
-                                        getSemanticLocation(children.front()));
-      SmallVector<Value> dynamicDependencies;
-      for (Value dependency : evaluatedDependencies)
-        if (isa<sim::EventType, sim::ManagedWatchType>(dependency.getType()))
-          dynamicDependencies.push_back(dependency);
-      FailureOr<Value> primary =
-          nested.bindObserver(children.front(), dynamicDependencies);
+      const bool eventPrimary =
+          succeeded(initial) && isa<sim::EventType>((*initial).getType());
+      FailureOr<Value> primary = failure();
+      if (eventPrimary) {
+        // IEEE 1800-2023 19.3, 15.5.5.1: bind the named event handle resolved
+        // at covergroup construction so -> and ->> trigger sampling directly.
+        primary = nested.bindEventPrimary(*initial, event);
+        initial = arith::ConstantOp::create(
+                      nested.builder, getSemanticLocation(children.front()),
+                      nested.builder.getI1Type(),
+                      nested.builder.getBoolAttr(false))
+                      .getResult();
+      } else {
+        if (succeeded(initial))
+          initial = nested.toPackedScalar(
+              *initial, getSemanticLocation(children.front()));
+        SmallVector<Value> dynamicDependencies;
+        for (Value dependency : evaluatedDependencies)
+          if (isa<sim::EventType, sim::ManagedWatchType>(dependency.getType()))
+            dynamicDependencies.push_back(dependency);
+        primary = nested.bindObserver(children.front(), dynamicDependencies);
+      }
       if (failed(initial) || failed(primary)) {
-        sampler.erase();
-        evaluator.erase();
+        abortSampler();
         return failure();
       }
       primaries.push_back(*primary);
       initials.push_back(*initial);
-      edges.push_back(static_cast<int32_t>(event.getEdgeKind()));
+      edges.push_back(eventPrimary
+                          ? static_cast<int32_t>(sim::EdgeKind::Change)
+                          : static_cast<int32_t>(event.getEdgeKind()));
       if (!event.getHasIff()) {
         conditionIndices.push_back(-1);
         continue;
       }
       FailureOr<Value> condition = nested.bindObserver(children[1]);
       if (failed(condition)) {
-        sampler.erase();
-        evaluator.erase();
+        abortSampler();
         return failure();
       }
       conditionIndices.push_back(static_cast<int32_t>(conditions.size()));
@@ -2122,18 +2155,6 @@ LogicalResult materializeCovergroupClockingSamplers(
     nested.outlines.publish(sampler);
     sim::mark<sim::metadata::Lowered>(sampler);
 
-    OpBuilder declarationBuilder(sampler);
-    sim::SimCodeUnitDeclOp::create(
-        declarationBuilder, plan.getLoc(), evaluatorCodeUnitID, scopeID,
-        sim::EntryKind::Observer,
-        declarationBuilder.getStringAttr(evaluatorHierarchy),
-        declarationBuilder.getStringAttr("covergroup event sample evaluator"),
-        declarationBuilder.getUnitAttr());
-    sim::SimCodeUnitDeclOp::create(
-        declarationBuilder, plan.getLoc(), codeUnitID, scopeID,
-        sim::EntryKind::Fork, declarationBuilder.getStringAttr(hierarchy),
-        declarationBuilder.getStringAttr("covergroup clocking-event sampler"),
-        declarationBuilder.getUnitAttr());
     codeUnitIDs.try_emplace(codeUnitID, sampler);
     codeUnitIDs.try_emplace(evaluatorCodeUnitID, evaluator);
 

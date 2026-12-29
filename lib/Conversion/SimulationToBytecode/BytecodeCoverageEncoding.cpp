@@ -2,6 +2,7 @@
 
 #include "BytecodeEncoder.h"
 #include "BytecodeSerialization.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "llvm/ADT/BitVector.h"
 #include <type_traits>
 
@@ -223,8 +224,14 @@ Encoder::encodeCoverageOperation(FunctionPlan &plan, Operation *operation) {
       inputs.push_back(emitU64Constant(
           plan, isa<sim::LogicType>(observerType.getResultType()) ? 1 : 0));
     }
-    for (int32_t edge : op.getEdges())
-      inputs.push_back(emitU64Constant(plan, static_cast<uint32_t>(edge)));
+    for (auto [index, edge] : llvm::enumerate(op.getEdges())) {
+      uint64_t encoded = static_cast<uint32_t>(edge);
+      if (!snapshot &&
+          ::talos::schedule::has<::talos::schedule::Field::EventPrimary>(
+              bindings[index]))
+        encoded |= uint64_t{TALOS_RT_COMPUTED_CLAUSE_EVENT_PRIMARY} << 32;
+      inputs.push_back(emitU64Constant(plan, encoded));
+    }
     for (int32_t index : op.getConditionIndices())
       inputs.push_back(emitU64Constant(plan, static_cast<uint32_t>(index)));
     for (sim::SimObserverBindOp binding : bindings)

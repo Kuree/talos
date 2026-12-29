@@ -1352,7 +1352,9 @@ bool talos_rt_evaluate_computed_waiters_unlocked(talos_rt_context *context,
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
                                              uint64_t stableID) {
   if (!talos_rt_evaluate_computed_waiters_unlocked(
-          context, TALOS_RT_OBSERVER_DEPENDENCY_EVENT, stableID, 1))
+          context, TALOS_RT_OBSERVER_DEPENDENCY_EVENT, stableID, 1) ||
+      !talos_rt_evaluate_covergroup_event_clock_events_unlocked(context,
+                                                                stableID))
     return false;
   if (context->eventWatchTokens.empty())
     return true;

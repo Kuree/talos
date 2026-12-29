@@ -1154,6 +1154,9 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
             break;
           }
           for (Value dependency : binding.getDependencies()) {
+            if (isa<sim::EventType, sim::ManagedWatchType>(
+                    dependency.getType()))
+              continue;
             if (!bindRuntimeRead(provenance, dependency)) {
               valid = false;
               break;
