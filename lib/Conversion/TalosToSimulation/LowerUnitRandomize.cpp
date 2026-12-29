@@ -114,9 +114,7 @@ RandomizeLowering::lowerSharedHelper(semantic::SVCallExpressionOp alternative,
 FailureOr<Value>
 RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
                                     Value loweredReceiver, Type resultType) {
-  // A plan stays where what it reads is watched, as in a wait, an event control
-  // or an always_comb procedure: the values to watch are those of this
-  // function.
+  // A watch must stay in the function that supplies its operands.
   bool watchesReads = unit.observedDependencies ||
                       function.getEntryKind() == sim::EntryKind::Observer;
   // An always_comb procedure and @* do not watch what the constraints of the
@@ -124,19 +122,25 @@ RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
   if (sim::has<sim::metadata::RandomizeHelper>(alternative) &&
       !(watchesReads && unit.methodBodyReadsAreSensitive()))
     return lowerSharedHelper(alternative, loweredReceiver, resultType);
-  // An array of objects needs a plan for each combination of the classes of its
-  // elements. The time and memory of the passes on one function grow faster
-  // than its size, so that each plan gets a function of its own.
+  // IEEE 1800-2023 18.4, 18.5.8: each choice of dynamic classes
+  // selects one complete solve. Scalar fields and array elements both
+  // multiply the alternatives. Keep the dispatch in the caller and give
+  // each leaf plan a function, so analyses of its control flow and live
+  // values do not also have to track every other plan.
   auto plans = sim::get<sim::metadata::RandomizeNestedPlans>(alternative);
-  auto selectsElement = [](sim::RandomNestedSelectionAttr plan) {
-    return plan.getPath() &&
-           llvm::any_of(plan.getPath(),
-                        llvm::IsaPred<sim::RandomArrayElementAttr>);
-  };
-  if (!plans || !sim::has<sim::metadata::Randomize>(alternative) ||
-      llvm::none_of(plans.getAsRange<sim::RandomNestedSelectionAttr>(),
-                    selectsElement) ||
-      watchesReads)
+  if (!plans || !sim::has<sim::metadata::Randomize>(alternative))
+    return unit.lowerRandomize(alternative, loweredReceiver);
+  // One scalar selection, however deep, does not form a product of
+  // choices. Keep it local to avoid an extra call on every randomization.
+  // Array elements retain their existing per-plan functions.
+  if (plans.size() == 1) {
+    auto path = cast<sim::RandomNestedSelectionAttr>(plans[0]).getPath();
+    if (!path ||
+        llvm::none_of(path, llvm::IsaPred<sim::RandomArrayElementAttr>))
+      return unit.lowerRandomize(alternative, loweredReceiver);
+  }
+
+  if (watchesReads)
     return unit.lowerRandomize(alternative, loweredReceiver);
   Block *caller = current;
   Block *plan = unit.addBlock();
