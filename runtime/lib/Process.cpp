@@ -824,6 +824,25 @@ static bool updateEventOrderWait(const talos_rt_wait_record_v1 *wait,
   return true;
 }
 
+// A named event unblocks each process already waiting on it (15.5.1,
+// 15.5.2). The saved generations also tell a rebuilt index which waits have
+// already fired, even after a second trigger in the same slot.
+static bool eventWaitReady(const talos_rt_context &context,
+                           const ScheduledProcess &process,
+                           const talos_rt_wait_record_v1 *wait) {
+  if (!wait || process.waitGenerations.size() != wait->count)
+    return false;
+  const auto *entries = waitEntries(wait);
+  for (uint32_t index = 0; index != wait->count; ++index) {
+    auto found = context.events.find(entries[index].stable_id);
+    uint64_t generation =
+        found == context.events.end() ? 0 : found->second.generation;
+    if (generation != process.waitGenerations[index])
+      return true;
+  }
+  return false;
+}
+
 bool talos_rt_notify_event_order_waiters_unlocked(talos_rt_context *context,
                                                   uint64_t stableID) {
   if (!context)
@@ -831,9 +850,33 @@ bool talos_rt_notify_event_order_waiters_unlocked(talos_rt_context *context,
   // A process that suspend() suspended while it waits is desensitized to the
   // events until resume() (IEEE 1800-2023 9.7).
   for (ScheduledProcess &process : context->scheduledProcesses) {
-    if (!process.instance ||
-        process.suspendKind != TALOS_RT_SUSPEND_EVENT_ORDER ||
-        process.waitOrderReady || process.explicitlySuspended)
+    if (!process.instance || process.explicitlySuspended)
+      continue;
+    if (process.suspendKind == TALOS_RT_SUSPEND_EVENT) {
+      // All triggers, including NBA updates, come through this walk. Leave
+      // sleepers out of subsequent selections. A running process may already
+      // be reusing the frame of its previous wait (15.5.2).
+      if (process.instance == context->activeNativeProcess ||
+          process.phase != (context->schedulerRunningFinals ? 1u : 0u))
+        continue;
+      const auto *wait = currentWait(process);
+      if (!wait || process.waitGenerations.size() != wait->count)
+        continue;
+      const auto *entries = waitEntries(wait);
+      for (uint32_t i = 0; i != wait->count; ++i) {
+        if (entries[i].stable_id != stableID)
+          continue;
+        // resume() can already have put the token back in the poll set.
+        // Its readiness still changes the order of a running batch.
+        auto added = context->nativePollCandidates.insert(process.token);
+        talos_rt_record_native_ready_publication_unlocked(
+            context, process.token, added.second);
+        break;
+      }
+      continue;
+    }
+    if (process.suspendKind != TALOS_RT_SUSPEND_EVENT_ORDER ||
+        process.waitOrderReady)
       continue;
     if (!updateEventOrderWait(currentWait(process), stableID,
                               process.waitOrderIndex, process.waitOrderReady,
@@ -1116,6 +1159,13 @@ static bool terminationWait(uint32_t kind) {
   return kind == TALOS_RT_SUSPEND_AWAIT || kind == TALOS_RT_SUSPEND_JOIN;
 }
 
+// These wakes persist until the process runs. External changes to a wait
+// (suspend, resume or disable) invalidate the selection (4.5, 9.7).
+static bool latchedWake(const ScheduledProcess &process, bool signal) {
+  return signal || process.suspendKind == TALOS_RT_SUSPEND_EVENT ||
+         terminationWait(process.suspendKind);
+}
+
 template <bool RecordSchedulerEffects>
 __attribute__((always_inline)) static inline bool
 nativeWaitReadyImpl(talos_rt_context &context,
@@ -1131,16 +1181,7 @@ nativeWaitReadyImpl(talos_rt_context &context,
   case TALOS_RT_SUSPEND_OBSERVER:
     return process.signalTriggered;
   case TALOS_RT_SUSPEND_EVENT:
-    if (process.waitGenerations.size() != wait->count)
-      return false;
-    for (uint32_t index = 0; index != wait->count; ++index) {
-      auto found = context.events.find(entries[index].stable_id);
-      uint64_t generation =
-          found == context.events.end() ? 0 : found->second.generation;
-      if (generation != process.waitGenerations[index])
-        return true;
-    }
-    return false;
+    return eventWaitReady(context, process, wait);
   case TALOS_RT_SUSPEND_EVENT_ORDER:
     return process.waitOrderReady;
   case TALOS_RT_SUSPEND_MAILBOX: {
@@ -1390,6 +1431,8 @@ indexedBlocked(const talos_rt_context &context,
   // in the token map for status, disable and parent/child bookkeeping.
   if (process.suspendKind == TALOS_RT_SUSPEND_FOREVER)
     return true;
+  if (process.suspendKind == TALOS_RT_SUSPEND_EVENT)
+    return !eventWaitReady(context, process, currentWait(process));
   // Only Active-phase delays are kept in the calendar heap.
   if (process.suspendKind == TALOS_RT_SUSPEND_DELAY)
     return process.phase == 0 && (process.explicitlySuspended ||
@@ -1470,7 +1513,6 @@ bool talos_rt_record_termination_unlocked(
   std::vector<std::pair<uint64_t, uint64_t>> waiters =
       std::move(found->second.waiters);
   context->terminationWaiters.erase(found);
-  bool woke = false;
   for (auto [token, serial] : waiters) {
     ScheduledProcess *waiter = findLiveScheduledProcess(context, token);
     if (!waiter || waiter->terminationParkSerial != serial)
@@ -1485,17 +1527,17 @@ bool talos_rt_record_termination_unlocked(
     const talos_rt_wait_record_v1 *wait = currentWait(*waiter);
     if (wait && !terminationWaitReady(*context, waiter->suspendKind, *wait))
       continue;
-    TALOS_RT_TRY { context->nativePollCandidates.insert(token); }
+    TALOS_RT_TRY {
+      auto added = context->nativePollCandidates.insert(token);
+      talos_rt_record_native_ready_publication_unlocked(context, token,
+                                                        added.second);
+    }
     TALOS_RT_CATCH(const std::bad_alloc &) {
       context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
       break;
     }
     waiter->terminationParkSerial = 0;
-    woke = true;
   }
-  // A cached ready cohort does not contain the readmitted waiters.
-  if (woke && ++context->schedulerSelectionGeneration == 0)
-    context->schedulerSelectionGeneration = 1;
   return inserted;
 }
 
@@ -6053,18 +6095,18 @@ static size_t rankedProcessIndex(talos_rt_context *context, uint64_t token) {
   return index;
 }
 
-static bool signalWaitAfterNBACut(const ScheduledProcess &process) {
+static bool signalWaitAfterCut(const ScheduledProcess &process, uint32_t cut) {
   return process.instance && process.started && !process.urgent &&
-         process.queuedRegion >= TALOS_RT_REGION_NBA &&
+         process.queuedRegion >= cut &&
          (process.suspendKind == TALOS_RT_SUSPEND_EDGE ||
           process.suspendKind == TALOS_RT_SUSPEND_CHANGE);
 }
 
-// The Active/Inactive drain stops at NBA even when a signal has already
-// woken an Observed process. Its edge stays latched for the subsequent
-// Observed region. Urgent starts and waits whose readiness has side effects
-// still go through normal selection (IEEE 1800-2023 4.4.2, 4.5).
-static bool nativeSignalWaitsAfterNBACut(talos_rt_context *context) {
+// A signal wake at or beyond the coordinator's cut stays latched until
+// its region runs. The cut is at NBA or Observed, so the cached proof
+// below (only Observed waits) suffices for both. Urgent starts and waits
+// with side effects still need ordinary selection (4.4.2, 4.5).
+static bool nativeSignalWaitsAfterCut(talos_rt_context *context, uint32_t cut) {
   const auto &candidates = context->nativePollCandidates;
   // For small cohorts the live wait is cheaper to check than maintaining
   // an epoch-stamped snapshot. Large Observed cohorts retain the batch proof.
@@ -6072,7 +6114,7 @@ static bool nativeSignalWaitsAfterNBACut(talos_rt_context *context) {
     for (uint64_t token : candidates) {
       size_t index = rankedProcessIndex(context, token);
       if (index == SIZE_MAX ||
-          !signalWaitAfterNBACut(context->scheduledProcesses[index]))
+          !signalWaitAfterCut(context->scheduledProcesses[index], cut))
         return false;
     }
     return true;
@@ -6100,7 +6142,7 @@ static bool nativeSignalWaitsAfterNBACut(talos_rt_context *context) {
         processes[found->second].token != token)
       return false;
     const auto &process = processes[found->second];
-    if (!signalWaitAfterNBACut(process))
+    if (!signalWaitAfterCut(process, cut))
       return false;
     observedOnly &= process.homeRegion == TALOS_RT_REGION_OBSERVED &&
                     process.queuedRegion == TALOS_RT_REGION_OBSERVED &&
@@ -6142,7 +6184,8 @@ idleCurrentSlotResult(talos_rt_context *context,
     return std::nullopt;
   ContextMutexLock lock(context);
   if ((!complete && !context->nativePollCandidates.empty() &&
-       (!options.stopBeforeNBA || !nativeSignalWaitsAfterNBACut(context))) ||
+       (!options.stopBeforeNBA ||
+        !nativeSignalWaitsAfterCut(context, TALOS_RT_REGION_NBA))) ||
       otherRuntimeSlotWorkPending(
           context, options.stopBeforeNBA && !options.stopBeforeUnscopedActors))
     return std::nullopt;
@@ -6676,8 +6719,6 @@ static bool unchangedSharedPackedNBA(const talos_rt_context *context,
 }
 
 constexpr size_t maxLinearNativeCandidates = 16;
-/// The general loop orders a larger set of candidates once.
-constexpr size_t maxScannedCandidates = 4;
 
 static auto nativeRankAndSequence(const ScheduledProcess &process, bool signal) {
   // Select a waiting clock first at the Inactive boundary so it can run
@@ -6739,7 +6780,10 @@ simpleWaitersAllowedUnlocked(talos_rt_context *context) {
                                    context, plan->state_value,
                                    plan->state_unknown, plan->state_bit_count))
     return false;
-  return BeforeNBA || nextDueNBABarrierRegionUnlocked(context) == UINT32_MAX;
+  // otherRuntimeSlotWorkPending excluded all runtime updates. Only
+  // generated captures can still precede an Observed waiter (4.5).
+  return BeforeNBA ||
+         nextDueNativeNBABarrierRegionUnlocked(context, true) == UINT32_MAX;
 }
 
 namespace {
@@ -6822,8 +6866,9 @@ selectSimpleWaiterUnlocked(talos_rt_context *context, RuntimeDrain *drained,
   uint32_t bestRegion = cut;
   bool bestSignal = false;
   const auto &processes = context->scheduledProcesses;
-  // A new look at one or two candidates is as fast.
-  const bool batched = context->nativePollCandidates.size() > 2;
+  // A whole-slot drain admits at most two candidates here. Once the
+  // winner leaves there is no order left to save.
+  const bool batched = BeforeNBA && context->nativePollCandidates.size() > 1;
   if (context->signalDiagnosticsEnabled)
     context->signalDiagnostics.candidateScans +=
         context->nativePollCandidates.size();
@@ -6834,11 +6879,11 @@ selectSimpleWaiterUnlocked(talos_rt_context *context, RuntimeDrain *drained,
     const auto &process = processes[index];
     if (!process.instance || !process.started || process.phase ||
         process.postObserved() || process.explicitlySuspended ||
-        (process.urgent &&
-         (urgent != SIZE_MAX ||
-          process.queuedRegion != TALOS_RT_REGION_ACTIVE)) ||
+        (process.urgent && (urgent != SIZE_MAX ||
+                            process.queuedRegion != TALOS_RT_REGION_ACTIVE)) ||
         (process.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
          process.suspendKind != TALOS_RT_SUSPEND_EDGE &&
+         process.suspendKind != TALOS_RT_SUSPEND_EVENT &&
          process.suspendKind != TALOS_RT_SUSPEND_NONE &&
          process.suspendKind != TALOS_RT_SUSPEND_DELAY))
       return std::nullopt;
@@ -7241,29 +7286,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                           ? drainSimpleWaiters<true>(context, options, drained)
                           : drainSimpleWaiters<false>(context, options, drained))
       return *status;
-  NativeReadyPublicationBatch publications;
-  struct PublicationBatchScope {
-    talos_rt_context *context;
-    NativeReadyPublicationBatch *previous;
-    explicit PublicationBatchScope(talos_rt_context *context)
-        : context(context), previous(nullptr) {
-      ContextMutexLock lock(context);
-      previous = context->nativeReadyPublicationBatch;
-      if (previous)
-        previous->valid = false;
-      context->nativeReadyPublicationBatch = nullptr;
-    }
-    ~PublicationBatchScope() {
-      ContextMutexLock lock(context);
-      context->nativeReadyPublicationBatch = previous;
-    }
-  } publicationScope(context);
-  // A signal publication commonly makes a large cohort ready at once. The
-  // generic scheduler used to rescan the remaining unordered candidate set
-  // after every member, making one edge cost N + (N-1) + ... readiness tests.
-  // Cache startup, signal-ready and due-delay batches in exact
-  // scheduler-key order. Any other readiness source or selection-generation
-  // change falls back to the fully general scan below.
+  // Starts, latched wakes and expired delays stay ready until selected.
+  // Order them once. Waits that need polling still compete at every step.
   struct CachedNativeReady {
     uint64_t token = 0;
     size_t index = SIZE_MAX;
@@ -7288,14 +7312,45 @@ talos_rt_status runScheduler(talos_rt_context *context,
              std::tuple{rhs.region, rhs.rank, rhs.insertionSequence, rhs.token};
     }
   };
-  // Consume an already-ordered process vector from the back in O(1) per
-  // member. Otherwise heapify in O(N): a publication can invalidate a large
-  // startup batch after only a few selections, so sorting all N entries on
-  // each rebuild does work that may never be used. Both forms and the heap
-  // of incremental additions use the same complete scheduler ordering key.
-  std::vector<CachedNativeReady> cachedNativeReady;
+  // A clock may yield to the scheduler on every edge. Reuse the buffers,
+  // never a selection. A nested call gets its own buffers and invalidates
+  // its caller's selection before it can publish a wake.
+  struct ReadyStorage {
+    std::vector<CachedNativeReady> ready;
+    std::vector<uint64_t> tokens;
+  };
+  static thread_local ReadyStorage spare;
+  struct PublicationBatchScope {
+    talos_rt_context *context;
+    NativeReadyPublicationBatch *previous;
+    NativeReadyPublicationBatch batch;
+    std::vector<CachedNativeReady> ready;
+    explicit PublicationBatchScope(talos_rt_context *context)
+        : context(context) {
+      ready.swap(spare.ready);
+      batch.tokens.swap(spare.tokens);
+      ContextMutexLock lock(context);
+      previous = context->nativeReadyPublicationBatch;
+      if (previous)
+        previous->valid = false;
+      context->nativeReadyPublicationBatch = nullptr;
+    }
+    ~PublicationBatchScope() {
+      ContextMutexLock lock(context);
+      context->nativeReadyPublicationBatch = previous;
+      ready.clear();
+      batch.tokens.clear();
+      ready.swap(spare.ready);
+      batch.tokens.swap(spare.tokens);
+    }
+  } publicationScope(context);
+  auto &publications = publicationScope.batch;
+  auto &cachedNativeReady = publicationScope.ready;
+  // Read an ordered batch in place. Heapify the others in linear time
+  // since a publication can invalidate the order after a few selections.
+  size_t firstReady = 0;
   bool cachedNativeReadyIsHeap = false;
-  std::vector<CachedNativeReady> cachedNativeDynamicReady;
+  bool activeWaitsForStartup = false;
   std::vector<uint64_t> cachedNativeSlowCandidates;
   CachedNativeReadyLater cachedNativeReadyLater;
   auto pushCachedNativeReady = [&](const CachedNativeReady &ready) {
@@ -7311,9 +7366,14 @@ talos_rt_status runScheduler(talos_rt_context *context,
         scheduled.readyBatchTicket = publications.ticket;
       }
     }
-    cachedNativeDynamicReady.push_back(ready);
-    std::push_heap(cachedNativeDynamicReady.begin(),
-                   cachedNativeDynamicReady.end(), cachedNativeReadyLater);
+    // A sorted suffix is already a heap. When a wake or a #0 joins it,
+    // insert directly and keep popping from that suffix.
+    if (ready.urgent || ready.region == TALOS_RT_REGION_ACTIVE)
+      activeWaitsForStartup = false;
+    cachedNativeReady.push_back(ready);
+    std::push_heap(cachedNativeReady.begin() + firstReady,
+                   cachedNativeReady.end(), cachedNativeReadyLater);
+    cachedNativeReadyIsHeap = true;
   };
   auto pushCachedNativeSlowCandidate = [&](uint64_t token) {
     if (context->nativeReadyPublicationBatch == &publications)
@@ -7322,38 +7382,19 @@ talos_rt_status runScheduler(talos_rt_context *context,
     cachedNativeSlowCandidates.push_back(token);
   };
   auto cachedNativeReadyEmpty = [&] {
-    return cachedNativeReady.empty() && cachedNativeDynamicReady.empty();
+    return firstReady == cachedNativeReady.size();
   };
-  auto nextCachedNativeReady = [&]() -> std::pair<CachedNativeReady, bool> {
-    bool dynamic = cachedNativeReady.empty() ||
-                   (!cachedNativeDynamicReady.empty() &&
-                    cachedNativeReadyLater(cachedNativeReadyIsHeap
-                                               ? cachedNativeReady.front()
-                                               : cachedNativeReady.back(),
-                                           cachedNativeDynamicReady.front()));
-    return {dynamic                   ? cachedNativeDynamicReady.front()
-            : cachedNativeReadyIsHeap ? cachedNativeReady.front()
-                                      : cachedNativeReady.back(),
-            dynamic};
-  };
-  auto popCachedNativeReady = [&](bool dynamic) {
-    if (context->nativeReadyPublicationBatch == &publications)
-      if (auto *scheduled = findScheduledProcess(
-              context, dynamic ? cachedNativeDynamicReady.front().token
-                       : cachedNativeReadyIsHeap
-                           ? cachedNativeReady.front().token
-                           : cachedNativeReady.back().token))
-        scheduled->readyBatchTicket = 0;
-    if (!dynamic) {
-      if (cachedNativeReadyIsHeap)
-        std::pop_heap(cachedNativeReady.begin(), cachedNativeReady.end(),
-                      cachedNativeReadyLater);
-      cachedNativeReady.pop_back();
+  auto popCachedNativeReady = [&](size_t index) {
+    if (context->nativeReadyPublicationBatch == &publications &&
+        index != SIZE_MAX)
+      context->scheduledProcesses[index].readyBatchTicket = 0;
+    if (!cachedNativeReadyIsHeap) {
+      ++firstReady;
       return;
     }
-    std::pop_heap(cachedNativeDynamicReady.begin(),
-                  cachedNativeDynamicReady.end(), cachedNativeReadyLater);
-    cachedNativeDynamicReady.pop_back();
+    std::pop_heap(cachedNativeReady.begin() + firstReady,
+                  cachedNativeReady.end(), cachedNativeReadyLater);
+    cachedNativeReady.pop_back();
   };
   bool cachedNativeReadyValid = false;
   uint64_t cachedNativeReadyGeneration = 0;
@@ -7368,8 +7409,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
     publications.valid = false;
     publications.tokens.clear();
     publications.ticket = 0;
+    firstReady = 0;
     cachedNativeReady.clear();
-    cachedNativeDynamicReady.clear();
     cachedNativeSlowCandidates.clear();
     cachedNativeReadyValid = false;
     cachedNativeUrgentCount = 0;
@@ -7380,15 +7421,55 @@ talos_rt_status runScheduler(talos_rt_context *context,
              publications.generation == context->schedulerSelectionGeneration;
     return cachedNativeReadyGeneration == context->schedulerSelectionGeneration;
   };
+  // If the whole poll set is a batch of #0 delays, promotion changes
+  // their region and preserves their relative order (4.4.2.3, 4.5). The
+  // selected head has already been removed from the ready queue.
+  auto promoteDelayBatch = [&](ScheduledProcess &head) {
+    if (head.suspendKind != TALOS_RT_SUSPEND_DELAY ||
+        head.queuedRegion != TALOS_RT_REGION_INACTIVE ||
+        !cachedNativeReadyValid || !cachedNativeSlowCandidates.empty() ||
+        !pollIndicesComplete(context) ||
+        !context->designPollCandidates.empty() ||
+        context->nativePollCandidates.size() !=
+            cachedNativeReady.size() - firstReady + 1)
+      return false;
+    for (size_t i = firstReady; i < cachedNativeReady.size(); ++i) {
+      const auto &entry = cachedNativeReady[i];
+      const auto &peer = context->scheduledProcesses[entry.index];
+      if (peer.token != entry.token || !peer.instance ||
+          peer.explicitlySuspended ||
+          peer.suspendKind != TALOS_RT_SUSPEND_DELAY ||
+          peer.wakeTime > context->schedulerTime ||
+          peer.queuedRegion != TALOS_RT_REGION_INACTIVE ||
+          entry.region != TALOS_RT_REGION_INACTIVE || entry.urgent)
+        return false;
+    }
+    head.queuedRegion = TALOS_RT_REGION_ACTIVE;
+    for (size_t i = firstReady; i < cachedNativeReady.size(); ++i) {
+      auto &entry = cachedNativeReady[i];
+      entry.region = TALOS_RT_REGION_ACTIVE;
+      context->scheduledProcesses[entry.index].queuedRegion =
+          TALOS_RT_REGION_ACTIVE;
+    }
+    if (++context->schedulerSelectionGeneration == 0)
+      context->schedulerSelectionGeneration = 1;
+    publications.generation = cachedNativeReadyGeneration =
+        context->schedulerSelectionGeneration;
+    activeWaitsForStartup = false;
+    return true;
+  };
   auto readmitNativeCandidate = [&](const ScheduledProcess &scheduled,
                                     size_t selectedIndex, bool wasCached) {
-    // The selected token was popped from the heap before execution and is
-    // therefore absent from both cached containers. A task call, caller
-    // return, continue action, or suspend can requeue that same token
-    // without changing the process vector or signal generation. Re-admit
-    // its finalized state once; mutations outside that narrow shape force
-    // an exact rebuild on the next iteration.
-    if (wasCached && context->nativePollCandidates.count(scheduled.token)) {
+    // A task call, return or suspension can requeue the selected token
+    // without a publication. Admit it once if any of its peers remain.
+    if (wasCached &&
+        (context->nativePollCandidates.size() <= 1 ||
+         (cachedNativeReadyEmpty() && cachedNativeSlowCandidates.empty()))) {
+      clearCachedNativeReady();
+      return;
+    }
+    if (wasCached && scheduled.instance &&
+        context->nativePollCandidates.count(scheduled.token)) {
       bool exactProcessCount =
           context->scheduledProcesses.size() == cachedNativeReadyProcessCount;
       bool cacheShapeStable =
@@ -7405,36 +7486,26 @@ talos_rt_status runScheduler(talos_rt_context *context,
                  (scheduled.suspendKind == TALOS_RT_SUSPEND_NONE ||
                   (scheduled.suspendKind == TALOS_RT_SUSPEND_DELAY &&
                    nativeProcessReady(*context, scheduled)))) {
-        // A #0 stays ready with its key until its region is promoted, which
-        // invalidates the batch (IEEE 1800-2023 4.4.2.3).
+        // A #0 stays ready until its region is promoted (4.4.2.3).
         // Urgent distances are relative to the cursor at cache creation.
         // A requeued urgent token uses the post-selection cursor, so it is
         // comparable only after every old-cursor urgent entry is gone.
         if (scheduled.urgent && cachedNativeUrgentCount != 0) {
           clearCachedNativeReady();
         } else {
-          bool signalResume =
-              scheduled.signalTriggered ||
-              (scheduled.signalLatch && scheduled.signalLatch->triggered);
+          bool signalResume = signalWaitTriggered(scheduled);
           CachedNativeReady ready;
           ready.token = scheduled.token;
           ready.index = selectedIndex;
           ready.urgent = scheduled.urgent;
-          size_t processCount = context->scheduledProcesses.size();
-          ready.urgentDistance =
-              processCount == 0 ? 0
-                                : (selectedIndex + processCount -
-                                   context->schedulerCursor % processCount) %
-                                      processCount;
-          ready.region =
-              schedulerOrderingRegion(*context, scheduled, signalResume);
-          if (scheduled.prioritySignal && signalResume) {
-            ready.rank = 0;
-            ready.insertionSequence = 0;
-          } else {
-            ready.rank = talos_rt_scheduler_rank(scheduled);
-            ready.insertionSequence = scheduled.insertionSequence;
+          if (ready.urgent) {
+            size_t processCount = context->scheduledProcesses.size();
+            ready.urgentDistance = (selectedIndex + processCount -
+                                    context->schedulerCursor % processCount) %
+                                   processCount;
           }
+          std::tie(ready.region, ready.rank, ready.insertionSequence) =
+              nativeOrderingKey(*context, scheduled, signalResume);
           pushCachedNativeReady(ready);
           cachedNativeUrgentCount += ready.urgent;
         }
@@ -7728,6 +7799,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
     bool vpiPostNBASyncPending = false;
     bool vpiReadOnlySyncPending = false;
     std::optional<CachedNativeReady> cachedNativeSelection;
+    talos_rt_process_instance_v1 *active = nullptr;
+    bool resuming = false;
     // An explicit completion resumes an NBA barrier already in progress.
     // A process woken by the prefix can run only after the whole barrier.
     // Leave its readiness intact for the next selection (4.5, 10.4.2).
@@ -7753,20 +7826,18 @@ talos_rt_status runScheduler(talos_rt_context *context,
           !context->exactEvents && !context->vpiObservationDemand &&
           !context->saif && !context->coverage &&
           !otherRuntimeSlotWorkPending(context) &&
-          nextDueNBABarrierRegionUnlocked(context) == UINT32_MAX &&
+          nextDueNativeNBABarrierRegionUnlocked(context, true) == UINT32_MAX &&
           observedBatchPays()) {
         observedBatch.clear();
         observedBatchVisits += context->nativePollCandidates.size();
         for (uint64_t token : context->nativePollCandidates) {
-          auto found = context->scheduledProcessIndices.find(token);
-          if (found == context->scheduledProcessIndices.end() ||
-              found->second >= context->scheduledProcesses.size()) {
+          size_t index = rankedProcessIndex(context, token);
+          if (index == SIZE_MAX) {
             observedBatch.clear();
             break;
           }
-          const auto &peer = context->scheduledProcesses[found->second];
-          if (!peer.instance || peer.token != token ||
-              peer.aotActorSlot == UINT32_MAX ||
+          const auto &peer = context->scheduledProcesses[index];
+          if (!peer.instance || peer.aotActorSlot == UINT32_MAX ||
               peer.suspendedAOTActorSlot != UINT32_MAX || !peer.started ||
               peer.phase != 0 || peer.urgent || peer.prioritySignal ||
               peer.explicitlySuspended || peer.postObserved() ||
@@ -7782,8 +7853,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             break;
           }
           observedBatch.emplace_back(talos_rt_scheduler_rank(peer),
-                                     peer.insertionSequence, token,
-                                     found->second);
+                                     peer.insertionSequence, token, index);
         }
         std::sort(observedBatch.begin(), observedBatch.end());
         if (!observedBatch.empty()) {
@@ -7825,7 +7895,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 context->schedulerTime != time ||
                 context->nativePollCandidates.size() != pollCount - done ||
                 otherRuntimeSlotWorkPending(context) ||
-                nextDueNBABarrierRegionUnlocked(context) != UINT32_MAX)
+                nextDueNativeNBABarrierRegionUnlocked(context, true) !=
+                    UINT32_MAX)
               break;
           }
           observedBatchVisits -= std::min(observedBatchVisits, 4 * done);
@@ -7838,11 +7909,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
       auto classifyNativeToken =
           [&](uint64_t token, bool &signalResume,
               size_t &index) -> std::optional<CachedNativeReady> {
-        auto indexed = context->scheduledProcessIndices.find(token);
-        if (indexed == context->scheduledProcessIndices.end() ||
-            indexed->second >= nativeScanProcessCount)
+        index = rankedProcessIndex(context, token);
+        if (index == SIZE_MAX)
           return std::nullopt;
-        index = indexed->second;
         const ScheduledProcess &candidate = context->scheduledProcesses[index];
         if (context->signalDiagnosticsEnabled && !forcedNativeNode)
           ++context->signalDiagnostics.candidateScans;
@@ -7850,9 +7919,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
             candidate.phase != (context->schedulerRunningFinals ? 1u : 0u))
           return std::nullopt;
         bool runnable = nativeProcessReady(*context, candidate);
-        signalResume =
-            candidate.signalTriggered ||
-            (candidate.signalLatch && candidate.signalLatch->triggered);
+        signalResume = signalWaitTriggered(candidate);
         if (runnable && candidate.queuedRegion >= unstartedActorRegion &&
             (signalResume || candidate.atActiveHandoff()) &&
             !candidate.urgent && !candidate.prioritySignal)
@@ -7863,12 +7930,11 @@ talos_rt_status runScheduler(talos_rt_context *context,
         ready.token = candidate.token;
         ready.index = index;
         ready.urgent = candidate.urgent;
-        ready.urgentDistance =
-            nativeScanProcessCount == 0
-                ? 0
-                : (index + nativeScanProcessCount -
-                   context->schedulerCursor % nativeScanProcessCount) %
-                      nativeScanProcessCount;
+        if (ready.urgent)
+          ready.urgentDistance =
+              (index + nativeScanProcessCount -
+               context->schedulerCursor % nativeScanProcessCount) %
+              nativeScanProcessCount;
         std::tie(ready.region, ready.rank, ready.insertionSequence) =
             nativeOrderingKey(*context, candidate, signalResume);
         return ready;
@@ -7930,35 +7996,71 @@ talos_rt_status runScheduler(talos_rt_context *context,
                                     context->scheduledProcesses[index]))
             considerNativeReady(*ready, index);
         }
-      } else if (options.stopBeforeNBA && !context->schedulerRunningFinals &&
+      } else if ((options.stopBeforeNBA || deferredEvalIngress) &&
+                 !context->schedulerRunningFinals &&
                  !context->schedulerDrainingReactive &&
-                 nativeSignalWaitsAfterNBACut(context)) {
-        // Design tasks, updates and callbacks below the cut still compete
-        // below. No native signal waiter can be the selected actor.
+                 nativeSignalWaitsAfterCut(context,
+                                           options.stopBeforeNBA
+                                               ? TALOS_RT_REGION_NBA
+                                               : TALOS_RT_REGION_OBSERVED)) {
+        // A pending coordinator runs no later than Observed. Leave
+        // these wakes for the selection after it runs. Earlier design
+        // tasks, updates and callbacks still compete below (4.5).
         clearCachedNativeReady();
       } else {
         bool cacheShapeValid =
             cachedNativeReadyValid && selectionGenerationCompatible() &&
             cachedNativeReadyTime == context->schedulerTime &&
             cachedNativeReadyFinals == context->schedulerRunningFinals &&
-            cachedUnstartedRegion == unstartedActorRegion &&
             nativeScanProcessCount >= cachedNativeReadyProcessCount &&
             (cachedNativeReadyProcessCount == 0 ||
              context->scheduledProcesses[cachedNativeReadyProcessCount - 1]
                      .token == cachedNativeReadyLastToken);
+        // A fork can insert one unstarted child ahead of every remaining
+        // signal resumption. Hold their order over its first activation.
+        // A new publication, pollable wait or competing Active process
+        // requires ordinary selection.
+        if (cacheShapeValid && cachedUnstartedRegion != unstartedActorRegion) {
+          cacheShapeValid = false;
+          if (!context->schedulerRunningFinals &&
+              cachedUnstartedRegion == UINT32_MAX &&
+              unstartedActorRegion == TALOS_RT_REGION_ACTIVE &&
+              context->unstartedActiveActors.size() == 1 &&
+              nativeScanProcessCount == cachedNativeReadyProcessCount + 1 &&
+              activeWaitsForStartup && !cachedNativeUrgentCount &&
+              cachedNativeSlowCandidates.empty() &&
+              publications.tokens.empty()) {
+            const auto &child = context->scheduledProcesses.back();
+            if (!child.started &&
+                child.queuedRegion == TALOS_RT_REGION_ACTIVE &&
+                context->nativePollCandidates.count(child.token)) {
+              bool signal = false;
+              size_t index;
+              if (auto ready =
+                      classifyNativeToken(child.token, signal, index)) {
+                considerNativeReady(*ready, index);
+                cachedNativeSelection = *ready;
+                cachedNativeReadyProcessCount = nativeScanProcessCount;
+                cachedNativeReadyLastToken = child.token;
+                cacheShapeValid = true;
+              }
+            }
+          }
+        }
         if (!cacheShapeValid)
           clearCachedNativeReady();
 
-        // IEEE 1800-2023 4.4--4.7: additions use the same complete ordering
-        // key and still yield to NBA/region barriers below. Only previously
-        // absent direct signal candidates are journaled; all other changes
-        // invalidate the snapshot. Never replay an already queued activation.
+        // A signal, named event or child exit can add a waiter to the queue.
+        // It competes with the remaining entries by the same key (4.5).
+        // Rebuild if any publication could duplicate an activation.
         if (cachedNativeReadyValid && !publications.tokens.empty()) {
           for (uint64_t token : publications.tokens) {
             bool signalResume = false;
             size_t index = SIZE_MAX;
             auto ready = classifyNativeToken(token, signalResume, index);
-            if (!ready || !signalResume || ready->urgent ||
+            if (!ready || ready->urgent ||
+                !latchedWake(context->scheduledProcesses[index],
+                             signalResume) ||
                 context->scheduledProcesses[index].readyBatchTicket ==
                     publications.ticket) {
               publications.valid = false;
@@ -8018,87 +8120,76 @@ talos_rt_status runScheduler(talos_rt_context *context,
           }
         }
 
-        if (!cachedNativeReadyValid) {
-          // Preserve the old allocation-free scan for the overwhelmingly
-          // common small process set. The cache starts only when it can
-          // amortize heap construction over a substantial ready cohort.
-          if (context->nativePollCandidates.size() <= maxScannedCandidates) {
-            for (uint64_t token : context->nativePollCandidates)
+        const bool fresh = !cachedNativeReadyValid;
+        if (fresh) {
+          const auto &candidates = context->nativePollCandidates;
+          if (candidates.size() == 1) {
+            considerNativeToken(*candidates.begin());
+          } else if (!context->schedulerRunningFinals &&
+                     unstartedActorRegion == TALOS_RT_REGION_ACTIVE &&
+                     context->unstartedActiveActors.size() == 1) {
+            // The last startup changes the eligibility of all signal waiters.
+            // No queue built with that barrier can survive its selection.
+            for (uint64_t token : candidates)
               considerNativeToken(token);
-          } else {
+          } else if (!candidates.empty()) {
+            // Only the poll set can run. Classify it once, in its own order.
+            // Keep the winner among waits that need polling, then compare
+            // just the head of the ready queue with it (4.4, 4.5).
             auto &batch = cachedNativeReady;
-            batch.clear();
-            batch.reserve(context->nativePollCandidates.size());
-            auto appendCandidate = [&](uint64_t token) {
-              bool signalResume = false;
-              size_t index = SIZE_MAX;
-              auto ready = classifyNativeToken(token, signalResume, index);
-              if (ready)
-                considerNativeReady(*ready, index);
-              const ScheduledProcess *scheduled =
-                  ready ? &context->scheduledProcesses[index] : nullptr;
-              bool startup = scheduled && !scheduled->started;
-              // A delay due in this time slot (ready implies its wake time
-              // has come) stays ready until it runs, like a latched signal
-              // wake, so it joins the cohort with the same complete key
-              // instead of being rescanned at every selection (two-tier B2
-              // S2; IEEE 1800-2023 4.4-4.5). Process control that changes it
-              // from outside invalidates the cohort.
-              bool dueDelay = scheduled && scheduled->started &&
-                              scheduled->suspendKind == TALOS_RT_SUSPEND_DELAY;
-              if (ready && (signalResume || startup || dueDelay))
-                batch.push_back(*ready);
-              else
-                pushCachedNativeSlowCandidate(token);
-            };
-            // A publication invalidates this cache whenever it wakes another
-            // actor. In a large, mostly sleeping design, walking the complete
-            // process inventory at every such publication is quadratic in
-            // unrelated actors. Enumerate the indexed candidates when sparse;
-            // retain the contiguous, usually already ordered walk when dense.
-            // The complete scheduler key below makes either traversal order
-            // equivalent, including urgent-distance and token tie breakers.
-            if (context->nativePollCandidates.size() <
-                context->scheduledProcesses.size() / 4) {
-              for (uint64_t token : context->nativePollCandidates)
-                appendCandidate(token);
-              if (context->signalDiagnosticsEnabled)
-                context->signalDiagnostics.candidateInventoryVisits +=
-                    context->nativePollCandidates.size();
-            } else {
-              for (const ScheduledProcess &candidate :
-                   context->scheduledProcesses)
-                if (candidate.instance &&
-                    context->nativePollCandidates.count(candidate.token))
-                  appendCandidate(candidate.token);
-              if (context->signalDiagnosticsEnabled)
-                context->signalDiagnostics.candidateInventoryVisits +=
-                    context->scheduledProcesses.size();
+            batch.reserve(candidates.size() + 1);
+            bool ordered = true;
+            activeWaitsForStartup = true;
+            // Mark every member, including polled waits, on this same walk.
+            // A publication must never queue an existing member twice. A
+            // ticket for a batch we discard cannot match a later batch.
+            if (++context->nextReadyBatchTicket == 0) {
+              for (auto &process : context->scheduledProcesses)
+                process.readyBatchTicket = 0;
+              ++context->nextReadyBatchTicket;
             }
-            // The members are classified already, so that a small batch
-            // pays too.
-            if (batch.size() > maxScannedCandidates) {
-              nativeUrgentDistance = SIZE_MAX;
-              nativeRegion = UINT32_MAX;
-              nativeRank = UINT32_MAX;
-              nativeInsertionSequence = UINT64_MAX;
-              nativeCandidateIndex = SIZE_MAX;
-              nativeCandidateToken = 0;
-              bool alreadyEarlierFirst =
-                  std::is_sorted(batch.begin(), batch.end(),
-                                 [&](const CachedNativeReady &lhs,
-                                     const CachedNativeReady &rhs) {
-                                   return cachedNativeReadyLater(rhs, lhs);
-                                 });
-              if (alreadyEarlierFirst)
-                std::reverse(batch.begin(), batch.end());
-              else
+            publications.ticket = context->nextReadyBatchTicket;
+            if (context->signalDiagnosticsEnabled)
+              context->signalDiagnostics.candidateInventoryVisits +=
+                  candidates.size();
+            for (uint64_t token : candidates) {
+              bool signal = false;
+              size_t index = SIZE_MAX;
+              auto ready = classifyNativeToken(token, signal, index);
+              if (index != SIZE_MAX)
+                context->scheduledProcesses[index].readyBatchTicket =
+                    publications.ticket;
+              if (ready) {
+                // Starts, latched wakes and expired delays stay ready until
+                // selected. A change by another process invalidates the
+                // order or joins the publication journal.
+                const auto &process = context->scheduledProcesses[index];
+                if (!process.started ||
+                    process.suspendKind == TALOS_RT_SUSPEND_DELAY ||
+                    latchedWake(process, signal)) {
+                  // An ordinary signal wake yields to a newly started
+                  // actor in its region (see classifyNativeToken).
+                  if (ready->urgent ||
+                      (ready->region == TALOS_RT_REGION_ACTIVE &&
+                       (!signal || process.prioritySignal)))
+                    activeWaitsForStartup = false;
+                  if (ordered && !batch.empty())
+                    ordered = !cachedNativeReadyLater(batch.back(), *ready);
+                  cachedNativeUrgentCount += ready->urgent;
+                  batch.push_back(*ready);
+                  continue;
+                }
+                considerNativeReady(*ready, index);
+              }
+              pushCachedNativeSlowCandidate(token);
+            }
+            if (batch.size() == 1) {
+              considerNativeReady(batch.front(), batch.front().index);
+            } else if (!batch.empty()) {
+              if (!ordered)
                 std::make_heap(batch.begin(), batch.end(),
                                cachedNativeReadyLater);
-              cachedNativeReadyIsHeap = !alreadyEarlierFirst;
-              cachedNativeUrgentCount = static_cast<size_t>(std::count_if(
-                  batch.begin(), batch.end(),
-                  [](const CachedNativeReady &ready) { return ready.urgent; }));
+              cachedNativeReadyIsHeap = !ordered;
               cachedNativeReadyValid = true;
               cachedNativeReadyGeneration =
                   context->schedulerSelectionGeneration;
@@ -8107,33 +8198,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
               cachedUnstartedRegion = unstartedActorRegion;
               cachedNativeReadyProcessCount = nativeScanProcessCount;
               cachedNativeReadyLastToken =
-                  nativeScanProcessCount == 0
-                      ? 0
-                      : context->scheduledProcesses.back().token;
-              // Startup and urgent cohorts retain the general path. Polled
-              // waits remain in the exact per-iteration slow scan; include
-              // their tokens in membership so a changed slow wait cannot be
-              // admitted a second time through the publication journal.
-              // No storage or publication work is paid by dormant Tier-1
-              // scheduling, or by the small allocation-free ready scanner.
+                  context->scheduledProcesses.back().token;
               if (cachedNativeUrgentCount == 0 &&
                   unstartedActorRegion == UINT32_MAX) {
-                // Only one native-ready batch is live per context. Reentry
-                // invalidates the old batch before installing another one.
-                // A generation tag gives exact membership without allocating
-                // a hash node for every ready process on every clock edge.
-                if (++context->nextReadyBatchTicket == 0) {
-                  for (auto &process : context->scheduledProcesses)
-                    process.readyBatchTicket = 0;
-                  ++context->nextReadyBatchTicket;
-                }
-                publications.ticket = context->nextReadyBatchTicket;
-                for (const auto &ready : cachedNativeReady)
-                  context->scheduledProcesses[ready.index].readyBatchTicket =
-                      publications.ticket;
-                for (uint64_t token : cachedNativeSlowCandidates)
-                  if (auto *scheduled = findScheduledProcess(context, token))
-                    scheduled->readyBatchTicket = publications.ticket;
                 publications.generation = context->schedulerSelectionGeneration;
                 publications.valid = true;
                 context->nativeReadyPublicationBatch = &publications;
@@ -8142,31 +8209,31 @@ talos_rt_status runScheduler(talos_rt_context *context,
           }
         }
 
-        if (cachedNativeReadyValid)
+        if (!fresh)
           for (uint64_t token : cachedNativeSlowCandidates)
             considerNativeToken(token);
 
-        while (cachedNativeReadyValid && !cachedNativeReadyEmpty()) {
-          auto [ready, dynamicReady] = nextCachedNativeReady();
+        while (!cachedNativeSelection && cachedNativeReadyValid &&
+               !cachedNativeReadyEmpty()) {
+          auto ready = cachedNativeReady[firstReady];
           bool signalResume = false;
-          size_t index = SIZE_MAX;
-          auto current = classifyNativeToken(ready.token, signalResume, index);
-          bool live = index < nativeScanProcessCount &&
-                      context->nativePollCandidates.count(ready.token);
+          size_t index = ready.index;
+          auto current =
+              fresh ? std::optional{ready}
+                    : classifyNativeToken(ready.token, signalResume, index);
+          bool live =
+              fresh || (index < nativeScanProcessCount &&
+                        context->nativePollCandidates.count(ready.token));
           bool same = live && current && current->urgent == ready.urgent &&
                       (ready.urgent ||
                        (current->region == ready.region &&
                         current->rank == ready.rank &&
                         current->insertionSequence == ready.insertionSequence));
           if (!same) {
-            popCachedNativeReady(dynamicReady);
+            popCachedNativeReady(index);
             cachedNativeUrgentCount -= ready.urgent;
-            // Cached signal, startup and due-delay readiness is normally
-            // monotonic until selection. Preserve any live pollable token
-            // whose state was changed by a rarer reentrant operation in the
-            // exact slow set; it may become ready again without another
-            // generation change. A token still ready under a changed key
-            // competes in this selection too, so it is never skipped.
+            // A reentrant operation may change the wait or its key.
+            // Keep it in the poll set and let it compete immediately.
             if (live && context->scheduledProcesses[index].instance) {
               pushCachedNativeSlowCandidate(ready.token);
               if (current)
@@ -8177,14 +8244,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
           considerNativeReady(*current, index);
           if (nativeCandidateToken != ready.token)
             break;
-          popCachedNativeReady(dynamicReady);
+          popCachedNativeReady(index);
           cachedNativeUrgentCount -= ready.urgent;
           cachedNativeSelection = ready;
-          nativeCandidateIndex = index;
-          nativeCandidateToken = ready.token;
-          nativeRegion = ready.urgent ? 0 : ready.region;
-          nativeRank = ready.urgent ? 0 : ready.rank;
-          nativeInsertionSequence = ready.urgent ? 0 : ready.insertionSequence;
           break;
         }
       }
@@ -8195,8 +8257,41 @@ talos_rt_status runScheduler(talos_rt_context *context,
         if (!context->schedulerDrainingReactive)
           barrierRegion =
               std::min(barrierRegion, options.localPendingNBARegion);
-        covergroupStrobePending =
-            talos_rt_covergroup_strobes_pending_unlocked(context);
+        // Active precedes every callback cut. Inactive can follow once
+        // generated Active work has drained (4.5). If neither a design
+        // task nor an update can compete, consume the winner under this
+        // lock, while its readiness and key are still known.
+        if ((nativeRegion == TALOS_RT_REGION_ACTIVE ||
+             (nativeRegion == TALOS_RT_REGION_INACTIVE &&
+              (!options.stopBeforeNBA || !generatedActivePending(context)) &&
+              (!deferredEvalIngress || options.stopBeforeNBA))) &&
+            barrierRegion > nativeRegion && !options.stopBeforeUnscopedActors &&
+            !context->schedulerCohortEnabled &&
+            !talos_rt_design_task_may_run(context)) {
+          auto &process = context->scheduledProcesses[nativeCandidateIndex];
+          if (process.suspendedAOTActorSlot == UINT32_MAX &&
+              process.suspendKind != TALOS_RT_SUSPEND_MAILBOX &&
+              process.suspendKind != TALOS_RT_SUSPEND_SEMAPHORE &&
+              (process.queuedRegion == TALOS_RT_REGION_ACTIVE ||
+               (nativeRegion == TALOS_RT_REGION_INACTIVE &&
+                (tryResumeAtInactiveBoundary(context, process, barrierRegion) ||
+                 (cachedNativeSelection && promoteDelayBatch(process)))))) {
+            if (options.nativePlan && runsAsNativeNode(*context, process)) {
+              auto status = executeSelectedAOT(
+                  context, nativeCandidateIndex,
+                  cachedNativeSelection.has_value(), readmitNativeCandidate);
+              if (status != TALOS_RT_OK || context->nativeScheduleSingleStep)
+                return status;
+              continue;
+            }
+            active = process.instance;
+            resuming =
+                consumeDescriptorWaitUnlocked(context, nativeCandidateIndex);
+          }
+        }
+        if (!active)
+          covergroupStrobePending =
+              talos_rt_covergroup_strobes_pending_unlocked(context);
       }
       if (context->nextVPISyncCallback &&
           *context->nextVPISyncCallback <= context->schedulerTime &&
@@ -8213,6 +8308,14 @@ talos_rt_status runScheduler(talos_rt_context *context,
         vpiReadOnlySyncPending = talos_rt_vpi_sync_due_unlocked(
             context, TALOS_RT_VPI_SYNC_READ_ONLY);
       }
+    }
+    if (active) {
+      auto status = executeSelectedDescriptor(
+          context, active, nativeCandidateIndex, resuming,
+          cachedNativeSelection.has_value(), readmitNativeCandidate);
+      if (status != TALOS_RT_OK || context->nativeScheduleSingleStep)
+        return status;
+      continue;
     }
     bool cachedCandidateExpected =
         cachedNativeSelection &&

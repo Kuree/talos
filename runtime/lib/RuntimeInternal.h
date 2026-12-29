@@ -720,7 +720,7 @@ inline uint32_t talos_rt_commit_region(uint32_t homeRegion) {
                                                      : UINT32_MAX;
 }
 
-// A live descriptor-loop ready cache may accept ordinary direct signal wakes
+// A live descriptor-loop ready cache may accept newly unblocked waiters
 // without rescanning its existing cohort. The loop owns this transient record;
 // unrelated selection-generation changes and reentry invalidate it.
 struct NativeReadyPublicationBatch {
@@ -4610,9 +4610,9 @@ inline void talos_rt_invalidate_design_ready_cohort(talos_rt_context *context) {
   context->designReadyCohort->requiresLivePollOrder = false;
 }
 
-// Caller holds the context lock and handles allocation failures. Only a new
-// direct native signal candidate is admissible. Every other mutation keeps
-// the ordinary generation invalidation, so gaps cannot be mistaken for wakes.
+// Caller holds the context lock and handles allocation failures. Record only
+// new signal, named event and termination wakes. Other mutations invalidate
+// the selection, so gaps cannot be mistaken for wakes.
 inline void talos_rt_record_native_ready_publication_unlocked(
     talos_rt_context *context, uint64_t token, bool inserted) {
   uint64_t previous = context->schedulerSelectionGeneration;
