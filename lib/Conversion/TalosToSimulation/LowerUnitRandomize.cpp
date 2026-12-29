@@ -140,7 +140,17 @@ RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
       return unit.lowerRandomize(alternative, loweredReceiver);
   }
 
-  if (watchesReads)
+  // A plain method call contributes only its receiver at an implicit
+  // event or in always_comb (9.2.2.2.1, 9.4.2.2). Dispatch has already
+  // evaluated that expression in the caller. An inline constraint or an
+  // explicit argument can add watches of its own.
+  bool plainImplicitCall =
+      unit.observesImplicitSensitivity() &&
+      !unit.methodBodyReadsAreSensitive() &&
+      !alternative.getHasInlineConstraints() &&
+      alternative.getArgumentCount() == 1 &&
+      !sim::has<sim::metadata::RandomizeExplicitProperties>(alternative);
+  if (watchesReads && !plainImplicitCall)
     return unit.lowerRandomize(alternative, loweredReceiver);
   Block *caller = current;
   Block *plan = unit.addBlock();
@@ -148,6 +158,13 @@ RandomizeLowering::lowerAlternative(semantic::SVCallExpressionOp alternative,
   FailureOr<Value> result = failure();
   {
     llvm::SaveAndRestore<Type> outlined(unit.randomPlanResult, resultType);
+    // Keep hook writes in the caller's write set. Reads internal to the
+    // method need no watch, including reads of a contained handle.
+    if (plainImplicitCall)
+      unit.recordRandomizeHookWrites(alternative);
+    llvm::SaveAndRestore excluded(unit.sensitivityExcluded,
+                                  unit.sensitivityExcluded ||
+                                      plainImplicitCall);
     result = unit.lowerRandomize(alternative, loweredReceiver);
   }
   if (failed(result))
