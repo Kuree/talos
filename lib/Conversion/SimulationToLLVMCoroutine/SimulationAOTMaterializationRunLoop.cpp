@@ -91,7 +91,7 @@ static size_t emitSampledRun(OpBuilder &builder, Location loc, Value source,
   return count;
 }
 
-// IEEE 1800-2023 4.4.2.1 and 16.5.1. A shared clock enters the same
+// IEEE 1800-2023 4.4.2.1 and 16.5.1. A generated clock edge enters the same
 // Preponed region as the runtime. The execution descriptor fixes every
 // source and destination byte, so a bounded plan can compile the gather.
 static FailureOr<LLVM::LLVMFuncOp> makePeriodicSampleCopy(ModuleOp module,
@@ -1152,7 +1152,14 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     builder.setInsertionPointToStart(step);
     Value quiet;
     Block *quietEnd = nullptr;
-    if (sharedPeriodic) {
+    auto sampledRanges = getSampledRangeLayout(module, stateLayout.bitCount);
+    if (mlir::failed(sampledRanges))
+      return mlir::failure();
+    // A sampled value is the one from before the first change of the time step
+    // (IEEE 1800-2023 4.4.2.1, 16.5.1). The exclusive loop reaches the runtime
+    // in the middle of a step, at a checkpoint, so it keeps the values here as
+    // well. Without sampled values, it only advances the time.
+    if (sharedPeriodic || !sampledRanges->empty()) {
       Block *toggle = new Block;
       run.getBody().push_back(toggle);
       if (grant) {
