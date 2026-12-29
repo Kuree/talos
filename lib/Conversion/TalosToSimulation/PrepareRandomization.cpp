@@ -31,6 +31,153 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
+// Each interface instance elaborates its own class declarations. A call
+// through a virtual interface selects the instance at run time (25.9).
+// Select between the method results so each receiver keeps the class type
+// of its own storage, including inside the constraint function checker.
+static LogicalResult bindInterfaceObjectCalls(
+    Operation *root, const llvm::StringMap<Operation *> &symbols,
+    SmallVectorImpl<semantic::SVCallExpressionOp> &calls, Builder &builder) {
+  bool changed = false;
+  SmallVector<semantic::SVInstanceBodySymbolOp> instances;
+  for (auto call : calls) {
+    if (!call.getHasThisClass() || call.getIsSystemCall() ||
+        !isa_and_nonnull<semantic::SVMemberAccessExpressionOp>(
+            getFirstChild(call)) ||
+        !call->getParentOfType<semantic::SVExpressionConstraintOp>())
+      continue;
+    Operation *member = getFirstChild(call);
+    Operation *base = getFirstChild(member);
+    auto type =
+        base ? base->getAttrOfType<TypeAttr>("semantic_type") : TypeAttr{};
+    auto interface =
+        type ? dyn_cast<semantic::VirtualInterfaceType>(type.getValue())
+             : semantic::VirtualInterfaceType{};
+    if (!interface)
+      continue;
+    auto declared = member->getAttrOfType<TypeAttr>("semantic_type");
+    auto handle = declared
+                      ? dyn_cast<semantic::ClassHandleType>(declared.getValue())
+                      : semantic::ClassHandleType{};
+    Operation *owner =
+        handle ? symbols.lookup(handle.getClassName().getLeafReference())
+               : nullptr;
+    if (!owner || !isCompileTimeOnlyInstanceMember(owner->getParentOp()))
+      continue;
+    auto name = member->getAttrOfType<StringAttr>("member_name");
+    struct Target {
+      Operation *instance;
+      Operation *storage;
+      Operation *method;
+    };
+    SmallVector<Target> targets;
+    if (!changed)
+      root->walk([&](semantic::SVInstanceBodySymbolOp body) {
+        if (body->hasAttr("virtual_interface_identity") &&
+            !isCompileTimeOnlyInstanceMember(body))
+          instances.push_back(body);
+      });
+    for (auto body : instances) {
+      if (body->getAttr("virtual_interface_identity") !=
+          interface.getInterfaceName())
+        continue;
+      for (Operation *field : getChildren(body)) {
+        if (!isa<semantic::SVVariableSymbolOp>(field) ||
+            field->getAttr("name") != name)
+          continue;
+        auto attr = field->getAttrOfType<TypeAttr>("semantic_type");
+        auto actual = attr
+                          ? dyn_cast<semantic::ClassHandleType>(attr.getValue())
+                          : semantic::ClassHandleType{};
+        Operation *cls =
+            actual ? symbols.lookup(actual.getClassName().getLeafReference())
+                   : nullptr;
+        if (!cls)
+          continue;
+        for (Operation *child : getChildren(cls))
+          if (auto method = getClassMethod(child);
+              method && method.getName() == call.getCalleeName())
+            targets.push_back({body->getParentOp(), field, method});
+      }
+    }
+    if (targets.empty())
+      return emitError(getSemanticLocation(call))
+             << "virtual interface class method has no matching instance";
+    auto make = [&](StringRef kind, TypeAttr result, ArrayRef<Operation *> args,
+                    Operation *symbol = nullptr) {
+      OperationState state(call.getLoc(), kind);
+      state.addAttribute("node_id", call->getAttr("node_id"));
+      state.addAttribute("semantic_type", result);
+      state.addAttribute("is_signed", builder.getBoolAttr(isSignedSemanticType(
+                                          result.getValue())));
+      if (symbol) {
+        state.addAttribute(
+            "referenced_symbol",
+            FlatSymbolRefAttr::get(SymbolTable::getSymbolName(symbol)));
+        state.addAttribute("referenced_path",
+                           builder.getStringAttr(getHierarchyName(symbol)));
+      }
+      auto &body = state.addRegion()->emplaceBlock();
+      for (auto *arg : args)
+        body.push_back(arg);
+      return Operation::create(state);
+    };
+    auto select = [&](Operation *test, Operation *yes, Operation *no) {
+      auto *result =
+          make(semantic::SVConditionalExpressionOp::getOperationName(),
+               yes->getAttrOfType<TypeAttr>("semantic_type"), {test, yes, no});
+      result->setAttr("condition_count", builder.getI64IntegerAttr(1));
+      result->setAttr("condition_pattern_flags",
+                      builder.getDenseI64ArrayAttr({0}));
+      return result;
+    };
+    auto bit =
+        semantic::IntegralType::get(builder.getContext(), 1, false, false, 0, 0,
+                                    semantic::SVIntegralFlavor::Bit);
+    Operation *result = nullptr;
+    for (const Target &target : llvm::reverse(targets)) {
+      Operation *instance =
+          make(semantic::SVArbitrarySymbolExpressionOp::getOperationName(),
+               type, {}, target.instance);
+      Operation *test = make(semantic::SVBinaryExpressionOp::getOperationName(),
+                             TypeAttr::get(bit), {base->clone(), instance});
+      test->setAttr("operator_kind", semantic::SVBinaryOperatorAttr::get(
+                                         builder.getContext(),
+                                         semantic::SVBinaryOperator::Equality));
+      auto actual = target.storage->getAttrOfType<TypeAttr>("semantic_type");
+      Operation *receiver =
+          make(semantic::SVHierarchicalValueExpressionOp::getOperationName(),
+               actual, {}, target.storage);
+      // No selected instance means a null receiver. The usual constraint
+      // guards decide whether the access is evaluated (18.5.12).
+      if (!result) {
+        auto *null = make(
+            semantic::SVNullLiteralOp::getOperationName(),
+            TypeAttr::get(semantic::NullType::get(builder.getContext())), {});
+        receiver = select(test, receiver, null);
+      }
+      Operation *invoke = call->clone();
+      invoke->setAttr(
+          "referenced_symbol",
+          FlatSymbolRefAttr::get(SymbolTable::getSymbolName(target.method)));
+      invoke->setAttr("referenced_path",
+                      builder.getStringAttr(getHierarchyName(target.method)));
+      getFirstChild(invoke)->erase();
+      invoke->getRegion(0).front().push_front(receiver);
+      result = result ? select(test, invoke, result) : invoke;
+    }
+    call->getBlock()->getOperations().insert(call->getIterator(), result);
+    call->erase();
+    changed = true;
+  }
+  if (changed) {
+    calls.clear();
+    root->walk(
+        [&](semantic::SVCallExpressionOp call) { calls.push_back(call); });
+  }
+  return success();
+}
+
 void DesignPreparation::freezeRandomization() {
   if (auto domains = module->getAttrOfType<ArrayAttr>("talos.enum_domains")) {
     for (Attribute attribute : domains) {
@@ -58,11 +205,15 @@ void DesignPreparation::freezeRandomization() {
   SmallVector<semantic::SVCallExpressionOp> semanticCalls;
   semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
     semanticCalls.push_back(call);
+  });
+  if (failed(bindInterfaceObjectCalls(semanticRoot, semanticSymbols,
+                                      semanticCalls, builder)))
+    return abort();
+  for (auto call : semanticCalls)
     if (call.getHasThisClass())
       freezeVirtualInterfaceReceiverMembers(call, getFirstChild(call),
                                             call.getReferencedSymbolAttr(),
                                             semanticSymbols, builder);
-  });
   // An unqualified class builtin uses the enclosing method's this (8.11,
   // lrm-2023.txt:11705–11709). Materialize it before planning mode changes
   // (18.8–18.9, lines 36301–36313 and 36405–36417) and object RNG calls

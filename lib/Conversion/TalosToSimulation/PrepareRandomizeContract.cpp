@@ -119,6 +119,7 @@ static bool isSupportedRandomConstraintExpression(Operation *op) {
   // (6.16 and 7.8.2, lrm-2023.txt:6690–6695,10189–10194).
   return isa<
       semantic::SVNamedValueExpressionOp,
+      semantic::SVArbitrarySymbolExpressionOp,
       semantic::SVHierarchicalValueExpressionOp, semantic::SVIntegerLiteralOp,
       semantic::SVRealLiteralOp, semantic::SVStringLiteralOp,
       semantic::SVNullLiteralOp, semantic::SVUnbasedUnsizedIntegerLiteralOp,
