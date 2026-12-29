@@ -1233,17 +1233,10 @@ inline void runPendingReset(VPIState *state) noexcept {
 }
 
 /// Keeps kVPIHandoffSlotHook: a generated clock loop asks VPI after each step
-/// while a signal is watched or a synchronization point is due now. A point
-/// made due inside a step comes from a VPI call, which refreshes this; one
-/// that falls due as time advances is the loop's runtime deadline
-/// (nextPeriodicRuntimeDeadlineUnlocked), where the loop hands back anyway.
+/// while a signal is watched, a periodic clock/alias watch requires handoff,
+/// or a synchronization point is due now.
 inline void refreshVPIHandoffHook(talos_rt_context *context) {
-  if ((context->preponedSlotHooks & kVPISignalSlotHook) ||
-      (context->nextVPISyncCallback &&
-       *context->nextVPISyncCallback <= context->schedulerTime))
-    context->preponedSlotHooks |= kVPIHandoffSlotHook;
-  else
-    context->preponedSlotHooks &= ~kVPIHandoffSlotHook;
+  talos_rt_refresh_vpi_handoff_hook(context);
 }
 
 #if TALOS_RT_VPI_SIGNALS

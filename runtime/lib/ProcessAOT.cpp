@@ -2861,6 +2861,7 @@ static talos_rt_status preparePeriodicClock(
       bool watched = watchesPeriodicOutput(context);
       if (context->observedWriters)
         context->observedWriters->clockHandoff = watched;
+      talos_rt_refresh_vpi_handoff_hook(context);
       if (watched || scope.aliasReprepare)
         return TALOS_RT_TIER_UNAVAILABLE;
     }
@@ -3706,6 +3707,7 @@ static talos_rt_status preparePeriodicClock(
     context->postponedHooksDisarmed = false;
     context->postponedObserversPending = false;
     context->nativePeriodicRuntimeDeadline = outControl->next_runtime_deadline;
+    context->nativePeriodicDelayEpoch = context->processDelayEpoch;
     context->nativePeriodicControl = outControl;
     if (context->signalDiagnosticsEnabled) {
       ++context->signalDiagnostics.periodicPreparations;
@@ -4058,7 +4060,44 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_drain_periodic_aot(
   }
   control->next_runtime_deadline = nextPeriodicRuntimeDeadlineUnlocked(context);
   context->nativePeriodicRuntimeDeadline = control->next_runtime_deadline;
+  context->nativePeriodicDelayEpoch = context->processDelayEpoch;
   return context->schedulerStatus;
+}
+
+static bool mayHaveEarlierPeriodicDeadlineUnlocked(
+    const talos_rt_context *context) {
+  const uint64_t deadline = context->nativePeriodicRuntimeDeadline;
+  if (context->processDelayEpoch != context->nativePeriodicDelayEpoch)
+    return true;
+  if ((context->nextVPITimeCallback &&
+       *context->nextVPITimeCallback > context->schedulerTime &&
+       *context->nextVPITimeCallback < deadline) ||
+      (context->nextVPISyncCallback &&
+       *context->nextVPISyncCallback > context->schedulerTime &&
+       *context->nextVPISyncCallback < deadline))
+    return true;
+  return !context->scheduledDesignNBAs.empty() ||
+         !context->scheduledNBAs.empty() ||
+         !context->scheduledInertialPathNBAs.empty() ||
+         context->scheduledManagedNBAs.front(TALOS_RT_REGION_NBA) != nullptr ||
+         context->scheduledManagedNBAs.front(TALOS_RT_REGION_RE_NBA) !=
+             nullptr ||
+         !context->scheduledDesignEvents.empty() ||
+         !context->scheduledPassSwitchEvents.empty() ||
+         (talos_rt_replaceable_events(context) &&
+          !talos_rt_replaceable_events(context)->calendar.empty());
+}
+
+static bool periodicPostDrainNeedsHandoffUnlocked(talos_rt_context *context) {
+  if (context->postponedHooksDisarmed ||
+      (context->preponedSlotHooks & kVPINextTimeSlotHook) ||
+      !nativePeriodicAOTEnvironmentClean(context))
+    return true;
+  if (!mayHaveEarlierPeriodicDeadlineUnlocked(context)) [[likely]]
+    return false;
+  uint64_t nextDeadline = nextPeriodicRuntimeDeadlineUnlocked(context);
+  return nextDeadline > context->schedulerTime &&
+         nextDeadline < context->nativePeriodicRuntimeDeadline;
 }
 
 extern "C" talos_rt_status
@@ -4086,12 +4125,15 @@ talos_rt_v1_scheduler_postponed_slot_aot(talos_rt_context *context) {
       if (context->schedulerFinishRequested.load(std::memory_order_relaxed))
         return TALOS_RT_AOT_CHECKPOINT;
       // So can one that registers a callback for an earlier time than the
-      // exclusive loop's deadline (vpi_register_cb): the loop holds that
-      // deadline by value, and takes a new one as it is entered again.
-      if (context->postponedHooksDisarmed &&
-          !(context->nativeSchedulePlan->flags &
-            TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC))
+      // exclusive loop's deadline (vpi_register_cb), installs a clock watch,
+      // triggers a watched event, or schedules earlier runtime work: the loop
+      // holds its deadline by value and takes a fresh one on re-entry.
+      if (!(context->nativeSchedulePlan->flags &
+            TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC) &&
+          periodicPostDrainNeedsHandoffUnlocked(context)) {
+        context->postponedHooksDisarmed = true;
         return TALOS_RT_TIER_UNAVAILABLE;
+      }
     }
     (void)talos_rt_dump_slot_unlocked(context);
     if (context->wakeupCheck && !talos_rt_check_wakeups_unlocked(context))
@@ -4182,6 +4224,64 @@ talos_rt_v1_scheduler_execute_aot_actor(talos_rt_context *context,
   return status;
 }
 
+// A watched source actor executed from an exclusive periodic loop (or a
+// synchronous VPI callback it invoked) can wake runtime Active/Inactive
+// waiters, arm a Pre-NBA VPI sync callback, spawn Observed/Postponed tasks
+// ($strobe, assert #0, fork), queue runtime NBAs or nonblocking events (->>),
+// trigger watched named events, install a watch on a periodic clock/alias, or
+// schedule an earlier deadline (IEEE 1800-2023 4.4-4.5, 14.11, 15.3-15.5,
+// 16.4, 38.36). Ordinary runtime NBAs and deferred events drain at slot end
+// via kVPIWriterSlotHook so read-only value-change callbacks stay in the loop.
+[[gnu::cold]] static talos_rt_status
+finishReadGuardedActorSlowUnlocked(talos_rt_context *context, bool scheduled) {
+  bool needImmediateHandoff =
+      context->schedulerStatus != TALOS_RT_OK ||
+      context->schedulerFinishRequested.load(std::memory_order_relaxed) ||
+      context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed) ||
+      context->postponedHooksDisarmed || context->postponedObserversPending ||
+      context->programFinishPending ||
+      (context->preponedSlotHooks & kVPINextTimeSlotHook) ||
+      (context->observedWriters && context->observedWriters->clockHandoff) ||
+      !context->nativeScheduleStartedPending.empty() ||
+      !context->unstartedActiveActors.empty() ||
+      !context->designPollCandidates.empty() ||
+      (context->designReadyCohort && context->designReadyCohort->valid) ||
+      !context->processStateWatches.empty() ||
+      talos_rt_covergroup_strobes_pending_unlocked(context) ||
+      talos_rt_vpi_pre_nba_sync_due_unlocked(context) ||
+      !nativePeriodicAOTEnvironmentClean(context);
+  if (!needImmediateHandoff && !context->nativePollCandidates.empty()) {
+    for (uint64_t token : context->nativePollCandidates) {
+      const ScheduledProcess *process = findScheduledProcess(context, token);
+      if (process && process->instance && process->phase == 0 &&
+          nativeProcessReady(*context, *process)) {
+        needImmediateHandoff = true;
+        break;
+      }
+    }
+  }
+  if (needImmediateHandoff) [[unlikely]] {
+    context->postponedHooksDisarmed = true;
+    deriveGeneratedIngress(context);
+    return TALOS_RT_TIER_UNAVAILABLE;
+  }
+  if ((context->deferredImmediateTime == context->schedulerTime &&
+       !context->deferredImmediateReports.empty()) ||
+      (scheduled &&
+       (!context->scheduledNBAs.empty() ||
+        !context->scheduledDesignEvents.empty() ||
+        !context->scheduledDesignNBAs.empty() ||
+        !context->scheduledInertialPathNBAs.empty() ||
+        context->scheduledManagedNBAs.front(TALOS_RT_REGION_NBA) != nullptr ||
+        context->scheduledManagedNBAs.front(TALOS_RT_REGION_RE_NBA) !=
+            nullptr ||
+        mayHaveEarlierPeriodicDeadlineUnlocked(context) ||
+        nextDueNBABarrierRegionUnlocked(context, /*includeGenerated=*/false) !=
+            UINT32_MAX)))
+    context->postponedSlotHooks |= kVPIWriterSlotHook;
+  return TALOS_RT_OK;
+}
+
 extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
     talos_rt_context *context, uint32_t actorSlot) {
   // Only the exclusive periodic loop calls a private dispatcher directly
@@ -4192,16 +4292,74 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
       context->nativeScheduleCoordinatorRunning)
     return talos_rt_v1_scheduler_execute_aot_actor(context, actorSlot);
 
-  uint64_t sequence = context->nextSchedulerSequence;
+  // The exclusive loop advances schedulerTime directly without entering the
+  // slot with the runtime. Initialize this slot before the source actor runs so
+  // work it creates (events, NBAs, callbacks) belongs to this slot and is not
+  // cleared or expired when the runtime drains it (IEEE 1800-2023 4.4, 15.5.3).
+  if (context->schedulerPreponedTime != context->schedulerTime) {
+    if (!context->preponedSlotHooks && !context->generatedNBAsOrdered &&
+        !context->staticNBASlowRootsPresent &&
+        context->suspendedObservedWaiters.empty() &&
+        !context->schedulerCohortEnabled &&
+        context->schedulerTime < context->nativePeriodicRuntimeDeadline)
+        [[likely]] {
+      context->schedulerPreponedTime = context->schedulerTime;
+      context->schedulerSlotProgress = 0;
+      context->schedulerSlotWatch = context->schedulerSlotWatchStart;
+    } else {
+      talos_rt_status entered = enterSchedulerTimeSlotUnlocked(context);
+      if (entered != TALOS_RT_OK)
+        return entered;
+    }
+  }
+
+  const uint64_t sequence = context->nextSchedulerSequence;
   auto status = talos_rt_v1_scheduler_execute_aot_actor(context, actorSlot);
-  // The source route can enqueue to unwatched destinations. Its ordinary
-  // runtime NBA events must commit before the next generated edge (IEEE
-  // 1800-2023 4.4.2.4 and 4.5, lrm-2023.txt:3534-3538 and 3774).
-  if (status == TALOS_RT_OK && sequence != context->nextSchedulerSequence &&
-      nextDueNBABarrierRegionUnlocked(context, /*includeGenerated=*/false) !=
-          UINT32_MAX)
-    context->postponedSlotHooks |= kVPIWriterSlotHook;
-  return status;
+  if (status != TALOS_RT_OK)
+    return status;
+
+  // Fast path: the watched actor/callback left no pending runtime work, NBAs,
+  // earlier deadlines, or clock watches (e.g. a read-only cbValueChange on a
+  // blocking toggle). Blocking stores still advance nextSchedulerSequence, so
+  // test the empty/quiet state inline without calling cold helpers.
+  if (!context->postponedHooksDisarmed && !context->postponedObserversPending &&
+      !(context->postponedSlotHooks & kVPIWriterSlotHook) &&
+      !(context->preponedSlotHooks &
+        (kVPINextTimeSlotHook | kVPIHandoffSlotHook)) &&
+      context->nativePollCandidates.empty() &&
+      context->designPollCandidates.empty() &&
+      context->unstartedActiveActors.empty() &&
+      context->nativeScheduleStartedPending.empty() &&
+      context->deferredImmediateReports.empty() &&
+      !context->programFinishPending && context->scheduledNBAs.empty() &&
+      context->scheduledDesignEvents.empty() &&
+      context->scheduledDesignNBAs.empty() &&
+      context->scheduledInertialPathNBAs.empty() &&
+      context->scheduledManagedNBAs.front(TALOS_RT_REGION_NBA) == nullptr &&
+      context->scheduledManagedNBAs.front(TALOS_RT_REGION_RE_NBA) == nullptr &&
+      !context->staticNBAAccumulatorsPending &&
+      context->processDelayEpoch == context->nativePeriodicDelayEpoch &&
+      !context->nextVPITimeCallback && !context->nextVPISyncCallback &&
+      !context->nativeScheduleExternalWritePending &&
+      !context->forceBitCount && !context->assignBitCount &&
+      !context->nativeScheduleDirtyRootsPresent &&
+      !context->vpiObservationDemand &&
+      !context->activeComputedObserverWaiterCount &&
+      !context->conditionalSignalSubscriptions &&
+      context->processStateWatches.empty() &&
+      !(context->observedWriters && context->observedWriters->clockHandoff) &&
+      !context->coverage && !context->powerNBAs &&
+      (!context->designReadyCohort || !context->designReadyCohort->valid) &&
+      context->scheduledPassSwitchEvents.empty() &&
+      !talos_rt_replaceable_events(context) &&
+      context->schedulerStatus == TALOS_RT_OK &&
+      !context->schedulerFinishRequested.load(std::memory_order_relaxed) &&
+      !context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed))
+      [[likely]]
+    return TALOS_RT_OK;
+
+  return finishReadGuardedActorSlowUnlocked(
+      context, sequence != context->nextSchedulerSequence);
 }
 
 extern "C" talos_rt_status talos_rt_v1_scheduler_queue_aot_checkpoint(
@@ -4520,6 +4678,7 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
       context->nativeScheduleEvalCutHandoff = false;
       if (context->nativeScopedWrite)
         context->nativeScopedWrite->aliasReprepare = false;
+      deriveGeneratedIngress(context);
       if (plan->state_bit_count != 0 &&
           (!reconcileNativeDirtyRootsToPlanesUnlocked(context, plan) ||
            !importNativeStatePlanesUnlocked(context, plan->state_value,
@@ -5580,9 +5739,14 @@ talos_rt_observe_writers_unlocked(talos_rt_context *context, uint64_t offset,
       disturbNativeScheduleUnlocked(context);
     else {
       bool clockHandoff = watchesPeriodicOutput(context);
-      if (clockHandoff && !observed.clockHandoff)
+      if (clockHandoff && !observed.clockHandoff) {
         context->postponedHooksDisarmed = true;
+        if (context->nativeScheduleRunning && plan &&
+            !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_SHARED_PERIODIC))
+          context->postponedSlotHooks |= kVPIWriterSlotHook;
+      }
       observed.clockHandoff = clockHandoff;
+      talos_rt_refresh_vpi_handoff_hook(context);
     }
     for (uint32_t slot : actors) {
       if (resolvedNet)
@@ -5685,6 +5849,7 @@ void talos_rt_unobserve_writers_unlocked(talos_rt_context *context,
     context->observedWriters.reset();
   } else if (context->nativeScopedWrite)
     observed.clockHandoff = watchesPeriodicOutput(context);
+  talos_rt_refresh_vpi_handoff_hook(context);
   context->nativeScheduleDirtyRootsPresent =
       !context->nativeScheduleTransientDirtyRoots.empty() ||
       !context->nativeSchedulePersistentDirtyRoots.empty();

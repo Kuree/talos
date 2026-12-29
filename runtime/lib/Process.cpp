@@ -1640,11 +1640,13 @@ static void rebuildDelayCalendar(talos_rt_context *context) {
 
 void indexScheduledProcessDelayUnlocked(talos_rt_context *context,
                                         const ScheduledProcess &process) {
+  ++context->processDelayEpoch;
   // AOT advances its own calendar and need not query the generic heap, so
   // lazy deletion on nextScheduledProcessDelayUnlocked alone is unbounded.
   // Rebuild amortized O(1) per insertion, retaining exactly the live calendar
   // needed if execution hands back to the generic scheduler.
   auto &heap = context->scheduledProcessDelayHeap;
+  ++context->processDelayEpoch;
   if (delayCalendarIsStale(context)) {
     rebuildDelayCalendar(context);
     return;
@@ -1692,6 +1694,7 @@ void talos_rt_index_design_task_unlocked(talos_rt_context *context,
     return;
   }
   auto &heap = context->scheduledProcessDelayHeap;
+  ++context->processDelayEpoch;
   if (delayCalendarIsStale(context)) {
     rebuildDelayCalendar(context);
     return;
@@ -3040,12 +3043,16 @@ talos_rt_v1_scheduler_priority_signal_flag(const talos_rt_context *context) {
 /// Whether the VPI Pre-NBA point (cbNBASynch callbacks and scheduled puts,
 /// talos_rt_vpi_dispatch_sync_callbacks_unlocked) is due and may run now: the
 /// test runScheduler makes before it selects a region.
-static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
+bool talos_rt_vpi_pre_nba_sync_due_unlocked(talos_rt_context *context) {
   return context->nextVPISyncCallback &&
          *context->nextVPISyncCallback <= context->schedulerTime &&
          !context->vpiTimeCallbackActive && !context->schedulerRunningFinals &&
          !context->schedulerDrainingReactive &&
          talos_rt_vpi_sync_due_unlocked(context, TALOS_RT_VPI_SYNC_PRE_NBA);
+}
+
+static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
+  return talos_rt_vpi_pre_nba_sync_due_unlocked(context);
 }
 
 /// Whether VPI work must run before a generated clock loop's next step. A
@@ -3061,6 +3068,7 @@ static bool vpiPreNBASyncDueUnlocked(talos_rt_context *context) {
 [[gnu::cold]] static uint32_t
 vpiHandoffPendingUnlocked(talos_rt_context *context) {
   return talos_rt_vpi_signals_pending() ||
+         (context->observedWriters && context->observedWriters->clockHandoff) ||
          (context->nextVPISyncCallback &&
           *context->nextVPISyncCallback <= context->schedulerTime &&
           !context->vpiTimeCallbackActive && !context->schedulerRunningFinals);

@@ -512,6 +512,7 @@ talos_rt_status runPreponedHooks(talos_rt_context *context,
 talos_rt_status
 enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
                                talos_rt_sampled_plane_copy copy = nullptr);
+bool talos_rt_vpi_pre_nba_sync_due_unlocked(talos_rt_context *context);
 talos_rt_status retireInvalidPowerNBAsUnlocked(talos_rt_context *context);
 bool powerNBAAllowedUnlocked(talos_rt_context *context, uint64_t sequence,
                              uint8_t half);

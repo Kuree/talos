@@ -3500,6 +3500,8 @@ struct talos_rt_context {
   // cohort object on every arbitration.
   bool designReadyCohortExactScan = false;
   uint64_t nativeScheduleForcedDesignTask = 0;
+  uint64_t processDelayEpoch = 0;
+  uint64_t nativePeriodicDelayEpoch = 0;
   uint64_t nativePeriodicRuntimeDeadline = UINT64_MAX;
   // The control record the prepared periodic loop reads. Valid while the loop
   // runs (preparePeriodicClock).
@@ -6502,14 +6504,24 @@ inline constexpr uint8_t kPreponedSnapshotSlotHook = 4;
 inline constexpr uint8_t kVPINextTimeSlotHook = 8;
 // No Preponed work: VPI asks a generated clock loop to look at its state
 // after each step (talos_rt_v1_scheduler_handoff_pending), which tests this
-// one bit. Set while a cbSignal callback is registered (kVPISignalSlotHook)
-// or while a VPI synchronization point (a synchronization callback or a
-// scheduled put) is due at the current time; VPI keeps it current
-// (refreshVPIHandoffHook).
+// one bit. Set while a cbSignal callback is registered (kVPISignalSlotHook),
+// while a periodic clock or alias is watched by a VPI value-change callback
+// (clockHandoff, IEEE 1800-2023 38.36.1), or while a VPI synchronization point
+// (a synchronization callback or a scheduled put) is due at the current time.
 inline constexpr uint8_t kVPIHandoffSlotHook = 16;
 // Waits on coverage wake as the next time step begins
 // (talos_rt_context::coverageStep).
 inline constexpr uint8_t kCoverageSlotHook = 64;
+
+inline void talos_rt_refresh_vpi_handoff_hook(talos_rt_context *context) {
+  if ((context->preponedSlotHooks & kVPISignalSlotHook) ||
+      (context->observedWriters && context->observedWriters->clockHandoff) ||
+      (context->nextVPISyncCallback &&
+       *context->nextVPISyncCallback <= context->schedulerTime))
+    context->preponedSlotHooks |= kVPIHandoffSlotHook;
+  else
+    context->preponedSlotHooks &= ~kVPIHandoffSlotHook;
+}
 // talos_rt_context::vpiNBACapture.
 inline constexpr uint8_t kVPINBACapturePending = 1;
 inline constexpr uint8_t kVPINBACaptureFirstCut = 2;
