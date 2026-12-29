@@ -3103,6 +3103,10 @@ bool DesignPreparation::freezeRandomizeContract(
     if (!width)
       return false;
     Operation *plan = call->cloneWithoutRegions();
+    // This scope randomization has no receiver. Its parent calls the
+    // receiver's hooks once around the entire solve (18.6.2).
+    sim::remove<sim::metadata::RandomPreHook>(plan);
+    sim::remove<sim::metadata::RandomPostHook>(plan);
     auto &body = plan->getRegion(0).emplaceBlock();
     SmallVector<Attribute> dimensions;
     // A retained object's own blocks refer to its field, state, and mode
