@@ -99,8 +99,8 @@ endmodule
 // CHECK-NEXT: evaluated 0
 // CHECK-NEXT: guard 8
 
-// WARN: warning: reading nonexistent associative array entry
-// WARN-NEXT: warning: reading nonexistent associative array entry
-// WARN-NEXT: warning: reading nonexistent associative array entry
-// WARN-NEXT: warning: reading nonexistent associative array entry
-// WARN-NEXT: warning: reading nonexistent associative array entry
+// WARN: warning: {{.*}}associative-missing-key-warning.sv:61: reading nonexistent associative array entry
+// WARN-NEXT: warning: {{.*}}associative-missing-key-warning.sv:64: reading nonexistent associative array entry
+// WARN-NEXT: warning: {{.*}}associative-missing-key-warning.sv:65: reading nonexistent associative array entry
+// WARN-NEXT: warning: {{.*}}associative-missing-key-warning.sv:32: reading nonexistent associative array entry
+// WARN-NEXT: warning: {{.*}}associative-missing-key-warning.sv:39: reading nonexistent associative array entry

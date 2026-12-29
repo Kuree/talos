@@ -265,7 +265,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::AssocCreateTyped,
                                  Entry::AssocCreateElementKeyed,
                                  Entry::ElementTypeAttachPattern,
-                                 Entry::AssocReadChecked,
+                                 Entry::AssocReadAt,
                                  Entry::AssocReadQuiet,
                                  Entry::AssocWriteChecked,
                                  Entry::ArrayUniqueKey,

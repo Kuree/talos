@@ -474,6 +474,12 @@ void talos_rt_report_signal_diagnostics_unlocked(talos_rt_context *context) {
 }
 
 talos_rt_context::~talos_rt_context() {
+  auto *page = warnedAssocReads.load(std::memory_order_relaxed);
+  while (page) {
+    auto *next = page->next;
+    delete page;
+    page = next;
+  }
   if (designDatabaseRegistered)
     talos_rt_unregister_design_database(execution);
   talos_rt_report_signal_diagnostics_unlocked(this);

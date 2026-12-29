@@ -6989,10 +6989,12 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       }
       container = *materialized;
       recordContainerSizeRead(container, location);
-      return sim::SimAssocReadOp::create(builder, location, *resultType,
-                                         container, *convertedKey,
-                                         /*quiet=*/readsSpeculatively)
-          .getResult();
+      auto read = sim::SimAssocReadOp::create(builder, location, *resultType,
+                                              container, *convertedKey,
+                                              /*quiet=*/readsSpeculatively);
+      if (auto site = sim::get<sim::metadata::AssocReadSite>(op))
+        sim::set<sim::metadata::AssocReadSite>(read, site);
+      return read.getResult();
     }
   }
 

@@ -255,6 +255,7 @@ private:
   llvm::SmallVector<Instruction> instructions;
   llvm::SmallVector<OperandMap> operandMaps;
   llvm::SmallVector<uint8_t> constants;
+  uint32_t nextSyntheticRead = UINT32_MAX;
   llvm::DenseMap<uint64_t, uint64_t> zeroConstants;
   llvm::SmallVector<IntrinsicSignature> intrinsicSignatures;
   llvm::DenseMap<std::pair<uint64_t, uint64_t>, uint32_t>

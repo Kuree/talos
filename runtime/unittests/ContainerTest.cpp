@@ -2431,6 +2431,33 @@ TEST_F(ManagedValueTest, QueueBoundsAreMaximumLegalIndices) {
   }
 }
 
+TEST_F(ManagedValueTest, MissingKeysWarnOncePerSourceRead) {
+  talos_rt_object_v1 *first = nullptr, *second = nullptr;
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &wordElement,
+                                     TALOS_RT_ASSOC_KEY_SIGNED, 16, &first),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 root{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &root, &first), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &wordElement,
+                                     TALOS_RT_ASSOC_KEY_SIGNED, 16, &second),
+            TALOS_RT_OK);
+  talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_SIGNED, 0, 16, {3}, {0}, 0};
+  testing::internal::CaptureStderr();
+  for (auto *array : {first, second})
+    for (uint32_t site : {1u, 65u, 4097u, 1u}) {
+      uint64_t value = UINT64_MAX;
+      EXPECT_EQ(talos_rt_v1_assoc_read_at(array, &key, &value, sizeof(value),
+                                          nullptr, 0, "map.sv:7:1", site),
+                TALOS_RT_OK);
+      EXPECT_EQ(value, 0u);
+    }
+  std::string warning =
+      "warning: map.sv:7: reading nonexistent associative array entry\n";
+  EXPECT_EQ(testing::internal::GetCapturedStderr(),
+            warning + warning + warning);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &root), TALOS_RT_OK);
+}
+
 TEST_F(ManagedValueTest,
        AssociativeArraysGrowDeleteCloneAndTraverseInKeyOrder) {
   talos_rt_object_v1 *array = nullptr;
@@ -2455,9 +2482,11 @@ TEST_F(ManagedValueTest,
   testing::internal::CaptureStderr();
   ASSERT_EQ(talos_rt_v1_assoc_read(array, &missing, &value, nullptr, &present),
             TALOS_RT_OK);
-  EXPECT_NE(testing::internal::GetCapturedStderr().find(
-                "warning: reading nonexistent associative array entry"),
-            std::string::npos);
+  ASSERT_EQ(talos_rt_v1_assoc_read(array, &missing, &value, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(
+      testing::internal::GetCapturedStderr(),
+      "warning: <unknown>:0: reading nonexistent associative array entry\n");
   EXPECT_EQ(present, 0u);
   EXPECT_EQ(value, 0u);
 

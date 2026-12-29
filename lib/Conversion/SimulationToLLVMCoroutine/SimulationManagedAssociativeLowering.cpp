@@ -3,6 +3,7 @@
 #include "SimulationToLLVMCoroutinePrivate.h"
 
 #include "SimulationLocalStorageLowering.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/Runtime.h"
 
@@ -352,8 +353,17 @@ public:
         storage.size() == 2
             ? storage[1]
             : Value(LLVM::ZeroOp::create(rewriter, op.getLoc(), pointer));
-    Value present =
-        entryAlloca(rewriter, op.getLoc(), rewriter.getI32Type(), 1, 4);
+    Value siteOrPresent;
+    if (op.getQuiet())
+      siteOrPresent =
+          entryAlloca(rewriter, op.getLoc(), rewriter.getI32Type(), 1, 4);
+    else {
+      auto name = native::get<native::StringGlobal>(op);
+      if (!name)
+        return op.emitOpError("has no prepared read location");
+      siteOrPresent = LLVM::AddressOfOp::create(rewriter, op.getLoc(), pointer,
+                                                name.getValue());
+    }
     Value planeSize =
         llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(),
                      (sim::getPackedWidth(op.getResult().getType())
@@ -368,18 +378,25 @@ public:
         storage.size() == 2
             ? planeSize
             : llvmConstant(rewriter, op.getLoc(), rewriter.getI64Type(), 0);
-    Value status =
-        LLVM::CallOp::create(
-            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   op.getQuiet()
-                                       ? NativeRuntimeEntry::AssocReadQuiet
-                                       : NativeRuntimeEntry::AssocReadChecked),
-            ValueRange{managedObjectPointer(rewriter, op.getLoc(),
-                                            adaptor.getArray().front()),
-                       key, storage.front(), planeSize, unknown, unknownSize,
-                       present})
-            .getResult();
+    Value object =
+        managedObjectPointer(rewriter, op.getLoc(), adaptor.getArray().front());
+    SmallVector<Value> args{object,  key,         storage.front(), planeSize,
+                            unknown, unknownSize, siteOrPresent};
+    if (!op.getQuiet()) {
+      auto site = sim::get<sim::metadata::AssocReadSite>(op);
+      if (!site)
+        return op.emitOpError("has no prepared read number");
+      args.push_back(llvmConstant(rewriter, op.getLoc(), rewriter.getI32Type(),
+                                  site.getValue().getZExtValue()));
+    }
+    Value status = LLVM::CallOp::create(
+                       rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
+                       getNativeRuntimeCallee(
+                           rewriter.getContext(),
+                           op.getQuiet() ? NativeRuntimeEntry::AssocReadQuiet
+                                         : NativeRuntimeEntry::AssocReadAt),
+                       args)
+                       .getResult();
     auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
     (void)lane;
     reportManagedStatus(rewriter, op.getLoc(), context, status);

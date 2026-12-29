@@ -35,7 +35,8 @@ inline bool isKnownBoundary(llvm::StringRef name) {
 inline bool isKnownOperation(llvm::StringRef name) {
   if (auto field = schedule::symbolizeField(name))
     return !schedule::metadata::pinsOperationBoundary(*field);
-  return isKnownBoundary(name) || name == Bindings::getNameStr() ||
+  return isKnownBoundary(name) || name == AssocReadSite::getNameStr() ||
+         name == Bindings::getNameStr() ||
          name == DelayScale::getNameStr() ||
          name == DelayQuantum::getNameStr() ||
          name == HierarchicalName::getNameStr() ||

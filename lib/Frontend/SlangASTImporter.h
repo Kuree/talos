@@ -1119,6 +1119,7 @@ private:
   llvm::DenseMap<const slang::ast::Type *, int64_t> matchingTypeIdentities;
   llvm::DenseMap<const slang::ast::EnumType *, int64_t> enumTypeIdentities;
   llvm::SmallVector<const slang::ast::Type *, 4> matchingTypeRepresentatives;
+  llvm::DenseMap<std::pair<uint32_t, size_t>, uint32_t> assocReadSites;
   int64_t nextNodeId = 0;
   uint64_t nextAnonymousSymbolId = 0;
   uint64_t nextShadowedSymbolId = 0;

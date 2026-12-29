@@ -22,6 +22,7 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationStorageAnalysis.h"
 #include "talos/Analysis/StateDomainAnalysis.h"
+#include "talos/Conversion/AssocReadSite.h"
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Conversion/SimulationToRuntime.h"
 #include "talos/Conversion/SimulationToStandard.h"
@@ -1107,6 +1108,9 @@ LogicalResult lowerPackedSimulationOperations(
   // or scan prefix. Assign their names once in deterministic IR order. The
   // old patterns searched suffixes from zero for every operation, turning a
   // large library's literal inventory into quadratic symbol-table traffic.
+  llvm::StringMap<StringAttr> assocReadSites;
+  uint64_t assocReadOrdinal = 0;
+  uint32_t nextSyntheticRead = UINT32_MAX;
   uint64_t stringOrdinal = 0;
   uint64_t sdfTableOrdinal = 0;
   uint64_t scanPrefixOrdinal = 0;
@@ -1399,6 +1403,19 @@ LogicalResult lowerPackedSimulationOperations(
           return reserve(getArrayUniqueKeyPlanGlobalName(descriptor->typeID),
                          encodeUnsignedPlan(*plan));
       }
+    }
+    if (auto read = dyn_cast<sim::SimAssocReadOp>(operation);
+        read && !read.getQuiet()) {
+      if (!sim::has<sim::metadata::AssocReadSite>(read))
+        sim::set<sim::metadata::AssocReadSite>(
+            read, Builder(context).getI32IntegerAttr(nextSyntheticRead--));
+      std::string site = getAssocReadSite(read.getLoc());
+      auto [entry, inserted] = assocReadSites.try_emplace(site);
+      if (inserted)
+        entry->second =
+            allocateGlobalName("__talos_assoc_read.", assocReadOrdinal);
+      native::set<native::StringGlobal>(operation, entry->second);
+      return reserve(entry->second.getValue(), site);
     }
     if (auto create = dyn_cast<sim::SimAssocCreateOp>(operation)) {
       if (failed(reserveTrace(create.getLoc(), "__talos_element_trace_",

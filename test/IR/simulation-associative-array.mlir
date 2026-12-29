@@ -288,7 +288,7 @@ module attributes {
 // CHECK: simulation.assoc.delete {{.*}} !simulation.logic<32>) -> ()
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_create_typed
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_write_checked
-// NATIVE-DAG: llvm.call @talos_rt_v1_assoc_read_checked
+// NATIVE-DAG: llvm.call @talos_rt_v1_assoc_read_at
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_read_quiet
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_exists
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_has_default

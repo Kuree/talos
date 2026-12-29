@@ -471,8 +471,8 @@ TALOS_NATIVE_RUNTIME(AssocNext, talos_rt_v1_assoc_next,
                      SIG(I32, Ptr, Ptr, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(AssocPrev, talos_rt_v1_assoc_prev,
                      SIG(I32, Ptr, Ptr, Ptr, Ptr), None)
-TALOS_NATIVE_RUNTIME(AssocReadChecked, talos_rt_v1_assoc_read_checked,
-                     SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64, Ptr), None)
+TALOS_NATIVE_RUNTIME(AssocReadAt, talos_rt_v1_assoc_read_at,
+                     SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64, Ptr, I32), None)
 TALOS_NATIVE_RUNTIME(AssocReadQuiet, talos_rt_v1_assoc_read_quiet,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(AssocSetDefaultChecked,

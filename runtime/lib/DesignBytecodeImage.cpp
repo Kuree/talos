@@ -1603,9 +1603,17 @@ bool validIntrinsic(const Image &image, const Function &function,
            twoStateBits(input(8), 64);
   }
   case TALOS_RT_INTRINSIC_V1_ASSOC_READ:
-    return signature.flags <= 1 && site.inputCount == 2 &&
-           site.outputCount == 1 && managed(input(0)) && assocKey(input(1)) &&
-           managedValue(output(0));
+    if (signature.flags >= 2) {
+      uint64_t offset = signature.flags - 2;
+      if (offset < image.constantSize && !image.data[image.constants + offset])
+        offset += 5; // Marker and little-endian source number.
+      if (offset >= image.constantSize ||
+          !std::memchr(image.data + image.constants + offset, 0,
+                       image.constantSize - offset))
+        return false;
+    }
+    return site.inputCount == 2 && site.outputCount == 1 && managed(input(0)) &&
+           assocKey(input(1)) && managedValue(output(0));
   case TALOS_RT_INTRINSIC_V1_ASSOC_WRITE:
     return signature.flags == 0 && site.inputCount == 3 &&
            site.outputCount == 0 && managed(input(0)) && assocKey(input(1)) &&

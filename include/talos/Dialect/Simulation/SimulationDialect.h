@@ -17,6 +17,7 @@
 /// `sim::get`, `set`, `has`, `mark`, `remove` and `named`.
 namespace talos::sim::metadata {
 
+using AssocReadSite = TalosSimulationDialect::AssocReadSiteAttrHelper;
 using IntegerRange = TalosSimulationDialect::IntegerRangeAttrHelper;
 using ResultRanges = TalosSimulationDialect::ResultRangesAttrHelper;
 using ResultExprs = TalosSimulationDialect::ResultExprsAttrHelper;

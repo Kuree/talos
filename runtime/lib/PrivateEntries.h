@@ -34,6 +34,15 @@ talos_rt_status talos_rt_v1_random_source_enter(talos_rt_context *context,
 talos_rt_status talos_rt_v1_random_source_leave(talos_rt_context *context,
                                                  uint64_t activation);
 
+// A read has a number for warning once and a location for display (7.8.6).
+// A quiet read still uses talos_rt_v1_assoc_read_quiet.
+talos_rt_status talos_rt_v1_assoc_read_at(talos_rt_object_v1 *array,
+                                          const talos_rt_assoc_key_v1 *key,
+                                          void *out_value, uint64_t value_size,
+                                          void *out_unknown,
+                                          uint64_t unknown_size,
+                                          const char *location, uint32_t site);
+
 talos_rt_status talos_rt_v1_array_unique_key(
     talos_rt_gc_lane_v1 *lane, const uint8_t *value, const uint8_t *unknown,
     uint64_t value_size, const uint8_t *plan, uint64_t plan_size,

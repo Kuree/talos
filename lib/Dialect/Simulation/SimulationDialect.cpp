@@ -742,6 +742,7 @@ struct TalosSimulationInlinerInterface final : public DialectInlinerInterface {
 /// Payload checks of the declared simulation attributes.
 static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
   return discardable::declarations<
+      metadata::AssocReadSite,
       metadata::IntegerRange, metadata::ResultRanges, metadata::ResultExprs,
       metadata::KnownLogicResult, metadata::GCPolled,
       metadata::SnapshotPublications, metadata::TransitionObservable,

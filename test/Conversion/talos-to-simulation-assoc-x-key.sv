@@ -16,7 +16,7 @@ module top(input logic [3:0] nibble, input logic [63:0] wide,
 
   // CHECK-LABEL: simulation.func private @unit_0(
   // CHECK: %[[KEY:.+]] = simulation.logic.resize %{{.+}} : !simulation.logic<4> -> !simulation.logic<32>
-  // CHECK: simulation.assoc.read %{{.+}}, %[[KEY]] : (!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>) -> i32
+  // CHECK: simulation.assoc.read %{{.+}}, %[[KEY]] {simulation.assoc_read_site = {{[0-9]+}} : i32} : (!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>) -> i32
   initial result = by_int[nibble];
 
   // CHECK-LABEL: simulation.func private @unit_1(
@@ -36,7 +36,7 @@ module top(input logic [3:0] nibble, input logic [63:0] wide,
   // CHECK-LABEL: simulation.func private @unit_4(
   // CHECK: %[[KNOWN:.+]] = simulation.logic.compare case_eq %{{.+}}, %{{.+}} : (!simulation.logic<64>, !simulation.logic<64>) -> i1
   // CHECK: %[[WIDE_KEY:.+]] = arith.select %[[KNOWN]], %{{.+}}, %{{.+}} : !simulation.logic<32>
-  // CHECK: simulation.assoc.read %{{.+}}, %[[WIDE_KEY]] : (!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>) -> i32
+  // CHECK: simulation.assoc.read %{{.+}}, %[[WIDE_KEY]] {simulation.assoc_read_site = {{[0-9]+}} : i32} : (!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>) -> i32
   initial result = by_int[wide];
 
   // CHECK-LABEL: simulation.func private @unit_5(
@@ -47,7 +47,7 @@ module top(input logic [3:0] nibble, input logic [63:0] wide,
   // A two-state index needs no check.
   // CHECK-LABEL: simulation.func private @unit_6(
   // CHECK-NOT: simulation.logic
-  // CHECK: simulation.assoc.read %{{.+}}, %{{.+}} : (!simulation.assoc_array<i32, i32, true, false>, i32) -> i32
+  // CHECK: simulation.assoc.read %{{.+}}, %{{.+}} {simulation.assoc_read_site = {{[0-9]+}} : i32} : (!simulation.assoc_array<i32, i32, true, false>, i32) -> i32
   initial result = by_int[known];
 
   final $display("%p %p %p %0d %0d", by_int, by_bits, by_logic, result, present);

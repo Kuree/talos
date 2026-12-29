@@ -3716,6 +3716,19 @@ void SlangASTImporter::importNode(const Node &node,
   SET_OP_ATTR(NodeId, builder.getI64IntegerAttr(id));
 
   slang::SourceRange range = getSourceRange(node);
+  if constexpr (std::same_as<BareNode, slang::ast::ElementSelectExpression>) {
+    if (node.value().type->isAssociativeArray()) {
+      // Each subscript ends at its own ']'. Slang gives each expansion
+      // a separate buffer and reuses it when elaborating another instance
+      // or specialization. The displayed location can be the same for
+      // several of these reads (7.8.6).
+      auto end = range.end();
+      auto key = std::make_pair(end.buffer().getId(), end.offset());
+      auto site = assocReadSites.try_emplace(key, assocReadSites.size() + 1);
+      attrs.append(sim::named<sim::metadata::AssocReadSite>(
+          builder.getI32IntegerAttr(site.first->second)));
+    }
+  }
   if constexpr (std::same_as<BareNode, slang::ast::SequenceConcatExpr>) {
     if (!range.start().valid() && lexicalAssertionTiming) {
       auto found = lexicalAssertionTiming->delays.find(&node);

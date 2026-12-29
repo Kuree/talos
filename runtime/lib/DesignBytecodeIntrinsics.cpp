@@ -1494,14 +1494,31 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       return TALOS_RT_INVALID_BYTECODE;
     Layout output = layoutAt(image, frame.function, outputRegister(0));
     std::memset(frame.data + output.offset, 0, output.size);
-    uint32_t present = 0;
-    // The flag tells that the source does not read the entry.
-    auto *read = signature.flags != 0 ? talos_rt_v1_assoc_read_quiet
-                                      : talos_rt_v1_assoc_read_checked;
+    auto read = [&](void *value, uint64_t size, void *unknown) {
+      uint64_t unknownSize = unknown ? size : 0;
+      if (signature.flags == 1) {
+        uint32_t present;
+        return talos_rt_v1_assoc_read_quiet(array, &key, value, size, unknown,
+                                            unknownSize, &present);
+      }
+      // Older images interned the location alone. Its constant offset
+      // identifies the site when no source number precedes the string.
+      uint32_t site = signature.flags;
+      const char *location = "<unknown>:0:0";
+      if (signature.flags >= 2) {
+        auto *record = image.data + image.constants + (signature.flags - 2);
+        if (!record[0]) {
+          site = read32(record + 1);
+          record += 5;
+        }
+        location = reinterpret_cast<const char *>(record);
+      }
+      return talos_rt_v1_assoc_read_at(array, &key, value, size, unknown,
+                                       unknownSize, location, site);
+    };
     if (output.kind == TALOS_RT_DBREG_HANDLE) {
       uint64_t event = UINT64_MAX;
-      talos_rt_status status =
-          read(array, &key, &event, sizeof(event), nullptr, 0, &present);
+      talos_rt_status status = read(&event, sizeof(event), nullptr);
       if (status != TALOS_RT_OK)
         return status;
       uint32_t kind = TALOS_RT_DESCRIPTOR_EVENT;
@@ -1521,8 +1538,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     void *unknown = output.kind == TALOS_RT_DBREG_LOGIC
                         ? frame.data + output.offset + planeSize
                         : nullptr;
-    return read(array, &key, frame.data + output.offset, planeSize, unknown,
-                unknown ? planeSize : 0, &present);
+    return read(frame.data + output.offset, planeSize, unknown);
   }
   case TALOS_RT_INTRINSIC_V1_ASSOC_WRITE: {
     talos_rt_object_v1 *array = readManaged(inputRegister(0));

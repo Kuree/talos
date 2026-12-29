@@ -48,6 +48,9 @@ def TalosSimulationDialect : Dialect {
   let hasOperationAttrVerify = 1;
   let hasRegionArgAttrVerify = 1;
   let discardableAttrs = (ins
+    // The source subscript of an associative array read, shared by all
+    // elaborated copies of that subscript (7.8.6).
+    "::mlir::IntegerAttr":$assoc_read_site,
     // Integer range certificates: per function argument, per call or
     // function result (a `#simulation.integer_range` or unit), and symbolic
     // return summaries (a `#simulation.integer_expression` or unit).

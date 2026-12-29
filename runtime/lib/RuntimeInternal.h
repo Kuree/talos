@@ -4528,6 +4528,15 @@ struct talos_rt_context {
   uint32_t quietRefusals = 0;
   uint32_t quietEdgesToSkip = 0;
   bool checkQuietEdges = false;
+  // Reads of different arrays can reach the same site concurrently (7.8.6).
+  // Publish pages on demand and keep them until the simulation ends.
+  struct AssocReadPage {
+    static constexpr uint32_t size = 4096;
+    uint32_t index;
+    std::array<std::atomic<uint64_t>, size / 64> words{};
+    AssocReadPage *next;
+  };
+  std::atomic<AssocReadPage *> warnedAssocReads{nullptr};
 };
 
 /// Whether the runtime holds the activation running now: a process
