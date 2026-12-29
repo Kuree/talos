@@ -1196,20 +1196,7 @@ LogicalResult RandomizeLowering::planNestedObjects() {
                                              element.concreteType, object);
       concreteType = cast<sim::ClassHandleType>(element.concreteType);
     }
-    sim::SimClassDeclOp nestedDeclaration =
-        unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-            function, concreteType.getClassName());
-    while (nestedDeclaration &&
-           !sim::has<sim::metadata::ConstraintModeField>(nestedDeclaration)) {
-      if (!nestedDeclaration.getBaseAttr())
-        break;
-      nestedDeclaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
-          function, nestedDeclaration.getBaseAttr());
-    }
-    auto nestedModeField =
-        nestedDeclaration
-            ? sim::get<sim::metadata::ConstraintModeField>(nestedDeclaration)
-            : FlatSymbolRefAttr{};
+    auto nestedModeField = classConstraintModeField(concreteType);
     if (!nestedModeField) {
       emitError(location) << "nested rand object has no constraint_mode field";
       return failure();
@@ -1387,6 +1374,19 @@ RandomizeLowering::classModeField(sim::ClassHandleType handle) {
                      : FlatSymbolRefAttr{};
 }
 
+FlatSymbolRefAttr
+RandomizeLowering::classConstraintModeField(sim::ClassHandleType handle) {
+  auto declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+      function, handle.getClassName());
+  while (declaration &&
+         !sim::has<sim::metadata::ConstraintModeField>(declaration) &&
+         declaration.getBaseAttr())
+    declaration = unit.lookupNearestSymbolFrom<sim::SimClassDeclOp>(
+        function, declaration.getBaseAttr());
+  return declaration ? sim::get<sim::metadata::ConstraintModeField>(declaration)
+                     : FlatSymbolRefAttr{};
+}
+
 LogicalResult
 RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
                                  Value solvedSize) {
@@ -1408,10 +1408,19 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
   unsigned modeIndex = classElement ? classElement.getContainerModeIndex()
                                     : target.getModeIndex();
   FlatSymbolRefAttr elementModeField;
+  FlatSymbolRefAttr blockModeField;
   if (classElement) {
     elementModeField = classModeField(cast<sim::ClassHandleType>(handleType));
     if (!elementModeField)
       return emitError(location) << "class element has no rand_mode field";
+    if (!classElement.getHasDefinition() &&
+        sim::get<sim::metadata::RandomConstraintCount>(plan).getInt()) {
+      blockModeField =
+          classConstraintModeField(cast<sim::ClassHandleType>(handleType));
+      if (!blockModeField)
+        return emitError(location)
+               << "class element has no constraint_mode field";
+    }
   }
   Type fieldRef = sim::ManagedRefType::get(function.getContext(), containerType,
                                            objectType.getClassName());
@@ -1436,15 +1445,25 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
     resized = arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                     count, previousSize);
   } else if (classElement) {
-    Type inventory = sim::AssocArrayType::get(function.getContext(), i64,
-                                              elementType, false, false);
-    Value empty = createDefaultValue(builder, location, inventory);
-    if (!empty)
-      return failure();
-    auto allocated = unit.ensureAssocArray(empty, location);
-    if (failed(allocated))
-      return failure();
-    staged = *allocated;
+    // Aliases across containers consume one draw and publish one value,
+    // just like repeated indices of the same container (18.4, 18.5.8).
+    for (const auto &previous : elementWritebacks)
+      if (previous.classElement && previous.classElement.getElementField() ==
+                                       classElement.getElementField()) {
+        staged = previous.staged;
+        break;
+      }
+    if (!staged) {
+      Type inventory = sim::AssocArrayType::get(function.getContext(), i64,
+                                                elementType, false, false);
+      Value empty = createDefaultValue(builder, location, inventory);
+      if (!empty)
+        return failure();
+      auto allocated = unit.ensureAssocArray(empty, location);
+      if (failed(allocated))
+        return failure();
+      staged = *allocated;
+    }
   } else {
     staged = unit.cloneSequentialValue(original, location);
   }
@@ -1472,10 +1491,18 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
           source, count, [&](Value index) -> LogicalResult {
             Value key = index;
             Value elementMode = rowMode;
+            Value blockMode = relevantConstraintMode;
+            Value rowReceiver = receiver;
             Value old;
             Value existed;
             Block *next = classElement ? unit.addBlock() : nullptr;
             if (classElement) {
+              if (!classElement.getHasDefinition() && !checkerOnly) {
+                Block *active = unit.addBlock();
+                cf::CondBranchOp::create(builder, location, enabled, active,
+                                         ValueRange{}, next, ValueRange{});
+                unit.setCurrent(active);
+              }
               Value object = readRuntimeElement(handleType, original, index);
               Value null = sim::SimManagedIsNullOp::create(
                   builder, location, builder.getI1Type(), object);
@@ -1496,6 +1523,12 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
               }
               Value slot = elementFieldReference(
                   object, elementType, classElement.getElementField());
+              if (blockModeField) {
+                rowReceiver = object;
+                auto modeRef =
+                    elementFieldReference(object, i64, blockModeField);
+                blockMode = unit.loadRandomizationMode(modeRef, location);
+              }
               old = sim::SimManagedLoadOp::create(builder, location,
                                                   elementType, slot);
               Value childModeRef =
@@ -1515,8 +1548,7 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
               old = readRuntimeElement(elementType, source, index);
             }
             RandomElementBindings bindings{destination, stateReference,
-                                           increment, elementMode,
-                                           relevantConstraintMode};
+                                           increment, elementMode, blockMode};
             sim::SimRefStoreOp::create(builder, location, old, destination);
             SmallVector<std::pair<StringRef, Value>> saved;
             llvm::scope_exit restore([&] {
@@ -1550,7 +1582,7 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
             Value savedThis = thisObject;
             auto restoreReceiver =
                 llvm::scope_exit([&] { thisObject = savedThis; });
-            thisObject = receiver;
+            thisObject = rowReceiver;
             FailureOr<Value> result = unit.lowerRandomize(plan, {}, &bindings);
             FailureOr<Value> valid = succeeded(result)
                                          ? unit.truthValue(*result, location)

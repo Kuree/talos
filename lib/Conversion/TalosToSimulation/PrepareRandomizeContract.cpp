@@ -1156,8 +1156,6 @@ bool DesignPreparation::freezeRandomizeContract(
     std::optional<ClassElementSource> result;
     for (auto owner : lineage)
       for (Operation *member : getChildren(owner)) {
-        if (isa<semantic::SVConstraintBlockSymbolOp>(member))
-          return std::nullopt;
         if (auto method = getClassMethod(member);
             method && method.getIsPrePostRandomize().value_or(false) &&
             !method.getIsBuiltin().value_or(false))
@@ -2399,17 +2397,19 @@ bool DesignPreparation::freezeRandomizeContract(
   // bodies, which assign soft priorities, by a post-order walk of the
   // contained-object handle paths, then the container's own blocks. Plans
   // are collected with sibling handles in declaration order.
-  SmallVector<std::pair<unsigned, semantic::SVConstraintBlockSymbolOp>>
-      executableBlocks;
-  auto appendObjectBlocks = [&](auto &&groupIndices) {
+  using BlockList =
+      SmallVector<std::pair<unsigned, semantic::SVConstraintBlockSymbolOp>>;
+  BlockList executableBlocks;
+  auto appendObjectBlocks = [&](BlockList &blocks,
+                                ArrayRef<EffectiveConstraintGroup> groups,
+                                auto &&groupIndices) {
     // A block that overrides another one keeps its mode bit, but is declared
     // later.
-    size_t first = executableBlocks.size();
+    size_t first = blocks.size();
     for (unsigned groupIndex : groupIndices)
-      for (semantic::SVConstraintBlockSymbolOp block :
-           constraintGroups[groupIndex])
-        executableBlocks.push_back({groupIndex, block});
-    llvm::stable_sort(MutableArrayRef(executableBlocks).drop_front(first),
+      for (semantic::SVConstraintBlockSymbolOp block : groups[groupIndex])
+        blocks.push_back({groupIndex, block});
+    llvm::stable_sort(MutableArrayRef(blocks).drop_front(first),
                       [&](const auto &left, const auto &right) {
                         return constraintDeclarationOrder.lookup(left.second) <
                                constraintDeclarationOrder.lookup(right.second);
@@ -2451,9 +2451,11 @@ bool DesignPreparation::freezeRandomizeContract(
       }
       for (unsigned planIndex : nodes[node].plans)
         appendObjectBlocks(
+            executableBlocks, constraintGroups,
             nestedObjectPlans[planIndex].globalConstraintIndices);
     }
-    appendObjectBlocks(llvm::seq(0u, containerGroupCount));
+    appendObjectBlocks(executableBlocks, constraintGroups,
+                       llvm::seq(0u, containerGroupCount));
   }
   if (constraintGroups.size() > 64) {
     emitError(getSemanticLocation(call))
@@ -2933,11 +2935,18 @@ bool DesignPreparation::freezeRandomizeContract(
                              .Default(Type{})
                        : Type{};
     auto classElement = container->classElement;
+    SmallVector<EffectiveConstraintGroup> elementGroups;
     if (classElement) {
-      // These entries form independent object solves. Another rand object
-      // path could alias one of the entries and requires a joint plan.
+      // Containers share the staged value for each object identity (18.4,
+      // 18.5.8). A separate object path or an index-dependent definition
+      // across containers would require a joint plan.
       if (!nestedObjectPlans.empty() ||
-          classContainersByElementType.lookup(container->elementType) > 1)
+          (!references.empty() &&
+           classContainersByElementType.lookup(container->elementType) > 1))
+        return false;
+      collectEffectiveConstraints(classElement->lineage, elementGroups);
+      if (elementGroups.size() > 64 ||
+          (!elementGroups.empty() && !references.empty()))
         return false;
       element = classElement->source.getSemanticType().value_or(Type{});
     }
@@ -3081,6 +3090,68 @@ bool DesignPreparation::freezeRandomizeContract(
     Operation *plan = call->cloneWithoutRegions();
     auto &body = plan->getRegion(0).emplaceBlock();
     SmallVector<Attribute> dimensions;
+    // A retained object's own blocks refer to its field, state, and mode
+    // bits. Keep their declarations intact for other randomize calls.
+    if (!elementGroups.empty()) {
+      auto storages = collectStaticConstraintStorages(elementGroups, location);
+      if (failed(storages)) {
+        plan->destroy();
+        return false;
+      }
+      sim::set<sim::metadata::ConstraintModeStaticStorages>(
+          plan, builder.getDenseI64ArrayAttr(*storages));
+      auto bind = [&](Operation *node) -> WalkResult {
+        if (isa<semantic::SVConstraintListOp,
+                semantic::SVExpressionConstraintOp,
+                semantic::SVImplicationConstraintOp,
+                semantic::SVConditionalConstraintOp>(node))
+          return WalkResult::advance();
+        if (!isSupportedRandomConstraintExpression(node))
+          return WalkResult::interrupt();
+        Operation *symbol = lookupSymbol(node);
+        auto field =
+            dyn_cast_or_null<semantic::SVClassPropertySymbolOp>(symbol);
+        if (field) {
+          // A member of a different object could alias another row.
+          if (isa<semantic::SVMemberAccessExpressionOp>(node)) {
+            auto base = getChildren(node);
+            auto owner = base.size() == 1
+                             ? dyn_cast_or_null<semantic::SVVariableSymbolOp>(
+                                   lookupSymbol(base.front()))
+                             : semantic::SVVariableSymbolOp{};
+            if (!owner || owner.getName().value_or("") != "this")
+              return WalkResult::interrupt();
+          } else if (!isa<semantic::SVNamedValueExpressionOp>(node))
+            return WalkResult::interrupt();
+          if (field == classElement->source)
+            sim::set<sim::metadata::RandomVariable>(
+                node, builder.getI32IntegerAttr(0));
+          else if (auto name = classFieldSymbols.lookup(field))
+            sim::set<sim::metadata::ClassField>(node, name);
+        } else if (isa_and_nonnull<semantic::SVParameterSymbolOp,
+                                   semantic::SVEnumValueSymbolOp,
+                                   semantic::SVSpecparamSymbolOp>(symbol))
+          copyConstantSymbolValue(node, symbol);
+        return WalkResult::advance();
+      };
+      BlockList blocks;
+      appendObjectBlocks(blocks, elementGroups,
+                         llvm::seq<unsigned>(0, elementGroups.size()));
+      for (auto [index, block] : blocks)
+        for (Operation *child : getChildren(block)) {
+          if (!isa<semantic::SVConstraintListOp>(child))
+            continue;
+          Operation *root = child->clone();
+          body.push_back(root);
+          sim::set<sim::metadata::RandomConstraintBlock>(
+              root, builder.getI32IntegerAttr(index));
+          if (failed(resolveConstraintQueries(root, builder)) ||
+              root->walk(bind).wasInterrupted()) {
+            plan->destroy();
+            return false;
+          }
+        }
+    }
     for (const ElementConstraint &constraint : constraints) {
       Operation *root = constraint.loop->getParentOp();
       Operation *rowRoot = root->cloneWithoutRegions();
@@ -3129,8 +3200,7 @@ bool DesignPreparation::freezeRandomizeContract(
     plan->setAttr("argument_count", builder.getI64IntegerAttr(0));
     plan->setAttr("defaulted_arguments", builder.getDenseI64ArrayAttr({}));
     plan->setAttr("has_this_class", builder.getBoolAttr(false));
-    plan->setAttr("has_inline_constraints",
-                  builder.getBoolAttr(!constraints.empty()));
+    plan->setAttr("has_inline_constraints", builder.getBoolAttr(!body.empty()));
     sim::mark<sim::metadata::Randomize>(plan);
     sim::mark<sim::metadata::RandomizeScope>(plan);
     if (classElement)
@@ -3166,7 +3236,9 @@ bool DesignPreparation::freezeRandomizeContract(
     sim::set<sim::metadata::RandomTotalWidth>(
         plan, builder.getI64IntegerAttr(*width));
     sim::set<sim::metadata::RandomConstraintCount>(
-        plan, builder.getI32IntegerAttr(constraintGroups.size()));
+        plan, builder.getI32IntegerAttr(classElement && !hasDefinition
+                                            ? elementGroups.size()
+                                            : constraintGroups.size()));
     call->getRegion(0).front().push_back(plan);
     containerProperties.erase(container);
     return true;

@@ -293,6 +293,7 @@ private:
                                     mlir::FlatSymbolRefAttr field);
   /// The field with the rand_mode() bits of the variables of a class.
   mlir::FlatSymbolRefAttr classModeField(sim::ClassHandleType handle);
+  mlir::FlatSymbolRefAttr classConstraintModeField(sim::ClassHandleType handle);
   mlir::LogicalResult stageElements(semantic::SVCallExpressionOp plan,
                                     mlir::Value solvedSize);
 
