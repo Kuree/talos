@@ -49,7 +49,8 @@ bool managedOperationMayCollect(Operation *operation, bool polled) {
 } // namespace
 
 LogicalResult instrumentManagedRoots(sim::SimFuncOp function,
-                                     const Liveness &liveness, bool polled) {
+                                     function_ref<Liveness &()> getLiveness,
+                                     bool polled) {
   if (function.isExternal())
     return success();
   MLIRContext *context = function.getContext();
@@ -96,6 +97,9 @@ LogicalResult instrumentManagedRoots(sim::SimFuncOp function,
   }
   if (handles.empty() || collectionPoints.empty())
     return success();
+  // The live sets of every block are large; only a function with managed values
+  // needs them.
+  const Liveness &liveness = getLiveness();
   DenseMap<Operation *, Liveness::ValueSetT> liveAtCollectionPoints;
   for (Operation *point : collectionPoints) {
     const LivenessBlockInfo *blockInfo =
@@ -294,8 +298,9 @@ public:
   void runOnOperation() override {
     if (getOperation().isExternal())
       return;
-    if (failed(detail::instrumentManagedRoots(getOperation(),
-                                              getAnalysis<Liveness>(), polled)))
+    if (failed(detail::instrumentManagedRoots(
+            getOperation(),
+            [&]() -> Liveness & { return getAnalysis<Liveness>(); }, polled)))
       signalPassFailure();
   }
 };

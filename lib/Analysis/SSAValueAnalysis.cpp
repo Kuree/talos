@@ -373,9 +373,25 @@ ConstantTimeAnalysis::ConstantTimeAnalysis(sim::SimFuncOp function) {
           record(value);
   });
 }
-const DenseSet<Block *> &ValueLiveness::getLiveInBlocks(Value value) {
+unsigned ValueLiveness::getNumber(Block *block) {
+  if (auto found = numbers.find(block); found != numbers.end())
+    return found->second;
+  for (Block &each : *block->getParent()) {
+    numbers.try_emplace(&each, blocks.size());
+    blocks.push_back(&each);
+  }
+  visited.resize(blocks.size());
+  return numbers.lookup(block);
+}
+SmallVector<Block *> ValueLiveness::getLiveInBlocks(Value value) {
+  SmallVector<Block *> live;
+  for (auto [first, last] : getLiveIn(value))
+    live.append(blocks.begin() + first, blocks.begin() + last);
+  return live;
+}
+const ValueLiveness::Spans &ValueLiveness::getLiveIn(Value value) {
   auto [found, inserted] = liveIns.try_emplace(value);
-  DenseSet<Block *> &live = found->second;
+  Spans &live = found->second;
   if (inserted) {
     // A block defines the value when it contains its definition, possibly
     // nested. Every other block containing a use has the value live in, and
@@ -396,11 +412,22 @@ const DenseSet<Block *> &ValueLiveness::getLiveInBlocks(Value value) {
            ancestor && !defining.contains(ancestor);
            ancestor = parentBlock(ancestor))
         worklist.push_back(ancestor);
+    SmallVector<unsigned> reached;
     while (!worklist.empty()) {
       Block *current = worklist.pop_back_val();
-      if (defining.contains(current) || !live.insert(current).second)
+      unsigned number = getNumber(current);
+      if (visited.test(number) || defining.contains(current))
         continue;
+      visited.set(number);
+      reached.push_back(number);
       llvm::append_range(worklist, current->getPredecessors());
+    }
+    llvm::sort(reached);
+    for (unsigned number : reached) {
+      visited.reset(number);
+      if (live.empty() || live.back().second != number)
+        live.push_back({number, number});
+      ++live.back().second;
     }
   }
   return live;

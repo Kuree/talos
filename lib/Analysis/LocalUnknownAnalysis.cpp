@@ -583,28 +583,13 @@ bool isSlotRoot(unsigned root) { return root & slotRootBit; }
 Range rangeOf(unsigned root, uint64_t low, uint64_t high) {
   return {root, low, high - low};
 }
-/// Whether one of the sorted `lanes` holds all of [low, high).
-bool coversLane(ArrayRef<Range> lanes, uint64_t low, uint64_t high) {
-  auto it = llvm::partition_point(
-      lanes, [&](const Range &lane) { return lane.low + lane.width <= low; });
-  return it != lanes.end() && it->low <= low && high <= it->low + it->width;
-}
-/// Whether one of the sorted `lanes` overlaps [low, high).
-bool overlapsLane(ArrayRef<Range> lanes, uint64_t low, uint64_t high) {
-  auto it = llvm::partition_point(
-      lanes, [&](const Range &lane) { return lane.low + lane.width <= low; });
-  return it != lanes.end() && it->low < high;
-}
-/// The bits of [low, high) inside the sorted `lanes`.
-APInt laneBits(ArrayRef<Range> lanes, uint64_t low, uint64_t high) {
+/// The bits of [low, high) of `root` in `set`.
+APInt laneBits(const RangeSet &set, unsigned root, uint64_t low,
+               uint64_t high) {
   APInt mask(static_cast<unsigned>(high - low), 0);
-  for (auto it = llvm::partition_point(
-           lanes,
-           [&](const Range &lane) { return lane.low + lane.width <= low; });
-       it != lanes.end() && it->low < high; ++it)
-    mask.setBits(
-        static_cast<unsigned>(std::max(it->low, low) - low),
-        static_cast<unsigned>(std::min(it->low + it->width, high) - low));
+  for (const Range &lane : set.intersectWith({rangeOf(root, low, high)}))
+    mask.setBits(static_cast<unsigned>(lane.low - low),
+                 static_cast<unsigned>(lane.low + lane.width - low));
   return mask;
 }
 
@@ -714,32 +699,32 @@ public:
   bool covers(unsigned root, uint64_t low, uint64_t high) const {
     if (allStorage && !isSlotRoot(root))
       return true;
-    return coversLane(written(root).lanes(root), low, high);
+    return written(root).covers(rangeOf(root, low, high));
   }
   bool mayWrite(unsigned root, uint64_t low, uint64_t high) const {
     if (allStorage && !isSlotRoot(root))
       return true;
-    return overlapsLane(written(root).lanes(root), low, high);
+    return written(root).overlaps(rangeOf(root, low, high));
   }
   /// The bits of [low, high) of `root` an X/Z write may have reached.
   APInt unknownBits(unsigned root, uint64_t low, uint64_t high) const {
     if (allStorage && !isSlotRoot(root))
       return APInt::getAllOnes(static_cast<unsigned>(high - low));
-    return laneBits(written(root).lanes(root), low, high);
+    return laneBits(written(root), root, low, high);
   }
   bool isAllStorage() const { return allStorage; }
   /// Whether every path since the segment's entry stored to storage bits
   /// [low, high).
   bool overwrites(unsigned root, uint64_t low, uint64_t high) const {
-    return coversLane(overwritten.lanes(root), low, high);
+    return overwritten.covers(rangeOf(root, low, high));
   }
   APInt overwrittenBits(unsigned root, uint64_t low, uint64_t high) const {
-    return laneBits(overwritten.lanes(root), low, high);
+    return laneBits(overwritten, root, low, high);
   }
   /// Whether slot bits [low, high) may still hold what the segment found at
   /// its entry.
   bool fromEntry(unsigned root, uint64_t low, uint64_t high) const {
-    return overlapsLane(entry.lanes(root), low, high);
+    return entry.overlaps(rangeOf(root, low, high));
   }
   void print(raw_ostream &os) const override {
     os << (allStorage ? "all storage, " : "") << storage.toRanges().size()

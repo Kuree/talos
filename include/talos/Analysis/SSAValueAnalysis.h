@@ -3,6 +3,7 @@
 #define TALOS_ANALYSIS_SSAVALUEANALYSIS_H
 
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 
@@ -59,15 +60,32 @@ bool propagateActivationValueRoots(sim::SimFuncOp function);
 class ValueLiveness {
 public:
   bool isLiveIn(mlir::Value value, mlir::Block *block) {
-    return getLiveInBlocks(value).contains(block);
+    const Spans &live = getLiveIn(value);
+    unsigned number = getNumber(block);
+    auto next = llvm::upper_bound(live, number, [](unsigned each, auto &span) {
+      return each < span.first;
+    });
+    return next != live.begin() && number < std::prev(next)->second;
   }
   /// Matches mlir::Liveness's live-out set: the value is live into a
   /// successor, or defined in `block` and used in another block of its region.
   bool isLiveOut(mlir::Value value, mlir::Block *block);
-  const llvm::DenseSet<mlir::Block *> &getLiveInBlocks(mlir::Value value);
+  /// The blocks that `value` is live into, in the order of their numbers.
+  llvm::SmallVector<mlir::Block *> getLiveInBlocks(mlir::Value value);
 
 private:
-  llvm::DenseMap<mlir::Value, llvm::DenseSet<mlir::Block *>> liveIns;
+  /// Ascending spans [first, second) of block numbers.
+  using Spans = llvm::SmallVector<std::pair<unsigned, unsigned>, 2>;
+  const Spans &getLiveIn(mlir::Value value);
+  unsigned getNumber(mlir::Block *block);
+  /// A fused body can hold thousands of values that live across thousands of
+  /// blocks. The blocks of a region have successive numbers, so one span
+  /// covers a value that lives across all of them.
+  llvm::DenseMap<mlir::Block *, unsigned> numbers;
+  llvm::SmallVector<mlir::Block *> blocks;
+  llvm::DenseMap<mlir::Value, Spans> liveIns;
+  /// By block number; clear between two queries.
+  llvm::BitVector visited;
 };
 
 class ConstantTimeAnalysis {

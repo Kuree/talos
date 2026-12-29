@@ -126,216 +126,313 @@ inline Ranges subtract(llvm::ArrayRef<Range> a, llvm::ArrayRef<Range> b) {
   return result;
 }
 /// A persistent set of root lanes for the dense activation state. It is a
-/// big-endian Patricia trie keyed by root (Okasaki and Gill, "Fast Mergeable
-/// Integer Maps"); each leaf holds that root's sorted, coalesced intervals, so
-/// in-order traversal yields exactly the normalized Ranges form. A fused
-/// activation carries thousands of written roots through every CFG edge.
+/// big-endian Patricia trie (Okasaki and Gill, "Fast Mergeable Integer Maps")
+/// over the bit positions, ordered by root and then by offset. Every node
+/// covers an aligned span of 2^level positions. A leaf holds one 64-bit word
+/// of positions, or a larger span whose positions are all in the set; two full
+/// halves always merge into one leaf. The trie of a set is therefore unique,
+/// in-order traversal yields exactly the normalized Ranges form, and an
+/// interval takes a number of nodes logarithmic in its width.
+///
+/// A fused activation carries thousands of written roots, or thousands of
+/// written elements of one root, through every CFG edge and loop iteration.
 /// Copies share the trie, an update copies one path, and unions and
 /// intersections return shared or unchanged subtrees as they are. A join
 /// therefore costs only what the two states do not share.
 class RangeSet {
+  static constexpr unsigned wordLevel = 6;
+  static constexpr unsigned rootLevel = 64;
   struct Node : llvm::RefCountedBase<Node> {
-    /// Leaf key, or the bits above `mask` for a branch.
-    uint64_t prefix = 0;
-    /// The branching bit of a branch; zero for a leaf.
-    uint64_t mask = 0;
+    /// The first position of the span.
+    uint64_t root = 0, low = 0;
+    /// The positions of a leaf of one word; all ones for a larger leaf.
+    uint64_t bits = ~uint64_t(0);
+    /// Both halves of a branch; null for a leaf.
     llvm::IntrusiveRefCntPtr<const Node> left, right;
-    Ranges lanes;
-    bool isLeaf() const { return mask == 0; }
+    unsigned level = wordLevel;
+    bool isLeaf() const { return !left; }
+    bool isFull() const { return isLeaf() && !~bits; }
+    /// The offset of the last position of a span within one root.
+    uint64_t last() const { return low | lowMask(level); }
+    /// Whether the span contains the position. A larger span that contains one
+    /// position of an aligned span contains all of it.
+    bool contains(uint64_t otherRoot, uint64_t otherLow) const {
+      if (level >= rootLevel)
+        return !((root ^ otherRoot) & ~lowMask(level - rootLevel));
+      return root == otherRoot && !((low ^ otherLow) & ~lowMask(level));
+    }
+    /// The half of a branch in which the position is.
+    bool isLeft(uint64_t otherRoot, uint64_t otherLow) const {
+      return !(level > rootLevel ? otherRoot >> (level - rootLevel - 1) & 1
+                                 : otherLow >> (level - 1) & 1);
+    }
   };
   using Ptr = llvm::IntrusiveRefCntPtr<const Node>;
   Ptr root;
 
-  explicit RangeSet(Ptr root) : root(std::move(root)) {}
-  static Ptr leaf(uint64_t key, Ranges lanes) {
+  static uint64_t lowMask(unsigned count) {
+    return count >= 64 ? ~uint64_t(0) : (uint64_t(1) << count) - 1;
+  }
+  static Ptr leaf(uint64_t root, uint64_t low, unsigned level,
+                  uint64_t bits = ~uint64_t(0)) {
+    if (!bits)
+      return nullptr;
     auto node = llvm::makeIntrusiveRefCnt<Node>();
-    node->prefix = key;
-    node->lanes = std::move(lanes);
+    node->root = root;
+    node->low = low;
+    node->level = level;
+    node->bits = bits;
     return node;
   }
-  static Ptr branch(uint64_t prefix, uint64_t mask, Ptr left, Ptr right) {
+  /// The node of `level` with the given halves, either of which may be empty.
+  static Ptr branch(unsigned level, Ptr left, Ptr right) {
     if (!left)
       return right;
     if (!right)
       return left;
+    if (level <= rootLevel && left->isFull() && right->isFull() &&
+        left->level == level - 1 && right->level == level - 1)
+      return leaf(left->root, left->low, level);
     auto node = llvm::makeIntrusiveRefCnt<Node>();
-    node->prefix = prefix;
-    node->mask = mask;
+    node->root =
+        left->root & ~lowMask(level > rootLevel ? level - rootLevel : 0);
+    node->low = level >= rootLevel ? 0 : left->low & ~lowMask(level);
+    node->level = level;
     node->left = std::move(left);
     node->right = std::move(right);
     return node;
   }
-  static uint64_t above(uint64_t key, uint64_t mask) {
-    return key & ~(mask | (mask - 1));
+  /// Joins two disjoint spans below the smallest span that contains both.
+  static Ptr link(Ptr a, Ptr b) {
+    uint64_t roots = a->root ^ b->root;
+    unsigned level = roots ? rootLevel + 64 - llvm::countl_zero(roots)
+                           : 64 - llvm::countl_zero(a->low ^ b->low);
+    if (std::tie(b->root, b->low) < std::tie(a->root, a->low))
+      std::swap(a, b);
+    return branch(level, std::move(a), std::move(b));
   }
-  static bool matches(uint64_t key, const Node &node) {
-    return above(key, node.mask) == node.prefix;
+  /// One half of a full leaf above the word level.
+  static Ptr half(const Node &node, bool left) {
+    uint64_t low = left ? node.low : node.low | uint64_t(1) << (node.level - 1);
+    return leaf(node.root, low, node.level - 1);
   }
-  static bool isLeft(uint64_t key, uint64_t mask) { return !(key & mask); }
-  /// Joins two disjoint subtrees under their highest differing bit.
-  static Ptr link(uint64_t p0, Ptr t0, uint64_t p1, Ptr t1) {
-    uint64_t mask = uint64_t(1) << (63 - llvm::countl_zero(p0 ^ p1));
-    return isLeft(p0, mask) ? branch(above(p0, mask), mask, t0, t1)
-                            : branch(above(p0, mask), mask, t1, t0);
-  }
-  static const Node *find(const Node *node, uint64_t key) {
-    while (node && !node->isLeaf()) {
-      if (!matches(key, *node))
-        return nullptr;
-      node = (isLeft(key, node->mask) ? node->left : node->right).get();
+  /// The trie of one range.
+  static Ptr interval(const Range &range) {
+    Ptr result;
+    uint64_t low = range.low, width = range.width;
+    while (width) {
+      unsigned offset = low & lowMask(wordLevel);
+      Ptr piece;
+      uint64_t size;
+      if (offset || width < 64) {
+        size = std::min<uint64_t>(width, 64 - offset);
+        piece =
+            leaf(range.root, low - offset, wordLevel, lowMask(size) << offset);
+      } else {
+        unsigned level = std::min<unsigned>(low ? llvm::countr_zero(low) : 63,
+                                            63 - llvm::countl_zero(width));
+        size = uint64_t(1) << level;
+        piece = leaf(range.root, low, level);
+      }
+      result = uniteNodes(result, piece);
+      low += size;
+      width -= size;
     }
-    return node && node->prefix == key ? node : nullptr;
+    return result;
   }
-  /// Unites `lanes` (normalized, all of root `key`) into the trie.
-  static Ptr insert(const Ptr &node, uint64_t key,
-                    llvm::ArrayRef<Range> lanes) {
-    if (!node)
-      return leaf(key, Ranges(lanes));
-    if (node->isLeaf()) {
-      if (node->prefix != key)
-        return link(key, leaf(key, Ranges(lanes)), node->prefix, node);
-      Ranges merged = node->lanes;
-      ::talos::analysis::unite(merged, lanes);
-      return merged == node->lanes ? node : leaf(key, std::move(merged));
-    }
-    if (!matches(key, *node))
-      return link(key, leaf(key, Ranges(lanes)), node->prefix, node);
-    if (isLeft(key, node->mask)) {
-      Ptr left = insert(node->left, key, lanes);
-      return left == node->left
-                 ? node
-                 : branch(node->prefix, node->mask, left, node->right);
-    }
-    Ptr right = insert(node->right, key, lanes);
-    return right == node->right
-               ? node
-               : branch(node->prefix, node->mask, node->left, right);
-  }
-  /// Replaces the lanes of existing leaf `key` with `lanes`, dropping the
-  /// leaf when they are empty.
-  static Ptr replace(const Ptr &node, uint64_t key, Ranges lanes) {
-    if (!node)
-      return nullptr;
-    if (node->isLeaf())
-      return node->prefix != key ? node
-             : lanes.empty()     ? nullptr
-                                 : leaf(key, std::move(lanes));
-    if (!matches(key, *node))
-      return node;
-    if (isLeft(key, node->mask))
-      return branch(node->prefix, node->mask,
-                    replace(node->left, key, std::move(lanes)), node->right);
-    return branch(node->prefix, node->mask, node->left,
-                  replace(node->right, key, std::move(lanes)));
-  }
-  /// Union that returns `s` itself when `t` adds nothing to it.
   static Ptr uniteNodes(const Ptr &s, const Ptr &t) {
     if (s == t || !t)
       return s;
     if (!s)
       return t;
-    if (t->isLeaf())
-      return insert(s, t->prefix, t->lanes);
-    if (s->isLeaf()) {
-      // `t` is a branch, so the union differs from the leaf `s`.
-      if (const Node *same = find(t.get(), s->prefix)) {
-        Ranges merged = same->lanes;
-        ::talos::analysis::unite(merged, s->lanes);
-        if (merged == same->lanes)
-          return t;
-      }
-      return insert(t, s->prefix, s->lanes);
-    }
-    if (s->mask == t->mask && s->prefix == t->prefix) {
-      Ptr left = uniteNodes(s->left, t->left),
-          right = uniteNodes(s->right, t->right);
-      return left == s->left && right == s->right
-                 ? s
-                 : branch(s->prefix, s->mask, left, right);
-    }
-    if (s->mask > t->mask && matches(t->prefix, *s)) {
-      if (isLeft(t->prefix, s->mask)) {
-        Ptr left = uniteNodes(s->left, t);
-        return left == s->left ? s : branch(s->prefix, s->mask, left, s->right);
-      }
-      Ptr right = uniteNodes(s->right, t);
-      return right == s->right ? s : branch(s->prefix, s->mask, s->left, right);
-    }
-    if (t->mask > s->mask && matches(s->prefix, *t))
-      return isLeft(s->prefix, t->mask)
-                 ? branch(t->prefix, t->mask, uniteNodes(s, t->left), t->right)
-                 : branch(t->prefix, t->mask, t->left, uniteNodes(s, t->right));
-    return link(s->prefix, s, t->prefix, t);
-  }
-  /// Intersection that returns `s` itself when it is contained in `t`.
-  static Ptr intersectNodes(const Ptr &s, const Ptr &t) {
-    if (s == t)
+    if (s->level < t->level)
+      return uniteNodes(t, s);
+    if (!s->contains(t->root, t->low))
+      return link(s, t);
+    if (s->isFull())
       return s;
-    if (!s || !t)
-      return nullptr;
-    if (s->isLeaf()) {
-      const Node *other = find(t.get(), s->prefix);
-      if (!other)
-        return nullptr;
-      Ranges common = intersect(s->lanes, other->lanes);
-      if (common == s->lanes)
+    if (s->level > t->level) {
+      bool inLeft = s->isLeft(t->root, t->low);
+      const Ptr &child = inLeft ? s->left : s->right;
+      Ptr joined = uniteNodes(child, t);
+      if (joined == child)
         return s;
-      return common.empty() ? nullptr : leaf(s->prefix, std::move(common));
+      return inLeft ? branch(s->level, std::move(joined), s->right)
+                    : branch(s->level, s->left, std::move(joined));
     }
-    if (t->isLeaf()) {
-      const Node *other = find(s.get(), t->prefix);
-      if (!other)
+    if (t->isFull())
+      return t;
+    if (s->isLeaf()) {
+      uint64_t bits = s->bits | t->bits;
+      return bits == s->bits   ? s
+             : bits == t->bits ? t
+                               : leaf(s->root, s->low, wordLevel, bits);
+    }
+    Ptr left = uniteNodes(s->left, t->left);
+    Ptr right = uniteNodes(s->right, t->right);
+    if (left == s->left && right == s->right)
+      return s;
+    if (left == t->left && right == t->right)
+      return t;
+    return branch(s->level, std::move(left), std::move(right));
+  }
+  static Ptr intersectNodes(const Ptr &s, const Ptr &t) {
+    if (s == t || !s)
+      return s;
+    if (!t)
+      return t;
+    if (s->level < t->level)
+      return intersectNodes(t, s);
+    if (!s->contains(t->root, t->low))
+      return nullptr;
+    if (s->isFull())
+      return t;
+    if (s->level > t->level)
+      return intersectNodes(s->isLeft(t->root, t->low) ? s->left : s->right, t);
+    if (t->isFull())
+      return s;
+    if (s->isLeaf()) {
+      uint64_t bits = s->bits & t->bits;
+      return bits == s->bits   ? s
+             : bits == t->bits ? t
+                               : leaf(s->root, s->low, wordLevel, bits);
+    }
+    Ptr left = intersectNodes(s->left, t->left);
+    Ptr right = intersectNodes(s->right, t->right);
+    if (left == s->left && right == s->right)
+      return s;
+    if (left == t->left && right == t->right)
+      return t;
+    return branch(s->level, std::move(left), std::move(right));
+  }
+  /// s \ t
+  static Ptr subtractNodes(const Ptr &s, const Ptr &t) {
+    if (s == t)
+      return nullptr;
+    if (!s || !t)
+      return s;
+    if (s->level < t->level) {
+      if (!t->contains(s->root, s->low))
+        return s;
+      if (t->isLeaf())
         return nullptr;
-      Ranges common = intersect(other->lanes, t->lanes);
-      if (common == other->lanes)
-        return Ptr(other);
-      return common.empty() ? nullptr : leaf(t->prefix, std::move(common));
+      return subtractNodes(s, t->isLeft(s->root, s->low) ? t->left : t->right);
     }
-    if (s->mask == t->mask && s->prefix == t->prefix) {
-      Ptr left = intersectNodes(s->left, t->left);
-      Ptr right = intersectNodes(s->right, t->right);
-      return left == s->left && right == s->right
-                 ? s
-                 : branch(s->prefix, s->mask, left, right);
+    if (!s->contains(t->root, t->low))
+      return s;
+    if (s->level == t->level && t->isFull())
+      return nullptr;
+    if (s->level == wordLevel) {
+      uint64_t bits = s->bits & ~t->bits;
+      return bits == s->bits ? s : leaf(s->root, s->low, wordLevel, bits);
     }
-    if (s->mask > t->mask && matches(t->prefix, *s))
-      return intersectNodes(isLeft(t->prefix, s->mask) ? s->left : s->right, t);
-    if (t->mask > s->mask && matches(s->prefix, *t))
-      return intersectNodes(s, isLeft(s->prefix, t->mask) ? t->left : t->right);
-    return nullptr;
+    Ptr oldLeft = s->isLeaf() ? half(*s, true) : s->left;
+    Ptr oldRight = s->isLeaf() ? half(*s, false) : s->right;
+    Ptr left, right;
+    if (s->level == t->level) {
+      left = subtractNodes(oldLeft, t->left);
+      right = subtractNodes(oldRight, t->right);
+    } else {
+      bool inLeft = s->isLeft(t->root, t->low);
+      left = inLeft ? subtractNodes(oldLeft, t) : oldLeft;
+      right = inLeft ? oldRight : subtractNodes(oldRight, t);
+    }
+    return left == oldLeft && right == oldRight
+               ? s
+               : branch(s->level, std::move(left), std::move(right));
   }
   static bool equal(const Node *a, const Node *b) {
     if (a == b)
       return true;
-    if (!a || !b || a->mask != b->mask || a->prefix != b->prefix)
+    if (!a || !b || a->level != b->level || a->root != b->root ||
+        a->low != b->low || a->isLeaf() != b->isLeaf())
       return false;
     if (a->isLeaf())
-      return a->lanes == b->lanes;
+      return a->bits == b->bits;
     return equal(a->left.get(), b->left.get()) &&
            equal(a->right.get(), b->right.get());
+  }
+  /// Whether the span has a position of `root` in [low, last].
+  static bool meets(const Node &node, uint64_t root, uint64_t low,
+                    uint64_t last) {
+    if (node.level > rootLevel)
+      return node.contains(root, low);
+    return node.root == root && node.low <= last && low <= node.last();
   }
   static void append(const Node *node, Ranges &result) {
     if (!node)
       return;
-    if (node->isLeaf()) {
-      llvm::append_range(result, node->lanes);
+    if (!node->isLeaf()) {
+      append(node->left.get(), result);
+      append(node->right.get(), result);
       return;
     }
-    append(node->left.get(), result);
-    append(node->right.get(), result);
+    // A full leaf never spans 2^64 bits: no root is that wide.
+    if (node->isFull())
+      appendRange(result,
+                  {node->root, node->low, node->last() - node->low + 1});
+    else
+      appendRuns(*node, node->bits, result);
   }
-  /// Calls `function` with each root's normalized slice of sorted `ranges`.
-  template <typename Function>
-  static void forEachRoot(llvm::ArrayRef<Range> ranges, Function function) {
-    while (!ranges.empty()) {
-      size_t count = 1;
-      while (count != ranges.size() && ranges[count].root == ranges[0].root)
-        ++count;
-      Ranges slice(ranges.take_front(count));
-      normalize(slice);
-      function(ranges[0].root, slice);
-      ranges = ranges.drop_front(count);
+  static void appendRuns(const Node &node, uint64_t bits, Ranges &result) {
+    while (bits) {
+      unsigned first = llvm::countr_zero(bits);
+      unsigned width = llvm::countr_one(bits >> first);
+      appendRange(result, {node.root, node.low + first, width});
+      bits &= ~(lowMask(width) << first);
     }
+  }
+  /// The positions of a word that are in [low, last], which meets the word.
+  static uint64_t wordMask(const Node &node, uint64_t low, uint64_t last) {
+    unsigned first = low > node.low ? low - node.low : 0;
+    unsigned end = last < node.last() ? last - node.low + 1 : 64;
+    return lowMask(end) & ~lowMask(first);
+  }
+  /// Appends the part of the subtree in [low, last] of `root`.
+  static void appendWithin(const Node *node, uint64_t root, uint64_t low,
+                           uint64_t last, Ranges &result) {
+    if (!node || !meets(*node, root, low, last))
+      return;
+    if (!node->isLeaf()) {
+      appendWithin(node->left.get(), root, low, last, result);
+      appendWithin(node->right.get(), root, low, last, result);
+      return;
+    }
+    if (node->level == wordLevel) {
+      appendRuns(*node, node->bits & wordMask(*node, low, last), result);
+      return;
+    }
+    uint64_t first = std::max(low, node->low);
+    appendRange(result,
+                {root, first, std::min(last, node->last()) - first + 1});
+  }
+  static bool overlaps(const Node *node, uint64_t root, uint64_t low,
+                       uint64_t last) {
+    if (!node || !meets(*node, root, low, last))
+      return false;
+    if (node->isLeaf())
+      return node->level != wordLevel ||
+             (node->bits & wordMask(*node, low, last));
+    return overlaps(node->left.get(), root, low, last) ||
+           overlaps(node->right.get(), root, low, last);
+  }
+  static bool covers(const Node *node, uint64_t root, uint64_t low,
+                     uint64_t last) {
+    while (node && node->contains(root, low)) {
+      if (node->level <= rootLevel && node->last() < last)
+        return false;
+      if (node->isLeaf())
+        return node->level != wordLevel ||
+               !(wordMask(*node, low, last) & ~node->bits);
+      bool inLeft = node->isLeft(root, low);
+      if (node->level <= rootLevel && inLeft != node->isLeft(root, last)) {
+        uint64_t middle = node->low | uint64_t(1) << (node->level - 1);
+        return covers(node->left.get(), root, low, middle - 1) &&
+               covers(node->right.get(), root, middle, last);
+      }
+      node = (inLeft ? node->left : node->right).get();
+    }
+    return false;
   }
 
 public:
@@ -344,30 +441,28 @@ public:
     return equal(root.get(), other.root.get());
   }
   bool operator!=(const RangeSet &other) const { return !(*this == other); }
-  /// Adds `ranges`, which are sorted by root as every access set is.
   void unite(llvm::ArrayRef<Range> ranges) {
-    forEachRoot(ranges, [&](uint64_t key, llvm::ArrayRef<Range> lanes) {
-      if (!lanes.empty())
-        root = insert(root, key, lanes);
-    });
+    for (const Range &range : ranges)
+      if (range.width)
+        root = uniteNodes(root, interval(range));
   }
   /// Returns `ranges \ this`, matching `subtract(ranges, toRanges())`.
   Ranges subtractFrom(llvm::ArrayRef<Range> ranges) const {
     Ranges result;
     for (const Range &range : ranges) {
-      const Node *found = find(root.get(), range.root);
-      llvm::append_range(result, found ? subtract({range}, found->lanes)
-                                       : Ranges{range});
+      llvm::append_range(result, subtract({range}, intersectWith({range})));
     }
     return result;
   }
   /// Returns `ranges ∩ this`, matching `intersect(ranges, toRanges())`.
   Ranges intersectWith(llvm::ArrayRef<Range> ranges) const {
     Ranges result;
-    forEachRoot(ranges, [&](uint64_t key, llvm::ArrayRef<Range> lanes) {
-      if (const Node *found = find(root.get(), key))
-        llvm::append_range(result, intersect(lanes, found->lanes));
-    });
+    for (const Range &range : ranges)
+      if (range.width)
+        appendWithin(root.get(), range.root, range.low,
+                     range.low + (range.width - 1), result);
+    if (ranges.size() > 1)
+      normalize(result);
     return result;
   }
   /// Joins `other` into this set. Returns whether this set changed.
@@ -388,22 +483,20 @@ public:
     append(root.get(), result);
     return result;
   }
-  /// The sorted, coalesced lanes of root `key`.
-  llvm::ArrayRef<Range> lanes(uint64_t key) const {
-    const Node *found = find(root.get(), key);
-    return found ? llvm::ArrayRef<Range>(found->lanes)
-                 : llvm::ArrayRef<Range>();
+  /// Whether `range` is not empty and all of it is in the set.
+  bool covers(const Range &range) const {
+    return range.width && covers(root.get(), range.root, range.low,
+                                 range.low + (range.width - 1));
   }
-  /// Removes `ranges`, sorted by root, from the set.
+  /// Whether a bit of `range` is in the set.
+  bool overlaps(const Range &range) const {
+    return range.width && overlaps(root.get(), range.root, range.low,
+                                   range.low + (range.width - 1));
+  }
   void erase(llvm::ArrayRef<Range> ranges) {
-    forEachRoot(ranges, [&](uint64_t key, llvm::ArrayRef<Range> lanes) {
-      const Node *found = find(root.get(), key);
-      if (!found || lanes.empty())
-        return;
-      Ranges remaining = subtract(found->lanes, lanes);
-      if (remaining != found->lanes)
-        root = replace(root, key, std::move(remaining));
-    });
+    for (const Range &range : ranges)
+      if (range.width)
+        root = subtractNodes(root, interval(range));
   }
   bool empty() const { return !root; }
   void clear() { root = nullptr; }

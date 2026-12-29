@@ -9,8 +9,10 @@
 #include "talos/Analysis/HandleDataflowAnalysis.h"
 #include "talos/Analysis/ObserverWriteAnalysis.h"
 #include "talos/Analysis/OrderedDenseAnalysis.h"
+#include "talos/Analysis/PersistentIntMap.h"
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "llvm/ADT/MapVector.h"
 
 using namespace mlir;
 namespace talos::analysis {
@@ -23,13 +25,114 @@ using Range = std::tuple<Value, uint64_t, uint64_t, uint64_t, Type, unsigned>;
 /// so both dominate it and the oldest dominates the newest. Keeping only these
 /// two bounds the work per location; a name dropped in between would only be
 /// forwarded to the oldest anyway.
-using Names = SmallVector<Value, 2>;
-using Memory = DenseMap<Range, Names>;
-/// The oldest name of a location's contents, or null if none is known.
-static Value lookupOldest(const Memory &memory, const Range &key) {
-  auto found = memory.find(key);
-  return found == memory.end() ? Value{} : found->second.front();
-}
+struct Names {
+  Value oldest, newest;
+  bool contains(Value name) const {
+    return name && (name == oldest || name == newest);
+  }
+  /// The names that `other` has too.
+  Names intersect(const Names &other) const {
+    Value first = other.contains(oldest) ? oldest : Value{};
+    Value second = other.contains(newest) ? newest : Value{};
+    return first ? Names{first, second} : Names{second, Value{}};
+  }
+  bool operator==(const Names &other) const {
+    return oldest == other.oldest && newest == other.newest;
+  }
+};
+/// A position in the storage: the ordinal of the root or local slot, and the
+/// bit offset in it.
+using Position = std::pair<unsigned, uint64_t>;
+/// One range that the function accesses. Locations are numbered in the order
+/// of their storage.
+struct Location {
+  enum Flag : unsigned {
+    /// The address is an SSA value that is not a local slot.
+    Selected = 1,
+    /// The expressions of waits may write the location.
+    Observed = 2
+  };
+  Range range;
+  Position begin, end;
+  unsigned flags = 0;
+};
+/// The known contents of a location.
+struct Contents {
+  Names names;
+  Position begin, end;
+  unsigned flags;
+  bool operator==(const Contents &other) const {
+    return names == other.names && begin == other.begin && end == other.end &&
+           flags == other.flags;
+  }
+};
+/// The extent and the flags of a group of locations. A write finds the
+/// locations that it kills without a visit to the others.
+struct Extent {
+  Position begin, end;
+  unsigned flags = 0;
+  static Extent of(const Contents &contents) {
+    return {contents.begin, contents.end, contents.flags};
+  }
+  static Extent merge(const Extent &a, const Extent &b) {
+    return {std::min(a.begin, b.begin), std::max(a.end, b.end),
+            a.flags | b.flags};
+  }
+};
+/// The known contents by the number of the location. There is one state for
+/// each operation, and a fused body has thousands of locations, so the states
+/// share what they have in common.
+class Memory {
+  PersistentIntMap<Contents, Extent> map;
+
+public:
+  void set(unsigned key, const Location &location, Names names) {
+    map.insert(key, {names, location.begin, location.end, location.flags});
+  }
+  Names lookup(unsigned key) const {
+    const Contents *found = map.find(key);
+    return found ? found->names : Names{};
+  }
+  /// The oldest name of a location's contents, or null if none is known.
+  Value lookupOldest(unsigned key) const { return lookup(key).oldest; }
+  void clear() { map.clear(); }
+  /// Forgets the locations that share a bit with `location`.
+  void eraseOverlapping(const Location &location) {
+    map.eraseIf([&](const Extent &extent, const uint64_t *) {
+      return extent.begin < location.end && location.begin < extent.end;
+    });
+  }
+  /// Forgets the locations with `flag` for which `drop(number)` holds.
+  void eraseFlagged(unsigned flag,
+                    llvm::function_ref<bool(unsigned)> drop = {}) {
+    map.eraseIf([&](const Extent &extent, const uint64_t *key) {
+      return (extent.flags & flag) && (!key || !drop || drop(*key));
+    });
+  }
+  /// Keeps only the names that `other` has too. Returns whether any was lost.
+  bool intersectWith(const Memory &other) {
+    return map.intersectWith(
+        other.map,
+        [](const Contents &mine,
+           const Contents &theirs) -> std::optional<Contents> {
+          Contents common = mine;
+          common.names = mine.names.intersect(theirs.names);
+          return common.names.oldest ? std::optional(common) : std::nullopt;
+        });
+  }
+  size_t size() const { return map.size(); }
+};
+/// The locations of a function's references.
+struct Locations {
+  SmallVector<Location, 0> table;
+  DenseMap<Value, unsigned> references;
+  DenseMap<Range, unsigned> numbers;
+  std::optional<unsigned> find(Value reference) const {
+    auto found = references.find(reference);
+    return found == references.end() ? std::nullopt
+                                     : std::optional(found->second);
+  }
+};
 class MemoryLattice final : public dataflow::AbstractDenseLattice {
 public:
   using AbstractDenseLattice::AbstractDenseLattice;
@@ -43,24 +146,8 @@ public:
       values = std::move(incoming);
       return ChangeResult::Change;
     }
-    bool changed = false;
-    SmallVector<Range> remove;
-    for (auto &[key, names] : values) {
-      auto other = incoming.find(key);
-      size_t before = names.size();
-      if (other == incoming.end())
-        names.clear();
-      else
-        llvm::erase_if(names, [&](Value name) {
-          return !llvm::is_contained(other->second, name);
-        });
-      changed |= names.size() != before;
-      if (names.empty())
-        remove.push_back(key);
-    }
-    for (const auto &key : remove)
-      values.erase(key);
-    return changed ? ChangeResult::Change : ChangeResult::NoChange;
+    return values.intersectWith(incoming) ? ChangeResult::Change
+                                          : ChangeResult::NoChange;
   }
   ChangeResult join(const AbstractDenseLattice &rhs) override {
     const auto &other = static_cast<const MemoryLattice &>(rhs);
@@ -71,13 +158,12 @@ public:
 class MemoryDataflow final
     : public OrderedDenseForwardDataFlowAnalysis<MemoryLattice> {
 public:
-  MemoryDataflow(DataFlowSolver &solver, const DenseMap<Value, Range> &ranges,
-                 const DenseSet<Value> &sharedLocals,
-                 const ObserverWriteAnalysis *observers, bool canonicalWrites,
+  MemoryDataflow(DataFlowSolver &solver, const Locations &locations,
+                 const DenseSet<Value> &sharedLocals, bool canonicalWrites,
                  DominanceInfo &dominance)
-      : OrderedDenseForwardDataFlowAnalysis(solver), ranges(ranges),
-        sharedLocals(sharedLocals), observers(observers),
-        canonicalWrites(canonicalWrites), dominance(dominance) {}
+      : OrderedDenseForwardDataFlowAnalysis(solver), locations(locations),
+        sharedLocals(sharedLocals), canonicalWrites(canonicalWrites),
+        dominance(dominance) {}
   LogicalResult visitOperation(Operation *op, const MemoryLattice &before,
                                MemoryLattice *after) override {
     if (!before.reachable)
@@ -89,40 +175,35 @@ public:
       // all of its predecessors share (a loop header, a re-read below a
       // branch) and keeps an optimistic first visit from leaving a name the
       // settled visit lacks.
-      if (auto key = ranges.find(load.getReference()); key != ranges.end()) {
-        Names &names = next[key->second];
-        if (names.size() < 2)
-          names.push_back(load.getResult());
+      if (auto key = locations.find(load.getReference())) {
+        Names names = next.lookup(*key);
+        if (!names.oldest)
+          names.oldest = load.getResult();
         else
-          names.back() = load.getResult();
+          names.newest =
+              names.oldest == load.getResult() ? Value{} : load.getResult();
+        next.set(*key, locations.table[*key], names);
       }
     } else if (auto store = dyn_cast<sim::SimRefStoreOp>(op)) {
-      auto key = ranges.find(store.getReference());
-      if (key == ranges.end()) {
+      auto key = locations.find(store.getReference());
+      if (!key) {
         next.clear();
       } else {
-        auto [identity, root, low, width, type, local] = key->second;
-        SmallVector<Range> remove;
-        for (const auto &entry : next) {
-          auto [otherIdentity, otherRoot, otherLow, otherWidth, otherType,
-                otherLocal] = entry.first;
-          bool sameRoot = local ? otherLocal && identity == otherIdentity
-                                : !otherLocal && root == otherRoot;
-          if ((!canonicalWrites && !local) ||
-              (sameRoot && low < otherLow + otherWidth &&
-               otherLow < low + width))
-            remove.push_back(entry.first);
+        const Location &location = locations.table[*key];
+        bool local = std::get<5>(location.range);
+        if (local || canonicalWrites) {
+          next.eraseOverlapping(location);
+          next.set(*key, location, {store.getValue(), {}});
+        } else {
+          next.clear();
         }
-        for (const auto &range : remove)
-          next.erase(range);
-        if (local || canonicalWrites)
-          next[key->second] = Names{store.getValue()};
-        if (!local || sharedLocals.contains(identity))
-          forgetObserverWrites(next);
+        if (!local || sharedLocals.contains(std::get<0>(location.range)))
+          next.eraseFlagged(Location::Observed);
       }
     } else if (auto allocation = dyn_cast<sim::SimRefAllocOp>(op)) {
-      if (auto key = ranges.find(allocation.getResult()); key != ranges.end())
-        next[key->second] = Names{allocation.getInitialValue()};
+      if (auto key = locations.find(allocation.getResult()))
+        next.set(*key, locations.table[*key],
+                 {allocation.getInitialValue(), {}});
     } else if (!isMemoryEffectFree(op)) {
       next.clear();
     }
@@ -145,47 +226,21 @@ public:
     // branches and inner loops. Entering its defining block can recompute the
     // reference (or rebind a block argument), so discard that snapshot there.
     // Bounds prove validity, not identity across a loop backedge (LRM 7.4.5).
-    SmallVector<Range> remove;
-    for (const auto &entry : next)
-      if (Value identity = std::get<0>(entry.first);
-          identity && !std::get<5>(entry.first)) {
-        Block *binding = identity.getParentBlock();
-        if (binding == block || !dominance.dominates(binding, block))
-          remove.push_back(entry.first);
-      }
-    for (const auto &key : remove)
-      next.erase(key);
+    next.eraseFlagged(Location::Selected, [&](unsigned key) {
+      Value identity = std::get<0>(locations.table[key].range);
+      Block *binding = identity.getParentBlock();
+      return binding == block || !dominance.dominates(binding, block);
+    });
     propagateIfChanged(after, after->merge(std::move(next)));
   }
 
 private:
-  /// IEEE 1800-2023 9.4.2, 9.4.3: a store that others can see may make the
-  /// runtime evaluate the expressions of waits before it returns, and these may
-  /// write.
-  void forgetObserverWrites(Memory &memory) const {
-    if (!observers || !observers->any())
-      return;
-    SmallVector<Range> remove;
-    for (const auto &entry : memory) {
-      const auto &[identity, root, low, width, type, local] = entry.first;
-      bool mayWrite =
-          local ? observers->mayWriteUnknown() &&
-                      sharedLocals.contains(identity)
-                : observers->mayWrite(schedule::ComputeResourceKind::Storage,
-                                      root);
-      if (mayWrite)
-        remove.push_back(entry.first);
-    }
-    for (const Range &range : remove)
-      memory.erase(range);
-  }
   void setToEntryState(MemoryLattice *state) override {
     propagateIfChanged(state, state->merge(Memory{}));
   }
-  const DenseMap<Value, Range> &ranges;
+  const Locations &locations;
   /// The local slots that something else holds a reference to.
   const DenseSet<Value> &sharedLocals;
-  const ObserverWriteAnalysis *observers;
   bool canonicalWrites;
   DominanceInfo &dominance;
 };
@@ -200,6 +255,43 @@ static bool isShared(Value reference) {
       return use.get() != store.getReference();
     return !isa<sim::SimRefLoadOp, sim::SimRefReleaseOwnerOp>(user);
   });
+}
+/// Numbers the distinct ranges in the order of their storage.
+static Locations number(const llvm::MapVector<Value, Range> &ranges,
+                        const DenseSet<Value> &sharedLocals,
+                        const ObserverWriteAnalysis *observers) {
+  Locations locations;
+  DenseMap<Value, unsigned> slots;
+  DenseMap<uint64_t, unsigned> roots;
+  unsigned storages = 0;
+  for (const auto &[reference, range] : ranges) {
+    if (!locations.numbers.try_emplace(range, 0).second)
+      continue;
+    const auto &[identity, root, low, width, type, local] = range;
+    unsigned &storage = local ? slots[identity] : roots[root];
+    if (!storage)
+      storage = ++storages;
+    Location location{range, {storage, low}, {storage, low + width}};
+    if (!local && identity)
+      location.flags |= Location::Selected;
+    // IEEE 1800-2023 9.4.2, 9.4.3: a store that others can see may make the
+    // runtime evaluate the expressions of waits before it returns, and these
+    // may write.
+    if (observers && observers->any() &&
+        (local ? observers->mayWriteUnknown() && sharedLocals.contains(identity)
+               : observers->mayWrite(schedule::ComputeResourceKind::Storage,
+                                     root)))
+      location.flags |= Location::Observed;
+    locations.table.push_back(location);
+  }
+  llvm::stable_sort(locations.table, [](const Location &a, const Location &b) {
+    return std::tie(a.begin, a.end) < std::tie(b.begin, b.end);
+  });
+  for (auto [index, location] : llvm::enumerate(locations.table))
+    locations.numbers[location.range] = index;
+  for (const auto &[reference, range] : ranges)
+    locations.references[reference] = locations.numbers.lookup(range);
+  return locations;
 }
 } // namespace
 SourceMemoryAnalysis::SourceMemoryAnalysis(
@@ -217,7 +309,7 @@ SourceMemoryAnalysis::SourceMemoryAnalysis(
                                      : HandleDataflowAnalysis(design));
     observers = &*ownObservers;
   }
-  DenseMap<Value, Range> ranges;
+  llvm::MapVector<Value, Range> ranges;
   DenseSet<Value> sharedLocals;
   auto collect = [&](Value reference) {
     Type type = cast<sim::RefType>(reference.getType()).getElementType();
@@ -263,20 +355,21 @@ SourceMemoryAnalysis::SourceMemoryAnalysis(
               : Value{};
     }
   });
+  const Locations locations = number(ranges, sharedLocals, observers);
   DataFlowSolver solver(DataFlowConfig().setInterprocedural(false));
   DominanceInfo dominance(function);
   solver.load<dataflow::DeadCodeAnalysis>();
   solver.load<dataflow::SparseConstantPropagation>();
-  solver.load<MemoryDataflow>(ranges, sharedLocals, observers, canonicalWrites,
+  solver.load<MemoryDataflow>(locations, sharedLocals, canonicalWrites,
                               dominance);
   if (failed(solver.initializeAndRun(function)))
     return;
   function.walk([&](sim::SimRefLoadOp load) {
-    auto key = ranges.find(load.getReference());
+    auto key = locations.find(load.getReference());
     const auto *before =
         solver.lookupState<MemoryLattice>(solver.getProgramPointBefore(load));
-    if (key != ranges.end() && before && before->reachable)
-      if (Value previous = lookupOldest(before->values, key->second);
+    if (key && before && before->reachable)
+      if (Value previous = before->values.lookupOldest(*key);
           previous && previous != load.getResult())
         forwarded.try_emplace(load, previous);
     if (before && before->reachable) {
@@ -293,8 +386,8 @@ SourceMemoryAnalysis::SourceMemoryAnalysis(
       }
       if (parent && sim::getPackedScalarType(
                         cast<sim::RefType>(parent.getType()).getElementType()))
-        if (auto key = ranges.find(parent); key != ranges.end())
-          if (Value snapshot = lookupOldest(before->values, key->second))
+        if (auto key = locations.find(parent))
+          if (Value snapshot = before->values.lookupOldest(*key))
             slices.try_emplace(load, SliceSnapshot{snapshot, offset});
     }
     // A field read may use a dominating whole-aggregate store even when the
@@ -323,10 +416,10 @@ SourceMemoryAnalysis::SourceMemoryAnalysis(
         indices.insert(indices.begin(), field.getIndices().begin(),
                        field.getIndices().end());
         reference = field.getInput();
-        auto parent = ranges.find(reference);
-        if (parent == ranges.end())
+        auto parent = locations.find(reference);
+        if (!parent)
           continue;
-        if (Value snapshot = lookupOldest(before->values, parent->second)) {
+        if (Value snapshot = before->values.lookupOldest(*parent)) {
           subelements.try_emplace(load, SubelementSnapshot{snapshot, indices});
           break;
         }
@@ -353,7 +446,10 @@ SourceMemoryAnalysis::SourceMemoryAnalysis(
     auto &range = parent->second;
     Range whole{Value{},      *range.descriptor, range.low,
                 *parentWidth, parentType,        false};
-    if (Value snapshot = lookupOldest(before->values, whole))
+    auto number = locations.numbers.find(whole);
+    if (number == locations.numbers.end())
+      return;
+    if (Value snapshot = before->values.lookupOldest(number->second))
       elements.try_emplace(load, ElementSnapshot{snapshot, element.getIndex()});
   });
 }

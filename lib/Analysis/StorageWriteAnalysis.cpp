@@ -31,19 +31,17 @@ class MustDefinitionLattice : public dataflow::AbstractDenseLattice {
 public:
   using AbstractDenseLattice::AbstractDenseLattice;
   bool reachable = false;
-  llvm::BitVector definitions;
-  ChangeResult joinDefinitions(const llvm::BitVector &incoming) {
+  /// The indices of the definitions, as lanes of root 0. There is a state for
+  /// each operation, and these share what they have in common.
+  RangeSet definitions;
+  ChangeResult joinDefinitions(const RangeSet &incoming) {
     if (!reachable) {
       reachable = true;
       definitions = incoming;
       return ChangeResult::Change;
     }
-    llvm::BitVector next = definitions;
-    next &= incoming;
-    if (next == definitions)
-      return ChangeResult::NoChange;
-    definitions = std::move(next);
-    return ChangeResult::Change;
+    return definitions.intersectWith(incoming) ? ChangeResult::Change
+                                               : ChangeResult::NoChange;
   }
   ChangeResult join(const AbstractDenseLattice &rhs) override {
     const auto &other = static_cast<const MustDefinitionLattice &>(rhs);
@@ -68,11 +66,11 @@ public:
                                MustDefinitionLattice *after) override {
     if (!before.reachable)
       return success();
-    llvm::BitVector next = before.definitions;
+    RangeSet next = before.definitions;
     if (barriers.contains(op))
-      next.reset();
+      next.clear();
     if (auto found = indices.find(op); found != indices.end())
-      next.set(found->second);
+      next.unite({{0, found->second, 1}});
     propagateIfChanged(after, after->joinDefinitions(next));
     return success();
   }
@@ -85,8 +83,10 @@ public:
 
 private:
   void setToEntryState(MustDefinitionLattice *state) override {
-    propagateIfChanged(state, state->joinDefinitions(llvm::BitVector(
-                                  indices.size(), initiallyDefined)));
+    RangeSet entry;
+    if (initiallyDefined)
+      entry.unite({{0, 0, indices.size()}});
+    propagateIfChanged(state, state->joinDefinitions(entry));
   }
   const DenseMap<Operation *, unsigned> &indices;
   const DenseSet<Operation *> &barriers;
@@ -281,7 +281,7 @@ bool MustDefinitionAnalysis::containsBefore(Operation *definition,
   auto index = indices.find(definition);
   auto state = before.find(use);
   return index != indices.end() && state != before.end() &&
-         state->second.test(index->second);
+         state->second.covers({0, index->second, 1});
 }
 
 NoBarrierAnalysis::NoBarrierAnalysis(
@@ -303,7 +303,7 @@ NoBarrierAnalysis::NoBarrierAnalysis(
   function.walk([&](Operation *op) {
     const auto *state = solver.lookupState<MustDefinitionLattice>(
         solver.getProgramPointBefore(op));
-    if (state && state->reachable && state->definitions.test(0))
+    if (state && state->reachable && state->definitions.covers({0, 0, 1}))
       safe.insert(op);
   });
 }

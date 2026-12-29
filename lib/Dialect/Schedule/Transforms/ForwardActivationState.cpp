@@ -39,7 +39,6 @@
 #include "llvm/ADT/Statistic.h"
 
 #include <atomic>
-#include <map>
 #include <memory>
 
 namespace talos {
@@ -54,10 +53,9 @@ namespace {
 
 /// A design root: a net (true) or a variable (false), and its descriptor.
 using RootKey = std::pair<bool, uint64_t>;
-uint64_t keyOf(RootKey root) { return root.second << 1 | uint64_t(root.first); }
 
 /// Root bits [low, high) hold bits [valueLow, valueLow + high - low) of the
-/// packed scalar form of `value`.
+/// packed scalar form of `value`. `low` is part of the key.
 struct Entry {
   uint64_t high;
   Value value;
@@ -67,10 +65,35 @@ struct Entry {
            valueLow == other.valueLow;
   }
 };
-using Bits = std::map<uint64_t, Entry>; // low -> entry, disjoint
-/// Known bits per root, keyed by `keyOf`. Persistent, so a program point
-/// shares every root its operation leaves alone with the point before.
-using State = analysis::PersistentIntMap<Bits>;
+/// The known bits by root and first bit; the entries of a root are disjoint.
+/// Persistent, so a program point shares every entry its operation leaves
+/// alone with the point before, also those of the same root.
+using State = analysis::PersistentIntMap<Entry>;
+constexpr unsigned lowBits = 40, descriptorBits = 23;
+constexpr uint64_t lowMask = (uint64_t(1) << lowBits) - 1;
+constexpr uint64_t netKey = uint64_t(1) << 63;
+/// The key of the first bit of `root`. Nothing is known about a root without
+/// a key.
+std::optional<uint64_t> baseOf(RootKey root) {
+  if (root.second >> descriptorBits)
+    return std::nullopt;
+  return (root.first ? netKey : 0) | root.second << lowBits;
+}
+/// Calls `fn(low, entry)` for each entry of the root at `base` that overlaps
+/// [low, high), in ascending order.
+template <typename Fn>
+void forEachOverlap(const State &state, uint64_t base, uint64_t low,
+                    uint64_t high, Fn fn) {
+  if (low >= high || low > lowMask)
+    return;
+  if (low)
+    if (auto before = state.findAtOrBefore(base | (low - 1));
+        before && before->first >= base && before->second->high > low)
+      fn(before->first - base, *before->second);
+  state.forEachIn(
+      base | low, base | std::min(high - 1, lowMask),
+      [&](uint64_t key, const Entry &entry) { fn(key - base, entry); });
+}
 
 /// Must-information at one program point: the root bits whose current value
 /// is a known SSA value on every path that reaches it.
@@ -90,18 +113,9 @@ public:
       return ChangeResult::NoChange;
     // Keep only facts that hold on both paths. A value present on every
     // incoming path is defined on every path, so it dominates this point.
-    bool changed =
-        state.intersectWith(incoming, [](const Bits &mine, const Bits &theirs) {
-          std::optional<Bits> meet;
-          for (const auto &[low, entry] : mine) {
-            auto match = theirs.find(low);
-            if (match != theirs.end() && match->second == entry) {
-              if (!meet)
-                meet.emplace();
-              meet->emplace(low, entry);
-            }
-          }
-          return meet;
+    bool changed = state.intersectWith(
+        incoming, [](const Entry &mine, const Entry &theirs) {
+          return mine == theirs ? std::optional(mine) : std::nullopt;
         });
     return changed ? ChangeResult::Change : ChangeResult::NoChange;
   }
@@ -110,7 +124,7 @@ public:
     return other.reachable ? merge(other.state) : ChangeResult::NoChange;
   }
   void print(raw_ostream &os) const override {
-    os << (reachable ? state.size() : 0) << " roots";
+    os << (reachable ? state.size() : 0) << " ranges";
   }
 };
 
@@ -214,16 +228,18 @@ private:
     if (!design.observers->any() || isMemoryEffectFree(op) ||
         isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op))
       return out;
-    SmallVector<uint64_t> keys;
-    out.forEach([&](uint64_t key, const Bits &) {
+    // One question for each root that has known bits.
+    for (auto entry = out.findAtOrAfter(0); entry;) {
+      uint64_t first = entry->first & ~lowMask, last = first | lowMask;
       if (design.observers->mayWrite(
-              key & 1 ? schedule::ComputeResourceKind::Net
-                      : schedule::ComputeResourceKind::Storage,
-              key >> 1))
-        keys.push_back(key);
-    });
-    for (uint64_t key : keys)
-      out.erase(key);
+              first & netKey ? schedule::ComputeResourceKind::Net
+                             : schedule::ComputeResourceKind::Storage,
+              (first & ~netKey) >> lowBits))
+        out.eraseRange(first, last);
+      if (last == UINT64_MAX)
+        break;
+      entry = out.findAtOrAfter(last + 1);
+    }
     return out;
   }
 
@@ -235,36 +251,33 @@ private:
       return State();
     State out = in;
     auto forget = [&](RootKey root, uint64_t low, uint64_t high) {
-      const Bits *found = out.find(keyOf(root));
-      if (!found)
+      auto base = baseOf(root);
+      if (!base)
         return;
       // Drop every entry overlapping [low, high); keep the parts outside.
-      Bits bits;
-      for (const auto &[start, entry] : *found) {
-        if (entry.high <= low || start >= high) {
-          bits.emplace(start, entry);
-          continue;
-        }
-        if (start < low)
-          bits.emplace(start, Entry{low, entry.value, entry.valueLow});
-        if (entry.high > high)
-          bits.emplace(high, Entry{entry.high, entry.value,
-                                   entry.valueLow + (high - start)});
-      }
-      if (bits.empty())
-        out.erase(keyOf(root));
-      else
-        out.insert(keyOf(root), std::move(bits));
-    };
-    auto forgetRoot = [&](RootKey root) { out.erase(keyOf(root)); };
-    auto forgetKind = [&](bool net) {
-      SmallVector<uint64_t> keys;
-      out.forEach([&](uint64_t key, const Bits &) {
-        if (bool(key & 1) == net)
-          keys.push_back(key);
-      });
-      for (uint64_t key : keys)
+      SmallVector<std::pair<uint64_t, Entry>> outside;
+      SmallVector<uint64_t> overlapping;
+      forEachOverlap(
+          out, *base, low, high, [&](uint64_t start, const Entry &entry) {
+            overlapping.push_back(*base | start);
+            if (start < low)
+              outside.push_back(
+                  {start, Entry{low, entry.value, entry.valueLow}});
+            if (entry.high > high)
+              outside.push_back({high, Entry{entry.high, entry.value,
+                                             entry.valueLow + (high - start)}});
+          });
+      for (uint64_t key : overlapping)
         out.erase(key);
+      for (auto &[start, entry] : outside)
+        out.insert(*base | start, entry);
+    };
+    auto forgetRoot = [&](RootKey root) {
+      if (auto base = baseOf(root))
+        out.eraseRange(*base, *base | lowMask);
+    };
+    auto forgetKind = [&](bool net) {
+      out.eraseRange(net ? netKey : 0, net ? UINT64_MAX : netKey - 1);
     };
     auto record = [&](RootKey root, uint64_t low, uint64_t high, Value value,
                       bool overwrite) {
@@ -272,33 +285,29 @@ private:
           (root.first &&
            (!design.netsKnown || design.connectedNets.contains(root.second))))
         return forget(root, low, high);
+      auto base = baseOf(root);
+      if (!base || low >= high)
+        return;
+      if (high > lowMask)
+        return forget(root, low, high);
       if (overwrite) {
         forget(root, low, high);
-        const Bits *found = out.find(keyOf(root));
-        Bits bits = found ? *found : Bits();
-        bits.emplace(low, Entry{high, value, 0});
-        out.insert(keyOf(root), std::move(bits));
+        out.insert(*base | low, Entry{high, value, 0});
         return;
       }
       // A read fills only the bits no earlier fact already names.
-      const Bits *found = out.find(keyOf(root));
-      Bits bits = found ? *found : Bits();
       SmallVector<std::pair<uint64_t, uint64_t>> gaps;
       uint64_t cursor = low;
-      for (const auto &[start, entry] : bits) {
-        if (entry.high <= cursor || start >= high)
-          continue;
-        if (start > cursor)
-          gaps.push_back({cursor, start});
-        cursor = std::max(cursor, entry.high);
-      }
+      forEachOverlap(out, *base, low, high,
+                     [&](uint64_t start, const Entry &entry) {
+                       if (start > cursor)
+                         gaps.push_back({cursor, start});
+                       cursor = std::max(cursor, entry.high);
+                     });
       if (cursor < high)
         gaps.push_back({cursor, high});
-      if (gaps.empty())
-        return;
       for (auto [start, stop] : gaps)
-        bits.emplace(start, Entry{stop, value, start - low});
-      out.insert(keyOf(root), std::move(bits));
+        out.insert(*base | start, Entry{stop, value, start - low});
     };
 
     if (auto drive = dyn_cast<sim::SimDriverDriveOp>(op)) {
@@ -508,11 +517,9 @@ FunctionResult forwardFunction(sim::SimFuncOp function,
         fact->second.dynamic || !fact->second.width)
       continue;
     bool net = isa<sim::SimNetReadOp>(read);
-    const Bits *known =
-        lattice->state.find(keyOf({net, *fact->second.descriptor}));
-    if (!known)
+    auto base = baseOf({net, *fact->second.descriptor});
+    if (!base)
       continue;
-    const Bits &bits = *known;
     OpBuilder builder(read);
     // Replace `value` (root bits [low, low + width)) when the facts cover it
     // without a gap: each fact supplies its bits, concatenated in order.
@@ -521,20 +528,20 @@ FunctionResult forwardFunction(sim::SimFuncOp function,
       if (!target)
         return false;
       bool integer = isa<IntegerType>(target);
-      auto it = bits.upper_bound(low);
-      if (it == bits.begin())
-        return false;
-      --it;
       SmallVector<std::tuple<Value, uint64_t, uint64_t>> pieces;
-      for (uint64_t cursor = low; cursor < low + width; ++it) {
-        if (it == bits.end() || it->first > cursor || it->second.high <= cursor)
-          return false;
-        uint64_t stop = std::min(it->second.high, low + width);
-        pieces.emplace_back(it->second.value,
-                            it->second.valueLow + (cursor - it->first),
-                            stop - cursor);
-        cursor = stop;
-      }
+      uint64_t cursor = low;
+      forEachOverlap(lattice->state, *base, low, low + width,
+                     [&](uint64_t start, const Entry &entry) {
+                       if (start > cursor)
+                         return;
+                       uint64_t stop = std::min(entry.high, low + width);
+                       pieces.emplace_back(entry.value,
+                                           entry.valueLow + (cursor - start),
+                                           stop - cursor);
+                       cursor = stop;
+                     });
+      if (cursor != low + width)
+        return false;
       auto pieceType = [&](uint64_t count) -> Type {
         if (pieces.size() == 1)
           return value.getType();

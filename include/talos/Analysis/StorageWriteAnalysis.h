@@ -4,6 +4,7 @@
 #define TALOS_ANALYSIS_STORAGEWRITEANALYSIS_H
 
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Analysis/RangeSet.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include <memory>
@@ -85,7 +86,7 @@ public:
 
 private:
   llvm::DenseMap<mlir::Operation *, unsigned> indices;
-  llvm::DenseMap<mlir::Operation *, llvm::BitVector> before;
+  llvm::DenseMap<mlir::Operation *, RangeSet> before;
 };
 
 /// Must remain before the first barrier on every incoming execution path.

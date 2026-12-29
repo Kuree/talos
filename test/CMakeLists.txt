@@ -467,6 +467,8 @@ add_llvm_executable(TalosAnalysisOracleTests EXCLUDE_FROM_ALL
   Support/NativeRuntimePrototypeTest.cpp
   Support/OrderedDenseAnalysisTest.cpp
   Support/ParallelWalkTest.cpp
+  Support/PersistentIntMapTest.cpp
+  Support/RangeSetTest.cpp
 )
 llvm_update_compile_flags(TalosAnalysisOracleTests)
 # The native runtime prototype check reads the public runtime headers and the
@@ -491,6 +493,26 @@ set_target_properties(TalosAnalysisOracleTests PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/runtime/unittests"
 )
 
+# This program replaces the global operator new to count allocations.
+add_llvm_executable(TalosAnalysisMemoryTests EXCLUDE_FROM_ALL
+  Support/AnalysisMemoryTest.cpp
+)
+llvm_update_compile_flags(TalosAnalysisMemoryTests)
+target_link_libraries(TalosAnalysisMemoryTests PRIVATE
+  TalosSimulationAnalysis
+  TalosSimulationIR
+  TalosScheduleIR
+  TalosScheduleNativeTransforms
+  MLIRArithDialect
+  MLIRControlFlowDialect
+  MLIRParser
+  MLIRPass
+  GTest::gtest_main
+)
+set_target_properties(TalosAnalysisMemoryTests PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/runtime/unittests"
+)
+
 add_llvm_executable(TalosRandomBoundsTests EXCLUDE_FROM_ALL
   Support/RandomBoundsTest.cpp
 )
@@ -507,6 +529,7 @@ set_target_properties(TalosRandomBoundsTests PROPERTIES
 )
 
 set(TALOS_RUNTIME_UNIT_TARGETS
+  TalosAnalysisMemoryTests
   TalosAnalysisOracleTests
   TalosRandomBoundsTests
   TalosNativePartitionTests
