@@ -476,7 +476,8 @@ private:
   ::mlir::FailureOr<::mlir::Value> loadAssocEntry(::mlir::Value array,
                                                   ::mlir::Value key,
                                                   ::mlir::Type type,
-                                                  ::mlir::Location location);
+                                                  ::mlir::Location location,
+                                                  bool knownMissing = false);
   /// Whether a stored value may share sequential containers with other
   /// storage. Assignment copies a borrowed value, including containers nested
   /// in fixed aggregates (IEEE 1800-2023 7.6). A write-back rebuilt from the
@@ -2410,6 +2411,9 @@ private:
   /// Whether conditionalEqual compares a value with an earlier one of the same
   /// expression, to find a change.
   bool comparesForChange = false;
+  /// Whether an expression is evaluated that the source may not evaluate, so
+  /// that its reads print no warning.
+  bool readsSpeculatively = false;
   uint64_t nextForkOrdinal = 0;
   uint64_t nextRandomPlanOrdinal = 0;
   /// The result type of the randomize() plan being lowered for a function of

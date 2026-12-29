@@ -1757,7 +1757,8 @@ Value UnitLowering::referenceDenotesStorage(Value reference,
 }
 
 FailureOr<Value> UnitLowering::loadAssocEntry(Value array, Value key, Type type,
-                                              Location location) {
+                                              Location location,
+                                              bool knownMissing) {
   Value isNull = sim::SimManagedIsNullOp::create(builder, location,
                                                  builder.getI1Type(), array);
   Block *missing = addBlock();
@@ -1776,19 +1777,23 @@ FailureOr<Value> UnitLowering::loadAssocEntry(Value array, Value key, Type type,
   // is a new one, unless the array has a user-specified default (7.9.11). A
   // read of the nonexistent entry would give null events.
   if (holdsEvent(type)) {
-    Value exists = sim::SimAssocExistsOp::create(
-        builder, location, builder.getI1Type(), array, key);
-    Value hasDefault = sim::SimAssocHasDefaultOp::create(
+    Value exists;
+    if (!knownMissing)
+      exists = sim::SimAssocExistsOp::create(builder, location,
+                                             builder.getI1Type(), array, key);
+    Value readable = sim::SimAssocHasDefaultOp::create(
         builder, location, builder.getI1Type(), array);
-    Value readable =
-        arith::OrIOp::create(builder, location, exists, hasDefault);
+    if (exists)
+      readable = arith::OrIOp::create(builder, location, exists, readable);
     Block *stored = addBlock();
     cf::CondBranchOp::create(builder, location, readable, stored, ValueRange{},
                              missing, ValueRange{});
     setCurrent(stored);
   }
-  Value value =
-      sim::SimAssocReadOp::create(builder, location, type, array, key);
+  // The write allocates the entry, so that it is not a read of a nonexistent
+  // one (7.8.6). One lookup finds the entry or the default.
+  Value value = sim::SimAssocReadOp::create(builder, location, type, array, key,
+                                            /*quiet=*/true);
   cf::BranchOp::create(builder, location, resume, ValueRange{value});
   setCurrent(resume);
   return Value(resume->getArgument(0));

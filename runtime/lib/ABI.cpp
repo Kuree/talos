@@ -2635,6 +2635,10 @@ ABI_FUNCTION(talos_rt_v1_assoc_read_checked,
              talos_rt_status (*)(talos_rt_object_v1 *,
                                  const talos_rt_assoc_key_v1 *, void *,
                                  uint64_t, void *, uint64_t, uint32_t *));
+ABI_FUNCTION(talos_rt_v1_assoc_read_quiet,
+             talos_rt_status (*)(talos_rt_object_v1 *,
+                                 const talos_rt_assoc_key_v1 *, void *,
+                                 uint64_t, void *, uint64_t, uint32_t *));
 ABI_FUNCTION(talos_rt_v1_assoc_write,
              talos_rt_status (*)(talos_rt_gc_lane_v1 *, talos_rt_object_v1 *,
                                  const talos_rt_assoc_key_v1 *, const void *,

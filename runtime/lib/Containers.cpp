@@ -7567,6 +7567,10 @@ static void warnIgnoredAssocKey() {
              stderr);
 }
 
+static void warnMissingAssocKey() {
+  std::fputs("warning: reading nonexistent associative array entry\n", stderr);
+}
+
 static talos_rt_status assocKeyExists(talos_rt_object_v1 *array,
                                       const NormalizedAssocKey &key,
                                       uint32_t &result) {
@@ -7673,10 +7677,10 @@ extern "C" uint32_t talos_rt_v1_assoc_has_default(talos_rt_object_v1 *array) {
          snapshot.hasDefault;
 }
 
-extern "C" talos_rt_status
-talos_rt_v1_assoc_read(talos_rt_object_v1 *array,
-                       const talos_rt_assoc_key_v1 *key, void *outValue,
-                       void *outUnknown, uint32_t *outPresent) {
+template <bool WarnMissing>
+static talos_rt_status
+readAssocElement(talos_rt_object_v1 *array, const talos_rt_assoc_key_v1 *key,
+                 void *outValue, void *outUnknown, uint32_t *outPresent) {
   if (!array || !outValue || !outPresent)
     return TALOS_RT_INVALID_ARGUMENT;
   *outPresent = 0;
@@ -7699,7 +7703,8 @@ talos_rt_v1_assoc_read(talos_rt_object_v1 *array,
   // which is the user-specified default (7.9.11) without a warning when one
   // exists.
   if (normalized.ignored && !snapshot.hasDefault) {
-    warnIgnoredAssocKey();
+    if constexpr (WarnMissing)
+      warnIgnoredAssocKey();
     return TALOS_RT_OK;
   }
   struct Read {
@@ -7717,9 +7722,16 @@ talos_rt_v1_assoc_read(talos_rt_object_v1 *array,
         auto *header = reinterpret_cast<ContainerHeader *>(object);
         if (header->kind != TALOS_RT_CONTAINER_ASSOCIATIVE_ARRAY)
           return TALOS_RT_INVALID_ARGUMENT;
+        // IEEE 1800-2023 7.8.6, 7.9.11: reading a nonexistent entry issues a
+        // warning unless the array has a user-specified default. Keep the
+        // warning strictly on this cold miss path so existing-key reads pay
+        // nothing more.
         auto readDefault = [&]() -> talos_rt_status {
-          if (!header->hasDefault)
+          if (!header->hasDefault) {
+            if constexpr (WarnMissing)
+              warnMissingAssocKey();
             return TALOS_RT_OK;
+          }
           if (!header->defaultValue)
             return TALOS_RT_INVALID_HANDLE;
           return accessBuffer(
@@ -7761,10 +7773,18 @@ talos_rt_v1_assoc_read(talos_rt_object_v1 *array,
 }
 
 extern "C" talos_rt_status
-talos_rt_v1_assoc_read_checked(talos_rt_object_v1 *array,
-                               const talos_rt_assoc_key_v1 *key, void *outValue,
-                               uint64_t valueSize, void *outUnknown,
-                               uint64_t unknownSize, uint32_t *outPresent) {
+talos_rt_v1_assoc_read(talos_rt_object_v1 *array,
+                       const talos_rt_assoc_key_v1 *key, void *outValue,
+                       void *outUnknown, uint32_t *outPresent) {
+  return readAssocElement<true>(array, key, outValue, outUnknown, outPresent);
+}
+
+template <bool WarnMissing>
+static talos_rt_status
+readCheckedAssocElement(talos_rt_object_v1 *array,
+                        const talos_rt_assoc_key_v1 *key, void *outValue,
+                        uint64_t valueSize, void *outUnknown,
+                        uint64_t unknownSize, uint32_t *outPresent) {
   if (!array || !outValue || !outPresent)
     return TALOS_RT_INVALID_ARGUMENT;
   ContainerHeader snapshot;
@@ -7777,7 +7797,26 @@ talos_rt_v1_assoc_read_checked(talos_rt_object_v1 *array,
       (fourState && unknownSize < snapshot.element->value_size) ||
       (!fourState && unknownSize != 0) || fourState != (outUnknown != nullptr))
     return TALOS_RT_INVALID_ARGUMENT;
-  return talos_rt_v1_assoc_read(array, key, outValue, outUnknown, outPresent);
+  return readAssocElement<WarnMissing>(array, key, outValue, outUnknown,
+                                       outPresent);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_assoc_read_checked(talos_rt_object_v1 *array,
+                               const talos_rt_assoc_key_v1 *key, void *outValue,
+                               uint64_t valueSize, void *outUnknown,
+                               uint64_t unknownSize, uint32_t *outPresent) {
+  return readCheckedAssocElement<true>(array, key, outValue, valueSize,
+                                       outUnknown, unknownSize, outPresent);
+}
+
+extern "C" talos_rt_status
+talos_rt_v1_assoc_read_quiet(talos_rt_object_v1 *array,
+                             const talos_rt_assoc_key_v1 *key, void *outValue,
+                             uint64_t valueSize, void *outUnknown,
+                             uint64_t unknownSize, uint32_t *outPresent) {
+  return readCheckedAssocElement<false>(array, key, outValue, valueSize,
+                                        outUnknown, unknownSize, outPresent);
 }
 
 static talos_rt_status compareAssocSlotWithKey(const ContainerHeader &header,
@@ -9806,7 +9845,7 @@ extern "C" talos_rt_status talos_rt_v1_reference_path_assoc_create(
                         ? data + owner.element->value_size
                         : nullptr;
     uint32_t present = 0;
-    return talos_rt_v1_assoc_read(array, key, data, unknown, &present);
+    return readAssocElement<false>(array, key, data, unknown, &present);
   });
   if (status != TALOS_RT_OK)
     return status;
@@ -10376,8 +10415,8 @@ ensureReferencePathCurrent(talos_rt_object_v1 *path,
         if (keyStatus != TALOS_RT_OK)
           return keyStatus;
         uint32_t present = 0;
-        return talos_rt_v1_assoc_read(snapshot.owner, &key, data, unknown,
-                                      &present);
+        return readAssocElement<false>(snapshot.owner, &key, data, unknown,
+                                       &present);
       });
   if (status != TALOS_RT_OK)
     return status;
@@ -10926,8 +10965,8 @@ talos_rt_v1_reference_path_load(talos_rt_object_v1 *path, void *outValue,
         materializeReferenceAssocKey(snapshot, keyStorage, unknownStorage, key);
     if (status != TALOS_RT_OK)
       return status;
-    return talos_rt_v1_assoc_read(snapshot.owner, &key, outValue, outUnknown,
-                                  outPresent);
+    return readAssocElement<false>(snapshot.owner, &key, outValue, outUnknown,
+                                   outPresent);
   }
   ContainerHeader owner;
   status = snapshotHeader(snapshot.owner, owner);

@@ -372,7 +372,9 @@ public:
         LLVM::CallOp::create(
             rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
             getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::AssocReadChecked),
+                                   op.getQuiet()
+                                       ? NativeRuntimeEntry::AssocReadQuiet
+                                       : NativeRuntimeEntry::AssocReadChecked),
             ValueRange{managedObjectPointer(rewriter, op.getLoc(),
                                             adaptor.getArray().front()),
                        key, storage.front(), planeSize, unknown, unknownSize,

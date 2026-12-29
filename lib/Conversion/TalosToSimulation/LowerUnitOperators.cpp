@@ -2520,7 +2520,8 @@ Value UnitLowering::readElement(Value collection, Value index,
                                 Location location) {
   if (auto type = dyn_cast<sim::AssocArrayType>(collection.getType()))
     return sim::SimAssocReadOp::create(builder, location, type.getElementType(),
-                                       collection, index);
+                                       collection, index,
+                                       /*quiet=*/readsSpeculatively);
   auto dynamic = dyn_cast<sim::DynamicArrayType>(collection.getType());
   Type type = dynamic
                   ? dynamic.getElementType()

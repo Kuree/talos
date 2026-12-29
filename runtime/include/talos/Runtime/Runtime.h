@@ -3605,6 +3605,12 @@ talos_rt_status talos_rt_v1_assoc_read_checked(
     talos_rt_object_v1 *array, const talos_rt_assoc_key_v1 *key,
     void *out_value, uint64_t value_size, void *out_unknown,
     uint64_t unknown_size, uint32_t *out_present);
+/* As talos_rt_v1_assoc_read_checked, without a warning for a missing entry. */
+talos_rt_status
+talos_rt_v1_assoc_read_quiet(talos_rt_object_v1 *array,
+                             const talos_rt_assoc_key_v1 *key, void *out_value,
+                             uint64_t value_size, void *out_unknown,
+                             uint64_t unknown_size, uint32_t *out_present);
 talos_rt_status talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane,
                                         talos_rt_object_v1 *array,
                                         const talos_rt_assoc_key_v1 *key,

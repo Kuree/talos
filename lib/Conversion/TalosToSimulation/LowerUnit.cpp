@@ -1575,9 +1575,10 @@ LogicalResult UnitLowering::allocateReferencedEntry(Value actual,
   cf::CondBranchOp::create(builder, location, exists, resume, ValueRange{},
                            allocate, ValueRange{});
   setCurrent(allocate);
-  FailureOr<Value> value =
-      loadAssocEntry(entry.getArray(), entry.getKey(),
-                     getReferenceElementType(entry.getResult()), location);
+  FailureOr<Value> value = loadAssocEntry(
+      entry.getArray(), entry.getKey(),
+      getReferenceElementType(entry.getResult()), location,
+      /*knownMissing=*/true);
   // Passing the entry is no write by the process (9.2.2.2.1).
   llvm::SaveAndRestore<decltype(observedWrites)> unobserved(observedWrites,
                                                             nullptr);

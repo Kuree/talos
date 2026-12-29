@@ -2909,7 +2909,12 @@ def SimAssocReadOp : SimOp<"assoc.read", [
     MemoryEffects<[MemRead<SimHeapResource>]>
   ]> {
   let summary = "read an associative entry or its installed default";
-  let arguments = (ins SimAssocArrayType:$array, AnyType:$key);
+  let description = [{
+    Reading an entry that does not exist and has no installed default prints a
+    warning (IEEE 1800-2023 7.8.6), unless `quiet` tells that the source does
+    not read the entry, as a write that allocates it (7.8.7).
+  }];
+  let arguments = (ins SimAssocArrayType:$array, AnyType:$key, UnitAttr:$quiet);
   let results = (outs AnyType:$result);
   let hasVerifier = 1;
 }

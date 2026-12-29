@@ -563,7 +563,8 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
   }
   if (auto op = dyn_cast<sim::SimAssocReadOp>(operation))
     return emitIntrinsic(plan, kIntrinsicAssocRead,
-                         {op.getArray(), op.getKey()}, {op.getResult()});
+                         {op.getArray(), op.getKey()}, {op.getResult()},
+                         /*flags=*/op.getQuiet() ? 1 : 0);
   if (auto op = dyn_cast<sim::SimAssocWriteOp>(operation))
     return emitIntrinsic(plan, kIntrinsicAssocWrite,
                          {op.getArray(), op.getKey(), op.getValue()}, {});

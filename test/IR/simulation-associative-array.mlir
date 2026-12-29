@@ -42,6 +42,8 @@ module attributes {
         (!simulation.assoc_array<i32, i64, true, false>, i32, i64) -> ()
       %read = simulation.assoc.read %array, %key :
         (!simulation.assoc_array<i32, i64, true, false>, i32) -> i64
+      %quiet = simulation.assoc.read %array, %key <{quiet}> :
+        (!simulation.assoc_array<i32, i64, true, false>, i32) -> i64
       %exists = simulation.assoc.exists %array, %key :
         (!simulation.assoc_array<i32, i64, true, false>, i32) -> i1
       %has_default = simulation.assoc.has_default %array :
@@ -269,6 +271,7 @@ module attributes {
 // CHECK: simulation.assoc.create
 // CHECK: simulation.assoc.write
 // CHECK: simulation.assoc.read
+// CHECK: simulation.assoc.read {{.*}} <{quiet}>
 // CHECK: simulation.assoc.exists
 // CHECK: simulation.assoc.set_default
 // CHECK: simulation.assoc.traverse
@@ -286,6 +289,7 @@ module attributes {
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_create_typed
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_write_checked
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_read_checked
+// NATIVE-DAG: llvm.call @talos_rt_v1_assoc_read_quiet
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_exists
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_has_default
 // NATIVE-DAG: llvm.call @talos_rt_v1_assoc_set_default_checked

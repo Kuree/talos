@@ -45,6 +45,28 @@ RandomizeLowering::safeQueueIndexValue(Operation *index, Value queue) {
   return safeConstraintValue(index);
 }
 
+/// Whether a guard may exclude `expression` from the evaluation of its
+/// constraint (IEEE 1800-2023 18.5.12).
+static bool isBelowGuard(Operation *expression) {
+  for (Operation *parent = expression->getParentOp(); parent;
+       parent = parent->getParentOp()) {
+    if (isa<semantic::SVImplicationConstraintOp,
+            semantic::SVConditionalConstraintOp,
+            semantic::SVConditionalExpressionOp>(parent))
+      return true;
+    if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(parent))
+      switch (binary.getOperatorKind()) {
+      case semantic::SVBinaryOperator::LogicalAnd:
+      case semantic::SVBinaryOperator::LogicalOr:
+      case semantic::SVBinaryOperator::LogicalImplication:
+        return true;
+      default:
+        break;
+      }
+  }
+  return false;
+}
+
 FailureOr<RandomizeLowering::SafeConstraintValue>
 RandomizeLowering::safeConstraintValue(Operation *expression) {
   // Every recursive evaluation appends straight-line values and guarded
@@ -1087,6 +1109,10 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       return isa<FloatType>(type) || sim::getPackedScalarType(type);
     };
     auto lowerUncachedExpression = [&]() -> FailureOr<Value> {
+      // An operand below a guard is read before the guard is known, and one
+      // that depends on a random variable for each candidate.
+      llvm::SaveAndRestore speculative(unit.readsSpeculatively,
+                                       candidate || isBelowGuard(expression));
       SmallVector<std::pair<Operation *, Value>> references;
       auto restore = llvm::scope_exit([&] {
         for (auto [actual, reference] : llvm::reverse(references)) {

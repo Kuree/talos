@@ -2271,10 +2271,33 @@ TEST_F(ManagedValueTest,
   talos_rt_assoc_key_v1 missing{TALOS_RT_ASSOC_KEY_SIGNED, 0, 16, {88}, {0}, 0};
   uint64_t value = UINT64_MAX;
   uint32_t present = 1;
+  testing::internal::CaptureStderr();
   ASSERT_EQ(talos_rt_v1_assoc_read(array, &missing, &value, nullptr, &present),
             TALOS_RT_OK);
+  EXPECT_NE(testing::internal::GetCapturedStderr().find(
+                "warning: reading nonexistent associative array entry"),
+            std::string::npos);
   EXPECT_EQ(present, 0u);
   EXPECT_EQ(value, 0u);
+
+  // A write that allocates the entry reads it without a warning (7.8.7).
+  value = UINT64_MAX;
+  testing::internal::CaptureStderr();
+  ASSERT_EQ(talos_rt_v1_assoc_read_quiet(array, &missing, &value, sizeof(value),
+                                         nullptr, 0, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_EQ(present, 0u);
+  EXPECT_EQ(value, 0u);
+
+  talos_rt_assoc_key_v1 existing{TALOS_RT_ASSOC_KEY_SIGNED, 0, 16, {7}, {0}, 0};
+  testing::internal::CaptureStderr();
+  ASSERT_EQ(
+      talos_rt_v1_assoc_read(array, &existing, &value, nullptr, &present),
+      TALOS_RT_OK);
+  EXPECT_EQ(testing::internal::GetCapturedStderr(), "");
+  EXPECT_EQ(present, 1u);
+  EXPECT_EQ(value, 1007u);
 
   std::vector<int16_t> ordered;
   talos_rt_assoc_key_v1 cursor{};

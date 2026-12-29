@@ -407,13 +407,21 @@ LogicalResult UnitLowering::lookupUniqueHashKey(Value seen, Value lookupKey,
     Value z = arith::XOrIOp::create(builder, location, differsFromZ, mask);
     lookupKey = arith::OrIOp::create(builder, location, bits, z);
 
+    Value hasSet = sim::SimAssocExistsOp::create(
+        builder, location, builder.getI1Type(), seen, unknown);
+    Block *loadSet = addBlock();
+    Block *createSet = addBlock();
+    Block *setReady = addBlock();
+    setReady->addArgument(valueSetType, location);
+    cf::CondBranchOp::create(builder, location, hasSet, loadSet, ValueRange{},
+                             createSet, ValueRange{});
+    setCurrent(loadSet);
     Value currentSet = sim::SimAssocReadOp::create(builder, location,
                                                    valueSetType, seen, unknown);
     Value missing = sim::SimManagedIsNullOp::create(
         builder, location, builder.getI1Type(), currentSet);
-    Block *createSet = addBlock();
-    Block *setReady = addBlock();
-    cf::CondBranchOp::create(builder, location, missing, createSet, setReady);
+    cf::CondBranchOp::create(builder, location, missing, createSet,
+                             ValueRange{}, setReady, ValueRange{currentSet});
     setCurrent(createSet);
     FailureOr<Value> newSet = createAssocArray(valueSetType, location);
     if (failed(newSet))
@@ -426,7 +434,7 @@ LogicalResult UnitLowering::lookupUniqueHashKey(Value seen, Value lookupKey,
     cf::BranchOp::create(builder, location, append,
                          ValueRange{candidate, inputIndex});
     setCurrent(setReady);
-    valueSet = currentSet;
+    valueSet = setReady->getArgument(0);
   }
 
   Value existing = sim::SimAssocExistsOp::create(
