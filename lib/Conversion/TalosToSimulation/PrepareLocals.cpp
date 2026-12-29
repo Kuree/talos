@@ -118,13 +118,14 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
       }
       sim::set<sim::metadata::VpiIODirection>(
           io, sim::VPIIODirectionAttr::get(builder.getContext(), direction));
-      // An event is no variable, so vpiExpr has nothing to return for a formal
-      // of that type that is not passed by reference (37.13).
+      // An event is no variable, and a DPI open-array formal has no static
+      // storage object, so vpiExpr has nothing to return unless a variable
+      // backing exists (IEEE 1800-2023 35.5.6.1, 37.13).
       const auto *expression = reflection::findVPITraversal(
           uint32_t(Kind::IODecl), uint32_t(Rel::ExprRel),
           reflection::VPITraversalMode::Handle);
       if (direction == sim::VPIIODirection::Ref ||
-          (expression &&
+          (variable && expression &&
            reflection::vpiObjectSetContains(expression->targets,
                                             sim::vpiKindForClassMember(type))))
         emitRelation(io, Rel::ExprRel, variable);
@@ -241,6 +242,21 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
       auto type = getNormalizedSemanticType(candidate.source);
       if (failed(type))
         return failure();
+      // Unnamed DPI import formals (IEEE 1800-2023 35.5.4, 35.5.6.1) have no
+      // public declaration name for VPI local or IODecl inventory.
+      if (getDebugName(candidate.source).empty())
+        return success();
+      // IEEE 1800-2023 35.5.6.1, H.8.6: a DPI open-array formal is an unbound
+      // ABI shape with no static storage layout or SystemVerilog activation
+      // frame, so retain its IODecl without emitting a frame-local variable.
+      bool hasDPIOpenArray = false;
+      type->walk([&](Type nested) {
+        hasDPIOpenArray |= isa<sim::DPIOpenArrayType>(nested);
+      });
+      if (hasDPIOpenArray) {
+        emitFormalIO(candidate.source, semantic, {});
+        return success();
+      }
       uint64_t scope =
           candidate.scope ? candidate.scope.getValue().getZExtValue() : 0;
       auto persistent = descriptors.find(getHierarchyName(candidate.source));

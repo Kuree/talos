@@ -1875,7 +1875,8 @@ extern "C" TALOS_VPI_EXPORT vpiHandle vpi_handle(PLI_INT32 type,
             !semanticTypeInfo(handle, semanticCursor, semanticInfo) ||
             !isDimensionForVPIObject(sourceType, semanticInfo.kind,
                                      semanticInfo.flags,
-                                     handle->suppressSemanticDimension))
+                                     handle->suppressSemanticDimension) ||
+            isEmptyDimension(semanticInfo.kind))
           return nullptr;
       }
       int64_t value = type == vpiLeftRange ? info.range_left : info.range_right;
