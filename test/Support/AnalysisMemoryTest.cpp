@@ -20,6 +20,8 @@
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
 
+#include "llvm/ADT/DenseMap.h"
+
 #include "gtest/gtest.h"
 
 #include <atomic>
@@ -176,8 +178,20 @@ TEST_F(AnalysisMemory, ForwardedStateOfArrayElements) {
   expectLinear(run(1024), run(2048));
 }
 
+/// Whether the containers of LLVM allocate with the operator new of this
+/// program. On macOS the library of LLVM does not call it.
+bool countsContainers() {
+  uint64_t before = allocated;
+  llvm::DenseMap<unsigned, unsigned> map;
+  map.reserve(1024);
+  return allocated != before;
+}
+
 // Every value is live through all blocks.
 TEST_F(AnalysisMemory, LivenessAcrossManyBlocks) {
+  // This analysis uses no other containers.
+  if (!countsContainers())
+    GTEST_SKIP() << "the allocations of LLVM's containers are not counted";
   auto run = [&](unsigned count) {
     std::string body, uses;
     for (unsigned i = 0; i != count; ++i) {
