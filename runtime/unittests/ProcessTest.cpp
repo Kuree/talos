@@ -24912,6 +24912,44 @@ TEST(Scheduler, WakeupCheckComparesReadyBitsWithTheProcesses) {
   }
 }
 
+// IEEE 1800-2023 9.2.3, 20.2: $finish ends normal scheduling immediately, so
+// ready bits left in the interrupted time slot are not missed wake-ups, while
+// an unrecorded ready bit during normal execution is still caught.
+TEST(Scheduler, WakeupCheckAllowsAbortedReadyBitsAtFinish) {
+  for (int mode = 0; mode != 3; ++mode) {
+    SCOPED_TRACE(mode);
+    YieldTestDesign design(/*timeZero=*/false);
+    ASSERT_EQ(design.status, TALOS_RT_OK);
+    auto *context = design.context;
+    NativeAOTContextScope active(context);
+    NativeAOTMutexScope locked(context);
+    constexpr talos_rt_native_schedule_node nodes[] = {{0, 0, UINT32_MAX},
+                                                       {0, 1, UINT32_MAX}};
+    ASSERT_EQ(
+        initializeNativeAOTNodesUnlocked(context, nodes, std::size(nodes)),
+        TALOS_RT_OK);
+    context->wakeupCheck.reset(new WakeupCheck);
+    design.ingress = 1;
+    context->nativeScheduleClockIngressPending = false;
+    if (mode == 1)
+      context->schedulerFinishRequested.store(1, std::memory_order_relaxed);
+    else if (mode == 2)
+      context->schedulerRunningFinals = true;
+    testing::internal::CaptureStderr();
+    EXPECT_EQ(talos_rt_check_ready_bits_unlocked(context), mode != 0);
+    const std::string report = testing::internal::GetCapturedStderr();
+    if (mode == 0)
+      EXPECT_NE(report.find("the scheduler does not know it"),
+                std::string::npos)
+          << report;
+    else
+      EXPECT_EQ(report, "");
+    context->schedulerRunningFinals = false;
+    context->schedulerFinishRequested.store(0, std::memory_order_relaxed);
+    design.ingress = 0;
+  }
+}
+
 // The same option finds an assignment that would take place out of order (IEEE
 // 1800-2023 4.6(b)): one that generated code still holds when the runtime runs
 // the rest of the time step, and one that waits in the queue of the runtime

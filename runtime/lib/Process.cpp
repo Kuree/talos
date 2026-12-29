@@ -7532,7 +7532,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
           return TALOS_RT_LAYOUT_MISMATCH;
       }
       if (context->wakeupCheck && !options.stopBeforeNBA &&
-          options.completeNBABarrier == UINT32_MAX) [[unlikely]] {
+          options.completeNBABarrier == UINT32_MAX &&
+          !context->schedulerRunningFinals) [[unlikely]] {
         ContextMutexLock lock(context);
         if (!talos_rt_check_ready_bits_unlocked(context))
           return context->schedulerStatus;

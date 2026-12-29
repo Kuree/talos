@@ -904,7 +904,11 @@ bool talos_rt_check_ready_bits_unlocked(talos_rt_context *context) {
   const auto *plan = context->nativeSchedulePlan;
   if (context->wakeupCheck->reported)
     return false;
-  if (!plan || !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL))
+  // IEEE 1800-2023 9.2.3, 20.2: $finish ends normal scheduling immediately;
+  // any ready bit left in the interrupted time slot will not run.
+  if (!plan || !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) ||
+      context->schedulerRunningFinals ||
+      context->schedulerFinishRequested.load(std::memory_order_relaxed))
     return true;
   if (!talos_rt_check_nba_index_unlocked(context))
     return false;
@@ -1168,8 +1172,11 @@ bool talos_rt_check_wakeups_unlocked(talos_rt_context *context) {
   // One report is enough: a generated clock loop can run on for some slots.
   if (context->wakeupCheck->reported)
     return false;
-  // The slot goes on after the cold part of a generated body has run.
-  if (context->nativeScheduleCheckpointCallback)
+  // The slot goes on after the cold part of a generated body has run, and
+  // $finish aborts the interrupted slot before remaining waiters run (9.2.3).
+  if (context->nativeScheduleCheckpointCallback ||
+      context->schedulerRunningFinals ||
+      context->schedulerFinishRequested.load(std::memory_order_relaxed))
     return true;
   bool sound = true;
   auto fail = [&](uint64_t logical, const char *what) {
