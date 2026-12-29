@@ -44,7 +44,7 @@ staticOnlyPublicationEnvironment(const talos_rt_context *context) {
 }
 
 bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
-                                              uint64_t token);
+                                              uint64_t token, bool urgent);
 bool talos_rt_same_clock_occurrence_wait_unlocked(
     const talos_rt_context *context, const talos_rt_wait_record_v1 *wait,
     uint64_t waiterToken, bool designWaiter);

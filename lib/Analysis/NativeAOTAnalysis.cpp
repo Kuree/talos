@@ -2510,9 +2510,16 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
           site.getStorage() == schedule::ComputeNBAStorageKind::DynamicFrontier)
         excludeBytecodeActor(operation);
     } else if (isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp>(operation)) {
-      if (!operation->getAttrOfType<schedule::ContinuationSiteAttr>("site"))
+      if (auto change = dyn_cast<sim::SimSuspendChangeOp>(operation);
+          change && isa<sim::ManagedWatchType>(change.getWatched().getType())) {
+        requireBytecodeFragment(operation,
+                                "managed watch requires dynamic runtime state");
+        excludeBytecodeActor(operation);
+      } else if (!operation->getAttrOfType<schedule::ContinuationSiteAttr>(
+                     "site")) {
         requireBytecodeFragment(operation,
                                 "continuation-site metadata is missing");
+      }
     }
     // Direct waits model packed planes, so real-valued reactive actors stay
     // in bytecode to preserve publications, including NaN self-assignments.

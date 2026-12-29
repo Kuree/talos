@@ -448,8 +448,31 @@ bool appendManagedSubscriptionUnlocked(
   subscription->latch = latch;
   subscriptions.push_back(std::move(subscription));
   SignalSubscription *stored = subscriptions.back().get();
-  TALOS_RT_TRY { context->managedWatchWaiters[token].insert(stored); }
+  TALOS_RT_TRY {
+    context->managedWatchWaiters[token].insert(stored);
+    // IEEE 1800-2023 10.3, 15.5.3: if a direct continuous/port watch starts
+    // waiting on a named event that already triggered in this time slot,
+    // record it so it reevaluates back to 0 when simulation time advances.
+    if (!context->eventWatchTokenEvents.empty()) {
+      if (auto eventEntry = context->eventWatchTokenEvents.find(token);
+          eventEntry != context->eventWatchTokenEvents.end()) {
+        if (auto found = context->events.find(eventEntry->second);
+            found != context->events.end() && found->second.generation != 0 &&
+            found->second.lastTriggeredTime == context->schedulerTime &&
+            !found->second.expirationPending) {
+          context->activeTriggeredEvents.push_back(eventEntry->second);
+          found->second.expirationPending = true;
+        }
+      }
+    }
+  }
   TALOS_RT_CATCH_ALL {
+    auto waiters = context->managedWatchWaiters.find(token);
+    if (waiters != context->managedWatchWaiters.end()) {
+      waiters->second.erase(stored);
+      if (waiters->second.empty())
+        context->managedWatchWaiters.erase(waiters);
+    }
     subscriptions.pop_back();
     TALOS_RT_RETHROW;
   }
@@ -2088,7 +2111,7 @@ bool talos_rt_same_clock_occurrence_wait_unlocked(
 }
 
 bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
-                                              uint64_t token) {
+                                              uint64_t token, bool urgent) {
   if (!context || token == 0)
     return context != nullptr;
   auto found = context->managedWatchWaiters.find(token);
@@ -2116,11 +2139,30 @@ bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
       continue;
     subscription->latch->triggered = true;
     TALOS_RT_TRY {
-      auto &candidates =
-          subscription->target == SignalSubscription::NativeManagedWait
-              ? context->nativePollCandidates
-              : context->designPollCandidates;
-      candidates.insert(subscription->waiterToken);
+      if (subscription->target == SignalSubscription::NativeManagedWait) {
+        if (urgent) {
+          if (ScheduledProcess *process =
+                  findScheduledProcess(context, subscription->waiterToken);
+              process && !process->explicitlySuspended &&
+              process->homeRegion == TALOS_RT_REGION_ACTIVE)
+            process->urgent = true;
+        }
+        context->nativePollCandidates.insert(subscription->waiterToken);
+      } else {
+        if (urgent) {
+          auto indexed = context->scheduledDesignTaskIndices.find(
+              subscription->waiterToken);
+          if (indexed != context->scheduledDesignTaskIndices.end() &&
+              indexed->second < context->scheduledDesignTasks.size()) {
+            ScheduledDesignTask &task =
+                context->scheduledDesignTasks[indexed->second];
+            if (!task.terminated && !task.explicitlySuspended &&
+                task.homeRegion == TALOS_RT_REGION_ACTIVE)
+              task.urgent = true;
+          }
+        }
+        context->designPollCandidates.insert(subscription->waiterToken);
+      }
     }
     TALOS_RT_CATCH(const std::bad_alloc &) {
       context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;

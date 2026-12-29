@@ -5302,6 +5302,24 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
   context->schedulerPreponedTime = context->schedulerTime;
   context->schedulerSlotProgress = 0;
   context->schedulerSlotWatch = context->schedulerSlotWatchStart;
+  // IEEE 1800-2023 10.3, 15.5.3: the triggered state of a named event ends
+  // when simulation time advances. Wake only direct managed waiters
+  // (continuous assignments and port connections), not event controls or wait
+  // statements, and run them urgently at the start of the new time slot.
+  if (!context->activeTriggeredEvents.empty()) [[unlikely]] {
+    std::vector<uint64_t> expired;
+    expired.swap(context->activeTriggeredEvents);
+    for (uint64_t stableID : expired) {
+      if (auto found = context->events.find(stableID);
+          found != context->events.end())
+        found->second.expirationPending = false;
+      auto watched = context->eventWatchTokens.find(stableID);
+      if (watched != context->eventWatchTokens.end() &&
+          !talos_rt_notify_managed_waiters_unlocked(context, watched->second,
+                                                    /*urgent=*/true))
+        return context->schedulerStatus;
+    }
+  }
   // A time step without an NBA region leaves its order behind.
   if (context->nbaOrderUsed) [[unlikely]] {
     endOrderedNBAsUnlocked(context);
@@ -6258,6 +6276,7 @@ static bool periodicQuiet(talos_rt_context *context) {
       !context->nativePollCandidates.empty() ||
       !context->mailboxWaiters.empty() ||
       !context->managedWatchWaiters.empty() ||
+      !context->activeTriggeredEvents.empty() ||
       !context->suspendedObservedWaiters.empty() ||
       !context->pendingNativeComputedWaiters.empty() ||
       !context->pendingDesignComputedWaiters.empty() ||
@@ -10127,7 +10146,8 @@ talos_rt_status runScheduler(talos_rt_context *context,
         // must re-enter the four-state Tier-1 variant instead of trapping the
         // whole model in the fine scheduler.
         if (context->nativeScheduleStopAtCleanBoundary &&
-            nativeAOTTransientBoundaryClean(context)) {
+            nativeAOTTransientBoundaryClean(context) &&
+            context->activeTriggeredEvents.empty()) {
           context->nativeScheduleCleanBoundaryReached = true;
           return midSimulationStatusUnlocked(context);
         }

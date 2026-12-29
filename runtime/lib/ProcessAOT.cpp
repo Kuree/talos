@@ -2703,7 +2703,7 @@ static talos_rt_status preparePeriodicClock(
   auto dumpBlocksLoop = [&] {
     return !postponedHooks && talos_rt_dump_active_unlocked(context);
   };
-  if (dumpBlocksLoop())
+  if (dumpBlocksLoop() || !context->activeTriggeredEvents.empty())
     return TALOS_RT_TIER_UNAVAILABLE;
   TALOS_RT_TRY {
     talos_rt_status status =
@@ -3444,8 +3444,9 @@ static talos_rt_status preparePeriodicClock(
           return TALOS_RT_TIER_UNAVAILABLE;
       }
 
-    // A finite clocked bootstrap prefix can also enable waveform collection.
-    if (dumpBlocksLoop())
+    // A finite clocked bootstrap prefix can also enable waveform collection or
+    // trigger a watched named event whose expiration needs the next time step.
+    if (dumpBlocksLoop() || !context->activeTriggeredEvents.empty())
       return TALOS_RT_TIER_UNAVAILABLE;
 
     // Check cleanliness only after the finite Tier-3/bootstrap prefix has
@@ -4034,7 +4035,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_drain_periodic_aot(
     ++context->signalDiagnostics.periodicSlotDrains;
   if (context->schedulerFinishRequested.load(std::memory_order_relaxed))
     return TALOS_RT_OK;
-  if (!nativePeriodicAOTEnvironmentClean(context))
+  if (!nativePeriodicAOTEnvironmentClean(context) ||
+      !context->activeTriggeredEvents.empty())
     return TALOS_RT_TIER_UNAVAILABLE;
   // The drain ended this slot. With postponed hooks the shared loop leaves its
   // Postponed work here (IEEE 1800-2023 4.4.2.9, 21.7); any other loop
@@ -4091,6 +4093,7 @@ static bool mayHaveEarlierPeriodicDeadlineUnlocked(
 static bool periodicPostDrainNeedsHandoffUnlocked(talos_rt_context *context) {
   if (context->postponedHooksDisarmed ||
       (context->preponedSlotHooks & kVPINextTimeSlotHook) ||
+      !context->activeTriggeredEvents.empty() ||
       !nativePeriodicAOTEnvironmentClean(context))
     return true;
   if (!mayHaveEarlierPeriodicDeadlineUnlocked(context)) [[likely]]
@@ -4241,6 +4244,7 @@ finishReadGuardedActorSlowUnlocked(talos_rt_context *context, bool scheduled) {
       context->postponedHooksDisarmed || context->postponedObserversPending ||
       context->programFinishPending ||
       (context->preponedSlotHooks & kVPINextTimeSlotHook) ||
+      !context->activeTriggeredEvents.empty() ||
       (context->observedWriters && context->observedWriters->clockHandoff) ||
       !context->nativeScheduleStartedPending.empty() ||
       !context->unstartedActiveActors.empty() ||
@@ -4297,8 +4301,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
   // work it creates (events, NBAs, callbacks) belongs to this slot and is not
   // cleared or expired when the runtime drains it (IEEE 1800-2023 4.4, 15.5.3).
   if (context->schedulerPreponedTime != context->schedulerTime) {
-    if (!context->preponedSlotHooks && !context->generatedNBAsOrdered &&
-        !context->staticNBASlowRootsPresent &&
+    if (!context->preponedSlotHooks && context->activeTriggeredEvents.empty() &&
+        !context->generatedNBAsOrdered && !context->staticNBASlowRootsPresent &&
         context->suspendedObservedWaiters.empty() &&
         !context->schedulerCohortEnabled &&
         context->schedulerTime < context->nativePeriodicRuntimeDeadline)
@@ -4326,6 +4330,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
       !(context->postponedSlotHooks & kVPIWriterSlotHook) &&
       !(context->preponedSlotHooks &
         (kVPINextTimeSlotHook | kVPIHandoffSlotHook)) &&
+      context->activeTriggeredEvents.empty() &&
       context->nativePollCandidates.empty() &&
       context->designPollCandidates.empty() &&
       context->unstartedActiveActors.empty() &&
@@ -4654,7 +4659,8 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
             talos_rt_vpi_signals_pending()) ||
            context->vpiObservationDemand || context->forceBitCount ||
            context->assignBitCount || context->postponedHooksDisarmed ||
-           context->postponedObserversPending;
+           context->postponedObserversPending ||
+           !context->activeTriggeredEvents.empty();
   };
   auto giveUpMustWaitUnlocked = [&] {
     return (plan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) != 0 &&

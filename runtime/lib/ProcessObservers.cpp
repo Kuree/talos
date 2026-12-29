@@ -879,8 +879,12 @@ extern "C" uint64_t talos_rt_v1_event_watch(talos_rt_context *context,
   TALOS_RT_TRY {
     auto &token = context->eventWatchTokens[event];
     if (token == 0 && context->nextManagedWatchToken != 0 &&
-        context->nextManagedWatchToken < kClassWatchGroupBit)
-      token = context->nextManagedWatchToken++;
+        context->nextManagedWatchToken < kClassWatchGroupBit) {
+      uint64_t assigned = context->nextManagedWatchToken;
+      context->eventWatchTokenEvents[assigned] = event;
+      token = assigned;
+      ++context->nextManagedWatchToken;
+    }
     return token;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) {
@@ -1380,9 +1384,32 @@ bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
   if (context->eventWatchTokens.empty())
     return true;
   auto watched = context->eventWatchTokens.find(stableID);
-  return watched == context->eventWatchTokens.end() ||
-         (talos_rt_notify_managed_waiters_unlocked(context, watched->second) &&
-          talos_rt_notify_observer_managed_unlocked(context, watched->second));
+  if (watched == context->eventWatchTokens.end())
+    return true;
+  // IEEE 1800-2023 10.3, 15.5.3: only direct managed waiters (continuous
+  // assignments and port connections) reevaluate .triggered back to 0 when
+  // simulation time advances. Skip expiration tracking when only procedural
+  // computed waits/event controls watch this event.
+  if (!context->managedWatchWaiters.empty()) {
+    auto waiters = context->managedWatchWaiters.find(watched->second);
+    if (waiters != context->managedWatchWaiters.end() &&
+        !waiters->second.empty()) {
+      if (auto event = context->events.find(stableID);
+          event != context->events.end() && !event->second.expirationPending) {
+        TALOS_RT_TRY {
+          context->activeTriggeredEvents.push_back(stableID);
+          event->second.expirationPending = true;
+        }
+        TALOS_RT_CATCH(const std::bad_alloc &) {
+          context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
+          return false;
+        }
+      }
+      if (!talos_rt_notify_managed_waiters_unlocked(context, watched->second))
+        return false;
+    }
+  }
+  return talos_rt_notify_observer_managed_unlocked(context, watched->second);
 }
 
 bool talos_rt_notify_observer_signal_unlocked(talos_rt_context *context,

@@ -1109,6 +1109,7 @@ struct NativeAutomaticState {
 struct EventState {
   uint64_t generation = 0;
   uint64_t lastTriggeredTime = 0;
+  bool expirationPending = false;
 };
 
 struct InertialDriverSite {
@@ -4182,9 +4183,15 @@ struct talos_rt_context {
   // without inventing a colliding stable-signal handle namespace.
   std::unordered_map<uint64_t, std::unordered_set<SignalSubscription *>>
       managedWatchWaiters;
-  // The managed-watch token of each named event a computed wait has read
-  // (talos_rt_v1_event_watch), which each trigger of the event publishes.
+  // The managed-watch token of each named event a computed wait or continuous
+  // assignment has read (talos_rt_v1_event_watch), which each trigger of the
+  // event publishes, and its reverse map for direct managed subscriptions.
   std::unordered_map<uint64_t, uint64_t> eventWatchTokens;
+  std::unordered_map<uint64_t, uint64_t> eventWatchTokenEvents;
+  // Watched named events triggered in the current time slot whose direct
+  // continuous/port waiters must reevaluate to 0 when simulation time advances
+  // (IEEE 1800-2023 10.3, 15.5.3).
+  std::vector<uint64_t> activeTriggeredEvents;
   // The managed-watch token of each process whose status() a computed wait
   // has read (talos_rt_v1_process_watch), with the status last published.
   // The scheduler publishes each change between two process steps.
@@ -6134,7 +6141,8 @@ void talos_rt_unpark_signal_wait_unlocked(
     talos_rt_context *context,
     std::vector<std::unique_ptr<SignalSubscription>> &subscriptions);
 bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
-                                              uint64_t token);
+                                              uint64_t token,
+                                              bool urgent = false);
 bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
                                              uint64_t stableID);
 /// Evaluates the computed waits that read functional coverage, where `status`

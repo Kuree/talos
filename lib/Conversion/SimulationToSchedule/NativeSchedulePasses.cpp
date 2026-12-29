@@ -720,6 +720,15 @@ bool collectTimedWatches(const NativePipelineAnalysis &plan,
          fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
       if (effect.getEffect() == Kind::Read)
         continue;
+      if (effect.getEffect() == Kind::Trigger) {
+        if (generated.contains(actor))
+          return false;
+        continue;
+      }
+      if (effect.getEffect() == Kind::Watch &&
+          effect.getResource() == Resource::Object &&
+          !generated.contains(actor))
+        continue;
       if (effect.getTarget() != Target::Descriptor || effect.getDeferred() ||
           effect.getTrigger() == schedule::ComputeTriggerKind::Event)
         return false;
@@ -787,15 +796,28 @@ bool collectTimedWatches(const NativePipelineAnalysis &plan,
 // fork children, and every suspension, including those after the delay.
 // Named events and object waits need not have a static transition root, and
 // an actor with a fanout row but no eval body can still run in the runtime.
+static bool designHasManagedEventWatch(sim::SimDesignOp design) {
+  bool found = false;
+  design.walk([&](sim::SimManagedWatchOp watch) {
+    if (watch.getKind() == sim::ManagedWatchKind::Event) {
+      found = true;
+      return WalkResult::interrupt();
+    }
+    return WalkResult::advance();
+  });
+  return found;
+}
+
 bool hasRuntimeEventWait(const NativePipelineAnalysis &plan,
                          const analysis::HandleDataflowAnalysis &provenance,
                          SymbolTableCollection &tables) {
   auto design = plan.metadataDesign;
   const auto &eligibility = plan.aotEligibility;
   const bool hasRoots = !plan.staticFanoutPlan.runtimeTransitionStates.empty();
+  const bool checkOwners = hasRoots || designHasManagedEventWatch(design);
   DenseSet<Operation *> generated;
   BlockWatches watches;
-  if (hasRoots &&
+  if (checkOwners &&
       !collectTimedWatches(plan, provenance, tables.getSymbolTable(design),
                            generated, watches))
     return true;
@@ -839,16 +861,20 @@ bool hasRuntimeEventWait(const NativePipelineAnalysis &plan,
   auto result = design.walk([&](Operation *op) {
     // Wire and tri have identical resolution (IEEE 1800-2023 6.6.1).
     if (auto net = dyn_cast<sim::SimNetDeclOp>(op);
-        hasRoots && net &&
+        checkOwners && net &&
         (net.getNettypeAttr() || net.getPropagationDelaysAttr() ||
          (net.getResolutionKind() != sim::NetResolutionKind::Wire &&
           net.getResolutionKind() != sim::NetResolutionKind::Tri)))
       return WalkResult::interrupt();
-    if (hasRoots &&
+    if (checkOwners &&
         (isa<sim::SimProcessControlOp, sim::SimDisableChildrenOp,
              sim::SimControlDisableOp, sim::SimControlDisableSelectedOp,
-             sim::SimManagedWatchOp, sim::SimNetAttachDelayEvaluatorOp>(op) ||
+             sim::SimNetAttachDelayEvaluatorOp>(op) ||
          analysis::mayRunForeignDesignCode(op)))
+      return WalkResult::interrupt();
+    if (auto watch = dyn_cast<sim::SimManagedWatchOp>(op);
+        checkOwners && watch &&
+        watch.getKind() != sim::ManagedWatchKind::Event)
       return WalkResult::interrupt();
     if (isa<sim::SimEventSnapshotRegisterOp>(op))
       return WalkResult::interrupt();
@@ -863,21 +889,28 @@ bool hasRuntimeEventWait(const NativePipelineAnalysis &plan,
         !analysis::resumesInEvalRegion(op))
       return WalkResult::interrupt();
     if (eligibility.getActorSlots().contains(actor)) {
-      bool direct = hasRoots ? generated.contains(actor)
-                             : schedule::has<schedule::Field::EvalBody>(actor);
+      bool direct = checkOwners
+                        ? generated.contains(actor)
+                        : schedule::has<schedule::Field::EvalBody>(actor);
       return direct ? WalkResult::advance() : WalkResult::interrupt();
     }
 
     // Each operand needs a fixed Watch at this site, also in a function's
-    // fork child (IEEE 1800-2023 9.4.2-3, 13.4.4).
+    // fork child (IEEE 1800-2023 9.4.2-3, 13.4.4). An event-triggered watch
+    // (10.3, 15.5.3) wakes only when the runtime triggers a named event.
     auto region = op->getAttrOfType<sim::EventRegionAttr>("resume_region");
-    if (!hasRoots || (region && region.getValue() != sim::EventRegion::Active))
+    if (region && region.getValue() != sim::EventRegion::Active)
       return WalkResult::interrupt();
     const auto &handles = handlesFor(actor);
     auto any = dyn_cast<sim::SimSuspendAnyOp>(op);
     auto operands =
         op->getOperands().take_front(any ? any.getWatched().size() : 1);
     for (Value value : operands) {
+      if (auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
+          watch && watch.getKind() == sim::ManagedWatchKind::Event)
+        continue;
+      if (!hasRoots)
+        return WalkResult::interrupt();
       auto fact = handles.facts.lookup(value);
       if (!fact.descriptor || fact.dynamic)
         return WalkResult::interrupt();
@@ -2036,12 +2069,14 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     bool split = aotEligibility.splitsWaiters();
     bool runtimeCalendar =
         canShare && staticEvalIsland && (split || !hasStartupDelay);
-    // A computed deadline alone makes the design a partial island. The
-    // exclusive loop hands back a deadline at or before the next edge
-    // (IEEE 1800-2023 4.5, 9.4.1). Keep sharing for independent reasons
-    // and whenever a generated transition could reach the runtime (9.4.2).
+    // A computed deadline or an event-triggered watch alone makes the design a
+    // partial island. The exclusive loop hands back a deadline at or before the
+    // next edge (IEEE 1800-2023 4.5, 9.4.1), and named events are triggered on
+    // the runtime side (10.3, 15.5.3). Keep sharing for independent reasons and
+    // whenever a generated transition could reach the runtime (9.4.2).
     if (canShare && staticEvalIsland && !split &&
-        staticFanoutPlan.computedFrameDelay)
+        (staticFanoutPlan.computedFrameDelay ||
+         designHasManagedEventWatch(metadataDesign)))
       runtimeCalendar =
           periodicClocks.empty() || callableExports ||
           !rankedActiveActors.empty() ||
