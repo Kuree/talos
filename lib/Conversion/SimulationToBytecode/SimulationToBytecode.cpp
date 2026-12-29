@@ -308,14 +308,18 @@ FailureOr<EncodedSimulationDesign> Encoder::encode() {
   // (38.34, build/lrm-2023.txt:73564). ReadableEvalState supplies that proof
   // for read-only images. A closed link without a VPI application has no
   // callback to fence at each source publication.
-  // The application-return fence of an impure export is a separate contract.
+  // A DPI export that only reads adds no writer. It still observes design
+  // state, so other optimizations must keep treating it as opaque. Bytecode
+  // already publishes at the source and only needs this proof with exports.
   const bool publishingWriters =
-      !options.requireBytecode && !hasClassBitstream &&
+      (!options.requireBytecode || dpi::has<dpi::HasExports>(module)) &&
+      !hasClassBitstream &&
       !native::has<native::NoVPIApplication>(module) &&
       ((vpiProfile & kDatabaseProfileWrite) ||
        (vpiProfile == TALOS_RT_DESIGN_PROFILE_READ &&
-        native::has<native::ReadableEvalState>(module))) &&
-      analysis::DPIEffectAnalysis(design).exportsAreTransparent();
+        (options.requireBytecode ||
+         native::has<native::ReadableEvalState>(module)))) &&
+      analysis::DPIEffectAnalysis::exportsAreReadOnly(design);
   if (failed(planFunctions()))
     return failure();
   if (failed(planScheduleRanks()))

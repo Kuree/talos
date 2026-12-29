@@ -14,11 +14,11 @@
 // BEFORE: design @reading_export exports opaque
 // BEFORE: design @waiting_export exports opaque
 // An export that reads design state makes context calls opaque only.
-// CHECK-LABEL: design @reading_export exports opaque
+// CHECK-LABEL: design @reading_export exports opaque read-only
 // CHECK-NEXT: call start: may access design
 // CHECK-NEXT: call poll: transparent
 // An exported task may suspend the importing thread (35.5.1.5).
-// CHECK-LABEL: design @waiting_export exports opaque
+// CHECK-LABEL: design @waiting_export exports opaque may write
 // CHECK-NEXT: call start: may access design
 // CHECK-NEXT: call poll: transparent
 module {

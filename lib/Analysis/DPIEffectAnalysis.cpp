@@ -38,7 +38,7 @@ bool isTransparentResource(SideEffects::Resource *resource) {
 /// The compute graph's summary of `function`, including its callees, names
 /// every design root it touches; a formal target is one of its own
 /// arguments, which a DPI export receives and returns by value.
-bool touchesOnlyLocals(sim::SimFuncOp function) {
+bool hasAllowedTargets(sim::SimFuncOp function, bool allowReads) {
   ArrayAttr summary = function.getEffectSummaryAttr();
   if (!summary) {
     // Before compute-graph construction, a pure computation on plain value
@@ -56,11 +56,14 @@ bool touchesOnlyLocals(sim::SimFuncOp function) {
     });
     return pure;
   }
-  return llvm::all_of(summary, [](Attribute attribute) {
+  return llvm::all_of(summary, [allowReads](Attribute attribute) {
     auto effect = dyn_cast<schedule::ComputeEffectAttr>(attribute);
     return effect &&
            (effect.getTarget() == schedule::ComputeTargetKind::Local ||
-            effect.getTarget() == schedule::ComputeTargetKind::Formal);
+            effect.getTarget() == schedule::ComputeTargetKind::Formal ||
+            (allowReads &&
+             effect.getTarget() == schedule::ComputeTargetKind::Descriptor &&
+             effect.getEffect() == schedule::ComputeEffectKind::Read));
   });
 }
 
@@ -93,9 +96,8 @@ SmallVector<sim::SimFuncOp, 0> getExports(sim::SimDesignOp design) {
   return exports;
 }
 
-/// Whether every export closure of `design` is transparent, judged from the
-/// compute graph's effect summaries.
-bool exportClosuresAreTransparent(sim::SimDesignOp design) {
+/// Check every export closure. Only the writer check permits design reads.
+bool checkExportClosures(sim::SimDesignOp design, bool allowReads = false) {
   SymbolTable symbols(design);
   auto pending = getExports(design);
   llvm::DenseSet<Operation *> visited;
@@ -104,12 +106,16 @@ bool exportClosuresAreTransparent(sim::SimDesignOp design) {
     sim::SimFuncOp function = pending.pop_back_val();
     if (!visited.insert(function).second)
       continue;
-    if (function.isExternal() || !touchesOnlyLocals(function)) {
+    if (function.isExternal() || !hasAllowedTargets(function, allowReads)) {
       transparent = false;
       break;
     }
     function.walk([&](Operation *operation) {
       if (!transparent || operation == function.getOperation())
+        return;
+      // A call continuation tests for termination even when the callee
+      // only reads. That test cannot publish a value change (38.36.1).
+      if (allowReads && isa<sim::SimTerminationRequestedOp>(operation))
         return;
       if (!isTransparentOperation(operation)) {
         transparent = false;
@@ -199,10 +205,17 @@ DPIEffectAnalysis::getExportWrites(sim::SimDesignOp design,
   return ArrayAttr::get(design.getContext(), writes);
 }
 
+bool DPIEffectAnalysis::exportsAreReadOnly(sim::SimDesignOp design) {
+  if (auto recorded = dpi::get<dpi::TransparentExports>(design);
+      recorded && recorded.getValue())
+    return true;
+  return checkExportClosures(design, /*allowReads=*/true);
+}
+
 void DPIEffectAnalysis::record(sim::SimDesignOp design) {
   dpi::set<dpi::TransparentExports>(
       design,
-      BoolAttr::get(design.getContext(), exportClosuresAreTransparent(design)));
+      BoolAttr::get(design.getContext(), checkExportClosures(design)));
 }
 
 DPIEffectAnalysis::DPIEffectAnalysis(sim::SimDesignOp design) {
@@ -211,7 +224,7 @@ DPIEffectAnalysis::DPIEffectAnalysis(sim::SimDesignOp design) {
   if (BoolAttr recorded = dpi::get<dpi::TransparentExports>(design))
     transparentExports = recorded.getValue();
   else
-    transparentExports = exportClosuresAreTransparent(design);
+    transparentExports = checkExportClosures(design);
   transparentContext = vpiOff && transparentExports;
   opaqueCalls = anyNested<Operation *>(
       design, [&](Operation *op) { return mayAccessDesign(op); });

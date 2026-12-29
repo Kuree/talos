@@ -23,6 +23,8 @@ public:
       llvm::errs() << "design @" << design.getSymName() << " exports "
                    << (analysis.exportsAreTransparent() ? "transparent"
                                                         : "opaque")
+                   << (analysis.exportsAreReadOnly(design) ? " read-only"
+                                                            : " may write")
                    << '\n';
       design.walk([&](talos::sim::SimDPICallOp call) {
         llvm::errs() << "  call " << call.getCIdentifier() << ": "
