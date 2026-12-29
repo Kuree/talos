@@ -504,6 +504,18 @@ NetAliasCache *getNetAliasCache(const Image &image, talos_rt_context *context) {
   }
   cache.resolutionByRoot.assign(std::move(components), bitByIndex,
                                 std::move(rootResolution));
+  for (const NetAliasRange &net : cache.nets)
+    for (uint64_t bit = 0; bit != net.propagationDelays.size(); ++bit) {
+      if (!net.propagationDelays[bit])
+        continue;
+      uint64_t root = cache.rootByBit.at(net.valueOffset + bit);
+      auto component = cache.passComponentByRoot.find(root);
+      if (component != cache.passComponentByRoot.end())
+        cache.passComponents.at(component->second).hasDelayedNet = true;
+      else if (!cache.delayedMosBySource.count(root))
+        continue;
+      cache.delayedSwitchRoots.insert(root);
+    }
   for (auto &[component, passComponent] : cache.passComponents) {
     const std::vector<uint64_t> &roots = passComponent.roots;
     auto isWired = [&](uint64_t root) {
@@ -945,14 +957,29 @@ static uint16_t storedChargeStrengths(bool value, bool unknown,
 class PassNetworkResolver {
 public:
   PassNetworkResolver(const NetPassComponent &component, size_t target)
-      : sources(component.reachableSources[target]), nets(sources.size()) {
+      : PassNetworkResolver(component.reachableSources[target].size()) {
+    const auto &sources = component.reachableSources[target];
+    auto localIndex = [&](uint32_t root) -> size_t {
+      return std::lower_bound(
+                 sources.begin(), sources.end(), root,
+                 [](const NetPassComponent::ReachableSource &source,
+                    uint32_t index) { return source.index < index; }) -
+             sources.begin();
+    };
     // The sources of a net include those of each net that conducts into it.
     for (size_t index = 0; index != sources.size(); ++index)
       for (const NetPassComponent::ReachableSource &edge :
            component.incoming[sources[index].index])
-        nets[localIndex(edge.index)].outgoing.push_back(
-            {static_cast<uint32_t>(index), edge.definiteReduction,
-             edge.possibleReduction});
+        addDevice(localIndex(edge.index), index, edge.definiteReduction,
+                  edge.possibleReduction);
+  }
+
+  explicit PassNetworkResolver(size_t netCount) : nets(netCount) {}
+
+  void addDevice(size_t source, size_t destination, uint8_t definiteReduction,
+                 uint8_t possibleReduction) {
+    nets[source].outgoing.push_back({static_cast<uint32_t>(destination),
+                                     definiteReduction, possibleReduction});
   }
 
   void setResolution(size_t net, uint8_t resolution) {
@@ -1024,14 +1051,6 @@ private:
   static unsigned knownKind(int value) { return value; }
   static unsigned possibleKind(int value) { return 2 + value; }
 
-  size_t localIndex(uint32_t root) const {
-    return std::lower_bound(
-               sources.begin(), sources.end(), root,
-               [](const NetPassComponent::ReachableSource &source,
-                  uint32_t index) { return source.index < index; }) -
-           sources.begin();
-  }
-
   void push(int level, unsigned kind, size_t net) {
     if (level != 0)
       queues[level][kind].push_back(static_cast<uint32_t>(net));
@@ -1063,7 +1082,6 @@ private:
     }
   }
 
-  const std::vector<NetPassComponent::ReachableSource> &sources;
   std::vector<Net> nets;
   std::array<std::array<std::vector<uint32_t>, 4>, 8> queues;
   bool wiredAnd = false;
@@ -1111,6 +1129,177 @@ static bool forEachRootDrive(const NetAliasCache &cache,
   return true;
 }
 
+// A switch network in which a net has a delay (IEEE 1800-2023 28.16), or a lone
+// net with a delay whose value a delayed MOS switch passes on.
+class DelayedSwitchNetwork {
+public:
+  // Null if `root` belongs to no such network.
+  static std::optional<DelayedSwitchNetwork>
+  find(const NetAliasCache &cache, talos_rt_context *context, uint64_t root) {
+    if (cache.delayedSwitchRoots.empty())
+      return std::nullopt;
+    auto component = cache.passComponentByRoot.find(root);
+    if (component == cache.passComponentByRoot.end())
+      return cache.delayedSwitchRoots.count(root)
+                 ? std::optional(DelayedSwitchNetwork(cache, context, root))
+                 : std::nullopt;
+    const NetPassComponent &pass = cache.passComponents.at(component->second);
+    return pass.hasDelayedNet
+               ? std::optional(DelayedSwitchNetwork(cache, context, pass))
+               : std::nullopt;
+  }
+
+  const std::vector<uint64_t> &getRoots() const {
+    return component ? component->roots : lone;
+  }
+
+  size_t indexOf(uint64_t root) const {
+    const std::vector<uint64_t> &roots = getRoots();
+    return std::lower_bound(roots.begin(), roots.end(), root) - roots.begin();
+  }
+
+  // Records the drives and devices of every net as they are now.
+  template <typename ReadState> bool update(const ReadState &stateBit) {
+    const std::vector<uint64_t> &roots = getRoots();
+    for (size_t index = 0; index != roots.size(); ++index) {
+      auto now = std::make_shared<SwitchNetRecord>();
+      if (!forEachRootDrive(
+              cache, context, roots[index], stateBit, /*query=*/false,
+              [&](uint16_t strengths) { now->drives.push_back(strengths); }))
+        return false;
+      if (component)
+        for (const NetPassComponent::ReachableSource &edge :
+             component->incoming[index])
+          now->incoming.push_back(
+              {edge.index, edge.definiteReduction, edge.possibleReduction});
+      auto &record = context->switchNetRecords[roots[index]];
+      if (record && record->drives == now->drives &&
+          record->incoming == now->incoming)
+        continue;
+      now->version = ++context->switchNetVersion;
+      record = std::move(now);
+    }
+    return true;
+  }
+
+  // What the net at `target` can know now: itself, the nets without a delay
+  // that conduct into it, and what the first nets with a delay pass on.
+  SwitchNetView arriving(size_t target) const {
+    const std::vector<uint64_t> &roots = getRoots();
+    SwitchNetView view(roots.size());
+    auto learn = [&](size_t index, const auto &record) {
+      if (record && (!view[index] || view[index]->version < record->version))
+        view[index] = record;
+    };
+    auto learnFrom = [&](size_t index) {
+      if (auto known = context->switchNetViews.find(roots[index]);
+          known != context->switchNetViews.end())
+        for (size_t other = 0; other != roots.size(); ++other)
+          learn(other, known->second[other]);
+    };
+    // A net does not forget, or two nets could pass old news on to each other.
+    learnFrom(target);
+    std::vector<uint8_t> visited(roots.size(), 0);
+    std::vector<size_t> pending{target};
+    visited[target] = 1;
+    while (!pending.empty()) {
+      size_t index = pending.back();
+      pending.pop_back();
+      auto record = context->switchNetRecords.find(roots[index]);
+      if (record == context->switchNetRecords.end())
+        continue;
+      learn(index, record->second);
+      for (const SwitchNetRecord::Device &device : record->second->incoming) {
+        if (std::exchange(visited[device.source], 1))
+          continue;
+        if (cache.delayedSwitchRoots.count(roots[device.source]))
+          learnFrom(device.source);
+        else
+          pending.push_back(device.source);
+      }
+    }
+    return view;
+  }
+
+  // What the net at `target` shows and passes on: for a net with a delay, what
+  // it knew when it took its value.
+  SwitchNetView passedOn(size_t target) const {
+    uint64_t root = getRoots()[target];
+    if (!cache.delayedSwitchRoots.count(root))
+      return arriving(target);
+    auto known = context->switchNetViews.find(root);
+    return known == context->switchNetViews.end()
+               ? SwitchNetView(getRoots().size())
+               : known->second;
+  }
+
+  // The strengths of the net at `target` in the network `view`. `note` gets
+  // each drive that surely reaches it.
+  template <typename Note>
+  uint16_t resolve(const SwitchNetView &view, size_t target,
+                   Note &&note) const {
+    const std::vector<uint64_t> &roots = getRoots();
+    constexpr uint32_t absent = UINT32_MAX;
+    std::vector<uint32_t> local(roots.size(), absent);
+    std::vector<size_t> reached;
+    auto reach = [&](size_t index) {
+      if (local[index] != absent || !view[index])
+        return;
+      local[index] = static_cast<uint32_t>(reached.size());
+      reached.push_back(index);
+    };
+    reach(target);
+    if (reached.empty())
+      return implicitNetStrength(cache.resolutionByRoot.at(roots[target]));
+    for (size_t next = 0; next != reached.size(); ++next)
+      for (const SwitchNetRecord::Device &device :
+           view[reached[next]]->incoming)
+        reach(device.source);
+    std::vector<uint8_t> surely(roots.size(), 0);
+    std::vector<size_t> pending{target};
+    surely[target] = 1;
+    while (!pending.empty()) {
+      size_t index = pending.back();
+      pending.pop_back();
+      for (const SwitchNetRecord::Device &device : view[index]->incoming)
+        if (device.definiteReduction != 5 && view[device.source] &&
+            !std::exchange(surely[device.source], 1))
+          pending.push_back(device.source);
+    }
+    PassNetworkResolver network(reached.size());
+    for (size_t index : reached) {
+      network.setResolution(local[index],
+                            cache.resolutionByRoot.at(roots[index]));
+      for (uint16_t strengths : view[index]->drives) {
+        network.addDrive(local[index], strengths);
+        if (surely[index])
+          note(strengths);
+      }
+      for (const SwitchNetRecord::Device &device : view[index]->incoming)
+        if (local[device.source] != absent)
+          network.addDevice(local[device.source], local[index],
+                            device.definiteReduction, device.possibleReduction);
+    }
+    return network.resolve(0);
+  }
+  uint16_t resolve(const SwitchNetView &view, size_t target) const {
+    return resolve(view, target, [](uint16_t) {});
+  }
+
+private:
+  DelayedSwitchNetwork(const NetAliasCache &cache, talos_rt_context *context,
+                       const NetPassComponent &component)
+      : cache(cache), context(context), component(&component) {}
+  DelayedSwitchNetwork(const NetAliasCache &cache, talos_rt_context *context,
+                       uint64_t root)
+      : cache(cache), context(context), lone{root} {}
+
+  const NetAliasCache &cache;
+  talos_rt_context *context;
+  const NetPassComponent *component = nullptr;
+  std::vector<uint64_t> lone;
+};
+
 // `query` reads a mirror driver's contribution from its net bit: native drives
 // leave that slot stale. Queries are the strength format (IEEE 1800-2023
 // 21.2.1.4), VPI strength values and delayed MOS sources; resolution after a
@@ -1140,6 +1329,18 @@ static bool computeResolvedStrengths(const NetAliasCache &cache,
   auto forEachDrive = [&](uint64_t sourceRoot, auto &&add) {
     return forEachRootDrive(cache, context, sourceRoot, stateBit, query, add);
   };
+  if (!cache.delayedSwitchRoots.empty()) [[unlikely]]
+    if (auto network = DelayedSwitchNetwork::find(cache, context, root)) {
+      size_t index = network->indexOf(root);
+      resolvedStrengths = network->resolve(
+          query ? network->passedOn(index) : network->arriving(index), index,
+          [&](uint16_t strengths) { noteDrive(strengths); });
+      if (!query && context->saif)
+        for (uint64_t member : members->second)
+          talos_rt_saif_contention_unlocked(context, member,
+                                            drivenZero && drivenOne);
+      return true;
+    }
   bool hasSupplyDrive = false;
   auto accumulateRoot = [&](uint64_t sourceRoot, uint8_t resistiveEdges,
                             uint8_t possibleResistiveEdges) {
@@ -1426,6 +1627,68 @@ static talos_rt_status readNetDelay(talos_rt_context *context,
       ticks.data(), unknown.data(), ticks.size());
 }
 
+// Whether a root of NetAliasCache::delayedSwitchRoots that resolves to
+// `strengths` passes that on without its delay: if its value stays, if it is
+// forced or enters charge storage (IEEE 1800-2023 10.6.2, 28.16.2), or if one
+// of the nets that a port joined to it has no delay.
+static bool passesOnAtOnce(const NetAliasCache &cache,
+                           const talos_rt_context *context, uint64_t root,
+                           uint16_t strengths) {
+  auto [value, unknown] = runtime::resolvedBit(strengths);
+  if (cache.resolutionByRoot.at(root) == 9 && value && unknown)
+    return true;
+  bool stays = true;
+  for (uint64_t member : cache.members.at(root)) {
+    const NetAliasRange *net = cache.netContaining(member);
+    if (!net || net->propagationDelays.empty() ||
+        !net->propagationDelays[member - net->valueOffset] ||
+        context->isOverridden(/*assign=*/false, member))
+      return true;
+    bool next = value && (net->fourState || !unknown);
+    stays &= bit(context->stateValue, member) == next &&
+             bit(context->stateUnknown, member) == (net->fourState && unknown);
+  }
+  return stays;
+}
+
+// Updates what the nets of the delayed switch networks among `roots` know, up
+// to the nets that pass it on only after their delay. `atOnce(root)` tells
+// whether the delay of a root does not apply now.
+template <typename AtOnce>
+static bool updateDelayedSwitchNetworks(const NetAliasCache &cache,
+                                        talos_rt_context *context,
+                                        const std::vector<uint64_t> &roots,
+                                        bool useNativeState, AtOnce &&atOnce) {
+  DriverStateReader stateBit(context, useNativeState,
+                             /*useSchedulePlan=*/false);
+  for (uint64_t first : roots) {
+    auto network = DelayedSwitchNetwork::find(cache, context, first);
+    if (!network || network->getRoots().front() != first)
+      continue;
+    if (!network->update(stateBit))
+      return false;
+    // News only gets newer, so this ends.
+    for (bool progress = true; std::exchange(progress, false);)
+      for (size_t index = 0; index != network->getRoots().size(); ++index) {
+        uint64_t root = network->getRoots()[index];
+        if (!cache.delayedSwitchRoots.count(root))
+          continue;
+        SwitchNetView view = network->arriving(index);
+        SwitchNetView &known =
+            context->switchNetViews
+                .try_emplace(root, network->getRoots().size())
+                .first->second;
+        if (view == known ||
+            (!atOnce(root) && !passesOnAtOnce(cache, context, root,
+                                              network->resolve(view, index))))
+          continue;
+        known = std::move(view);
+        progress = true;
+      }
+  }
+  return true;
+}
+
 static bool resolveNetRootsFromDrivers(
     const NetAliasCache &cache, talos_rt_context *context,
     std::vector<uint64_t> affectedRoots, bool &changed, bool useNativeState,
@@ -1439,6 +1702,15 @@ static bool resolveNetRootsFromDrivers(
   if (affectedRoots.empty())
     return false;
   expandResolutionRoots(cache, affectedRoots);
+  if (!cache.delayedSwitchRoots.empty() &&
+      !updateDelayedSwitchNetworks(
+          cache, context, affectedRoots, useNativeState, [&](uint64_t root) {
+            return rootInitializing ||
+                   (releasedRoots &&
+                    std::binary_search(releasedRoots->begin(),
+                                       releasedRoots->end(), root));
+          }))
+    return false;
   std::vector<NetPublication> publications;
   std::optional<std::unordered_map<const talos_rt_observer_descriptor_v1 *,
                                    std::array<uint64_t, 3>>>
@@ -1476,18 +1748,27 @@ static bool resolveNetRootsFromDrivers(
                                   /*useSchedulePlan=*/false, /*query=*/false,
                                   resolvedStrengths))
       return false;
+    const bool passesOnLater = !cache.delayedSwitchRoots.empty() &&
+                               cache.delayedSwitchRoots.count(root) != 0;
     if (auto outgoing = cache.delayedMosBySource.find(root);
-        outgoing != cache.delayedMosBySource.end())
+        outgoing != cache.delayedMosBySource.end()) {
+      uint16_t passedStrengths = resolvedStrengths;
+      if (passesOnLater &&
+          !computeResolvedStrengths(cache, context, root, useNativeState,
+                                    /*useSchedulePlan=*/false, /*query=*/true,
+                                    passedStrengths))
+        return false;
       for (uint64_t edgeKey : outgoing->second) {
         auto edge = cache.delayedMosEdges.find(edgeKey);
         if (edge == cache.delayedMosEdges.end())
           return false;
         auto control = context->delayedMosControls.find(edge->second.control);
         if (control != context->delayedMosControls.end() &&
-            !scheduleDelayedMosEdge(context, edge->second, resolvedStrengths,
+            !scheduleDelayedMosEdge(context, edge->second, passedStrengths,
                                     control->second))
           return false;
       }
+    }
     auto [resolvedValue, resolvedUnknown] =
         runtime::resolvedBit(resolvedStrengths);
     bool resolvedZ = resolvedValue && resolvedUnknown;
@@ -1669,10 +1950,32 @@ static bool resolveNetRootsFromDrivers(
         publications.push_back(publication);
       }
     }
+    if (passesOnLater) {
+      auto network = DelayedSwitchNetwork::find(cache, context, root);
+      SwitchNetView view = network->arriving(network->indexOf(root));
+      for (uint64_t destination : members->second)
+        if (auto pending = context->inertialNetPending.find(destination);
+            pending != context->inertialNetPending.end())
+          pending->second.switchView = view;
+    }
   }
   if (publications.empty())
     return true;
   return publishNetBits(context, cache, publications, changed);
+}
+
+bool passOnDelayedNets(const NetAliasCache &cache, talos_rt_context *context,
+                       const std::vector<NetPublication> &publications,
+                       bool &changed) {
+  std::vector<uint64_t> roots;
+  for (const NetPublication &publication : publications) {
+    uint64_t root = cache.rootByBit.at(publication.destination);
+    if (cache.delayedSwitchRoots.count(root))
+      roots.push_back(root);
+  }
+  return roots.empty() ||
+         resolveNetRoots(cache, context, std::move(roots), changed,
+                         context->nativeStateValue != nullptr);
 }
 
 // Resolving a root from its drivers ends any deposit hold on it.

@@ -129,6 +129,11 @@ bool isComplementaryDriverPair(const Image &image, talos_rt_context *context,
                                uint64_t width);
 bool publishNetBits(talos_rt_context *context, const NetAliasCache &cache,
                     std::vector<NetPublication> &publications, bool &changed);
+// The switches pass on the values that nets with a delay have now taken (IEEE
+// 1800-2023 28.16).
+bool passOnDelayedNets(const NetAliasCache &cache, talos_rt_context *context,
+                       const std::vector<NetPublication> &publications,
+                       bool &changed);
 bool resolveNetRoots(const NetAliasCache &cache, talos_rt_context *context,
                      std::vector<uint64_t> roots, bool &changed,
                      bool useNativeState = false,

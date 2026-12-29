@@ -1225,6 +1225,8 @@ struct InertialNetPending {
   bool value = false;
   bool unknown = false;
   bool chargeDecay = false;
+  // Of a root in NetAliasCache::delayedSwitchRoots: what it passes on then.
+  std::vector<std::shared_ptr<const struct SwitchNetRecord>> switchView;
 };
 
 struct NativeStaticState {
@@ -2332,6 +2334,30 @@ struct NetDelayedMosEdge {
   bool resistive = false;
 };
 
+// One net of a switch network at some time: the strengths of its own drives and
+// the devices that conduct into it. A later version replaces an earlier one.
+struct SwitchNetRecord {
+  struct Device {
+    uint32_t source = 0;
+    uint8_t definiteReduction = 5;
+    uint8_t possibleReduction = 5;
+    bool operator==(const Device &other) const {
+      return source == other.source &&
+             definiteReduction == other.definiteReduction &&
+             possibleReduction == other.possibleReduction;
+    }
+  };
+  uint64_t version = 0;
+  std::vector<uint16_t> drives;
+  std::vector<Device> incoming;
+};
+// The network as one of its nets knows it, by the index of each net; null for a
+// net it has not heard of. IEEE 1800-2023 28.16: a net with a delay passes on
+// what it learns when it takes the value that follows from it. The drives keep
+// their origin on the way, so one that returns through a loop of switches is
+// no second drive.
+using SwitchNetView = std::vector<std::shared_ptr<const SwitchNetRecord>>;
+
 struct NetPassComponent {
   struct ReachableSource {
     uint32_t index = 0;
@@ -2356,6 +2382,8 @@ struct NetPassComponent {
   // resolved before its value passes on even without a supply drive.
   std::vector<std::vector<ReachableSource>> incoming;
   bool resolvesPerNet = false;
+  // Whether a net with a delay is among the roots.
+  bool hasDelayedNet = false;
 };
 
 struct DynamicNetDelays {
@@ -2386,6 +2414,8 @@ struct NetAliasCache {
   std::unordered_map<uint32_t, std::vector<uint64_t>> delayedMosByControl;
   std::unordered_map<uint64_t, std::vector<uint64_t>> delayedMosBySource;
   std::unordered_map<uint64_t, std::vector<uint64_t>> delayedMosByDestination;
+  // The roots with a net delay whose value a switch passes on.
+  std::unordered_set<uint64_t> delayedSwitchRoots;
   NetResolutionByRoot resolutionByRoot;
   std::unordered_map<uint64_t, uint8_t> chargeStrengthByBit;
   // The `default_trireg_strength of each trireg bit that has one (IEEE 1800-2023
@@ -3655,6 +3685,12 @@ struct talos_rt_context {
                      InertialDriverSiteHash>
       inertialStrengthPathPending;
   std::unordered_map<uint64_t, InertialNetPending> inertialNetPending;
+  // Of the switch networks that have a net with a delay: the current record of
+  // each root, and what each root with a delay passes on.
+  std::unordered_map<uint64_t, std::shared_ptr<const SwitchNetRecord>>
+      switchNetRecords;
+  std::unordered_map<uint64_t, SwitchNetView> switchNetViews;
+  uint64_t switchNetVersion = 0;
   bool schedulerApplyingNativeUpdate = false;
   std::vector<StaticNBAAccumulator> staticNBAAccumulators;
   bool staticNBAAccumulatorsPending = false;
@@ -4332,6 +4368,11 @@ struct talos_rt_context {
   void clearAssignBits(size_t limb, uint64_t bits) {
     assignBitCount -= __builtin_popcountll(bits & assignMask[limb]);
     assignMask[limb] &= ~bits;
+  }
+  // Whether a procedural assign (`assign`) or a force overrides `bit`.
+  bool isOverridden(bool assign, uint64_t bit) const {
+    const std::vector<uint64_t> &mask = assign ? assignMask : forceMask;
+    return bit / 64 < mask.size() && (mask[bit / 64] >> (bit % 64) & 1) != 0;
   }
   // Whether a force, procedural assign or held net put (whose put allocates
   // forceMask) can override any design bit: the override-aware store and

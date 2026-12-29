@@ -8861,6 +8861,16 @@ talos_rt_status runScheduler(talos_rt_context *context,
               context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
             return false;
           }
+          if (!cache->delayedSwitchRoots.empty()) {
+            if (!flushSnapshots())
+              return false;
+            if (!talos::designbytecode::passOnDelayedNets(
+                    *cache, context, publications, changed)) {
+              if (context->schedulerStatus == TALOS_RT_OK)
+                context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
+              return false;
+            }
+          }
           return flushSnapshots();
         };
         auto prepareDelayedNetBatch = [&](const ScheduledNBA &update) {
@@ -9506,8 +9516,12 @@ talos_rt_status runScheduler(talos_rt_context *context,
             if (pending != context->inertialNetPending.end() &&
                 pending->second.value == (update.inlineValue != 0) &&
                 pending->second.unknown == (update.inlineUnknown != 0) &&
-                pending->second.chargeDecay == update.inertialNetChargeDecay)
+                pending->second.chargeDecay == update.inertialNetChargeDecay) {
+              if (!pending->second.switchView.empty())
+                context->switchNetViews[update.inertialNetGroup] =
+                    std::move(pending->second.switchView);
               context->inertialNetPending.erase(pending);
+            }
           }
           if (update.inertialSite.codeUnit == UINT64_MAX)
             return;
