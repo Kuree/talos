@@ -2891,8 +2891,7 @@ static talos_rt_status preparePeriodicClock(
                                aliases[i].target_bit_offset);
       std::sort(aliasBits.begin(), aliasBits.end());
     }
-    auto subscriptionTouchesClock =
-        [&](const SignalSubscription &subscription) {
+    auto subscriptionTouchesClock = [&](const auto &subscription) {
           uint32_t staticID = 0;
           int64_t offset = 0;
           if (!decodeNativeStatic(subscription.stableID, staticID, offset) ||
@@ -3022,6 +3021,34 @@ static talos_rt_status preparePeriodicClock(
           }
         }
       }
+      // Repeat event controls and clock coordinators subscribe through
+      // clockOccurrences rather than signalSubscriptionBuckets (IEEE 1800-2023
+      // 9.4.5, 31.7). Keep draining in the ordinary scheduler while a live
+      // waiter watches a clock, its alias, or a generated write.
+      if (context->clockOccurrences) {
+        for (const auto &[logicalToken, subscriptions] :
+             context->clockOccurrences->subscriptions) {
+          if (logicalToken == 0)
+            continue;
+          for (const auto &subscription : subscriptions) {
+            if (!subscription || !subscription->native ||
+                !subscriptionTouchesClock(*subscription))
+              continue;
+            const ScheduledProcess *scheduled =
+                findScheduledProcess(context, subscription->waiterToken);
+            if (scheduled && scheduled->instance && scheduled->phase == 0) {
+              if (context->signalDiagnosticsEnabled)
+                std::fprintf(stderr,
+                             "talos-periodic-bootstrap=clock-occurrence "
+                             "actor=%u continuation=%u initial=%u\n",
+                             scheduled->aotActorSlot,
+                             scheduled->instance->continuation,
+                             scheduled->initialProcess);
+              return true;
+            }
+          }
+        }
+      }
       for (const ScheduledDesignTask &task : context->scheduledDesignTasks) {
         if (task.terminated || task.phase != 0)
           continue;
@@ -3030,6 +3057,13 @@ static talos_rt_status preparePeriodicClock(
         for (const auto &subscription : task.signalSubscriptions)
           if (subscription && subscriptionTouchesClock(*subscription))
             return true;
+        if (context->clockOccurrences) {
+          auto counted = context->clockOccurrences->subscriptions.find(task.id);
+          if (counted != context->clockOccurrences->subscriptions.end())
+            for (const auto &subscription : counted->second)
+              if (subscription && subscriptionTouchesClock(*subscription))
+                return true;
+        }
       }
       return false;
     };
