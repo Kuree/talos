@@ -935,12 +935,16 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // randomizes, which belong to the randomize() method (IEEE 1800-2023 18.6.1).
   llvm::DenseMap<Operation *, llvm::StringSet<>> procedureReads;
   // Nor are the expressions of a covergroup that a unit samples in the unit
-  // itself (19.8).
-  auto inMethodOfObject = [](Operation *reader, Operation *unit) {
+  // itself (19.8), and what the action of an immediate assertion reads adds
+  // nothing to the sensitivity of a caller either (9.2.2.2.1).
+  auto addsNoSensitivity = [](Operation *reader, Operation *unit) {
+    Operation *child = nullptr;
     for (Operation *parent = reader; parent && parent != unit;
-         parent = parent->getParentOp())
+         child = parent, parent = parent->getParentOp())
       if (sim::has<sim::metadata::RandomConstraintBlock>(parent) ||
-          isa<semantic::SVCovergroupTypeOp>(parent))
+          isa<semantic::SVCovergroupTypeOp>(parent) ||
+          (child && isa<semantic::SVImmediateAssertionStatementOp>(parent) &&
+           child != getChildren(parent).front()))
         return true;
     return false;
   };
@@ -1018,14 +1022,14 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
             .insert(path);
       llvm::StringSet<> &reads = procedureReads[unit.source];
       if (selectsTarget || reads.contains(path) ||
-          inMethodOfObject(reader, unit.source))
+          addsNoSensitivity(reader, unit.source))
         return;
       reads.insert(path);
     };
     const bool keepsWindows = keepsReadWindows(unit.source);
     auto recordRead = [&](Operation *reader, StringRef path) {
       recordPathRead(reader, path);
-      if (keepsWindows && !inMethodOfObject(reader, unit.source))
+      if (keepsWindows && !addsNoSensitivity(reader, unit.source))
         recordReadWindow(unit.source, reader, path);
     };
     llvm::StringSet<> seenPaths;
@@ -1810,8 +1814,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   // These are the callees that the caller doesn't also call otherwise.
   llvm::DenseSet<std::pair<Operation *, Operation *>> superCalls;
   llvm::DenseSet<std::pair<Operation *, Operation *>> dispatchedCalls;
-  // The calls that a unit makes only to solve the constraints of a class or to
-  // sample a covergroup.
+  // The calls that a unit makes only to solve the constraints of a class, to
+  // sample a covergroup or in the action of an immediate assertion.
   llvm::DenseSet<std::pair<Operation *, Operation *>> objectCalls;
   // The constructed covergroups, the subroutines that their expressions call,
   // as super.f() or not, each with one of the calls, the objects that they
@@ -1915,12 +1919,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         }
     };
     walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
-      if (!inMethodOfObject(call, unit.source))
+      if (!addsNoSensitivity(call, unit.source))
         recordCall(call);
     });
     size_t ownCalls = callEdges[unit.source].size();
     walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
-      if (inMethodOfObject(call, unit.source))
+      if (addsNoSensitivity(call, unit.source))
         recordCall(call);
     });
     // A unit that samples a covergroup calls the functions that its
@@ -1994,7 +1998,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           (isForked(access, unit.source) ? uses->second.forkedMembers
                                          : uses->second.ownMembers)
               .insert(key);
-        if (selectsTarget || inMethodOfObject(access, unit.source))
+        if (selectsTarget || addsNoSensitivity(access, unit.source))
           return;
         virtualProcedureReads[unit.source].insert(key);
         if (keepsReadWindows(unit.source))

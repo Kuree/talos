@@ -41,8 +41,8 @@ struct PreparedCaptures {
       descriptors;
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> readDescriptors;
   // Of the variables and interface members that a function called by an
-  // always_comb or always_latch reads, those that only method calls of objects
-  // and the constraints of their classes read.
+  // always_comb or always_latch reads, those that only method calls of objects,
+  // the constraints of their classes and actions of assertions read.
   llvm::DenseMap<mlir::Operation *, llvm::StringSet<>> methodReads;
   bool reads(mlir::Operation *unit, llvm::StringRef name) const {
     for (const auto *paths : {&readDescriptors, &virtualInterfaceReadMembers})
