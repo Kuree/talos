@@ -11,6 +11,7 @@
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
@@ -125,10 +126,13 @@ struct TalosSimRefineContinuousSensitivityPass
     // Freeze intraprocedural sparse facts before inspecting any call binding.
     for (auto function : design.getBody().front().getOps<sim::SimFuncOp>())
       facts[function] = handles.derive(function);
+    DenseMap<uint64_t, unsigned> driverHandles;
     bool unknownWrite = false;
     for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
       auto &derived = facts[function];
       function.walk([&](Operation *op) {
+        if (auto driver = dyn_cast<sim::SimContextDriverOp>(op))
+          ++driverHandles[driver.getId()];
         if (op == function ||
             isa<sim::SimReturnOp, cf::BranchOp, cf::CondBranchOp, cf::SwitchOp>(
                 op))
@@ -229,6 +233,7 @@ struct TalosSimRefineContinuousSensitivityPass
           }
       if (!bindings)
         continue;
+      sim::SimDriverDriveOp drive;
       SmallVector<sim::SimRefStoreOp> stores;
       SmallVector<sim::SimRefLoadOp> loads;
       SmallVector<Operation *> waits;
@@ -238,7 +243,10 @@ struct TalosSimRefineContinuousSensitivityPass
           return;
         if (auto store = dyn_cast<sim::SimRefStoreOp>(op))
           stores.push_back(store);
-        else if (auto load = dyn_cast<sim::SimRefLoadOp>(op))
+        else if (auto update = dyn_cast<sim::SimDriverDriveOp>(op)) {
+          safe &= !drive;
+          drive = update;
+        } else if (auto load = dyn_cast<sim::SimRefLoadOp>(op))
           loads.push_back(load);
         else if (isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(op))
           waits.push_back(op);
@@ -247,9 +255,33 @@ struct TalosSimRefineContinuousSensitivityPass
       });
       // One unconditional RHS evaluation per activation. General procedural
       // bodies need a separate idempotence and source-sensitivity proof.
-      if (!safe || stores.size() != 1 || waits.size() != 1 || loads.empty())
+      if (!safe || waits.size() != 1)
         continue;
       Operation *wait = waits.front();
+      if (drive) {
+        // Folding a quiet event can leave a constant contribution with
+        // no inputs. Drive it once at startup (10.3.2, 15.5.3).
+        auto arg = dyn_cast<BlockArgument>(drive.getDriver());
+        if (!arg || arg.getOwner() != &function.getBody().front() ||
+            !arg.hasOneUse() || !stores.empty() || !loads.empty() ||
+            drive->getBlock() != wait->getBlock() ||
+            wait->getSuccessor(0) != drive->getBlock() ||
+            wait->getSuccessor(0)->getNumArguments() != 0 ||
+            !matchPattern(drive.getValue(), m_Constant()))
+          continue;
+        auto handle = instance.getOperand(arg.getArgNumber())
+                          .getDefiningOp<sim::SimContextDriverOp>();
+        if (handle && handle->hasOneUse() &&
+            driverHandles.lookup(handle.getId()) == 1) {
+          OpBuilder b(wait);
+          sim::SimReturnOp::create(b, wait->getLoc(), ValueRange{});
+          wait->erase();
+          ++refined;
+        }
+        continue;
+      }
+      if (stores.size() != 1 || loads.empty())
+        continue;
       auto store = stores.front();
       if (store->getBlock() != wait->getBlock() ||
           wait->getSuccessor(0) != store->getBlock() ||

@@ -402,6 +402,17 @@ bool appendManagedSubscriptionUnlocked(
     context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
     return false;
   }
+  // A loop over an array of event handles reports each token before
+  // suspending (10.3, 15.5.3). Rebind all of them with this wait.
+  if (context->armingManaged) {
+    context->armingManaged = false;
+    for (uint64_t member : context->armingManagedReads)
+      if (member != token && !appendManagedSubscriptionUnlocked(
+                                 context, member, target, waiterToken,
+                                 suppressActiveSelf, latch, subscriptions))
+        return false;
+    context->armingManagedReads.clear();
+  }
   // A null managed object has no mutation identity. Its owning storage or
   // outer managed-field dependency remains in the same wait and will rebuild
   // this token after the object becomes non-null.

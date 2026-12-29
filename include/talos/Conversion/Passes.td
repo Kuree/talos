@@ -154,6 +154,10 @@ def TalosSimMaterializeTriggeredStatesPass
     index. A blocking trigger also updates the bits. Readers that only need to
     wake on events or during setup can keep their direct waits.
   }];
+  let options = [
+    Option<"closedEvents", "closed-events", "bool", "false",
+           "Only event triggers in the design can fire a named event">
+  ];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",
     "mlir::arith::ArithDialect",

@@ -2297,6 +2297,31 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
                sim::SimReferencePathNBAEnqueueOp, sim::SimTaskCallOp,
                sim::SimClassVirtualTaskCallOp, sim::SimNBAEnqueueOp>(operation);
   });
+  DenseSet<Operation *> eventWatchers;
+  auto noteEventWatcher = [&](Operation *wait, ValueRange watched) {
+    bool event = false;
+    for (Value value : watched) {
+      if (auto token = value.getDefiningOp<sim::SimManagedWatchOp>();
+          token && token.getKind() == sim::ManagedWatchKind::Event) {
+        event = true;
+        continue;
+      }
+      auto ref = dyn_cast<sim::RefType>(value.getType());
+      if (!ref)
+        return;
+      Type type = ref.getElementType();
+      while (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+        type = array.getElementType();
+      if (!isa<sim::EventType>(type))
+        return;
+    }
+    auto fn = wait->getParentOfType<sim::SimFuncOp>();
+    if (event &&
+        (fn.getInternal() || fn.getEntryKind() == sim::EntryKind::Continuous ||
+         fn.getEntryKind() == sim::EntryKind::PortInput ||
+         fn.getEntryKind() == sim::EntryKind::PortOutput))
+      eventWatchers.insert(fn);
+  };
   for (Operation *operation : restricted) {
     bool hasRealValue = usesReal(operation);
     // IEEE 1800-2023 20.10 makes $fatal an implicit $finish. Both native
@@ -2469,6 +2494,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
         }
       fixed &= watchCount != 0;
       if (!fixed) {
+        noteEventWatcher(operation, any.getWatched());
         requireBytecodeFragment(operation, "computed or conditional wait");
         excludeBytecodeActor(operation);
       }
@@ -2512,6 +2538,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     } else if (isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp>(operation)) {
       if (auto change = dyn_cast<sim::SimSuspendChangeOp>(operation);
           change && isa<sim::ManagedWatchType>(change.getWatched().getType())) {
+        noteEventWatcher(operation, change.getWatched());
         requireBytecodeFragment(operation,
                                 "managed watch requires dynamic runtime state");
         excludeBytecodeActor(operation);
@@ -3084,6 +3111,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     for (Block *block : blocks)
       for (unsigned index : blockReasons.lookup(block))
         noteReason(actorBlockReasons[function], index);
+  uint64_t eventWatchCost = 0;
   SmallVector<NativeAOTBoundaryCost> attribution(reasonNames.size());
   for (auto [index, name] : llvm::enumerate(reasonNames))
     attribution[index].reason = name;
@@ -3107,6 +3135,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     if (!function || !block ||
         !result.actorSlots.contains(function.getOperation())) {
       result.excludedActorCost += weight;
+      if (function && eventWatchers.contains(function))
+        eventWatchCost += weight;
       if (function) {
         Operation *actor = function.getOperation();
         SmallVector<unsigned> indices = actorReasons.lookup(actor);
@@ -3233,8 +3263,12 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
             sim::isPrioritySignalResumeActor(function) &&
             schedule::has<schedule::Field::ConcurrentCancel>(function));
   };
+  // An event-only reader runs on a trigger, expiration or rebinding
+  // (10.3, 15.5.3). None of that work runs on ordinary clock edges.
+  uint64_t loopCost = result.totalGraphCost -
+                      (result.periodicClockCandidate ? eventWatchCost : 0);
   result.aotCostEffective =
-      result.eligible && result.nativeGraphCost > result.totalGraphCost / 2 &&
+      result.eligible && result.nativeGraphCost > loopCost / 2 &&
       (result.fullyEligible ||
        ((result.periodicClockCandidate || largeClocklessIsland) &&
         llvm::all_of(result.runtimeOwnedFanoutActors, keepsPlan) &&
@@ -3259,7 +3293,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       result.designBlockers.push_back({"path-delay-publication", nullptr});
     if (!result.periodicClockCandidate && !largeClocklessIsland)
       result.designBlockers.push_back({"no-clock-process", nullptr});
-    if (result.nativeGraphCost <= result.totalGraphCost / 2)
+    if (result.nativeGraphCost <= loopCost / 2)
       result.designBlockers.push_back({"mostly-runtime-design", nullptr});
   }
   return result;

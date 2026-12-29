@@ -984,3 +984,37 @@ module {
     }
   }
 }
+
+// -----
+
+// A folded RHS has no signal dependencies (10.3.2).
+!bit = !simulation.logic<1>
+!drv = !simulation.driver<!bit>
+module {
+  simulation.design @constant {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i1 design
+    simulation.net.decl 0 in 0 : !bit design
+    simulation.driver.decl 0 in 0 drives 0 : !bit design
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
+    simulation.code_unit.decl 2 in 0 continuous hierarchy "masked"
+    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+      %d = simulation.context.driver %ctx[0] : !drv
+      %q = simulation.context.storage %ctx[0] : !simulation.ref<i1>
+      %p = simulation.spawn @masked(%ctx, %d, %q) : !simulation.context, !drv, !simulation.ref<i1> -> !simulation.process
+      simulation.return
+    }
+    // CHECK-LABEL: simulation.func private @masked
+    // CHECK: simulation.driver.drive
+    // CHECK-NEXT: simulation.return
+    // KEEP-LABEL: simulation.func private @masked
+    // KEEP: simulation.suspend.any
+    simulation.func private @masked(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %d: !drv {simulation.capture_kind = 5 : i32, simulation.descriptor_id = 0 : i64}, %q: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
+      %v = simulation.logic.constant false, false : !bit
+      cf.br ^loop
+    ^loop:
+      simulation.driver.drive %d = %v : !drv, !bit
+      simulation.suspend.any %q edges [0] to ^loop : !simulation.ref<i1>
+    }
+  }
+}

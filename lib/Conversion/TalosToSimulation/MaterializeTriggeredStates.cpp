@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "LowerUnit.h"
+#include "talos/Analysis/SimulationEffectAnalysis.h"
 #include "talos/Conversion/TalosToSimulation.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -59,10 +60,25 @@ Value baseRef(Value value) {
 // The event and storage descriptor spaces are independent.
 using Source = std::pair<sim::CaptureKind, uint64_t>;
 
+// An offset in each dimension, or -1 for a dynamic index. A fixed
+// selection needs just its own subscriptions, including after rebinding.
+using Paths = SmallVector<SmallVector<int64_t, 2>, 1>;
+
+void collectPath(Value ref, SmallVectorImpl<int64_t> &path) {
+  if (auto sub = ref.getDefiningOp<sim::SimRefSubelementOp>()) {
+    collectPath(sub.getInput(), path);
+    llvm::append_range(path, sub.getIndices());
+  } else if (auto index = ref.getDefiningOp<sim::SimRefArrayElementOp>()) {
+    collectPath(index.getInput(), path);
+    path.push_back(-1);
+  }
+}
+
 struct State {
   uint64_t id;
   Type type;
   Type sourceType = {};
+  Paths paths = {};
 };
 
 /// A process that waits for signals and for the triggers of design events.
@@ -98,7 +114,8 @@ std::optional<Source> capture(sim::SimFuncOp function, Value value) {
 // Keep its signal wait if any such use remains after replacing the reads.
 bool readsHandle(Value value) {
   return llvm::any_of(value.getUsers(), [](Operation *user) {
-    if (isa<sim::SimSuspendAnyOp>(user))
+    if (isa<sim::SimSuspendAnyOp>(user) ||
+        (isa<sim::SimManagedWatchOp>(user) && isEventWatch(user->getResult(0))))
       return false;
     if (isa<ViewLikeOpInterface, sim::SimRefLoadOp, arith::SelectOp>(user))
       return readsHandle(user->getResult(0));
@@ -117,13 +134,68 @@ Value selectedHandle(Value event) {
   return event;
 }
 
-std::optional<Reader> matchReader(sim::SimFuncOp function,
-                                  sim::SimSpawnOp spawn,
-                                  const llvm::DenseSet<uint64_t> &initial) {
+// With no possible trigger every event is low, even if its binding changes
+// (15.5.3). Keep the binding wait if the expression reads the handle
+// independently or a call can observe another evaluation.
+void foldQuietEvents(sim::SimFuncOp function) {
+  function.walk([](sim::SimEventTriggeredOp read) {
+    OpBuilder b(read);
+    Value zero = arith::ConstantIntOp::create(b, read.getLoc(), 0, 1);
+    read.getResult().replaceAllUsesWith(zero);
+    read.erase();
+  });
+  bool calls =
+      function
+          .walk([](Operation *op) {
+            return isa<sim::SimCallOp, sim::SimClassDirectCallOp,
+                       sim::SimClassVirtualCallOp, sim::SimDPICallOp>(op)
+                       ? WalkResult::interrupt()
+                       : WalkResult::advance();
+          })
+          .wasInterrupted();
+  function.walk([&](Operation *op) {
+    if (auto wait = dyn_cast<sim::SimSuspendChangeOp>(op)) {
+      if (!isEventWatch(wait.getWatched()))
+        return;
+    } else if (auto any = dyn_cast<sim::SimSuspendAnyOp>(op)) {
+      SmallVector<Value> signals;
+      SmallVector<int32_t> edges;
+      for (auto [v, edge] : llvm::zip(any.getWatched(), any.getEdges()))
+        if (!isEventWatch(v) &&
+            (calls || !isa<sim::RefType>(v.getType()) ||
+             !stateType(cast<sim::RefType>(v.getType()).getElementType()) ||
+             readsHandle(v))) {
+          signals.push_back(v);
+          edges.push_back(edge);
+        }
+      if (!signals.empty()) {
+        llvm::append_range(signals, any.getContinuationOperands());
+        any->setOperands(signals);
+        any.setEdges(edges);
+        return;
+      }
+    } else {
+      return;
+    }
+    OpBuilder b(op);
+    sim::SimReturnOp::create(b, op->getLoc(), ValueRange{});
+    op->erase();
+  });
+  function.walk([](sim::SimManagedWatchOp watch) {
+    if (watch.getKind() == sim::ManagedWatchKind::Event && watch->use_empty())
+      watch.erase();
+  });
+}
+
+std::optional<Reader>
+matchReader(sim::SimFuncOp function, sim::SimSpawnOp spawn,
+            const llvm::DenseSet<uint64_t> &initial,
+            llvm::function_ref<bool(sim::SimCallOp)> harmless) {
   Reader reader{function, spawn, {}, {}, {}, {}};
   bool mixed = false;
   bool dynamic = false;
-  bool calls = false;
+  SmallVector<sim::SimCallOp> calls;
+  bool indirect = false;
   auto visit = function.walk([&](Operation *op) {
     if (auto watch = dyn_cast<sim::SimManagedWatchOp>(op)) {
       if (watch.getKind() != sim::ManagedWatchKind::Event ||
@@ -154,16 +226,19 @@ std::optional<Reader> matchReader(sim::SimFuncOp function,
       reader.reads.push_back(read);
     } else if (auto any = dyn_cast<sim::SimSuspendAnyOp>(op)) {
       reader.waits.push_back(any);
-    } else if (isa<sim::SimCallOp, sim::SimClassDirectCallOp,
-                   sim::SimClassVirtualCallOp, sim::SimDPICallOp>(op)) {
-      calls = true;
+    } else if (auto call = dyn_cast<sim::SimCallOp>(op)) {
+      calls.push_back(call);
+    } else if (isa<sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
+                   sim::SimDPICallOp>(op)) {
+      indirect = true;
     }
     return WalkResult::advance();
   });
   // A dynamic selection watches the array of bits. If evaluating the
-  // expression can call user code, an unselected trigger must not cause
+  // expression has side effects, an unselected trigger must not cause
   // an extra call. Keep the exact managed wait in that case.
-  if (visit.wasInterrupted() || reader.watches.empty() || (dynamic && calls))
+  if (visit.wasInterrupted() || reader.watches.empty() ||
+      (dynamic && (indirect || !llvm::all_of(calls, harmless))))
     return std::nullopt;
   // Splitting a wait on setup inputs alone adds an idle actor to the
   // generated clock loop. This is only a profitability decision.
@@ -193,6 +268,8 @@ class TalosSimMaterializeTriggeredStatesPass
     : public impl::TalosSimMaterializeTriggeredStatesPassBase<
           TalosSimMaterializeTriggeredStatesPass> {
 public:
+  using Base::Base;
+
   void runOnOperation() override {
     sim::SimDesignOp design = getOperation();
     // Most designs have no such reader. Inspect only the signatures of
@@ -219,6 +296,14 @@ public:
       return;
     }
 
+    SmallVector<sim::SimEventTriggerOp> triggers;
+    design.walk(
+        [&](sim::SimEventTriggerOp trigger) { triggers.push_back(trigger); });
+    if (closedEvents && triggers.empty()) {
+      for (auto &entry : functions)
+        foldQuietEvents(entry.second);
+      return;
+    }
     llvm::DenseSet<uint64_t> initial, recurring;
     llvm::DenseSet<StringAttr> names;
     for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
@@ -249,6 +334,14 @@ public:
     stateByFunction.clear();
     llvm::DenseMap<StringAttr, sim::SimSpawnOp> soleSpawns;
     SmallVector<Reader, 0> readers;
+    SymbolTableCollection symbols;
+    auto harmless = [&](sim::SimCallOp call) {
+      auto callee = symbols.lookupNearestSymbolFrom<sim::SimFuncOp>(
+          call, call.getCalleeAttr());
+      return callee &&
+             getAnalysis<analysis::SimulationEffectAnalysis>().isHarmless(
+                 callee);
+    };
     root.walk([&](sim::SimSpawnOp spawn) {
       StringAttr callee = spawn.getCalleeAttr().getAttr();
       if (uses.lookup(callee) != 1)
@@ -256,7 +349,7 @@ public:
       soleSpawns[callee] = spawn;
       if (sim::SimFuncOp function = functions.lookup(callee))
         if (std::optional<Reader> reader =
-                matchReader(function, spawn, initial))
+                matchReader(function, spawn, initial, harmless))
           readers.push_back(std::move(*reader));
     });
     if (readers.empty())
@@ -270,6 +363,17 @@ public:
       else if (auto unit = dyn_cast<sim::SimCodeUnitDeclOp>(op))
         unitIDs.insert(unit.getId());
     }
+    llvm::DenseMap<Source, Paths> paths;
+    for (Reader &reader : readers)
+      for (auto watch : reader.watches)
+        if (auto load = watch.getInput().getDefiningOp<sim::SimRefLoadOp>()) {
+          auto &selected =
+              paths[reader.sources.lookup(baseRef(load.getReference()))];
+          SmallVector<int64_t, 2> path;
+          collectPath(load.getReference(), path);
+          if (!llvm::is_contained(selected, path))
+            selected.push_back(std::move(path));
+        }
     llvm::MapVector<Source, State> states;
     for (Reader &reader : readers) {
       for (auto [source, key] : reader.sources) {
@@ -277,14 +381,11 @@ public:
           continue;
         unsigned index = cast<BlockArgument>(source).getArgNumber();
         Value actual = reader.spawn.getOperand(index);
-        states[key] =
-            createState(design, reader.spawn, actual, key.second, names);
+        states[key] = createState(design, reader.spawn, actual, key.second,
+                                  names, std::move(paths[key]));
       }
       useStates(reader, states);
     }
-    SmallVector<sim::SimEventTriggerOp> triggers;
-    design.walk(
-        [&](sim::SimEventTriggerOp trigger) { triggers.push_back(trigger); });
     for (sim::SimEventTriggerOp trigger : triggers)
       updateStates(trigger, soleSpawns, states);
   }
@@ -294,7 +395,7 @@ private:
   /// before the process of `before`. Returns the descriptor of the bit.
   State createState(sim::SimDesignOp design, sim::SimSpawnOp before,
                     Value event, uint64_t eventID,
-                    llvm::DenseSet<StringAttr> &names) {
+                    llvm::DenseSet<StringAttr> &names, Paths paths) {
     MLIRContext *context = &getContext();
     Location loc = before.getLoc();
     Block &body = design.getBody().front();
@@ -366,9 +467,8 @@ private:
     cf::BranchOp::create(b, loc, loop);
     b.setInsertionPointToEnd(loop);
     SmallVector<Value> watches;
-    if (!direct)
-      watches.push_back(entry->getArgument(1));
-    refresh(b, loc, entry->getArgument(1), entry->getArgument(2), &watches);
+    refresh(b, loc, entry->getArgument(1), entry->getArgument(2), paths,
+            &watches);
     if (watches.size() == 1) {
       sim::SimSuspendChangeOp::create(b, loc, watches.front(), ValueRange{},
                                       schedule::ContinuationSiteAttr{},
@@ -388,41 +488,97 @@ private:
     sim::SimSpawnOp::create(rootBuilder, loc, function.getSymNameAttr(),
                             ValueRange{rootContext, event, rootState},
                             ArrayAttr{}, ArrayAttr{});
-    return {storageID, reference, event.getType()};
+    return {storageID, reference, event.getType(), std::move(paths)};
   }
 
+  // Emit one loop per variable dimension. The process reports the watches
+  // it visits to the runtime, just as it does for a computed wait. The last
+  // watch dominates the loop exit and keeps the wait runtime-owned.
   static void refresh(OpBuilder &b, Location loc, Value source, Value output,
-                      SmallVectorImpl<Value> *watches) {
-    if (auto ref = dyn_cast<sim::RefType>(source.getType())) {
-      Type type = ref.getElementType();
-      if (auto array = dyn_cast<sim::UnpackedArrayType>(type)) {
-        Type element = array.getElementType();
-        auto inputRef = sim::RefType::get(b.getContext(), element);
-        auto bitRef = sim::RefType::get(b.getContext(), stateType(element));
-        for (unsigned i = 0; i < sim::getAggregateNumElements(array); ++i) {
-          auto path = b.getDenseI64ArrayAttr({i});
-          Value input =
-              sim::SimRefSubelementOp::create(b, loc, inputRef, source, path);
-          Value result =
-              sim::SimRefSubelementOp::create(b, loc, bitRef, output, path);
-          refresh(b, loc, input, result, watches);
-        }
+                      const Paths &paths, SmallVectorImpl<Value> *watches) {
+    Value context;
+    if (watches && llvm::any_of(paths, [](const auto &path) {
+          return llvm::is_contained(path, -1);
+        })) {
+      context = cast<BlockArgument>(source).getOwner()->getArgument(0);
+      sim::SimObserverReadsBeginOp::create(b, loc, context);
+    }
+    if (paths.empty())
+      refreshPath(b, loc, source, output, {}, watches, {});
+    for (const auto &path : paths)
+      refreshPath(b, loc, source, output, path, watches, context);
+  }
+
+  static void refreshPath(OpBuilder &b, Location loc, Value source,
+                          Value output, ArrayRef<int64_t> path,
+                          SmallVectorImpl<Value> *watches, Value context,
+                          bool inLoop = false) {
+    if (!path.empty()) {
+      auto array = cast<sim::UnpackedArrayType>(
+          cast<sim::RefType>(source.getType()).getElementType());
+      auto element = array.getElementType();
+      auto inputRef = sim::RefType::get(b.getContext(), element);
+      auto bitRef = sim::RefType::get(b.getContext(), stateType(element));
+      if (path.front() >= 0) {
+        auto offset = b.getDenseI64ArrayAttr(path.take_front());
+        Value input =
+            sim::SimRefSubelementOp::create(b, loc, inputRef, source, offset);
+        Value bit =
+            sim::SimRefSubelementOp::create(b, loc, bitRef, output, offset);
+        refreshPath(b, loc, input, bit, path.drop_front(), watches, context,
+                    inLoop);
         return;
       }
-      source = sim::SimRefLoadOp::create(b, loc, type, source);
+      if (watches && !inLoop)
+        watches->push_back(source);
+      Block *start = b.getInsertionBlock();
+      Block *done = start->splitBlock(b.getInsertionPoint());
+      Block *body = b.createBlock(done, b.getI64Type(), loc);
+      Value index = body->getArgument(0);
+      b.setInsertionPointToEnd(start);
+      auto bounds = std::minmax({array.getLeft(), array.getRight()});
+      Value first = arith::ConstantIntOp::create(b, loc, bounds.first, 64);
+      Value last = arith::ConstantIntOp::create(b, loc, bounds.second, 64);
+      cf::BranchOp::create(b, loc, body, ValueRange{first});
+      b.setInsertionPointToEnd(body);
+      Value input =
+          sim::SimRefArrayElementOp::create(b, loc, inputRef, source, index);
+      Value bit =
+          sim::SimRefArrayElementOp::create(b, loc, bitRef, output, index);
+      refreshPath(b, loc, input, bit, path.drop_front(), watches, context,
+                  true);
+      Value one = arith::ConstantIntOp::create(b, loc, 1, 64);
+      Value next = arith::AddIOp::create(b, loc, index, one);
+      Value more =
+          arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, index, last);
+      cf::CondBranchOp::create(b, loc, more, body, ValueRange{next}, done,
+                               ValueRange{});
+      b.setInsertionPointToStart(done);
+      return;
+    }
+    if (isa<sim::RefType>(source.getType())) {
+      if (watches && !inLoop)
+        watches->push_back(source);
+      source = sim::SimRefLoadOp::create(
+          b, loc, sim::EventType::get(b.getContext()), source);
     }
     Value state =
         sim::SimEventTriggeredOp::create(b, loc, b.getI1Type(), source);
     sim::SimRefStoreOp::create(b, loc, state, output);
-    if (watches)
-      watches->push_back(sim::SimManagedWatchOp::create(
+    if (watches) {
+      Value watch = sim::SimManagedWatchOp::create(
           b, loc, sim::ManagedWatchType::get(b.getContext()), source,
-          sim::ManagedWatchKind::Event));
+          sim::ManagedWatchKind::Event);
+      if (inLoop)
+        sim::SimObserverManagedReadOp::create(b, loc, context, watch);
+      watches->push_back(watch);
+    }
   }
 
   /// The bit `storageID` in `function`. A process that `spawn` alone creates
   /// captures it, so that the native schedule knows it from the start.
-  Value stateIn(sim::SimFuncOp function, sim::SimSpawnOp spawn, State info) {
+  Value stateIn(sim::SimFuncOp function, sim::SimSpawnOp spawn,
+                const State &info) {
     uint64_t storageID = info.id;
     Value &state = stateByFunction[{function.getOperation(), storageID}];
     if (state)
@@ -550,7 +706,7 @@ private:
     Location loc = trigger.getLoc();
     OpBuilder b(trigger->getContext());
     b.setInsertionPointAfter(trigger);
-    for (auto [key, bits] : states) {
+    for (const auto &[key, bits] : states) {
       auto [kind, id] = key;
       if (kind == sim::CaptureKind::Event && triggered && *triggered != key)
         continue;
@@ -559,7 +715,7 @@ private:
         // Handles may have been merged or rebound since the last wakeup.
         // Read the current bindings before the triggering process continues.
         Value input = stateIn(function, spawn, {id, bits.sourceType});
-        refresh(b, loc, input, output, nullptr);
+        refresh(b, loc, input, output, bits.paths, nullptr);
       } else if (triggered) {
         Value one = arith::ConstantIntOp::create(b, loc, 1, 1);
         sim::SimRefStoreOp::create(b, loc, one, output);
@@ -567,7 +723,7 @@ private:
         Value event = sim::SimContextEventOp::create(
             b, loc, sim::EventType::get(b.getContext()),
             function.getArgument(0), b.getI64IntegerAttr(id));
-        refresh(b, loc, event, output, nullptr);
+        refresh(b, loc, event, output, {}, nullptr);
       }
     }
   }
