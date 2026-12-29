@@ -758,6 +758,25 @@ void TalosSimInlinePass::runOnOperation() {
     if (!remainingSelections.contains(selection))
       ++inlined;
 
+  bool residualControl = false;
+  llvm::StringSet<> observerCallees;
+  design.walk([&](sim::SimCallOp call) {
+    if (!controlFunctionNames.contains(call.getCallee()))
+      return;
+    sim::InlineLegality legality = getLegality(call);
+    // A wait observer cannot contain process.control. Keep the callable
+    // copy for its evaluations, even when a process also inlines the call.
+    if (legality == sim::InlineLegality::ObserverProcessControl) {
+      observerCallees.insert(call.getCallee());
+      return;
+    }
+    residualControl = true;
+    StringRef reason = sim::getInlineLegalityReason(legality);
+    call.emitOpError("cannot safely propagate process control through this "
+                     "zero-time call: ")
+        << (reason.empty() ? "mandatory inlining did not converge" : reason);
+  });
+
   // A function that performs a nonlocal named-block disable is inlined
   // mandatorily through its complete zero-time call chain. Resolve the
   // exceptional return only after that inlining: a dominating boundary is a
@@ -808,21 +827,18 @@ void TalosSimInlinePass::runOnOperation() {
       exit.erase();
       continue;
     }
+    // An observer has no resumable control boundary. Disabling a sibling
+    // leaves this call running (IEEE 1800-2023 9.6.2). If the waiter itself
+    // ends, the runtime discards the result of the observer. The callable
+    // escape edge already returns, just as it would in an inlined observer.
+    if (observerCallees.contains(function.getSymName())) {
+      exit.erase();
+      continue;
+    }
     result = failure();
     exit.emitOpError("nonlocal named-block exit did not inline into its owning "
                      "process or task activation");
   }
-  bool residualControl = false;
-  design.walk([&](sim::SimCallOp call) {
-    if (!controlFunctionNames.contains(call.getCallee()))
-      return;
-    residualControl = true;
-    sim::InlineLegality legality = getLegality(call);
-    StringRef reason = sim::getInlineLegalityReason(legality);
-    call.emitOpError("cannot safely propagate process control through this "
-                     "zero-time call: ")
-        << (reason.empty() ? "mandatory inlining did not converge" : reason);
-  });
   design.walk([&](sim::SimProcessControlOp control) {
     sim::SimFuncOp function = control->getParentOfType<sim::SimFuncOp>();
     if (!function || function.getEntryKind() != sim::EntryKind::Function)
