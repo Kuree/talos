@@ -2601,22 +2601,23 @@ private:
 
 } // namespace
 
-/// Whether a static function gives its result a value before anything reads it
-/// or the function ends, so that the result keeps no state between calls (IEEE
-/// 1800-2023 18.5.11): a statement of its body that always runs returns a value
-/// or assigns the whole result, and none before it names the result.
-static bool setsResultFirst(semantic::SVSubroutineSymbolOp function,
-                            Operation *result,
-                            const llvm::StringMap<Operation *> &symbols) {
-  auto namesResult = [&](Operation *node) {
+/// A static function must preserve no state (18.5.11). A whole-variable
+/// assignment in the unconditional prefix kills the previous call's value.
+/// A return ends the path without reading an unused local, and supplies
+/// the result directly.
+static bool setsBeforeRead(semantic::SVSubroutineSymbolOp function,
+                           Operation *variable,
+                           const llvm::StringMap<Operation *> &symbols) {
+  auto namesVariable = [&](Operation *node) {
     auto reference = node->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-    return reference && symbols.lookup(reference.getLeafReference()) == result;
+    return reference &&
+           symbols.lookup(reference.getLeafReference()) == variable;
   };
-  auto readsResult = [&](Operation *node) {
+  auto readsVariable = [&](Operation *node) {
     return node
         ->walk([&](Operation *nested) {
-          return namesResult(nested) ? WalkResult::interrupt()
-                                     : WalkResult::advance();
+          return namesVariable(nested) ? WalkResult::interrupt()
+                                       : WalkResult::advance();
         })
         .wasInterrupted();
   };
@@ -2631,8 +2632,18 @@ static bool setsResultFirst(semantic::SVSubroutineSymbolOp function,
           return state;
       return State::Unset;
     }
+    // The declaration names the local. A static initializer runs once and
+    // does not establish a fresh value on each entry.
+    if (isa<semantic::SVVariableDeclStatementOp>(statement)) {
+      auto symbol =
+          statement->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+      auto local = symbol ? symbols.lookup(symbol.getLeafReference()) : nullptr;
+      if (local && readsVariable(local))
+        return State::Unknown;
+      return State::Unset;
+    }
     if (isa<semantic::SVReturnStatementOp>(statement))
-      return readsResult(statement) ? State::Unknown : State::Set;
+      return readsVariable(statement) ? State::Unknown : State::Set;
     if (isa<semantic::SVExpressionStatementOp>(statement)) {
       SmallVector<Operation *> parts = getChildren(statement);
       auto assignment =
@@ -2644,7 +2655,7 @@ static bool setsResultFirst(semantic::SVSubroutineSymbolOp function,
       // A compound assignment reads its target.
       if (sides.size() == 2 &&
           isa<semantic::SVNamedValueExpressionOp>(sides.front()) &&
-          namesResult(sides.front()) && !readsResult(sides.back()) &&
+          namesVariable(sides.front()) && !readsVariable(sides.back()) &&
           !sides.back()
                ->walk([](semantic::SVLValueReferenceExpressionOp) {
                  return WalkResult::interrupt();
@@ -2652,7 +2663,7 @@ static bool setsResultFirst(semantic::SVSubroutineSymbolOp function,
                .wasInterrupted())
         return State::Set;
     }
-    return readsResult(statement) ? State::Unknown : State::Unset;
+    return readsVariable(statement) ? State::Unknown : State::Unset;
   };
   for (Operation *child : getChildren(function))
     if (child->getName().getStringRef().starts_with("talos.sv.statement."))
@@ -2848,7 +2859,7 @@ static bool canExecuteNativeConstraintFunction(
     bool returnsHandle = requireDirectBodyCalls && returnType &&
                          isa<semantic::ClassHandleType>(returnType.getValue());
     if (!returnVariable || (!returnsHandle && !valueSymbol(returnVariable)) ||
-        (!automatic && !setsResultFirst(function, returnVariable, symbols)))
+        (!automatic && !setsBeforeRead(function, returnVariable, symbols)))
       return false;
     visited.insert(function);
     llvm::SmallPtrSet<Operation *, 16> writable;
@@ -2867,7 +2878,8 @@ static bool canExecuteNativeConstraintFunction(
         }
         if (!valueSymbol(local) ||
             (local.getLifetime() != semantic::SVVariableLifetime::Automatic &&
-             (automatic || local.getOperation() != returnVariable))) {
+             (automatic || (local.getOperation() != returnVariable &&
+                            !setsBeforeRead(function, local, symbols))))) {
           valid = false;
           return;
         }
