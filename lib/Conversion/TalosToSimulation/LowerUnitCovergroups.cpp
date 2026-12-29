@@ -1468,32 +1468,45 @@ LogicalResult UnitLowering::deferCovergroupBlockEventSampler(
         kind.getValue() == semantic::SVCoverageBlockEventKind::Begin ? 0 : 1);
   }
 
+  semantic::SVClassTypeOp owner =
+      covergroup->getParentOfType<semantic::SVClassTypeOp>();
+  Value classOwner;
+  if (owner) {
+    if (!thisObject)
+      return construct.emitError(
+          "embedded block-event covergroup construction has no owning object");
+    classOwner = thisObject;
+  }
+
   MLIRContext *context = function.getContext();
   SmallVector<DictionaryAttr> argumentAttrs{
       captureMetadata(builder, sim::CaptureKind::Context),
       captureMetadata(builder, sim::CaptureKind::Formal)};
-  if (thisObject)
+  if (classOwner)
     argumentAttrs.push_back(captureMetadata(builder, sim::CaptureKind::Formal));
-  const unsigned fixedArguments = thisObject ? 3 : 2;
+  const unsigned fixedArguments = classOwner ? 3 : 2;
   SmallVector<Attribute> bindings;
   SmallVector<Value> captures;
-  llvm::StringSet<> referencedPaths;
+  OutlineBindings references;
   covergroup->walk([&](Operation *nested) {
     if (nested == control || control->isAncestor(nested))
       return;
-    if (auto path = nested->getAttrOfType<StringAttr>("referenced_path");
-        path && !path.getValue().empty())
-      referencedPaths.insert(path.getValue());
-    forEachCalleeCapture(
-        nested, [&](StringRef capture) { referencedPaths.insert(capture); });
-    if (auto observerCaptures =
-            sim::get<sim::metadata::ObserverCaptures>(nested))
-      for (Attribute capture : observerCaptures)
-        referencedPaths.insert(cast<StringAttr>(capture).getValue());
+    references.collect(nested);
   });
 
   DenseMap<unsigned, unsigned> capturedArguments;
   llvm::StringSet<> boundPaths;
+  if (classOwner) {
+    std::optional<StringRef> path = owner.getThisVariablePath();
+    if (!path)
+      return construct.emitError(
+          "embedded block-event covergroup owner has no this binding");
+    bindings.push_back(sim::ArgumentBindingAttr::get(
+        context, builder.getStringAttr(*path), 2, sim::UnitArgumentKind::Direct,
+        /*copyOut=*/false, IntegerAttr{},
+        /*copyIn=*/true));
+    boundPaths.insert(*path);
+  }
   auto formalAliases = indexInheritedFormalAliases(covergroup);
   DenseMap<Value, Value> scalarReferences;
   for (Operation *child : getChildren(covergroup)) {
@@ -1506,7 +1519,7 @@ LogicalResult UnitLowering::deferCovergroupBlockEventSampler(
       for (auto alias : aliases->second)
         paths.push_back(getHierarchyName(alias).str());
     for (StringRef path : paths) {
-      if (!referencedPaths.contains(path) || !boundPaths.insert(path).second)
+      if (!references.paths.contains(path) || !boundPaths.insert(path).second)
         continue;
       Value value = lvalues.lookup(path);
       if (!value)
@@ -1530,7 +1543,7 @@ LogicalResult UnitLowering::deferCovergroupBlockEventSampler(
   if (ArrayAttr parentBindings = sim::get<sim::metadata::Bindings>(function))
     for (Attribute binding : parentBindings) {
       StringRef path = sim::getUnitBindingPath(binding);
-      if (path.empty() || !referencedPaths.contains(path) ||
+      if (path.empty() || !references.paths.contains(path) ||
           boundPaths.contains(path))
         continue;
       if (isa<sim::DescriptorBindingAttr, sim::ConstantBindingAttr>(binding)) {
@@ -1577,8 +1590,8 @@ LogicalResult UnitLowering::deferCovergroupBlockEventSampler(
     }
 
   SmallVector<Value> baseCaptures;
-  if (thisObject)
-    baseCaptures.push_back(thisObject);
+  if (classOwner)
+    baseCaptures.push_back(classOwner);
   llvm::append_range(baseCaptures, captures);
   for (auto [groupIndex, group] : llvm::enumerate(eventGroups)) {
     SmallVector<Value> planCaptures(baseCaptures);
@@ -1595,7 +1608,7 @@ LogicalResult UnitLowering::deferCovergroupBlockEventSampler(
         builder, getSemanticLocation(construct), function.getArgument(0),
         handle, planCaptures,
         builder.getBoolAttr(static_cast<bool>(group.receiver)),
-        builder.getI32IntegerAttr(thisObject ? 0 : -1), groupNode,
+        builder.getI32IntegerAttr(classOwner ? 0 : -1), groupNode,
         covergroup.getSymNameAttr(), builder.getArrayAttr(bindings),
         builder.getArrayAttr(planCaptureAttrs),
         builder.getDenseI64ArrayAttr(group.targetIDs),

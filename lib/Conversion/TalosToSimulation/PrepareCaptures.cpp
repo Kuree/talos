@@ -904,14 +904,29 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               symbol->second->getParentOfType<semantic::SVCovergroupTypeOp>())
         visitCovergroupFamily(covergroup, visit);
     });
-    // A clock-triggered covergroup evaluates its event and sample expressions
-    // in the detached waiter created at each new-expression site. Seed the
-    // constructing unit with the same descriptor and constant bindings so
-    // that waiter can inherit them without consulting sibling IR later.
+    // A clock- or block-event-triggered covergroup evaluates its event and
+    // sample expressions in the detached waiter or block-event sampler created
+    // at each new-expression site. Seed the constructing unit with the same
+    // descriptor and constant bindings so that sampler can inherit them
+    // without consulting sibling IR later.
+    auto effectiveCoverageEventKind = [&](semantic::SVCovergroupTypeOp group) {
+      while (group && group.getCoverageEventKind() ==
+                          semantic::SVCoverageEventKind::Inherited) {
+        auto base = cov::get<cov::BaseGroup>(group);
+        group = base ? covergroupsByType.lookup(base.getValue())
+                     : semantic::SVCovergroupTypeOp{};
+      }
+      return group ? group.getCoverageEventKind()
+                   : semantic::SVCoverageEventKind::None;
+    };
     walkConstructedCovergroups(unit,
                                [&](semantic::SVCovergroupTypeOp covergroup) {
-                                 if (covergroup.getCoverageEventKind() ==
-                                     semantic::SVCoverageEventKind::Clocking)
+                                 auto kind =
+                                     effectiveCoverageEventKind(covergroup);
+                                 if (kind ==
+                                         semantic::SVCoverageEventKind::Clocking ||
+                                     kind ==
+                                         semantic::SVCoverageEventKind::Block)
                                    visitCovergroupFamily(covergroup, visit);
                                });
   };
