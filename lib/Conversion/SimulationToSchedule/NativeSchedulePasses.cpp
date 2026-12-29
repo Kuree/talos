@@ -2891,6 +2891,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     SmallVector<sim::SimFuncOp> admittedBodies;
     SmallVector<bool> clockedBodies;
     llvm::SmallPtrSet<Operation *, 8> mixedTierBodies;
+    llvm::SmallPtrSet<Operation *, 8> checkpointSources;
     // Fanout entries by actor slot and layout bounds by handle, so each actor
     // visits only its own entries.
     DenseMap<uint32_t, SmallVector<const talos_rt_static_fanout_entry *>>
@@ -2939,6 +2940,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             if (bytecode != aotEligibility.getBytecodeFragments().end() &&
                 !bytecode->second.empty())
               mixedTierBodies.insert(function.getOperation());
+            else if (discardable::has<schedule::ProcessCheckpoint>(function))
+              checkpointSources.insert(actor.getOperation());
           }
       });
     SmallVector<llvm::SmallDenseSet<uint32_t, 4>> bodyWideRoots(
@@ -3081,6 +3084,19 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           staticNBAPlan.runtimeQueueRoots[root] = 1;
           orderedRootClosed[root] = 1;
         }
+    // A path probe sends the entire activation to its source process
+    // before it makes any assignments. A variable written only on such
+    // paths has no generated captures to interleave with its runtime ones.
+    // Where the order across variables is observable, UpdateOrder takes
+    // over earlier generated captures before the runtime queues its own
+    // (4.6(b), 10.4.2). Keep the closure check for every other writer,
+    // including another site on the same root in the generated body.
+    auto checkpointWrite = [&](sim::SimNBAEnqueueOp enqueue, uint32_t root) {
+      return !sharedCalendar && staticNBAPlan.generatedBesideOrderedQueue &&
+             generatedOrigins[root].empty() &&
+             checkpointSources.contains(
+                 enqueue->getParentOfType<sim::SimFuncOp>());
+    };
     if (detailedTiming)
       module.walk([&](sim::SimNBAEnqueueOp enqueue) {
         auto site = enqueue.getSiteAttr();
@@ -3088,6 +3104,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                          : staticNBAPlan.siteRoots.end();
         if (root == staticNBAPlan.siteRoots.end() ||
             orderedRootClosed[root->second] ||
+            checkpointWrite(enqueue, root->second) ||
             generatedOrigins[root->second].contains(
                 semanticOrigin(site.getId())))
           return;
@@ -3110,10 +3127,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                    << staticNBAPlan.startupOrigins.size()
                    << " roots=" << startupRoots.size() << '\n';
     }
-    // IEEE 1800-2023 4.6(b), 10.4.2: the ordered queue must hold every
-    // update whose order is observable.
+    // Every observable update must keep its place (4.6(b), 10.4.2).
     // A merge-safe root keeps its accumulator and cannot reveal that order.
-    bool everySiteGenerated = true;
+    bool everySiteOrdered = true;
     module.walk([&](sim::SimNBAEnqueueOp enqueue) {
       schedule::NBASiteAttr site = enqueue.getSiteAttr();
       auto root = site ? staticNBAPlan.siteRoots.find(site.getId())
@@ -3125,8 +3141,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         return;
       bool supported = root != staticNBAPlan.siteRoots.end() &&
                        root->second < orderedRootClosed.size() &&
-                       orderedRootClosed[root->second] &&
-                       queuePayloadSupported[root->second];
+                       queuePayloadSupported[root->second] &&
+                       (orderedRootClosed[root->second] ||
+                        checkpointWrite(enqueue, root->second));
       if (!supported && detailedTiming) {
         auto function = enqueue->getParentOfType<sim::SimFuncOp>();
         llvm::errs() << "ordered NBA boundary: function="
@@ -3137,7 +3154,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                                                                : root->second)
                      << '\n';
       }
-      everySiteGenerated &= supported;
+      everySiteOrdered &= supported;
     });
     // Wide roots have no scalar accumulator. Even merge-safe roots need a
     // closed queue here; a runtime initializer can otherwise escape the NBA
@@ -3166,7 +3183,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           ::talos::schedule::has<evalRuntimeNBARequiredAttr>(function) ||
           ::talos::schedule::has<::talos::schedule::Field::EvalCheckpointOnly>(
               function) ||
-          (bodyNeedsOrderedNBA[index] && !everySiteGenerated) ||
+          (bodyNeedsOrderedNBA[index] && !everySiteOrdered) ||
           llvm::any_of(bodyWideRoots[index], [&](uint32_t root) {
             return !orderedRootClosed[root] || !queuePayloadSupported[root];
           });
@@ -3178,7 +3195,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                      << function.getSymName()
                      << " reason=runtime-nba-owner ordered="
                      << bodyNeedsOrderedNBA[index]
-                     << " global-queue-closed=" << everySiteGenerated
+                     << " global-queue-closed=" << everySiteOrdered
                      << " clocked=" << clockedBodies[index] << " wide-roots=";
         for (uint32_t root : bodyWideRoots[index])
           llvm::errs() << root << ":" << staticNBAPlan.roots[root].bit_width
@@ -3196,7 +3213,7 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       if (!schedule::has<evalRuntimeNBARequiredAttr>(function) &&
           !schedule::has<schedule::Field::EvalCheckpointOnly>(function)) {
         std::string cause;
-        if (bodyNeedsOrderedNBA[index] && !everySiteGenerated)
+        if (bodyNeedsOrderedNBA[index] && !everySiteOrdered)
           cause = "ordered-nba-queue-open";
         else
           for (uint32_t root : bodyWideRoots[index])
@@ -3214,8 +3231,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
       ::talos::schedule::set<evalRuntimeNBARequiredAttr>(
           function, UnitAttr::get(module.getContext()));
       processedRuntimeOwners.insert(index);
-      if (bodyNeedsOrderedNBA[index] && everySiteGenerated) {
-        everySiteGenerated = false;
+      if (bodyNeedsOrderedNBA[index] && everySiteOrdered) {
+        everySiteOrdered = false;
         for (unsigned dependent = 0; dependent != admittedBodies.size();
              ++dependent)
           if (bodyNeedsOrderedNBA[dependent])
