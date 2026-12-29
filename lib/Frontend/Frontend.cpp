@@ -652,7 +652,7 @@ void SlangASTImporter::importReferencedSymbol(
     return;
 
   const slang::ast::Symbol *parentSymbol = nullptr;
-  if (const auto *parent = symbol.getHierarchicalParent()) {
+  if (const auto *parent = getImportParent(symbol)) {
     const auto &candidate = parent->asSymbol();
     if (&candidate != &symbol)
       parentSymbol = &candidate;

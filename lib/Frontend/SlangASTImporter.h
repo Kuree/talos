@@ -404,6 +404,9 @@ private:
   void addClassSpecializationName(mlir::NamedAttrList &attrs,
                                   const slang::ast::ClassType &type);
 
+  static const slang::ast::Scope *
+  getImportParent(const slang::ast::Symbol &symbol);
+
   mlir::StringAttr getInternalSymbolName(const slang::ast::Symbol &symbol);
 
   mlir::SymbolRefAttr

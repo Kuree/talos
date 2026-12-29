@@ -821,13 +821,35 @@ SlangASTImporter::getInternalSymbolName(const slang::ast::Symbol &symbol) {
   return attr;
 }
 
+// Slang shares a synthetic instance across uses of one virtual interface
+// specialization (IEEE 1800-2023 25.9). Its first use can be in an inactive
+// generate arm, which disappears at elaboration (27.5). Keep the type and
+// its members in a surviving scope, both when naming and when importing it.
+const slang::ast::Scope *
+SlangASTImporter::getImportParent(const slang::ast::Symbol &symbol) {
+  const auto *parent = symbol.getHierarchicalParent();
+  auto *instance = symbol.as_if<slang::ast::InstanceSymbol>();
+  if (auto *body = symbol.as_if<slang::ast::InstanceBodySymbol>())
+    instance = body->parentInstance;
+  if (!instance || !instance->isInterface() || !parent ||
+      !parent->isUninstantiated())
+    return parent;
+  if (const auto *scope = instance->getParentScope())
+    for (const auto &member : scope->members())
+      if (&member == instance)
+        return parent;
+  while (parent && parent->isUninstantiated())
+    parent = parent->asSymbol().getHierarchicalParent();
+  return parent;
+}
+
 SymbolRefAttr
 SlangASTImporter::getInternalSymbolReference(const slang::ast::Symbol &symbol) {
   SmallVector<StringAttr, 8> components;
   const slang::ast::Symbol *current = &symbol;
   while (current) {
     components.push_back(getInternalSymbolName(*current));
-    const auto *parent = current->getHierarchicalParent();
+    const auto *parent = getImportParent(*current);
     if (!parent)
       break;
     const auto &parentSymbol = parent->asSymbol();
