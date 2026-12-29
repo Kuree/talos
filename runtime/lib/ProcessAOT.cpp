@@ -189,7 +189,7 @@ static bool nativeFanoutEnvironmentClean(const talos_rt_context *context) {
 bool nativeAOTUpdatesReconciled(const talos_rt_context *context) {
   if (!context || context->nativeScheduleExternalWritePending ||
       context->nativeScheduleDirtyRootsPresent ||
-      talos_rt_covergroup_strobes_pending_unlocked(context) ||
+      talos_rt_covergroup_strobe_work_unlocked(context) ||
       context->vpiObservationDemand)
     return false;
   // A held VPI put on a net (IEEE 1800-2023 38.34) marks its roots
@@ -229,7 +229,7 @@ static bool canUseScopedGeneratedEval(const talos_rt_context *context) {
          (plan->flags & (TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC |
                          TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL)) &&
          plan->timeslot_coordinator && !context->vpiObservationDemand &&
-         !talos_rt_covergroup_strobes_pending_unlocked(context) &&
+         !talos_rt_covergroup_strobe_work_unlocked(context) &&
          nativeStaticSpecializationEnvironmentClean(context);
 }
 
@@ -4490,7 +4490,7 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
            (context->observedWriters &&
             context->observedWriters->clockHandoff) ||
            context->nativeScheduleDirtyRootsPresent ||
-           talos_rt_covergroup_strobes_pending_unlocked(context) ||
+           talos_rt_covergroup_strobe_work_unlocked(context) ||
            talos_rt_generated_deferred_reports_pending(context) ||
            ((context->preponedSlotHooks & kVPISignalSlotHook) &&
             talos_rt_vpi_signals_pending()) ||

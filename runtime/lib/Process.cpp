@@ -3123,7 +3123,7 @@ talos_rt_v1_periodic_handoff_pending(talos_rt_context *context) {
   // VPI asks through one bit (kVPIHandoffSlotHook), so a run without VPI
   // tests one byte.
   if (context->schedulerStatus != TALOS_RT_OK ||
-      talos_rt_covergroup_strobes_pending_unlocked(context) ||
+      talos_rt_covergroup_strobe_work_unlocked(context) ||
       talos_rt_generated_deferred_reports_pending(context))
     return 1;
   if (context->preponedSlotHooks & kVPIHandoffSlotHook) [[unlikely]]
@@ -5265,6 +5265,15 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
               context->staticNBASlowRoots.end(), uint8_t{0});
     context->staticNBASlowRootsPresent = false;
   }
+  if (context->preponedSlotHooks & kCoverageSlotHook &&
+      context->coverageStep != context->schedulerTime) [[unlikely]] {
+    context->preponedSlotHooks &= ~kCoverageSlotHook;
+    context->coverageStep = UINT64_MAX;
+    if (talos_rt_status published =
+            talos_rt_publish_coverage(context, TALOS_RT_OK);
+        published != TALOS_RT_OK)
+      return context->schedulerStatus = published;
+  }
   refreshNativeStaticSpecializationFastUnlocked(context);
   return TALOS_RT_OK;
 }
@@ -6022,7 +6031,7 @@ otherRuntimeSlotWorkPending(const talos_rt_context *context,
          context->nativeScheduleCoordinatorYielded ||
          !context->nativeScheduleTransientDirtyRoots.empty() ||
          !context->nativeSchedulePersistentDirtyRoots.empty() ||
-         talos_rt_covergroup_strobes_pending_unlocked(context) ||
+         talos_rt_covergroup_strobe_work_unlocked(context) ||
          talos_rt_generated_deferred_reports_pending(context);
 }
 

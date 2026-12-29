@@ -498,8 +498,11 @@ bool evaluateNativeComputedWaiters(talos_rt_context *context,
         logical == context->monitorLogicalProcessToken)
       continue;
     talos_rt_computed_wait_record_v1 *wait = computedWait(*process);
-    if (!wait || (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
-                  ignoresOwnUpdate(*context, *wait, logical)))
+    if (!wait ||
+        (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
+         (ignoresOwnUpdate(*context, *wait, logical) ||
+          (talos_rt_publishes_strobed_coverage(*context, publishedHandle) &&
+           process->homeRegion != TALOS_RT_REGION_POSTPONED))))
       continue;
     auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
         wait, wait->observers_offset, wait->observer_count);
@@ -928,6 +931,14 @@ talos_rt_status talos_rt_publish_coverage(talos_rt_context *context,
     return status;
   ContextMutexLock lock(context);
   uint64_t token = context->coverageWatchToken;
+  if (talos_rt_publishes_strobed_coverage(*context, token)) {
+    context->coverageStep = context->schedulerTime;
+    context->preponedSlotHooks |= kCoverageSlotHook;
+    return talos_rt_evaluate_computed_waiters_unlocked(
+               context, TALOS_RT_OBSERVER_DEPENDENCY_MANAGED, token, 1)
+               ? status
+               : context->schedulerStatus;
+  }
   if (!talos_rt_notify_managed_waiters_unlocked(context, token) ||
       !talos_rt_notify_observer_managed_unlocked(context, token))
     return context->schedulerStatus;

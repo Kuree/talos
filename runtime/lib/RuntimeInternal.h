@@ -3911,6 +3911,10 @@ struct talos_rt_context {
   // A generated clock loop's per-step handoff test reads the same byte
   // (kVPIHandoffSlotHook).
   uint8_t preponedSlotHooks = 0;
+  // The time step whose Postponed region changed the coverage that a process
+  // waits for. The waits wake when a later step begins, whatever begins it
+  // (IEEE 1800-2023 4.4.2.9, 9.4.3, 19.3). UINT64_MAX: none.
+  uint64_t coverageStep = UINT64_MAX;
   // End-of-slot (Postponed) work a generated periodic loop must hand to the
   // runtime: kDumpSlotHook while a VCD or extended VCD file is open (IEEE
   // 1800-2023 21.7). The loop reads this byte through its periodic control.
@@ -5928,6 +5932,23 @@ talos_rt_covergroup_strobes_pending_unlocked(const talos_rt_context *context) {
   return context && context->exactEvents &&
          context->exactEvents->pendingStrobeCount != 0;
 }
+// Whether the runtime has to run the end of this time step, for strobed samples
+// that are due, or enter the next one, for the waits on their coverage
+// (talos_rt_context::coverageStep).
+inline bool
+talos_rt_covergroup_strobe_work_unlocked(const talos_rt_context *context) {
+  return talos_rt_covergroup_strobes_pending_unlocked(context) ||
+         (context && context->coverageStep != UINT64_MAX);
+}
+// IEEE 1800-2023 4.4.2.9: whether a publication comes from a sample that the
+// Postponed region took (19.3, strobe). No earlier region of the time step may
+// get an event from it, so only the processes of the Postponed region see it.
+inline bool
+talos_rt_publishes_strobed_coverage(const talos_rt_context &context,
+                                    uint64_t token) {
+  return token == context.coverageWatchToken &&
+         context.activeExecRegion == TALOS_RT_REGION_POSTPONED;
+}
 bool talos_rt_cancel_deferred_immediate_assertion_unlocked(
     talos_rt_context *context, uint64_t assertion, uint64_t logicalProcess = 0);
 
@@ -6477,6 +6498,9 @@ inline constexpr uint8_t kVPINextTimeSlotHook = 8;
 // scheduled put) is due at the current time; VPI keeps it current
 // (refreshVPIHandoffHook).
 inline constexpr uint8_t kVPIHandoffSlotHook = 16;
+// Waits on coverage wake as the next time step begins
+// (talos_rt_context::coverageStep).
+inline constexpr uint8_t kCoverageSlotHook = 64;
 // talos_rt_context::vpiNBACapture.
 inline constexpr uint8_t kVPINBACapturePending = 1;
 inline constexpr uint8_t kVPINBACaptureFirstCut = 2;
