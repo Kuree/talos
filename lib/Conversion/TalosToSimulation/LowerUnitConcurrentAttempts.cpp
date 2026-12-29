@@ -568,8 +568,7 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
       (implication && antecedentSequence.ages.size() != 1);
   if (proceduralAttempt &&
       (expectMonitor || multiClockAttempt || localMonitor || firstMatch ||
-       temporalNegation || abort || attemptControlled || killControlled ||
-       actionControlled || branchingSequence || branchingAntecedent ||
+       temporalNegation || abort || branchingSequence || branchingAntecedent ||
        branchingConsequent || hasPersistentDelay || hasPersistentUnary ||
        hasPersistentUntil || hasPersistentRepetition ||
        !sequenceAlternatives.empty() || !antecedentAlternatives.empty() ||
@@ -584,18 +583,27 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
                << "procedural concurrent assertion attempts currently "
                   "require one same-clock deterministic sequence, "
                   "implication, or followed-by without locals, match items, "
-                  "abort, or assertion control; one spanning several clock "
-                  "ticks also requires weak completion and no disable iff",
+                  "or abort; one spanning several clock ticks also requires "
+                  "weak completion and no disable iff",
            failure();
 
   stateType = builder.getI64Type();
   zero = arith::ConstantOp::create(builder, location, stateType,
                                    builder.getI64IntegerAttr(0));
-  if (killControlled && !proceduralAttempt) {
-    Value context = function.getBody().front().getArgument(0);
-    auto initialKillEpoch = sim::SimAssertionKillEpochOp::create(
-        builder, location, stateType, context, assertionControlID);
-    sim::mark<sim::metadata::ConcurrentKillEpoch>(initialKillEpoch);
+  if (killControlled) {
+    Value initialKillEpoch;
+    if (proceduralAttempt) {
+      auto path = sim::get<sim::metadata::ProceduralAssertionEpochValue>(op);
+      initialKillEpoch = values.lookup((path.getValue() + ".kill").str());
+      if (!initialKillEpoch)
+        return op.emitError("procedural assertion has no queued kill epoch");
+    } else {
+      Value context = function.getBody().front().getArgument(0);
+      auto epoch = sim::SimAssertionKillEpochOp::create(
+          builder, location, stateType, context, assertionControlID);
+      sim::mark<sim::metadata::ConcurrentKillEpoch>(epoch);
+      initialKillEpoch = epoch;
+    }
     killEpochStorage = sim::SimRefAllocOp::create(
         builder, location, sim::RefType::get(function.getContext(), stateType),
         initialKillEpoch);
@@ -643,7 +651,8 @@ LogicalResult ConcurrentAssertionLowering::prepareMonitorState() {
   // 1800-2023 20.11, LRM 42105–42127). Save one bitset per action class
   // across the nonoverlapped handoff and multicycle consequents. Linear
   // monitors have one attempt per age, and uncontrolled paths need no bits.
-  if (actionControlled && !branchingSequence && !branchingAntecedent &&
+  if (actionControlled && !proceduralAttempt && !branchingSequence &&
+      !branchingAntecedent &&
       !branchingConsequent && (consequentHorizon > 1 || nonoverlapped)) {
     attemptActionStateStorages.reserve(3);
     for (unsigned index = 0; index != 3; ++index) {

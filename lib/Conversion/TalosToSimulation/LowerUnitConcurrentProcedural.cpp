@@ -28,6 +28,27 @@ using namespace mlir;
 namespace talos::simlowering {
 
 LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
+  // IEEE 1800-2023 20.11. Off prevents queuing new instances, but
+  // cannot cancel an instance already queued. Test before evaluating
+  // queue-time expressions, and save the kill epoch with the instance.
+  Block *resume = nullptr;
+  Value queuedKill;
+  if (sim::has<sim::metadata::AssertionControlled>(op)) {
+    auto id = sim::get<sim::metadata::AssertionControlTargetId>(op);
+    if (!id || !id.getValue().isStrictlyPositive())
+      return op.emitError("procedural assertion has no control ID");
+    Value context = function.getBody().front().getArgument(0);
+    Value enabled = sim::SimAssertionEnabledOp::create(
+        builder, location, builder.getI1Type(), context, id);
+    Block *queue = unit.addBlock();
+    resume = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, enabled, queue, resume);
+    unit.setCurrent(queue);
+    if (sim::has<sim::metadata::AssertionKillControlled>(op))
+      queuedKill = sim::SimAssertionKillEpochOp::create(
+          builder, location, builder.getI64Type(), context, id);
+  }
+
   // The queue epoch advances at every flush point once the whole process
   // is lowered (materializeProceduralAssertionFlushPoints).
   if (!proceduralAssertionEpoch) {
@@ -140,6 +161,9 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
       {epochReferencePath, proceduralAssertionEpoch},
       {epochValuePath, queuedEpoch},
   };
+  std::string killPath = epochValuePath + ".kill";
+  if (queuedKill)
+    epochCaptures.emplace_back(killPath, queuedKill);
   std::string labelReferencePath = epochReferencePath + ".label";
   std::string labelValuePath = epochValuePath + ".label";
   if (auto label = proceduralAssertionLabels.find(op);
@@ -183,6 +207,10 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralStatement() {
       attempt->first, builder.getUnitAttr());
   sim::SimSpawnOp::create(builder, location, attempt->first.getSymNameAttr(),
                           attempt->second, ArrayAttr{}, ArrayAttr{});
+  if (resume) {
+    unit.emitBranch(resume);
+    unit.setCurrent(resume);
+  }
   return success();
 }
 
@@ -1072,10 +1100,29 @@ LogicalResult ConcurrentAssertionLowering::lowerExpectMonitor() {
 
 LogicalResult ConcurrentAssertionLowering::lowerProceduralAttempt() {
   Block *done = unit.addBlock();
+  // A kill flushes pending instances and aborts live attempts (20.11).
+  // Compare with the epoch at enqueue even after an intervening $asserton.
+  // The ordinary queue epoch only matters until maturity (16.14.6).
+  auto checkKill = [&] {
+    if (!killEpochStorage)
+      return;
+    Value expected = sim::SimRefLoadOp::create(builder, location, stateType,
+                                                killEpochStorage);
+    Value current = sim::SimAssertionKillEpochOp::create(
+        builder, location, stateType, function.getBody().front().getArgument(0),
+        assertionControlID);
+    Value live = arith::CmpIOp::create(builder, location,
+                                       arith::CmpIPredicate::eq, current,
+                                       expected);
+    Block *evaluate = unit.addBlock();
+    cf::CondBranchOp::create(builder, location, live, evaluate, done);
+    unit.setCurrent(evaluate);
+  };
   Block *currentAttempt = unit.addBlock();
   cf::CondBranchOp::create(builder, location, proceduralEpochCurrent,
                            currentAttempt, ValueRange{}, done, ValueRange{});
   unit.setCurrent(currentAttempt);
+  checkKill();
 
   // Waits for the next leading clock event and continues in `sample`.
   // Sampled predicates are evaluated in Observed.
@@ -1093,6 +1140,7 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralAttempt() {
           !block.empty() && sim::isSuspensionOp(&block.back()))
         block.back().setAttr("resume_region", observed);
     unit.setCurrent(sample);
+    checkKill();
     return success();
   };
 
@@ -1150,6 +1198,8 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralAttempt() {
     unit.setCurrent(evaluate);
   }
 
+  // Action controls are fixed for the lifetime of this attempt (20.11).
+  Value actionState = queryActionState();
   bool savedSampleAssertionValues = sampleAssertionValues;
   Operation *savedSampledClock = activeSampledClock;
   sampleAssertionValues = true;
@@ -1221,6 +1271,8 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralAttempt() {
   Block *passedBlock = unit.addBlock();
   Block *failedBlock = unit.addBlock();
   Block *vacuous = followedBy ? failedBlock : passedBlock;
+  if (implication && !followedBy && actionState)
+    vacuous = unit.addBlock();
   for (auto [index, step] : llvm::enumerate(steps)) {
     if (step.waitsForClock) {
       predicateCache.clear();
@@ -1237,12 +1289,22 @@ LogicalResult ConcurrentAssertionLowering::lowerProceduralAttempt() {
     if (next != passedBlock)
       unit.setCurrent(next);
   }
-  unit.setCurrent(passedBlock);
-  scheduleResult(true);
-  cf::BranchOp::create(builder, location, done);
-  unit.setCurrent(failedBlock);
-  scheduleResult(false);
-  cf::BranchOp::create(builder, location, done);
+  auto complete = [&](Block *block, bool passed, bool vacuousPass) {
+    unit.setCurrent(block);
+    if (actionState && shouldScheduleResult(passed)) {
+      Value yes = arith::ConstantIntOp::create(builder, location, 1, 1);
+      Value enabled = gateActionResult(yes, actionState, passed, vacuousPass);
+      Block *report = unit.addBlock();
+      cf::CondBranchOp::create(builder, location, enabled, report, done);
+      unit.setCurrent(report);
+    }
+    scheduleResult(passed);
+    cf::BranchOp::create(builder, location, done);
+  };
+  complete(passedBlock, true, false);
+  complete(failedBlock, false, false);
+  if (vacuous != passedBlock && vacuous != failedBlock)
+    complete(vacuous, true, true);
   unit.setCurrent(done);
   sim::SimReturnOp::create(builder, location, ValueRange{});
   unit.setCurrent(unit.addBlock());
