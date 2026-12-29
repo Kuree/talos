@@ -6676,6 +6676,8 @@ static bool unchangedSharedPackedNBA(const talos_rt_context *context,
 }
 
 constexpr size_t maxLinearNativeCandidates = 16;
+/// The general loop orders a larger set of candidates once.
+constexpr size_t maxScannedCandidates = 4;
 
 static auto nativeRankAndSequence(const ScheduledProcess &process, bool signal) {
   // Select a waiting clock first at the Inactive boundary so it can run
@@ -6709,17 +6711,15 @@ static talos_rt_status evalCutHandoffUnlocked(talos_rt_context *context) {
 // no waiter below the cut can run, nullopt asks the general arbiter to handle
 // another region or a side-effectful wait.
 template <bool BeforeNBA>
-static std::optional<size_t>
-selectSimpleWaiterUnlocked(talos_rt_context *context, RuntimeDrain *drained) {
-  constexpr uint32_t cut =
-      BeforeNBA ? TALOS_RT_REGION_NBA : TALOS_RT_REGION_OBSERVED + 1;
+__attribute__((always_inline)) static inline bool
+simpleWaitersAllowedUnlocked(talos_rt_context *context) {
   // The general loop runs a larger Observed cohort as one batch.
   constexpr size_t maxCandidates = BeforeNBA ? maxLinearNativeCandidates : 2;
   // Observed waits for all Active and NBA work, generated or not (4.5).
   if (!context->processStateWatches.empty() ||
       (!BeforeNBA && (context->nativeScheduleClockIngressPending ||
                       context->nativePollCandidates.empty())))
-    return std::nullopt;
+    return false;
   if (context->nativeScheduleDeoptimized ||
       context->nativeStaticEvalIslandCertified ||
       context->schedulerCompactionPending || context->saifReferenceModel ||
@@ -6733,18 +6733,100 @@ selectSimpleWaiterUnlocked(talos_rt_context *context, RuntimeDrain *drained) {
       otherRuntimeSlotWorkPending(context, BeforeNBA) ||
       (!context->unstartedActiveActors.empty() &&
        talos_rt_unstarted_actor_region(context, 0) != UINT32_MAX))
-    return std::nullopt;
+    return false;
   const auto *plan = context->nativeSchedulePlan;
   if (plan->state_bit_count && !validNativeStatePlanesUnlocked(
                                    context, plan->state_value,
                                    plan->state_unknown, plan->state_bit_count))
+    return false;
+  return BeforeNBA || nextDueNBABarrierRegionUnlocked(context) == UINT32_MAX;
+}
+
+namespace {
+/// The Active waiters of one selection in their order. While nothing else
+/// becomes ready, the next one runs without a new look at all candidates
+/// (IEEE 1800-2023 4.4, 4.5).
+class SimpleWaiterBatch {
+  struct Entry {
+    uint32_t rank;
+    uint64_t sequence;
+    uint64_t token;
+    size_t index;
+    auto key() const { return std::pair{rank, sequence}; }
+  };
+  std::array<Entry, maxLinearNativeCandidates> entries;
+  size_t next = 0, count = 0;
+  // Set with the entries.
+  uint64_t generation, time;
+  size_t processes, dead, polled;
+
+public:
+  bool empty() const { return next == count; }
+  void clear() { next = count = 0; }
+  /// Adds a waiter behind those with the same key.
+  void add(std::pair<uint32_t, uint64_t> key, uint64_t token, size_t index) {
+    size_t at = count++;
+    for (; at != 0 && key < entries[at - 1].key(); --at)
+      entries[at] = entries[at - 1];
+    entries[at] = {key.first, key.second, token, index};
+  }
+  /// Leaves out the first waiter, which the caller runs.
+  void start(const talos_rt_context *context) {
+    next = 1;
+    generation = context->schedulerSelectionGeneration;
+    time = context->schedulerTime;
+    processes = context->scheduledProcesses.size();
+    dead = context->schedulerDeadProcessCount;
+    polled = context->nativePollCandidates.size();
+  }
+  /// The next waiter, if the last one has only left the candidates.
+  __attribute__((noinline)) std::optional<size_t>
+  take(talos_rt_context *context) {
+    const Entry &entry = entries[next++];
+    if (context->nativePollCandidates.size() != --polled ||
+        context->schedulerSelectionGeneration != generation ||
+        context->schedulerTime != time ||
+        context->scheduledProcesses.size() != processes ||
+        context->schedulerDeadProcessCount != dead)
+      return std::nullopt;
+    const auto &process = context->scheduledProcesses[entry.index];
+    if (process.token != entry.token || !process.instance || process.urgent ||
+        process.explicitlySuspended || process.postObserved() ||
+        process.suspendedAOTActorSlot != UINT32_MAX ||
+        !nativeProcessReadyImpl<false>(*context, process))
+      return std::nullopt;
+    bool signal = signalWaitTriggered(process);
+    if (schedulerOrderingRegion(*context, process, signal) !=
+            TALOS_RT_REGION_ACTIVE ||
+        nativeRankAndSequence(process, signal) != entry.key())
+      return std::nullopt;
+    return entry.index;
+  }
+};
+} // namespace
+
+template <bool BeforeNBA>
+static std::optional<size_t>
+selectSimpleWaiterUnlocked(talos_rt_context *context, RuntimeDrain *drained,
+                           SimpleWaiterBatch &batch) {
+  constexpr uint32_t cut =
+      BeforeNBA ? TALOS_RT_REGION_NBA : TALOS_RT_REGION_OBSERVED + 1;
+  if (!simpleWaitersAllowedUnlocked<BeforeNBA>(context))
     return std::nullopt;
-  if (!BeforeNBA && nextDueNBABarrierRegionUnlocked(context) != UINT32_MAX)
-    return std::nullopt;
+  if (!batch.empty()) {
+    if (auto index = batch.take(context))
+      return index;
+    batch.clear();
+  }
   size_t selected = SIZE_MAX, urgent = SIZE_MAX;
   uint32_t bestRegion = cut;
   bool bestSignal = false;
   const auto &processes = context->scheduledProcesses;
+  // A new look at one or two candidates is as fast.
+  const bool batched = context->nativePollCandidates.size() > 2;
+  if (context->signalDiagnosticsEnabled)
+    context->signalDiagnostics.candidateScans +=
+        context->nativePollCandidates.size();
   for (uint64_t token : context->nativePollCandidates) {
     size_t index = rankedProcessIndex(context, token);
     if (index == SIZE_MAX)
@@ -6775,6 +6857,8 @@ selectSimpleWaiterUnlocked(talos_rt_context *context, RuntimeDrain *drained) {
     // Rank and insertion sequence only break ties within the earliest
     // runnable region. Preserve the first member on equal keys (4.4, 4.5).
     uint32_t region = schedulerOrderingRegion(*context, process, signal);
+    if (region == TALOS_RT_REGION_ACTIVE && batched)
+      batch.add(nativeRankAndSequence(process, signal), token, index);
     if (region >= cut || region > bestRegion ||
         (region == bestRegion &&
          nativeRankAndSequence(process, signal) >=
@@ -6812,6 +6896,12 @@ selectSimpleWaiterUnlocked(talos_rt_context *context, RuntimeDrain *drained) {
        (bestRegion != TALOS_RT_REGION_OBSERVED ||
         process.observedResumption != ObservedResumption::Ordinary)))
     return std::nullopt;
+  if (!batch.empty()) {
+    if (bestRegion == TALOS_RT_REGION_ACTIVE && urgent == SIZE_MAX)
+      batch.start(context);
+    else
+      batch.clear();
+  }
   return selected;
 }
 
@@ -7021,12 +7111,11 @@ drainSimpleWaiters(talos_rt_context *context,
       return std::nullopt;
     return idleCurrentSlotResult(context, options);
   };
-  while (auto index = selectSimpleWaiterUnlocked<BeforeNBA>(context, drained)) {
-    if (context->signalDiagnosticsEnabled) {
+  SimpleWaiterBatch batch;
+  while (auto index =
+             selectSimpleWaiterUnlocked<BeforeNBA>(context, drained, batch)) {
+    if (context->signalDiagnosticsEnabled)
       ++context->signalDiagnostics.schedulerIterations;
-      context->signalDiagnostics.candidateScans +=
-          context->nativePollCandidates.size();
-    }
     verifyNativeUnknownSummaryUnlocked(context);
     if (*index == SIZE_MAX) {
       if constexpr (!BeforeNBA)
@@ -7313,7 +7402,11 @@ talos_rt_status runScheduler(talos_rt_context *context,
       if (!cacheShapeStable) {
         clearCachedNativeReady();
       } else if (!scheduled.explicitlySuspended &&
-                 scheduled.suspendKind == TALOS_RT_SUSPEND_NONE) {
+                 (scheduled.suspendKind == TALOS_RT_SUSPEND_NONE ||
+                  (scheduled.suspendKind == TALOS_RT_SUSPEND_DELAY &&
+                   nativeProcessReady(*context, scheduled)))) {
+        // A #0 stays ready with its key until its region is promoted, which
+        // invalidates the batch (IEEE 1800-2023 4.4.2.3).
         // Urgent distances are relative to the cursor at cache creation.
         // A requeued urgent token uses the post-selection cursor, so it is
         // comparable only after every old-cursor urgent entry is gone.
@@ -7929,7 +8022,7 @@ talos_rt_status runScheduler(talos_rt_context *context,
           // Preserve the old allocation-free scan for the overwhelmingly
           // common small process set. The cache starts only when it can
           // amortize heap construction over a substantial ready cohort.
-          if (context->nativePollCandidates.size() <= maxLinearNativeCandidates) {
+          if (context->nativePollCandidates.size() <= maxScannedCandidates) {
             for (uint64_t token : context->nativePollCandidates)
               considerNativeToken(token);
           } else {
@@ -7982,7 +8075,9 @@ talos_rt_status runScheduler(talos_rt_context *context,
                 context->signalDiagnostics.candidateInventoryVisits +=
                     context->scheduledProcesses.size();
             }
-            if (batch.size() > maxLinearNativeCandidates) {
+            // The members are classified already, so that a small batch
+            // pays too.
+            if (batch.size() > maxScannedCandidates) {
               nativeUrgentDistance = SIZE_MAX;
               nativeRegion = UINT32_MAX;
               nativeRank = UINT32_MAX;
