@@ -10115,11 +10115,152 @@ TEST(Scheduler, RuntimeFanoutVisitsTheRowsOfTheChangedBits) {
           << "row " << slot << ", bit " << bit;
     EXPECT_LE(context->signalDiagnostics.aotFanoutEntries, 18u)
         << "bit " << bit;
+
+    // The generated scalar store of that bit uses the same row index.
+    context->signalDiagnostics.aotFanoutEntries = 0;
+    {
+      NativeAOTContextScope active(context);
+      NativeAOTMutexScope locked(context);
+      talos_rt_v1_scheduler_static_transition(context, 1, bit, 1, 0, 0, 1, 0);
+    }
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+    for (size_t slot = 0; slot != rows.size(); ++slot)
+      EXPECT_EQ(std::exchange(context->scheduledProcesses[slot].signalTriggered,
+                              false),
+                slot == row || slot == whole)
+          << "row " << slot << ", bit " << bit;
+    EXPECT_LE(context->signalDiagnostics.aotFanoutEntries, 18u)
+        << "bit " << bit;
   }
 
   context->scheduledProcesses.clear();
   context->scheduledProcessIndices.clear();
   talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, FanoutIndexOmitsUnskippableBlockIndex) {
+  // Alternating wide and narrow waits leave every block ending at the top of
+  // the object, so a block index cannot skip any block. A mixed object whose
+  // later blocks are narrow still keeps the block index and skips those blocks
+  // (IEEE 1800-2023 9.4.2).
+  auto runCase = [](bool trailingNarrow) {
+    std::vector<talos_rt_static_fanout_entry> rows;
+    auto add = [&](uint64_t low, uint64_t bits) {
+      talos_rt_static_fanout_entry row{};
+      row.static_state = 1;
+      row.actor_slot = static_cast<uint32_t>(rows.size());
+      row.continuation = 1;
+      row.edge = TALOS_RT_WAIT_EDGE_CHANGE;
+      row.compute_node = row.actor_slot;
+      row.low_bit = low;
+      row.bit_width = bits;
+      rows.push_back(row);
+    };
+    const uint64_t width = trailingNarrow ? 128 : 64;
+    for (uint64_t bit = 0; bit < 64; bit += 2) {
+      add(bit, 1);
+      add(bit, width - bit);
+    }
+    if (trailingNarrow)
+      for (uint64_t bit = 64; bit < width; ++bit)
+        add(bit, 1);
+
+    std::vector<talos_rt_process_instance_v1 *> bound(rows.size());
+    AOTTestState state;
+    talos_rt_native_schedule_plan plan = makeAOTPlan(state, rows.size());
+    plan.mutable_state = bound.data();
+    plan.mutable_state_size = bound.size() * sizeof(bound[0]);
+    plan.bind = [](void *opaque, talos_rt_context *, uint32_t slot,
+                   talos_rt_process_instance_v1 *instance) -> talos_rt_status {
+      static_cast<talos_rt_process_instance_v1 **>(opaque)[slot] = instance;
+      return TALOS_RT_OK;
+    };
+    plan.flags = TALOS_RT_NATIVE_SCHEDULE_STATIC_FANOUT;
+    plan.fanout_entries = rows.data();
+    plan.fanout_entry_count = rows.size();
+
+    talos_rt_execution_descriptor_v1 execution{};
+    execution.version = TALOS_RT_VERSION;
+    execution.state_bit_count = width;
+    talos_rt_context *context = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+              TALOS_RT_OK);
+    ASSERT_EQ(
+        talos_rt_v1_native_state_register_static(context, 1, 0, width),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_scheduler_install_aot(context, &plan), TALOS_RT_OK);
+    ASSERT_LT(size_t{1}, context->nativeFanoutWindows.size());
+    EXPECT_FALSE(context->nativeFanoutWindows[1].bounds.empty());
+    EXPECT_EQ(context->nativeFanoutWindows[1].blockEnds.empty(),
+              !trailingNarrow);
+
+    std::vector<talos_rt_process_instance_v1> instances(rows.size());
+    for (size_t slot = 0; slot != rows.size(); ++slot) {
+      instances[slot].continuation = 1;
+      auto &process = context->scheduledProcesses.emplace_back();
+      process.instance = &instances[slot];
+      process.started = true;
+      process.token = slot + 1;
+      process.aotActorSlot = static_cast<uint32_t>(slot);
+      process.suspendKind = TALOS_RT_SUSPEND_CHANGE;
+      context->scheduledProcessIndices[process.token] = slot;
+      context->nativeScheduleActors[slot] = &instances[slot];
+      context->nativeScheduleActorIndices[slot] = slot;
+    }
+
+    const uint64_t highBit = width - 1;
+    auto checkHits = [&](uint64_t bit) {
+      for (size_t slot = 0; slot != rows.size(); ++slot) {
+        bool hit = bit >= rows[slot].low_bit &&
+                   bit < rows[slot].low_bit + rows[slot].bit_width;
+        EXPECT_EQ(std::exchange(context->scheduledProcesses[slot].signalTriggered,
+                                false),
+                  hit)
+            << "trailingNarrow=" << trailingNarrow << " slot=" << slot
+            << " bit=" << bit;
+      }
+    };
+
+    context->signalDiagnostics.aotFanoutEntries = 0;
+    {
+      NativeAOTContextScope active(context);
+      NativeAOTMutexScope locked(context);
+      talos_rt_v1_scheduler_static_transition(context, 1, highBit, 1, 0, 0, 1,
+                                              0);
+    }
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+    checkHits(highBit);
+    if (trailingNarrow)
+      EXPECT_LE(context->signalDiagnostics.aotFanoutEntries, 72u);
+
+    context->signalDiagnostics.aotFanoutEntries = 0;
+    {
+      NativeAOTContextScope active(context);
+      NativeAOTMutexScope locked(context);
+      talos_rt_v1_scheduler_static_transition(context, 1, 0, 1, 0, 0, 1, 0);
+    }
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+    checkHits(0);
+    EXPECT_LE(context->signalDiagnostics.aotFanoutEntries, 2u);
+
+    context->signalDiagnostics.runtimeFanoutRows = 0;
+    talos_rt_v1_scheduler_signal(
+        context,
+        talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_STATIC, 1,
+                                      static_cast<int64_t>(highBit)),
+        1, TALOS_RT_SIGNAL_CHANGE);
+    EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+    checkHits(highBit);
+    if (trailingNarrow)
+      EXPECT_LE(context->signalDiagnostics.runtimeFanoutRows, 72u);
+
+    context->scheduledProcesses.clear();
+    context->scheduledProcessIndices.clear();
+    talos_rt_v1_context_destroy(context);
+  };
+
+  runCase(/*trailingNarrow=*/false);
+  runCase(/*trailingNarrow=*/true);
 }
 
 TEST(Scheduler, PeriodicVPIClockKeepsRuntimeRowAndSubscriber) {

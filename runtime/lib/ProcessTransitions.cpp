@@ -1305,8 +1305,8 @@ constexpr uint64_t kFanoutWideRow = 8;
 constexpr uint64_t kFanoutShortWalk = 2 * kFanoutBlock;
 
 // The rows of an indexed object that bits [low, high) can overlap. If the
-// object has a block index, a long walk leaves out the rows below the change
-// with nextFanoutRow.
+// object has a block index, a long walk leaves out whole blocks below the
+// change with skipDeadFanoutBlocks.
 static std::pair<uint64_t, uint64_t>
 fanoutWindowRows(const talos_rt_context *context, uint32_t staticID,
                  uint64_t low, uint64_t high) {
@@ -1327,30 +1327,57 @@ fanoutWindowRows(const talos_rt_context *context, uint32_t staticID,
               .second};
 }
 
-// The first row from `row` on that ends above bit `low`, or `last`.
+// Advance past contiguous whole blocks whose rows all end at or below `low`.
+// `row` must be aligned to a kFanoutBlock boundary from `rangeFirst`.
 static uint64_t
-nextFanoutRow(const talos_rt_context *context,
-              const talos_rt_context::NativeFanoutWindow &source,
-              uint32_t staticID, uint64_t row, uint64_t last, uint64_t low) {
-  const uint64_t first = context->nativeScheduleFanoutRanges[staticID].first;
+skipDeadFanoutBlocks(const talos_rt_context::NativeFanoutWindow &source,
+                     uint64_t rangeFirst, uint64_t row, uint64_t last,
+                     uint64_t low) {
   while (row < last) {
-    uint64_t index = row - first, skip = 0, block = kFanoutBlock;
+    uint64_t index = row - rangeFirst, skip = 0, block = kFanoutBlock;
     for (const std::vector<uint64_t> &ends : source.blockEnds) {
-      if (index % block || ends[index / block] > low)
+      if ((index & (block - 1)) || ends[index / block] > low)
         break;
       skip = block;
       block *= kFanoutBlock;
     }
-    if (skip) {
-      row += skip;
-      continue;
-    }
-    const auto &entry = context->nativeScheduleFanoutEntries[row];
-    if (entry.low_bit + entry.bit_width > low)
-      return row;
-    ++row;
+    if (!skip)
+      break;
+    row += skip;
   }
-  return last;
+  return row;
+}
+
+// Walk fanout rows in [first, last). Without a block index, keep a plain
+// pointer loop. With a block index, check block ends only at block boundaries
+// so misses inside a live block do not re-search the index.
+template <bool UseBlocks, typename Visit>
+static inline __attribute__((always_inline)) bool
+walkFanoutRows(const talos_rt_static_fanout_entry *entries, uint64_t first,
+               uint64_t last,
+               const talos_rt_context::NativeFanoutWindow *blocks,
+               uint64_t rangeFirst, uint64_t low, Visit &&visit) {
+  if constexpr (!UseBlocks) {
+    for (const auto *entry = entries + first, *end = entries + last;
+         entry != end; ++entry)
+      if (!visit(entry))
+        return false;
+    return true;
+  } else {
+    const uint64_t *level0 = blocks->blockEnds[0].data();
+    for (uint64_t row = first; row < last; ++row) {
+      uint64_t offset = row - rangeFirst;
+      if ((offset & (kFanoutBlock - 1)) == 0 &&
+          level0[offset / kFanoutBlock] <= low) {
+        row = skipDeadFanoutBlocks(*blocks, rangeFirst, row, last, low);
+        if (row >= last)
+          return true;
+      }
+      if (!visit(entries + row))
+        return false;
+    }
+    return true;
+  }
 }
 
 // The prepared clock loop runs a process that only copies its clock itself.
@@ -1373,6 +1400,97 @@ static bool isPreparedClockEdge(const talos_rt_context *context,
          wakeHandle == stableID && stableID != UINT64_MAX;
 }
 
+template <bool UseBlocks, typename Matches>
+static inline __attribute__((always_inline)) bool
+wakeStaticFanoutRows(talos_rt_context *context,
+                     const talos_rt_native_schedule_plan *plan, uint32_t id,
+                     int64_t low, __int128 high, bool directWoken,
+                     bool generated, bool ownEdge,
+                     const talos_rt_static_fanout_entry *entries,
+                     uint64_t first, uint64_t last,
+                     const talos_rt_context::NativeFanoutWindow *blocks,
+                     uint64_t rangeFirst, Matches &&matches) {
+  return walkFanoutRows<UseBlocks>(
+      entries, first, last, blocks, rangeFirst,
+      UseBlocks ? static_cast<uint64_t>(low) : uint64_t{0},
+      [&](const talos_rt_static_fanout_entry *entryPtr)
+          __attribute__((always_inline)) -> bool {
+        ++context->signalDiagnostics.runtimeFanoutRows;
+        const auto &entry = *entryPtr;
+        const bool direct = (entry.reserved & TALOS_RT_FANOUT_ROUTE_MASK) ==
+                            TALOS_RT_FANOUT_DIRECT;
+        if ((direct && directWoken) || high <= entry.low_bit ||
+            static_cast<__int128>(entry.low_bit) + entry.bit_width <= low)
+          return true;
+        auto *actor = context->nativeScheduleActors[entry.actor_slot];
+        size_t position = context->nativeScheduleActorIndices[entry.actor_slot];
+        if (!actor || position >= context->scheduledProcesses.size())
+          return true;
+        ScheduledProcess &process = context->scheduledProcesses[position];
+        // The wait says whether it ignores what its process changes while it
+        // runs. Without that flag (a body of several fused processes has none)
+        // the change is the next activation of a process that suspends on the
+        // same wait again.
+        const bool running = actor == context->activeNativeProcess ||
+                             context->activeLogicalProcessToken ==
+                                 (kNativeLogicalProcessTag | process.token);
+        if (process.instance != actor || !process.started ||
+            actor->continuation != entry.continuation ||
+            (running
+                 ? (entry.reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0
+                 : signalWaitWoken(process)) ||
+            (process.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+             process.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
+            !talos_rt_static_fanout_owns_wait_unlocked(context, process))
+          return true;
+        SignalSubscription wait;
+        wait.stableID = talos_rt_stable_handle_encode(
+            TALOS_RT_STABLE_HANDLE_STATIC, id,
+            static_cast<int64_t>(entry.low_bit));
+        wait.bitWidth = entry.bit_width;
+        wait.edge = entry.edge;
+        if (!matches(wait))
+          return true;
+        if (generated && direct && !running) {
+          if (loopRunsCopy(context, ownEdge, entry.actor_slot,
+                           entry.continuation))
+            return true;
+          if (context->saif)
+            talos_rt_saif_wake_actor_unlocked(context, entry.actor_slot);
+          talos::runtime::publishClockKernelReady(
+              plan->clock_kernels[entry.kernel], entry.merged_bit);
+          context->nativeScheduleClockIngressPending = true;
+          return true;
+        }
+        if (context->saif)
+          talos_rt_saif_wake_unlocked(
+              context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | process.token);
+        if (running)
+          process.selfWokenContinuation = entry.continuation;
+        process.signalTriggered = true;
+        if (!markNativeAOTActorReadyUnlocked(context, entry.actor_slot)) {
+          context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
+          return false;
+        }
+        return true;
+      });
+}
+
+template <typename Matches>
+static __attribute__((noinline)) bool
+wakeStaticFanoutRowsBlocked(talos_rt_context *context,
+                            const talos_rt_native_schedule_plan *plan,
+                            uint32_t id, int64_t low, __int128 high,
+                            bool directWoken, bool generated, bool ownEdge,
+                            const talos_rt_static_fanout_entry *entries,
+                            uint64_t first, uint64_t last,
+                            const talos_rt_context::NativeFanoutWindow *blocks,
+                            uint64_t rangeFirst, Matches &&matches) {
+  return wakeStaticFanoutRows<true>(context, plan, id, low, high, directWoken,
+                                    generated, ownEdge, entries, first, last,
+                                    blocks, rangeFirst, matches);
+}
+
 // Wake the waits of the installed plan that a change of `stableID` matches,
 // while generated code does not publish it. Their fanout rows say which they
 // are for as long as the plan is installed, however the change is published
@@ -1392,6 +1510,7 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
     return true;
   const auto *entries = context->nativeScheduleFanoutEntries;
   auto [first, last] = staticFanoutRows(context, id);
+  const uint64_t rangeFirst = first;
   // A publication may reach below the object; no row does.
   const __int128 high = static_cast<__int128>(low) + bitWidth;
   if (first == last || !bitWidth || high <= 0)
@@ -1400,7 +1519,7 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
   if (hasFanoutWindow(context, id) && high <= UINT64_MAX) {
     std::tie(first, last) = fanoutWindowRows(
         context, id, std::max<int64_t>(low, 0), static_cast<uint64_t>(high));
-    if (last - first > kFanoutShortWalk &&
+    if (low >= 0 && last - first > kFanoutShortWalk &&
         !context->nativeFanoutWindows[id].blockEnds.empty())
       blocks = &context->nativeFanoutWindows[id];
   }
@@ -1411,67 +1530,14 @@ static bool wakeStaticFanoutUnlocked(talos_rt_context *context,
                          !context->nativeScheduleDeoptimized;
   const bool ownEdge =
       isPreparedClockEdge(context, stableID, directWoken ? stableID : 0);
-  for (uint64_t index = first; index != last; ++index) {
-    ++context->signalDiagnostics.runtimeFanoutRows;
-    const auto &entry = entries[index];
-    const bool direct =
-        (entry.reserved & TALOS_RT_FANOUT_ROUTE_MASK) == TALOS_RT_FANOUT_DIRECT;
-    if ((direct && directWoken) ||
-        high <= entry.low_bit)
-      continue;
-    if (static_cast<__int128>(entry.low_bit) + entry.bit_width <= low) {
-      if (blocks)
-        index = nextFanoutRow(context, *blocks, id, index + 1, last, low) - 1;
-      continue;
-    }
-    auto *actor = context->nativeScheduleActors[entry.actor_slot];
-    size_t position = context->nativeScheduleActorIndices[entry.actor_slot];
-    if (!actor || position >= context->scheduledProcesses.size())
-      continue;
-    ScheduledProcess &process = context->scheduledProcesses[position];
-    // The wait says whether it ignores what its process changes while it runs.
-    // Without that flag (a body of several fused processes has none) the change
-    // is the next activation of a process that suspends on the same wait again.
-    const bool running = actor == context->activeNativeProcess ||
-                         context->activeLogicalProcessToken ==
-                             (kNativeLogicalProcessTag | process.token);
-    if (process.instance != actor || !process.started ||
-        actor->continuation != entry.continuation ||
-        (running ? (entry.reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0
-                 : signalWaitWoken(process)) ||
-        (process.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
-         process.suspendKind != TALOS_RT_SUSPEND_EDGE) ||
-        !talos_rt_static_fanout_owns_wait_unlocked(context, process))
-      continue;
-    SignalSubscription wait;
-    wait.stableID = talos_rt_stable_handle_encode(
-        TALOS_RT_STABLE_HANDLE_STATIC, id, static_cast<int64_t>(entry.low_bit));
-    wait.bitWidth = entry.bit_width;
-    wait.edge = entry.edge;
-    if (!matches(wait))
-      continue;
-    if (generated && direct && !running) {
-      if (loopRunsCopy(context, ownEdge, entry.actor_slot, entry.continuation))
-        continue;
-      if (context->saif)
-        talos_rt_saif_wake_actor_unlocked(context, entry.actor_slot);
-      talos::runtime::publishClockKernelReady(plan->clock_kernels[entry.kernel],
-                                              entry.merged_bit);
-      context->nativeScheduleClockIngressPending = true;
-      continue;
-    }
-    if (context->saif)
-      talos_rt_saif_wake_unlocked(context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG |
-                                               process.token);
-    if (running)
-      process.selfWokenContinuation = entry.continuation;
-    process.signalTriggered = true;
-    if (!markNativeAOTActorReadyUnlocked(context, entry.actor_slot)) {
-      context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
-      return false;
-    }
-  }
-  return true;
+  if (__builtin_expect(blocks != nullptr, 0))
+    return wakeStaticFanoutRowsBlocked(context, plan, id, low, high,
+                                       directWoken, generated, ownEdge, entries,
+                                       first, last, blocks, rangeFirst,
+                                       matches);
+  return wakeStaticFanoutRows<false>(context, plan, id, low, high, directWoken,
+                                     generated, ownEdge, entries, first, last,
+                                     nullptr, 0, matches);
 }
 
 template <bool StaticFanoutPublished, typename Matches, typename ClockMatches>
@@ -2203,13 +2269,37 @@ void indexNativeFanoutWindows(talos_rt_context &context,
           ((ends[i - first] - 1) >> shift) - (entries[i].low_bit >> shift) >=
           kFanoutWideRow;
     }
-    while (wide && ends.size() > 1) {
+    if (wide && ends.size() > kFanoutBlock) {
       std::vector<uint64_t> blocks((ends.size() + kFanoutBlock - 1) /
                                    kFanoutBlock);
       for (size_t i = 0; i != ends.size(); ++i)
         blocks[i / kFanoutBlock] = std::max(blocks[i / kFanoutBlock], ends[i]);
-      source.blockEnds.push_back(blocks);
-      ends = std::move(blocks);
+      // Keep the block index only when at least one whole block can be skipped
+      // during a walk: it ends below `high` while an earlier wider row, or a
+      // coarse bucket boundary, can start the walk at or before it.
+      bool skippable = false;
+      uint64_t prefixEnd = 0;
+      const uint64_t bucketMask = (uint64_t{1} << shift) - 1;
+      for (uint64_t end : blocks) {
+        if (end < high &&
+            (prefixEnd > end || (shift > 0 && (end & bucketMask) != 0))) {
+          skippable = true;
+          break;
+        }
+        prefixEnd = std::max(prefixEnd, end);
+      }
+      if (skippable) {
+        source.blockEnds.push_back(blocks);
+        ends = std::move(blocks);
+        while (ends.size() > 1) {
+          std::vector<uint64_t> next((ends.size() + kFanoutBlock - 1) /
+                                     kFanoutBlock);
+          for (size_t i = 0; i != ends.size(); ++i)
+            next[i / kFanoutBlock] = std::max(next[i / kFanoutBlock], ends[i]);
+          source.blockEnds.push_back(next);
+          ends = std::move(next);
+        }
+      }
     }
     uint64_t left = first, right = first;
     for (uint64_t bucket = source.firstBucket;; ++bucket) {
@@ -2264,6 +2354,189 @@ transitionEnvelope(uint64_t width, const uint8_t *changed,
           last + (64 - __builtin_clzll(lastWord))};
 }
 
+static __attribute__((noinline)) bool
+activateStaticFanoutNode(talos_rt_context *context,
+                         const talos_rt_static_fanout_entry *entry,
+                         ScheduledProcess &scheduled, uint32_t slot,
+                         bool activeSelf, bool checkNodeOwner) {
+  if (context->saif && !scheduled.signalTriggered)
+    talos_rt_saif_wake_unlocked(context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG |
+                                             scheduled.token);
+  if (checkNodeOwner && activeSelf)
+    scheduled.selfWokenContinuation = entry->continuation;
+  scheduled.signalTriggered = true;
+  uint32_t node = entry->compute_node;
+  if (node >= context->nativeScheduleNodes.size() ||
+      node >= context->nativeScheduleReadyNodes.capacity() ||
+      (checkNodeOwner &&
+       (context->nativeScheduleNodes[node].actor_slot != slot ||
+        context->nativeScheduleNodes[node].continuation !=
+            entry->continuation))) {
+    // Generated code installs the nodes when it first runs. Until then a
+    // runtime handoff runs the processes from the ordinary ready index
+    // (markNativeAOTActorReadyUnlocked).
+    if (context->nativeScheduleNodes.empty()) {
+      context->nativePollCandidates.insert(scheduled.token);
+      if (++context->schedulerSelectionGeneration == 0)
+        context->schedulerSelectionGeneration = 1;
+      return true;
+    }
+    context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
+    return false;
+  }
+  context->nativeScheduleReadyNodes.set(node);
+  context->nativePollCandidates.insert(scheduled.token);
+  if (++context->schedulerSelectionGeneration == 0)
+    context->schedulerSelectionGeneration = 1;
+  context->nativeScheduleMinimumActivatedNode =
+      std::min(context->nativeScheduleMinimumActivatedNode, node);
+  return true;
+}
+
+template <bool UseClockIngress, bool ProjectedClock, bool UnobservedFanout,
+          bool ProjectedSignal, bool ScalarChange, bool UseBlocks>
+static inline __attribute__((always_inline)) void
+publishStaticFanoutRows(
+    talos_rt_context *context, const talos_rt_static_fanout_entry *begin,
+    uint64_t lo, uint64_t hi,
+    const talos_rt_context::NativeFanoutWindow *blocks, uint64_t rangeFirst,
+    uint64_t publishedLow, uint64_t changedLow, uint64_t publishedEnd,
+    const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
+    uint64_t *outSequence, uint64_t scalarChanged, uint32_t projectedEdges,
+    uint32_t ingressMask, uint32_t ingressValue, bool coalescePending,
+    bool ownEdge) {
+  bool published = false;
+  auto visit = [&](const talos_rt_static_fanout_entry *entry)
+                   __attribute__((always_inline)) -> bool {
+    uint64_t overlapLow = std::max(changedLow, entry->low_bit);
+    uint64_t overlapHigh =
+        std::min(publishedEnd, entry->low_bit + entry->bit_width);
+    if (overlapLow >= overlapHigh)
+      return true;
+    ++context->signalDiagnostics.aotFanoutEntries;
+    if constexpr (ProjectedClock)
+      if (!(projectedEdges & (1u << entry->edge)))
+        return true;
+    if constexpr (UseClockIngress) {
+      if (coalescePending &&
+          (entry->reserved & ingressMask) == ingressValue) {
+        const auto &kernel =
+            context->nativeSchedulePlan->clock_kernels[entry->kernel];
+        if (kernel.ingress_mask[entry->merged_bit / 64] &
+            (uint64_t{1} << (entry->merged_bit % 64)))
+          return true;
+      }
+    }
+    uint32_t slot = entry->actor_slot;
+    // Installation validates the immutable actor, kernel and ingress-word
+    // indices. The actor bound to a slot and its armed wait remain live.
+    auto *actor = context->nativeScheduleActors[slot];
+    if (!actor)
+      return true;
+    if (loopRunsCopy(context, ownEdge, slot, entry->continuation))
+      return true;
+    if constexpr (ScalarChange) {
+      if (!((scalarChanged >> (overlapLow - publishedLow)) &
+            packedWidthMask(overlapHigh - overlapLow)))
+        return true;
+    } else if constexpr (!ProjectedClock) {
+      uint64_t offset = overlapLow - publishedLow;
+      uint64_t width = overlapHigh - overlapLow;
+      bool matched = entry->edge == TALOS_RT_WAIT_EDGE_CHANGE
+                         ? anyPackedBits(changed, offset, width)
+                     : entry->edge == TALOS_RT_WAIT_EDGE_POSEDGE
+                         ? anyPackedBits(posedge, offset, width)
+                     : entry->edge == TALOS_RT_WAIT_EDGE_NEGEDGE
+                         ? anyPackedBits(negedge, offset, width)
+                         : anyPackedBits(posedge, offset, width) ||
+                               anyPackedBits(negedge, offset, width);
+      if (!matched)
+        return true;
+    }
+    size_t index = context->nativeScheduleActorIndices[slot];
+    if (index >= context->scheduledProcesses.size()) {
+      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+      return false;
+    }
+    ScheduledProcess &scheduled = context->scheduledProcesses[index];
+    bool activeSelf = context->activeLogicalProcessToken ==
+                      (kNativeLogicalProcessTag | scheduled.token);
+    if (activeSelf &&
+        (entry->reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0)
+      return true;
+    if ((actor->continuation != entry->continuation && !activeSelf) ||
+        scheduled.instance != actor || !scheduled.started ||
+        (signalWaitWoken(scheduled) && !activeSelf) ||
+        (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+         scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
+      return true;
+    // A direct row owns its wait. Another one may only describe a wait that the
+    // runtime owns: that wait has a subscription, which also knows its
+    // condition (IEEE 1800-2023 9.4.2.3). The index of a projected edge or
+    // signal has no such row.
+    const bool direct =
+        UseClockIngress && (entry->reserved & ingressMask) == ingressValue;
+    if constexpr (!ProjectedClock && !ProjectedSignal)
+      if (!direct && !talos_rt_static_fanout_owns_continuation_unlocked(
+                         context, slot, entry->continuation))
+        return true;
+    if (!published) {
+      if (context->nextSchedulerSequence == 0) {
+        context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
+        return false;
+      }
+      uint64_t sequence = context->nextSchedulerSequence++;
+      if (outSequence)
+        *outSequence = sequence;
+      if (context->signalDiagnosticsEnabled)
+        ++context->signalDiagnostics.publications;
+      published = true;
+    }
+    // The ready bit is the only record of a direct wait's wake (4.5). A process
+    // that runs does not wait there yet.
+    if (direct ||
+        (!activeSelf && !context->nativeScheduleDeoptimized &&
+         (context->nativeSchedulePlan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
+         (entry->reserved & TALOS_RT_FANOUT_ROUTE_MASK) ==
+             TALOS_RT_FANOUT_DIRECT)) {
+      if (context->saif)
+        talos_rt_saif_wake_actor_unlocked(context, entry->actor_slot);
+      talos::runtime::publishClockKernelReady(
+          context->nativeSchedulePlan->clock_kernels[entry->kernel],
+          entry->merged_bit);
+      context->nativeScheduleClockIngressPending = true;
+      return true;
+    }
+    return activateStaticFanoutNode(context, entry, scheduled, slot, activeSelf,
+                                    /*checkNodeOwner=*/true);
+  };
+  if constexpr (ProjectedClock || ProjectedSignal) {
+    for (uint64_t position = lo; position != hi; ++position)
+      if (!visit(begin + context->nativePeriodicOwnedFanoutIndices[position]))
+        break;
+  } else {
+    walkFanoutRows<UseBlocks>(begin, lo, hi, blocks, rangeFirst, changedLow,
+                              visit);
+  }
+}
+
+template <bool UseClockIngress, bool UnobservedFanout, bool ScalarChange>
+static __attribute__((noinline)) void
+publishStaticFanoutRowsBlocked(
+    talos_rt_context *context, const talos_rt_static_fanout_entry *begin,
+    uint64_t lo, uint64_t hi,
+    const talos_rt_context::NativeFanoutWindow *blocks, uint64_t rangeFirst,
+    uint64_t publishedLow, uint64_t changedLow, uint64_t publishedEnd,
+    const uint8_t *changed, const uint8_t *posedge, const uint8_t *negedge,
+    uint64_t *outSequence, uint64_t scalarChanged, uint32_t ingressMask,
+    uint32_t ingressValue, bool coalescePending, bool ownEdge) {
+  publishStaticFanoutRows<UseClockIngress, false, UnobservedFanout, false,
+                          ScalarChange, true>(
+      context, begin, lo, hi, blocks, rangeFirst, publishedLow, changedLow,
+      publishedEnd, changed, posedge, negedge, outSequence, scalarChanged, 0,
+      ingressMask, ingressValue, coalescePending, ownEdge);
+}
+
 // The common walk consumes an already-resolved static object and range. A
 // whole NBA bank can name bits beyond the signed offset field of a handle.
 template <bool UseClockIngress, bool ProjectedClock = false,
@@ -2280,7 +2553,7 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
   const talos_rt_static_fanout_entry *begin =
       context->nativeScheduleFanoutEntries;
   // No bit in front of `changedLow` has changed.
-  uint64_t lo = 0, hi = 0, changedLow = publishedLow;
+  uint64_t lo = 0, hi = 0, rangeFirst = 0, changedLow = publishedLow;
   const talos_rt_context::NativeFanoutWindow *blocks = nullptr;
   if constexpr (ProjectedClock || ProjectedSignal) {
     // The generated edge already scheduled its direct readers and updated
@@ -2291,6 +2564,7 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
     std::tie(lo, hi) = context->nativePeriodicRuntimeFanoutRanges[staticID];
   } else {
     std::tie(lo, hi) = staticFanoutRows(context, staticID);
+    rangeFirst = lo;
     if (hi - lo >= 8 && hasFanoutWindow(context, staticID) && bitWidth &&
         bitWidth <= UINT64_MAX - publishedLow) {
       auto [low, high] =
@@ -2341,148 +2615,21 @@ publishStaticFanoutRange(talos_rt_context *context, uint64_t stableID,
         !staticSignalObjectWatched(context, staticID)));
   const bool ownEdge = isPreparedClockEdge(context, stableID,
                                            context->nativeGeneratedWakeHandle);
-  bool published = false;
-  for (uint64_t position = lo; position != hi; ++position) {
-    const auto *entry =
-        begin + ((ProjectedClock || ProjectedSignal)
-                     ? context->nativePeriodicOwnedFanoutIndices[position]
-                     : position);
-    uint64_t overlapLow = std::max(changedLow, entry->low_bit);
-    uint64_t overlapHigh =
-        std::min(publishedEnd, entry->low_bit + entry->bit_width);
-    if (overlapLow >= overlapHigh) {
-      if constexpr (!ProjectedClock && !ProjectedSignal)
-        if (blocks)
-          position = nextFanoutRow(context, *blocks, staticID, position + 1, hi,
-                                   changedLow) -
-                     1;
-      continue;
-    }
-    ++context->signalDiagnostics.aotFanoutEntries;
-    if constexpr (ProjectedClock)
-      if (!(projectedEdges & (1u << entry->edge)))
-        continue;
-    if constexpr (UseClockIngress) {
-      if (coalescePending &&
-          (entry->reserved & ingressMask) == ingressValue) {
-        const auto &kernel =
-            context->nativeSchedulePlan->clock_kernels[entry->kernel];
-        if (kernel.ingress_mask[entry->merged_bit / 64] &
-            (uint64_t{1} << (entry->merged_bit % 64)))
-          continue;
-      }
-    }
-    uint32_t slot = entry->actor_slot;
-    // Installation validates the immutable actor, kernel and ingress-word
-    // indices. The actor bound to a slot and its armed wait remain live.
-    auto *actor = context->nativeScheduleActors[slot];
-    if (!actor)
-      continue;
-    if (loopRunsCopy(context, ownEdge, slot, entry->continuation))
-      continue;
-    if constexpr (ScalarChange) {
-      if (!((scalarChanged >> (overlapLow - publishedLow)) &
-            packedWidthMask(overlapHigh - overlapLow)))
-        continue;
-    } else if constexpr (!ProjectedClock) {
-      uint64_t offset = overlapLow - publishedLow;
-      uint64_t width = overlapHigh - overlapLow;
-      bool matched = entry->edge == TALOS_RT_WAIT_EDGE_CHANGE
-                         ? anyPackedBits(changed, offset, width)
-                     : entry->edge == TALOS_RT_WAIT_EDGE_POSEDGE
-                         ? anyPackedBits(posedge, offset, width)
-                     : entry->edge == TALOS_RT_WAIT_EDGE_NEGEDGE
-                         ? anyPackedBits(negedge, offset, width)
-                         : anyPackedBits(posedge, offset, width) ||
-                               anyPackedBits(negedge, offset, width);
-      if (!matched)
-        continue;
-    }
-    size_t index = context->nativeScheduleActorIndices[slot];
-    if (index >= context->scheduledProcesses.size()) {
-      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+  if constexpr (!ProjectedClock && !ProjectedSignal) {
+    if (__builtin_expect(blocks != nullptr, 0)) {
+      publishStaticFanoutRowsBlocked<UseClockIngress, UnobservedFanout,
+                                     ScalarChange>(
+          context, begin, lo, hi, blocks, rangeFirst, publishedLow, changedLow,
+          publishedEnd, changed, posedge, negedge, outSequence, scalarChanged,
+          ingressMask, ingressValue, coalescePending, ownEdge);
       return true;
     }
-    ScheduledProcess &scheduled = context->scheduledProcesses[index];
-    bool activeSelf = context->activeLogicalProcessToken ==
-                      (kNativeLogicalProcessTag | scheduled.token);
-    if (activeSelf &&
-        (entry->reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0)
-      continue;
-    if ((actor->continuation != entry->continuation && !activeSelf) ||
-        scheduled.instance != actor || !scheduled.started ||
-        (signalWaitWoken(scheduled) && !activeSelf) ||
-        (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
-         scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
-      continue;
-    // A direct row owns its wait. Another one may only describe a wait that the
-    // runtime owns: that wait has a subscription, which also knows its
-    // condition (IEEE 1800-2023 9.4.2.3). The index of a projected edge or
-    // signal has no such row.
-    const bool direct =
-        UseClockIngress && (entry->reserved & ingressMask) == ingressValue;
-    if constexpr (!ProjectedClock && !ProjectedSignal)
-      if (!direct && !talos_rt_static_fanout_owns_continuation_unlocked(
-                         context, slot, entry->continuation))
-        continue;
-    if (!published) {
-      if (context->nextSchedulerSequence == 0) {
-        context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
-        return true;
-      }
-      uint64_t sequence = context->nextSchedulerSequence++;
-      if (outSequence)
-        *outSequence = sequence;
-      if (context->signalDiagnosticsEnabled)
-        ++context->signalDiagnostics.publications;
-      published = true;
-    }
-    // The ready bit is the only record of a direct wait's wake (4.5). A process
-    // that runs does not wait there yet.
-    if (direct ||
-        (!activeSelf && !context->nativeScheduleDeoptimized &&
-         (context->nativeSchedulePlan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
-         (entry->reserved & TALOS_RT_FANOUT_ROUTE_MASK) ==
-             TALOS_RT_FANOUT_DIRECT)) {
-      if (context->saif)
-        talos_rt_saif_wake_actor_unlocked(context, entry->actor_slot);
-      talos::runtime::publishClockKernelReady(
-          context->nativeSchedulePlan->clock_kernels[entry->kernel],
-          entry->merged_bit);
-      context->nativeScheduleClockIngressPending = true;
-      continue;
-    }
-    if (context->saif && !scheduled.signalTriggered)
-      talos_rt_saif_wake_unlocked(context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG |
-                                               scheduled.token);
-    if (activeSelf)
-      scheduled.selfWokenContinuation = entry->continuation;
-    scheduled.signalTriggered = true;
-    uint32_t node = entry->compute_node;
-    if (node >= context->nativeScheduleNodes.size() ||
-        node >= context->nativeScheduleReadyNodes.capacity() ||
-        context->nativeScheduleNodes[node].actor_slot != slot ||
-        context->nativeScheduleNodes[node].continuation !=
-            entry->continuation) {
-      // Generated code installs the nodes when it first runs. Until then a
-      // runtime handoff runs the processes from the ordinary ready index
-      // (markNativeAOTActorReadyUnlocked).
-      if (context->nativeScheduleNodes.empty()) {
-        context->nativePollCandidates.insert(scheduled.token);
-        if (++context->schedulerSelectionGeneration == 0)
-          context->schedulerSelectionGeneration = 1;
-        continue;
-      }
-      context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
-      return true;
-    }
-    context->nativeScheduleReadyNodes.set(node);
-    context->nativePollCandidates.insert(scheduled.token);
-    if (++context->schedulerSelectionGeneration == 0)
-      context->schedulerSelectionGeneration = 1;
-    context->nativeScheduleMinimumActivatedNode =
-        std::min(context->nativeScheduleMinimumActivatedNode, node);
   }
+  publishStaticFanoutRows<UseClockIngress, ProjectedClock, UnobservedFanout,
+                          ProjectedSignal, ScalarChange, false>(
+      context, begin, lo, hi, nullptr, 0, publishedLow, changedLow,
+      publishedEnd, changed, posedge, negedge, outSequence, scalarChanged,
+      projectedEdges, ingressMask, ingressValue, coalescePending, ownEdge);
   return true;
 }
 
@@ -4585,6 +4732,123 @@ extern "C" void talos_rt_v1_scheduler_periodic_routed_transition(
                             true);
 }
 
+template <bool UseBlocks>
+static inline __attribute__((always_inline)) bool
+schedulerStaticTransitionWalk(
+    talos_rt_context *context, const talos_rt_static_fanout_entry *entries,
+    uint64_t first, uint64_t last,
+    const talos_rt_context::NativeFanoutWindow *blocks, uint64_t rangeFirst,
+    uint64_t lowBit, uint64_t publishedEnd, uint64_t changed,
+    uint64_t posedge, uint64_t negedge) {
+  bool published = false;
+  return walkFanoutRows<UseBlocks>(
+      entries, first, last, blocks, rangeFirst, lowBit,
+      [&](const talos_rt_static_fanout_entry *entry)
+          __attribute__((always_inline)) -> bool {
+        ++context->signalDiagnostics.aotFanoutEntries;
+        uint64_t overlapLow = std::max(lowBit, entry->low_bit);
+        uint64_t overlapHigh =
+            std::min(publishedEnd, entry->low_bit + entry->bit_width);
+        if (overlapLow >= overlapHigh)
+          return true;
+        uint64_t localLow = overlapLow - lowBit;
+        uint64_t localWidth = overlapHigh - overlapLow;
+        uint64_t overlapMask = packedWidthMask(localWidth)
+                               << static_cast<unsigned>(localLow);
+        uint64_t observed = changed;
+        if (__builtin_expect(entry->edge != TALOS_RT_WAIT_EDGE_CHANGE, 0)) {
+          switch (entry->edge) {
+          case TALOS_RT_WAIT_EDGE_POSEDGE:
+            observed = posedge;
+            break;
+          case TALOS_RT_WAIT_EDGE_NEGEDGE:
+            observed = negedge;
+            break;
+          case TALOS_RT_WAIT_EDGE_BOTH:
+            observed = posedge | negedge;
+            break;
+          default:
+            break;
+          }
+        }
+        if ((observed & overlapMask) == 0)
+          return true;
+
+        uint32_t slot = entry->actor_slot;
+        if (slot >= context->nativeScheduleActors.size()) {
+          context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+          return false;
+        }
+        talos_rt_process_instance_v1 *actor =
+            context->nativeScheduleActors[slot];
+        if (!actor)
+          return true;
+        size_t index = context->nativeScheduleActorIndices[slot];
+        if (index >= context->scheduledProcesses.size()) {
+          context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
+          return false;
+        }
+        ScheduledProcess &scheduled = context->scheduledProcesses[index];
+        bool activeSelf = context->activeLogicalProcessToken ==
+                          (kNativeLogicalProcessTag | scheduled.token);
+        if (activeSelf &&
+            (entry->reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0)
+          return true;
+        if ((actor->continuation != entry->continuation && !activeSelf) ||
+            scheduled.instance != actor || !scheduled.started ||
+            (signalWaitWoken(scheduled) && !activeSelf) ||
+            (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
+             scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
+          return true;
+        if (!published) {
+          if (context->nextSchedulerSequence == 0) {
+            context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
+            return false;
+          }
+          ++context->nextSchedulerSequence;
+          if (context->signalDiagnosticsEnabled)
+            ++context->signalDiagnostics.publications;
+          published = true;
+        }
+        // A generated owner's wake is its generated ready bit whoever writes,
+        // as for any other runtime publication: the coordinator runs the owner,
+        // not its process body, at the scheduler's next iteration (Active
+        // events in any order, IEEE 1800-2023 4.7) and stops at its cuts while
+        // runtime work below them remains (4.4.2.3, 4.4.2.4, 4.5). A pending
+        // bit (for example the owner's time-zero activation) absorbs the wake:
+        // an owner that has not run yet is not waiting at its event control
+        // (9.2.2.2, 9.4.2).
+        if ((context->nativeSchedulePlan->flags &
+             TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
+            (entry->reserved & TALOS_RT_FANOUT_ROUTE_MASK) ==
+                TALOS_RT_FANOUT_DIRECT &&
+            entry->kernel < context->nativeSchedulePlan->clock_kernel_count) {
+          const talos_rt_native_clock_kernel &kernel =
+              context->nativeSchedulePlan->clock_kernels[entry->kernel];
+          if (entry->merged_bit / 64 >= kernel.ingress_word_count) {
+            context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
+            return false;
+          }
+          talos::runtime::publishClockKernelReady(kernel, entry->merged_bit);
+          context->nativeScheduleClockIngressPending = true;
+          return true;
+        }
+        return activateStaticFanoutNode(context, entry, scheduled, slot,
+                                        activeSelf, /*checkNodeOwner=*/false);
+      });
+}
+
+static __attribute__((noinline)) bool schedulerStaticTransitionBlocked(
+    talos_rt_context *context, const talos_rt_static_fanout_entry *entries,
+    uint64_t first, uint64_t last,
+    const talos_rt_context::NativeFanoutWindow *blocks, uint64_t rangeFirst,
+    uint64_t lowBit, uint64_t publishedEnd, uint64_t changed,
+    uint64_t posedge, uint64_t negedge) {
+  return schedulerStaticTransitionWalk<true>(
+      context, entries, first, last, blocks, rangeFirst, lowBit, publishedEnd,
+      changed, posedge, negedge);
+}
+
 static void schedulerStaticTransition(talos_rt_context *context,
                                       uint32_t staticState, uint64_t lowBit,
                                       uint64_t bitWidth, uint64_t oldValue,
@@ -4790,142 +5054,29 @@ static void schedulerStaticTransition(talos_rt_context *context,
     return;
   }
 
-  const talos_rt_static_fanout_entry *begin =
-      context->nativeScheduleFanoutEntries;
-  const talos_rt_static_fanout_entry *end =
-      begin + context->nativeScheduleFanoutEntryCount;
-  auto first = end;
-  auto last = end;
-  if (staticState < context->nativeScheduleFanoutRanges.size()) {
-    auto [firstIndex, lastIndex] =
-        context->nativeScheduleFanoutRanges[staticState];
-    if (firstIndex <= lastIndex &&
-        lastIndex <= context->nativeScheduleFanoutEntryCount) {
-      first = begin + firstIndex;
-      last = begin + lastIndex;
-    }
-  } else {
-    first =
-        std::lower_bound(begin, end, staticState,
-                         [](const talos_rt_static_fanout_entry &entry,
-                            uint32_t id) { return entry.static_state < id; });
-    last = first;
-    while (last != end && last->static_state == staticState)
-      ++last;
-  }
-  bool published = false;
+  // A scalar store can select one element of a large object. Use the same
+  // index as a publication by the runtime, including rows spanning the store.
+  const auto *entries = context->nativeScheduleFanoutEntries;
   uint64_t publishedEnd = lowBit + bitWidth;
-  for (auto entry = first; entry != last; ++entry) {
-    ++context->signalDiagnostics.aotFanoutEntries;
-    uint64_t overlapLow = std::max(lowBit, entry->low_bit);
-    uint64_t overlapHigh =
-        std::min(publishedEnd, entry->low_bit + entry->bit_width);
-    if (overlapLow >= overlapHigh)
-      continue;
-    uint64_t localLow = overlapLow - lowBit;
-    uint64_t localWidth = overlapHigh - overlapLow;
-    uint64_t overlapMask = packedWidthMask(localWidth)
-                           << static_cast<unsigned>(localLow);
-    uint64_t observed = changed;
-    switch (entry->edge) {
-    case TALOS_RT_WAIT_EDGE_POSEDGE:
-      observed = posedge;
-      break;
-    case TALOS_RT_WAIT_EDGE_NEGEDGE:
-      observed = negedge;
-      break;
-    case TALOS_RT_WAIT_EDGE_BOTH:
-      observed = posedge | negedge;
-      break;
-    default:
-      break;
-    }
-    if ((observed & overlapMask) == 0)
-      continue;
-
-    uint32_t slot = entry->actor_slot;
-    if (slot >= context->nativeScheduleActors.size()) {
-      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
-      return;
-    }
-    talos_rt_process_instance_v1 *actor = context->nativeScheduleActors[slot];
-    if (!actor)
-      continue;
-    size_t index = context->nativeScheduleActorIndices[slot];
-    if (index >= context->scheduledProcesses.size()) {
-      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
-      return;
-    }
-    ScheduledProcess &scheduled = context->scheduledProcesses[index];
-    bool activeSelf = context->activeLogicalProcessToken ==
-                      (kNativeLogicalProcessTag | scheduled.token);
-    if (activeSelf &&
-        (entry->reserved & TALOS_RT_FANOUT_SUPPRESS_ACTIVE_SELF) != 0)
-      continue;
-    if ((actor->continuation != entry->continuation && !activeSelf) ||
-        scheduled.instance != actor || !scheduled.started ||
-        (signalWaitWoken(scheduled) && !activeSelf) ||
-        (scheduled.suspendKind != TALOS_RT_SUSPEND_CHANGE &&
-         scheduled.suspendKind != TALOS_RT_SUSPEND_EDGE))
-      continue;
-    if (!published) {
-      if (context->nextSchedulerSequence == 0) {
-        context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
-        return;
-      }
-      ++context->nextSchedulerSequence;
-      if (context->signalDiagnosticsEnabled)
-        ++context->signalDiagnostics.publications;
-      published = true;
-    }
-    // A generated owner's wake is its generated ready bit whoever writes, as
-    // for any other runtime publication: the coordinator runs the owner, not
-    // its process body, at the scheduler's next iteration (Active events in
-    // any order, IEEE 1800-2023 4.7) and stops at its cuts while runtime
-    // work below them remains (4.4.2.3, 4.4.2.4, 4.5). A pending bit (for
-    // example the owner's time-zero activation) absorbs the wake: an owner
-    // that has not run yet is not waiting at its event control (9.2.2.2,
-    // 9.4.2).
-    if ((context->nativeSchedulePlan->flags & TALOS_RT_NATIVE_SCHEDULE_EVAL) &&
-        (entry->reserved & TALOS_RT_FANOUT_ROUTE_MASK) ==
-            TALOS_RT_FANOUT_DIRECT &&
-        entry->kernel < context->nativeSchedulePlan->clock_kernel_count) {
-      const talos_rt_native_clock_kernel &kernel =
-          context->nativeSchedulePlan->clock_kernels[entry->kernel];
-      if (entry->merged_bit / 64 >= kernel.ingress_word_count) {
-        context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
-        return;
-      }
-      talos::runtime::publishClockKernelReady(kernel, entry->merged_bit);
-      context->nativeScheduleClockIngressPending = true;
-      continue;
-    }
-    if (context->saif && !scheduled.signalTriggered)
-      talos_rt_saif_wake_unlocked(context, TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG |
-                                               scheduled.token);
-    scheduled.signalTriggered = true;
-    uint32_t node = entry->compute_node;
-    if (node >= context->nativeScheduleNodes.size() ||
-        node >= context->nativeScheduleReadyNodes.capacity()) {
-      // Generated code installs the nodes when it first runs. Until then a
-      // runtime handoff runs the processes from the ordinary ready index
-      // (markNativeAOTActorReadyUnlocked).
-      if (context->nativeScheduleNodes.empty()) {
-        context->nativePollCandidates.insert(scheduled.token);
-        if (++context->schedulerSelectionGeneration == 0)
-          context->schedulerSelectionGeneration = 1;
-        continue;
-      }
-      context->schedulerStatus = TALOS_RT_INVALID_CONTINUATION;
-      return;
-    }
-    context->nativeScheduleReadyNodes.set(node);
-    context->nativePollCandidates.insert(scheduled.token);
-    if (++context->schedulerSelectionGeneration == 0)
-      context->schedulerSelectionGeneration = 1;
-    context->nativeScheduleMinimumActivatedNode =
-        std::min(context->nativeScheduleMinimumActivatedNode, node);
+  auto [first, last] = staticFanoutRows(context, staticState);
+  const uint64_t rangeFirst = first;
+  const talos_rt_context::NativeFanoutWindow *blocks = nullptr;
+  if (last - first >= 8 && hasFanoutWindow(context, staticState)) {
+    std::tie(first, last) =
+        fanoutWindowRows(context, staticState, lowBit, publishedEnd);
+    if (last - first > kFanoutShortWalk &&
+        !context->nativeFanoutWindows[staticState].blockEnds.empty())
+      blocks = &context->nativeFanoutWindows[staticState];
   }
+  bool ok = __builtin_expect(blocks != nullptr, 0)
+                ? schedulerStaticTransitionBlocked(
+                      context, entries, first, last, blocks, rangeFirst, lowBit,
+                      publishedEnd, changed, posedge, negedge)
+                : schedulerStaticTransitionWalk<false>(
+                      context, entries, first, last, nullptr, 0, lowBit,
+                      publishedEnd, changed, posedge, negedge);
+  if (!ok)
+    return;
   if (++context->schedulerEpoch == 0)
     context->schedulerEpoch = 1;
 }
