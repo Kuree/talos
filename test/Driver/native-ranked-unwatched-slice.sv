@@ -77,7 +77,7 @@ endmodule
 // SLICE: ^[[FAST]]:
 // SLICE: schedule.state.store {{.*}}, @__talos_state_value
 // SLICE: ^[[SLOW]]:
-// SLICE: schedule.state.frame_store {{.*}} to %{{.*}} continuous
+// SLICE: schedule.state.frame_store {{.*}} to %{{.*}}
 // SLICE: IR Dump After MaterializeNativeProcessesPass
 // SLICE: llvm.func @[[WRITER]].__talos_coro_ramp(
 // SLICE: %[[VCHANGE:.*]] = arith.cmpi ne, {{.*}} : i64
@@ -89,6 +89,6 @@ endmodule
 // SLICE-NEXT: cf.br ^[[JOIN]]
 // WATCH-IR: simulation.func private @{{unit_[0-9]+}}({{.*}}native.ranked_signal_writer
 // WATCH-IR-NOT: llvm.mlir.constant(122 : i64)
-// WATCH-IR: schedule.state.frame_store {{.*}} continuous
+// WATCH-IR: schedule.state.frame_store
 // WATCH-IR-NOT: llvm.mlir.constant(122 : i64)
 // WATCH-IR: {{^    [}]$}}

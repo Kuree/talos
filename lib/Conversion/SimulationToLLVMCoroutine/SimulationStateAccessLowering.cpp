@@ -823,10 +823,12 @@ public:
       uint64_t stateBitCount, const NativeStateLayout *directLayout,
       bool experimentalTwoState,
       const DenseMap<Operation *, NativeStateAccessInfo> &stateAccesses,
-      const LocalStorageLowering *, const NativeStateLayout *)
+      const LocalStorageLowering *, const NativeStateLayout *,
+      const DenseSet<uint64_t> *combinationalCodeUnits)
       : OpConversionPattern(converter, context), stateBitCount(stateBitCount),
         directLayout(directLayout), experimentalTwoState(experimentalTwoState),
-        stateAccesses(stateAccesses) {
+        stateAccesses(stateAccesses),
+        combinationalCodeUnits(combinationalCodeUnits) {
     setHasBoundedRewriteRecursion();
   }
 
@@ -1137,23 +1139,54 @@ public:
                             ? adaptor.getValue()[1]
                             : llvmConstant(rewriter, op.getLoc(), plane, 0);
       Value reference = adaptor.getReference().front();
-      notifySignal(
-          rewriter, op.getLoc(), reference, *width, oldValue, oldUnknown,
-          storedValue, storedUnknown, directRange,
-          ::talos::schedule::get<schedule::metadata::evalSourceOwner>(op),
-          nbaEquivalent, [&] {
-            (void)storeStatePlane(rewriter, op.getLoc(), reference, storedValue,
-                                  schedule::StatePlane::Value, stateBitCount,
-                                  directLayout, Value{}, assumeClean,
-                                  /*trackChange=*/false,
-                                  /*continuous=*/false);
-            if (storedUnknown)
-              (void)storeStatePlane(
-                  rewriter, op.getLoc(), reference, storedUnknown,
-                  schedule::StatePlane::Unknown, stateBitCount, directLayout,
-                  Value{}, assumeClean, /*trackChange=*/false,
-                  /*continuous=*/false);
-          });
+      auto emitStore = [&] {
+        (void)storeStatePlane(rewriter, op.getLoc(), reference, storedValue,
+                              schedule::StatePlane::Value, stateBitCount,
+                              directLayout, Value{}, assumeClean,
+                              /*trackChange=*/false,
+                              /*continuous=*/false);
+        if (storedUnknown)
+          (void)storeStatePlane(
+              rewriter, op.getLoc(), reference, storedUnknown,
+              schedule::StatePlane::Unknown, stateBitCount, directLayout,
+              Value{}, assumeClean, /*trackChange=*/false,
+              /*continuous=*/false);
+      };
+      auto isCombinational = [&] {
+        if (combinationalCodeUnits) {
+          if (sourceOwner)
+            if (auto id = sourceOwner.getCodeUnit(); id && id.getInt() >= 0)
+              return combinationalCodeUnits->contains(id.getUInt());
+          if (auto owners = schedule::get<schedule::Field::EvalSourceOwners>(
+                  function);
+              owners && !owners.empty())
+            return llvm::all_of(owners, [&](Attribute attribute) {
+              auto owner = dyn_cast<schedule::SourceOwnerAttr>(attribute);
+              auto id = owner ? owner.getCodeUnit() : IntegerAttr{};
+              return id && id.getInt() >= 0 &&
+                     combinationalCodeUnits->contains(id.getUInt());
+            });
+        }
+        return entryKind == sim::EntryKind::AlwaysComb ||
+               entryKind == sim::EntryKind::AlwaysLatch;
+      };
+      // Combinational blocks (always_comb/always_latch) run when an input has
+      // already changed and are commonly fused into straight-line kernels:
+      // writing the direct planes unconditionally before the change test
+      // avoids a branch around the store and lets dead transition branches
+      // disappear when waiters were fused away.
+      if (isCombinational()) {
+        emitStore();
+        notifySignal(
+            rewriter, op.getLoc(), reference, *width, oldValue, oldUnknown,
+            storedValue, storedUnknown, directRange, sourceOwner,
+            nbaEquivalent);
+      } else {
+        notifySignal(
+            rewriter, op.getLoc(), reference, *width, oldValue, oldUnknown,
+            storedValue, storedUnknown, directRange, sourceOwner,
+            nbaEquivalent, emitStore);
+      }
       rewriter.eraseOp(op);
       return success();
     }
@@ -1249,6 +1282,7 @@ private:
   const NativeStateLayout *directLayout;
   bool experimentalTwoState;
   const DenseMap<Operation *, NativeStateAccessInfo> &stateAccesses;
+  const DenseSet<uint64_t> *combinationalCodeUnits;
 };
 
 class NetReadConversion final : public OpConversionPattern<sim::SimNetReadOp> {
@@ -1616,7 +1650,8 @@ void populateStateReadWriteToLLVMConversionPatterns(
     bool experimentalTwoState,
     const DenseMap<Operation *, NativeStateAccessInfo> &stateAccesses,
     const LocalStorageLowering *locals, const NativeStateLayout *layout,
-    const NativeActivationReads *activationReads) {
+    const NativeActivationReads *activationReads,
+    const DenseSet<uint64_t> *combinationalCodeUnits) {
   patterns.add<KnownValueConversion>(converter, patterns.getContext());
   patterns.add<BulkRefCopyConversion>(converter, patterns.getContext(),
                                       stateBitCount, directLayout,
@@ -1626,7 +1661,8 @@ void populateStateReadWriteToLLVMConversionPatterns(
       experimentalTwoState, stateAccesses, locals, layout, activationReads);
   patterns.add<RefStoreConversion>(
       converter, patterns.getContext(), stateBitCount, directLayout,
-      experimentalTwoState, stateAccesses, locals, layout);
+      experimentalTwoState, stateAccesses, locals, layout,
+      combinationalCodeUnits);
   patterns.add<NetReadConversion>(converter, patterns.getContext(),
                                   stateBitCount, directLayout,
                                   experimentalTwoState, activationReads);

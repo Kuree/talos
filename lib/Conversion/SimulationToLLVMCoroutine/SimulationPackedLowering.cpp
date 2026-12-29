@@ -1683,6 +1683,13 @@ LogicalResult lowerPackedSimulationOperations(
   auto classLowering = collectNativeClassLowering(module);
   if (failed(classLowering))
     return failure();
+  DenseSet<uint64_t> combinationalCodeUnits;
+  module.walk([&](sim::SimCodeUnitDeclOp declaration) {
+    sim::EntryKind kind = declaration.getCodeUnitKind();
+    if (kind == sim::EntryKind::AlwaysComb ||
+        kind == sim::EntryKind::AlwaysLatch)
+      combinationalCodeUnits.insert(declaration.getId());
+  });
   auto holdConditions = staticNBAPlan ? collectNativeNBAHoldConditions(module)
                                       : NativeNBAHoldConditions{};
   auto populatePackedPatterns = [&](SimulationToStandardTypeConverter &c,
@@ -1715,7 +1722,7 @@ LogicalResult lowerPackedSimulationOperations(
         patterns, c, stateLayout.bitCount,
         enableDirectStaticState ? &selectedLayout : nullptr,
         experimentalTwoState, stateAccesses, locals, &stateLayout,
-        cleanEval ? nullptr : &activationReads);
+        cleanEval ? nullptr : &activationReads, &combinationalCodeUnits);
     populateKnownRootsToLLVMConversionPatterns(patterns, c, stateLayout);
     populateOverrideToLLVMConversionPatterns(patterns, c, stateLayout.bitCount,
                                              dataLayout);

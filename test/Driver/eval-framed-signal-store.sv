@@ -50,4 +50,4 @@ endmodule
 // CHECK-NEXT: state x1z0
 // CHECK-NEXT: off 00 seen 00 ticks=3 fell=1
 // CHECK-NEXT: clipped zx prior x1z0
-// FRAME: talos-frame-store shared={{[1-9][0-9]*}} fallback={{[1-9][0-9]*}}
+// FRAME: talos-frame-store shared={{[1-9][0-9]*}} fallback=0{{$}}

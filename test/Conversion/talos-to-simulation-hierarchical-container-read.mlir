@@ -14,7 +14,7 @@
 
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK-SAME: %[[Q0:arg[0-9]+]]: !simulation.ref<!simulation.queue<i32, 0>>
-// CHECK: simulation.ref.store %{{.+}} {simulation.continuous_store}
+// CHECK: simulation.ref.store %{{.+}}
 // CHECK-NEXT: %[[LOAD0:[0-9]+]] = simulation.ref.load %[[Q0]]
 // CHECK-NEXT: %[[WATCH0:[0-9]+]] = simulation.managed.watch container_size %[[LOAD0]]
 // CHECK-NEXT: simulation.suspend.any %[[Q0]], %[[WATCH0]] edges [0, 0]

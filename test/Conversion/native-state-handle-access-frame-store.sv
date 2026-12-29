@@ -5,9 +5,9 @@
 // The first always_comb runs as a ranked runtime process across the clock's
 // Active handoff (active-handoffs=runtime), and its indexed part-select write has no fixed root, so native
 // lowering writes it as one frame store: both planes of the four bits change
-// before the single value-change publication (IEEE 1800-2023 9.4.2, 11.5.1),
-// and the contribution is kept for a release (10.6.2). AOT planning leaves it
-// to the runtime, which receives the value and its X/Z bits as words.
+// before the single value-change publication (IEEE 1800-2023 9.4.2, 11.5.1).
+// AOT planning leaves it to the runtime, which receives the value and its X/Z
+// bits as words.
 module top;
   logic left, right, left_enable, right_enable, seen_left, seen_right;
   logic [15:0] state;
@@ -38,7 +38,7 @@ module top;
 endmodule
 
 // TYPED-LABEL: IR Dump After PrepareNativeFragmentsPass
-// TYPED: schedule.state.frame_store %{{.*}}, %{{.*}} to %{{.*}} four_state continuous <{state_bits = {{[0-9]+}} : i64}> : i4, i4
+// TYPED: schedule.state.frame_store %{{.*}}, %{{.*}} to %{{.*}} four_state <{state_bits = {{[0-9]+}} : i64}> : i4, i4
 // TYPED-NOT: llvm.call @talos_rt_v1_native_frame_store
 
 // CALL-NOT: schedule.state.frame_store

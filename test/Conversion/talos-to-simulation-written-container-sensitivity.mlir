@@ -146,14 +146,14 @@ module {
 // CHECK-NEXT: }
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[R:arg[0-9]+]]: !simulation.ref<!simulation.queue<i32, 0>>
-// CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}} {simulation.continuous_store} : i32
+// CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}} : i32
 // CHECK-NEXT: %[[RLOADED:[0-9]+]] = simulation.ref.load %[[R]]
 // CHECK-NEXT: %[[RWATCH:[0-9]+]] = simulation.managed.watch container_size %[[RLOADED]]
 // CHECK-NEXT: simulation.suspend.change %[[RWATCH]] to
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[QA:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_array<0 : 1 x !simulation.queue<i32, 0>>>
 // CHECK: %[[FIRST:[0-9]+]] = simulation.ref.subelement %[[QA]]{{\[\[}}0{{\]\]}}
-// CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}} {simulation.continuous_store} : i32
+// CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}} : i32
 // CHECK-NEXT: %[[LOADED:[0-9]+]] = simulation.ref.load %[[FIRST]]
 // CHECK-NEXT: %[[WATCH:[0-9]+]] = simulation.managed.watch container_size %[[LOADED]]
 // CHECK-NEXT: simulation.suspend.any %[[FIRST]], %[[WATCH]] edges [0, 0] to

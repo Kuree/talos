@@ -8,12 +8,10 @@
 // to a guarded root. Under writable VPI the eval body runs natively: the
 // clean clone runs only behind the owner guard, which refuses it while a
 // put, force or release has left the root dirty, so no checkpoint is needed.
-// Talos keeps an always_comb store's contribution
-// (simulation.continuous_store) so that a release reestablishes it, as for a
-// continuous assignment (IEEE 1800-2023 10.6.2: "Releasing a variable that
-// is driven by a continuous assignment ... shall reestablish that
-// assignment"). The clean clone therefore writes the selected bits of the
-// retained contribution planes as well as the value.
+// The store is marked simulation.continuous_store here, as that of a
+// continuous assignment, whose contribution is kept so that a release
+// reestablishes it (IEEE 1800-2023 10.6.2). The clean clone therefore writes
+// the selected bits of the retained contribution planes as well as the value.
 // CHECK-LABEL: simulation.design @dynamic_store
 // CHECK-NOT: schedule.eval.checkpoint_only
 // CHECK: simulation.func private @comb.__talos_eval_body_0(

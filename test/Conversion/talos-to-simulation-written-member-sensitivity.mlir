@@ -162,17 +162,17 @@ module {
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[S:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_struct<
 // CHECK: %[[UPDATED:[0-9]+]] = simulation.aggregate.insert %{{[0-9]+}} into %{{[0-9]+}}[0]
-// CHECK-NEXT: simulation.ref.store %[[UPDATED]] to %[[S]] {simulation.continuous_store}
+// CHECK-NEXT: simulation.ref.store %[[UPDATED]] to %[[S]]
 // CHECK-NEXT: %[[K:[0-9]+]] = simulation.ref.subelement %[[S]]{{\[\[}}1{{\]\]}}
 // CHECK-NEXT: %[[VALUE:[0-9]+]] = simulation.ref.load %[[K]]
-// CHECK-NEXT: simulation.ref.store %[[VALUE]] to %{{arg[0-9]+}} {simulation.continuous_store}
+// CHECK-NEXT: simulation.ref.store %[[VALUE]] to %{{arg[0-9]+}}
 // CHECK-NEXT: simulation.suspend.change %[[K]] to
 
 // CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %[[U:arg[0-9]+]]: !simulation.ref<!simulation.unpacked_union<
 // CHECK: %[[A:[0-9]+]] = simulation.ref.subelement %[[U]]{{\[\[}}0{{\]\]}}
 // CHECK: simulation.nba.enqueue %{{.+}} to %[[A]]
 // CHECK: %[[B:[0-9]+]] = simulation.ref.subelement %[[U]]{{\[\[}}1{{\]\]}}
-// CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}} {simulation.continuous_store}
+// CHECK: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}}
 // CHECK-NEXT: %[[HIGH:[0-9]+]] = simulation.ref.extract %[[B]] from 32
 // CHECK-NEXT: simulation.suspend.change %[[HIGH]] to
 
@@ -180,8 +180,8 @@ module {
 // CHECK: %{{[0-9]+}} = simulation.ref.load %[[I:arg[0-9]+]] : !simulation.ref<i32>
 // CHECK-NEXT: arith.extsi
 // CHECK-NEXT: simulation.ref.array_element %[[W]][
-// CHECK: simulation.ref.store %{{[0-9]+}} to %{{[0-9]+}} {simulation.continuous_store}
+// CHECK: simulation.ref.store %{{[0-9]+}} to %{{[0-9]+}}
 // CHECK-NEXT: simulation.ref.subelement %[[W]]{{\[\[}}0, 1{{\]\]}}
 // CHECK-NEXT: simulation.ref.load
-// CHECK-NEXT: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}} {simulation.continuous_store}
+// CHECK-NEXT: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}}
 // CHECK-NEXT: simulation.suspend.change %[[I]] to

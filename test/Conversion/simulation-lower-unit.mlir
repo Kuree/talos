@@ -82,10 +82,9 @@ module {
     // CHECK: cf.br ^[[HDR:bb[0-9]+]]
     // CHECK: ^[[HDR]]:
     // CHECK: %[[V:.*]] = simulation.ref.load %arg1
-    // An always_comb publication remains an active driver beneath force, so
-    // release can reveal its latest value without waiting for another input
-    // transition.
-    // CHECK: simulation.ref.store %[[V]] to %arg2 {simulation.continuous_store}
+    // The assignment is procedural: a variable that is released keeps the
+    // forced value until the next one (IEEE 1800-2023 10.6.2).
+    // CHECK: simulation.ref.store %[[V]] to %arg2 :
     // CHECK: simulation.suspend.change %arg1 to ^[[HDR]]
     simulation.func @unit_1(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
@@ -108,11 +107,11 @@ module {
       simulation.return
     }
 
-    // always_latch has the same persistent procedural-continuous publication
-    // semantics as always_comb, while still suspending on its read set.
+    // always_latch makes procedural assignments as always_comb does, and
+    // suspends on its read set.
     // CHECK-LABEL: simulation.func @latch
     // CHECK: %[[LATCH_V:.*]] = simulation.ref.load %arg1
-    // CHECK: simulation.ref.store %[[LATCH_V]] to %arg2 {simulation.continuous_store}
+    // CHECK: simulation.ref.store %[[LATCH_V]] to %arg2 :
     // CHECK: simulation.suspend.change %arg1
     simulation.func @latch(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},

@@ -785,7 +785,8 @@ void populateStateReadWriteToLLVMConversionPatterns(
         &stateAccesses,
     const LocalStorageLowering *locals = nullptr,
     const NativeStateLayout *layout = nullptr,
-    const NativeActivationReads *activationReads = nullptr);
+    const NativeActivationReads *activationReads = nullptr,
+    const llvm::DenseSet<uint64_t> *combinationalCodeUnits = nullptr);
 void elideFreshConstructorStores(mlir::ModuleOp module);
 void specializePrivateClassFields(mlir::ModuleOp module);
 void materializeSmallValueTables(mlir::ModuleOp module);

@@ -10,26 +10,22 @@
 // PLAN: talos eval executor inventory: tier1=1 tier2=0 runtime_checkpoints=0
 // PLAN-NOT: checkpoint admission:{{.*}}runtime-state-access
 
-// Talos retains an always_comb's writes as a continuous contribution, so a
-// release reestablishes the value the always_comb last computed, as IEEE
-// 1800-2023 10.6.2 requires for a variable "driven by a continuous
-// assignment". A put with vpiForceFlag or vpiReleaseFlag acts as a procedural
-// force or release (38.34: "same as the SystemVerilog procedural force").
-// i changes only after time zero, so each release follows an evaluation in
-// the generated evaluator with no input change in between: it must restore
-// the bit that evaluation set through the dynamic index, not only its
-// `v = '0`. A vpiNoDelay put "shall be set to the passed value with no delay"
+// An always_comb makes procedural assignments, so a released variable keeps
+// the forced value until the next one (IEEE 1800-2023 10.6.2). A put with
+// vpiForceFlag or vpiReleaseFlag acts as a procedural force or release (38.34:
+// "same as the SystemVerilog procedural force"). i changes only after time
+// zero, so each force follows an evaluation in the generated evaluator, and
+// the next change of i must write v again, also through the dynamic index.
+// A vpiNoDelay put "shall be set to the passed value with no delay"
 // (38.34) and holds until the next change of i reevaluates the always_comb.
 // Each line shows v as the design and as vpi_get_value read it.
 // --two-state makes v and i 2-state (X/Z and initial values become zero);
-// every printed value is known, so the prints are the same. The runtime then
-// binds no retained unknown plane, and the generated evaluator must retain
-// only v's value and mask.
+// every printed value is known, so the prints are the same.
 // CHECK: selected 04 04
 // CHECK-NEXT: forced a5 a5
-// CHECK-NEXT: released 04 04
+// CHECK-NEXT: released a5 a5
 // CHECK-NEXT: moved 20 20
-// CHECK-NEXT: released again 20 20
+// CHECK-NEXT: released again 5a 5a
 // CHECK-NEXT: deposited 3c 3c
 // CHECK-NEXT: recomputed 02 02
 

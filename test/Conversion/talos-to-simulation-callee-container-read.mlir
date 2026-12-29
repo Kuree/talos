@@ -103,7 +103,7 @@ module {
 // CHECK-NOT: simulation.managed.watch
 // CHECK: simulation.suspend.change %[[K]] to
 
-// CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %{{arg[0-9]+}}: !simulation.ref<!simulation.queue<i32, 0>>
+// CHECK: simulation.func private @{{unit_[0-9]+}}(%arg0: !simulation.context {{[^,]*}}, %{{arg[0-9]+}}: !simulation.ref<i32>
 // CHECK-NOT: simulation.managed.watch
 // CHECK-NOT: simulation.suspend
 // CHECK: simulation.ref.store

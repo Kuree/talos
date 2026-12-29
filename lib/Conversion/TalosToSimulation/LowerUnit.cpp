@@ -8308,9 +8308,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     sim::SimCoveragePointHitOp::create(builder, function.getLoc(), context,
                                        enabled, functionCoveragePoint);
   }
+  // IEEE 1800-2023 10.6.2: a release evaluates only a continuous assignment
+  // again. always_comb and always_latch make procedural assignments, so the
+  // variable keeps the forced value until the next one.
   continuousStore = entryKind == sim::EntryKind::Continuous ||
-                    entryKind == sim::EntryKind::AlwaysComb ||
-                    entryKind == sim::EntryKind::AlwaysLatch ||
                     entryKind == sim::EntryKind::PortInput ||
                     entryKind == sim::EntryKind::PortOutput;
   if (entryKind == sim::EntryKind::Observer) {
