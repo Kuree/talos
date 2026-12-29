@@ -516,9 +516,10 @@ bool DesignPreparation::freezeScopeRandomizeContract(
         target.getSubroutineKind() != semantic::SVSubroutineKind::Function ||
         target.getIsConstructor().value_or(false) ||
         target.getIsBuiltin().value_or(false) ||
-        target.getIsDpiImport().value_or(false)) {
+        (target.getIsDpiImport().value_or(false) &&
+         !target.getIsPure().value_or(false))) {
       emitError(getSemanticLocation(function))
-          << "scope constraints require a user-defined SystemVerilog "
+          << "scope constraints require a SystemVerilog function or a pure DPI "
              "function";
       return failure();
     }
@@ -4090,9 +4091,10 @@ bool DesignPreparation::freezeRandomizeContract(
     if (target.getSubroutineKind() != semantic::SVSubroutineKind::Function ||
         target.getIsConstructor().value_or(false) ||
         target.getIsBuiltin().value_or(false) ||
-        target.getIsDpiImport().value_or(false)) {
+        (target.getIsDpiImport().value_or(false) &&
+         !target.getIsPure().value_or(false))) {
       emitError(getSemanticLocation(function))
-          << "constraint calls require a user-defined SystemVerilog "
+          << "constraint calls require a SystemVerilog function or a pure DPI "
              "function";
       return failure();
     }

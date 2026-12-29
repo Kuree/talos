@@ -2837,11 +2837,26 @@ static bool canExecuteNativeConstraintFunction(
   validate = [&](semantic::SVSubroutineSymbolOp function, bool exact) -> bool {
     if (visited.contains(function))
       return true;
+    // Only a pure DPI function promises no side effects or persistent
+    // state (18.5.11, 35.5.1.3, 35.5.2). A context import can even call
+    // back into the design. A pure import has no SV body to expand.
+    if (function.getIsDpiImport().value_or(false)) {
+      if (!function.getIsPure().value_or(false) ||
+          function.getSubroutineKind() != semantic::SVSubroutineKind::Function)
+        return false;
+      for (Operation *child : getChildren(function))
+        if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child);
+            formal &&
+            (formal.getDirection() != semantic::SVArgumentDirection::In ||
+             !valueSymbol(formal)))
+          return false;
+      hasCallees = true;
+      return true;
+    }
     bool automatic = function.getDefaultLifetime() ==
                      semantic::SVVariableLifetime::Automatic;
     if (function.getSubroutineKind() != semantic::SVSubroutineKind::Function ||
         (!automatic && !allowStatic) ||
-        function.getIsDpiImport().value_or(false) ||
         function.getIsConstructor().value_or(false) ||
         function.getIsBuiltin().value_or(false) ||
         (function.getIsVirtual().value_or(false) && !exact &&
