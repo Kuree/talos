@@ -955,6 +955,23 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     });
     return result.wasInterrupted();
   };
+  // The value of a string parameter is known here already, so that no observer
+  // samples it below.
+  semanticRoot->walk([&](Operation *reference) {
+    auto type = reference->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type || !isa<semantic::StringType>(type.getValue()) ||
+        !isa<semantic::SVNamedValueExpressionOp,
+             semantic::SVHierarchicalValueExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(reference))
+      return;
+    auto symbol = reference->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+    if (auto parameter = symbol
+                             ? dyn_cast_or_null<semantic::SVParameterSymbolOp>(
+                                   semanticSymbols.lookup(
+                                       symbol.getLeafReference().getValue()))
+                             : semantic::SVParameterSymbolOp{})
+      copyConstantSymbolValue(reference, parameter);
+  });
   const size_t ordinaryUnitCount = result.units.size();
   for (size_t unitIndex = 0; unitIndex != ordinaryUnitCount; ++unitIndex) {
     PreparedUnit &unit = result.units[unitIndex];

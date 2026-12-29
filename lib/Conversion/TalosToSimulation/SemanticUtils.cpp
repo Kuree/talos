@@ -325,6 +325,17 @@ SmallVector<Operation *> getChildren(Operation *op) {
   return children;
 }
 
+/// Whether a string expression has the same value throughout the simulation.
+static bool isConstantString(Operation *expression) {
+  if (isa<semantic::SVStringLiteralOp>(expression) ||
+      getElaboratedConstantSpelling(expression))
+    return true;
+  return isa<semantic::SVConversionExpressionOp,
+             semantic::SVConcatenationExpressionOp,
+             semantic::SVReplicationExpressionOp>(expression) &&
+         llvm::all_of(getChildren(expression), isConstantString);
+}
+
 bool readsDynamicContainerValue(Operation *expression) {
   auto getType = [](Operation *operation) -> Type {
     if (!operation->hasAttr("semantic_type"))
@@ -335,9 +346,19 @@ bool readsDynamicContainerValue(Operation *expression) {
   Type type = getType(expression);
   if (!type || (!sim::getPackedWidth(type) && !isa<FloatType>(type)))
     return false;
+  // IEEE 1800-2023 16.5.1: a user function call in a sampled expression is
+  // called at evaluation time on the sampled values of its arguments. Do not
+  // pre-evaluate the call in Preponed for string arguments (which already have
+  // Preponed string snapshots or are constant); only queue/dynamic/associative
+  // container arguments need an enclosing observer.
+  auto userCall = dyn_cast<semantic::SVCallExpressionOp>(expression);
+  bool isUserCall = userCall && !userCall.getIsSystemCall();
   std::function<bool(Operation *)> reaches = [&](Operation *operation) {
     for (Operation *child : getChildren(operation)) {
       Type childType = getType(child);
+      if (isa_and_nonnull<sim::StringType>(childType) &&
+          (isConstantString(child) || isUserCall))
+        continue;
       if (isa_and_nonnull<sim::QueueType, sim::DynamicArrayType,
                           sim::AssocArrayType, sim::StringType>(childType))
         return true;
