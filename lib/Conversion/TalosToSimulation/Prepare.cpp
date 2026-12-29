@@ -191,11 +191,21 @@ void DesignPreparation::run() {
   if (hasFailed())
     return;
 
+  // Each instance-specific method in an inline constraint needs its own
+  // receiver type and call target (18.7, 25.9). Bind them before recording
+  // procedural call sites so the alternatives have distinct declarations.
+  SmallVector<semantic::SVCallExpressionOp> semanticCalls;
+  semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
+    semanticCalls.push_back(call);
+  });
+  if (failed(bindInterfaceObjectCalls(semanticCalls)))
+    return abort();
+
   inventoryCodeUnits();
   if (hasFailed())
     return;
 
-  freezeRandomization();
+  freezeRandomization(semanticCalls);
   if (hasFailed())
     return;
 

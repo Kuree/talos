@@ -35,9 +35,8 @@ namespace talos::simlowering {
 // through a virtual interface selects the instance at run time (25.9).
 // Select between the method results so each receiver keeps the class type
 // of its own storage, including inside the constraint function checker.
-static LogicalResult bindInterfaceObjectCalls(
-    Operation *root, const llvm::StringMap<Operation *> &symbols,
-    SmallVectorImpl<semantic::SVCallExpressionOp> &calls, Builder &builder) {
+LogicalResult DesignPreparation::bindInterfaceObjectCalls(
+    SmallVectorImpl<semantic::SVCallExpressionOp> &calls) {
   bool changed = false;
   SmallVector<semantic::SVInstanceBodySymbolOp> instances;
   for (auto call : calls) {
@@ -60,8 +59,9 @@ static LogicalResult bindInterfaceObjectCalls(
                       ? dyn_cast<semantic::ClassHandleType>(declared.getValue())
                       : semantic::ClassHandleType{};
     Operation *owner =
-        handle ? symbols.lookup(handle.getClassName().getLeafReference())
-               : nullptr;
+        handle
+            ? semanticSymbols.lookup(handle.getClassName().getLeafReference())
+            : nullptr;
     if (!owner || !isCompileTimeOnlyInstanceMember(owner->getParentOp()))
       continue;
     auto name = member->getAttrOfType<StringAttr>("member_name");
@@ -72,7 +72,7 @@ static LogicalResult bindInterfaceObjectCalls(
     };
     SmallVector<Target> targets;
     if (!changed)
-      root->walk([&](semantic::SVInstanceBodySymbolOp body) {
+      semanticRoot->walk([&](semantic::SVInstanceBodySymbolOp body) {
         if (body->hasAttr("virtual_interface_identity") &&
             !isCompileTimeOnlyInstanceMember(body))
           instances.push_back(body);
@@ -89,15 +89,33 @@ static LogicalResult bindInterfaceObjectCalls(
         auto actual = attr
                           ? dyn_cast<semantic::ClassHandleType>(attr.getValue())
                           : semantic::ClassHandleType{};
-        Operation *cls =
-            actual ? symbols.lookup(actual.getClassName().getLeafReference())
-                   : nullptr;
+        auto cls = actual ? semanticClasses.lookup(
+                                actual.getClassName().getLeafReference())
+                          : semantic::SVClassTypeOp{};
         if (!cls)
           continue;
-        for (Operation *child : getChildren(cls))
-          if (auto method = getClassMethod(child);
-              method && method.getName() == call.getCalleeName())
-            targets.push_back({body->getParentOp(), field, method});
+        // The nearest declaration wins (8.13, 8.14). Virtual overrides
+        // are resolved by the ordinary constraint helper dispatch (8.20).
+        SmallVector<semantic::SVClassTypeOp> hierarchy;
+        if (failed(collectClassHierarchy(cls, hierarchy,
+                                         "virtual interface class method")))
+          return failure();
+        semantic::SVSubroutineSymbolOp method;
+        for (auto type : llvm::reverse(hierarchy)) {
+          for (Operation *child : getChildren(type))
+            if (auto candidate = getClassMethod(child);
+                candidate && candidate.getName() == call.getCalleeName()) {
+              method = candidate;
+              break;
+            }
+          if (method)
+            break;
+        }
+        if (!method)
+          return emitError(getSemanticLocation(call))
+                 << "virtual interface class has no method "
+                 << call.getCalleeName();
+        targets.push_back({body->getParentOp(), field, method});
       }
     }
     if (targets.empty())
@@ -172,13 +190,14 @@ static LogicalResult bindInterfaceObjectCalls(
   }
   if (changed) {
     calls.clear();
-    root->walk(
+    semanticRoot->walk(
         [&](semantic::SVCallExpressionOp call) { calls.push_back(call); });
   }
   return success();
 }
 
-void DesignPreparation::freezeRandomization() {
+void DesignPreparation::freezeRandomization(
+    ArrayRef<semantic::SVCallExpressionOp> semanticCalls) {
   if (auto domains = module->getAttrOfType<ArrayAttr>("talos.enum_domains")) {
     for (Attribute attribute : domains) {
       auto domain = dyn_cast<DictionaryAttr>(attribute);
@@ -202,13 +221,6 @@ void DesignPreparation::freezeRandomization() {
   // The capture inventory must see class constraints after they have been
   // cloned into their calling code unit. In particular, package and design
   // variables referenced by a class constraint are ordinary unit captures.
-  SmallVector<semantic::SVCallExpressionOp> semanticCalls;
-  semanticRoot->walk([&](semantic::SVCallExpressionOp call) {
-    semanticCalls.push_back(call);
-  });
-  if (failed(bindInterfaceObjectCalls(semanticRoot, semanticSymbols,
-                                      semanticCalls, builder)))
-    return abort();
   for (auto call : semanticCalls)
     if (call.getHasThisClass())
       freezeVirtualInterfaceReceiverMembers(call, getFirstChild(call),

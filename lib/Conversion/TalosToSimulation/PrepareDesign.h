@@ -163,7 +163,8 @@ private:
   /// erased: the enclosing `this` of unqualified class builtins, rand_mode and
   /// constraint_mode contracts, object RNG dispatch and the randomize()
   /// contracts, and static property selections.
-  void freezeRandomization();
+  void freezeRandomization(
+      mlir::ArrayRef<semantic::SVCallExpressionOp> semanticCalls);
 
   /// Freezes randsequence production graphs, gives each clocking input read
   /// that observes changes its own sample storage and allocates VPI delay
@@ -244,6 +245,8 @@ private:
                                mlir::StringRef purpose);
 
   // Randomization.
+  mlir::LogicalResult bindInterfaceObjectCalls(
+      mlir::SmallVectorImpl<semantic::SVCallExpressionOp> &calls);
   mlir::FailureOr<RandomConstraintCallTarget>
   resolveConstraintHelperReceiver(semantic::SVCallExpressionOp call,
                                   semantic::SVSubroutineSymbolOp target,
