@@ -3860,6 +3860,9 @@ LogicalResult materializeProceduralExpressionRelations(
           sim::VPIRelationMode::Handle, 0, (*target)->reference);
   }
   llvm::DenseSet<uint64_t> visited;
+  // A randomize dispatch can clone the expression computing its receiver.
+  // Each source call owns one vpiArgument list (IEEE 1800-2023 37.42).
+  llvm::DenseSet<Operation *> callsWithArguments;
   for (const PreparedUnit &unit : units.units) {
     if (!isa<semantic::SVProceduralBlockSymbolOp,
              semantic::SVSubroutineSymbolOp>(unit.source))
@@ -3925,7 +3928,8 @@ LogicalResult materializeProceduralExpressionRelations(
               << "' contains a function call, which VPI cannot evaluate when "
                  "the application reads the argument (known limitation)";
           invalid = true;
-        } else if (supported || userTask) {
+        } else if ((supported || userTask) &&
+                   callsWithArguments.insert(declaration).second) {
           auto owner = sim::VPIObjectRefAttr::get(builder.getContext(), site);
           size_t unavailable = 0;
           auto group = materializer.resolveGroup(
