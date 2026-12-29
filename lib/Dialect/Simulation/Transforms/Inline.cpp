@@ -479,13 +479,26 @@ void TalosSimInlinePass::runOnOperation() {
     sim::SimFuncOp function = entry.getValue();
     if (function.isExternal())
       continue;
-    // This marker is consumed entirely during semantic lowering. It normally
-    // remains unknown to optional inlining so existing optimization choices
-    // stay stable, but it must not block the mandatory nonlocal-exit closure.
-    if (controlFunctions.contains(function))
+    // These markers are consumed entirely during semantic lowering. They
+    // normally remain unknown to optional inlining so existing optimization
+    // choices stay stable, but they must not block the mandatory nonlocal-exit
+    // closure. Preserve ClassMethod on the function itself for downstream
+    // class-method passes after checking legality.
+    FlatSymbolRefAttr savedClassMethod;
+    if (controlFunctions.contains(function)) {
       sim::remove<sim::metadata::VoidFunction>(function);
+      sim::remove<sim::metadata::ThisArgument>(function);
+      sim::remove<sim::metadata::Constructor>(function);
+      sim::remove<sim::metadata::CalleeWrittenFields>(function);
+      sim::remove<sim::metadata::PassesWritableReference>(function);
+      savedClassMethod = sim::get<sim::metadata::ClassMethod>(function);
+      if (savedClassMethod)
+        sim::remove<sim::metadata::ClassMethod>(function);
+    }
     sim::InlineLegality legality = sim::getInlineCalleeLegality(
         function, recursiveFunctions.contains(function), designHasLateMetadata);
+    if (savedClassMethod)
+      sim::set<sim::metadata::ClassMethod>(function, savedClassMethod);
     calleeLegalities[function] = legality;
     sim::set<sim::metadata::InlineLegalityCache>(
         function, IntegerAttr::get(IntegerType::get(function.getContext(), 32),
@@ -777,15 +790,97 @@ void TalosSimInlinePass::runOnOperation() {
         << (reason.empty() ? "mandatory inlining did not converge" : reason);
   });
 
+  SmallVector<sim::SimControlNonlocalExitOp> nonlocalExits;
+  design.walk([&](sim::SimControlNonlocalExitOp exit) {
+    nonlocalExits.push_back(exit);
+  });
+
+  // Collect functions that remain reachable at runtime after mandatory
+  // inlining. A private class method retained solely by a method declaration
+  // (e.g. for VPI reflection or a virtual signature whose only event calls
+  // went through a read-reporting copy) is uncallable at runtime. Only an
+  // exit that is left in a private function needs the search.
+  const bool needsCallables =
+      llvm::any_of(nonlocalExits, [](sim::SimControlNonlocalExitOp exit) {
+        auto function = exit->getParentOfType<sim::SimFuncOp>();
+        return function &&
+               function.getEntryKind() == sim::EntryKind::Function &&
+               SymbolTable::getSymbolVisibility(function) ==
+                   SymbolTable::Visibility::Private;
+      });
+  SmallVector<sim::SimClassMethodDeclOp> classMethods;
+  if (needsCallables)
+    design.walk([&](sim::SimClassMethodDeclOp method) {
+      classMethods.push_back(method);
+    });
+  auto collectExcludedOwners = [](Block *block, Value receiver) {
+    llvm::SmallPtrSet<StringAttr, 8> excluded;
+    llvm::SmallPtrSet<Block *, 8> seen;
+    Block *cursor = block;
+    while (cursor && seen.insert(cursor).second) {
+      Block *pred = cursor->getUniquePredecessor();
+      if (!pred || pred->empty())
+        break;
+      auto branch = dyn_cast<cf::CondBranchOp>(pred->getTerminator());
+      if (!branch || branch.getFalseDest() != cursor)
+        break;
+      auto test =
+          branch.getCondition().getDefiningOp<sim::SimClassIsInstanceOp>();
+      if (!test || test.getObject() != receiver)
+        break;
+      excluded.insert(test.getTargetAttr().getAttr());
+      cursor = pred;
+    }
+    return excluded;
+  };
+  llvm::StringSet<> runtimeCallableFunctions;
+  for (sim::SimFuncOp function :
+       design.getBody().front().getOps<sim::SimFuncOp>()) {
+    if (dpi::has<dpi::Export>(function))
+      runtimeCallableFunctions.insert(function.getSymName());
+  }
+  design.walk([&](Operation *op) {
+    if (!needsCallables)
+      return WalkResult::interrupt();
+    if (isa<sim::SimFuncOp, sim::SimClassMethodDeclOp>(op))
+      return WalkResult::advance();
+    auto markVirtualTargets = [&](uint64_t signatureId, Value receiver) {
+      auto excluded = collectExcludedOwners(op->getBlock(), receiver);
+      for (sim::SimClassMethodDeclOp method : classMethods) {
+        if (!method.getSignatureId() || *method.getSignatureId() != signatureId)
+          continue;
+        // If `is_instance receiver is Owner` was already proven false along the
+        // unique path to this call (e.g. ReportCalleeReads' null fallback), no
+        // object of Owner or any subclass of Owner can reach this call.
+        if (excluded.contains(method.getOwnerAttr().getAttr()))
+          continue;
+        if (FlatSymbolRefAttr impl = method.getImplementationAttr())
+          runtimeCallableFunctions.insert(impl.getValue());
+      }
+    };
+    if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op)) {
+      markVirtualTargets(call.getSignatureId(), call.getReceiver());
+      return WalkResult::advance();
+    }
+    if (auto call = dyn_cast<sim::SimClassVirtualTaskCallOp>(op)) {
+      markVirtualTargets(call.getSignatureId(), call.getReceiver());
+      return WalkResult::advance();
+    }
+    for (NamedAttribute named : analysis::collectAttributes(op))
+      named.getValue().walk([&](SymbolRefAttr reference) {
+        if (!reference.getNestedReferences().empty())
+          return;
+        if (functions.contains(reference.getRootReference()))
+          runtimeCallableFunctions.insert(reference.getRootReference());
+      });
+    return WalkResult::advance();
+  });
+
   // A function that performs a nonlocal named-block disable is inlined
   // mandatorily through its complete zero-time call chain. Resolve the
   // exceptional return only after that inlining: a dominating boundary is a
   // block owned by this activation, while a marker left in a task exits the
   // task without copyout so the runtime can restore an older caller frame.
-  SmallVector<sim::SimControlNonlocalExitOp> nonlocalExits;
-  design.walk([&](sim::SimControlNonlocalExitOp exit) {
-    nonlocalExits.push_back(exit);
-  });
   DominanceInfo dominance(design);
   for (sim::SimControlNonlocalExitOp exit : nonlocalExits) {
     sim::SimFuncOp function = exit->getParentOfType<sim::SimFuncOp>();
@@ -831,7 +926,12 @@ void TalosSimInlinePass::runOnOperation() {
     // leaves this call running (IEEE 1800-2023 9.6.2). If the waiter itself
     // ends, the runtime discards the result of the observer. The callable
     // escape edge already returns, just as it would in an inlined observer.
-    if (observerCallees.contains(function.getSymName())) {
+    // Likewise, a private function retained solely by an uncalled method
+    // declaration cannot execute its escape edge at runtime.
+    if (observerCallees.contains(function.getSymName()) ||
+        (SymbolTable::getSymbolVisibility(function) ==
+             SymbolTable::Visibility::Private &&
+         !runtimeCallableFunctions.contains(function.getSymName()))) {
       exit.erase();
       continue;
     }
