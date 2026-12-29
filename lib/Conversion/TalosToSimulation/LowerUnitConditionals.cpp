@@ -863,8 +863,10 @@ UnitLowering::lowerQualifiedConditional(semantic::SVConditionalStatementOp op) {
       if (failed(evaluateBranch(branch, bodyBlock, nextBranch)))
         return failure();
       setCurrent(bodyBlock);
-      for (auto &capture : branch.captures)
+      for (auto &capture : branch.captures) {
         values[capture.getKey()] = capture.getValue();
+        lvalues[capture.getKey()] = capture.getValue();
+      }
       if (failed(lowerStatement(branch.body)))
         return failure();
       emitBranch(mergeBlock);
@@ -3879,8 +3881,10 @@ UnitLowering::lowerPatternCase(semantic::SVPatternCaseStatementOp op) {
                                  nextItem, ValueRange{});
       }
       setCurrent(bodyBlock);
-      for (auto &capture : captures)
+      for (auto &capture : captures) {
         values[capture.getKey()] = capture.getValue();
+        lvalues[capture.getKey()] = capture.getValue();
+      }
       if (failed(lowerStatement(statements[item])))
         return failure();
       emitBranch(mergeBlock);
@@ -4001,8 +4005,10 @@ UnitLowering::lowerPatternCase(semantic::SVPatternCaseStatementOp op) {
     cf::CondBranchOp::create(builder, location, isSelected, itemBlock,
                              ValueRange{}, nextDispatch, ValueRange{});
     setCurrent(itemBlock);
-    for (auto &capture : itemCaptures[item])
+    for (auto &capture : itemCaptures[item]) {
       values[capture.getKey()] = capture.getValue();
+      lvalues[capture.getKey()] = capture.getValue();
+    }
     if (failed(lowerStatement(statements[item])))
       return failure();
     emitBranch(mergeBlock);

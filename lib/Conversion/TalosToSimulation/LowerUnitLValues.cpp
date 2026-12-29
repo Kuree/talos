@@ -7140,7 +7140,12 @@ LogicalResult UnitLowering::emitDetachedAction(
   // automatic references do.
   Operation *eventTree = repeated ? controlChildren[1] : control;
   OutlineBindings references(function, thisObject);
-  eventTree->walk([&](Operation *nested) { references.collect(nested); });
+  llvm::StringSet<> eventPatternBindings;
+  eventTree->walk([&](Operation *nested) {
+    references.collect(nested);
+    if (auto pattern = dyn_cast<semantic::SVVariablePatternOp>(nested))
+      eventPatternBindings.insert(pattern.getReferencedPath());
+  });
 
   ArrayAttr parentBindings = sim::get<sim::metadata::Bindings>(function);
   llvm::StringSet<> capturedPaths;
@@ -7175,6 +7180,13 @@ LogicalResult UnitLowering::emitDetachedAction(
       StringRef path = sim::getUnitBindingPath(attribute);
       if (path.empty() || !references.paths.contains(path))
         continue;
+      if (auto local = dyn_cast<sim::LocalBindingAttr>(attribute);
+          local && local.getPatternVariable() &&
+          eventPatternBindings.contains(path)) {
+        if (capturedPaths.insert(path).second)
+          bindings.push_back(attribute);
+        continue;
+      }
       if (isa<sim::ConstantBindingAttr, sim::DescriptorBindingAttr>(
               attribute)) {
         if (capturedPaths.insert(path).second)

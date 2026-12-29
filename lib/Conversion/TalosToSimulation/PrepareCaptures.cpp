@@ -1015,6 +1015,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
     };
     llvm::StringSet<> seenPaths;
     llvm::StringSet<> seenLocals;
+    llvm::StringSet<> localPatternVars;
     llvm::StringSet<> seenConstants;
     bool clockingEventMonitor =
         isa<semantic::SVClockingBlockSymbolOp>(unit.source) &&
@@ -1452,10 +1453,19 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         invalid = true;
         return;
       }
+      bool observerLocalPattern =
+          unit.entryKind == sim::EntryKind::Observer &&
+          isa<semantic::SVVariablePatternOp>(nested);
+      if (observerLocalPattern)
+        localPatternVars.insert(path);
       if (seenLocals.insert(path).second) {
-        auto &destination = unit.entryKind == sim::EntryKind::Observer
-                                ? result.observerLocals[unit.source]
-                                : result.locals[unit.source];
+        // A pattern variable bound inside an observer expression belongs to
+        // that observer's own evaluation (IEEE 1800-2023 12.6.3), not to the
+        // enclosing activation's capture ABI.
+        auto &destination =
+            unit.entryKind == sim::EntryKind::Observer && !observerLocalPattern
+                ? result.observerLocals[unit.source]
+                : result.locals[unit.source];
         auto formal =
             dyn_cast<semantic::SVFormalArgumentSymbolOp>(referencedSymbol);
         bool covergroupRef =
@@ -1475,6 +1485,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               });
       }
       if (unit.entryKind == sim::EntryKind::Observer &&
+          !localPatternVars.contains(path) &&
           (!isWriteOnly(nested) || selectsThroughHandle(nested)))
         result.observerReadLocals[unit.source].insert(path);
     };

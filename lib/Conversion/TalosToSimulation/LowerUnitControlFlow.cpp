@@ -1211,6 +1211,8 @@ UnitLowering::outlineForkBranch(
     if (auto declaration =
             dyn_cast<semantic::SVVariableDeclStatementOp>(nested))
       branchDeclarations.insert(declaration.getReferencedPath());
+    else if (auto pattern = dyn_cast<semantic::SVVariablePatternOp>(nested))
+      branchDeclarations.insert(pattern.getReferencedPath());
     if (nested->hasAttr(clockingVariableAttrName))
       collectNodeDriver(nested);
     // A drive also names the signals of its output expression.
@@ -1262,10 +1264,11 @@ UnitLowering::outlineForkBranch(
       // callee. This also excludes pattern variables from unrelated matches.
       if (!references.paths.contains(path))
         continue;
-      // An automatic declaration nested in this branch belongs to the child
-      // process activation. Preserve its frozen type and lifetime contract so
-      // the child allocates it at the declaration. Capturing a parent
-      // reference here would incorrectly share storage between activations.
+      // An automatic declaration or pattern variable nested in this branch
+      // belongs to the child process activation (IEEE 1800-2023 9.3.2, 12.6).
+      // Preserve its frozen type and lifetime contract so the child allocates
+      // it at the declaration or match. Capturing a parent reference here
+      // would incorrectly share storage between activations.
       if (auto local = dyn_cast<sim::LocalBindingAttr>(attribute);
           local &&
           (local.getAutomatic() ||
