@@ -1133,6 +1133,10 @@ bool validIntrinsic(const Image &image, const Function &function,
     return signature.flags == 0 && site.inputCount == 1 &&
            site.outputCount == 1 && managed(input(0)) &&
            twoStateBits(output(0), 64);
+  case TALOS_RT_INTRINSIC_V1_CONTAINER_EQUAL:
+    return signature.flags == 0 && site.inputCount == 3 &&
+           site.outputCount == 1 && managed(input(0)) && managed(input(1)) &&
+           twoStateBits(input(2), 64) && twoStateBits(output(0), 32);
   case TALOS_RT_INTRINSIC_V1_CONTAINER_CREATE_LIKE:
     return signature.flags == 0 && site.inputCount == 3 &&
            site.outputCount == 1 && managed(input(0)) && managed(input(1)) &&

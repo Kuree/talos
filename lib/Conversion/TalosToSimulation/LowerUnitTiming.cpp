@@ -2875,6 +2875,14 @@ static bool readsOnlyWatched(const llvm::SmallSetVector<Block *, 8> &blocks,
             sim::SimAssocExistsOp, sim::SimAssocReadOp>(operation))
       return !watchesObject(operation->getOperand(0),
                             sim::ManagedWatchKind::ContainerSize);
+    // The comparison also reads the elements of nested containers.
+    if (auto equal = dyn_cast<sim::SimContainerEqualOp>(operation))
+      return sim::getContainerElement(
+                 sim::getContainerElement(equal.getLeft().getType())) ||
+             llvm::any_of(equal->getOperands(), [&](Value container) {
+               return !watchesObject(container,
+                                     sim::ManagedWatchKind::ContainerSize);
+             });
     // The empty fallback of a read of an uninitialized associative
     // array has no other owner (7.8). The original holder is watched.
     if (isa<sim::SimAssocCreateOp>(operation))

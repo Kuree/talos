@@ -2308,6 +2308,24 @@ def SimContainerSizeOp : SimOp<"container.size", [
   let hasVerifier = 1;
 }
 
+def SimContainerEqualOp : SimOp<"container.equal", [
+    MemoryEffects<[MemRead<SimHeapResource>]>
+  ]> {
+  let summary = "compare two dynamic arrays or queues of packed elements";
+  let description = [{
+    Compares the sizes and then the elements of two dynamic arrays or queues
+    (IEEE 1800-2023 7.10, 11.4.5). The elements are packed values, or again
+    such containers. The result is 0 if the operands differ and 1 if they are
+    equal. The logical equality of four-state elements is 2 if x and z bits
+    leave it open. Under `case_equality` these bits must match as well.
+  }];
+  let arguments = (ins AnyType:$left, AnyType:$right, UnitAttr:$case_equality);
+  let results = (outs I32:$result);
+  let assemblyFormat = "(`case` $case_equality^)? $left `,` $right attr-dict "
+                       "`:` type($left) `,` type($right)";
+  let hasVerifier = 1;
+}
+
 def SimContainerCreateLikeOp : SimOp<"container.create_like", [
     SimAllocatesManagedStorage,
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>

@@ -154,6 +154,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::ReferencePathStringCharacterCreate,
                                  Entry::ReferencePathAggregateElementCreate,
                                  Entry::ContainerSize,
+                                 Entry::ContainerEqual,
                                  Entry::VpiFrameBind,
                                  Entry::BoxBindType,
                                  Entry::BoxIsType,

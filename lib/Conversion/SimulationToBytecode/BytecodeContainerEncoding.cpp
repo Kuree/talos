@@ -37,6 +37,12 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
   if (auto op = dyn_cast<sim::SimContainerSizeOp>(operation))
     return emitIntrinsic(plan, kIntrinsicContainerSize, {op.getContainer()},
                          {op.getResult()});
+  if (auto op = dyn_cast<sim::SimContainerEqualOp>(operation))
+    return emitIntrinsicRegisters(plan, kIntrinsicContainerEqual,
+                                  {reg(plan, op.getLeft()),
+                                   reg(plan, op.getRight()),
+                                   emitU64Constant(plan, op.getCaseEquality())},
+                                  {reg(plan, op.getResult())});
   if (auto op = dyn_cast<sim::SimContainerCreateLikeOp>(operation))
     return emitIntrinsic(plan, kIntrinsicContainerCreateLike,
                          {op.getPreferred(), op.getFallback(), op.getSize()},

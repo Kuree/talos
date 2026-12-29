@@ -1657,6 +1657,24 @@ LogicalResult SimContainerSizeOp::verify() {
   return success();
 }
 
+bool isPackedContainerPair(Type left, Type right) {
+  Type leftElement = getSequentialContainerElement(left);
+  Type rightElement = getSequentialContainerElement(right);
+  if (!leftElement || !rightElement)
+    return false;
+  if (getSequentialContainerElement(leftElement))
+    return isPackedContainerPair(leftElement, rightElement);
+  return leftElement == rightElement && isa_and_nonnull<IntegerType, LogicType>(
+                                            getPackedScalarType(leftElement));
+}
+
+LogicalResult SimContainerEqualOp::verify() {
+  if (!isPackedContainerPair(getLeft().getType(), getRight().getType()))
+    return emitOpError("operands must be dynamic arrays or queues with the "
+                       "same packed elements");
+  return success();
+}
+
 LogicalResult SimRandomCycleNextOp::verify() {
   if (getWidth() == 0 || getWidth() > 32)
     return emitOpError("width must be between 1 and 32 bits");

@@ -1575,6 +1575,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_AGGREGATE_CREATE_STRINGS = UINT32_C(0x00010492),
   TALOS_RT_INTRINSIC_V1_STRING_PARSE_LOGIC = UINT32_C(0x0001045c),
   TALOS_RT_INTRINSIC_V1_CONTAINER_SWAP = UINT32_C(0x0001045d),
+  TALOS_RT_INTRINSIC_V1_CONTAINER_EQUAL = UINT32_C(0x00010493),
   TALOS_RT_INTRINSIC_V1_STOCHASTIC_QUEUE = UINT32_C(0x00010463),
   TALOS_RT_INTRINSIC_V1_RANDOM_LEGACY = UINT32_C(0x00010467),
   TALOS_RT_INTRINSIC_V1_COVERAGE_POINT_HIT = UINT32_C(0x00010468),
@@ -3446,6 +3447,14 @@ talos_rt_status talos_rt_v1_semaphore_try_get(talos_rt_object_v1 *semaphore,
                                               int32_t keys,
                                               uint32_t *out_success);
 uint64_t talos_rt_v1_container_size(talos_rt_object_v1 *container);
+// Compares two dynamic arrays or queues whose elements are packed values of one
+// type, or again such containers (IEEE 1800-2023 7.10, 11.4.5): 0 if they
+// differ, 1 if they are equal, and 2 if x and z bits leave the logical equality
+// open. With `case_equality` x and z bits must match and the result is 0 or 1.
+// A null container is empty.
+uint32_t talos_rt_v1_container_equal(talos_rt_object_v1 *left,
+                                     talos_rt_object_v1 *right,
+                                     uint32_t case_equality);
 uint32_t talos_rt_v1_box_is_type(talos_rt_object_v1 *box, uint64_t type_id);
 // Bind the exact reflection descriptor of a one-element boxed array. The ID
 // belongs to this context's validated design image, independently of executable

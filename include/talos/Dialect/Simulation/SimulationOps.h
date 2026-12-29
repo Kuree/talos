@@ -50,6 +50,10 @@ inline bool hasTransitionObservers(::mlir::Operation *operation) {
 /// Returns a null type for every other input.
 ::mlir::Type getContainerElement(::mlir::Type type);
 
+/// Whether both types are dynamic arrays or queues with the same packed element
+/// type, directly or in as many nested dynamic arrays or queues.
+bool isPackedContainerPair(::mlir::Type left, ::mlir::Type right);
+
 /// Unconditional semantic legality for inlining a simulation call.  These
 /// rules are shared by every MLIR inlining client; profitability and growth
 /// policy remain properties of the Talos-owned pass.

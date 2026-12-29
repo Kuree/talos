@@ -920,6 +920,14 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   case TALOS_RT_INTRINSIC_V1_CONTAINER_SIZE:
     return sentinel(0,
                     talos_rt_v1_container_size(readManaged(inputRegister(0))));
+  case TALOS_RT_INTRINSIC_V1_CONTAINER_EQUAL: {
+    auto caseEquality = scalar(2);
+    return caseEquality
+               ? sentinel(0, talos_rt_v1_container_equal(
+                                 readManaged(inputRegister(0)),
+                                 readManaged(inputRegister(1)), *caseEquality))
+               : TALOS_RT_INVALID_BYTECODE;
+  }
   case TALOS_RT_INTRINSIC_V1_CONTAINER_CREATE_LIKE: {
     auto size = scalar(2);
     talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);

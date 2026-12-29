@@ -168,7 +168,8 @@ PrivateQueueUses analyzePrivateQueue(ArrayRef<Value> references,
         if (!staticSlot || store.getValue() != handle ||
             !fields.contains(store.getReference()))
           return {};
-      } else if (isa<sim::SimManagedIsNullOp, sim::SimContainerCloneOp>(op)) {
+      } else if (isa<sim::SimManagedIsNullOp, sim::SimContainerCloneOp,
+                     sim::SimContainerEqualOp>(op)) {
         continue;
       } else if (use.getOperandNumber() == 0 &&
                  isa<sim::SimContainerSizeOp, sim::SimContainerReadOp,

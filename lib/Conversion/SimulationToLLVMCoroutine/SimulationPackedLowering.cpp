@@ -1822,7 +1822,7 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimFunctionalCoverageGetOp, sim::SimFunctionalCoverageSetDbNameOp,
         sim::SimFunctionalCoverageLoadDbOp, sim::SimManagedNullOp,
         sim::SimManagedWatchNullOp, sim::SimManagedIsNullOp,
-        sim::SimEventNullOp, sim::SimContainerSizeOp,
+        sim::SimEventNullOp, sim::SimContainerSizeOp, sim::SimContainerEqualOp,
         sim::SimContainerCreateLikeOp, sim::SimContainerCreateOp,
         sim::SimContainerCloneOp, sim::SimContainerImportFixedOp,
         sim::SimContainerExportFixedOp, sim::SimContainerExportBitstreamOp,

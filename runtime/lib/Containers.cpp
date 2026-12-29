@@ -6374,6 +6374,143 @@ extern "C" uint64_t talos_rt_v1_container_size(talos_rt_object_v1 *container) {
   return size;
 }
 
+namespace {
+
+/// Copies the elements [first, first + count) in order.
+talos_rt_status copyElements(ContainerHeader &header, uint64_t first,
+                             uint64_t count, uint8_t *out) {
+  return accessSequentialStorage(
+      header, [&](uint8_t *data, uint64_t bytes) -> talos_rt_status {
+        uint64_t stride = elementStride(header.element);
+        while (count) {
+          uint64_t physical = physicalIndex(header, first);
+          // The elements of a queue may wrap around in its buffer.
+          uint64_t run = std::min(count, header.capacity - physical);
+          if (!run || physical + run > bytes / stride)
+            return TALOS_RT_INVALID_HANDLE;
+          std::memcpy(out, data + physical * stride,
+                      static_cast<size_t>(run * stride));
+          out += run * stride;
+          first += run;
+          count -= run;
+        }
+        return TALOS_RT_OK;
+      });
+}
+
+enum : uint32_t {
+  ContainersDiffer = 0,
+  ContainersEqual = 1,
+  ContainersOpen = 2
+};
+
+/// Compares `count` packed values. The bits of the last byte above the width
+/// of the type have no meaning.
+uint32_t comparePacked(const talos_rt_element_type_v1 *element,
+                       const uint8_t *left, const uint8_t *right,
+                       uint64_t count, bool caseEquality) {
+  uint64_t size = element->value_size, stride = elementStride(element);
+  bool fourState = element->flags & TALOS_RT_ELEMENT_FOUR_STATE;
+  if (!fourState && stride == size && element->bit_width == size * 8)
+    return std::memcmp(left, right, static_cast<size_t>(count * stride)) == 0;
+  uint32_t result = ContainersEqual;
+  for (; count; --count, left += stride, right += stride)
+    for (uint64_t at = 0; at < size; at += 8) {
+      auto load = [&](const uint8_t *plane) {
+        uint64_t word = 0;
+        std::memcpy(&word, plane + at,
+                    static_cast<size_t>(std::min<uint64_t>(8, size - at)));
+        return word;
+      };
+      uint64_t bits = element->bit_width - at * 8;
+      uint64_t mask = bits >= 64 ? UINT64_MAX : (uint64_t(1) << bits) - 1;
+      uint64_t different = load(left) ^ load(right);
+      if (fourState) {
+        uint64_t leftUnknown = load(left + size);
+        uint64_t rightUnknown = load(right + size);
+        if (caseEquality) {
+          different |= leftUnknown ^ rightUnknown;
+        } else {
+          // Known bits that differ decide the result; otherwise an x or z bit
+          // leaves it open (IEEE 1800-2023 11.4.5).
+          uint64_t unknown = leftUnknown | rightUnknown;
+          different &= ~unknown;
+          if (unknown & mask)
+            result = ContainersOpen;
+        }
+      }
+      if (different & mask)
+        return ContainersDiffer;
+    }
+  return result;
+}
+
+uint32_t compareContainers(talos_rt_object_v1 *left, talos_rt_object_v1 *right,
+                           bool caseEquality) {
+  // A null container is empty (IEEE 1800-2023 7.5, 7.10).
+  ContainerHeader leftHeader, rightHeader;
+  uint64_t size = 0, rightSize = 0;
+  if (left && snapshotHeader(left, leftHeader) == TALOS_RT_OK)
+    size = leftHeader.size;
+  if (right && snapshotHeader(right, rightHeader) == TALOS_RT_OK)
+    rightSize = rightHeader.size;
+  if (size != rightSize)
+    return ContainersDiffer;
+  if (size == 0)
+    return ContainersEqual;
+  const talos_rt_element_type_v1 *element = leftHeader.element;
+  uint64_t stride = elementStride(element);
+  // Only one object is locked at a time, so parts of both go through a local
+  // buffer. No element is written during the comparison.
+  constexpr uint64_t localBytes = 512;
+  alignas(16) uint8_t local[2 * localBytes];
+  std::vector<uint8_t> large;
+  uint8_t *buffer = local;
+  uint64_t part = localBytes / stride;
+  if (part == 0) {
+    part = 1;
+    large.resize(static_cast<size_t>(2 * stride));
+    buffer = large.data();
+  }
+  uint8_t *other = buffer + part * stride;
+  uint32_t result = ContainersEqual;
+  for (uint64_t first = 0; first < size; first += part) {
+    uint64_t count = std::min(part, size - first);
+    if (copyElements(leftHeader, first, count, buffer) != TALOS_RT_OK ||
+        copyElements(rightHeader, first, count, other) != TALOS_RT_OK)
+      return ContainersDiffer;
+    if (element->kind != TALOS_RT_ELEMENT_CONTAINER_HANDLE) {
+      uint32_t equal =
+          comparePacked(element, buffer, other, count, caseEquality);
+      if (equal == ContainersDiffer)
+        return equal;
+      result = std::max(result, equal);
+      continue;
+    }
+    for (uint64_t index = 0; index != count; ++index) {
+      auto nested = [&](const uint8_t *elements) {
+        talos_rt_managed_word_v1 word = 0;
+        std::memcpy(&word, elements + index * stride, sizeof(word));
+        return talos_rt_object_from_managed_word(word);
+      };
+      uint32_t equal =
+          compareContainers(nested(buffer), nested(other), caseEquality);
+      if (equal == ContainersDiffer)
+        return equal;
+      result = std::max(result, equal);
+    }
+  }
+  return result;
+}
+
+} // namespace
+
+extern "C" uint32_t talos_rt_v1_container_equal(talos_rt_object_v1 *left,
+                                                talos_rt_object_v1 *right,
+                                                uint32_t caseEquality) {
+  return compareContainers(left, right, caseEquality != 0);
+}
+
 extern "C" uint32_t talos_rt_v1_box_is_type(talos_rt_object_v1 *box,
                                             uint64_t typeID) {
   ContainerHeader snapshot;

@@ -1596,6 +1596,49 @@ TEST_F(ManagedValueTest, FourStateElementsPreserveBothPlanes) {
   EXPECT_EQ(talos_rt_v1_container_size(assoc), 0u);
 }
 
+// IEEE 1800-2023 11.4.5: a known difference decides a logical equality, and
+// otherwise an x or z bit leaves it open.
+TEST_F(ManagedValueTest, EqualityOfFourStateContainers) {
+  talos_rt_object_v1 *arrays[2] = {};
+  talos_rt_gc_root_v1 roots[2] = {};
+  for (int side = 0; side != 2; ++side) {
+    ASSERT_EQ(
+        talos_rt_v1_dynamic_array_create(lane, &logicElement, 2, &arrays[side]),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[side], &arrays[side]),
+              TALOS_RT_OK);
+  }
+  auto write = [&](int side, int64_t index, uint8_t value, uint8_t unknown) {
+    ASSERT_EQ(talos_rt_v1_container_write(lane, arrays[side], index, &value,
+                                          &unknown),
+              TALOS_RT_OK);
+  };
+  auto equal = [&](uint32_t caseEquality) {
+    return talos_rt_v1_container_equal(arrays[0], arrays[1], caseEquality);
+  };
+  for (int side = 0; side != 2; ++side) {
+    write(side, 0, 0xa, 0);
+    write(side, 1, 0x5, 0);
+  }
+  EXPECT_EQ(equal(0), 1u);
+  EXPECT_EQ(equal(1), 1u);
+  for (int side = 0; side != 2; ++side)
+    write(side, 0, 0xa, 0x2);
+  EXPECT_EQ(equal(0), 2u);
+  EXPECT_EQ(equal(1), 1u);
+  // The other bits of the byte are not part of the four-bit value.
+  write(1, 0, 0xfa, 0xf2);
+  EXPECT_EQ(equal(0), 2u);
+  EXPECT_EQ(equal(1), 1u);
+  write(1, 1, 0x4, 0);
+  EXPECT_EQ(equal(0), 0u);
+  EXPECT_EQ(equal(1), 0u);
+  EXPECT_EQ(talos_rt_v1_container_equal(nullptr, nullptr, 0), 1u);
+  EXPECT_EQ(talos_rt_v1_container_equal(arrays[0], nullptr, 0), 0u);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[1]), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[0]), TALOS_RT_OK);
+}
+
 TEST_F(ManagedValueTest, CheckedContainerAccessRejectsMismatchedPlanes) {
   talos_rt_object_v1 *words = nullptr;
   ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &wordElement, 1, &words),

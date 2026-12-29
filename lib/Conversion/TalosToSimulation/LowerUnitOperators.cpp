@@ -1518,6 +1518,16 @@ FailureOr<Value> UnitLowering::conditionalEqual(Value lhs, Value rhs, Type type,
     setCurrent(result);
     return result->getArgument(0);
   }
+  // Rows of packed values are compared as a whole.
+  if (sim::isPackedContainerPair(lhs.getType(), rhs.getType())) {
+    Value outcome = sim::SimContainerEqualOp::create(
+        builder, location, builder.getI32Type(), lhs, rhs, caseEquality);
+    Value one = arith::ConstantOp::create(
+        builder, location, builder.getI32Type(), builder.getI32IntegerAttr(1));
+    return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                 outcome, one)
+        .getResult();
+  }
   if (isa<sim::DynamicArrayType, sim::QueueType>(type)) {
     Value leftSize = sim::SimContainerSizeOp::create(builder, location,
                                                      builder.getI64Type(), lhs);
@@ -1821,6 +1831,28 @@ FailureOr<Value> UnitLowering::logicalEqual(Value lhs, Value rhs, Type type,
     cf::BranchOp::create(builder, location, result, ValueRange{known(false)});
     setCurrent(result);
     return result->getArgument(0);
+  }
+  // Rows of packed values are compared as a whole.
+  if (sim::isPackedContainerPair(lhs.getType(), rhs.getType())) {
+    Value outcome = sim::SimContainerEqualOp::create(
+        builder, location, builder.getI32Type(), lhs, rhs,
+        /*case_equality=*/false);
+    auto isOutcome = [&](int32_t value) -> Value {
+      Value expected =
+          arith::ConstantOp::create(builder, location, builder.getI32Type(),
+                                    builder.getI32IntegerAttr(value));
+      return arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
+                                   outcome, expected);
+    };
+    Value equal = fromBits(isOutcome(1));
+    Value open = fromBits(isOutcome(2));
+    Type i1 = builder.getI1Type();
+    Value unknown = sim::SimLogicConstantOp::create(
+        builder, location, logicType, builder.getIntegerAttr(i1, 0),
+        builder.getIntegerAttr(i1, 1));
+    return sim::SimLogicMuxOp::create(builder, location, logicType, open,
+                                      unknown, equal)
+        .getResult();
   }
   if (isa<sim::DynamicArrayType, sim::QueueType>(type)) {
     Value leftSize = sim::SimContainerSizeOp::create(builder, location,

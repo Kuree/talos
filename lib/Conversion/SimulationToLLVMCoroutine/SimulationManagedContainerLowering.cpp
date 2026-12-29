@@ -788,6 +788,30 @@ private:
   const llvm::DataLayout &dataLayout;
 };
 
+class ContainerEqualConversion final
+    : public OpConversionPattern<sim::SimContainerEqualOp> {
+public:
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(sim::SimContainerEqualOp op, OneToNOpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    if (adaptor.getLeft().size() != 1 || adaptor.getRight().size() != 1)
+      return failure();
+    Value left =
+        managedObjectPointer(rewriter, op.getLoc(), adaptor.getLeft().front());
+    Value right =
+        managedObjectPointer(rewriter, op.getLoc(), adaptor.getRight().front());
+    Value caseEquality = llvmConstant(
+        rewriter, op.getLoc(), rewriter.getI32Type(), op.getCaseEquality());
+    rewriter.replaceOpWithNewOp<LLVM::CallOp>(
+        op, TypeRange{rewriter.getI32Type()},
+        getNativeRuntimeCallee(rewriter.getContext(),
+                               NativeRuntimeEntry::ContainerEqual),
+        ValueRange{left, right, caseEquality});
+    return success();
+  }
+};
+
 class ContainerSwapConversion final
     : public OpConversionPattern<sim::SimContainerSwapOp> {
 public:
@@ -2482,7 +2506,7 @@ void populateManagedContainerToLLVMConversionPatterns(
   MLIRContext *context = patterns.getContext();
   patterns.add<
       ContainerCreateLikeConversion, ContainerCreateConversion,
-      ContainerCloneConversion,
+      ContainerCloneConversion, ContainerEqualConversion,
       ContainerSwapConversion, ContainerDeleteConversion, QueueDeleteConversion,
       QueueInsertConversion, MailboxCreateConversion, MailboxNumConversion,
       MailboxTryPutConversion, SemaphoreCreateConversion,
@@ -2491,8 +2515,8 @@ void populateManagedContainerToLLVMConversionPatterns(
       MailboxTryReadConversion<sim::SimMailboxTryGetOp, true>,
       BoxCastConversion<sim::SimBoxPackOp>,
       BoxCastConversion<sim::SimBoxCastOp>, BoxIsTypeConversion,
-      BoxBindTypeConversion,
-      RandomInitializationEnterConversion, RandomInitializationLeaveConversion,
+      BoxBindTypeConversion, RandomInitializationEnterConversion,
+      RandomInitializationLeaveConversion,
       SourceRandomConversion<sim::SimRandomReserveSourceOp,
                              NativeRuntimeEntry::RandomReserveSource>,
       SourceRandomConversion<sim::SimRandomSourceEnterOp,

@@ -355,6 +355,8 @@ constexpr uint32_t kIntrinsicStringFormatReal =
     TALOS_RT_INTRINSIC_V1_STRING_FORMAT_REAL;
 constexpr uint32_t kIntrinsicContainerSize =
     TALOS_RT_INTRINSIC_V1_CONTAINER_SIZE;
+constexpr uint32_t kIntrinsicContainerEqual =
+    TALOS_RT_INTRINSIC_V1_CONTAINER_EQUAL;
 constexpr uint32_t kIntrinsicContainerCreateLike =
     TALOS_RT_INTRINSIC_V1_CONTAINER_CREATE_LIKE;
 constexpr uint32_t kIntrinsicContainerRead =
