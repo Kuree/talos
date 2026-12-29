@@ -679,6 +679,7 @@ bool evaluateExactEventsNowUnlocked(
       }
       registration.strobePending = true;
       ++currentFeature->pendingStrobeCount;
+      context->preponedSlotHooks |= kPendingStrobeHook;
       continue;
     }
     TALOS_RT_TRY { sampleOwners.push_back(registration.ownerLogicalToken); }
@@ -1107,7 +1108,7 @@ talos_rt_drain_covergroup_strobes_unlocked(talos_rt_context *context) {
       context->schedulerStatus = TALOS_RT_INVALID_DESIGN;
       return context->schedulerStatus;
     }
-    --feature->pendingStrobeCount;
+    finishPendingStrobe(context);
 
     uint32_t enabled = 0;
     talos_rt_status status = talos_rt_v1_covergroup_sample_enabled(

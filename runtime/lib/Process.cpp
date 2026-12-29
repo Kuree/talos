@@ -3170,14 +3170,17 @@ talos_rt_v1_scheduler_handoff_pending(talos_rt_context *context) {
 
 extern "C" uint32_t
 talos_rt_v1_periodic_handoff_pending(talos_rt_context *context) {
-  // VPI asks through one bit (kVPIHandoffSlotHook), so a run without VPI
-  // tests one byte.
+  // Expiring a triggered state (15.5.3) and publishing a strobed sample
+  // both require entry to the next slot. Test their existing hook bits
+  // together with the VPI handoff request.
   if (context->schedulerStatus != TALOS_RT_OK ||
-      talos_rt_covergroup_strobe_work_unlocked(context) ||
       talos_rt_generated_deferred_reports_pending(context))
     return 1;
-  if (context->preponedSlotHooks & kVPIHandoffSlotHook) [[unlikely]]
-    return vpiHandoffPendingUnlocked(context);
+  constexpr uint8_t pending =
+      kPendingStrobeHook | kCoverageSlotHook | kTriggeredSlotHook;
+  uint8_t hooks = context->preponedSlotHooks;
+  if (hooks & (pending | kVPIHandoffSlotHook)) [[unlikely]]
+    return (hooks & pending) || vpiHandoffPendingUnlocked(context);
   return 0;
 }
 
@@ -5245,6 +5248,25 @@ __attribute__((noinline, cold)) talos_rt_status admitSchedulerRegionUnlocked(
 // sampled conditions pay no per-slot observer-scan cost.
 talos_rt_status runPreponedHooks(talos_rt_context *context,
                                  talos_rt_sampled_plane_copy copy) {
+  // IEEE 1800-2023 10.3, 15.5.3: the triggered state of a named event ends
+  // when simulation time advances. Wake only direct managed waiters
+  // (continuous assignments and port connections), not event controls or wait
+  // statements, and run them urgently at the start of the new time slot.
+  if (context->preponedSlotHooks & kTriggeredSlotHook) {
+    context->preponedSlotHooks &= ~kTriggeredSlotHook;
+    std::vector<uint64_t> expired;
+    expired.swap(context->activeTriggeredEvents);
+    for (uint64_t stableID : expired) {
+      if (auto found = context->events.find(stableID);
+          found != context->events.end())
+        found->second.expirationPending = false;
+      auto watched = context->eventWatchTokens.find(stableID);
+      if (watched != context->eventWatchTokens.end() &&
+          !talos_rt_notify_managed_waiters_unlocked(context, watched->second,
+                                                    /*urgent=*/true))
+        return context->schedulerStatus;
+    }
+  }
   if (context->preponedSlotHooks & kPreponedSnapshotSlotHook) {
     talos_rt_status status = talos_rt_capture_preponed_unlocked(context, copy);
     if (status != TALOS_RT_OK)
@@ -5302,24 +5324,6 @@ enterSchedulerTimeSlotUnlocked(talos_rt_context *context,
   context->schedulerPreponedTime = context->schedulerTime;
   context->schedulerSlotProgress = 0;
   context->schedulerSlotWatch = context->schedulerSlotWatchStart;
-  // IEEE 1800-2023 10.3, 15.5.3: the triggered state of a named event ends
-  // when simulation time advances. Wake only direct managed waiters
-  // (continuous assignments and port connections), not event controls or wait
-  // statements, and run them urgently at the start of the new time slot.
-  if (!context->activeTriggeredEvents.empty()) [[unlikely]] {
-    std::vector<uint64_t> expired;
-    expired.swap(context->activeTriggeredEvents);
-    for (uint64_t stableID : expired) {
-      if (auto found = context->events.find(stableID);
-          found != context->events.end())
-        found->second.expirationPending = false;
-      auto watched = context->eventWatchTokens.find(stableID);
-      if (watched != context->eventWatchTokens.end() &&
-          !talos_rt_notify_managed_waiters_unlocked(context, watched->second,
-                                                    /*urgent=*/true))
-        return context->schedulerStatus;
-    }
-  }
   // A time step without an NBA region leaves its order behind.
   if (context->nbaOrderUsed) [[unlikely]] {
     endOrderedNBAsUnlocked(context);
@@ -6276,7 +6280,6 @@ static bool periodicQuiet(talos_rt_context *context) {
       !context->nativePollCandidates.empty() ||
       !context->mailboxWaiters.empty() ||
       !context->managedWatchWaiters.empty() ||
-      !context->activeTriggeredEvents.empty() ||
       !context->suspendedObservedWaiters.empty() ||
       !context->pendingNativeComputedWaiters.empty() ||
       !context->pendingDesignComputedWaiters.empty() ||

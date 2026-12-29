@@ -1030,6 +1030,7 @@ static void buildTalosToSimulationPipelineImpl(
         designManager.addPass(createTalosSimInstrumentVPIFramesPass());
     }
     designManager.addPass(createTalosSimMaterializeClockedSamplesPass());
+    designManager.addPass(createTalosSimMaterializeTriggeredStatesPass());
   };
   OpPassManager *loweredDesignManager = &manager.nest<sim::SimDesignOp>();
   {

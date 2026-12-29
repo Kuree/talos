@@ -43,6 +43,29 @@ staticOnlyPublicationEnvironment(const talos_rt_context *context) {
          !talos_rt_has_conditional_signal_waiters(context);
 }
 
+// A continuous reader needs the next slot only while a watched event
+// is high (15.5.3). The ordinary slot entry already checks this mask.
+inline constexpr uint8_t kTriggeredSlotHook = 32;
+
+// While a clocked sample is due in Postponed (19.3), the generated
+// loop must hand this slot to the runtime. kCoverageSlotHook covers
+// the following slot, when waits may observe the sample (4.4.2.9).
+inline constexpr uint8_t kPendingStrobeHook = 128;
+
+inline void finishPendingStrobe(talos_rt_context *context) {
+  if (--context->exactEvents->pendingStrobeCount == 0)
+    context->preponedSlotHooks &= ~kPendingStrobeHook;
+}
+
+inline void expireNextSlot(talos_rt_context *context, uint64_t id,
+                           EventState &event) {
+  if (event.expirationPending)
+    return;
+  context->activeTriggeredEvents.push_back(id);
+  context->preponedSlotHooks |= kTriggeredSlotHook;
+  event.expirationPending = true;
+}
+
 bool talos_rt_notify_managed_waiters_unlocked(talos_rt_context *context,
                                               uint64_t token, bool urgent);
 bool talos_rt_same_clock_occurrence_wait_unlocked(

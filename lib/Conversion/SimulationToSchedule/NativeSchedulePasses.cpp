@@ -720,11 +720,10 @@ bool collectTimedWatches(const NativePipelineAnalysis &plan,
          fragment.getEffects().getAsRange<schedule::ComputeEffectAttr>()) {
       if (effect.getEffect() == Kind::Read)
         continue;
-      if (effect.getEffect() == Kind::Trigger) {
-        if (generated.contains(actor))
-          return false;
+      // A generated body leaves the loop before it triggers an event, and the
+      // runtime runs that activation and the rest of its time step.
+      if (effect.getEffect() == Kind::Trigger)
         continue;
-      }
       if (effect.getEffect() == Kind::Watch &&
           effect.getResource() == Resource::Object &&
           !generated.contains(actor))
@@ -796,28 +795,15 @@ bool collectTimedWatches(const NativePipelineAnalysis &plan,
 // fork children, and every suspension, including those after the delay.
 // Named events and object waits need not have a static transition root, and
 // an actor with a fanout row but no eval body can still run in the runtime.
-static bool designHasManagedEventWatch(sim::SimDesignOp design) {
-  bool found = false;
-  design.walk([&](sim::SimManagedWatchOp watch) {
-    if (watch.getKind() == sim::ManagedWatchKind::Event) {
-      found = true;
-      return WalkResult::interrupt();
-    }
-    return WalkResult::advance();
-  });
-  return found;
-}
-
 bool hasRuntimeEventWait(const NativePipelineAnalysis &plan,
                          const analysis::HandleDataflowAnalysis &provenance,
                          SymbolTableCollection &tables) {
   auto design = plan.metadataDesign;
   const auto &eligibility = plan.aotEligibility;
   const bool hasRoots = !plan.staticFanoutPlan.runtimeTransitionStates.empty();
-  const bool checkOwners = hasRoots || designHasManagedEventWatch(design);
   DenseSet<Operation *> generated;
   BlockWatches watches;
-  if (checkOwners &&
+  if (hasRoots &&
       !collectTimedWatches(plan, provenance, tables.getSymbolTable(design),
                            generated, watches))
     return true;
@@ -861,19 +847,19 @@ bool hasRuntimeEventWait(const NativePipelineAnalysis &plan,
   auto result = design.walk([&](Operation *op) {
     // Wire and tri have identical resolution (IEEE 1800-2023 6.6.1).
     if (auto net = dyn_cast<sim::SimNetDeclOp>(op);
-        checkOwners && net &&
+        hasRoots && net &&
         (net.getNettypeAttr() || net.getPropagationDelaysAttr() ||
          (net.getResolutionKind() != sim::NetResolutionKind::Wire &&
           net.getResolutionKind() != sim::NetResolutionKind::Tri)))
       return WalkResult::interrupt();
-    if (checkOwners &&
+    if (hasRoots &&
         (isa<sim::SimProcessControlOp, sim::SimDisableChildrenOp,
              sim::SimControlDisableOp, sim::SimControlDisableSelectedOp,
              sim::SimNetAttachDelayEvaluatorOp>(op) ||
          analysis::mayRunForeignDesignCode(op)))
       return WalkResult::interrupt();
     if (auto watch = dyn_cast<sim::SimManagedWatchOp>(op);
-        checkOwners && watch &&
+        hasRoots && watch &&
         watch.getKind() != sim::ManagedWatchKind::Event)
       return WalkResult::interrupt();
     if (isa<sim::SimEventSnapshotRegisterOp>(op))
@@ -889,9 +875,8 @@ bool hasRuntimeEventWait(const NativePipelineAnalysis &plan,
         !analysis::resumesInEvalRegion(op))
       return WalkResult::interrupt();
     if (eligibility.getActorSlots().contains(actor)) {
-      bool direct = checkOwners
-                        ? generated.contains(actor)
-                        : schedule::has<schedule::Field::EvalBody>(actor);
+      bool direct = hasRoots ? generated.contains(actor)
+                             : schedule::has<schedule::Field::EvalBody>(actor);
       return direct ? WalkResult::advance() : WalkResult::interrupt();
     }
 
@@ -1990,7 +1975,13 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                        << " source=" << function.getLoc() << '\n';
       }
     });
-    metadataDesign.walk([&](sim::SimSuspendDelayOp delay) {
+    bool hasEventWatch = false;
+    metadataDesign.walk([&](Operation *op) {
+      if (auto watch = dyn_cast<sim::SimManagedWatchOp>(op))
+        hasEventWatch |= watch.getKind() == sim::ManagedWatchKind::Event;
+      auto delay = dyn_cast<sim::SimSuspendDelayOp>(op);
+      if (!delay)
+        return;
       auto role = analysis::classifyDelay(delay, aotEligibility);
       if (role.mayBeZero) {
         hasStartupDelay |= role.startup;
@@ -2073,10 +2064,12 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     // partial island. The exclusive loop hands back a deadline at or before the
     // next edge (IEEE 1800-2023 4.5, 9.4.1), and named events are triggered on
     // the runtime side (10.3, 15.5.3). Keep sharing for independent reasons and
-    // whenever a generated transition could reach the runtime (9.4.2).
+    // whenever a generated transition could reach the runtime (9.4.2). An
+    // event-triggered watch is itself no reason to share: the exclusive loop
+    // ends at every time step in which the runtime triggers such an event.
     if (canShare && staticEvalIsland && !split &&
         (staticFanoutPlan.computedFrameDelay ||
-         designHasManagedEventWatch(metadataDesign)))
+         (runtimeCalendar && hasEventWatch)))
       runtimeCalendar =
           periodicClocks.empty() || callableExports ||
           !rankedActiveActors.empty() ||

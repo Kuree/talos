@@ -3,6 +3,7 @@
 #include "ProcessObservers.h"
 #include "ComputedWaits.h"
 #include "ProcessShared.h"
+#include "ProcessSignals.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
@@ -1395,17 +1396,18 @@ bool talos_rt_notify_observer_event_unlocked(talos_rt_context *context,
     if (waiters != context->managedWatchWaiters.end() &&
         !waiters->second.empty()) {
       if (auto event = context->events.find(stableID);
-          event != context->events.end() && !event->second.expirationPending) {
-        TALOS_RT_TRY {
-          context->activeTriggeredEvents.push_back(stableID);
-          event->second.expirationPending = true;
-        }
+          event != context->events.end()) {
+        TALOS_RT_TRY { expireNextSlot(context, stableID, event->second); }
         TALOS_RT_CATCH(const std::bad_alloc &) {
           context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
           return false;
         }
       }
-      if (!talos_rt_notify_managed_waiters_unlocked(context, watched->second))
+      // They run ahead of the other processes, as at the end of the state, so
+      // that a process which keeps the state in a bit does so before its
+      // readers run.
+      if (!talos_rt_notify_managed_waiters_unlocked(context, watched->second,
+                                                    /*urgent=*/true))
         return false;
     }
   }

@@ -4092,8 +4092,8 @@ static bool mayHaveEarlierPeriodicDeadlineUnlocked(
 
 static bool periodicPostDrainNeedsHandoffUnlocked(talos_rt_context *context) {
   if (context->postponedHooksDisarmed ||
-      (context->preponedSlotHooks & kVPINextTimeSlotHook) ||
-      !context->activeTriggeredEvents.empty() ||
+      (context->preponedSlotHooks &
+       (kVPINextTimeSlotHook | kTriggeredSlotHook)) ||
       !nativePeriodicAOTEnvironmentClean(context))
     return true;
   if (!mayHaveEarlierPeriodicDeadlineUnlocked(context)) [[likely]]
@@ -4243,8 +4243,8 @@ finishReadGuardedActorSlowUnlocked(talos_rt_context *context, bool scheduled) {
       context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed) ||
       context->postponedHooksDisarmed || context->postponedObserversPending ||
       context->programFinishPending ||
-      (context->preponedSlotHooks & kVPINextTimeSlotHook) ||
-      !context->activeTriggeredEvents.empty() ||
+      (context->preponedSlotHooks &
+       (kVPINextTimeSlotHook | kTriggeredSlotHook)) ||
       (context->observedWriters && context->observedWriters->clockHandoff) ||
       !context->nativeScheduleStartedPending.empty() ||
       !context->unstartedActiveActors.empty() ||
@@ -4301,8 +4301,8 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
   // work it creates (events, NBAs, callbacks) belongs to this slot and is not
   // cleared or expired when the runtime drains it (IEEE 1800-2023 4.4, 15.5.3).
   if (context->schedulerPreponedTime != context->schedulerTime) {
-    if (!context->preponedSlotHooks && context->activeTriggeredEvents.empty() &&
-        !context->generatedNBAsOrdered && !context->staticNBASlowRootsPresent &&
+    if (!context->preponedSlotHooks && !context->generatedNBAsOrdered &&
+        !context->staticNBASlowRootsPresent &&
         context->suspendedObservedWaiters.empty() &&
         !context->schedulerCohortEnabled &&
         context->schedulerTime < context->nativePeriodicRuntimeDeadline)
@@ -4329,8 +4329,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
   if (!context->postponedHooksDisarmed && !context->postponedObserversPending &&
       !(context->postponedSlotHooks & kVPIWriterSlotHook) &&
       !(context->preponedSlotHooks &
-        (kVPINextTimeSlotHook | kVPIHandoffSlotHook)) &&
-      context->activeTriggeredEvents.empty() &&
+        (kVPINextTimeSlotHook | kVPIHandoffSlotHook | kTriggeredSlotHook)) &&
       context->nativePollCandidates.empty() &&
       context->designPollCandidates.empty() &&
       context->unstartedActiveActors.empty() &&

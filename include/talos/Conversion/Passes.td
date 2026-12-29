@@ -142,6 +142,25 @@ def TalosSimMaterializeClockedSamplesPass
   ];
 }
 
+def TalosSimMaterializeTriggeredStatesPass
+    : Pass<"talos-sim-materialize-triggered-states",
+           "talos::sim::SimDesignOp"> {
+  let summary = "Keep the triggered state of a named event in a bit";
+  let description = [{
+    A continuous assignment or port connection that reads both the triggered
+    state of a named event and a signal gets the state from a hidden bit
+    (IEEE 1800-2023 10.3, 15.5.3). One process follows the events and their
+    bindings. An array selection reads the corresponding bit with the original
+    index. A blocking trigger also updates the bits. Readers that only need to
+    wake on events or during setup can keep their direct waits.
+  }];
+  let dependentDialects = [
+    "talos::sim::TalosSimulationDialect",
+    "mlir::arith::ArithDialect",
+    "mlir::cf::ControlFlowDialect"
+  ];
+}
+
 def TalosSimThreadProcessCFGPass
     : Pass<"talos-sim-thread-process-cfg", "talos::sim::SimFuncOp"> {
   let summary = "Make process state explicit on every CFG edge";

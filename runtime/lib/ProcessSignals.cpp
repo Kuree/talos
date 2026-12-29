@@ -458,11 +458,8 @@ bool appendManagedSubscriptionUnlocked(
           eventEntry != context->eventWatchTokenEvents.end()) {
         if (auto found = context->events.find(eventEntry->second);
             found != context->events.end() && found->second.generation != 0 &&
-            found->second.lastTriggeredTime == context->schedulerTime &&
-            !found->second.expirationPending) {
-          context->activeTriggeredEvents.push_back(eventEntry->second);
-          found->second.expirationPending = true;
-        }
+            found->second.lastTriggeredTime == context->schedulerTime)
+          expireNextSlot(context, eventEntry->second, found->second);
       }
     }
   }
@@ -929,7 +926,7 @@ void eraseExactEventRegistrationUnlocked(talos_rt_context *context,
     return;
   if (owned->second && owned->second->strobePending &&
       feature.pendingStrobeCount != 0)
-    --feature.pendingStrobeCount;
+    finishPendingStrobe(context);
   for (const auto &pointer : owned->second->clauses) {
     if (!pointer)
       continue;
