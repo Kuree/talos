@@ -1912,21 +1912,21 @@ bool DesignPreparation::freezeRandomizeContract(
                 }
             path.push_back(
                 {edgeSlot, concreteType, edgeStorageType, edgeModeIndex});
-            if (!recursiveConstraints.empty() || recursivePreHook ||
-                recursivePostHook) {
-              NestedObjectPlan recursivePlan{edgeProperty,
-                                             slot,
-                                             rootNestedConcreteType,
-                                             objectType,
-                                             recursiveHierarchy,
-                                             std::move(recursiveConstraints),
-                                             {},
-                                             modeIndex,
-                                             recursivePreHook,
-                                             recursivePostHook,
-                                             path};
-              nestedObjectPlans.push_back(std::move(recursivePlan));
-            }
+            // Every active nested random object belongs to the object set
+            // even without its own constraints or hooks (IEEE 1800-2023
+            // 18.4, 18.5.8).
+            NestedObjectPlan recursivePlan{edgeProperty,
+                                           slot,
+                                           rootNestedConcreteType,
+                                           objectType,
+                                           recursiveHierarchy,
+                                           std::move(recursiveConstraints),
+                                           {},
+                                           modeIndex,
+                                           recursivePreHook,
+                                           recursivePostHook,
+                                           path};
+            nestedObjectPlans.push_back(std::move(recursivePlan));
             unsigned recursiveModeIndex = 0;
             for (semantic::SVClassTypeOp recursiveClass : recursiveHierarchy) {
               for (Operation *member : getChildren(recursiveClass)) {
