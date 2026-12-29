@@ -615,6 +615,11 @@ bool talos_rt_vpi_sync_due_unlocked(talos_rt_context *context, uint32_t stage) {
   // than walking the earlier stages' callbacks.
   if (std::get<0>(*callbacks.begin()) == now) {
     auto stageDue = [&](uint32_t wanted) {
+      // The first callback at this time also has the lowest stage key.
+      // In particular one read-only callback settles every stage query.
+      const uint32_t first = std::get<1>(*callbacks.begin());
+      if (first >= wanted || callbacks.size() == 1)
+        return first == wanted;
       auto entry = callbacks.lower_bound({now, wanted, 0});
       return entry != callbacks.end() && std::get<0>(*entry) == now &&
              std::get<1>(*entry) == wanted;

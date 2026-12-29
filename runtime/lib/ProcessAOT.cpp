@@ -4066,6 +4066,25 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_drain_periodic_aot(
   return context->schedulerStatus;
 }
 
+// The generated loop stops at its saved deadline. Only a new earlier
+// deadline can shorten the run. A sync callback for this slot runs at
+// the ordinary handoff after the step, except for Pre-NBA, which needs
+// the runtime before the generated NBA commit (38.36.2).
+static bool periodicCallbacksCovered(talos_rt_context *context) {
+  const uint64_t now = context->schedulerTime;
+  const uint64_t deadline = context->nativePeriodicRuntimeDeadline;
+  if (auto time = context->nextVPITimeCallback;
+      time && (*time <= now || *time < deadline))
+    return false;
+  if (auto sync = context->nextVPISyncCallback) {
+    if (*sync == now)
+      return (context->preponedSlotHooks & kVPIHandoffSlotHook) &&
+             !talos_rt_vpi_pre_nba_sync_due_unlocked(context);
+    return *sync > now && *sync >= deadline;
+  }
+  return true;
+}
+
 static bool mayHaveEarlierPeriodicDeadlineUnlocked(
     const talos_rt_context *context) {
   const uint64_t deadline = context->nativePeriodicRuntimeDeadline;
@@ -4242,16 +4261,13 @@ finishReadGuardedActorSlowUnlocked(talos_rt_context *context, bool scheduled) {
       context->schedulerFinishRequested.load(std::memory_order_relaxed) ||
       context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed) ||
       context->postponedHooksDisarmed || context->postponedObserversPending ||
-      context->programFinishPending ||
       (context->preponedSlotHooks &
        (kVPINextTimeSlotHook | kTriggeredSlotHook)) ||
-      (context->observedWriters && context->observedWriters->clockHandoff) ||
       !context->nativeScheduleStartedPending.empty() ||
       !context->unstartedActiveActors.empty() ||
       !context->designPollCandidates.empty() ||
       (context->designReadyCohort && context->designReadyCohort->valid) ||
       !context->processStateWatches.empty() ||
-      talos_rt_covergroup_strobes_pending_unlocked(context) ||
       talos_rt_vpi_pre_nba_sync_due_unlocked(context) ||
       !nativePeriodicAOTEnvironmentClean(context);
   if (!needImmediateHandoff && !context->nativePollCandidates.empty()) {
@@ -4271,17 +4287,9 @@ finishReadGuardedActorSlowUnlocked(talos_rt_context *context, bool scheduled) {
   }
   if ((context->deferredImmediateTime == context->schedulerTime &&
        !context->deferredImmediateReports.empty()) ||
-      (scheduled &&
-       (!context->scheduledNBAs.empty() ||
-        !context->scheduledDesignEvents.empty() ||
-        !context->scheduledDesignNBAs.empty() ||
-        !context->scheduledInertialPathNBAs.empty() ||
-        context->scheduledManagedNBAs.front(TALOS_RT_REGION_NBA) != nullptr ||
-        context->scheduledManagedNBAs.front(TALOS_RT_REGION_RE_NBA) !=
-            nullptr ||
-        mayHaveEarlierPeriodicDeadlineUnlocked(context) ||
-        nextDueNBABarrierRegionUnlocked(context, /*includeGenerated=*/false) !=
-            UINT32_MAX)))
+      (scheduled && (mayHaveEarlierPeriodicDeadlineUnlocked(context) ||
+                     nextDueNBABarrierRegionUnlocked(
+                         context, /*includeGenerated=*/false) != UINT32_MAX)))
     context->postponedSlotHooks |= kVPIWriterSlotHook;
   return TALOS_RT_OK;
 }
@@ -4322,31 +4330,27 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
   if (status != TALOS_RT_OK)
     return status;
 
-  // Fast path: the watched actor/callback left no pending runtime work, NBAs,
-  // earlier deadlines, or clock watches (e.g. a read-only cbValueChange on a
-  // blocking toggle). Blocking stores still advance nextSchedulerSequence, so
-  // test the empty/quiet state inline without calling cold helpers.
+  // Ordinary NBAs and nonblocking events need the runtime only at the end
+  // of the step. A blocking store can also advance nextSchedulerSequence
+  // without queueing anything, so check the queues before asking for a drain.
   if (!context->postponedHooksDisarmed && !context->postponedObserversPending &&
-      !(context->postponedSlotHooks & kVPIWriterSlotHook) &&
       !(context->preponedSlotHooks &
-        (kVPINextTimeSlotHook | kVPIHandoffSlotHook | kTriggeredSlotHook)) &&
+        (kVPINextTimeSlotHook | kVPISignalSlotHook | kTriggeredSlotHook |
+         kPendingStrobeHook | kCoverageSlotHook)) &&
       context->nativePollCandidates.empty() &&
       context->designPollCandidates.empty() &&
       context->unstartedActiveActors.empty() &&
       context->nativeScheduleStartedPending.empty() &&
       context->deferredImmediateReports.empty() &&
-      !context->programFinishPending && context->scheduledNBAs.empty() &&
-      context->scheduledDesignEvents.empty() &&
-      context->scheduledDesignNBAs.empty() &&
+      !context->programFinishPending &&
       context->scheduledInertialPathNBAs.empty() &&
       context->scheduledManagedNBAs.front(TALOS_RT_REGION_NBA) == nullptr &&
       context->scheduledManagedNBAs.front(TALOS_RT_REGION_RE_NBA) == nullptr &&
       !context->staticNBAAccumulatorsPending &&
       context->processDelayEpoch == context->nativePeriodicDelayEpoch &&
-      !context->nextVPITimeCallback && !context->nextVPISyncCallback &&
-      !context->nativeScheduleExternalWritePending &&
-      !context->forceBitCount && !context->assignBitCount &&
-      !context->nativeScheduleDirtyRootsPresent &&
+      periodicCallbacksCovered(context) &&
+      !context->nativeScheduleExternalWritePending && !context->forceBitCount &&
+      !context->assignBitCount && !context->nativeScheduleDirtyRootsPresent &&
       !context->vpiObservationDemand &&
       !context->activeComputedObserverWaiterCount &&
       !context->conditionalSignalSubscriptions &&
@@ -4359,8 +4363,14 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
       context->schedulerStatus == TALOS_RT_OK &&
       !context->schedulerFinishRequested.load(std::memory_order_relaxed) &&
       !context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed))
-      [[likely]]
+      [[likely]] {
+    if (sequence != context->nextSchedulerSequence &&
+        (!context->scheduledNBAs.empty() ||
+         !context->scheduledDesignEvents.empty() ||
+         !context->scheduledDesignNBAs.empty()))
+      context->postponedSlotHooks |= kVPIWriterSlotHook;
     return TALOS_RT_OK;
+  }
 
   return finishReadGuardedActorSlowUnlocked(
       context, sequence != context->nextSchedulerSequence);

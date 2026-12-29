@@ -1640,7 +1640,6 @@ static void rebuildDelayCalendar(talos_rt_context *context) {
 
 void indexScheduledProcessDelayUnlocked(talos_rt_context *context,
                                         const ScheduledProcess &process) {
-  ++context->processDelayEpoch;
   // AOT advances its own calendar and need not query the generic heap, so
   // lazy deletion on nextScheduledProcessDelayUnlocked alone is unbounded.
   // Rebuild amortized O(1) per insertion, retaining exactly the live calendar
