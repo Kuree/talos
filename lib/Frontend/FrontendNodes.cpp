@@ -3985,7 +3985,26 @@ void SlangASTImporter::importNode(const Node &node,
     }
   } else if constexpr (std::same_as<T, slang::ast::ParameterSymbol> ||
                        std::same_as<T, slang::ast::TypeParameterSymbol>) {
-    this->visitDefault(node);
+    // A synthetic virtual-interface type lifted out of an uninstantiated scope
+    // already carries its folded constant_value; its override initializer was
+    // bound in the erased scope and may reference symbols removed at
+    // elaboration (IEEE 1800-2023 25.9, 27.5).
+    bool skipLiftedOverride = false;
+    if constexpr (std::same_as<T, slang::ast::ParameterSymbol>) {
+      if (node.isOverridden()) {
+        if (const auto *scope = node.getParentScope())
+          if (const auto *body = scope->asSymbol()
+                                     .template as_if<
+                                         slang::ast::InstanceBodySymbol>())
+            if (const auto *instance = body->parentInstance;
+                instance &&
+                getImportParent(*instance) !=
+                    instance->getHierarchicalParent())
+              skipLiftedOverride = true;
+      }
+    }
+    if (!skipLiftedOverride)
+      this->visitDefault(node);
     if (const auto *scope = node.getParentScope())
       importOriginalParameterDefault(node, originalParameterMap(*scope));
   } else if constexpr (std::same_as<T, slang::ast::GenericClassDefSymbol>) {
