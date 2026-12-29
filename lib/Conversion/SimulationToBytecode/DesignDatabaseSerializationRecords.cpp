@@ -1007,6 +1007,15 @@ LogicalResult DesignDatabaseSerializer::finalizeObjectTable() {
       else if (backing.getKind() == sim::VPIObjectBackingKind::Net)
         unitNets.insert(backing.getId().getInt());
     }
+    // A DPI import can have a separate source declaration and executable
+    // code unit. Their names must agree even when only the declaration
+    // has a lexical parent (IEEE 1800-2023 35.5.3, 37.10).
+    for (auto binding :
+         design.getBody().front().getOps<sim::SimVPICodeUnitScopeBindingOp>())
+      if (auto source = anchorsBySymbol.lookup(binding.getSource());
+          source && source.getEnclosingScopeId() == unitScope &&
+          belongsToUnit(source))
+        unitCodeUnits.insert(binding.getCodeUnitId());
     auto qualify = [](std::string &name) {
       if (StringRef(name).starts_with("$unit."))
         name.replace(0, compilationUnitName.size() + 1, compilationUnitPrefix);
