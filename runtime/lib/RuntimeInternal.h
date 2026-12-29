@@ -1221,12 +1221,17 @@ struct InertialStrengthPathPending {
   std::vector<std::vector<uint64_t>> liveSequences;
 };
 
+struct SwitchNetRecord;
+using SwitchNetView = std::vector<std::shared_ptr<const SwitchNetRecord>>;
+
 struct InertialNetPending {
   bool value = false;
   bool unknown = false;
   bool chargeDecay = false;
-  // Of a root in NetAliasCache::delayedSwitchRoots: what it passes on then.
-  std::vector<std::shared_ptr<const struct SwitchNetRecord>> switchView;
+  // Of a root in NetAliasCache::delayedSwitchRoots: what it passes on then, as
+  // a view if it lies on a loop of switches and as its strengths if not.
+  SwitchNetView switchView;
+  uint16_t switchStrengths = 0;
 };
 
 struct NativeStaticState {
@@ -2334,30 +2339,6 @@ struct NetDelayedMosEdge {
   bool resistive = false;
 };
 
-// One net of a switch network at some time: the strengths of its own drives and
-// the devices that conduct into it. A later version replaces an earlier one.
-struct SwitchNetRecord {
-  struct Device {
-    uint32_t source = 0;
-    uint8_t definiteReduction = 5;
-    uint8_t possibleReduction = 5;
-    bool operator==(const Device &other) const {
-      return source == other.source &&
-             definiteReduction == other.definiteReduction &&
-             possibleReduction == other.possibleReduction;
-    }
-  };
-  uint64_t version = 0;
-  std::vector<uint16_t> drives;
-  std::vector<Device> incoming;
-};
-// The network as one of its nets knows it, by the index of each net; null for a
-// net it has not heard of. IEEE 1800-2023 28.16: a net with a delay passes on
-// what it learns when it takes the value that follows from it. The drives keep
-// their origin on the way, so one that returns through a loop of switches is
-// no second drive.
-using SwitchNetView = std::vector<std::shared_ptr<const SwitchNetRecord>>;
-
 struct NetPassComponent {
   struct ReachableSource {
     uint32_t index = 0;
@@ -2381,9 +2362,27 @@ struct NetPassComponent {
   // The devices that conduct into each root, and whether every root has to be
   // resolved before its value passes on even without a supply drive.
   std::vector<std::vector<ReachableSource>> incoming;
+  // For each source, whether it can currently reach a different net.
+  std::vector<uint8_t> conductsOut;
   bool resolvesPerNet = false;
-  // Whether a net with a delay is among the roots.
-  bool hasDelayedNet = false;
+  // By root, if a net with a delay is among them: whether it has one, and its
+  // loop of switches, also through devices that are off. Loops are numbered in
+  // the direction of the devices; a net on none has a number of its own.
+  std::vector<uint8_t> delayed;
+  std::vector<uint32_t> loops;
+  // Whether a net with a delay lies on a loop with another net. If not, each
+  // one ends the closures above: what is behind it reaches the others only as
+  // the strengths that it passes on (talos_rt_context::heldSwitchStrengths).
+  bool hasDelayedLoop = false;
+  // A single drive on the only delayed net needs no origin records, even
+  // on a loop. A force can introduce another drive.
+  std::optional<uint32_t> singleDelayedSource;
+  bool needsDriveRecords() const {
+    return hasDelayedLoop && !singleDelayedSource;
+  }
+  bool endsClosure(size_t index) const {
+    return !delayed.empty() && !needsDriveRecords() && delayed[index];
+  }
 };
 
 struct DynamicNetDelays {
@@ -2416,6 +2415,8 @@ struct NetAliasCache {
   std::unordered_map<uint64_t, std::vector<uint64_t>> delayedMosByDestination;
   // The roots with a net delay whose value a switch passes on.
   std::unordered_set<uint64_t> delayedSwitchRoots;
+  // Whether some NetPassComponent needs drive records.
+  bool hasDelayedLoops = false;
   NetResolutionByRoot resolutionByRoot;
   std::unordered_map<uint64_t, uint8_t> chargeStrengthByBit;
   // The `default_trireg_strength of each trireg bit that has one (IEEE 1800-2023
@@ -3685,8 +3686,10 @@ struct talos_rt_context {
                      InertialDriverSiteHash>
       inertialStrengthPathPending;
   std::unordered_map<uint64_t, InertialNetPending> inertialNetPending;
-  // Of the switch networks that have a net with a delay: the current record of
-  // each root, and what each root with a delay passes on.
+  // The strengths that each root with a delay passes on, if it lies on no loop
+  // of switches.
+  std::unordered_map<uint64_t, uint16_t> heldSwitchStrengths;
+  // Current channel records and the snapshots passed on by delayed nets.
   std::unordered_map<uint64_t, std::shared_ptr<const SwitchNetRecord>>
       switchNetRecords;
   std::unordered_map<uint64_t, SwitchNetView> switchNetViews;

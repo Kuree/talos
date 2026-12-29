@@ -6380,6 +6380,49 @@ TEST(DesignBytecode, SingleDriverPublishesEveryWireAlias) {
   }
 }
 
+TEST(DesignBytecode, DelayedSwitchWithOneSource) {
+  using namespace talos::designbytecode;
+  // Net one drives net zero through a tran. Only a delay on the source
+  // itself lets the network pass on its strength without tracking origins.
+  for (bool delaySource : {false, true}) {
+    SCOPED_TRACE(delaySource);
+    Fixture fixture;
+    fixture.bytecode = makeConnectedDriverBytecode();
+    auto &bytes = fixture.bytecode;
+    size_t net = get64(bytes, 168) + (delaySource ? 32 : 0);
+    put32(bytes, net + 4, 1 | (1u << 3));
+    put64(bytes, net + 16, 0);
+    size_t edge = get64(bytes, 184);
+    bytes[edge + 26] = 8; // bidirectional pass switch
+    put32(bytes, edge + 28, 1);
+    put64(bytes, 32, imageChecksum(bytes));
+    fixture.execution.bytecode = bytes.data();
+    fixture.execution.bytecode_size = bytes.size();
+    fixture.execution.state_bit_count = 260;
+    fixture.execution.checksum = imageChecksum(bytes);
+    talos_rt_context *c = nullptr;
+    ASSERT_EQ(talos_rt_v1_context_create_for_design(&fixture.execution, &c),
+              TALOS_RT_OK);
+    std::unique_ptr<talos_rt_context, decltype(&talos_rt_v1_context_destroy)>
+        owner(c, talos_rt_v1_context_destroy);
+    Image image;
+    ASSERT_TRUE(loadValidatedImage(fixture.entry, c, image));
+    bool changed = false;
+    setBit(c->stateValue, 130, true);
+    setBit(c->stateUnknown, 130, false);
+    ASSERT_TRUE(resolveBytecodeDriverStore(image, c, 130, 131, changed));
+    EXPECT_EQ(c->switchNetRecords.empty(), delaySource);
+    EXPECT_EQ(c->switchNetViews.empty(), delaySource);
+    EXPECT_TRUE(bit(c->stateValue, 0));
+    EXPECT_TRUE(bit(c->stateUnknown, 0));
+    EXPECT_EQ(bit(c->stateUnknown, 65), delaySource);
+    // Forcing the far end adds a drive that can return through the tran.
+    uint8_t zero = 0;
+    ASSERT_EQ(talos_rt_force_design_nets(c, 0, 1, &zero, nullptr), TALOS_RT_OK);
+    EXPECT_FALSE(c->switchNetRecords.empty());
+  }
+}
+
 TEST(DesignBytecode, CachedHandleRunChecksEachActivation) {
   auto bytes = makeBlockCopyBytecode();
   auto layouts = get64(bytes, 56);
