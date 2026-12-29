@@ -2409,16 +2409,27 @@ void ComputeGraphBuilder::buildDataEdges() {
     for (const ComputeEffect &produced : producer.effects) {
       if (!isActiveProducer(produced))
         continue;
+      const bool triggersEvent =
+          produced.kind == schedule::ComputeEffectKind::Trigger;
       watchedEffects.forEachAlias(produced.target, [&](IndexedEffect consumed) {
+        if (triggersEvent !=
+            (consumed.effect->trigger == schedule::ComputeTriggerKind::Event))
+          return;
         Fragment &consumer = fragments[consumed.owner];
         // A procedural event control is not waiting while its body executes
-        // (9.4.2), including the leading control of a repeating always.
+        // (9.4.2, 15.5.2), including the leading control of a repeating always.
         // Deferred NBA updates are separate producers after the re-arm.
-        if (producer.function == consumer.function &&
-            (::talos::schedule::has<schedule::metadata::topLevelWildcardWait>(
-                 consumer.block->getTerminator()) ||
-             ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
-                 consumer.block->getTerminator())))
+        Operation *terminator = consumer.block->getTerminator();
+        bool proceduralWait =
+            ::talos::schedule::has<schedule::metadata::topLevelWildcardWait>(
+                terminator) ||
+            ::talos::schedule::has<schedule::metadata::proceduralEventWait>(
+                terminator) ||
+            isa<sim::SimSuspendEventOp, sim::SimSuspendEventOrderOp>(
+                terminator) ||
+            (isa<sim::SimSuspendObserveOp>(terminator) &&
+             !isSettlingEntryKind(consumer.function.getEntryKind()));
+        if (producer.function == consumer.function && proceduralWait)
           return;
         if (provenancesAlias(produced.target, consumed.effect->target))
           addEdge(producer.id, consumer.id,
@@ -2630,8 +2641,13 @@ void ComputeGraphBuilder::buildDataEdges() {
       size_t index = indexedRoot.index();
       const HandleFact &root = indexedRoot.value();
       uint32_t id = ids[index];
+      const bool deferredEvent =
+          activate == schedule::ComputeEdgeKind::DeferredActivate;
       watchedEffects.forEachAlias(
           root, [&, root = root](IndexedEffect consumed) {
+            if (deferredEvent != (consumed.effect->trigger ==
+                                  schedule::ComputeTriggerKind::Event))
+              return;
             if (provenancesAlias(consumed.effect->target, root))
               addEdge(id, fragments[consumed.owner].id, activate,
                       effectAttr(*consumed.effect));

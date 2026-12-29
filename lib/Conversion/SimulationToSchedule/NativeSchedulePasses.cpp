@@ -3893,6 +3893,17 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
     for (auto [index, direct] : llvm::enumerate(*directFragments))
       for (uint32_t member : direct.fragmentIDs)
         ownersOfFragment[member].push_back(index);
+    DenseMap<uint32_t, schedule::ComputeGroupAttr> convergenceGroupOf;
+    if (threeTierPlan.sourceGraph)
+      for (Attribute regionAttr : threeTierPlan.sourceGraph.getRegions())
+        for (Attribute groupAttr :
+             cast<schedule::ComputeRegionAttr>(regionAttr).getGroups()) {
+          auto group = cast<schedule::ComputeGroupAttr>(groupAttr);
+          if (group.getSchedule() != schedule::ComputeScheduleKind::Convergence)
+            continue;
+          for (int64_t member : group.getFragments().asArrayRef())
+            convergenceGroupOf[static_cast<uint32_t>(member)] = group;
+        }
     for (auto [groupIndex, kernel] : llvm::enumerate(threeTierPlan.kernels)) {
       if (kernel.tier != schedule::SchedulerTierKind::Tier2 ||
           kernel.schedule != schedule::ComputeScheduleKind::Convergence)
@@ -3928,6 +3939,34 @@ LogicalResult NativePipelineAnalysis::planOwnership() {
                   dyn_cast<schedule::ComputeFragmentAttr>(nodes[member]);
               return node && rankedFrameFunctions.contains(
                                  node.getFunction().getAttr());
+            }))
+          continue;
+        // Named-event synchronization is always runtime-owned (IEEE 1800-2023
+        // 15.5): no generated eval body owns a named-event wait, and the
+        // runtime scheduler drains event wakeups directly.
+        if (!kernel.memberIDs.empty() &&
+            llvm::all_of(kernel.memberIDs, [&](uint32_t member) {
+              auto nodes = threeTierPlan.sourceGraph.getNodes();
+              if (member >= nodes.size())
+                return false;
+              auto node =
+                  dyn_cast<schedule::ComputeFragmentAttr>(nodes[member]);
+              if (!node)
+                return false;
+              auto body = evalSymbols.getSymbolTable(metadataDesign)
+                              .lookup<sim::SimFuncOp>(
+                                  node.getFunction().getAttr());
+              if (!body || aotEligibility.getActorSlots().contains(body))
+                return false;
+              auto group = convergenceGroupOf.lookup(member);
+              return group && !group.getFeedback().empty() &&
+                     llvm::all_of(
+                         group.getFeedback()
+                             .getAsRange<schedule::ComputeEffectAttr>(),
+                         [](schedule::ComputeEffectAttr effect) {
+                           return effect.getTrigger() ==
+                                  schedule::ComputeTriggerKind::Event;
+                         });
             }))
           continue;
         std::string memberSummary;
