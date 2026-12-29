@@ -4704,13 +4704,26 @@ LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
                           << clockPath.getValue();
     return failure();
   }
+  std::optional<PackedSelectionAddress> selection;
   if (!expressionTarget) {
     target = lowerClockingOutputTarget(destination, clockingVariable, *target);
     if (failed(target))
       return failure();
   } else if (destination != clockingVariable) {
-    return emitError(location)
-           << "a selected clocking output requires a direct output lvalue";
+    if (expressionTarget->kind != CapturedLValue::Kind::Concatenation ||
+        !isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(destination))
+      return emitError(location)
+             << "a selected clocking output requires a packed output lvalue";
+    auto type = getNormalizedSemanticType(destination);
+    if (failed(type))
+      return failure();
+    auto address = lowerPackedSelectionAddress(
+        destination, expressionTarget->type, *type, /*constantOnly=*/false,
+        /*clipWrite=*/false, /*pad=*/false);
+    if (failed(address))
+      return failure();
+    selection = *address;
   }
   Value edgeSkewClock;
   if (auto rawPath = clockingVariable->getAttrOfType<StringAttr>(
@@ -4740,9 +4753,61 @@ LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
         expressionCaptures[cycleCountExpression] = *count;
       }
     }
-    LogicalResult result = emitCapturedClockingOutputDrive(
-        clockingVariable, *expressionTarget, clock, value, location, cycleDelay,
-        edgeSkewClock, component);
+    // IEEE 1800-2023 14.16, 11.5.1. Express the same select relative
+    // to each leaf. An NBA clips the view to that leaf, preserving the
+    // corresponding RHS bits on both sides of a concatenation boundary.
+    auto drive = [&](auto &self, CapturedLValue &part,
+                     uint64_t offset) -> LogicalResult {
+      if (selection && part.kind == CapturedLValue::Kind::Concatenation) {
+        uint64_t end = offset + *sim::getPackedWidth(part.type);
+        for (auto &child : part.children) {
+          end -= *sim::getPackedWidth(child.type);
+          if (failed(self(self, child, end)))
+            return failure();
+        }
+        return success();
+      }
+      if (selection && part.kind == CapturedLValue::Kind::Reference) {
+        unsigned width = *sim::getPackedWidth(selection->scalarResultType);
+        Value low = selection->dynamicLow;
+        if (selection->constant) {
+          uint64_t start = selection->lowBit;
+          if (start >= offset + *sim::getPackedWidth(part.type) ||
+              start + width <= offset)
+            return success();
+          low = arith::ConstantIntOp::create(
+              builder, location, int64_t(start) - int64_t(offset), 64);
+        } else if (offset) {
+          Type type = low.getType();
+          Value delta = arith::ConstantIntOp::create(
+              builder, location, offset, *sim::getPackedWidth(type));
+          if (isa<sim::LogicType>(type)) {
+            delta = sim::SimLogicFromBitsOp::create(builder, location, type,
+                                                    delta);
+            low = sim::SimLogicBinaryOp::create(
+                builder, location, type, sim::BinaryKind::Sub, low, delta);
+          } else {
+            low = arith::SubIOp::create(builder, location, low, delta);
+          }
+        }
+        MLIRContext *context = builder.getContext();
+        part.type = isFourStatePacked(part.type)
+                        ? Type(sim::LogicType::get(context, width))
+                        : Type(builder.getIntegerType(width));
+        if (isa<sim::DriverType>(part.reference.getType()))
+          part.reference = sim::SimDriverDynExtractOp::create(
+              builder, location, sim::DriverType::get(context, part.type),
+              part.reference, low);
+        else
+          part.reference = sim::SimRefDynExtractOp::create(
+              builder, location, sim::RefType::get(context, part.type),
+              part.reference, low);
+      }
+      return emitCapturedClockingOutputDrive(
+          clockingVariable, part, clock, value, location, cycleDelay,
+          edgeSkewClock, component);
+    };
+    LogicalResult result = drive(drive, *expressionTarget, 0);
     if (cycleCountExpression)
       expressionCaptures.erase(cycleCountExpression);
     return result;
