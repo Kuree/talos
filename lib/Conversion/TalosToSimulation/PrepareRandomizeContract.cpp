@@ -45,6 +45,16 @@ static bool callsThroughVirtualInterface(semantic::SVCallExpressionOp call) {
   return type && isa<semantic::VirtualInterfaceType>(type.getValue());
 }
 
+// A function in a constraint shall have no side effects (IEEE 1800-2023
+// 18.5.11). Foreign code cannot be checked: only `pure` promises it (35.5.2).
+static void emitImpureConstraintImport(semantic::SVCallExpressionOp call,
+                                       semantic::SVSubroutineSymbolOp import) {
+  emitError(getSemanticLocation(call))
+      << "constraint calls non-pure DPI function '"
+      << import.getName().value_or("")
+      << "'; declare the import 'pure' if it has no side effects";
+}
+
 /// Constraint branches are evaluated eagerly while building the candidate
 /// predicate. Keep that legal by admitting only expression nodes that are
 /// intrinsically total and side-effect-free. Admitted constraint functions are
@@ -515,12 +525,15 @@ bool DesignPreparation::freezeScopeRandomizeContract(
     if (function.getIsSystemCall() || !target ||
         target.getSubroutineKind() != semantic::SVSubroutineKind::Function ||
         target.getIsConstructor().value_or(false) ||
-        target.getIsBuiltin().value_or(false) ||
-        (target.getIsDpiImport().value_or(false) &&
-         !target.getIsPure().value_or(false))) {
+        target.getIsBuiltin().value_or(false)) {
       emitError(getSemanticLocation(function))
           << "scope constraints require a SystemVerilog function or a pure DPI "
              "function";
+      return failure();
+    }
+    if (target.getIsDpiImport().value_or(false) &&
+        !target.getIsPure().value_or(false)) {
+      emitImpureConstraintImport(function, target);
       return failure();
     }
     auto operands = getChildren(function);
@@ -4090,12 +4103,15 @@ bool DesignPreparation::freezeRandomizeContract(
     }
     if (target.getSubroutineKind() != semantic::SVSubroutineKind::Function ||
         target.getIsConstructor().value_or(false) ||
-        target.getIsBuiltin().value_or(false) ||
-        (target.getIsDpiImport().value_or(false) &&
-         !target.getIsPure().value_or(false))) {
+        target.getIsBuiltin().value_or(false)) {
       emitError(getSemanticLocation(function))
           << "constraint calls require a SystemVerilog function or a pure DPI "
              "function";
+      return failure();
+    }
+    if (target.getIsDpiImport().value_or(false) &&
+        !target.getIsPure().value_or(false)) {
+      emitImpureConstraintImport(function, target);
       return failure();
     }
 
