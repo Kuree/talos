@@ -207,11 +207,9 @@ bool RandomizeLowering::canEncodeForeachRows() {
 #endif
 }
 
-LogicalResult RandomizeLowering::captureRowValue(Value value, unsigned width,
-                                                 bool isSigned,
-                                                 uint32_t &word) {
-  SmallVectorImpl<Value> &words = activeRowLoop->words;
-  word = static_cast<uint32_t>(words.size());
+static void appendRowWords(OpBuilder &builder, Location location, Value value,
+                           unsigned width, SmallVectorImpl<Value> &words) {
+  auto i64 = builder.getI64Type();
   for (unsigned offset = 0; offset < width; offset += 64) {
     Value part = value;
     if (offset)
@@ -227,6 +225,14 @@ LogicalResult RandomizeLowering::captureRowValue(Value value, unsigned width,
       part = arith::ExtUIOp::create(builder, location, i64, part);
     words.push_back(part);
   }
+}
+
+LogicalResult RandomizeLowering::captureRowValue(Value value, unsigned width,
+                                                 bool isSigned,
+                                                 uint32_t &word) {
+  SmallVectorImpl<Value> &words = activeRowLoop->words;
+  word = static_cast<uint32_t>(words.size());
+  appendRowWords(builder, location, value, width, words);
   instruction(TALOS_RT_RANDOM_PUSH_ROW_V2, width, isSigned, word);
   return success();
 }
@@ -305,52 +311,51 @@ LogicalResult RandomizeLowering::emitSequenceMatch(Operation *value,
   programCaptures.push_back(*rows);
   hasSequenceQueries = true;
 
-  std::optional<RowLoop> outer = std::move(activeRowLoop);
-  activeRowLoop.emplace();
-  activeRowLoop->inBody = true;
-  activeRowLoop->outermostRows = outer ? outer->outermostRows : *rows;
-  auto results = unit.lowerElementLoop(
-      array->value, ValueRange{}, location,
-      [&](Value index, ValueRange) -> FailureOr<SmallVector<Value>> {
-        auto planes = unit.elementPlanes(
-            unit.readElement(array->value, index, location), location);
-        uint32_t word;
-        auto pushElement = [&](Value bits) -> LogicalResult {
-          if (failed(captureRowValue(bits, element->width, signExtend, word)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_CAST_V1, precision, signExtend);
-          return success();
-        };
-        instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, precision, false,
-                    *valueSlot);
-        if (failed(planes) || failed(pushElement(planes->first)))
+  // Emit one row per singular element, even when a fixed dimension is
+  // expanded inside a run-time loop. All rows share one solver predicate.
+  unsigned planeWords = llvm::divideCeil(element->width, 64u);
+  bool hasUnknown = false;
+  auto results = unit.foldSingularValues(
+      array->value, *rows, location,
+      [&](Value queue, Value entry) -> FailureOr<Value> {
+        auto planes = unit.elementPlanes(entry, location);
+        if (failed(planes))
           return failure();
-        instruction(TALOS_RT_RANDOM_BIT_XOR_V1, precision);
-        if (unknown) {
-          instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, precision, false,
-                      *unknownSlot);
-          if (possible)
-            instruction(TALOS_RT_RANDOM_BIT_NOT_V1, precision);
-          instruction(possible ? TALOS_RT_RANDOM_BIT_AND_V1
-                               : TALOS_RT_RANDOM_BIT_OR_V1,
-                      precision);
-        }
-        if (planes->second) {
-          if (failed(pushElement(planes->second)))
-            return failure();
-          instruction(TALOS_RT_RANDOM_BIT_NOT_V1, precision);
-          instruction(TALOS_RT_RANDOM_BIT_AND_V1, precision);
-        }
-        instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, precision);
-        instruction(TALOS_RT_RANDOM_EQ_V1, 1);
-        pushRow(*rows);
-        return SmallVector<Value>{};
+        SmallVector<Value> words;
+        appendRowWords(builder, location, planes->first, element->width, words);
+        hasUnknown = bool(planes->second);
+        if (hasUnknown)
+          appendRowWords(builder, location, planes->second, element->width,
+                         words);
+        for (Value word : words)
+          sim::SimQueuePushBackOp::create(builder, location, queue, word);
+        return queue;
       });
   if (failed(results))
     return failure();
-  programInstructions[begin].width =
-      static_cast<uint32_t>(activeRowLoop->words.size());
-  activeRowLoop = std::move(outer);
+  programInstructions[begin].width = planeWords * (hasUnknown ? 2 : 1);
+  auto pushElement = [&](unsigned word) {
+    instruction(TALOS_RT_RANDOM_PUSH_ROW_V2, element->width, signExtend, word);
+    instruction(TALOS_RT_RANDOM_CAST_V1, precision, signExtend);
+  };
+  instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, precision, false, *valueSlot);
+  pushElement(0);
+  instruction(TALOS_RT_RANDOM_BIT_XOR_V1, precision);
+  if (unknown) {
+    instruction(TALOS_RT_RANDOM_LOAD_VALUE_V1, precision, false, *unknownSlot);
+    if (possible)
+      instruction(TALOS_RT_RANDOM_BIT_NOT_V1, precision);
+    instruction(possible ? TALOS_RT_RANDOM_BIT_AND_V1
+                         : TALOS_RT_RANDOM_BIT_OR_V1,
+                precision);
+  }
+  if (hasUnknown) {
+    pushElement(planeWords);
+    instruction(TALOS_RT_RANDOM_BIT_NOT_V1, precision);
+    instruction(TALOS_RT_RANDOM_BIT_AND_V1, precision);
+  }
+  instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, precision);
+  instruction(TALOS_RT_RANDOM_EQ_V1, 1);
   instruction(TALOS_RT_RANDOM_FOREACH_END_V2, 1, false,
               static_cast<uint32_t>(begin), /*immediate=*/1);
   if (activeRowLoop) {

@@ -2542,14 +2542,14 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
               succeeded(comparisonType) ? sim::getPackedWidth(*comparisonType)
                                         : std::nullopt;
           auto sequenceElement = getStateSequenceElement(item);
-          if (dependsOnCandidate(item) || !elementWidth || !sequenceElement) {
+          if (dependsOnCandidate(item) || !sequenceElement) {
             emitError(getSemanticLocation(item))
                 << "state sequence membership requires an array that this "
                    "randomize call does not change, with integral elements";
             return failure();
           }
           // A direct variable outside of a foreach reads the array itself.
-          if (activeRowLoop || !variable || associative ||
+          if (!elementWidth || activeRowLoop || !variable || associative ||
               variable.getValue().getActiveBits() > 32 ||
               variable.getValue().getZExtValue() >= planned.size() ||
               comparisonWidth !=

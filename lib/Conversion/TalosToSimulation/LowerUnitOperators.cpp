@@ -2664,11 +2664,10 @@ FailureOr<Value> UnitLowering::lowerSequenceMatch(Value value, Value unknown,
     return arith::ConstantOp::create(builder, location, integer,
                                      builder.getIntegerAttr(integer, bits));
   };
-  auto matches = lowerElementLoop(
+  return foldSingularValues(
       collection, constant(APInt(1, 0)), location,
-      [&](Value index, ValueRange carried) -> FailureOr<SmallVector<Value>> {
-        auto planes =
-            elementPlanes(readElement(collection, index, location), location);
+      [&](Value carried, Value element) -> FailureOr<Value> {
+        auto planes = elementPlanes(element, location);
         if (failed(planes))
           return failure();
         auto bits =
@@ -2699,11 +2698,9 @@ FailureOr<Value> UnitLowering::lowerSequenceMatch(Value value, Value unknown,
         Value equal = arith::CmpIOp::create(
             builder, location, arith::CmpIPredicate::eq, different,
             constant(APInt::getZero(type.getWidth())));
-        return SmallVector<Value>{
-            arith::OrIOp::create(builder, location, carried.front(), equal)};
+        return arith::OrIOp::create(builder, location, carried, equal)
+            .getResult();
       });
-  return succeeded(matches) ? FailureOr<Value>(matches->front())
-                            : FailureOr<Value>(failure());
 }
 
 FailureOr<std::pair<Value, Value>>

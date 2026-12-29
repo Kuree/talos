@@ -27,6 +27,19 @@ getStateSequenceElement(Operation *expression) {
                            })
                            .Default(Type{})
                      : Type{};
+  // A set member contributes its singular values (11.4.13), including
+  // when a run-time dimension contains fixed arrays or other containers.
+  while (element) {
+    Type next = TypeSwitch<Type, Type>(element)
+                    .Case<semantic::RangedUnpackedArrayType,
+                          semantic::UnpackedArrayType, semantic::DynArrayType,
+                          semantic::QueueType, semantic::AssocArrayType>(
+                        [](auto array) { return array.getElementType(); })
+                    .Default(Type{});
+    if (!next)
+      break;
+    element = next;
+  }
   auto width = element ? getSemanticPackedWidth(element) : std::nullopt;
   if (!width || *width == 0)
     return std::nullopt;
