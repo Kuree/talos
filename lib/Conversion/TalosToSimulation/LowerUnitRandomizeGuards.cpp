@@ -46,14 +46,10 @@ RandomizeLowering::safeQueueIndexValue(Operation *index, Value queue) {
 }
 
 /// Whether a guard may exclude `expression` from the evaluation of its
-/// constraint (IEEE 1800-2023 18.5.12).
-static bool isBelowGuard(Operation *expression) {
-  for (Operation *parent = expression->getParentOp(); parent;
-       parent = parent->getParentOp()) {
-    if (isa<semantic::SVImplicationConstraintOp,
-            semantic::SVConditionalConstraintOp,
-            semantic::SVConditionalExpressionOp>(parent))
-      return true;
+/// constraint in the call `randomize` (IEEE 1800-2023 18.5.12). The first
+/// operand of a guarded form is the guard, which that form always evaluates.
+static bool isBelowGuard(Operation *expression, Operation *randomize) {
+  auto isGuarded = [](Operation *parent) {
     if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(parent))
       switch (binary.getOperatorKind()) {
       case semantic::SVBinaryOperator::LogicalAnd:
@@ -61,9 +57,17 @@ static bool isBelowGuard(Operation *expression) {
       case semantic::SVBinaryOperator::LogicalImplication:
         return true;
       default:
-        break;
+        return false;
       }
-  }
+    return isa<semantic::SVImplicationConstraintOp,
+               semantic::SVConditionalConstraintOp,
+               semantic::SVConditionalExpressionOp>(parent);
+  };
+  Operation *child = expression;
+  for (Operation *parent = child->getParentOp(); parent && parent != randomize;
+       child = parent, parent = parent->getParentOp())
+    if (isGuarded(parent) && child != getChildren(parent).front())
+      return true;
   return false;
 }
 
@@ -1112,7 +1116,8 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
       // An operand below a guard is read before the guard is known, and one
       // that depends on a random variable for each candidate.
       llvm::SaveAndRestore speculative(unit.readsSpeculatively,
-                                       candidate || isBelowGuard(expression));
+                                       candidate ||
+                                           isBelowGuard(expression, op));
       SmallVector<std::pair<Operation *, Value>> references;
       auto restore = llvm::scope_exit([&] {
         for (auto [actual, reference] : llvm::reverse(references)) {

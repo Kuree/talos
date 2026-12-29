@@ -407,21 +407,16 @@ LogicalResult UnitLowering::lookupUniqueHashKey(Value seen, Value lookupKey,
     Value z = arith::XOrIOp::create(builder, location, differsFromZ, mask);
     lookupKey = arith::OrIOp::create(builder, location, bits, z);
 
-    Value hasSet = sim::SimAssocExistsOp::create(
-        builder, location, builder.getI1Type(), seen, unknown);
-    Block *loadSet = addBlock();
-    Block *createSet = addBlock();
-    Block *setReady = addBlock();
-    setReady->addArgument(valueSetType, location);
-    cf::CondBranchOp::create(builder, location, hasSet, loadSet, ValueRange{},
-                             createSet, ValueRange{});
-    setCurrent(loadSet);
-    Value currentSet = sim::SimAssocReadOp::create(builder, location,
-                                                   valueSetType, seen, unknown);
+    // The table belongs to this method, so that a missing set is no read of a
+    // nonexistent entry of the source (7.8.6). One lookup finds the set or null.
+    Value currentSet =
+        sim::SimAssocReadOp::create(builder, location, valueSetType, seen,
+                                    unknown, /*quiet=*/true);
     Value missing = sim::SimManagedIsNullOp::create(
         builder, location, builder.getI1Type(), currentSet);
-    cf::CondBranchOp::create(builder, location, missing, createSet,
-                             ValueRange{}, setReady, ValueRange{currentSet});
+    Block *createSet = addBlock();
+    Block *setReady = addBlock();
+    cf::CondBranchOp::create(builder, location, missing, createSet, setReady);
     setCurrent(createSet);
     FailureOr<Value> newSet = createAssocArray(valueSetType, location);
     if (failed(newSet))
@@ -434,7 +429,7 @@ LogicalResult UnitLowering::lookupUniqueHashKey(Value seen, Value lookupKey,
     cf::BranchOp::create(builder, location, append,
                          ValueRange{candidate, inputIndex});
     setCurrent(setReady);
-    valueSet = setReady->getArgument(0);
+    valueSet = currentSet;
   }
 
   Value existing = sim::SimAssocExistsOp::create(

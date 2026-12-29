@@ -10,7 +10,8 @@
 // entry issues a warning and returns the default value unless a user-specified
 // default is set. Reading existing keys, allocating writes (++, member write,
 // ref actuals), exists(), delete(), and unique() issue no warning. Nor does a
-// constraint whose guard is false (18.5.12); one without a guard does.
+// constraint whose guard is false (18.5.12); one without a guard does, and so
+// does the guard itself.
 
 module top;
   typedef struct { int x; int y; } xy_t;
@@ -31,6 +32,15 @@ module top;
     constraint c { value == entries[99]; }
   endclass
 
+  class Guard;
+    int entries[int];
+    rand int value;
+    constraint c {
+      if (entries[99] != 0) value == 2;
+      else value == 8;
+    }
+  endclass
+
   bit empty_bits[int];
   int map[int];
   int with_default[int] = '{default: 7};
@@ -46,8 +56,8 @@ module top;
     automatic logic [3:0] arr[4] = '{4'd1, 4'd2, 4'd1, 4'd3};
     automatic logic [3:0] uniq[$];
 
-    // Missing reads without a user default warn, also the last one of a constraint
-    // (4 warnings total).
+    // Missing reads without a user default warn, also the last two, of a
+    // constraint and of a guard (5 warnings total).
     $display("empty %b", empty_bits[3]);
     map[10] = 42;
     map.delete(10);
@@ -70,10 +80,13 @@ module top;
     begin
       automatic Guarded guarded = new;
       automatic Evaluated evaluated = new;
+      automatic Guard guard = new;
       void'(guarded.randomize());
       $display("guarded %0d", guarded.value);
       void'(evaluated.randomize());
       $display("evaluated %0d", evaluated.value);
+      void'(guard.randomize());
+      $display("guard %0d", guard.value);
     end
   end
 endmodule
@@ -84,8 +97,10 @@ endmodule
 // CHECK-NEXT: ok 99 1 8 0 3 7 0 3
 // CHECK-NEXT: guarded 9
 // CHECK-NEXT: evaluated 0
+// CHECK-NEXT: guard 8
 
 // WARN: warning: reading nonexistent associative array entry
+// WARN-NEXT: warning: reading nonexistent associative array entry
 // WARN-NEXT: warning: reading nonexistent associative array entry
 // WARN-NEXT: warning: reading nonexistent associative array entry
 // WARN-NEXT: warning: reading nonexistent associative array entry
