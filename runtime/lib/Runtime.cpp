@@ -373,6 +373,9 @@ void talos_rt_report_signal_diagnostics_unlocked(talos_rt_context *context) {
           context->signalDiagnostics.periodicClocksHighWater),
       static_cast<unsigned long long>(
           context->signalDiagnostics.periodicSlotDrains));
+  if (context->quietReadActors)
+    std::fprintf(stderr, "talos-vpi-read quiet_actors=%llu\n",
+                 static_cast<unsigned long long>(context->quietReadActors));
   if (context->signalDiagnostics.reusedNBACuts)
     std::fprintf(stderr, "talos-nba-cut reused=%llu\n",
                  static_cast<unsigned long long>(

@@ -1886,7 +1886,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
     context->activeProgramOwner = scheduled.programOwner;
     context->activeLogicalProcessParent = scheduled.parent;
     context->activeWaitOrderFailed = resuming && takeWaitFailure(scheduled);
-    if (resuming)
+    // A resume flushes pending reports (16.4.2). With none, the first
+    // enqueue in this time step will initialize the report tables.
+    if (resuming && !context->deferredImmediateReports.empty())
       talos_rt_flush_deferred_reports_at_resume(
           context, context->activeLogicalProcessToken, scheduled.suspendKind,
           [&] { return currentWait(scheduled); });
@@ -4326,14 +4328,14 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
   }
 
   const uint64_t sequence = context->nextSchedulerSequence;
+  const uint64_t epoch = context->schedulerEpoch;
   auto status = talos_rt_v1_scheduler_execute_aot_actor(context, actorSlot);
   if (status != TALOS_RT_OK)
     return status;
 
-  // Ordinary NBAs and nonblocking events need the runtime only at the end
-  // of the step. A blocking store can also advance nextSchedulerSequence
-  // without queueing anything, so check the queues before asking for a drain.
-  if (!context->postponedHooksDisarmed && !context->postponedObserversPending &&
+  const bool scheduled = sequence != context->nextSchedulerSequence;
+  const bool quiet =
+      !context->postponedHooksDisarmed && !context->postponedObserversPending &&
       !(context->preponedSlotHooks &
         (kVPINextTimeSlotHook | kVPISignalSlotHook | kTriggeredSlotHook |
          kPendingStrobeHook | kCoverageSlotHook)) &&
@@ -4343,11 +4345,27 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
       context->nativeScheduleStartedPending.empty() &&
       context->deferredImmediateReports.empty() &&
       !context->programFinishPending &&
-      context->scheduledInertialPathNBAs.empty() &&
-      context->scheduledManagedNBAs.front(TALOS_RT_REGION_NBA) == nullptr &&
-      context->scheduledManagedNBAs.front(TALOS_RT_REGION_RE_NBA) == nullptr &&
       !context->staticNBAAccumulatorsPending &&
       context->processDelayEpoch == context->nativePeriodicDelayEpoch &&
+      context->schedulerStatus == TALOS_RT_OK &&
+      !context->schedulerFinishRequested.load(std::memory_order_relaxed) &&
+      !context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed);
+  // An unchanged blocking store publishes nothing (38.36.1). The sequence
+  // counts queued updates and the epoch counts publications. The checks
+  // above also cover unsequenced wakes, spawns and deferred reports (4.5).
+  if (quiet && !scheduled && epoch == context->schedulerEpoch &&
+      !context->preponedSlotHooks) {
+    if (context->signalDiagnosticsEnabled)
+      ++context->quietReadActors;
+    return TALOS_RT_OK;
+  }
+
+  // Ordinary NBAs and nonblocking events need the runtime only at the end
+  // of the step. A blocking store can also advance nextSchedulerSequence
+  // without queueing anything, so check the queues before asking for a drain.
+  if (quiet && context->scheduledInertialPathNBAs.empty() &&
+      context->scheduledManagedNBAs.front(TALOS_RT_REGION_NBA) == nullptr &&
+      context->scheduledManagedNBAs.front(TALOS_RT_REGION_RE_NBA) == nullptr &&
       periodicCallbacksCovered(context) &&
       !context->nativeScheduleExternalWritePending && !context->forceBitCount &&
       !context->assignBitCount && !context->nativeScheduleDirtyRootsPresent &&
@@ -4359,21 +4377,15 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_execute_read_guarded_actor(
       !context->coverage && !context->powerNBAs &&
       (!context->designReadyCohort || !context->designReadyCohort->valid) &&
       context->scheduledPassSwitchEvents.empty() &&
-      !talos_rt_replaceable_events(context) &&
-      context->schedulerStatus == TALOS_RT_OK &&
-      !context->schedulerFinishRequested.load(std::memory_order_relaxed) &&
-      !context->nativeScheduleDeoptRequested.load(std::memory_order_relaxed))
-      [[likely]] {
-    if (sequence != context->nextSchedulerSequence &&
-        (!context->scheduledNBAs.empty() ||
-         !context->scheduledDesignEvents.empty() ||
-         !context->scheduledDesignNBAs.empty()))
+      !talos_rt_replaceable_events(context)) [[likely]] {
+    if (scheduled && (!context->scheduledNBAs.empty() ||
+                      !context->scheduledDesignEvents.empty() ||
+                      !context->scheduledDesignNBAs.empty()))
       context->postponedSlotHooks |= kVPIWriterSlotHook;
     return TALOS_RT_OK;
   }
 
-  return finishReadGuardedActorSlowUnlocked(
-      context, sequence != context->nextSchedulerSequence);
+  return finishReadGuardedActorSlowUnlocked(context, scheduled);
 }
 
 extern "C" talos_rt_status talos_rt_v1_scheduler_queue_aot_checkpoint(

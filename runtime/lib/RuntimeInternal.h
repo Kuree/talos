@@ -4579,6 +4579,7 @@ struct talos_rt_context {
   // or tier. A delay parks the old event control (IEEE 1800-2023 9.4.1-2).
   uint64_t liveSignalSubscriptions = 0;
   uint64_t periodicQuietEdges = 0;
+  uint64_t quietReadActors = 0;
   // Refusals in a row, and the edges before the next question
   // (talos_rt_v1_periodic_quiet).
   uint32_t quietRefusals = 0;
