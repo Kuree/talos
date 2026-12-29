@@ -434,6 +434,14 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
       owedEvaluations[index] = clauses[index].flags & kComputedClauseOwed;
       clauses[index].flags &= ~kComputedClauseOwed;
     }
+  const bool postponed = task->homeRegion == TALOS_RT_REGION_POSTPONED;
+  // $monitoroff suspends the reports of the $monitor, not of an $fmonitor
+  // (21.3.2); $monitoron wakes the monitor itself.
+  if (postponed && !context->monitorEnabled &&
+      taskID == context->monitorLogicalProcessToken) {
+    waitOn(context, *task, *wait);
+    return context->schedulerStatus;
+  }
   // It runs as itself: in its program and regions (24.7, 4.4.2.6).
   struct ActiveScope {
     talos_rt_context *context;
@@ -490,7 +498,7 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
         return TALOS_RT_INVALID_FRAME;
       occurrence = computedClauseOccurs(
           *descriptor, *wait, primary, clause, value, unknown,
-          (owed & kComputedClauseOwesEvent) != 0, /*postponed=*/false);
+          (owed & kComputedClauseOwesEvent) != 0, /*postponed=*/postponed);
       if (testsConditionWhenRun(context->execution, clause, primary))
         occurrence = computedConditionHolds(value, unknown);
       if (context->computedStaleMarks != staleMarks)
@@ -648,13 +656,15 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
       if (task->signalLatch)
         task->signalLatch->affected = false;
     }
-    // IEEE 1800-2023 4.5, 9.4.3: a condition of a wait statement that writes
-    // nothing (testsConditionWhenRun), and an
-    // observer that may control a process, is evaluated by the waiter when it
-    // runs. Record the evaluation it owes.
+    // IEEE 1800-2023 4.5, 9.4.3, 21.2.3: a condition of a wait statement that
+    // writes nothing (testsConditionWhenRun), an observer that may control a
+    // process, and a subscribed $monitor/$fmonitor (4.4.2.9: evaluated in the
+    // Postponed region) are evaluated by the waiter when it runs. Record the
+    // evaluation it owes.
     auto deferred = [&](uint32_t clauseIndex, uint32_t observer) {
       return deferring &&
-             (testsConditionWhenRun(context->execution, clauses[clauseIndex],
+             (task->homeRegion == TALOS_RT_REGION_POSTPONED ||
+              testsConditionWhenRun(context->execution, clauses[clauseIndex],
                                     observers[observer]) ||
               observerControlsProcesses(context->execution,
                                         observers[observer].code_unit_id));

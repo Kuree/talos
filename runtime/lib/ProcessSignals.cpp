@@ -2214,6 +2214,15 @@ bool talos_rt_register_computed_signal_wait_unlocked(
       context->postponedSlotHooks |= kMonitorSlotHook;
       return true;
     }
+    // IEEE 1800-2023 4.4.2.9, 21.2.3, 21.3.2: a subscribed $monitor or
+    // $fmonitor still compares its touched arguments once, in the Postponed
+    // region, so transient changes undone within a time step do not display
+    // and every tier agrees with the postponed-hook path above.
+    if (process && process->homeRegion == TALOS_RT_REGION_POSTPONED)
+      context->waitersEvaluateObservers = true;
+  } else if (ScheduledDesignTask *task = findDesignTask(context, waiterToken);
+             task && task->homeRegion == TALOS_RT_REGION_POSTPONED) {
+    context->waitersEvaluateObservers = true;
   }
   // A computed waiter is outside the exact generated fanout inventory. It can
   // be installed dynamically after AOT startup selected its guarded fast
