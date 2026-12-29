@@ -4472,10 +4472,16 @@ UnitLowering::getStaticReadWindow(Operation *op) {
       return std::nullopt;
     Value reference = values.lookup(path.getValue());
     auto argument = dyn_cast_or_null<BlockArgument>(reference);
-    auto type = reference ? dyn_cast<sim::RefType>(reference.getType())
-                          : sim::RefType{};
-    if (!argument || argument.getOwner() != &function.getBody().front() ||
-        !type)
+    if (!argument || argument.getOwner() != &function.getBody().front())
+      return std::nullopt;
+    // A hierarchical read, including one through a modport, can share the
+    // load of the net even when the wait covers only part of it (9.2.2.2.1,
+    // 25.5). A clocking input has its own sample (14.13).
+    Type type = reference.getType();
+    if (!isa<sim::RefType>(type) &&
+        !(isa<sim::NetType>(type) &&
+          isa<semantic::SVHierarchicalValueExpressionOp>(op) &&
+          !op->hasAttr(clockingVariableAttrName)))
       return std::nullopt;
     auto width = sim::getProvenanceSpan(type);
     if (width)
@@ -4514,6 +4520,14 @@ UnitLowering::getStaticReadWindow(Operation *op) {
   auto base = getStaticReadWindow(children.front());
   if (!base)
     return std::nullopt;
+  // A net member access also checks the current tag (11.9). Keep the
+  // enclosing union in the wait even if the payload bits do not change.
+  if (member && base->reference &&
+      isa<sim::NetType>(base->reference.getType())) {
+    auto source = queryNormalizedSemanticType(children.front());
+    if (failed(source) || isTaggedUnionType(*source))
+      return std::nullopt;
+  }
   // A dynamic suffix leaves its base as the longest static prefix. The
   // ordinary recursive lowering records that base and the index reads.
   auto selected = getStaticSelectWindow(op);
@@ -4588,7 +4602,7 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
     base = children.front();
   }
   auto named = dyn_cast<semantic::SVNamedValueExpressionOp>(base);
-  if (!named || chain.empty() ||
+  if (!named || named->hasAttr(clockingVariableAttrName) || chain.empty() ||
       coverageInputs.lookup(named.getReferencedPath()).formal)
     return Value{};
   Value net = values.lookup(named.getReferencedPath());
@@ -6618,6 +6632,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   if (!lvalue && !clockedHistoryRead && !sampleAssertionDefaults &&
       !fixedArrayElement &&
       isa<semantic::SVNamedValueExpressionOp>(children.front()) &&
+      !children.front()->hasAttr(clockingVariableAttrName) &&
       llvm::all_of(ArrayRef(children).drop_front(), getConstantSpelling))
     if (auto path =
             children.front()->getAttrOfType<StringAttr>("referenced_path"))

@@ -1722,7 +1722,7 @@ void UnitLowering::recordSensitivity(Value value) {
   if (auto argument = dyn_cast<BlockArgument>(value);
       argument && argument.getOwner() == &function.getBody().front()) {
     sensitivity.insert(value);
-    if (isa<sim::RefType>(value.getType()) && !selectionRecordsReadWindow)
+    if (!selectionRecordsReadWindow)
       sensitivityReadWindows[value].push_back({0, UINT64_MAX});
   }
 }
@@ -9782,9 +9782,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     auto calleePart = calleePartWrites.find(watched);
     bool calleeWritesPart = calleePart != calleePartWrites.end();
     bool written = writes != implicitProcessWrites.end() || calleeWritesPart;
-    // A net here is a member of an interface instance, which no process
-    // writes; a captured net has a view for each part it reads already
-    // (recordNetViewSensitivity).
+    // A hierarchical or virtual interface net can have read windows.
+    // Other net reads already have views (recordNetViewSensitivity).
     Type stored;
     if (auto reference = dyn_cast<sim::RefType>(watched.getType()))
       stored = reference.getElementType();
@@ -9804,6 +9803,14 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     // reads, so processes that each pass their own element by ref do not wake
     // each other when the subroutine writes it.
     auto readSpans = merged(reads->second, *span);
+    // Use one subscription for hierarchical reads of a packed net. Gaps
+    // between disjoint selects can cause extra activations.
+    if (isa<sim::NetType>(watched.getType()) && sim::getPackedWidth(stored) &&
+        !virtualInterfaceReadSensitivity.contains(watched) &&
+        readSpans.size() > 1) {
+      readSpans.front().second = readSpans.back().second;
+      readSpans.resize(1);
+    }
     if (!written && readSpans.size() == 1 && readSpans.front().first == 0 &&
         readSpans.front().second == *span)
       continue;
