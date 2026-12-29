@@ -206,6 +206,17 @@ inline bool isGlobalSampledFunction(::llvm::StringRef name) {
 /// preparation can capture the signal without reopening Slang's AST.
 inline constexpr ::mlir::StringLiteral clockingBlockEventAttrName =
     "clocking_block_event";
+
+/// A global sampled-value call also carries the clock descriptor, but it
+/// denotes a value. Its changes are events in their own right (IEEE
+/// 1800-2023 16.9.4, 9.4.2).
+inline bool denotesClockingEvent(::mlir::Operation *op) {
+  if (!op->hasAttr(clockingBlockEventAttrName))
+    return false;
+  auto call = ::mlir::dyn_cast<semantic::SVCallExpressionOp>(op);
+  return !call || !isGlobalSampledFunction(call.getCalleeName());
+}
+
 inline constexpr ::mlir::StringLiteral clockingEventEdgeAttrName =
     "clocking_event_edge";
 inline constexpr ::mlir::StringLiteral clockingEventHasIffAttrName =

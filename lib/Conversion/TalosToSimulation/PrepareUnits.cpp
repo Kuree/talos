@@ -1269,7 +1269,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
       // an observer for that additional condition; lowering supplies the
       // event-primary evaluator over the selected descriptor.
       if (children.front()->hasAttr("virtual_interface_clocking_block_event") ||
-          children.front()->hasAttr(clockingBlockEventAttrName)) {
+          denotesClockingEvent(children.front())) {
         bool monitoredClockingEvent =
             children.front()->hasAttr(clockingEventMonitorRequiredAttrName) ||
             children.front()->hasAttr(clockingEventListAttrName) ||

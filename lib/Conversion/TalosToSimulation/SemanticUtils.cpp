@@ -1219,7 +1219,7 @@ bool isConstCast(Operation *expression) {
 }
 
 bool isAddressableExpression(Operation *operation) {
-  if (operation->hasAttr(clockingBlockEventAttrName))
+  if (denotesClockingEvent(operation))
     return operation->hasAttr(clockingEventPathAttrName);
   // A clocking variable reads the value its clocking block sampled, not
   // storage (IEEE 1800-2023 14.13).

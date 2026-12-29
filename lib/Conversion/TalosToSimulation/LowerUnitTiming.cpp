@@ -1026,7 +1026,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     bool virtualClockingBlockEvent =
         children.front()->hasAttr("virtual_interface_clocking_block_event");
     bool staticClockingBlockEvent =
-        children.front()->hasAttr(clockingBlockEventAttrName);
+        denotesClockingEvent(children.front());
     bool clockingBlockEvent =
         virtualClockingBlockEvent || staticClockingBlockEvent;
     // IEEE 1800-2023 14.14, 16.5.2: $global_clock names the event expression
@@ -1601,7 +1601,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     Operation *watched = getChildren(event).front();
     bool virtualBlock =
         watched->hasAttr("virtual_interface_clocking_block_event");
-    if (!virtualBlock && !watched->hasAttr(clockingBlockEventAttrName))
+    if (!virtualBlock && !denotesClockingEvent(watched))
       continue;
     if (event.getHasIff())
       return emitError(getSemanticLocation(event))
@@ -1768,7 +1768,7 @@ FailureOr<bool> UnitLowering::classifyEventList(
     }
     if (eventChildren.front()->hasAttr(
             "virtual_interface_clocking_block_event") ||
-        eventChildren.front()->hasAttr(clockingBlockEventAttrName)) {
+        denotesClockingEvent(eventChildren.front())) {
       computed = true;
       events.push_back(event);
       continue;

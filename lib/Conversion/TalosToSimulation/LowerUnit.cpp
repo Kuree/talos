@@ -5387,10 +5387,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
     }
     return lowerLiteral(op);
   }
-  auto globalSampledCall = dyn_cast<semantic::SVCallExpressionOp>(op);
-  if (op->hasAttr(clockingBlockEventAttrName) &&
-      (!globalSampledCall ||
-       !isGlobalSampledFunction(globalSampledCall.getCalleeName()))) {
+  if (denotesClockingEvent(op)) {
     auto path = op->getAttrOfType<StringAttr>(clockingEventPathAttrName);
     if (!path) {
       emitError(getSemanticLocation(op))
