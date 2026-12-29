@@ -833,7 +833,10 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
     const Property &property =
         distTarget.property ? planned[*distTarget.property] : selection;
     distTarget.width = property.width;
-    distTarget.isSigned = property.isSigned;
+    // Distribution intervals and their sampling ordinals use the common
+    // comparison type (18.5.3, 11.8.2). An unsigned item makes a signed
+    // variable's bit patterns compare in unsigned order, even on widening.
+    distTarget.isSigned = UnitLowering::isSignedNode(nested.front());
     FailureOr<unsigned> comparisonWidth = expressionWidth(nested.front());
     if (auto type = queryNormalizedSemanticType(nested.front());
         succeeded(type) && isa<FloatType>(*type)) {
@@ -852,10 +855,10 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
       return failure();
     }
     if (failed(comparisonWidth) || *comparisonWidth < property.width ||
-        UnitLowering::isSignedNode(nested.front()) != property.isSigned) {
+        (distTarget.isSigned && !property.isSigned)) {
       emitError(getSemanticLocation(expression))
-          << "dist requires a widening conversion that preserves the "
-             "signedness of its expression";
+          << "dist requires a non-narrowing conversion to an unsigned "
+             "type or a signed widening";
       return failure();
     }
 
@@ -1060,7 +1063,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         return false;
       if (!parsed->unknown.isZero())
         return true; // The constant path diagnoses unknown bits below.
-      if (property.isSigned)
+      if (distTarget.isSigned)
         return parsed->value.sge(APInt::getSignedMinValue(property.width)
                                      .sext(*comparisonWidth)) &&
                parsed->value.sle(APInt::getSignedMaxValue(property.width)
@@ -1084,8 +1087,8 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
       if (failed(left) || failed(right) || !left->unknown.isZero() ||
           !right->unknown.isZero())
         return false;
-      return property.isSigned ? left->value.sgt(right->value)
-                               : left->value.ugt(right->value);
+      return distTarget.isSigned ? left->value.sgt(right->value)
+                                 : left->value.ugt(right->value);
     });
     if (rawItems.empty() && !defaultWeight) {
       emptyDistributions.insert(expression);
@@ -1120,12 +1123,12 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
             builder, location, orderedType,
             builder.getIntegerAttr(orderedType, bits));
       };
-      APInt minimum = property.isSigned
+      APInt minimum = distTarget.isSigned
                           ? APInt::getSignedMinValue(property.width)
                                 .sext(orderedType.getWidth())
                           : APInt(orderedType.getWidth(), 0);
       APInt maximum =
-          property.isSigned
+          distTarget.isSigned
               ? APInt::getSignedMaxValue(property.width)
                     .sext(orderedType.getWidth())
               : APInt::getLowBitsSet(orderedType.getWidth(), property.width);
@@ -1154,7 +1157,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
                          UnitLowering::isSignedNode(endpoint),
                          getSemanticLocation(endpoint), false);
         return succeeded(contextual)
-                   ? unit.convert(*contextual, orderedType, property.isSigned,
+                   ? unit.convert(*contextual, orderedType, distTarget.isSigned,
                                   getSemanticLocation(endpoint), false)
                    : FailureOr<Value>(failure());
       };
@@ -1185,7 +1188,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
           // lrm-2023.txt:34794–34809).
           DistIntervalExpression interval{endpoints.front(), endpoints.back(),
                                           *comparisonWidth, property.width,
-                                          property.isSigned};
+                                          distTarget.isSigned};
           uint32_t lowerCapture = capture(constant64(0));
           uint32_t upperCapture = capture(constant64(0));
           expressionBounds[lowerCapture] = {interval, /*upper=*/false};
@@ -1317,7 +1320,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
             return failure();
           instruction(TALOS_RT_RANDOM_CAST_V1, property.width);
           instruction(TALOS_RT_RANDOM_CAST_V1, 64);
-          if (property.isSigned) {
+          if (distTarget.isSigned) {
             instruction(TALOS_RT_RANDOM_PUSH_LITERAL_V1, 64, false, 0,
                         uint64_t{1} << (property.width - 1));
             instruction(TALOS_RT_RANDOM_BIT_XOR_V1, 64);
@@ -1422,7 +1425,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         return failure();
       }
       APInt bits = parsed->value;
-      if (property.isSigned) {
+      if (distTarget.isSigned) {
         APInt minimum =
             APInt::getSignedMinValue(property.width).sext(*comparisonWidth);
         APInt maximum =
@@ -1441,7 +1444,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         }
       }
       uint64_t propertyBits = bits.trunc(property.width).getZExtValue();
-      if (property.isSigned)
+      if (distTarget.isSigned)
         propertyBits ^= uint64_t{1} << (property.width - 1);
       return propertyBits;
     };
@@ -1572,7 +1575,7 @@ LogicalResult RandomizeLowering::emitProgramNode(Operation *expression) {
         for (uint64_t index = 0; index != semanticCardinality; ++index) {
           uint64_t candidate =
               materializeConstantPropertyDomainIndex(property, index);
-          if (property.isSigned)
+          if (distTarget.isSigned)
             candidate ^= uint64_t{1} << (property.width - 1);
           bool matches = range.cardinality == 0 ||
                          (candidate >= range.lower &&
