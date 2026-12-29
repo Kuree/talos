@@ -1749,7 +1749,7 @@ LogicalResult NativePipelineAnalysis::planActors() {
 LogicalResult NativePipelineAnalysis::planSchedule() {
   if (bytecodeOnly)
     return success();
-  bool replanning = false;
+  bool checkDirectWork = false;
   SmallVector<sim::SimFuncOp> directCandidates;
   SymbolTableCollection planningSymbols;
   // capability.  The specialization analysis has already proved each root's
@@ -2623,7 +2623,6 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
           }
         });
       }
-      replanning |= rejected;
       runtimeLocal |= rejected;
       if (runtimeLocal && evalBody && !rejected && !observedEnd &&
           !aotEligibility.getRuntimeCheckpointActors().contains(actor) &&
@@ -2665,6 +2664,9 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         }
       }
       if (runtimeLocal) {
+        // With no periodic clock, a coordinator that can only dispatch
+        // checkpoints sends every activation straight back to the runtime.
+        checkDirectWork |= rejected || periodicClocks.empty();
         if (evalBody)
           ::talos::schedule::set<::talos::schedule::Field::EvalCheckpointOnly>(
               function, UnitAttr::get(module.getContext()));
@@ -3403,11 +3405,11 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
   // The packed NBA lowering below emits references to generated schedule
   // globals. Decide a partial Auto fallback before that irreversible rewrite.
   // A checkpoint still needs dispatch, but supplies no direct work.
-  // After a closure rejection, count only surviving activation entries.
+  // Count only surviving activation entries.
   // Handoffs depend on their entry and an ordered NBA can move even an
   // admitted body back to the runtime (IEEE 1800-2023 4.6).
   bool noDirectWork =
-      replanning && llvm::none_of(directCandidates, [](auto fn) {
+      checkDirectWork && llvm::none_of(directCandidates, [](auto fn) {
         return !schedule::has<evalRuntimeNBARequiredAttr>(fn);
       });
   if (nativeScheduler == schedule::NativeSchedulerMode::Auto &&

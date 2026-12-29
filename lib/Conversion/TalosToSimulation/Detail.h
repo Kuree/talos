@@ -820,6 +820,12 @@ std::optional<unsigned> getConstantElement(::mlir::Operation *op,
 /// from: one step of a longest static prefix (IEEE 1800-2023 11.5.3).
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(::mlir::Operation *op);
+/// The receiver of a built-in array method that changes it in place, or null
+/// (IEEE 1800-2023 7.5.3, 7.9.2, 7.10.2, 7.12.2).
+::mlir::Operation *getMutatedReceiver(::mlir::Operation *operation);
+/// Whether a method that changes its receiver returns an element of it
+/// (IEEE 1800-2023 7.10.2.4, 7.10.2.5).
+bool returnsElement(semantic::SVCallExpressionOp method);
 
 /// Freeze the elaborated value and normalized type of a constant symbol.
 /// The symbol must carry semantic_type and constant_value attributes.

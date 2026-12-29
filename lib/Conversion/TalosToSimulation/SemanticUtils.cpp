@@ -946,6 +946,25 @@ getConstantPackedSelectionLow(Operation *op, Type sourceType, Type resultType) {
   return low.getZExtValue();
 }
 
+Operation *getMutatedReceiver(Operation *operation) {
+  auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
+  if (!call || !call.getIsBuiltinMethod() ||
+      !llvm::is_contained({"delete", "insert", "pop_back", "pop_front",
+                           "push_back", "push_front", "reverse", "rsort",
+                           "shuffle", "sort"},
+                          call.getCalleeName()))
+    return nullptr;
+  SmallVector<Operation *> children = getChildren(call);
+  if (children.empty())
+    return nullptr;
+  return call.getHasIteratorExpression() ? children.back()
+                                         : children.front();
+}
+
+bool returnsElement(semantic::SVCallExpressionOp method) {
+  return method.getCalleeName().starts_with("pop_");
+}
+
 std::optional<std::pair<uint64_t, uint64_t>>
 getStaticSelectWindow(Operation *op) {
   bool member = isa<semantic::SVMemberAccessExpressionOp>(op);

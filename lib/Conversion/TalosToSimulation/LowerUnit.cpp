@@ -5233,8 +5233,9 @@ static bool isSelectedFrom(Operation *op) {
 }
 
 /// Whether `op` is a handle that only selects the object whose member an
-/// assignment writes.
-static bool selectsAssignedObject(Operation *op) {
+/// assignment writes or, with `methods`, a built-in array method changes. What
+/// a pop returns depends on the object.
+static bool selectsAssignedObject(Operation *op, bool methods) {
   auto hasType = [](Operation *expression, auto kind) {
     std::optional<Type> type = queryNormalizedSemanticType(expression);
     return type && isa<decltype(kind)>(*type);
@@ -5245,6 +5246,10 @@ static bool selectsAssignedObject(Operation *op) {
   for (; isSelectedFrom(op); op = op->getParentOp())
     if (hasType(op, sim::VirtualInterfaceType{}))
       return false;
+  auto method =
+      dyn_cast_or_null<semantic::SVCallExpressionOp>(op->getParentOp());
+  if (methods && method && getMutatedReceiver(method) == op)
+    return !returnsElement(method);
   while (
       isa_and_nonnull<semantic::SVConcatenationExpressionOp>(op->getParentOp()))
     op = op->getParentOp();
@@ -5268,14 +5273,14 @@ Value UnitLowering::getContextStorage(uint64_t id, Type type) {
 FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   // IEEE 1800-2023 9.2.2.2.1, 9.4.2.2: neither always_comb nor @* waits for a
   // handle that only selects the object that an assignment writes, but both do
-  // for an index in the target.
+  // for an index in the target. @* leaves out only targets of assignments.
   bool selecting = selectingAssignedObject;
   if (selecting)
     selecting = isSelectedFrom(op) &&
                 !isa_and_nonnull<sim::VirtualInterfaceType>(
                     queryNormalizedSemanticType(op).value_or(Type{}));
   else if (!sensitivityExcluded && observesImplicitSensitivity())
-    selecting = selectsAssignedObject(op);
+    selecting = selectsAssignedObject(op, /*methods=*/!observesImplicitEvent());
   llvm::SaveAndRestore excluded(
       sensitivityExcluded,
       selecting || (sensitivityExcluded && !selectingAssignedObject));

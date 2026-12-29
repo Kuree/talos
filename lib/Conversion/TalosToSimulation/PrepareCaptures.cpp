@@ -224,23 +224,6 @@ static bool isWriteOnlyReferenceUse(
   return false;
 }
 
-/// The receiver of a built-in array method that changes it in place, or null
-/// (IEEE 1800-2023 7.5.3, 7.9.2, 7.10.2, 7.12.2).
-static Operation *getMutatedReceiver(Operation *operation) {
-  auto call = dyn_cast<semantic::SVCallExpressionOp>(operation);
-  if (!call || !call.getIsBuiltinMethod() ||
-      !llvm::is_contained({"delete", "insert", "pop_back", "pop_front",
-                           "push_back", "push_front", "reverse", "rsort",
-                           "shuffle", "sort"},
-                          call.getCalleeName()))
-    return nullptr;
-  SmallVector<Operation *> children = getChildren(call);
-  if (children.empty())
-    return nullptr;
-  return call.getHasIteratorExpression() ? children.back()
-                                         : children.front();
-}
-
 static bool isWrittenReferenceUse(Operation *reference) {
   if (isa<semantic::SVVariableDeclStatementOp>(reference))
     return !getChildren(reference).empty();
@@ -491,6 +474,23 @@ static bool selectsThroughHandle(Operation *reference) {
       return true;
   }
   return false;
+}
+
+/// Whether `reference` only selects the object that holds the array that a
+/// built-in method changes, as p in p[0].q.delete(). What a pop returns depends
+/// on the object. A virtual interface that selects the handle is a separate
+/// read, outside the receiver's storage (IEEE 1800-2023 9.2.2.2.1, 25.9).
+static bool selectsChangedObject(Operation *reference) {
+  Operation *target = reference;
+  while (isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                         semantic::SVElementSelectExpressionOp>(
+             target->getParentOp()) &&
+         getChildren(target->getParentOp()).front() == target)
+    target = target->getParentOp();
+  Operation *method = target->getParentOp();
+  return method && getMutatedReceiver(method) == target &&
+         !returnsElement(cast<semantic::SVCallExpressionOp>(method)) &&
+         selectsThroughHandle(reference) && isStorageBaseUse(target, reference);
 }
 
 static bool copiesOut(Operation *formal) {
@@ -1375,7 +1375,10 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         }
         if (!isa<semantic::SVVariableDeclStatementOp>(nested) &&
             !isWriteOnly(nested)) {
-          recordRead(nested, path);
+          if (selectsChangedObject(nested))
+            recordPathRead(nested, path, /*selectsTarget=*/true);
+          else
+            recordRead(nested, path);
           if (isContainerReadUse(nested)) {
             result.containerReadDescriptors[unit.source].insert(path);
             if (auto uses = forkedUses.find(unit.source);
@@ -2031,7 +2034,7 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
               *key);
       }
       if (!isWriteOnly(access))
-        recordMemberRead(*key);
+        recordMemberRead(*key, selectsChangedObject(access));
       else if (selectsThroughHandle(access))
         recordMemberRead(*key, /*selectsTarget=*/true);
     });
