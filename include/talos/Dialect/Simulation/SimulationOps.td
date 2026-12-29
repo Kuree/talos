@@ -2785,10 +2785,13 @@ def SimRandomFunctionStageOp : SimOp<"random.function_stage", [
     Executes one priority stage of a version-2 exact compiled plan. The caller
     evaluates newly ready pure functions in ordinary Simulation IR, replaces
     their return-value captures, and resumes with the returned assignment,
-    remaining mask and RNG. Fields and RNG are published only after success
-    and complete are both true. A zero remaining mask can still precede a
-    final function-result check. Values use the same flat-word runtime ABI as
-    random.solve_wide, including arbitrary-width selected argument paths.
+    remaining mask and RNG. Fields are published only after success and
+    complete are both true; RNG draws consumed by earlier stages are published
+    on completion or on a later stage failure so consecutive calls remain
+    independent (IEEE 1800-2023 18.5.11, 18.14). A zero remaining mask can
+    still precede a final function-result check. Values use the same flat-word
+    runtime ABI as random.solve_wide, including arbitrary-width selected
+    argument paths.
   }];
   let arguments = (ins SimContextType:$execution_context, AnySignlessInteger:$start,
                        AnySignlessInteger:$mutable_mask,

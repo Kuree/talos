@@ -2410,8 +2410,15 @@ public:
         if (hardStages[index] == stage)
           require(hard[index]);
       auto status = check();
-      if (status != SamplerResult::Satisfiable)
+      if (status != SamplerResult::Satisfiable) {
+        // Earlier priority stages already consumed draws to choose their
+        // variables (IEEE 1800-2023 18.5.11). Advance the RNG past those draws
+        // on unsatisfiability so the next randomize() call is independent and
+        // cannot replay rejected draws, while still leaving assignments untouched.
+        if (status == SamplerResult::Unsatisfiable && !work.exhausted())
+          state = nextState;
         return status;
+      }
       for (size_t priority = soft.size(); priority-- != 0;) {
         if (soft[priority] == missing || softStages[priority] != stage)
           continue;

@@ -35,8 +35,9 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
     unit.setCurrent(nativeDispatch);
     // Match the ordinary function-priority entry's aggregate draw. Checkers
     // and real programs consume no initial draw; real coordinates must also
-    // start at valid ranks rather than arbitrary bit patterns. All subsequent
-    // stage RNG is tentative until the complete solve succeeds.
+    // start at valid ranks rather than arbitrary bit patterns. Earlier stages'
+    // RNG draws are committed on completion or on a later stage failure so
+    // consecutive calls remain independent (IEEE 1800-2023 18.5.11, 18.14).
     if (hasRealProgram) {
       cf::BranchOp::create(
           builder, location, nativeCaptureEntry,
@@ -66,8 +67,12 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
         getSamplerProgram());
     Block *accepted = unit.addBlock();
     Block *complete = unit.addBlock();
+    Block *stageFailed = unit.addBlock();
     cf::CondBranchOp::create(builder, location, stage.getSuccess(), accepted,
-                             ValueRange{}, failedBlock, ValueRange{});
+                             ValueRange{}, stageFailed, ValueRange{});
+    unit.setCurrent(stageFailed);
+    storeRandomState(stage.getNextRngState());
+    cf::BranchOp::create(builder, location, failedBlock, ValueRange{});
     unit.setCurrent(accepted);
     cf::CondBranchOp::create(builder, location, stage.getComplete(), complete,
                              ValueRange{}, nativeCaptureEntry,

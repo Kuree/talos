@@ -6843,14 +6843,16 @@ talos_rt_status talos_rt_v1_random_solve_wide_modes_state(
     uint64_t *out_assignment_words, uint32_t *out_success,
     uint64_t *out_rng_state);
 // Yield one function-priority stage of an exact version-2 compiled plan.
-// Returned assignments and RNG are tentative: the caller evaluates newly
-// ready pure functions, refreshes their captures, and resumes with the returned
-// remaining mask. Publish fields and RNG only after success AND complete.
-// A zero remaining mask can still require a final function-result check.
-// Partial mutable semantic domains are supported for selected argument bits.
-// On a valid unsuccessful request assignment/remaining/complete are zero and
-// RNG is unchanged. Invalid metadata does not publish an assignment; as with
-// other pointer/count APIs, outputs must not alias inputs or each other.
+// Returned assignments are tentative until every stage succeeds: the caller
+// evaluates newly ready pure functions, refreshes their captures, and resumes
+// with the returned remaining mask and RNG state. Publish fields only after
+// success AND complete; publish the returned RNG state on completion or on a
+// later stage failure so earlier stages' draws are not replayed (18.5.11,
+// 18.14). A zero remaining mask can still require a final function-result
+// check. Partial mutable semantic domains are supported for selected argument
+// bits. On a valid unsuccessful request assignment/remaining/complete are zero
+// and RNG is unchanged. Invalid metadata does not publish an assignment; as
+// with other pointer/count APIs, outputs must not alias inputs or each other.
 talos_rt_status talos_rt_v1_random_function_stage(
     talos_rt_context *context, const uint8_t *program, uint64_t program_size,
     const uint64_t *start_words, const uint64_t *mutable_mask_words,

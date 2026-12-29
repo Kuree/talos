@@ -1366,11 +1366,113 @@ TEST_F(RandSolveWideTest, YieldedFunctionStagesMatchWholeCallFailureSemantics) {
       EXPECT_EQ(state.state, afterArgument.state);
       EXPECT_EQ(stage.remainingMask, lower);
       EXPECT_FALSE(stage.complete);
-      EXPECT_EQ(expectedState, original.state);
+      EXPECT_EQ(expectedState, afterArgument.state);
     }
   }
   EXPECT_TRUE(sawSuccess);
   EXPECT_TRUE(sawFailure);
+}
+
+TEST_F(RandSolveWideTest, FunctionPriorityFailureAdvancesPastRejectionDraws) {
+  // IEEE 1800-2023 18.5.11, 18.14: stage 0 has non-power-of-two cardinality
+  // (a < 129), so rejection sampling may consume multiple draws. A later stage
+  // failure (b == f(a); b < 64) must retain those draws so consecutive calls
+  // remain independent and match between whole-call and staged execution.
+  const uint32_t flags = TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM |
+                         TALOS_RT_RANDOM_PROGRAM_HAS_SOLVE_BEFORE |
+                         TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_PRIORITY;
+  const std::vector<uint64_t> maskA{0xff}, maskB{0xff00}, maskAll{0xffff},
+      zero{0};
+  auto inlined = program(16, 0,
+                         {{TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8, 0, 0},
+                          {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 8, 0, 0, 0, {129}},
+                          {TALOS_RT_RANDOM_LT_V1, 1},
+                          {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 0},
+                          {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8, 0, 8},
+                          {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8, 0, 0},
+                          {TALOS_RT_RANDOM_EQ_V1, 1},
+                          {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 1},
+                          {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8, 0, 8},
+                          {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 8, 0, 0, 1, {64}},
+                          {TALOS_RT_RANDOM_LT_V1, 1},
+                          {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 2}},
+                         flags, {}, {{maskA, maskB, 1, true}}, {},
+                         {{3, maskA, zero}, {7, maskAll, maskA}, {11, maskB, zero}});
+  auto opaque = program(16, 1,
+                        {{TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8, 0, 0},
+                         {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 8, 0, 0, 0, {129}},
+                         {TALOS_RT_RANDOM_LT_V1, 1},
+                         {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 0},
+                         {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8, 0, 8},
+                         {TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 8, 0, 0},
+                         {TALOS_RT_RANDOM_EQ_V1, 1},
+                         {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 1},
+                         {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 8, 0, 8},
+                         {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 8, 0, 0, 1, {64}},
+                         {TALOS_RT_RANDOM_LT_V1, 1},
+                         {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 2}},
+                        flags, {}, {{maskA, maskB, 1, true}}, {},
+                        {{3, maskA, zero}, {7, maskAll, maskA}, {11, maskB, zero}});
+  for (bool stepInitial : {true, false}) {
+    talos_rt_random_state_v1 inlinedRng, stagedRng;
+    talos_rt_v1_random_state_seed(&inlinedRng, 7, 17);
+    stagedRng = inlinedRng;
+    unsigned succeeded = 0, prevFailed = 0, failAfterFail = 0, totalFailed = 0;
+    for (unsigned call = 0; call != 1024; ++call) {
+      if (stepInitial) {
+        (void)talos_rt_v1_random_state_next64(&inlinedRng);
+        (void)talos_rt_v1_random_state_next64(&stagedRng);
+      }
+      uint64_t start = 0, mask = 0xffff, assignment = 0, nextInlined = 0;
+      uint32_t okInlined = 0;
+      ASSERT_EQ(talos_rt_v1_random_solve_wide_modes_state(
+                    context, inlined.data(), inlined.size(), &start, &mask, 1,
+                    0, 1, inlinedRng.state, inlinedRng.increment, nullptr, 0,
+                    nullptr, 0, &assignment, &okInlined, &nextInlined),
+                TALOS_RT_OK);
+      inlinedRng.state = nextInlined;
+
+      uint64_t capture = 0, stage0Assign = 0, stage0Rem = 0, stage0Next = 0;
+      uint32_t captureWidth = 8, stage0Ok = 0, stage0Done = 0;
+      ASSERT_EQ(talos_rt_v1_random_function_stage(
+                    context, opaque.data(), opaque.size(), &start, &mask, 1, 0,
+                    1, stagedRng.state, stagedRng.increment, &capture, 1,
+                    &captureWidth, 1, &stage0Assign, &stage0Ok, &stage0Next,
+                    &stage0Rem, &stage0Done),
+                TALOS_RT_OK);
+      ASSERT_EQ(stage0Ok, 1u);
+      ASSERT_EQ(stage0Done, 0u);
+      capture = stage0Assign & 0xff;
+      uint64_t stage1Assign = 0, stage1Rem = 0, stage1Next = 0;
+      uint32_t stage1Ok = 0, stage1Done = 0;
+      ASSERT_EQ(talos_rt_v1_random_function_stage(
+                    context, opaque.data(), opaque.size(), &stage0Assign,
+                    &stage0Rem, 1, 0, 1, stage0Next, stagedRng.increment,
+                    &capture, 1, &captureWidth, 1, &stage1Assign, &stage1Ok,
+                    &stage1Next, &stage1Rem, &stage1Done),
+                TALOS_RT_OK);
+      stagedRng.state = stage1Next;
+
+      ASSERT_EQ(stage1Ok, okInlined);
+      ASSERT_EQ(stagedRng.state, inlinedRng.state);
+      if (okInlined) {
+        ASSERT_EQ(stage1Done, 1u);
+        EXPECT_EQ(stage1Assign, assignment);
+        EXPECT_LT(assignment & 0xff, 64u);
+        ++succeeded;
+      } else {
+        ASSERT_EQ(stage1Done, 0u);
+        if (prevFailed)
+          ++failAfterFail;
+        ++totalFailed;
+      }
+      prevFailed = !okInlined;
+    }
+    // Exact rate is 64/129 (508.0 / 1024); replay bug yielded ~338 or 0.
+    EXPECT_GT(succeeded, 450u);
+    EXPECT_LT(succeeded, 570u);
+    EXPECT_LT(failAfterFail * 100u, totalFailed * 60u);
+  }
 }
 
 TEST_F(RandSolveWideTest, YieldedFunctionOnlyConstraintNeedsFinalEmptyStage) {
@@ -1605,10 +1707,13 @@ TEST_F(RandSolveWideTest, FunctionArgumentStagesPreserveWideFailureSemantics) {
                   assignment, &success, &state.state),
               TALOS_RT_OK);
     EXPECT_EQ(assignment[0] | assignment[1] | assignment[2], 0u);
-    if (success)
+    if (success) {
       ++accepted;
-    else
-      EXPECT_EQ(state.state, original);
+    } else {
+      talos_rt_random_state_v1 expected{original, state.increment};
+      (void)talos_rt_v1_random_state_next64(&expected);
+      EXPECT_EQ(state.state, expected.state);
+    }
   }
   EXPECT_GT(accepted, 40u);
   EXPECT_LT(accepted, 88u);

@@ -41,8 +41,11 @@ struct CyclicSampleRequest {
 /// Yield after the first function-priority stage. The caller evaluates the
 /// newly ready pure functions against the tentative assignment, updates their
 /// state captures, and resumes with this remaining mutable mask. Publication
-/// of fields and RNG remains the caller's responsibility until every stage
-/// succeeds. An unsuccessful request changes neither this result nor RNG.
+/// of fields remains the caller's responsibility until every stage succeeds;
+/// RNG draws consumed by earlier stages are committed on completion or on a
+/// later stage failure so consecutive calls remain independent (18.5.11, 18.14).
+/// An unsuccessful request leaves this result and the current stage's RNG
+/// unchanged.
 struct FunctionStageSampleRequest {
   std::vector<uint64_t> remainingMask;
   // A zero remaining mask can still precede a final function-result check.
@@ -51,7 +54,8 @@ struct FunctionStageSampleRequest {
 
 /// Sample the compiler-generated plan after binding state and frozen inputs.
 /// Exact arbitrary-precision counts support uniform and weighted projections.
-/// Failure commits neither assignments nor object-local RNG state.
+/// Failure commits no assignments; function-priority failure retains RNG draws
+/// already consumed by completed earlier stages (18.5.11, 18.14).
 /// A caller that validated this same bundle and capture-width inventory may
 /// pass its borrowed view; it remains valid only for this call.
 SamplerResult sampleRandomPlan(

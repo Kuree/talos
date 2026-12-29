@@ -1688,10 +1688,15 @@ TEST_F(RandSolveTest, FunctionPriorityPreservesSimplifiedSourceReferences) {
                   &state.state),
               TALOS_RT_OK);
     EXPECT_EQ(assignment, 0u);
-    if (success)
+    if (success) {
       ++accepted;
-    else
-      EXPECT_EQ(state.state, original);
+    } else {
+      // Stage 0 drew y=1 before stage 1 failed; keep that draw consumed so
+      // consecutive calls remain independent (IEEE 1800-2023 18.5.11, 18.14).
+      talos_rt_random_state_v1 expected{original, state.increment};
+      (void)talos_rt_v1_random_state_next64(&expected);
+      EXPECT_EQ(state.state, expected.state);
+    }
   }
   // y == 0 && x == x belongs to the lower stage by its source references,
   // even though Boolean simplification removes its dependence on x.
@@ -1722,10 +1727,15 @@ TEST_F(RandSolveTest,
                   &state.state),
               TALOS_RT_OK);
     EXPECT_EQ(assignment, 0u);
-    if (success)
+    if (success) {
       ++accepted;
-    else
-      EXPECT_EQ(state.state, original);
+    } else {
+      // Stage 0 drew y=1 before stage 1 failed; keep that draw consumed so
+      // consecutive calls remain independent (IEEE 1800-2023 18.5.11, 18.14).
+      talos_rt_random_state_v1 expected{original, state.increment};
+      (void)talos_rt_v1_random_state_next64(&expected);
+      EXPECT_EQ(state.state, expected.state);
+    }
   }
   EXPECT_GT(accepted, 96u);
   EXPECT_LT(accepted, 160u);
@@ -1812,10 +1822,15 @@ TEST_F(RandSolveTest, FunctionPriorityCanFailAfterAnIndependentHigherSolve) {
                   &state.state),
               TALOS_RT_OK);
     EXPECT_EQ(assignment, 0u);
-    if (success)
+    if (success) {
       ++accepted;
-    else
-      EXPECT_EQ(state.state, original);
+    } else {
+      // Stage 0 drew y=1 before stage 1 failed; keep that draw consumed so
+      // consecutive calls remain independent (IEEE 1800-2023 18.5.11, 18.14).
+      talos_rt_random_state_v1 expected{original, state.increment};
+      (void)talos_rt_v1_random_state_next64(&expected);
+      EXPECT_EQ(state.state, expected.state);
+    }
   }
   // Explicit ordering would always choose y=0 using the complete relation.
   // Function priority solves y independently and fails when it chooses y=1.
