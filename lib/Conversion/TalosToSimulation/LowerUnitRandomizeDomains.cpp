@@ -1726,12 +1726,6 @@ LogicalResult RandomizeLowering::planOrdering() {
            "histories";
     return failure();
   }
-  if (hasFunctionPriority && !aliasEqualities.empty()) {
-    emitError(location)
-        << "constraint function priorities over aliased rand objects require "
-           "identity-aware priority stages";
-    return failure();
-  }
   if (hasRuntimeForeachConstraint && canEncodeForeachRows())
     hasRuntimeForeachConstraint = false;
   if (hasRuntimeForeachConstraint && hasSolveBefore) {

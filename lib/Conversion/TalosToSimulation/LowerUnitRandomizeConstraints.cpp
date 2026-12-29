@@ -1227,6 +1227,87 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
       return failure();
     emittedHard = true;
   }
+  // A random argument is solved first through every path to the same
+  // field (18.5.8, 18.5.11). The static inventory bounds the live masks,
+  // so extend both. Transfer only the selected bit positions, and only
+  // from the original mask: every pair already has an identity test.
+  llvm::SmallDenseSet<unsigned> splitAliases;
+  if (hasFunctionPriority && !aliasEqualities.empty()) {
+    auto includeAliases = [&](APInt &bits, Value live = {}) {
+      APInt original = bits;
+      Value expanded = live;
+      auto transfer = [&](unsigned from, unsigned to, Value active) {
+        APInt source = original & propertyMasks[from];
+        if (source.isZero())
+          return;
+        unsigned offset = propertyOffsets[from];
+        unsigned target = propertyOffsets[to];
+        bits |= source.lshr(offset).shl(target);
+        if (!live)
+          return;
+        Value part = arith::AndIOp::create(builder, location, live,
+                                           constantAssignment(source));
+        if (offset < target)
+          part = arith::ShLIOp::create(builder, location, part,
+                                       constantAssignment64(target - offset));
+        else
+          part = arith::ShRUIOp::create(builder, location, part,
+                                        constantAssignment64(offset - target));
+        expanded = unionGuardInputs(expanded, selectGuardInputs(active, part));
+      };
+      for (const AliasEquality &alias : aliasEqualities) {
+        transfer(alias.leftProperty, alias.rightProperty, alias.active);
+        transfer(alias.rightProperty, alias.leftProperty, alias.active);
+      }
+      return expanded;
+    };
+    for (auto &record : priorityInputRecords) {
+      if (record.arguments.isZero())
+        continue;
+      // An equality spanning two stages would be deferred to the
+      // later stage. Split it wherever calls can select only part of
+      // the argument, including selections decided at run time.
+      for (const AliasEquality &alias : aliasEqualities) {
+        for (unsigned index : {alias.leftProperty, alias.rightProperty}) {
+          APInt selected = record.arguments & propertyMasks[index];
+          if (!selected.isZero() &&
+              (record.maskCapture || selected != propertyMasks[index])) {
+            splitAliases.insert(alias.leftProperty);
+            splitAliases.insert(alias.rightProperty);
+          }
+        }
+      }
+      Value references = record.maskCapture
+                             ? programCaptures[record.maskCapture - 1]
+                             : constantAssignment(record.references);
+      Value arguments = record.maskCapture
+                            ? programCaptures[record.maskCapture]
+                            : constantAssignment(record.arguments);
+      Value expanded = includeAliases(record.arguments, arguments);
+      if (expanded == arguments)
+        continue;
+      record.references |= record.arguments;
+      // Guarded calls already own a pair. The wide decoder infers capture
+      // widths from uses, so replacing the pair must not orphan either slot.
+      if (!record.maskCapture) {
+        record.maskCapture = programCaptures.size() + 1;
+        programCaptures.resize(programCaptures.size() + 2);
+        hasDynamicGuardInputs = true;
+      }
+      programCaptures[record.maskCapture - 1] =
+          unionGuardInputs(references, expanded);
+      programCaptures[record.maskCapture] = expanded;
+    }
+    for (auto &edge : solveBeforeEdges) {
+      if (!edge.functionPriority)
+        continue;
+      includeAliases(edge.beforeMask);
+      if (!(edge.beforeMask & edge.afterMask).isZero())
+        return emitError(location)
+               << "constraint function orders a field before itself if two "
+                  "handles name the same object";
+    }
+  }
   // A statically distinct path can reach the same active random object. The
   // flattened solver gives each occurrence its own bit slice, so identify the
   // owner at runtime and make corresponding fields equal exactly when both
@@ -1236,15 +1317,29 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
     uint32_t capture = static_cast<uint32_t>(programCaptures.size());
     programCaptures.push_back(
         arith::ExtUIOp::create(builder, location, i64, alias.active));
-    instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false, capture);
-    instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, alias.width, false,
-                alias.leftOffset);
-    instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, alias.width, false,
-                alias.rightOffset);
-    instruction(TALOS_RT_RANDOM_EQ_V1, 1);
-    instruction(TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1, 1);
-    instruction(TALOS_RT_RANDOM_END_HARD_V1, 1, false,
-                TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1);
+    unsigned width = splitAliases.contains(alias.leftProperty) ||
+                             splitAliases.contains(alias.rightProperty)
+                         ? 1
+                         : alias.width;
+    for (unsigned bit = 0; bit < alias.width; bit += width) {
+      instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false, capture);
+      instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, width, false,
+                  alias.leftOffset + bit);
+      instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, width, false,
+                  alias.rightOffset + bit);
+      instruction(TALOS_RT_RANDOM_EQ_V1, 1);
+      instruction(TALOS_RT_RANDOM_LOGICAL_IMPLIES_V1, 1);
+      instruction(TALOS_RT_RANDOM_END_HARD_V1, 1, false,
+                  TALOS_RT_RANDOM_UNMASKED_CONSTRAINT_V1);
+      if (hasFunctionPriority) {
+        APInt field = APInt::getLowBitsSet(assignmentWidth, width);
+        APInt references = field.shl(alias.leftOffset + bit) |
+                           field.shl(alias.rightOffset + bit);
+        if (failed(recordPriorityInputs(references,
+                                        APInt::getZero(assignmentWidth))))
+          return failure();
+      }
+    }
     emittedHard = true;
   }
   if (!emittedHard) {
