@@ -1623,6 +1623,19 @@ void ClockedKernelFusion::run() {
       llvm::errs() << "talos clocked kernel: skipped design: graph\n";
     return;
   }
+  // Only always and always_ff processes can contribute a member or a
+  // shared wait. Avoid building activation and observer models for an
+  // entire continuous network when there is nothing to fuse.
+  if (llvm::none_of(design.getOps<sim::SimFuncOp>(), [](auto function) {
+        auto kind = function.getEntryKind();
+        return kind == sim::EntryKind::Always ||
+               kind == sim::EntryKind::AlwaysFF;
+      })) {
+    if (report)
+      llvm::errs()
+          << "talos clocked kernel: skipped design: no always processes\n";
+    return;
+  }
   findUnsupportedAccess();
   if (readable &&
       design

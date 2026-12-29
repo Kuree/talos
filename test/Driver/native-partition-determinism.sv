@@ -13,6 +13,7 @@
 // native-partition-determinism-thinlto.test.
 // PARTITIONS: talos backend timing: partition 0
 // PARTITIONS: talos backend timing: partition 1
+// PARTITIONS: talos backend timing: serial partition optimization and codegen
 // CHECK: sum=528
 
 module native_partition_leaf #(parameter int ID = 0)(output int value);

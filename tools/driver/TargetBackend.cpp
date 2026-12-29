@@ -2154,9 +2154,10 @@ LogicalResult emitTargetOutput(ModuleOp module,
     } else {
       // A taken partition retains the source LLVMContext. Take and serialize
       // one partition at a time on this thread, then parse each into a private
-      // context so optimization and codegen are safe to run concurrently. Each
-      // partition starts compiling as soon as it is serialized, the heaviest
-      // first: it leaves the most work for the others to overlap.
+      // context so optimization and codegen are safe to run concurrently.
+      // With multiple threads start each partition as soon as it is
+      // serialized, heaviest first, to overlap the remaining work.
+      bool serial = options.compileThreads == 1;
       size_t partitionCount = splitPlan->groups.size();
       std::vector<std::string> partitionBitcode(partitionCount);
       std::vector<double> partitionCodegenSeconds(partitionCount, 0.0);
@@ -2260,8 +2261,9 @@ LogicalResult emitTargetOutput(ModuleOp module,
           abandonPartitions();
           return failure();
         }
-        futures.push_back(pool.async(
-            [&compilePartition, index] { return compilePartition(index); }));
+        if (!serial)
+          futures.push_back(pool.async(
+              [&compilePartition, index] { return compilePartition(index); }));
       }
       {
         // Workers report failures on the same stream.
@@ -2283,6 +2285,14 @@ LogicalResult emitTargetOutput(ModuleOp module,
       llvmModule.reset();
       llvmContext.reset();
       releaseFreedHeapPages();
+      // With one compiler thread, reuse the producer's freed heap for
+      // codegen. A separate worker arena can retain its peak until link.
+      if (serial)
+        for (size_t index : takeOrder)
+          if (!compilePartition(index)) {
+            removeTemporaries();
+            return failure();
+          }
       pool.wait();
       for (const std::shared_future<bool> &future : futures)
         if (!future.get()) {
@@ -2303,7 +2313,8 @@ LogicalResult emitTargetOutput(ModuleOp module,
                  << " object emission: " << partitionObjectSeconds[index]
                  << " s\n";
         }
-      markBackendTiming("parallel partition optimization and codegen");
+      markBackendTiming(serial ? "serial partition optimization and codegen"
+                               : "parallel partition optimization and codegen");
     }
   } else {
     FailureOr<SmallString<256>> moduleTemporary =
@@ -2335,9 +2346,12 @@ LogicalResult emitTargetOutput(ModuleOp module,
   }
 
   // Linking consumes only the emitted object/bitcode files. Release the
-  // source context's uniqued constants and types too, before in-process LLD
-  // allocates its own input graph and worker stacks.
+  // partition inventory and target's codegen tables along with the IR
+  // before in-process LLD allocates its own input graph and worker stacks.
+  splitPlan.reset();
+  nativePartitionPlan.reset();
   llvmModule.reset();
+  targetMachine.reset();
   llvmContext.reset();
   releaseFreedHeapPages();
 
