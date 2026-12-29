@@ -2377,8 +2377,11 @@ struct NetPassComponent {
   // A single drive on the only delayed net needs no origin records, even
   // on a loop. A force can introduce another drive.
   std::optional<uint32_t> singleDelayedSource;
+  // A single delayed net with its own driver can hold one strength as
+  // long as no drive returning through a conducting switch affects it.
+  std::optional<uint32_t> drivenBoundary;
   bool needsDriveRecords() const {
-    return hasDelayedLoop && !singleDelayedSource;
+    return hasDelayedLoop && !singleDelayedSource && !drivenBoundary;
   }
   bool endsClosure(size_t index) const {
     return !delayed.empty() && !needsDriveRecords() && delayed[index];
