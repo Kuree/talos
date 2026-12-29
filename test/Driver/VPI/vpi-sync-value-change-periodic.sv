@@ -12,8 +12,8 @@
 // lrm-2023.txt:74358-74359) and the cbReadOnlySynch in Postponed (4.4.3.10,
 // lrm-2023.txt:3666-3668). The design's clock runs in a generated clock loop
 // (DIAG) that does not share the runtime's calendar: after the step that
-// committed q, it hands the slot back while those points are due. The
-// bytecode twin is vpi-sync-value-change-periodic-bytecode.test.
+// committed q, it hands the slot back while those points are due, and then goes
+// on. The bytecode twin is vpi-sync-value-change-periodic-bytecode.test.
 // CHECK: s t=0 s=100
 // CHECK-NEXT: s t=5 s=101
 // CHECK-NEXT: s t=15 s=102
@@ -22,7 +22,8 @@
 // CHECK-NEXT: s t=25 s=103
 // CHECK-NEXT: s t=35 s=104
 // CHECK-NOT: {{.}}
-// DIAG: periodic_preparations=1 periodic_clocks_high_water=
+// DIAG: aot_fallbacks=0
+// DIAG-SAME: periodic_preparations=2 periodic_clocks_high_water=
 
 //--- design.sv
 module top;

@@ -4638,6 +4638,16 @@ talos_rt_v1_scheduler_run_aot(talos_rt_context *context) {
     return !context->convergeLimit || ++giveUpPasses < context->convergeLimit;
   };
 
+  // The plan stopped at a synchronization point of the current time step, which
+  // a value change callback asked for inside a step (IEEE 1800-2023 38.36.2).
+  // The runtime runs it, and the plan goes on at the next clean boundary.
+  bool synchronizationHandoff = false;
+  auto synchronizationDue = [&] {
+    ContextMutexLock lock(context);
+    return context->nextVPISyncCallback &&
+           *context->nextVPISyncCallback <= context->schedulerTime;
+  };
+
 retryNativeSchedule:;
   bool transientHandoff;
   {
@@ -4652,7 +4662,8 @@ retryNativeSchedule:;
     installDeferredNativeRangeSyncUnlocked(context);
     // A requested deoptimization waits for the end of an interrupted body: the
     // runtime's loop calls the coordinator up to the clean boundary.
-    transientHandoff = needsTransientHandoffUnlocked() ||
+    transientHandoff = std::exchange(synchronizationHandoff, false) ||
+                       needsTransientHandoffUnlocked() ||
                        (context->nativeScheduleDeoptRequested.load(
                             std::memory_order_relaxed) &&
                         giveUpMustWaitUnlocked());
@@ -5048,8 +5059,11 @@ nativeCheckpoint:
       goto retryNativeSchedule;
     }
   }
-  if (status == TALOS_RT_TIER_UNAVAILABLE && needsTransientHandoff())
-    goto retryNativeSchedule;
+  if (status == TALOS_RT_TIER_UNAVAILABLE) {
+    synchronizationHandoff = synchronizationDue();
+    if (synchronizationHandoff || needsTransientHandoff())
+      goto retryNativeSchedule;
+  }
   if (status != TALOS_RT_TIER_UNAVAILABLE)
     return status;
 
