@@ -27,6 +27,8 @@
 // CHECK-NEXT: CAST width 2{{$}}
 // CHECK: EQ width 1{{$}}
 // CHECK-NEXT: END_HARD
+// CHECK: packed offset 0 width 4
+// CHECK-NEXT: priority end {{[0-9]+}} reserved 0 references 0x18 arguments 0x8
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

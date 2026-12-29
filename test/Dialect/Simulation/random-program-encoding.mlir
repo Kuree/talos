@@ -28,6 +28,7 @@
 // CHECK-NEXT:   8: LOGICAL_AND width 1
 // CHECK-NEXT:   9: END_HARD width 1 operand 1
 // CHECK-NEXT:   edge before 0x400000000000000000000000000000000 after 0x3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF block 0 flags 9
+// CHECK-NEXT:   packed offset 128 width 3
 // CHECK-NEXT:   priority end 3 reserved 0 references 0x3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF arguments 0x0
 // CHECK-NEXT:   priority end 9 reserved 0 references 0x400000000000000000000000000000000 arguments 0x400000000000000000000000000000000
 
@@ -63,6 +64,7 @@ func.func @programs(%ctx: !simulation.context, %v: i8, %w: i131, %s: i64) {
     "LOGICAL_AND width 1",
     "END_HARD width 1 operand 1",
     "edge before 0x400000000000000000000000000000000 after 0x3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF block 0 flags 9",
+    "packed offset 128 width 3",
     "priority end 3 reserved 0 references 0x3FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF arguments 0x0",
     "priority end 9 reserved 0 references 0x400000000000000000000000000000000 arguments 0x400000000000000000000000000000000"]} : (!simulation.context, i131, i131, i64, i64, i64, i64, i64) -> (i131, i1, i64)
   return

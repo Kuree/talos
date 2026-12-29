@@ -2262,12 +2262,78 @@ public:
     return true;
   }
 
+  // IEEE 1800-2023 18.5.11. Keep the order of actual arguments and
+  // results. Within a packed variable, draw the bits connected to an
+  // argument by live constraints on this stage and already fixed values.
+  // Independent fields and constraints needing a later variable stay late.
+  static void
+  widenPackedStages(std::vector<OrderMask> &stages, const OrderMask &arguments,
+                    const std::vector<PackedArgumentRange> &ranges,
+                    OrderMask &unordered, OrderMask &later,
+                    const std::vector<const PriorityInput *> &hard,
+                    const std::vector<const PriorityInput *> &soft) {
+    for (size_t i = 0; i + 1 < stages.size(); ++i) {
+      auto &stage = stages[i];
+      OrderMask eligible(stage.size()), connected(stage.size());
+      for (size_t w = 0; w < stage.size(); ++w) {
+        later[w] &= ~stage[w];
+        connected[w] = stage[w] & arguments[w];
+      }
+      for (auto [first, width] : ranges) {
+        auto selected = [&](unsigned bit) {
+          return (connected[bit / 64] >> (bit % 64)) & 1;
+        };
+        unsigned end = first + width;
+        unsigned bit = first;
+        while (bit < end && !selected(bit))
+          ++bit;
+        if (bit != end)
+          for (bit = first; bit < end; ++bit)
+            eligible[bit / 64] |= uint64_t{1} << (bit % 64);
+      }
+      for (size_t w = 0; w < stage.size(); ++w)
+        eligible[w] &= unordered[w];
+      // A newly reached bit can activate an earlier row, including one
+      // without a guard. Only live rows participate (18.5.12, 18.9).
+      bool changed;
+      do {
+        changed = false;
+        for (const auto *rows : {&hard, &soft})
+          for (const auto *row : *rows) {
+            if (!row || !orderIntersects(row->references, connected))
+              continue;
+            bool ready = true;
+            for (size_t w = 0; w < stage.size(); ++w)
+              if (row->arguments[w] ||
+                  (row->references[w] & later[w] & ~eligible[w])) {
+                ready = false;
+                break;
+              }
+            if (!ready)
+              continue;
+            for (size_t w = 0; w < stage.size(); ++w) {
+              uint64_t more = row->references[w] & eligible[w] & ~connected[w];
+              changed |= more != 0;
+              connected[w] |= more;
+            }
+          }
+      } while (changed);
+      for (size_t w = 0; w < stage.size(); ++w) {
+        stage[w] |= connected[w];
+        later[w] &= ~connected[w];
+        stages.back()[w] &= ~connected[w];
+        unordered[w] &= ~connected[w];
+      }
+    }
+  }
+
   SamplerResult
   prioritized(const Bits &bits, const std::vector<unsigned> &physicalBits,
               const std::vector<ID> &hard, const std::vector<ID> &soft,
               const std::vector<const PriorityInput *> &hardInputs,
               const std::vector<const PriorityInput *> &softInputs,
               const std::vector<ID> &domains,
+              const std::vector<PackedArgumentRange> &ranges,
               const std::vector<SolveOrderEdge> &edges, const uint64_t *start,
               const uint64_t *mutableMask, size_t wordCount,
               uint64_t disabledBlocks, talos_rt_random_state_v1 &state,
@@ -2280,10 +2346,14 @@ public:
       if (input)
         orderUnite(arguments, input->arguments);
     std::vector<OrderMask> stages;
-    if (!buildSolveOrderLayers(edges,
-                               OrderMask(mutableMask, mutableMask + wordCount),
-                               disabledBlocks, true, stages, false, &arguments))
+    OrderMask pending(mutableMask, mutableMask + wordCount), unordered;
+    if (!buildSolveOrderLayers(edges, pending, disabledBlocks, true, stages,
+                               false, &arguments,
+                               ranges.empty() ? nullptr : &unordered))
       return SamplerResult::OrderCycle;
+    if (!ranges.empty() && stages.size() > 1)
+      widenPackedStages(stages, arguments, ranges, unordered, pending,
+                        hardInputs, softInputs);
     std::vector<size_t> inputStages(bits.size(), 0);
     for (size_t bit = 0; bit != bits.size(); ++bit)
       for (size_t stage = 0; stage != stages.size(); ++stage)
@@ -2844,10 +2914,11 @@ samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
                                : TALOS_RT_RANDOM_SOLVE_EDGE_SIZE);
 
   PriorityInputs sourceInputs;
+  std::vector<PackedArgumentRange> ranges;
   if (functionPriority &&
       !readPriorityInputs(program, programSize, header, instructions, width,
                           domainsOffset, sourceInputs, captureCount,
-                          dynamicMasks))
+                          dynamicMasks, &ranges))
     return SamplerResult::Unavailable;
   for (auto &entry : sourceInputs) {
     PriorityInput &input = entry.second;
@@ -3190,8 +3261,8 @@ samplePlan(const uint8_t *program, size_t programSize, const uint64_t *start,
     if (origins && !sawOrigin)
       return SamplerResult::Invalid;
     return f.prioritized(booleanBits, physicalBits, priorityHard, soft,
-                         hardInputs, softInputs, priorityDomains, edges, start,
-                         mutableMask, assignmentWords, constraintMask,
+                         hardInputs, softInputs, priorityDomains, ranges, edges,
+                         start, mutableMask, assignmentWords, constraintMask,
                          *randomState, assignment, functionStage);
   }
   for (size_t priority = 0; priority != soft.size(); ++priority)

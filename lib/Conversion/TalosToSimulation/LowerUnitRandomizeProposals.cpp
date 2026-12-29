@@ -8,6 +8,7 @@
 #include "RandomizeLowering.h"
 
 #include "LowerUnit.h"
+#include "PrepareRandomFunctions.h"
 
 #include "talos/Runtime/Runtime.h"
 #include "talos/Solver/ConstraintSolver.h"
@@ -241,6 +242,34 @@ LogicalResult RandomizeLowering::serializeProgram() {
     }
   }
   if (hasFunctionPriority) {
+    // Give the sampler the boundaries of possible partial arguments. Only
+    // the live calls determine which bits share a stage (18.5.11, 18.5.12).
+    SmallVector<std::pair<unsigned, unsigned>> ranges;
+    for (auto [index, property] : llvm::enumerate(planned)) {
+      if (getRandomRealElementType(property.type))
+        continue;
+      auto array = getFixedRandomArrayLayout(property.type);
+      unsigned width = array ? array->elementWidth : property.width;
+      if (width <= 1)
+        continue;
+      for (unsigned i = 0; i < property.width; i += width) {
+        unsigned first = propertyOffsets[index] + i;
+        APInt mask = APInt::getBitsSet(assignmentWidth, first, first + width);
+        if (llvm::any_of(priorityInputRecords, [&](const auto &record) {
+              APInt part = record.arguments & mask;
+              return !part.isZero() && (record.maskCapture || part != mask);
+            }))
+          ranges.emplace_back(first, width);
+      }
+    }
+    if (!ranges.empty()) {
+      append32(UINT32_MAX);
+      append32(ranges.size());
+      for (auto [first, width] : ranges) {
+        append32(first);
+        append32(width);
+      }
+    }
     append32(static_cast<uint32_t>(priorityInputRecords.size()));
     for (const auto &record : priorityInputRecords) {
       append32(record.index);

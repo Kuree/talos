@@ -313,6 +313,19 @@ LogicalResult printProgram(Operation *op, StringRef bytes, raw_ostream &os) {
     size_t recordSize =
         TALOS_RT_RANDOM_PRIORITY_INPUT_RECORD_HEADER_SIZE + 2 * words * 8;
     offset += 4;
+    if (records == UINT32_MAX) {
+      if (!reader.fits(offset, 8))
+        return op->emitError("random program packed ranges are truncated");
+      uint64_t count = reader.read(offset, 4);
+      offset += 4;
+      if (!reader.fits(offset, count * 8 + 4))
+        return op->emitError("random program packed ranges are truncated");
+      for (uint64_t i = 0; i < count; ++i, offset += 8)
+        os << "  packed offset " << reader.read(offset, 4) << " width "
+           << reader.read(offset + 4, 4) << "\n";
+      records = reader.read(offset, 4);
+      offset += 4;
+    }
     if (!reader.fits(offset, records * recordSize))
       return op->emitError("random program priority inputs are truncated");
     for (uint64_t index = 0; index != records; ++index, offset += recordSize)
@@ -469,7 +482,7 @@ public:
       return op->emitError("the test encoder writes no dist, domain or "
                            "sampler plan sections");
 
-    std::string instructions, edges, priorities;
+    std::string instructions, edges, ranges, priorities;
     SmallVector<uint64_t> pool;
     uint64_t instructionCount = 0, edgeCount = 0, priorityCount = 0;
     for (const ProgramLine &line : ArrayRef(parsed).drop_front()) {
@@ -479,6 +492,17 @@ public:
         if (failed(edge(line, edges)))
           return failure();
         ++edgeCount;
+      } else if (line.kind == "packed") {
+        if (!(flags & TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_PRIORITY))
+          return op->emitError("packed ranges require HAS_FUNCTION_PRIORITY");
+        uint64_t start, length;
+        if (failed(integer(line, "offset", start)) ||
+            failed(integer(line, "width", length)))
+          return failure();
+        if (start >= width || length < 2 || length > width - start)
+          return op->emitError("invalid packed argument range");
+        put(ranges, start, 4);
+        put(ranges, length, 4);
       } else if (line.kind == "priority") {
         if (!(flags & TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_PRIORITY))
           return op->emitError("priority inputs require HAS_FUNCTION_PRIORITY");
@@ -486,7 +510,7 @@ public:
           return failure();
         ++priorityCount;
       } else {
-        if (edgeCount || priorityCount)
+        if (edgeCount || !ranges.empty() || priorityCount)
           return op->emitError("instruction '")
                  << line.kind << "' follows edge or priority lines";
         if (failed(instruction(line, instructions, pool)))
@@ -529,6 +553,11 @@ public:
       bytes += edges;
     }
     if (flags & TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_PRIORITY) {
+      if (!ranges.empty()) {
+        put(bytes, UINT32_MAX, 4);
+        put(bytes, ranges.size() / 8, 4);
+        bytes += ranges;
+      }
       put(bytes, priorityCount, 4);
       bytes += priorities;
     }

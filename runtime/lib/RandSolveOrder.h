@@ -35,16 +35,46 @@ inline uint64_t orderRead64(const uint8_t *p) {
   return value;
 }
 
-inline bool readPriorityInputs(const uint8_t *program, size_t size,
-                               size_t header, uint32_t instructionCount,
-                               uint32_t width, size_t &offset,
-                               PriorityInputs &inputs, size_t captureCount = 0,
-                               bool dynamicMasks = false) {
+struct PackedArgumentRange {
+  uint32_t first, width;
+};
+
+inline bool
+readPriorityInputs(const uint8_t *program, size_t size, size_t header,
+                   uint32_t instructionCount, uint32_t width, size_t &offset,
+                   PriorityInputs &inputs, size_t captureCount = 0,
+                   bool dynamicMasks = false,
+                   std::vector<PackedArgumentRange> *ranges = nullptr) {
   if (offset > size ||
       size - offset < TALOS_RT_RANDOM_PRIORITY_INPUT_HEADER_SIZE)
     return false;
   uint32_t count = orderRead32(program + offset);
   offset += TALOS_RT_RANDOM_PRIORITY_INPUT_HEADER_SIZE;
+  // An extended table prefixes the ordinary input count with UINT32_MAX,
+  // a range count and sorted, disjoint (bit offset, width) pairs.
+  if (count == UINT32_MAX) {
+    if (size - offset < 8)
+      return false;
+    uint32_t n = orderRead32(program + offset);
+    if (!n || n > (size - offset - 8) / 8)
+      return false;
+    offset += 4;
+    uint32_t end = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+      uint32_t first = orderRead32(program + offset);
+      uint32_t length = orderRead32(program + offset + 4);
+      if (first < end || first >= width || length < 2 || length > width - first)
+        return false;
+      end = first + length;
+      if (ranges)
+        ranges->push_back({first, length});
+      offset += 8;
+    }
+    count = orderRead32(program + offset);
+    if (!count)
+      return false;
+    offset += 4;
+  }
   size_t words = (uint64_t(width) + 63) / 64;
   uint64_t stride =
       TALOS_RT_RANDOM_PRIORITY_INPUT_RECORD_HEADER_SIZE + uint64_t(words) * 16;
@@ -133,12 +163,13 @@ inline void orderUnite(OrderMask &a, const OrderMask &b) {
 /// additionally separate constraint-solving stages (IEEE 1800-2023 18.5.11).
 /// An explicit edge inside a function stage is handled by that stage's own
 /// conditional sampler, rather than creating another constraint subdivision.
-inline bool
-buildSolveOrderLayers(const std::vector<SolveOrderEdge> &edges,
-                      const OrderMask &mutableMask, uint64_t disabledBlocks,
-                      bool functionStages, std::vector<OrderMask> &layers,
-                      bool explicitOnly = false,
-                      const OrderMask *functionArguments = nullptr) {
+inline bool buildSolveOrderLayers(const std::vector<SolveOrderEdge> &edges,
+                                  const OrderMask &mutableMask,
+                                  uint64_t disabledBlocks, bool functionStages,
+                                  std::vector<OrderMask> &layers,
+                                  bool explicitOnly = false,
+                                  const OrderMask *functionArguments = nullptr,
+                                  OrderMask *unordered = nullptr) {
   std::vector<SolveOrderEdge> active;
   std::vector<OrderMask> nodes;
   auto addNode = [&](OrderMask node) {
@@ -244,13 +275,15 @@ buildSolveOrderLayers(const std::vector<SolveOrderEdge> &edges,
   layers.clear();
   if (!nodes.empty()) {
     layers.assign(maximum + 1, OrderMask(mutableMask.size(), 0));
-    OrderMask ordered(mutableMask.size(), 0);
+    OrderMask remaining = mutableMask;
     for (size_t node = 0; node != nodes.size(); ++node) {
       orderUnite(layers[maximum - ranks[node]], nodes[node]);
-      orderUnite(ordered, nodes[node]);
+      for (size_t word = 0; word != mutableMask.size(); ++word)
+        remaining[word] &= ~nodes[node][word];
     }
-    for (size_t word = 0; word != mutableMask.size(); ++word)
-      layers.back()[word] |= mutableMask[word] & ~ordered[word];
+    orderUnite(layers.back(), remaining);
+    if (unordered)
+      *unordered = std::move(remaining);
   } else if (functionStages) {
     layers.push_back(mutableMask);
   }

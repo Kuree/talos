@@ -1245,15 +1245,17 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
         bits |= source.lshr(offset).shl(target);
         if (!live)
           return;
-        Value part = arith::AndIOp::create(builder, location, live,
-                                           constantAssignment(source));
-        if (offset < target)
-          part = arith::ShLIOp::create(builder, location, part,
-                                       constantAssignment64(target - offset));
-        else
-          part = arith::ShRUIOp::create(builder, location, part,
-                                        constantAssignment64(offset - target));
-        expanded = unionGuardInputs(expanded, selectGuardInputs(active, part));
+        Value sourceMask = constantAssignment(source);
+        Value part = arith::AndIOp::create(builder, location, live, sourceMask);
+        if (offset < target) {
+          Value shift = constantAssignment64(target - offset);
+          part = arith::ShLIOp::create(builder, location, part, shift);
+        } else {
+          Value shift = constantAssignment64(offset - target);
+          part = arith::ShRUIOp::create(builder, location, part, shift);
+        }
+        Value gated = selectGuardInputs(active, part);
+        expanded = unionGuardInputs(expanded, gated);
       };
       for (const AliasEquality &alias : aliasEqualities) {
         transfer(alias.leftProperty, alias.rightProperty, alias.active);
@@ -1321,6 +1323,17 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
                              splitAliases.contains(alias.rightProperty)
                          ? 1
                          : alias.width;
+    // An inactive alias cannot couple two independent packed draws.
+    // All rows of a split equality use the same pair of live masks.
+    uint32_t aliasMasks = 0;
+    if (width < alias.width) {
+      aliasMasks = programCaptures.size() + 1;
+      Value both = constantAssignment(propertyMasks[alias.leftProperty] |
+                                      propertyMasks[alias.rightProperty]);
+      programCaptures.push_back(selectGuardInputs(alias.active, both));
+      programCaptures.push_back(zeroAssignment);
+      hasDynamicGuardInputs = true;
+    }
     for (unsigned bit = 0; bit < alias.width; bit += width) {
       instruction(TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1, false, capture);
       instruction(TALOS_RT_RANDOM_PUSH_VARIABLE_V1, width, false,
@@ -1338,6 +1351,7 @@ LogicalResult RandomizeLowering::emitConstraintProgram() {
         if (failed(recordPriorityInputs(references,
                                         APInt::getZero(assignmentWidth))))
           return failure();
+        priorityInputRecords.back().maskCapture = aliasMasks;
       }
     }
     emittedHard = true;

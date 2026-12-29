@@ -75,13 +75,14 @@ struct PriorityInput {
   uint32_t maskCapture = 0;
 };
 
-std::vector<uint8_t> program(uint32_t aggregateWidth, uint32_t captureCount,
-                             std::vector<Instruction> instructions,
-                             uint32_t flags = 0,
-                             std::vector<DomainRecord> domains = {},
-                             std::vector<SolveBeforeEdge> edges = {},
-                             std::vector<WeightedRecord> weighted = {},
-                             std::vector<PriorityInput> priorityInputs = {}) {
+std::vector<uint8_t>
+program(uint32_t aggregateWidth, uint32_t captureCount,
+        std::vector<Instruction> instructions, uint32_t flags = 0,
+        std::vector<DomainRecord> domains = {},
+        std::vector<SolveBeforeEdge> edges = {},
+        std::vector<WeightedRecord> weighted = {},
+        std::vector<PriorityInput> priorityInputs = {},
+        std::vector<std::pair<uint32_t, uint32_t>> ranges = {}) {
   std::vector<uint64_t> literals;
   for (Instruction &instruction : instructions) {
     if (instruction.opcode != TALOS_RT_RANDOM_PUSH_LITERAL_V1)
@@ -129,6 +130,14 @@ std::vector<uint8_t> program(uint32_t aggregateWidth, uint32_t captureCount,
     }
   }
   if (flags & TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_PRIORITY) {
+    if (!ranges.empty()) {
+      append32(bytes, UINT32_MAX);
+      append32(bytes, ranges.size());
+      for (auto [first, width] : ranges) {
+        append32(bytes, first);
+        append32(bytes, width);
+      }
+    }
     append32(bytes, priorityInputs.size());
     for (const auto &input : priorityInputs) {
       append32(bytes, input.instruction);
@@ -1243,6 +1252,45 @@ talos::runtime::SamplerResult sampleFunctionStage(
       bytes.data(), bytes.size(), start.data(), mask.data(), start.size(),
       disabledBlocks, captures.data(), widths.data(), widths.size(),
       assignment.data(), &state, nullptr, 0, nullptr, nullptr, &stage);
+}
+
+TEST_F(RandSolveWideTest, PackedArgumentDrawFollowsOnlyEnabledRows) {
+  using talos::runtime::FunctionStageSampleRequest;
+  using talos::runtime::SamplerResult;
+  // f(v[0]) == 1, v[2:1] == 3, v[1:0] == 3. The second row
+  // becomes relevant only after following the third row across bit 64.
+  const auto bytes =
+      program(66, 1,
+              {{TALOS_RT_RANDOM_PUSH_CAPTURE_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 0},
+               {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 2, 0, 64},
+               {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 2, 0, 0, 0, {3}},
+               {TALOS_RT_RANDOM_EQ_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 0},
+               {TALOS_RT_RANDOM_PUSH_VARIABLE_V1, 2, 0, 63},
+               {TALOS_RT_RANDOM_PUSH_LITERAL_V1, 2, 0, 0, 0, {3}},
+               {TALOS_RT_RANDOM_EQ_V1, 1},
+               {TALOS_RT_RANDOM_END_HARD_V1, 1, 0, 1}},
+              TALOS_RT_RANDOM_PROGRAM_EXACT_UNIFORM |
+                  TALOS_RT_RANDOM_PROGRAM_HAS_SOLVE_BEFORE |
+                  TALOS_RT_RANDOM_PROGRAM_HAS_FUNCTION_PRIORITY,
+              {}, {}, {},
+              {{1, {UINT64_C(1) << 63, 0}, {UINT64_C(1) << 63, 0}},
+               {5, {0, 3}, {0, 0}},
+               {9, {UINT64_C(1) << 63, 1}, {0, 0}}},
+              {{63, 3}});
+  talos_rt_random_state_v1 state{17, 3};
+  std::vector<uint64_t> mask{UINT64_C(1) << 63, 3}, result(2);
+  FunctionStageSampleRequest stage;
+  for (unsigned disabled : {0u, 2u}) {
+    ASSERT_EQ(sampleFunctionStage(bytes, {0, 0}, mask, {0}, {64}, state, result,
+                                  stage, disabled),
+              SamplerResult::Satisfiable);
+    EXPECT_EQ(stage.remainingMask,
+              (std::vector<uint64_t>{0, disabled ? 3u : 0u}));
+    if (!disabled)
+      EXPECT_EQ(result, mask);
+  }
 }
 
 TEST_F(RandSolveWideTest, YieldedFunctionStagesMatchWholeCallFailureSemantics) {
