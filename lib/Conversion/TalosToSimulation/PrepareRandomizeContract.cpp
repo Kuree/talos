@@ -2677,11 +2677,20 @@ bool DesignPreparation::freezeRandomizeContract(
         return;
       SmallVector<unsigned> declared;
       for (auto [index, property] : llvm::enumerate(containerProperties))
-        if (!property.classElement &&
-            reference.getLeafReference() ==
-                property.source->getAttrOfType<StringAttr>(
-                    SymbolTable::getSymbolAttrName()))
+        if (reference.getLeafReference() ==
+            property.source->getAttrOfType<StringAttr>(
+                SymbolTable::getSymbolAttrName())) {
+          // Object fields have their own element plan. Only size() belongs
+          // to the enclosing solve (18.4, 18.5.7.1).
+          if (property.classElement) {
+            auto size =
+                dyn_cast<semantic::SVCallExpressionOp>(nested->getParentOp());
+            if (!size || !size.getIsSystemCall() ||
+                size.getCalleeName() != "size")
+              continue;
+          }
           declared.push_back(index);
+        }
       if (declared.empty())
         return;
       ArrayAttr object;
@@ -2714,15 +2723,31 @@ bool DesignPreparation::freezeRandomizeContract(
   randomValueOwner = nullptr;
   for (auto [property, constraints] :
        llvm::zip_equal(containerProperties, containerConstraints)) {
-    if (property.classElement || isa<sim::AssocArrayType>(property.type))
+    if (isa<sim::AssocArrayType>(property.type))
       continue;
     if (constraints.referenced) {
       uint64_t constraintMask = constraints.mask;
       bool unconditionalConstraint = constraints.unconditional;
-      RandomSubdomain nonnegative;
-      nonnegative.offset = 31;
-      nonnegative.width = 1;
-      nonnegative.patterns.push_back({APInt(1, 1), APInt(1, 0)});
+      RandomSubdomain sizes;
+      auto queue = dyn_cast<sim::QueueType>(property.type);
+      if (property.classElement && queue && queue.getBound() &&
+          queue.getBound() < INT32_MAX - 1) {
+        // A queue [$:N] can retain at most N+1 handles (7.10.5). Solve
+        // within that limit so truncation cannot violate a size constraint.
+        // Partition [0, N+2) into disjoint aligned powers of two.
+        sizes.offset = 0;
+        sizes.width = 32;
+        for (uint64_t end = uint64_t(queue.getBound()) + 2; end;) {
+          uint64_t start = end & (end - 1);
+          APInt mask = ~APInt(32, end - start - 1);
+          sizes.patterns.push_back({mask, APInt(32, start)});
+          end = start;
+        }
+      } else {
+        sizes.offset = 31;
+        sizes.width = 1;
+        sizes.patterns.push_back({APInt(1, 1), APInt(1, 0)});
+      }
       properties.push_back({property.source,
                             property.field,
                             {},
@@ -2744,7 +2769,7 @@ bool DesignPreparation::freezeRandomizeContract(
                             {},
                             {},
                             {},
-                            {std::move(nonnegative)},
+                            {std::move(sizes)},
                             property.nestedObjectPath});
     }
   }
@@ -3357,6 +3382,25 @@ bool DesignPreparation::freezeRandomizeContract(
       diagnosedContainers.insert(sizeIndex);
       invalid = true;
       continue;
+    }
+    // The size of a handle container needs no integral element shadow.
+    // Its element plan visits the prefix retained by the chosen size.
+    if (isa<sim::ClassHandleType>(
+            randomContainerElementType(size.containerType))) {
+      auto container =
+          llvm::find_if(containerProperties, [&](const auto &entry) {
+            return entry.source == size.source && entry.classElement;
+          });
+      if (container != containerProperties.end()) {
+        if (elementReferences.empty() &&
+            extractRuntimeElementPlan(container, {}, sizeIndex))
+          continue;
+        emitError(getSemanticLocation(size.source))
+            << "constraint on the size and on element fields of an array of "
+               "objects is not supported";
+        invalid = true;
+        return true;
+      }
     }
     // A member without size or element constraints keeps its existing
     // extent. Lowering randomizes those elements through its member path.

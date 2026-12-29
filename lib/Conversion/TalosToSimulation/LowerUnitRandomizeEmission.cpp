@@ -1171,9 +1171,12 @@ FailureOr<Value> RandomizeLowering::emitStagesAndWriteback() {
       cf::CondBranchOp::create(builder, location, writeback.resized, replace,
                                ValueRange{}, writeElements, ValueRange{});
       unit.setCurrent(replace);
-      sim::SimManagedStoreOp::create(builder, location, writeback.staged,
+      Value replacement =
+          writeback.classElement ? writeback.original : writeback.staged;
+      sim::SimManagedStoreOp::create(builder, location, replacement,
                                      writeback.containerReference);
-      cf::BranchOp::create(builder, location, next);
+      cf::BranchOp::create(builder, location,
+                           writeback.classElement ? writeElements : next);
       unit.setCurrent(writeElements);
     }
     Type elementType =

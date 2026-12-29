@@ -1431,20 +1431,23 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
   Value previousSize =
       sim::SimContainerSizeOp::create(builder, location, i64, original);
   Value count = solvedSize ? solvedSize : previousSize;
-  Value staged, resized;
+  Value staged, resized, replacement;
   if (solvedSize) {
-    if (classElement ||
-        !isa<sim::DynamicArrayType, sim::QueueType>(containerType))
-      return emitError(location)
-             << "size stage requires a sequential integral container";
+    if (!isa<sim::DynamicArrayType, sim::QueueType>(containerType))
+      return emitError(location) << "size stage requires a sequential container";
     auto source = unit.ensureSequentialContainer(original, location);
     if (failed(source))
       return failure();
-    staged = sim::SimContainerCreateLikeOp::create(
+    replacement = sim::SimContainerCreateLikeOp::create(
         builder, location, containerType, *source, *source, count);
     resized = arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
                                     count, previousSize);
-  } else if (classElement) {
+  }
+  if (classElement) {
+    // Resizing retains the prefix and fills any new slots with null (18.4).
+    // Only the retained objects can contribute constraints or consume draws.
+    if (solvedSize)
+      count = arith::MinUIOp::create(builder, location, count, previousSize);
     // Aliases across containers consume one draw and publish one value,
     // just like repeated indices of the same container (18.4, 18.5.8).
     for (const auto &previous : elementWritebacks)
@@ -1465,7 +1468,8 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
       staged = *allocated;
     }
   } else {
-    staged = unit.cloneSequentialValue(original, location);
+    staged = replacement ? replacement
+                         : unit.cloneSequentialValue(original, location);
   }
   Value disabled = arith::AndIOp::create(builder, location, mode,
                                          constant64(uint64_t{1} << modeIndex));
@@ -1486,7 +1490,7 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
   Value destination =
       sim::SimRefAllocOp::create(builder, location, refType, initial);
 
-  Value source = solvedSize ? staged : original;
+  Value source = solvedSize && !classElement ? staged : original;
   if (failed(forEachRuntimeElement(
           source, count, [&](Value index) -> LogicalResult {
             Value key = index;
@@ -1504,6 +1508,8 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
                 unit.setCurrent(active);
               }
               Value object = readRuntimeElement(handleType, original, index);
+              if (replacement)
+                writeRuntimeElement(replacement, index, object);
               Value null = sim::SimManagedIsNullOp::create(
                   builder, location, builder.getI1Type(), object);
               Block *present = unit.addBlock();
@@ -1626,8 +1632,11 @@ RandomizeLowering::stageElements(semantic::SVCallExpressionOp plan,
             return success();
           })))
     return failure();
+  // Class plans stage the handles and the per-object field values separately.
+  // Walk the retained handles even when publishing a replacement container.
+  Value handles = classElement && replacement ? replacement : original;
   elementWritebacks.push_back(
-      {original, staged, count, enabled, classElement, reference, resized});
+      {handles, staged, count, enabled, classElement, reference, resized});
   return success();
 }
 
