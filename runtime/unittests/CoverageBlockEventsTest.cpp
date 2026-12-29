@@ -266,4 +266,29 @@ TEST_F(CoverageBlockEventsTest,
   EXPECT_EQ(talos_rt_v1_gc_lane_destroy(lane), TALOS_RT_OK);
 }
 
+TEST_F(CoverageBlockEventsTest,
+       AllowsRegistrationInsideInitializationRandomScope) {
+  const talos_rt_computed_capture_v1 capture{42, 0, 0, 0};
+  const uint64_t target = kPrimaryTarget;
+  const talos_rt_covergroup_block_event_kind_v1 kind =
+      TALOS_RT_COVERGROUP_BLOCK_EVENT_BEGIN;
+
+  uint64_t activation = 0;
+  ASSERT_EQ(talos_rt_v1_random_initialization_enter(context, 7, &activation),
+            TALOS_RT_OK);
+  EXPECT_EQ(context->activeLogicalProcessToken, 0u);
+  ASSERT_EQ(talos_rt_v1_covergroup_block_event_register(
+                context, 42, nullptr, kObserverID, &capture, 1, &target, &kind,
+                1),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_random_initialization_leave(context, activation),
+            TALOS_RT_OK);
+
+  sampledHandles.clear();
+  ASSERT_EQ(
+      talos_rt_v1_covergroup_block_event_fire(context, target, kind, nullptr),
+      TALOS_RT_OK);
+  EXPECT_EQ(sampledHandles, std::vector<uint64_t>({42}));
+}
+
 } // namespace

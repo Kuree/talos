@@ -226,19 +226,27 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_block_event_register(
         !validManagedObject(context, receiver, TALOS_RT_MANAGED_CLASS))
       return TALOS_RT_INVALID_HANDLE;
 
+    // Static variable initializers temporarily clear activeLogicalProcessToken
+    // while inside an initialization random scope (IEEE 1800-2023 18.14.1).
+    // Recover the suspended root process token so covergroups constructed in
+    // static initializers can register their block-event samplers.
+    uint64_t logicalToken = context->activeLogicalProcessToken;
+    if (logicalToken == 0 && context->initializationRandomScopes &&
+        !context->initializationRandomScopes->activations.empty())
+      logicalToken = context->initializationRandomScopes->activations.front()
+                         .previousProcess;
+
     const talos_rt_execution_descriptor_v1 *execution = nullptr;
     bool native = false;
     if (context->activeNativeProcess) {
-      if ((context->activeLogicalProcessToken &
-           TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) == 0 ||
+      if ((logicalToken & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) == 0 ||
           !context->activeNativeProcess->descriptor)
         return TALOS_RT_INVALID_LIFECYCLE;
       execution = context->activeNativeProcess->descriptor->execution;
       native = context->activeNativeProcess->tier != TALOS_RT_TIER_BYTECODE;
     } else if (context->designTaskExecuting && context->activeDesignTask &&
                context->activeDesignTaskID != 0 &&
-               context->activeLogicalProcessToken ==
-                   context->activeDesignTaskID) {
+               logicalToken == context->activeDesignTaskID) {
       execution = context->execution;
     } else {
       return TALOS_RT_INVALID_LIFECYCLE;
