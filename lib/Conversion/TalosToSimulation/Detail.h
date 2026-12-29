@@ -588,6 +588,11 @@ bool isFourStateSemanticType(::mlir::Type type);
 /// bitstreams have no type-only width and return std::nullopt.
 std::optional<uint64_t> getSemanticBitstreamWidth(::mlir::Type type);
 
+/// Whether `op` is a fixed-size `$bits` call or a constant-folded array query
+/// system function whose result depends only on the operand's elaborated type
+/// without evaluating its operand (IEEE 1800-2023 20.6.2, 20.7).
+bool isConstantSizeQueryCall(::mlir::Operation *op);
+
 /// One source-level dimension of an elaborated SystemVerilog type.
 ///
 /// Dimensions are ordered outermost first, matching the one-based dimension

@@ -3551,7 +3551,9 @@ FailureOr<Value> UnitLowering::bindObserver(
   // does a subroutine the expression calls (9.4.2).
   if (includeStaticDependencies) {
     Operation *root = getObserverReads(expression).root;
-    WalkResult walked = root->walk([&](Operation *nested) {
+    WalkResult walked = root->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+      if (isConstantSizeQueryCall(nested))
+        return WalkResult::skip();
       if (isa<semantic::SVCallExpressionOp>(nested)) {
         if (auto keys =
                 sim::get<sim::metadata::CalleeVirtualInterfaceReads>(nested))

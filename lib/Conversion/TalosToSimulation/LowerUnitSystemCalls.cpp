@@ -2268,6 +2268,8 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
   }
 
   if (name == "$bits") {
+    if (getConstantSpelling(op))
+      return lowerLiteral(op);
     if (children.size() != 1) {
       emitError(location) << "$bits requires exactly one argument";
       return failure();

@@ -1593,15 +1593,22 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       for (Operation *child : getChildren(unit.source)) {
         if (isa<semantic::SVClockVarSymbolOp>(child))
           continue;
-        child->walk<WalkOrder::PreOrder>(
-            [&](Operation *nested) { collectBinding(nested); });
+        child->walk<WalkOrder::PreOrder>([&](Operation *nested) {
+          if (isConstantSizeQueryCall(nested))
+            return WalkResult::skip();
+          collectBinding(nested);
+          return WalkResult::advance();
+        });
       }
     } else {
       // Only the captured subtrees are supplied by the arming unit. The
       // observer still needs constants in other dimensions and widths.
+      // Fixed-size $bits and constant-folded array queries do not evaluate
+      // their operands (IEEE 1800-2023 20.6.2, 20.7).
       unit.source->walk<WalkOrder::PreOrder>([&](Operation *nested) {
-        if (unit.entryKind == sim::EntryKind::Observer &&
-            sim::has<sim::metadata::ClockingIndex>(nested))
+        if ((unit.entryKind == sim::EntryKind::Observer &&
+             sim::has<sim::metadata::ClockingIndex>(nested)) ||
+            isConstantSizeQueryCall(nested))
           return WalkResult::skip();
         collectBinding(nested);
         return WalkResult::advance();
@@ -1921,13 +1928,20 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
           addRandomizeHook(nested.getPost());
         }
     };
+    auto inUnevaluatedQuery = [&](Operation *nested) {
+      for (Operation *parent = nested->getParentOp();
+           parent && parent != unit.source; parent = parent->getParentOp())
+        if (isConstantSizeQueryCall(parent))
+          return true;
+      return false;
+    };
     walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
-      if (!addsNoSensitivity(call, unit.source))
+      if (!addsNoSensitivity(call, unit.source) && !inUnevaluatedQuery(call))
         recordCall(call);
     });
     size_t ownCalls = callEdges[unit.source].size();
     walkExecutedCode(unit, [&](semantic::SVCallExpressionOp call) {
-      if (addsNoSensitivity(call, unit.source))
+      if (addsNoSensitivity(call, unit.source) && !inUnevaluatedQuery(call))
         recordCall(call);
     });
     // A unit that samples a covergroup calls the functions that its

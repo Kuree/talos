@@ -92,8 +92,8 @@ getArrayQueryDimensions(semantic::SVCallExpressionOp op, Type type) {
   return dimensions;
 }
 
-std::optional<APInt>
-evaluateFixedArrayQuery(StringRef name, const SemanticDimension &dimension) {
+std::optional<APInt> evaluateFixedArrayQuery(StringRef name,
+                                             const SemanticDimension &dimension) {
   if (!dimension.isFixed())
     return std::nullopt;
   int64_t left = dimension.left, right = dimension.right;
@@ -116,9 +116,99 @@ evaluateFixedArrayQuery(StringRef name, const SemanticDimension &dimension) {
   return APInt(64, static_cast<uint64_t>(*value), /*isSigned=*/true).trunc(32);
 }
 
+static std::optional<APInt> evaluateConstantSizeQuery(Operation *op) {
+  auto call = dyn_cast_or_null<semantic::SVCallExpressionOp>(op);
+  if (!call || !call.getIsSystemCall() || call.getIsBuiltinMethod())
+    return std::nullopt;
+  StringRef name = call.getCalleeName();
+  SmallVector<Operation *> args = getChildren(call);
+  if (name == "$bits") {
+    if (args.size() == 1)
+      if (auto type = args.front()->getAttrOfType<TypeAttr>("semantic_type"))
+        if (std::optional<uint64_t> width =
+                getSemanticBitstreamWidth(type.getValue()))
+          return APInt(32, *width);
+    return std::nullopt;
+  }
+  bool isDimCount = name == "$dimensions" || name == "$unpacked_dimensions";
+  bool isRangeQuery =
+      !isDimCount &&
+      llvm::StringSwitch<bool>(name)
+          .Cases({"$size", "$left", "$right", "$low", "$high", "$increment"},
+                 true)
+          .Default(false);
+  if (!isDimCount && !isRangeQuery)
+    return std::nullopt;
+  if (args.empty() || args.size() > (isDimCount ? 1u : 2u))
+    return std::nullopt;
+  auto type = args.front()->getAttrOfType<TypeAttr>("semantic_type");
+  if (!type)
+    return std::nullopt;
+  FailureOr<SmallVector<SemanticDimension>> dimensions =
+      getArrayQueryDimensions(call, type.getValue());
+  if (failed(dimensions))
+    return std::nullopt;
+  if (isDimCount) {
+    uint64_t count = dimensions->size();
+    if (name == "$unpacked_dimensions") {
+      count = 0;
+      for (const SemanticDimension &dimension : *dimensions) {
+        if (!dimension.unpacked)
+          break;
+        ++count;
+      }
+    }
+    return APInt(32, count);
+  }
+  size_t index = 0;
+  if (args.size() == 2) {
+    std::optional<StringRef> spelling = getConstantSpelling(args[1]);
+    if (!spelling)
+      return std::nullopt;
+    FailureOr<std::optional<APInt>> parsed =
+        parseConstantIndex(args[1], *spelling, getSemanticLocation(args[1]));
+    if (failed(parsed) || !*parsed || !(*parsed)->isSignedIntN(64))
+      return std::nullopt;
+    int64_t dim = (*parsed)->getSExtValue();
+    if (dim < 1 || static_cast<uint64_t>(dim) > dimensions->size())
+      return std::nullopt;
+    index = static_cast<size_t>(dim - 1);
+  }
+  if (index >= dimensions->size())
+    return std::nullopt;
+  return evaluateFixedArrayQuery(name, (*dimensions)[index]);
+}
+
+bool isConstantSizeQueryCall(Operation *op) {
+  auto call = dyn_cast_or_null<semantic::SVCallExpressionOp>(op);
+  if (!call || !call.getIsSystemCall() || call.getIsBuiltinMethod())
+    return false;
+  StringRef name = call.getCalleeName();
+  if (name != "$bits" &&
+      !llvm::StringSwitch<bool>(name)
+           .Cases({"$size", "$left", "$right", "$low", "$high", "$increment",
+                   "$dimensions", "$unpacked_dimensions"},
+                  true)
+           .Default(false))
+    return false;
+  return getConstantSpelling(call).has_value() ||
+         evaluateConstantSizeQuery(call).has_value();
+}
+
 FailureOr<Value>
 UnitLowering::lowerArrayQuerySystemCall(semantic::SVCallExpressionOp op) {
+  if (getConstantSpelling(op))
+    return lowerLiteral(op);
   Location location = getSemanticLocation(op);
+  if (std::optional<APInt> constantValue = evaluateConstantSizeQuery(op)) {
+    FailureOr<Type> type = getNormalizedSemanticType(op);
+    if (failed(type))
+      return failure();
+    Value result = arith::ConstantOp::create(
+        builder, location, builder.getI32Type(),
+        builder.getIntegerAttr(builder.getI32Type(), *constantValue));
+    return convert(result, *type, true, location);
+  }
   SmallVector<Operation *> children = getChildren(op);
   StringRef name = op.getCalleeName();
   std::optional<ArrayQueryKind> query =

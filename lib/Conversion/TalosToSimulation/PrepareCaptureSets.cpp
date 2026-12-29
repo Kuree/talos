@@ -639,19 +639,25 @@ void DesignPreparation::computeCaptureSets() {
     // A clocking index runs during registration (14.15), outside the
     // evaluator that runs synchronously at publication.
     auto *root = getObserverReads(source).root;
-    root->walk([&](semantic::SVCallExpressionOp call) {
+    root->walk<WalkOrder::PreOrder>([&](Operation *nested) {
       if (mayPublish)
-        return;
+        return WalkResult::interrupt();
+      auto call = dyn_cast<semantic::SVCallExpressionOp>(nested);
+      if (!call)
+        return WalkResult::advance();
       if (call.getIsSystemCall()) {
-        // Real conversion functions only reinterpret or convert their input.
-        // Nested calls are still visited, so an effectful actual is rejected.
-        mayPublish =
-            !llvm::StringSwitch<bool>(call.getCalleeName())
-                 .Cases({"$itor", "$rtoi", "$bitstoreal", "$realtobits",
-                         "$bitstoshortreal", "$shortrealtobits"},
-                        true)
-                 .Default(false);
-        return;
+        // Fixed-size $bits and constant-folded array queries inspect only the
+        // elaborated type without evaluating their operands (IEEE 1800-2023
+        // 19.3, 20.6.2, 20.7). Real conversion functions only reinterpret or
+        // convert their input; nested calls are still visited so an effectful
+        // actual is rejected.
+        if (isConstantSizeQueryCall(call))
+          return WalkResult::skip();
+        if (!call.getIsBuiltinMethod() &&
+            isRealRandomSystemFunction(call.getCalleeName()))
+          return WalkResult::advance();
+        mayPublish = true;
+        return WalkResult::interrupt();
       }
       Operation *target = resolveDirectCallee(call);
       auto subroutine =
@@ -660,8 +666,11 @@ void DesignPreparation::computeCaptureSets() {
           subroutine.getSubroutineKind() == semantic::SVSubroutineKind::Task ||
           (subroutine.getIsDpiImport().value_or(false) &&
            !subroutine.getIsPure().value_or(false)) ||
-          eventCallMayPublish(target))
+          eventCallMayPublish(target)) {
         mayPublish = true;
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
     });
     activeEventCalls.erase(source);
     eventCallMayPublishCache[source] = mayPublish;
