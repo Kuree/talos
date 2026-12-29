@@ -380,3 +380,88 @@ TEST(RuntimeControl, SelectedDisableReturnsZeroWithoutCurrentEffect) {
   EXPECT_EQ(selected, 0u);
   talos_rt_v1_context_destroy(context);
 }
+
+TEST(RuntimeControl, DisableResumeReleasesPostBoundaryAutomaticStates) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+
+  // Native scheduled process: state allocated before control_boundary stays
+  // owned by the resume edge; state allocated inside the block is released on
+  // disable (IEEE 1800-2023 9.6.2, 6.21).
+  talos_rt_process_instance_v1 nativeInstance{};
+  const uint64_t nativeToken = 1;
+  const uint64_t nativeLogical = TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG | nativeToken;
+  context->activeNativeProcess = &nativeInstance;
+  context->activeLogicalProcessToken = nativeLogical;
+
+  uint64_t nativeAct = 0;
+  ASSERT_EQ(talos_rt_v1_control_enter(context, 701, &nativeAct), TALOS_RT_OK);
+  uint32_t value = 11;
+  uint64_t nativeBefore = UINT64_MAX;
+  ASSERT_EQ(talos_rt_v1_native_state_alloc(
+                context, 32, reinterpret_cast<const uint8_t *>(&value), nullptr,
+                &nativeBefore),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_control_boundary(context, nativeAct, 4), TALOS_RT_OK);
+  uint64_t nativeInside = UINT64_MAX;
+  ASSERT_EQ(talos_rt_v1_native_state_alloc(
+                context, 32, reinterpret_cast<const uint8_t *>(&value), nullptr,
+                &nativeInside),
+            TALOS_RT_OK);
+  ScheduledProcess process;
+  process.token = nativeToken;
+  process.instance = &nativeInstance;
+  process.controls = context->activeControls;
+  context->scheduledProcesses.push_back(std::move(process));
+  context->activeControls.clear();
+  context->activeNativeProcess = nullptr;
+
+  // Bytecode scheduled design task: same pre/post boundary invariant.
+  const uint64_t taskID = 2;
+  context->activeDesignTaskID = taskID;
+  context->activeLogicalProcessToken = taskID;
+  uint64_t taskAct = 0;
+  ASSERT_EQ(talos_rt_v1_control_enter(context, 702, &taskAct), TALOS_RT_OK);
+  uint64_t taskBefore = UINT64_MAX;
+  ASSERT_EQ(talos_rt_v1_native_state_alloc(
+                context, 32, reinterpret_cast<const uint8_t *>(&value), nullptr,
+                &taskBefore),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_control_boundary(context, taskAct, 5), TALOS_RT_OK);
+  uint64_t taskInside = UINT64_MAX;
+  ASSERT_EQ(talos_rt_v1_native_state_alloc(
+                context, 32, reinterpret_cast<const uint8_t *>(&value), nullptr,
+                &taskInside),
+            TALOS_RT_OK);
+  ScheduledDesignTask task;
+  task.id = taskID;
+  task.controls = context->activeControls;
+  context->scheduledDesignTasks.push_back(std::move(task));
+  context->activeControls.clear();
+  context->activeDesignTaskID = 0;
+
+  // Disabling from another process resumes both and frees only post-boundary
+  // automatic states.
+  context->activeLogicalProcessToken = 99;
+  ASSERT_EQ(talos_rt_v1_control_disable(context, 701, 0, 1), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_control_disable(context, 702, 0, 1), TALOS_RT_OK);
+
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, nativeInside, 0),
+            TALOS_RT_INVALID_HANDLE);
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, taskInside, 0),
+            TALOS_RT_INVALID_HANDLE);
+
+  context->activeNativeProcess = &nativeInstance;
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, nativeBefore, 1),
+            TALOS_RT_OK);
+  context->activeNativeProcess = nullptr;
+  context->activeDesignTaskID = taskID;
+  EXPECT_EQ(talos_rt_v1_native_state_release(context, taskBefore, 1),
+            TALOS_RT_OK);
+  context->activeDesignTaskID = 0;
+  EXPECT_TRUE(context->nativeAutomaticStates.empty());
+
+  context->scheduledProcesses.clear();
+  context->scheduledDesignTasks.clear();
+  talos_rt_v1_context_destroy(context);
+}

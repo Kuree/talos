@@ -174,11 +174,11 @@ inline constexpr ::llvm::StringLiteral displayedValuePath = "$displayed";
 inline constexpr ::llvm::StringLiteral latestValuePath = "$latest";
 inline constexpr ::llvm::StringLiteral flippedBitPath = "$flipped";
 
-/// The type of that binding: a container is given as it is, and any other
-/// value as the one element of a dynamic array.
+/// The type of that binding: a container or immutable string is given as it is,
+/// and any other value as the one element of a dynamic array.
 inline ::mlir::Type getDisplayedValueType(::mlir::Type type) {
   return ::mlir::isa<sim::DynamicArrayType, sim::QueueType,
-                     sim::AssocArrayType>(type)
+                     sim::AssocArrayType, sim::StringType>(type)
              ? type
              : ::mlir::Type(
                    sim::DynamicArrayType::get(type.getContext(), type));

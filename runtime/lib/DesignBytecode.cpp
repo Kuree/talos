@@ -304,6 +304,34 @@ void releaseDesignTaskStatesBetweenUnlocked(talos_rt_context *context,
   }
 }
 
+void releaseNativeProcessStatesBetweenUnlocked(
+    talos_rt_context *context, talos_rt_process_instance_v1 *instance,
+    uint32_t first, uint32_t end) {
+  if (!instance || first == UINT32_MAX || first >= end)
+    return;
+  auto owned = context->nativeProcessAutomaticStates.find(instance);
+  if (owned == context->nativeProcessAutomaticStates.end())
+    return;
+  std::vector<uint32_t> &list = owned->second.ids;
+  auto begin = std::lower_bound(list.begin(), list.end(), first);
+  auto stop = std::lower_bound(begin, list.end(), end);
+  std::vector<uint32_t> ids(begin, stop);
+  list.erase(begin, stop);
+  for (uint32_t id : ids) {
+    auto state = context->nativeAutomaticStates.find(id);
+    if (state == context->nativeAutomaticStates.end() ||
+        state->second.owner != instance)
+      continue;
+    state->second.endOwnership();
+    if (state->second.referenceCount <= 1) {
+      talos_rt_erase_automatic_bookkeeping_unlocked(context, state->first);
+      context->nativeAutomaticStates.erase(state);
+    } else {
+      --state->second.referenceCount;
+    }
+  }
+}
+
 void releaseDesignTaskOwnedStatesUnlocked(talos_rt_context *context,
                                           uint64_t taskID) {
   if (context->frameReferences)
@@ -6110,7 +6138,9 @@ talos_rt_status talos_rt_execute_design_observer(
           continue;
         }
         if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_MANAGED) {
-          if (layout.kind != TALOS_RT_DBREG_MANAGED || layout.size != 8)
+          if ((layout.kind != TALOS_RT_DBREG_MANAGED &&
+               layout.kind != TALOS_RT_DBREG_STRING) ||
+              layout.size != 8)
             return TALOS_RT_INVALID_BYTECODE;
           std::memcpy(address, &stable, sizeof(stable));
           continue;
@@ -7930,6 +7960,12 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           ++epoch;
           std::memcpy(state->second.value.data(), &epoch, sizeof(epoch));
         }
+      auto controlWatermark = [&](uint64_t controlToken) -> uint32_t {
+        auto found = context->controlActivations.find(controlToken);
+        return found == context->controlActivations.end()
+                   ? UINT32_MAX
+                   : found->second.automaticWatermark;
+      };
       if (activeEscape) {
         context->controlEscapePending = true;
         if (activeEscape->kind == ActiveControlEscape::Kind::Native) {
@@ -7951,6 +7987,10 @@ static talos_rt_status controlDisable(talos_rt_context *context,
                 return TALOS_RT_INVALID_LIFECYCLE;
             }
             owner->continuation = activeEscape->continuation;
+            if (trim < context->activeControls.size())
+              releaseNativeProcessStatesBetweenUnlocked(
+                  context, owner,
+                  controlWatermark(context->activeControls[trim]), UINT32_MAX);
           }
           for (size_t index = scheduled->callers.size();
                index != activeEscape->owner + 1; --index)
@@ -7971,9 +8011,12 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           // The disabling frame returns through its own abandon path, which
           // releases its automatics; the frames between it and the owner end
           // here.
+          uint32_t first = task.callers[activeEscape->owner].automaticWatermark;
+          if (!activeEscape->afterCall && trim < context->activeControls.size())
+            first = std::min(first,
+                             controlWatermark(context->activeControls[trim]));
           discardedFrameStates.push_back(
-              {task.id, task.callers[activeEscape->owner].automaticWatermark,
-               task.callers.back().automaticWatermark});
+              {task.id, first, task.callers.back().automaticWatermark});
           for (size_t index = task.callers.size();
                index != activeEscape->owner + 1; --index) {
             DesignActivation &activation = task.callers[index - 1];
@@ -8046,6 +8089,9 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           }
           talos_rt_unregister_signal_wait_unlocked(
               context, process.signalSubscriptions, process.token, false);
+          releaseNativeProcessStatesBetweenUnlocked(
+              context, selected,
+              controlWatermark(process.controls[resume->control]), UINT32_MAX);
           for (size_t index = resume->control; index != process.controls.size();
                ++index)
             talos_rt_release_control_unlocked(context, process.controls[index]);
@@ -8160,6 +8206,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           if (outermostScope)
             talos_rt_flush_deferred_immediate_reports_unlocked(context,
                                                                task.id);
+          uint32_t watermark = controlWatermark(task.controls[resume->control]);
+          uint32_t first = watermark;
           size_t owner = designResumeOwner(task, resume->control);
           if (owner != task.callers.size()) {
             designTasks.push_back({task.id, task.function, task.scratchOffset,
@@ -8172,8 +8220,7 @@ static talos_rt_status controlDisable(talos_rt_context *context,
                                      std::move(activation.frame)});
             }
             DesignActivation selected = std::move(task.callers[owner]);
-            discardedFrameStates.push_back(
-                {task.id, selected.automaticWatermark, UINT32_MAX});
+            first = std::min(watermark, selected.automaticWatermark);
             task.callers.resize(owner);
             task.function = selected.function;
             task.frame = std::move(selected.frame);
@@ -8181,6 +8228,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
             task.scratchSize = selected.scratchSize;
             task.scheduleRank = selected.scheduleRank;
           }
+          if (first != UINT32_MAX)
+            discardedFrameStates.push_back({task.id, first, UINT32_MAX});
           task.continuation = resume->continuation;
           talos_rt_unregister_signal_wait_unlocked(
               context, task.signalSubscriptions, task.id, true);
@@ -8312,6 +8361,11 @@ static talos_rt_status controlDisable(talos_rt_context *context,
                                                discarded.first, discarded.end);
       for (CancelledDesignTask &task : designTasks)
         context->designTaskFrames.release(std::move(task.frame));
+    } else if (!discardedFrameStates.empty()) {
+      std::lock_guard<TalosContextMutex> lock(context->mutex);
+      for (const DiscardedFrameStates &discarded : discardedFrameStates)
+        releaseDesignTaskStatesBetweenUnlocked(context, discarded.task,
+                                               discarded.first, discarded.end);
     }
     for (talos_rt_process_instance_v1 *instance : nativeInstances) {
       talos_rt_status status = talos_rt_v1_process_instance_destroy(instance);

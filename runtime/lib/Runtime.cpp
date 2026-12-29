@@ -714,6 +714,7 @@ talos_rt_v1_control_boundary(talos_rt_context *context, uint64_t activation,
         context->activeControls.back() != activation)
       return TALOS_RT_INVALID_LIFECYCLE;
     found->second.continuation = continuation;
+    found->second.automaticWatermark = context->nextNativeAutomaticID;
     return TALOS_RT_OK;
   });
 }

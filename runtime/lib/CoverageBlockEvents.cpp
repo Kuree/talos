@@ -98,9 +98,14 @@ bool validSamplerCapture(talos_rt_context *context,
   case TALOS_RT_OBSERVER_CAPTURE_COVERGROUP:
     return index == 0 && captureABI.width == 64 && capture.stable_id == handle;
   case TALOS_RT_OBSERVER_CAPTURE_MANAGED: {
+    if (captureABI.width != 64)
+      return false;
+    if (capture.stable_id == 0 || (capture.stable_id & UINT64_C(3)) == 1)
+      return talos_rt_validate_string(context, capture.stable_id) ==
+             TALOS_RT_OK;
     talos_rt_object_v1 *object =
         talos_rt_object_from_managed_word(capture.stable_id);
-    return captureABI.width == 64 && object &&
+    return object &&
            talos_rt_managed_word_from_object(object) == capture.stable_id &&
            talos_rt_managed_object_context(object) == context;
   }

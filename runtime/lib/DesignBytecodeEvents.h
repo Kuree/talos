@@ -52,7 +52,9 @@ inline bool readObserverCapture(const Image &image, const Frame &frame,
     return true;
   }
   if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_MANAGED) {
-    if (layout.kind != TALOS_RT_DBREG_MANAGED || layout.size != 8)
+    if ((layout.kind != TALOS_RT_DBREG_MANAGED &&
+         layout.kind != TALOS_RT_DBREG_STRING) ||
+        layout.size != 8)
       return false;
     std::memcpy(&capture.stable_id, frame.data + layout.offset, 8);
     return true;

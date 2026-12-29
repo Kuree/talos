@@ -2215,6 +2215,9 @@ struct ControlActivation {
   // Recorded before the corresponding procedural scope frame is entered.
   uint64_t vpiFrameDepth = 0;
   uint64_t proceduralAssertionEpoch = 0;
+  // Recorded at control_boundary so a disable resuming at continuation
+  // releases automatic states allocated inside the disabled block (9.6.2).
+  uint32_t automaticWatermark = UINT32_MAX;
 };
 
 struct DpiScopeHandle {

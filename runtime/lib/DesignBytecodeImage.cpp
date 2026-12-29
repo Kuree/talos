@@ -4109,7 +4109,8 @@ static bool matchesActivationBytecodeInventory(
         continue;
       }
       if (abi.kind == TALOS_RT_OBSERVER_CAPTURE_MANAGED) {
-        if (captureLayout.kind != TALOS_RT_DBREG_MANAGED ||
+        if ((captureLayout.kind != TALOS_RT_DBREG_MANAGED &&
+             captureLayout.kind != TALOS_RT_DBREG_STRING) ||
             captureLayout.size != 8)
           return rejectImage(__LINE__,
                              "managed observer capture layout is not a handle");

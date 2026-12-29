@@ -760,6 +760,8 @@ bool isValidManagedCapture(talos_rt_context *context,
       abi.width != 64 || capture.payload0 != 0 || capture.payload1 != 0 ||
       capture.payload2 != 0)
     return false;
+  if (capture.stable_id == 0 || (capture.stable_id & UINT64_C(3)) == 1)
+    return talos_rt_validate_string(context, capture.stable_id) == TALOS_RT_OK;
   talos_rt_object_v1 *object =
       talos_rt_object_from_managed_word(capture.stable_id);
   return object &&
