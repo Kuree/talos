@@ -870,11 +870,12 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     return RandomizeLowering(*this, op, receiverOverride, elementBindings)
         .run();
   };
-  if (sensitivityExcluded || methodBodyReadsAreSensitive() ||
-      sim::has<sim::metadata::RandomizeScope>(op))
+  if (sensitivityExcluded || methodBodyReadsAreSensitive())
     return run();
   // The class constraints are lowered together with the inline ones, which may
   // share a value they read. Drop afterwards what only the class reads.
+  // std::randomize() has no class (18.12).
+  bool hasClass = !sim::has<sim::metadata::RandomizeScope>(op);
   llvm::SetVector<Value> savedSensitivity = sensitivity;
   llvm::SetVector<Value> savedInterfaceReads = virtualInterfaceReadSensitivity;
   llvm::DenseMap<Value, ReferenceWindows> savedWindows = sensitivityReadWindows;
@@ -886,6 +887,8 @@ UnitLowering::lowerRandomize(semantic::SVCallExpressionOp op,
     return failure();
   InlineRandomizeReads reads = collectInlineRandomizeReads(op, values, lvalues);
   auto isInput = [&](Value read) {
+    if (!hasClass)
+      return true;
     if (virtualInterfaceReadSensitivity.contains(read))
       return reads.virtualInterfaces;
     return reads.contains(isa<sim::RefType>(read.getType())
