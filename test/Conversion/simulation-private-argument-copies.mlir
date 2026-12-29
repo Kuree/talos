@@ -235,3 +235,88 @@ module {
     }
   }
 }
+
+// -----
+
+// A final deferred assertion calling a static task in the Postponed region
+// uses a private copy of the task's static formal arguments (IEEE 1800-2023
+// 4.4.2.9, 13.3.2, 16.4).
+
+module {
+  simulation.design @final_task {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i32 static hierarchy "top.t.a" {simulation.subroutine_storage}
+    simulation.code_unit.decl 1 in 0 task hierarchy "top.t"
+    simulation.code_unit.decl 2 in 0 initial hierarchy "top.report"
+    simulation.code_unit.decl 3 in 0 initial hierarchy "top.active"
+    // CHECK-LABEL: simulation.func private @t(
+    // CHECK: simulation.ref.store %{{.+}} to %{{.+}} : i32, !simulation.ref<i32>
+    // CHECK-LABEL: simulation.func private @t.__private(
+    // CHECK-NOT: simulation.ref.store
+    // CHECK: simulation.return
+    simulation.func private @t(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: i32 {simulation.capture_kind = 1 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 12 : i32}>
+        attributes {simulation.static_arguments = array<i64: 0>} {
+      %arg = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      simulation.ref.store %a to %arg : i32, !simulation.ref<i32>
+      %v = simulation.ref.load %arg : !simulation.ref<i32> -> i32
+      %s = arith.addi %v, %v : i32
+      simulation.return
+    }
+    // CHECK-LABEL: simulation.func @report(
+    // CHECK: simulation.task.call @t.__private(
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      %one = arith.constant 1 : i32
+      simulation.task.call @t(%ctx, %one) arguments 2 to ^done : !simulation.context, i32
+    ^done:
+      simulation.return
+    }
+    // CHECK-LABEL: simulation.func @active(
+    // CHECK: simulation.task.call @t(
+    simulation.func @active(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
+      %one = arith.constant 1 : i32
+      simulation.task.call @t(%ctx, %one) arguments 2 to ^done : !simulation.context, i32
+    ^done:
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// A static task called in the Postponed region is refused if a subroutine it
+// calls reads its static formal argument.
+
+module {
+  simulation.design @task_callee_reads {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i32 static hierarchy "top.t.a" {simulation.subroutine_storage}
+    simulation.code_unit.decl 1 in 0 task hierarchy "top.t"
+    simulation.code_unit.decl 2 in 0 function hierarchy "top.peek"
+    simulation.code_unit.decl 3 in 0 initial hierarchy "top.report"
+    simulation.func private @peek(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i32
+        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
+      %arg = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %v = simulation.ref.load %arg : !simulation.ref<i32> -> i32
+      simulation.return %v : i32
+    }
+    simulation.func private @t(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %a: i32 {simulation.capture_kind = 1 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 12 : i32}>
+        attributes {simulation.static_arguments = array<i64: 0>} {
+      %arg = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      simulation.ref.store %a to %arg : i32, !simulation.ref<i32>
+      %v = simulation.call @peek(%ctx) : (!simulation.context) -> i32
+      simulation.return
+    }
+    simulation.func @report(%ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      %one = arith.constant 1 : i32
+      // expected-error @below {{the static task 't' can't be called where nothing may be written, because code that it calls uses its argument 'top.t.a'}}
+      simulation.task.call @t(%ctx, %one) arguments 2 to ^done : !simulation.context, i32
+    ^done:
+      simulation.return
+    }
+  }
+}

@@ -371,16 +371,13 @@ UnitLowering::UnitLowering(sim::SimFuncOp function,
           builder, function.getLoc(), descriptor.getType(),
           function.getBody().front().getArgument(0),
           descriptor.getDescriptor());
-      const bool isFunction =
-          function.getEntryKind() == sim::EntryKind::Function;
-      Value local =
-          isFunction || function.getEntryKind() == sim::EntryKind::Task
-              ? values.lookup(path)
-              : Value{};
+      const bool isSubroutine =
+          function.getEntryKind() == sim::EntryKind::Function ||
+          function.getEntryKind() == sim::EntryKind::Task;
+      Value local = isSubroutine ? values.lookup(path) : Value{};
       if (local && local != storage && isa<sim::RefType>(local.getType()) &&
           local.getType() == storage.getType()) {
-        if (isFunction)
-          staticArguments.push_back(descriptor.getDescriptor());
+        staticArguments.push_back(descriptor.getDescriptor());
         if (!withoutCopyIn.contains(path)) {
           Value initial = sim::SimRefLoadOp::create(
               builder, function.getLoc(),

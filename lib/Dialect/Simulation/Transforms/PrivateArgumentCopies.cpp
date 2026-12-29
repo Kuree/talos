@@ -42,34 +42,41 @@ public:
   }
 
   sim::SimFuncOp getDirectCallee(Operation *op) {
-    if (!isa<sim::SimCallOp, sim::SimClassDirectCallOp>(op))
+    if (!isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimClassDirectCallOp>(op))
       return {};
     auto callee = op->getAttrOfType<FlatSymbolRefAttr>("callee");
     return callee ? table.lookup<sim::SimFuncOp>(callee.getAttr())
                   : sim::SimFuncOp{};
   }
 
-  SmallVector<sim::SimFuncOp> getTargets(sim::SimClassVirtualCallOp call) {
+  template <typename VirtualCallOp>
+  SmallVector<sim::SimFuncOp> getTargets(VirtualCallOp call) {
     analysis::ClassDispatchAnalysis &classes = dispatch();
     auto type = cast<sim::ClassHandleType>(call.getReceiver().getType());
+    constexpr bool isTask =
+        std::is_same_v<VirtualCallOp, sim::SimClassVirtualTaskCallOp>;
     SmallVector<sim::SimFuncOp> targets;
     for (auto method : classes.compatibleImplementations(
              classes.lookup(type), call.getSlot(), call.getSignatureId(),
-             /*isTask=*/false))
+             isTask))
       if (auto target =
               table.lookup<sim::SimFuncOp>(*method.getImplementation()))
         targets.push_back(target);
     return targets;
   }
 
-  /// Calls `visit` for each function that `op` can run. Explicit samples,
-  /// constructors and the methods and constraint functions of a randomization
-  /// are calls like any other. A process that the function starts runs later.
+  /// Calls `visit` for each function or task that `op` can run. Explicit
+  /// samples, constructors and the methods and constraint functions of a
+  /// randomization are calls like any other. A process that the function starts
+  /// runs later.
   void forEachCallee(Operation *op,
                      llvm::function_ref<void(sim::SimFuncOp)> visit) {
     if (sim::SimFuncOp callee = getDirectCallee(op))
       return visit(callee);
     if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op)) {
+      for (sim::SimFuncOp target : getTargets(call))
+        visit(target);
+    } else if (auto call = dyn_cast<sim::SimClassVirtualTaskCallOp>(op)) {
       for (sim::SimFuncOp target : getTargets(call))
         visit(target);
     } else if (auto call = dyn_cast<sim::SimDPICallOp>(op)) {
@@ -194,7 +201,8 @@ class TalosSimPrivateArgumentCopiesPass final
     DenseMap<uint64_t, Operation *> overrides;
     Operation *unknownOverride = nullptr;
     for (auto function : getOperation().getOps<sim::SimFuncOp>()) {
-      if (function.getEntryKind() == sim::EntryKind::Function)
+      if (function.getEntryKind() == sim::EntryKind::Function ||
+          function.getEntryKind() == sim::EntryKind::Task)
         forEachVariable(
             function, [&](uint64_t id, Value) { users[id].insert(function); });
       function.walk([&](Operation *op) {
@@ -258,18 +266,21 @@ class TalosSimPrivateArgumentCopiesPass final
     while (!work.empty()) {
       sim::SimFuncOp caller = work.pop_back_val();
       caller.walk([&](Operation *op) {
-        if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op)) {
+        auto checkVirtual = [&](auto call) {
           // The object selects the method, so the call can't name a copy.
           for (sim::SimFuncOp target : calls.getTargets(call))
             if (storing.contains(target)) {
-              op->emitError("a virtual method that calls a static function, "
+              op->emitError("a virtual method that calls a static subroutine, "
                             "whose argument other code uses, can't be called "
                             "where nothing may be written");
               invalid = true;
               return;
             }
-          return;
-        }
+        };
+        if (auto call = dyn_cast<sim::SimClassVirtualCallOp>(op))
+          return checkVirtual(call);
+        if (auto call = dyn_cast<sim::SimClassVirtualTaskCallOp>(op))
+          return checkVirtual(call);
         sim::SimFuncOp callee = calls.getDirectCallee(op);
         if (!callee || !storing.contains(callee))
           return;
@@ -279,7 +290,10 @@ class TalosSimPrivateArgumentCopiesPass final
           entry->second = copy;
           if (std::optional<Conflict> conflict = makePrivate(
                   callee, copy, users, overrides, unknownOverride)) {
-            auto diagnostic = op->emitError("the static function '")
+            auto diagnostic = op->emitError("the static ")
+                              << (callee.getEntryKind() == sim::EntryKind::Task
+                                      ? "task '"
+                                      : "function '")
                               << getFunctionName(callee)
                               << "' can't be called where nothing may be "
                                  "written, because ";
@@ -389,8 +403,9 @@ class TalosSimPrivateArgumentCopiesPass final
         if (auto found = names.find(storage.getId()); found != names.end())
           found->second.push_back(storage);
       runsOtherCode |=
-          isa<CallOpInterface, sim::SimCallOp, sim::SimClassDirectCallOp,
-              sim::SimClassVirtualCallOp, sim::SimDPICallOp>(op);
+          isa<CallOpInterface, sim::SimCallOp, sim::SimTaskCallOp,
+              sim::SimClassDirectCallOp, sim::SimClassVirtualCallOp,
+              sim::SimClassVirtualTaskCallOp, sim::SimDPICallOp>(op);
     });
     for (unsigned index = 0; index < copy.getNumArguments(); ++index)
       if (auto id = sim::getCapturedDescriptor(copy, index);
