@@ -783,6 +783,24 @@ void SlangASTImporter::addParameterAttributes(
     SET_OP_ATTR(HasExplicitRange, builder.getUnitAttr());
 }
 
+/// Whether parentheses end the scope of a clock in a sequence before a property
+/// operator does (IEEE 1800-2023 16.13.3).
+static bool isSequenceInParentheses(const slang::syntax::SyntaxNode *syntax) {
+  // Slang gives an expression the parentheses around it as its syntax.
+  for (; syntax; syntax = syntax->parent) {
+    using slang::syntax::SyntaxKind;
+    if (syntax->kind == SyntaxKind::ParenthesizedSequenceExpr ||
+        syntax->kind == SyntaxKind::ParenthesizedPropertyExpr)
+      return true;
+    if (!slang::syntax::SequenceExprSyntax::isKind(syntax->kind) &&
+        syntax->kind != SyntaxKind::DelayedSequenceElement &&
+        syntax->kind != SyntaxKind::ClockingPropertyExpr &&
+        syntax->kind != SyntaxKind::SimplePropertyExpr)
+      return false;
+  }
+  return false;
+}
+
 /// The signal of the clocking block's own instance that a clockvar names, or
 /// null if it is associated with another expression, such as a signal of a
 /// nested instance (IEEE 1800-2023 14.5). A virtual interface finds a signal by
@@ -3366,6 +3384,9 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       delays.push_back(DictionaryAttr::get(builder.getContext(), delay));
     }
     SET_OP_ATTR(Delays, builder.getArrayAttr(delays));
+  } else if constexpr (std::same_as<T, slang::ast::ClockingAssertionExpr>) {
+    if (isSequenceInParentheses(node.syntax))
+      attrs.set("clock_ends_at_parenthesis", builder.getUnitAttr());
   } else if constexpr (std::same_as<T, slang::ast::SequenceWithMatchExpr>) {
     SET_OP_ATTR(MatchItemCount,
                 builder.getI64IntegerAttr(node.matchItems.size()));

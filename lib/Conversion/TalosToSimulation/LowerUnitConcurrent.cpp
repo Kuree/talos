@@ -1270,8 +1270,10 @@ compileMultiClockSequence(Operation *operation, Operation *inheritedClock) {
           compileMultiClockSequence(children.front(), inheritedClock);
       if (failed(antecedent) || antecedent->implication)
         return failure();
-      FailureOr<MultiClockSequence> consequent = compileMultiClockSequence(
-          children.back(), antecedent->stages.back().clock);
+      Operation *flowing =
+          getSequenceEndClock(children.front(), inheritedClock);
+      FailureOr<MultiClockSequence> consequent =
+          compileMultiClockSequence(children.back(), flowing);
       if (failed(consequent) && !overlapped) {
         auto conjunction = dyn_cast_or_null<semantic::SVBinaryAssertionExprOp>(
             unwrapAssertionInstance(children.back()));
@@ -1284,8 +1286,8 @@ compileMultiClockSequence(Operation *operation, Operation *inheritedClock) {
           return failure();
         MultiClockSequence joined;
         for (Operation *operand : operands) {
-          FailureOr<MultiClockSequence> branch = compileMultiClockSequence(
-              operand, antecedent->stages.back().clock);
+          FailureOr<MultiClockSequence> branch =
+              compileMultiClockSequence(operand, flowing);
           if (failed(branch) || branch->implication ||
               branch->stages.size() != 1 || branch->stages.front().delay != 0)
             return failure();

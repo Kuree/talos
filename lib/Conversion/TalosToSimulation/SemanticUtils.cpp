@@ -300,6 +300,23 @@ bool isAssertionLabel(semantic::SVBlockStatementOp block) {
   return !label || label.getValue();
 }
 
+Operation *getSequenceEndClock(Operation *sequence, Operation *clock) {
+  while (true) {
+    if (isa<semantic::SVClockingAssertionExprOp>(sequence)) {
+      if (sequence->hasAttr("clock_ends_at_parenthesis"))
+        return clock;
+      SmallVector<Operation *> children = getChildren(sequence);
+      clock = children.front();
+      sequence = children.back();
+    } else if (isa<semantic::SVSequenceConcatExprOp>(sequence)) {
+      // Only the last element can have a clock without parentheses.
+      sequence = getChildren(sequence).back();
+    } else {
+      return clock;
+    }
+  }
+}
+
 SmallVector<Operation *> getChildren(Operation *op) {
   SmallVector<Operation *> children;
   if (op->getNumRegions() && !op->getRegion(0).empty())

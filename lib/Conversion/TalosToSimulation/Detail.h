@@ -371,6 +371,12 @@ std::optional<bool> getCompileTimeOnlyDecision(::mlir::Operation *op);
 /// assertion, and not for a `begin : name` block around it.
 bool isAssertionLabel(semantic::SVBlockStatementOp block);
 
+/// The clock that flows out of `sequence`, which `clock` flows into (IEEE
+/// 1800-2023 16.13.3): that of its end, but parentheses and instances keep
+/// theirs.
+::mlir::Operation *getSequenceEndClock(::mlir::Operation *sequence,
+                                       ::mlir::Operation *clock);
+
 /// Whether an expression is a packed selection or method result applied to a
 /// queue, dynamic array, associative array, or string, possibly through
 /// unpacked elements in between. IEEE 1800-2023 16.5.1 samples such a value
