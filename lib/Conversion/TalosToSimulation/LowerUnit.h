@@ -1458,6 +1458,15 @@ private:
   /// Whether reads are being gathered for the implicit sensitivity of
   /// always_comb, always_latch or always @*.
   bool observesImplicitSensitivity() const;
+  /// Whether sensitivity is being gathered for the implicit event expression
+  /// of `@*` (IEEE 1800-2023 9.4.2.2), as distinct from `always_comb` and
+  /// `always_latch` (9.2.2.2.1) or an explicit event or wait expression.
+  bool observesImplicitEvent() const;
+  /// Records a reference that a subroutine call writes (for example a scope
+  /// randomize() target) for `@*` sensitivity (IEEE 1800-2023 9.4.2.2).
+  ::mlir::LogicalResult
+  recordImplicitEventCallTarget(::mlir::Value reference,
+                                ::mlir::Location location);
   /// Whether two values a wait watches are equal. Operations made again at
   /// the wait, in `block` after `start` (from its beginning when null), run
   /// one after another with no store between them, so equal ones compute
@@ -2183,6 +2192,10 @@ private:
   /// Whether the target of a plain assignment, which only writes it, is
   /// being captured.
   bool capturingWriteTarget = false;
+  /// Whether an lvalue of a subroutine call is being lowered under `@*`, so
+  /// variables appearing in the call join its implicit event expression
+  /// (IEEE 1800-2023 9.4.2.2) without changing `always_comb` (9.2.2.2.1).
+  bool sensitiveImplicitEventWriteTarget = false;
   /// What a system call stores into in place of a destination that no
   /// reference names, and where that belongs.
   struct OutputCopy {

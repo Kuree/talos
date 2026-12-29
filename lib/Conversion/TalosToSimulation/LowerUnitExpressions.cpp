@@ -622,8 +622,11 @@ UnitLowering::lowerNamedValue(semantic::SVNamedValueExpressionOp op,
         function.getContext(), storageType, objectType.getClassName());
     Value reference = sim::SimClassFieldRefOp::create(
         builder, getSemanticLocation(op), referenceType, object, field);
-    if (lvalue)
+    if (lvalue) {
+      if (sensitiveImplicitEventWriteTarget && observesImplicitEvent())
+        recordManagedRead(reference, getSemanticLocation(op));
       return reference;
+    }
     recordManagedRead(reference, getSemanticLocation(op));
     Value loaded = sim::SimManagedLoadOp::create(
         builder, getSemanticLocation(op), storageType, reference);
@@ -776,8 +779,15 @@ UnitLowering::lowerReferencedValue(Operation *op, StringRef path, bool lvalue) {
   // is its current value, through any selection of it too.
   if (sampleAssertionValues && op->hasAttr("talos.current_sampled_value"))
     currentValueReferences.insert(value);
-  if (lvalue)
+  if (lvalue) {
+    // IEEE 1800-2023 9.4.2.2 includes nets and variables appearing in
+    // subroutine calls in `@*`, including write-only actuals and receivers.
+    if (sensitiveImplicitEventWriteTarget && observesImplicitEvent() &&
+        isa<sim::RefType, sim::ArgumentRefType, sim::NetType, sim::EventType>(
+            value.getType()))
+      recordSensitivity(value);
     return value;
+  }
 
   // Only immutable process captures describe design sensitivity. An automatic
   // local is an implementation detail and must remain eligible for promotion
@@ -4148,8 +4158,13 @@ FailureOr<Value> UnitLowering::lowerVirtualInterfaceMember(
   if (targets)
     staticTargets.reserve(targets->size());
   // A member passed by ref is read by the subroutine, as a variable passed
-  // by ref is (recordReferenceRead), and is no write of this process.
-  bool passedByReference = lvalue && isReferenceActualBase(op);
+  // by ref is (recordReferenceRead), and is no write of this process. Under
+  // `@*`, a write-only call target also enters the implicit event expression
+  // (IEEE 1800-2023 9.4.2.2).
+  bool passedByReference =
+      lvalue && (isReferenceActualBase(op) ||
+                 (sensitiveImplicitEventWriteTarget &&
+                  observesImplicitEvent()));
   // What the process writes through the handle; which part of the member it
   // writes is known where the select of it is stored (implicit sensitivity).
   bool writesSelection = lvalue && !passedByReference &&
@@ -4932,8 +4947,11 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
         function.getContext(), storageType, objectType.getClassName());
     Value reference = sim::SimClassFieldRefOp::create(
         builder, location, referenceType, *object, field);
-    if (lvalue)
+    if (lvalue) {
+      if (sensitiveImplicitEventWriteTarget && observesImplicitEvent())
+        recordManagedRead(reference, location);
       return reference;
+    }
     FailureOr<Value> loaded = loadReference(reference, location);
     return succeeded(loaded) ? convert(*loaded, *resultType, false, location)
                              : FailureOr<Value>(failure());

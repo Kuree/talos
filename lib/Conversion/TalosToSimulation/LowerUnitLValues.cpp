@@ -554,6 +554,9 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         FailureOr<Value> container = succeeded(base)
                                          ? loadCapturedLValue(*base, location)
                                          : FailureOr<Value>(failure());
+        if (succeeded(container) && sensitiveImplicitEventWriteTarget &&
+            observesImplicitEvent())
+          recordContainerSizeRead(*container, location);
         FailureOr<Value> index =
             succeeded(container)
                 ? lowerSequentialContainerIndex(selection[1], *baseType,
@@ -575,6 +578,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
                                          : FailureOr<Value>(failure());
         if (failed(base) || failed(container))
           return failure();
+        if (sensitiveImplicitEventWriteTarget && observesImplicitEvent())
+          recordContainerSizeRead(*container, location);
         // A wildcard key keeps its value as written for the validity check.
         bool wildcard = isa<sim::BoxType>(array.getKeyType());
         Value written;
@@ -4305,12 +4310,21 @@ UnitLowering::captureWriteTarget(Operation *destination, Location location) {
 }
 
 FailureOr<Value> UnitLowering::lowerWriteTarget(Operation *destination) {
-  // Like captureWriteTarget, for a destination stored through directly.
+  // Like captureWriteTarget, for a destination stored through directly in a
+  // subroutine call. Under `@*`, variables appearing in the call enter the
+  // implicit event expression (IEEE 1800-2023 9.4.2.2).
+  llvm::SaveAndRestore<bool> sensitiveCallTarget(
+      sensitiveImplicitEventWriteTarget, observesImplicitEvent());
   if (outputCopies && !hasReference(destination)) {
     // The call stores into a copy, which is written back when it has ended.
     Location location = getSemanticLocation(destination);
+    FailureOr<CapturedLValue> target = [&] {
+      llvm::SaveAndRestore<bool> excluded(
+          sensitivityExcluded,
+          sensitivityExcluded || !observesImplicitEvent());
+      return captureLValue(destination, location);
+    }();
     llvm::SaveAndRestore<bool> excluded(sensitivityExcluded, true);
-    FailureOr<CapturedLValue> target = captureLValue(destination, location);
     FailureOr<Value> value = succeeded(target)
                                  ? loadCapturedLValue(*target, location)
                                  : FailureOr<Value>(failure());

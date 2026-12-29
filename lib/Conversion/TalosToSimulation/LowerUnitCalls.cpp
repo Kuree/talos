@@ -204,6 +204,8 @@ LogicalResult UnitLowering::copyOutToActual(Operation *actual,
   if (scopeObject)
     thisObject = scopeObject;
   llvm::scope_exit restoreThisObject([&] { thisObject = savedThisObject; });
+  llvm::SaveAndRestore<bool> sensitiveCallTarget(
+      sensitiveImplicitEventWriteTarget, observesImplicitEvent());
   if (!unpackDPIArray && !hasReference(actual))
     return writeLValue(actual, value, formalSigned, /*nonblocking=*/false,
                        location);
@@ -2343,7 +2345,11 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
             .getResult();
       }
       if (name == "putc" && children.size() == 3) {
-        FailureOr<Value> destination = lowerExpression(children.front(), true);
+        FailureOr<Value> destination = [&] {
+          llvm::SaveAndRestore<bool> sensitiveCallTarget(
+              sensitiveImplicitEventWriteTarget, observesImplicitEvent());
+          return lowerExpression(children.front(), true);
+        }();
         FailureOr<Value> index = integerArgument(1, builder.getI64Type());
         FailureOr<Value> character = integerArgument(2, builder.getI8Type());
         if (failed(destination) || failed(index) || failed(character))

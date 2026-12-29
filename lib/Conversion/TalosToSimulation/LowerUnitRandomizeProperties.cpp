@@ -151,6 +151,7 @@ LogicalResult RandomizeLowering::planProperties() {
 
   uint64_t plannedWidth = 0;
   i64 = builder.getI64Type();
+  llvm::SmallPtrSet<Value, 4> recordedImplicitEventTargets;
   for (auto property : properties.getAsRange<sim::RandomPropertyAttr>()) {
     FlatSymbolRefAttr field = property.getField();
     StringAttr referencePath = property.getPath();
@@ -255,6 +256,15 @@ LogicalResult RandomizeLowering::planProperties() {
             << referencePath.getValue();
         return failure();
       }
+    }
+    // IEEE 1800-2023 9.4.2.2, Annex A.8.2: std::randomize() is a subroutine
+    // call, so variables named in its variable_identifier_list join `@*`
+    // without changing `always_comb` (9.2.2.2.1).
+    if (scopeRandomize && !elementBindings && reference &&
+        unit.observesImplicitEvent() &&
+        recordedImplicitEventTargets.insert(reference).second) {
+      if (failed(unit.recordImplicitEventCallTarget(reference, location)))
+        return failure();
     }
     std::optional<uint64_t> randomModeStorage = property.getModeStorage();
     if (randomModeStorage && *randomModeStorage > INT64_MAX) {

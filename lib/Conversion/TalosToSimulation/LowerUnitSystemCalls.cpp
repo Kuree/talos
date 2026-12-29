@@ -1373,7 +1373,11 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
           break;
         seedNode = converted.front();
       }
-      seedDestination = lowerExpression(seedNode, true);
+      seedDestination = [&] {
+        llvm::SaveAndRestore<bool> sensitiveCallTarget(
+            sensitiveImplicitEventWriteTarget, observesImplicitEvent());
+        return lowerExpression(seedNode, true);
+      }();
       if (failed(seedDestination)) {
         emitError(getSemanticLocation(seedNode))
             << "$random seed must be a writable integral variable";
@@ -1436,7 +1440,11 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       if (outputChildren.size() == 2)
         seed = outputChildren.front();
     }
-    FailureOr<Value> seedDestination = lowerExpression(seed, true);
+    FailureOr<Value> seedDestination = [&] {
+      llvm::SaveAndRestore<bool> sensitiveCallTarget(
+          sensitiveImplicitEventWriteTarget, observesImplicitEvent());
+      return lowerExpression(seed, true);
+    }();
     if (failed(seedDestination)) {
       emitError(getSemanticLocation(seed))
           << name << " seed must be a writable integral variable";

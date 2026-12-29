@@ -2655,6 +2655,42 @@ bool UnitLowering::observesImplicitSensitivity() const {
           observedDependencies == implicitEventDependencies);
 }
 
+bool UnitLowering::observesImplicitEvent() const {
+  return !sensitivityExcluded && implicitEventDependencies &&
+         observedDependencies == implicitEventDependencies;
+}
+
+LogicalResult UnitLowering::recordImplicitEventCallTarget(Value reference,
+                                                          Location location) {
+  if (!observesImplicitEvent() || !reference)
+    return success();
+  if (auto managed = dyn_cast<sim::ManagedRefType>(reference.getType())) {
+    recordManagedRead(reference, location);
+    if (!holdsContainer(managed.getElementType()))
+      return success();
+    Value held = sim::SimManagedLoadOp::create(
+        builder, location, managed.getElementType(), reference);
+    return recordHeldContainersRead(held, location);
+  }
+  if (!isa<sim::RefType, sim::ArgumentRefType, sim::NetType, sim::EventType>(
+          reference.getType()))
+    return success();
+  ReferenceWindow window = getReferenceWindow(reference);
+  recordSensitivity(isa<sim::RefType>(window.root.getType()) ? window.root
+                                                             : reference);
+  auto type = dyn_cast<sim::RefType>(reference.getType());
+  if (!type || !holdsContainer(type.getElementType()) ||
+      isVirtualInterfaceSelection(window.root) ||
+      !isProcessStorage(window.root, function, /*locals=*/false))
+    return success();
+  bool exact = window.width == sim::getElementStorageSpan(type);
+  bool many = countContainers(
+                  cast<sim::RefType>(window.root.getType()).getElementType(),
+                  maxSensitivityViews) > maxSensitivityViews;
+  return recordContainerContentsRead(exact || many ? reference : window.root,
+                                     "passes to a subroutine", location);
+}
+
 /// The load a value comes from, the reference it loads, and the constant path
 /// selected in it by ref.subelement before the load and aggregate.extract
 /// after it.
@@ -2742,8 +2778,7 @@ Value UnitLowering::getHoldingReference(Value container) {
 FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
                                                        FailureOr<Value> value,
                                                        bool lvalue) {
-  if (failed(value) || lvalue || !observedDependencies ||
-      sensitivityExcluded || !holdsContainer((*value).getType()))
+  if (failed(value) || !observedDependencies || sensitivityExcluded)
     return value;
   // A select of the value reads only what it selects, and watches that.
   auto isSelect = [](Operation *operation) {
@@ -2753,6 +2788,38 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
   };
   Operation *parent = op->getParentOp();
   if (isSelect(parent) && &parent->getRegion(0).front().front() == op)
+    return value;
+  if (lvalue) {
+    if (!sensitiveImplicitEventWriteTarget || !observesImplicitEvent())
+      return value;
+    Location location = getSemanticLocation(op);
+    if (auto managed = dyn_cast<sim::ManagedRefType>((*value).getType())) {
+      if (!holdsContainer(managed.getElementType()))
+        return value;
+      Value held = sim::SimManagedLoadOp::create(
+          builder, location, managed.getElementType(), *value);
+      if (failed(recordHeldContainersRead(held, location)))
+        return failure();
+      return value;
+    }
+    auto type = dyn_cast<sim::RefType>((*value).getType());
+    if (!type || !holdsContainer(type.getElementType()))
+      return value;
+    ReferenceWindow window = getReferenceWindow(*value);
+    if (isVirtualInterfaceSelection(window.root) ||
+        !isProcessStorage(window.root, function, /*locals=*/false))
+      return value;
+    bool exact = window.width == sim::getElementStorageSpan(type);
+    bool many = countContainers(
+                    cast<sim::RefType>(window.root.getType()).getElementType(),
+                    maxSensitivityViews) > maxSensitivityViews;
+    if (failed(recordContainerContentsRead(
+            exact || many ? *value : window.root, "passes to a subroutine",
+            location)))
+      return failure();
+    return value;
+  }
+  if (!holdsContainer((*value).getType()))
     return value;
   auto captured = [&](Value reference) {
     return isProcessStorage(reference, function,
@@ -5219,6 +5286,9 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   // index, reads: only the target's own selection chain is written.
   llvm::SaveAndRestore<bool> writeTarget(capturingWriteTarget,
                                          capturingWriteTarget && lvalue);
+  llvm::SaveAndRestore<bool> sensitiveWriteTarget(
+      sensitiveImplicitEventWriteTarget,
+      sensitiveImplicitEventWriteTarget && lvalue);
   if (!lvalue && isa<semantic::SVAssertionInstanceExpressionOp>(op)) {
     FailureOr<Value> endpoint = lowerSequenceEndpoint(op);
     if (failed(endpoint) || *endpoint)
