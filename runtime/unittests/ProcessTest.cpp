@@ -9326,6 +9326,58 @@ TEST(Scheduler, EventOnlyComputedWaitUnregistersWhenNativeProcessTerminates) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Scheduler, ResumedObserverKillsItsDequeuedCaller) {
+  // A bytecode caller is off the queue during resume(). Killing it from
+  // the native waiter's expression ends both processes (IEEE 1800-2023 9.7).
+  constexpr uint64_t parent = 42;
+  auto killParent = [](talos_rt_context *context, const uint64_t *, uint32_t,
+                       uint64_t *, uint64_t *, uint32_t) -> talos_rt_status {
+    talos_rt_process_control_disposition disposition{};
+    auto status = talos_rt_v1_process_control(
+        context, parent, TALOS_RT_PROCESS_CONTROL_KILL, &disposition);
+    EXPECT_EQ(disposition, TALOS_RT_PROCESS_CONTROL_KILL_CURRENT);
+    return status == TALOS_RT_OK ? TALOS_RT_PROCESS_KILLED_CURRENT : status;
+  };
+  talos_rt_observer_descriptor_v1 observer{
+      eventOnlyComputedObserverID, nullptr, 0, 1, 0,
+      TALOS_RT_OBSERVER_NO_BYTECODE, killParent, 0};
+  observer.flags |= TALOS_RT_OBSERVER_CONTROLS_PROCESSES;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.observers = &observer;
+  execution.observer_count = 1;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  EventOnlyComputedFixture fixture(0x7e03);
+  fixture.descriptor.execution = &execution;
+  talos_rt_process_instance_v1 *instance = nullptr;
+  ASSERT_EQ(talos_rt_v1_process_instance_create(&fixture.descriptor, &instance),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+  uint64_t token = talos_rt_v1_scheduler_process_token(context, instance);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  ASSERT_EQ(context->scheduledProcesses.size(), 1u);
+  context->scheduledProcesses.front().parent = parent;
+  context->logicalProcessParentsWithChildren.insert(parent);
+  context->activeLogicalProcessToken = parent;
+  talos_rt_process_control_disposition disposition{};
+  ASSERT_EQ(talos_rt_v1_process_control(context, token,
+                                        TALOS_RT_PROCESS_CONTROL_SUSPEND,
+                                        &disposition),
+            TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_process_control(context, token,
+                                        TALOS_RT_PROCESS_CONTROL_RESUME,
+                                        &disposition),
+            TALOS_RT_OK);
+  EXPECT_EQ(disposition, TALOS_RT_PROCESS_CONTROL_KILL_CURRENT);
+  EXPECT_TRUE(context->killedDesignTasks.count(parent));
+  EXPECT_TRUE(context->terminatedNativeProcesses.count(
+      token & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG));
+  context->activeLogicalProcessToken = 0;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(Scheduler, ComputedWaitConditionIsTestedWhenTheProcessRuns) {
   // IEEE 1800-2023 9.4.3: the condition of a wait statement is what the process
   // finds when it runs. One that was true for a moment before that does not

@@ -5615,6 +5615,8 @@ void talos_rt_prune_finished_process_parents_unlocked(
   // An executing design task, and a calling thread left on the host stack by
   // an import call running an exported task, are outside the vectors.
   keepChain(context->activeLogicalProcessParent);
+  for (auto *caller = context->resumingProcess; caller; caller = caller->outer)
+    keepChain(caller->parent);
   for (const auto &host : context->dpiHostActivations)
     keepChain(host.parent);
   for (auto link = links.begin(); link != links.end();)
@@ -5665,6 +5667,10 @@ talos_rt_collect_process_tree_unlocked(talos_rt_context *context, uint64_t root,
   bool activeDequeued = active != 0 && !activeScheduled;
   if (activeDequeued)
     noteLive(active, context->activeLogicalProcessParent);
+  // A bytecode caller of resume() is also dequeued while the waiter is
+  // active. Its children still belong to its process tree (9.7).
+  for (auto *caller = context->resumingProcess; caller; caller = caller->outer)
+    noteLive(caller->logical, caller->parent);
   // So does a design task whose import call is running an exported task.
   for (const auto &host : context->dpiHostActivations)
     noteLive(host.logical, host.parent);
@@ -5714,6 +5720,8 @@ talos_rt_collect_process_tree_unlocked(talos_rt_context *context, uint64_t root,
     visit(finished, parent);
   if (activeDequeued)
     visit(active, context->activeLogicalProcessParent);
+  for (auto *caller = context->resumingProcess; caller; caller = caller->outer)
+    visit(caller->logical, caller->parent);
   for (const auto &host : context->dpiHostActivations)
     visit(host.logical, host.parent);
   return tree;

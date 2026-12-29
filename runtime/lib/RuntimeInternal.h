@@ -3748,6 +3748,14 @@ struct talos_rt_context {
   uint32_t activeHomeRegion = UINT32_MAX;
   uint32_t activeExecRegion = UINT32_MAX;
   uint64_t activeLogicalProcessToken = 0;
+  // A resume() can evaluate another process's wait and nest more calls to
+  // resume(). These callers still have live activations (IEEE 1800-2023 9.7).
+  struct ResumingProcess {
+    uint64_t logical;
+    uint64_t parent;
+    const ResumingProcess *outer;
+  };
+  const ResumingProcess *resumingProcess = nullptr;
   // While a managed nonblocking update commits, the logical process that made
   // it (TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES).
   uint64_t updatingLogicalProcessToken = 0;

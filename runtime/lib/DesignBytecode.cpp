@@ -6741,6 +6741,22 @@ talos_rt_status talos_rt_execute_design_bytecode(
 
 namespace {
 
+// The expression can kill any caller in a chain of resume() calls. Save
+// the caller before the observer installs the waiter's identity (9.7).
+struct ResumptionScope {
+  talos_rt_context *context;
+  talos_rt_context::ResumingProcess caller;
+
+  explicit ResumptionScope(talos_rt_context *context)
+      : context(context), caller{context->activeLogicalProcessToken,
+                                 context->activeLogicalProcessParent,
+                                 context->resumingProcess} {
+    if (caller.logical)
+      context->resumingProcess = &caller;
+  }
+  ~ResumptionScope() { context->resumingProcess = caller.outer; }
+};
+
 struct CancelledLogicalDesignActivation {
   uint64_t id;
   uint32_t function;
@@ -6779,6 +6795,12 @@ talos_rt_status cancelLogicalProcessTree(talos_rt_context *context,
       for (const auto &host : context->dpiHostActivations)
         if (contains(host.logical) && host.logical != preservedActive)
           marked.push_back(host.logical);
+      // The waiter is active during resume(). Its caller must unwind
+      // through its own process.control, just like the active process.
+      for (auto *caller = context->resumingProcess; caller;
+           caller = caller->outer)
+        if (contains(caller->logical) && caller->logical != preservedActive)
+          marked.push_back(caller->logical);
       auto isMarked = [&](uint64_t token) {
         return std::find(marked.begin(), marked.end(), token) != marked.end();
       };
@@ -6957,6 +6979,7 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
     // there can kill that process (9.7), which has no running activation that
     // would then end it, so it is ended below.
     bool killedWaiter = false;
+    bool killedCaller = false;
     {
       std::lock_guard<TalosContextMutex> lock(context->mutex);
       invalidateDesignReadyCohort(context);
@@ -7033,6 +7056,7 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
             talos_rt_note_suspended_process_unlocked(context, *found);
           found->explicitlySuspended = kind == TALOS_RT_PROCESS_CONTROL_SUSPEND;
           if (resumed && found->suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
+            ResumptionScope scope(context);
             if (!talos_rt_resensitize_native_computed_wait_unlocked(
                     context, nativeToken))
               return context->schedulerStatus != TALOS_RT_OK
@@ -7081,6 +7105,7 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
           const bool sleeps = talos_rt_design_task_sleeps(context, task);
           if (resumed && task.suspendKind == TALOS_RT_SUSPEND_OBSERVER) {
             // The evaluation may end the task, and move it by starting others.
+            ResumptionScope scope(context);
             if (!talos_rt_resensitize_design_computed_wait_unlocked(
                     context, logicalProcess))
               return context->schedulerStatus != TALOS_RT_OK
@@ -7098,14 +7123,22 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
         }
         if (++context->schedulerEpoch == 0)
           context->schedulerEpoch = 1;
-        if (!killedWaiter)
+        if (kind == TALOS_RT_PROCESS_CONTROL_RESUME && activeProcess)
+          killedCaller =
+              activeProcess & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG
+                  ? context->killedNativeProcesses.count(
+                        activeProcess & ~TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG)
+                  : context->killedDesignTasks.count(activeProcess);
+        if (!killedWaiter && !killedCaller)
           return TALOS_RT_OK;
       }
     }
     bool killedActive = false;
-    talos_rt_status status = cancelLogicalProcessTree(
-        context, logicalProcess, activeProcess, killedActive);
-    if (status == TALOS_RT_OK && killedActive) {
+    talos_rt_status status = TALOS_RT_OK;
+    if (kind == TALOS_RT_PROCESS_CONTROL_KILL || killedWaiter)
+      status = cancelLogicalProcessTree(context, logicalProcess, activeProcess,
+                                        killedActive);
+    if (status == TALOS_RT_OK && (killedActive || killedCaller)) {
       *outDisposition = TALOS_RT_PROCESS_CONTROL_KILL_CURRENT;
       // The running activation terminates without returning.
       if ((activeProcess & TALOS_RT_LOGICAL_PROCESS_NATIVE_TAG) != 0 &&
