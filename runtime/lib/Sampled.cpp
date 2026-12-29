@@ -173,6 +173,44 @@ extern "C" talos_rt_status talos_rt_v1_sampled_string_roots_register(
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }
 
+extern "C" talos_rt_status talos_rt_v1_sampled_defaults_register(
+    talos_rt_context *context, const talos_rt_native_state_fill_v1 *fills,
+    uint64_t count) {
+  if (!context || !fills || count == 0 ||
+      count > std::numeric_limits<size_t>::max())
+    return TALOS_RT_INVALID_ARGUMENT;
+  TALOS_RT_TRY {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    if (!context->execution ||
+        !(context->execution->flags & TALOS_RT_EXECUTION_PREPONED_SNAPSHOT))
+      return TALOS_RT_INVALID_DESIGN;
+    if (!context->sampledTime0Defaults.empty() ||
+        context->schedulerPreponedTime != UINT64_MAX)
+      return TALOS_RT_INVALID_LIFECYCLE;
+    std::vector<talos_rt_native_state_fill_v1> resolved;
+    resolved.reserve(static_cast<size_t>(count));
+    uint64_t previousEnd = 0;
+    for (size_t index = 0; index != count; ++index) {
+      const talos_rt_native_state_fill_v1 &fill = fills[index];
+      if (fill.bit_width == 0 || fill.value > 1 || fill.unknown > 1 ||
+          fill.bit_offset > UINT64_MAX - fill.bit_width ||
+          (index != 0 && fill.bit_offset < previousEnd))
+        return TALOS_RT_INVALID_DESIGN;
+      uint64_t snapshotBit = 0;
+      if (!resolveSnapshotRange(context, fill.bit_offset, fill.bit_width,
+                                snapshotBit))
+        return TALOS_RT_INVALID_DESIGN;
+      previousEnd = fill.bit_offset + fill.bit_width;
+      resolved.push_back(
+          {snapshotBit, fill.bit_width, fill.value, fill.unknown});
+    }
+    context->sampledTime0Defaults = std::move(resolved);
+    return TALOS_RT_OK;
+  }
+  TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
+  TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
+}
+
 talos_rt_managed_word_v1 talos_rt_sampled_string_root(
     const talos_rt_context *context, uint64_t canonicalBitOffset) noexcept {
   if (context->preponedValue.empty())
@@ -230,22 +268,65 @@ talos_rt_capture_preponed_unlocked(talos_rt_context *context,
       copy(value, sampledValue);
       if (sampledUnknown)
         copy(unknown, sampledUnknown);
-      return TALOS_RT_OK;
-    }
-    uint64_t stateBytes = (execution.state_bit_count + 7) / 8;
-    for (const auto &copy : context->sampledCapturePlan->bytes) {
-      sampledValue[copy.destination] =
-          (value[copy.source] >> copy.shift) & copy.mask;
-      if (sampledUnknown)
-        sampledUnknown[copy.destination] =
-            (unknown[copy.source] >> copy.shift) & copy.mask;
-    }
-    for (const auto &range : context->sampledCapturePlan->ranges) {
-      copyPackedRange(sampledValue + range.snapshot_byte_offset, value,
-                      stateBytes, range.source_bit_offset, range.bit_width);
-      if (sampledUnknown)
-        copyPackedRange(sampledUnknown + range.snapshot_byte_offset, unknown,
+    } else {
+      uint64_t stateBytes = (execution.state_bit_count + 7) / 8;
+      for (const auto &entry : context->sampledCapturePlan->bytes) {
+        sampledValue[entry.destination] =
+            (value[entry.source] >> entry.shift) & entry.mask;
+        if (sampledUnknown)
+          sampledUnknown[entry.destination] =
+              (unknown[entry.source] >> entry.shift) & entry.mask;
+      }
+      for (const auto &range : context->sampledCapturePlan->ranges) {
+        copyPackedRange(sampledValue + range.snapshot_byte_offset, value,
                         stateBytes, range.source_bit_offset, range.bit_width);
+        if (sampledUnknown)
+          copyPackedRange(sampledUnknown + range.snapshot_byte_offset, unknown,
+                          stateBytes, range.source_bit_offset, range.bit_width);
+      }
+    }
+    if (context->schedulerTime == 0 &&
+        !context->sampledTime0Defaults.empty()) [[unlikely]] {
+      auto fillBits = [](uint8_t *plane, uint64_t begin, uint64_t width,
+                         bool one) {
+        uint64_t end = begin + width;
+        size_t first = static_cast<size_t>(begin / 8);
+        size_t last = static_cast<size_t>(end / 8);
+        unsigned low = static_cast<unsigned>(begin % 8);
+        unsigned high = static_cast<unsigned>(end % 8);
+        if (first == last) {
+          uint8_t mask = static_cast<uint8_t>(((1u << width) - 1u) << low);
+          if (one)
+            plane[first] |= mask;
+          else
+            plane[first] &= static_cast<uint8_t>(~mask);
+          return;
+        }
+        if (low) {
+          uint8_t mask = static_cast<uint8_t>(0xffu << low);
+          if (one)
+            plane[first++] |= mask;
+          else
+            plane[first++] &= static_cast<uint8_t>(~mask);
+        }
+        if (last > first)
+          std::memset(plane + first, one ? 0xff : 0x00, last - first);
+        if (high) {
+          uint8_t mask = static_cast<uint8_t>((1u << high) - 1u);
+          if (one)
+            plane[last] |= mask;
+          else
+            plane[last] &= static_cast<uint8_t>(~mask);
+        }
+      };
+      const bool twoState = !sampledUnknown;
+      for (const auto &fill : context->sampledTime0Defaults) {
+        bool bitValue = fill.value != 0 && (!twoState || fill.unknown == 0);
+        fillBits(sampledValue, fill.bit_offset, fill.bit_width, bitValue);
+        if (sampledUnknown)
+          fillBits(sampledUnknown, fill.bit_offset, fill.bit_width,
+                   fill.unknown != 0);
+      }
     }
     return TALOS_RT_OK;
   }

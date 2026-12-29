@@ -5377,7 +5377,8 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
         << "lvalue-reference placeholder has no resolved value";
     return failure();
   }
-  if (sim::has<sim::metadata::StaticNetConstant>(op) &&
+  if (!sampleAssertionValues && !sampleAssertionDefaults &&
+      sim::has<sim::metadata::StaticNetConstant>(op) &&
       isa<semantic::SVNamedValueExpressionOp,
           semantic::SVHierarchicalValueExpressionOp>(op)) {
     if (lvalue) {

@@ -4,6 +4,7 @@
 #include "SimulationAOTPlanning.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
 
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Conversion/RuntimeToLLVM.h"
 #include "talos/Dialect/Native/EmbeddedDesignValidator.h"
 #include "talos/Dialect/Native/NativeDialect.h"
@@ -982,6 +983,142 @@ LogicalResult makeSchedulerMain(ModuleOp module,
           builder, location, TypeRange{},
           getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
           ValueRange{runtimeContext, status});
+    }
+
+    // IEEE 1800-2023 16.5.1, 6.8 Table 6-7: the default sampled value of a net
+    // at time 0 is the default value of its data type, not its live initial Z,
+    // pull, or supply state. Register fills only for net bits that intersect
+    // sampled ranges so designs without sampled nets emit nothing.
+    DenseSet<uint32_t> netHandles;
+    for (const auto &net : stateLayout.netLayouts)
+      netHandles.insert(net.handleID);
+    SmallVector<const NativeStateLayout::Bound *> netBounds;
+    for (const NativeStateLayout::Bound &bound : stateLayout.bounds) {
+      if (!bound.width ||
+          (!netHandles.contains(bound.handleID) && !bound.initiallyUndriven))
+        continue;
+      uint64_t boundEnd = bound.offset + bound.width;
+      auto it = llvm::upper_bound(
+          *sampled, bound.offset,
+          [](uint64_t pos, const SampledRangeInfo &range) {
+            return pos < range.sourceBitOffset;
+          });
+      if (it != sampled->begin())
+        --it;
+      for (; it != sampled->end() && it->sourceBitOffset < boundEnd; ++it)
+        if (it->sourceBitOffset + it->bitWidth > bound.offset) {
+          netBounds.push_back(&bound);
+          break;
+        }
+    }
+    if (!netBounds.empty()) {
+      llvm::sort(netBounds, [](const NativeStateLayout::Bound *lhs,
+                               const NativeStateLayout::Bound *rhs) {
+        return lhs->offset < rhs->offset;
+      });
+      SmallVector<uint64_t> defaultFills;
+      bool twoState = native::has<native::TwoState>(module);
+      auto emitRun = [&](uint64_t bitOffset, uint64_t width, uint64_t value,
+                         uint64_t unknown) {
+        if (twoState) {
+          value &= !unknown;
+          unknown = 0;
+        }
+        uint64_t runEnd = bitOffset + width;
+        auto it = llvm::upper_bound(
+            *sampled, bitOffset,
+            [](uint64_t pos, const SampledRangeInfo &range) {
+              return pos < range.sourceBitOffset;
+            });
+        if (it != sampled->begin())
+          --it;
+        for (; it != sampled->end() && it->sourceBitOffset < runEnd; ++it) {
+          uint64_t rangeEnd = it->sourceBitOffset + it->bitWidth;
+          if (rangeEnd <= bitOffset)
+            continue;
+          uint64_t lo = std::max(bitOffset, it->sourceBitOffset);
+          uint64_t hi = std::min(runEnd, rangeEnd);
+          if (lo >= hi)
+            continue;
+          size_t size = defaultFills.size();
+          if (size >= 4 && defaultFills[size - 4] >= it->sourceBitOffset &&
+              defaultFills[size - 4] + defaultFills[size - 3] == lo &&
+              defaultFills[size - 2] == value &&
+              defaultFills[size - 1] == unknown) {
+            defaultFills[size - 3] += hi - lo;
+            continue;
+          }
+          llvm::append_range(
+              defaultFills,
+              ArrayRef<uint64_t>{lo, hi - lo, value, unknown});
+        }
+      };
+      for (const NativeStateLayout::Bound *bound : netBounds) {
+        if (analysis::hasExplicitDefault(bound->type)) {
+          analysis::DefaultStoragePlanes planes =
+              analysis::getDefaultStoragePlanes(bound->type);
+          unsigned width = planes.value.getBitWidth();
+          for (unsigned pos = 0; pos != width;) {
+            bool value = planes.value[pos];
+            bool unknown = planes.unknown[pos];
+            unsigned end = pos + 1;
+            while (end != width && planes.value[end] == value &&
+                   planes.unknown[end] == unknown)
+              ++end;
+            emitRun(bound->offset + pos, end - pos, value, unknown);
+            pos = end;
+          }
+        } else if (!bound->fourState) {
+          emitRun(bound->offset, bound->width, 0, 0);
+        } else {
+          APInt mask = analysis::getDefaultUnknownMask(bound->type);
+          if (mask.isAllOnes()) {
+            emitRun(bound->offset, bound->width, 0, 1);
+          } else {
+            unsigned width = mask.getBitWidth();
+            for (unsigned pos = 0; pos != width;) {
+              bool unknown = mask[pos];
+              unsigned end = pos + 1;
+              while (end != width && mask[end] == unknown)
+                ++end;
+              emitRun(bound->offset + pos, end - pos, 0, unknown);
+              pos = end;
+            }
+          }
+        }
+      }
+      if (!defaultFills.empty()) {
+        constexpr StringLiteral name = "__talos_sampled_defaults_v1";
+        auto tensor = RankedTensorType::get(
+            {static_cast<int64_t>(defaultFills.size())}, i64);
+        {
+          OpBuilder::InsertionGuard guard(builder);
+          builder.setInsertionPointToStart(module.getBody());
+          LLVM::GlobalOp::create(
+              builder, location, LLVM::LLVMArrayType::get(i64, defaultFills.size()),
+              /*isConstant=*/true, LLVM::Linkage::Internal, name,
+              DenseIntElementsAttr::get(tensor,
+                                        ArrayRef<uint64_t>(defaultFills)),
+              8);
+        }
+        declareNativeRuntime(module,
+                             NativeRuntimeEntry::SampledDefaultsRegister);
+        Value table =
+            LLVM::AddressOfOp::create(builder, location, pointer, name);
+        Value status =
+            LLVM::CallOp::create(
+                builder, location, TypeRange{i32},
+                getNativeRuntimeCallee(
+                    context, NativeRuntimeEntry::SampledDefaultsRegister),
+                ValueRange{runtimeContext, table,
+                           llvmConstant(builder, location, i64,
+                                        defaultFills.size() / 4)})
+                .getResult();
+        LLVM::CallOp::create(
+            builder, location, TypeRange{},
+            getNativeRuntimeCallee(context, NativeRuntimeEntry::SchedulerFail),
+            ValueRange{runtimeContext, status});
+      }
     }
   }
   auto emitBoundRegistration =

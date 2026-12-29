@@ -4029,6 +4029,9 @@ struct talos_rt_context {
     std::vector<uint64_t> stringRootOffsets;
   };
   std::unique_ptr<SampledCapturePlan> sampledCapturePlan;
+  // Snapshot-bit fills applied only when capturing the time-0 Preponed image
+  // so sampled nets observe their Table 6-7 default value (1800-2023 16.5.1).
+  std::vector<talos_rt_native_state_fill_v1> sampledTime0Defaults;
   // The context mutex protects Preponed plane resizing, capture and tracing.
   std::vector<uint64_t> preponedValue;
   std::vector<uint64_t> preponedUnknown;

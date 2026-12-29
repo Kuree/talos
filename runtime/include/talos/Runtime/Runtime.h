@@ -5827,6 +5827,12 @@ uint64_t talos_rt_v1_sampled_word(talos_rt_context *context, uint64_t word,
 talos_rt_status talos_rt_v1_sampled_string_roots_register(
     talos_rt_context *context, const uint64_t *canonical_bit_offsets,
     uint64_t count);
+// Register time-0 default sampled value overrides for sampled nets (IEEE
+// 1800-2023 16.5.1, 6.8 Table 6-7). Each fill's bit_offset is canonical and
+// must lie within one sampled range; fills are sorted and disjoint.
+talos_rt_status talos_rt_v1_sampled_defaults_register(
+    talos_rt_context *context, const talos_rt_native_state_fill_v1 *fills,
+    uint64_t count);
 talos_rt_status talos_rt_v1_sampled_read(talos_rt_context *context,
                                          uint64_t stable_id, uint64_t bit_width,
                                          uint8_t *out_value,
