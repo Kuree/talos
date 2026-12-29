@@ -60,18 +60,25 @@ sim::EventRegionAttr getPostObservedResume(sim::SimFuncOp function) {
 }
 
 /// The number of low bits of the variable or net `clock` that `edge` watches:
-/// an edge is one of the least significant bit (IEEE 1800-2023 9.4.2).
+/// an edge is one of the least significant bit (IEEE 1800-2023 9.4.2), while a
+/// change event watches the full storage of any variable or net, including real
+/// and string values.
 static std::optional<unsigned> getClockWidth(Value clock, sim::EdgeKind edge) {
   Type element;
   if (auto reference = dyn_cast<sim::RefType>(clock.getType()))
     element = reference.getElementType();
   else if (auto net = dyn_cast<sim::NetType>(clock.getType()))
     element = net.getElementType();
+  if (!element)
+    return std::nullopt;
+  if (edge != sim::EdgeKind::Change)
+    return sim::getPackedWidth(element).value_or(0) ? std::optional<unsigned>(1)
+                                                    : std::nullopt;
   std::optional<unsigned> width =
-      element ? sim::getPackedWidth(element) : std::nullopt;
+      analysis::getSimulationStorageBitWidth(element);
   if (!width || *width == 0)
     return std::nullopt;
-  return edge == sim::EdgeKind::Change ? *width : 1;
+  return *width;
 }
 
 std::optional<UnitLowering::TrackedClock>
@@ -601,9 +608,18 @@ FailureOr<Value> UnitLowering::bindHandlePrimary(Value handle, Type resultType,
     result = sim::SimRefLoadOp::create(
         evaluatorBuilder, location,
         cast<sim::RefType>(handle.getType()).getElementType(), argument);
-  if (result.getType() != resultType)
-    result = sim::SimPackedFlattenOp::create(evaluatorBuilder, location,
-                                             resultType, result);
+  if (result.getType() != resultType) {
+    if (isa<sim::ClassHandleType>(result.getType()) && resultType.isInteger(64))
+      result = sim::SimClassIdOp::create(evaluatorBuilder, location, resultType,
+                                         result);
+    else if (isa<sim::VirtualInterfaceType>(result.getType()) &&
+             resultType.isInteger(64))
+      result = sim::SimVirtualInterfaceScopeOp::create(
+          evaluatorBuilder, location, resultType, result);
+    else
+      result = sim::SimPackedFlattenOp::create(evaluatorBuilder, location,
+                                               resultType, result);
+  }
   sim::SimReturnOp::create(evaluatorBuilder, location, ValueRange{result});
   sim::mark<sim::metadata::Lowered>(evaluator);
 
@@ -643,7 +659,78 @@ UnitLowering::bindClockPrimary(Value clock, Operation *source) {
   FailureOr<Value> value = loadReference(clock, location);
   if (failed(value))
     return failure();
-  FailureOr<Value> initial = toPackedScalar(*value, location);
+  Type valueType = (*value).getType();
+  if (isa<sim::StringType>(valueType)) {
+    auto nodeAttr = source->getAttrOfType<IntegerAttr>("node_id");
+    if (!nodeAttr)
+      return emitError(location)
+                 << "clocking event control is missing its node identity",
+             failure();
+    MLIRContext *context = function.getContext();
+    Type bitType = builder.getI1Type();
+    Value initial = arith::ConstantOp::create(builder, location, bitType,
+                                              builder.getBoolAttr(false));
+    Value latest = sim::SimRefAllocOp::create(
+        builder, location, sim::RefType::get(context, valueType), *value);
+    Value flipped = sim::SimRefAllocOp::create(
+        builder, location, sim::RefType::get(context, bitType), initial);
+    std::string identity = (function.getSymName() + ".$clocking_event_primary." +
+                            Twine(nodeAttr.getValue().getZExtValue()))
+                               .str();
+    sim::SimFuncOp evaluator = outlineObserver(
+        std::move(identity), "clocking event primary",
+        TypeRange{clock.getType(), latest.getType(), flipped.getType()},
+        bitType, ObserverResult::Flips, location);
+    OpBuilder evaluatorBuilder =
+        OpBuilder::atBlockEnd(&evaluator.getBody().front());
+    Block &body = evaluator.getBody().front();
+    Value current = isa<sim::NetType>(clock.getType())
+                        ? Value(sim::SimNetReadOp::create(
+                              evaluatorBuilder, location, valueType,
+                              body.getArgument(1)))
+                        : Value(sim::SimRefLoadOp::create(
+                              evaluatorBuilder, location, valueType,
+                              body.getArgument(1)));
+    Value previous = sim::SimRefLoadOp::create(evaluatorBuilder, location,
+                                               valueType, body.getArgument(2));
+    Value cmp = sim::SimStringCompareOp::create(
+        evaluatorBuilder, location, evaluatorBuilder.getI32Type(), current,
+        previous, evaluatorBuilder.getBoolAttr(false));
+    Value zero = arith::ConstantOp::create(
+        evaluatorBuilder, location, evaluatorBuilder.getI32Type(),
+        evaluatorBuilder.getI32IntegerAttr(0));
+    Value changed = arith::CmpIOp::create(
+        evaluatorBuilder, location, arith::CmpIPredicate::ne, cmp, zero);
+    Value bit = sim::SimRefLoadOp::create(evaluatorBuilder, location, bitType,
+                                          body.getArgument(3));
+    Value next = arith::XOrIOp::create(evaluatorBuilder, location, bit, changed);
+    sim::SimRefStoreOp::create(evaluatorBuilder, location, current,
+                               body.getArgument(2));
+    sim::SimRefStoreOp::create(evaluatorBuilder, location, next,
+                               body.getArgument(3));
+    sim::SimReturnOp::create(evaluatorBuilder, location, ValueRange{next});
+    sim::mark<sim::metadata::Lowered>(evaluator);
+    Value primary =
+        sim::SimObserverBindOp::create(
+            builder, location, sim::ObserverType::get(context, bitType),
+            evaluator.getSymName(), ValueRange{clock, latest, flipped, clock},
+            uint32_t{3})
+            .getResult();
+    return std::pair{primary, initial};
+  }
+  FailureOr<Value> initial = failure();
+  if (isa<FloatType>(valueType))
+    initial = *value;
+  else if (isa<sim::ClassHandleType>(valueType))
+    initial = sim::SimClassIdOp::create(builder, location,
+                                        builder.getI64Type(), *value)
+                  .getResult();
+  else if (isa<sim::VirtualInterfaceType>(valueType))
+    initial = sim::SimVirtualInterfaceScopeOp::create(
+                  builder, location, builder.getI64Type(), *value)
+                  .getResult();
+  else
+    initial = toPackedScalar(*value, location);
   if (failed(initial))
     return failure();
   FailureOr<Value> primary = bindHandlePrimary(clock, (*initial).getType(),
