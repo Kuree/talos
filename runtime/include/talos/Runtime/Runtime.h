@@ -3483,6 +3483,15 @@ talos_rt_status talos_rt_v1_container_write_checked(
 talos_rt_status talos_rt_v1_container_clone(talos_rt_gc_lane_v1 *lane,
                                             talos_rt_object_v1 *container,
                                             talos_rt_object_v1 **out_container);
+/* Like talos_rt_v1_container_clone, but gives `current` itself if it has the
+   value of `container`, no reference to one of its elements exists, and none
+   of its real leaves is NaN. When an aggregate element holds real leaves,
+   `plan_bytes` and `plan_byte_count` supply its locator equality plan
+   (TALOS_RT_ASSOC_KEY_PLAN_*). */
+talos_rt_status talos_rt_v1_container_clone_changed(
+    talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *container,
+    talos_rt_object_v1 *current, const uint8_t *plan_bytes,
+    uint64_t plan_byte_count, talos_rt_object_v1 **out_container);
 talos_rt_status talos_rt_v1_container_swap(talos_rt_object_v1 *container,
                                            int64_t left, int64_t right);
 talos_rt_status talos_rt_v1_container_import_fixed(

@@ -164,6 +164,7 @@ void declareNativeRuntimeABI(ModuleOp module) {
                                  Entry::ContainerCreateTypedPattern,
                                  Entry::MailboxCreateTyped,
                                  Entry::ContainerClone,
+                                 Entry::ContainerCloneChanged,
                                  Entry::ContainerSwap,
                                  Entry::ContainerImportFixed,
                                  Entry::ContainerExportFixed,

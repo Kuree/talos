@@ -2364,7 +2364,13 @@ def SimContainerCloneOp : SimOp<"container.clone", [
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
   let summary = "deep-clone a dynamic array or queue value";
-  let arguments = (ins AnyType:$input);
+  let description = [{
+    `current` is the array that the variable holds to which the copy is
+    assigned. If it has the value of `input` already and nothing refers to an
+    element of it, it is the result: the assignment is then no event
+    (IEEE 1800-2023 9.4.2) and outdates no reference (7.10.3).
+  }];
+  let arguments = (ins AnyType:$input, Optional<AnyType>:$current);
   let results = (outs AnyType:$result);
   let hasVerifier = 1;
 }

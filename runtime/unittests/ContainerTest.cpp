@@ -638,6 +638,144 @@ TEST_F(ManagedValueTest, CreatesTypedContainersAndFormatsPatterns) {
             TALOS_RT_INVALID_ARGUMENT);
 }
 
+// IEEE 1800-2023 9.4.2: a variable that is assigned the value that it has does
+// not change, so it keeps its array. The assignment outdates references to
+// elements (7.10.3), so with one the variable gets a copy.
+TEST_F(ManagedValueTest, KeepsAnAssignedArrayOfTheSameValue) {
+  talos_rt_object_v1 *queues[2] = {};
+  talos_rt_gc_root_v1 roots[2]{};
+  for (unsigned i = 0; i != 2; ++i) {
+    ASSERT_EQ(
+        talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &queues[i]),
+        TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &queues[i]),
+              TALOS_RT_OK);
+  }
+  talos_rt_object_v1 *&current = queues[0];
+  talos_rt_object_v1 *&assigned = queues[1];
+  auto assign = [&] {
+    talos_rt_object_v1 *result = nullptr;
+    EXPECT_EQ(talos_rt_v1_container_clone_changed(lane, assigned, current,
+                                                  nullptr, 0, &result),
+              TALOS_RT_OK);
+    return result;
+  };
+  EXPECT_EQ(assign(), current);
+  for (uint64_t value : {3, 4}) {
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, assigned, 0, &value, nullptr),
+              TALOS_RT_OK);
+    talos_rt_object_v1 *copy = assign();
+    EXPECT_NE(copy, current);
+    EXPECT_NE(copy, assigned);
+    // The same value at another place of the ring buffer.
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, current, 1, &value, nullptr),
+              TALOS_RT_OK);
+  }
+  EXPECT_NE(assign(), current);
+  ASSERT_EQ(talos_rt_v1_container_swap(current, 0, 1), TALOS_RT_OK);
+  EXPECT_EQ(assign(), current);
+
+  talos_rt_object_v1 *path = nullptr;
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, current, 0, nullptr, 0, 0, nullptr, nullptr, 0, &path),
+            TALOS_RT_OK);
+  EXPECT_NE(assign(), current);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[1]), TALOS_RT_OK);
+  EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[0]), TALOS_RT_OK);
+}
+
+// IEEE 1800-2023 6.12, 9.4.2, 11.4.5: a real NaN compares unequal even to
+// itself and distinct zero sign bits stay distinct for bit readers.
+TEST_F(ManagedValueTest, RealAssignedArrayKeepsFiniteAndReplacesNaNOrZeroSign) {
+  const talos_rt_element_type_v1 realElem{
+      TALOS_RT_VERSION, TALOS_RT_ELEMENT_REAL, 9801, 0, 0,
+      sizeof(double),   alignof(double),       64,   nullptr, nullptr};
+  const talos_rt_element_type_v1 shortRealElem{
+      TALOS_RT_VERSION, TALOS_RT_ELEMENT_REAL, 9802, 0, 0,
+      sizeof(float),    alignof(float),        32,   nullptr, nullptr};
+  struct Rec {
+    double v;
+    uint32_t id;
+    uint32_t pad;
+  };
+  const talos_rt_element_type_v1 recElem{
+      TALOS_RT_VERSION, TALOS_RT_ELEMENT_AGGREGATE, 9803, 0, 0,
+      sizeof(Rec),      alignof(Rec),               sizeof(Rec) * 8,
+      nullptr,          nullptr};
+  const uint64_t recPlan[] = {
+      uint64_t{TALOS_RT_ASSOC_KEY_PLAN_MAGIC} |
+          (uint64_t{TALOS_RT_ASSOC_KEY_PLAN_VERSION} << 32),
+      2,
+      TALOS_RT_ASSOC_KEY_PLAN_REAL,
+      0,
+      64,
+      0,
+      TALOS_RT_ASSOC_KEY_PLAN_BITS,
+      64,
+      32,
+      0,
+  };
+
+  auto checkQueue = [&](const talos_rt_element_type_v1 *elem,
+                        const void *finiteA, const void *negZero,
+                        const void *posZero, const void *nanVal,
+                        const uint8_t *planBytes, uint64_t planSize) {
+    talos_rt_object_v1 *queues[2] = {};
+    talos_rt_gc_root_v1 roots[2]{};
+    for (unsigned i = 0; i != 2; ++i) {
+      ASSERT_EQ(talos_rt_v1_queue_create(lane, elem, UINT64_MAX, &queues[i]),
+                TALOS_RT_OK);
+      ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &queues[i]),
+                TALOS_RT_OK);
+    }
+    auto assign = [&](talos_rt_object_v1 *src, talos_rt_object_v1 *cur) {
+      talos_rt_object_v1 *result = nullptr;
+      EXPECT_EQ(talos_rt_v1_container_clone_changed(lane, src, cur, planBytes,
+                                                    planSize, &result),
+                TALOS_RT_OK);
+      return result;
+    };
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, queues[0], 0, finiteA, nullptr),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_queue_push(lane, queues[1], 0, finiteA, nullptr),
+              TALOS_RT_OK);
+    EXPECT_EQ(assign(queues[1], queues[0]), queues[0]);
+    EXPECT_EQ(assign(queues[0], queues[0]), queues[0]);
+
+    ASSERT_EQ(talos_rt_v1_container_write(lane, queues[0], 0, posZero, nullptr),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_container_write(lane, queues[1], 0, negZero, nullptr),
+              TALOS_RT_OK);
+    EXPECT_NE(assign(queues[1], queues[0]), queues[0]);
+    EXPECT_EQ(assign(queues[1], queues[1]), queues[1]);
+
+    ASSERT_EQ(talos_rt_v1_container_write(lane, queues[0], 0, nanVal, nullptr),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_container_write(lane, queues[1], 0, nanVal, nullptr),
+              TALOS_RT_OK);
+    EXPECT_NE(assign(queues[1], queues[0]), queues[0]);
+    EXPECT_NE(assign(queues[0], queues[0]), queues[0]);
+
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[1]), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[0]), TALOS_RT_OK);
+  };
+
+  double dFinite = 1.0, dPosZero = 0.0, dNegZero = -0.0, dNan = 0.0;
+  uint64_t dNanBits = UINT64_C(0x7ff8000000000001);
+  std::memcpy(&dNan, &dNanBits, sizeof(dNan));
+  checkQueue(&realElem, &dFinite, &dNegZero, &dPosZero, &dNan, nullptr, 0);
+
+  float fFinite = 1.0f, fPosZero = 0.0f, fNegZero = -0.0f, fNan = 0.0f;
+  uint32_t fNanBits = UINT32_C(0x7fc00001);
+  std::memcpy(&fNan, &fNanBits, sizeof(fNan));
+  checkQueue(&shortRealElem, &fFinite, &fNegZero, &fPosZero, &fNan, nullptr, 0);
+
+  Rec rFinite{dFinite, 5, 0}, rNegZero{dNegZero, 5, 0},
+      rPosZero{dPosZero, 5, 0}, rNan{dNan, 5, 0};
+  checkQueue(&recElem, &rFinite, &rNegZero, &rPosZero, &rNan,
+             reinterpret_cast<const uint8_t *>(recPlan), sizeof(recPlan));
+}
+
 TEST_F(ManagedValueTest, CreatesEventsAtBitOffsetsOfAValue) {
   // A logic [3:0] member takes bits 0..3, so the first event starts at bit 4;
   // the other two are byte aligned. Bits outside the events keep their value.

@@ -537,6 +537,20 @@ mlir::Value makeNativeAssocKey(mlir::OpBuilder &builder,
                                mlir::ValueRange values);
 /// The byte global holding the equality plan of element key type `typeID`.
 std::string getArrayUniqueKeyPlanGlobalName(uint64_t typeID);
+/// Whether `type` is a floating type or an aggregate that contains one.
+inline bool containsRealLeaf(mlir::Type type) {
+  if (mlir::isa<mlir::FloatType>(type))
+    return true;
+  if (mlir::isa<sim::PackedArrayType, sim::UnpackedArrayType>(type))
+    return sim::getAggregateNumElements(type) &&
+           containsRealLeaf(sim::getAggregateElementType(type, 0));
+  if (!sim::isAggregateType(type))
+    return false;
+  for (unsigned i = 0, n = sim::getAggregateNumElements(type); i < n; ++i)
+    if (containsRealLeaf(sim::getAggregateElementType(type, i)))
+      return true;
+  return false;
+}
 std::string getAssocKeyPlanGlobalName(uint64_t typeID);
 /// The byte global with the plan by which %p prints elements of the fixed array
 /// type `typeID`.

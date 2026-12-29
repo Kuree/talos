@@ -66,9 +66,14 @@ struct HandleCertificate {
   /// descriptor names the root it addresses. A captured argument's descriptor
   /// is its metadata alone, which the spawn operand need not supply.
   bool projected = false;
+  /// The value is a context projection under any selection, so its fact's
+  /// descriptor names the physical root it addresses even when its offset
+  /// varies.
+  bool projectedRoot = false;
   bool operator==(const HandleCertificate &rhs) const {
     return constantAddress == rhs.constantAddress &&
-           projected == rhs.projected && laneKnown == rhs.laneKnown &&
+           projected == rhs.projected && projectedRoot == rhs.projectedRoot &&
+           laneKnown == rhs.laneKnown &&
            low == rhs.low && width == rhs.width && stride == rhs.stride &&
            clipped == rhs.clipped &&
            directDynamicSelection == rhs.directDynamicSelection &&

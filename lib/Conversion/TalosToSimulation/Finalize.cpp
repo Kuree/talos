@@ -1074,6 +1074,7 @@ static void buildTalosToSimulationPipelineImpl(
   }
   OpPassManager &designManager = manager.nest<sim::SimDesignOp>();
   designManager.addPass(createTalosSimPrivateArgumentCopiesPass());
+  designManager.addPass(createTalosSimPruneAssignedContainersPass());
   designManager.addPass(createTalosSimFindReadOnlyConditionsPass());
   if (optLevel > 0)
     designManager.addPass(createTalosSimDevirtualizeClassCallsPass());

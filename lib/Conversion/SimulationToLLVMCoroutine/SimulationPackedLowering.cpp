@@ -1389,6 +1389,17 @@ LogicalResult lowerPackedSimulationOperations(
       return reserve(getArrayUniqueKeyPlanGlobalName(descriptor->typeID),
                      encodeUnsignedPlan(*plan));
     }
+    if (auto clone = dyn_cast<sim::SimContainerCloneOp>(operation);
+        clone && clone.getCurrent()) {
+      Type element = sim::getContainerElement(clone.getInput().getType());
+      if (element && !isa<FloatType>(element) && containsRealLeaf(element)) {
+        auto descriptor = sim::getElementDescriptor(element);
+        auto plan = sim::getArrayUniqueKeyPlan(element);
+        if (descriptor && plan)
+          return reserve(getArrayUniqueKeyPlanGlobalName(descriptor->typeID),
+                         encodeUnsignedPlan(*plan));
+      }
+    }
     if (auto create = dyn_cast<sim::SimAssocCreateOp>(operation)) {
       if (failed(reserveTrace(create.getLoc(), "__talos_element_trace_",
                               create.getTypeId(), create.getTraceOffsets(),

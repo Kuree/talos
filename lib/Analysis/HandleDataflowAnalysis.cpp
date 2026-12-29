@@ -73,6 +73,7 @@ struct ReferenceValue {
     a.dynamic |= b.dynamic || !inBounds;
     lhs.proof.constantAddress &= rhs.proof.constantAddress && exact;
     lhs.proof.projected &= rhs.proof.projected && exact;
+    lhs.proof.projectedRoot &= rhs.proof.projectedRoot;
     lhs.proof.inBounds &= rhs.proof.inBounds;
     lhs.proof.inBoundsIfKnown &= rhs.proof.inBoundsIfKnown;
     for (Value selector : rhs.proof.knownSelectors)
@@ -138,16 +139,19 @@ public:
                      {}};
       value.proof.inBounds = value.proof.inBoundsIfKnown = true;
       value.proof.projected = projected;
+      value.proof.projectedRoot = projected;
       put(value);
     };
     auto forgetSelection = [&]() {
       ReferenceValue value = operands.front()->getValue();
       if (!value.initialized)
         return;
+      bool rooted = value.proof.projectedRoot;
       value.target.low = 0;
       value.target.width = value.target.rootWidth;
       value.target.dynamic = true;
       value.proof = {};
+      value.proof.projectedRoot = rooted;
       put(value);
     };
     auto select = [&](Value result, std::optional<uint64_t> offset,

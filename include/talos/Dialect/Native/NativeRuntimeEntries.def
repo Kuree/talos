@@ -512,6 +512,9 @@ TALOS_NATIVE_RUNTIME(ClockingOutputTrack, talos_rt_v1_clocking_output_track,
                      SIG(I32, Ptr, I64, I64, I32), None)
 TALOS_NATIVE_RUNTIME(ContainerClone, talos_rt_v1_container_clone,
                      SIG(I32, Ptr, Ptr, Ptr), None)
+TALOS_NATIVE_RUNTIME(ContainerCloneChanged,
+                     talos_rt_v1_container_clone_changed,
+                     SIG(I32, Ptr, Ptr, Ptr, Ptr, I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContainerCreateLike, talos_rt_v1_container_create_like,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContainerCreateTyped, talos_rt_v1_container_create_typed,

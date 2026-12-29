@@ -81,9 +81,40 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
     return emitIntrinsicRegisters(plan, kIntrinsicContainerCreate, inputs,
                                   {reg(plan, op.getResult())});
   }
-  if (auto op = dyn_cast<sim::SimContainerCloneOp>(operation))
-    return emitIntrinsic(plan, kIntrinsicContainerClone, {op.getInput()},
-                         {op.getResult()});
+  if (auto op = dyn_cast<sim::SimContainerCloneOp>(operation)) {
+    SmallVector<uint32_t> inputs{reg(plan, op.getInput())};
+    if (op.getCurrent()) {
+      auto containsRealLeaf = [](auto &&self, Type type) -> bool {
+        if (isa<FloatType>(type))
+          return true;
+        if (isa<sim::PackedArrayType, sim::UnpackedArrayType>(type))
+          return sim::getAggregateNumElements(type) &&
+                 self(self, sim::getAggregateElementType(type, 0));
+        if (!sim::isAggregateType(type))
+          return false;
+        for (unsigned i = 0, n = sim::getAggregateNumElements(type); i < n; ++i)
+          if (self(self, sim::getAggregateElementType(type, i)))
+            return true;
+        return false;
+      };
+      Type element = sim::getContainerElement(op.getInput().getType());
+      if (element && !isa<FloatType>(element) &&
+          containsRealLeaf(containsRealLeaf, element)) {
+        if (auto keyPlan = sim::getArrayUniqueKeyPlan(element)) {
+          SmallVector<uint8_t> planBytes;
+          planBytes.reserve(keyPlan->size() * sizeof(uint64_t));
+          for (uint64_t word : *keyPlan)
+            append64(planBytes, word);
+          inputs.push_back(reg(plan, op.getCurrent()));
+          inputs.push_back(emitBytesConstant(plan, planBytes));
+        }
+      } else {
+        inputs.push_back(reg(plan, op.getCurrent()));
+      }
+    }
+    return emitIntrinsicRegisters(plan, kIntrinsicContainerClone, inputs,
+                                  {reg(plan, op.getResult())});
+  }
   if (auto op = dyn_cast<sim::SimContainerImportFixedOp>(operation)) {
     FailureOr<ManagedValueStorage> storage =
         getManagedValueStorage(op.getInput().getType(), dataLayout);

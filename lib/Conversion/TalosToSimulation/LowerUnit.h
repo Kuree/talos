@@ -493,6 +493,11 @@ private:
   /// reached through fixed positions in structs and arrays, or null.
   ::mlir::Value nonblockingPartReference(const CapturedLValue &captured,
                                          ::mlir::Location location);
+  /// The queue, dynamic or associative array that an assignment to
+  /// `destination` replaces, or null if that is not one or if no process can
+  /// wait for it. This load is no read of the process.
+  ::mlir::Value loadAssignedContainer(const CapturedLValue &destination,
+                                      ::mlir::Location location);
   ::mlir::LogicalResult writeCapturedLValue(CapturedLValue &destination,
                                             ::mlir::Value value,
                                             bool sourceSigned, bool nonblocking,

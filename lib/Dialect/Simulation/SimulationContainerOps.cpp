@@ -1897,8 +1897,9 @@ LogicalResult SimContainerCreateOp::verify() {
 
 LogicalResult SimContainerCloneOp::verify() {
   if (!getContainerElement(getInput().getType()) ||
-      getInput().getType() != getResult().getType())
-    return emitOpError("input and result must be the same container type");
+      getInput().getType() != getResult().getType() ||
+      (getCurrent() && getCurrent().getType() != getInput().getType()))
+    return emitOpError("operands and result must be the same container type");
   return success();
 }
 

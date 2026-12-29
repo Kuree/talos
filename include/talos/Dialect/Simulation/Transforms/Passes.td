@@ -506,6 +506,17 @@ def TalosSimCaptureObserverValuesPass
   ];
 }
 
+def TalosSimPruneAssignedContainersPass
+    : Pass<"talos-sim-prune-assigned-containers", "talos::sim::SimDesignOp"> {
+  let summary = "Copy containers without a comparison where nothing waits";
+  let description = [{
+    An assignment of the same value is no event (IEEE 1800-2023 9.4.2).
+    Remove the comparison with the old array when no process can be waiting
+    on its storage. Keep it if the destination or a watch may alias.
+  }];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+}
+
 def TalosSimFindReadOnlyConditionsPass
     : Pass<"talos-sim-find-read-only-conditions", "talos::sim::SimDesignOp"> {
   let summary = "Mark the wait conditions whose evaluation writes nothing";

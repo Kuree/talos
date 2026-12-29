@@ -205,28 +205,65 @@ public:
   LogicalResult
   matchAndRewrite(sim::SimContainerCloneOp op, OneToNOpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    if (adaptor.getInput().size() != 1)
+    bool assigns = op.getCurrent() != nullptr;
+    if (adaptor.getInput().size() != 1 ||
+        (assigns && adaptor.getCurrent().size() != 1))
       return failure();
+    Location loc = op.getLoc();
     Type pointer = LLVM::LLVMPointerType::get(rewriter.getContext());
-    auto [context, lane] = managedContextAndLane(rewriter, op.getLoc());
-    Value output = entryAlloca(rewriter, op.getLoc(), pointer, 1, 8);
-    LLVM::StoreOp::create(rewriter, op.getLoc(),
-                          LLVM::ZeroOp::create(rewriter, op.getLoc(), pointer),
-                          output, 8);
-    Value status =
-        LLVM::CallOp::create(
-            rewriter, op.getLoc(), TypeRange{rewriter.getI32Type()},
-            getNativeRuntimeCallee(rewriter.getContext(),
-                                   NativeRuntimeEntry::ContainerClone),
-            ValueRange{lane,
-                       managedObjectPointer(rewriter, op.getLoc(),
-                                            adaptor.getInput().front()),
-                       output})
-            .getResult();
-    reportManagedStatus(rewriter, op.getLoc(), context, status);
-    Value result =
-        LLVM::LoadOp::create(rewriter, op.getLoc(), pointer, output, 8);
-    rewriter.replaceOp(op, managedObjectHandle(rewriter, op.getLoc(), result));
+    Type i64 = rewriter.getI64Type();
+    auto [context, lane] = managedContextAndLane(rewriter, loc);
+    Value output = entryAlloca(rewriter, loc, pointer, 1, 8);
+    Value nullPointer = LLVM::ZeroOp::create(rewriter, loc, pointer);
+    LLVM::StoreOp::create(rewriter, loc, nullPointer, output, 8);
+
+    Value planPointer;
+    Value planSize;
+    if (assigns) {
+      Type element = sim::getContainerElement(op.getInput().getType());
+      if (element && !isa<FloatType>(element) && containsRealLeaf(element)) {
+        auto descriptor = sim::getElementDescriptor(element);
+        auto plan = sim::getArrayUniqueKeyPlan(element);
+        if (!descriptor || !plan) {
+          // Conservatively clone unconditionally when real leaves cannot be
+          // described by a plan (IEEE 1800-2023 6.12, 9.4.2, 11.4.5).
+          assigns = false;
+        } else {
+          auto programName = getArrayUniqueKeyPlanGlobalName(descriptor->typeID);
+          planPointer =
+              LLVM::AddressOfOp::create(rewriter, loc, pointer, programName);
+          planSize =
+              llvmConstant(rewriter, loc, i64, plan->size() * sizeof(uint64_t));
+        }
+      } else {
+        planPointer = nullPointer;
+        planSize = llvmConstant(rewriter, loc, i64, 0);
+      }
+    }
+
+    Value inputPointer =
+        managedObjectPointer(rewriter, loc, adaptor.getInput().front());
+    SmallVector<Value> arguments{lane, inputPointer};
+    if (assigns) {
+      Value currentPointer =
+          managedObjectPointer(rewriter, loc, adaptor.getCurrent().front());
+      arguments.push_back(currentPointer);
+      arguments.push_back(planPointer);
+      arguments.push_back(planSize);
+    }
+    arguments.push_back(output);
+    auto callee = getNativeRuntimeCallee(
+        rewriter.getContext(), assigns
+                                   ? NativeRuntimeEntry::ContainerCloneChanged
+                                   : NativeRuntimeEntry::ContainerClone);
+    Value status = LLVM::CallOp::create(rewriter, loc,
+                                        TypeRange{rewriter.getI32Type()},
+                                        callee, arguments)
+                       .getResult();
+    reportManagedStatus(rewriter, loc, context, status);
+    Value result = LLVM::LoadOp::create(rewriter, loc, pointer, output, 8);
+    Value handle = managedObjectHandle(rewriter, loc, result);
+    rewriter.replaceOp(op, handle);
     return success();
   }
 };

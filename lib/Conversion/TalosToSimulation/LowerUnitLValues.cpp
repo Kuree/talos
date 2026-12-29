@@ -2541,6 +2541,24 @@ void UnitLowering::enqueueNonblockingStore(Value value, Value reference,
   }
 }
 
+Value UnitLowering::loadAssignedContainer(const CapturedLValue &destination,
+                                          Location location) {
+  Value reference = destination.reference;
+  if (!isa<sim::DynamicArrayType, sim::QueueType, sim::AssocArrayType>(
+          destination.type) ||
+      getReferenceElementType(reference) != destination.type)
+    return {};
+  if (isa<sim::ManagedRefType>(reference.getType()))
+    return sim::SimManagedLoadOp::create(builder, location, destination.type,
+                                         reference);
+  // Nothing waits for an automatic variable of the activation.
+  if (!isa<sim::RefType>(reference.getType()) ||
+      getReferenceWindow(reference).root.getDefiningOp<sim::SimRefAllocOp>())
+    return {};
+  return sim::SimRefLoadOp::create(builder, location, destination.type,
+                                   reference);
+}
+
 LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 Value value, bool sourceSigned,
                                                 bool nonblocking,
@@ -2631,9 +2649,17 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                 isSignedNode(destination.semanticNode));
     if (failed(converted))
       return failure();
-    Value published = stored == StoredValue::Owned
-                          ? *converted
-                          : cloneSequentialValue(*converted, location);
+    Value published;
+    if (stored == StoredValue::Owned)
+      published = *converted;
+    else if (Value current = nonblocking || continuousProjection
+                                 ? Value{}
+                                 : loadAssignedContainer(destination, location))
+      // The value that the variable already has is no event (9.4.2).
+      published = sim::SimContainerCloneOp::create(
+          builder, location, current.getType(), *converted, current);
+    else
+      published = cloneSequentialValue(*converted, location);
     auto pathDelays = destination.semanticNode
                           ? sim::get<sim::metadata::PropagationDelays>(
                                 destination.semanticNode)

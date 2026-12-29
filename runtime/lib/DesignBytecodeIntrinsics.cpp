@@ -1074,8 +1074,21 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
     talos_rt_object_v1 *result = nullptr;
-    talos_rt_status status = talos_rt_v1_container_clone(
-        lane, readManaged(inputRegister(0)), &result);
+    talos_rt_object_v1 *source = readManaged(inputRegister(0));
+    talos_rt_status status = TALOS_RT_OK;
+    if (site.inputCount == 1) {
+      status = talos_rt_v1_container_clone(lane, source, &result);
+    } else if (site.inputCount == 2) {
+      status = talos_rt_v1_container_clone_changed(
+          lane, source, readManaged(inputRegister(1)), nullptr, 0, &result);
+    } else {
+      std::optional<ByteSpan> plan = bytes(2);
+      if (!plan)
+        return TALOS_RT_INVALID_BYTECODE;
+      status = talos_rt_v1_container_clone_changed(
+          lane, source, readManaged(inputRegister(1)), plan->data, plan->size,
+          &result);
+    }
     return status == TALOS_RT_OK && !writeManaged(outputRegister(0), result)
                ? TALOS_RT_INVALID_BYTECODE
                : status;
