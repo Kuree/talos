@@ -1049,6 +1049,24 @@ static std::optional<int64_t> getConstantIndex(Value index) {
   return value.getSExtValue();
 }
 
+Value UnitLowering::extractScalarBits(Value scalar, uint64_t low,
+                                      unsigned width, Location location) {
+  if (low == 0 && width == sim::getPackedWidth(scalar.getType()))
+    return scalar;
+  if (isa<sim::LogicType>(scalar.getType()))
+    return sim::SimLogicExtractOp::create(
+        builder, location, sim::LogicType::get(function.getContext(), width),
+        scalar, builder.getI64IntegerAttr(low));
+  auto type = cast<IntegerType>(scalar.getType());
+  if (low != 0) {
+    Value amount = arith::ConstantOp::create(builder, location, type,
+                                             builder.getIntegerAttr(type, low));
+    scalar = arith::ShRUIOp::create(builder, location, scalar, amount);
+  }
+  return arith::TruncIOp::create(builder, location,
+                                 builder.getIntegerType(width), scalar);
+}
+
 LogicalResult UnitLowering::storePartSelect(const CapturedLValue &selection,
                                             Value value, Value scalar,
                                             Location location, Value delay) {
@@ -1061,26 +1079,8 @@ LogicalResult UnitLowering::storePartSelect(const CapturedLValue &selection,
     int64_t end = std::min<int64_t>(*low + int64_t(width), baseWidth);
     if (first >= end)
       return success();
-    Type partType;
-    Value part;
-    if (isa<sim::LogicType>(scalar.getType())) {
-      partType = sim::LogicType::get(function.getContext(), end - first);
-      part = sim::SimLogicExtractOp::create(
-          builder, location, partType, scalar,
-          builder.getI64IntegerAttr(first - *low));
-    } else {
-      auto type = cast<IntegerType>(scalar.getType());
-      partType = builder.getIntegerType(end - first);
-      part = scalar;
-      if (first != *low) {
-        Value amount = arith::ConstantOp::create(
-            builder, location, type,
-            builder.getIntegerAttr(type, first - *low));
-        part = arith::ShRUIOp::create(builder, location, part, amount);
-      }
-      if (partType != type)
-        part = arith::TruncIOp::create(builder, location, partType, part);
-    }
+    Value part = extractScalarBits(scalar, first - *low, end - first, location);
+    Type partType = part.getType();
     CapturedLValue target;
     target.semanticNode = selection.semanticNode;
     target.type = partType;
@@ -2560,6 +2560,82 @@ Value UnitLowering::loadAssignedContainer(const CapturedLValue &destination,
                                    reference);
 }
 
+bool UnitLowering::isConcatenationSelection(const CapturedLValue &captured) {
+  return captured.kind == CapturedLValue::Kind::PackedValueSlice &&
+         captured.children.size() == 1 &&
+         captured.children.front().kind == CapturedLValue::Kind::Concatenation;
+}
+
+FailureOr<SmallVector<UnitLowering::SelectedPart>>
+UnitLowering::splitConcatenationSelection(const CapturedLValue &selection,
+                                          Location location) {
+  const CapturedLValue &concatenation = selection.children.front();
+  std::optional<unsigned> width = sim::getPackedWidth(selection.type);
+  std::optional<unsigned> total = sim::getPackedWidth(concatenation.type);
+  if (!width || !total)
+    return failure();
+  // The type of `width` bits of an operand, which has two or four states.
+  auto bitsOf = [&](const CapturedLValue &operand, unsigned width) -> Type {
+    if (isa<sim::LogicType>(sim::getPackedScalarType(operand.type)))
+      return sim::LogicType::get(function.getContext(), width);
+    return builder.getIntegerType(width);
+  };
+  std::optional<int64_t> low = selection.index
+                                   ? getConstantIndex(selection.index)
+                                   : std::optional<int64_t>(selection.lowBit);
+  if (low)
+    *low -= selection.padding;
+
+  SmallVector<SelectedPart> parts;
+  int64_t base = *total;
+  for (const CapturedLValue &operand : concatenation.children) {
+    std::optional<unsigned> operandWidth = sim::getPackedWidth(operand.type);
+    if (!operandWidth || *operandWidth > base)
+      return emitError(location) << "assignment to a part of this "
+                                    "concatenation is not supported",
+             failure();
+    // The operand holds the bits [base, base + operandWidth).
+    base -= *operandWidth;
+    CapturedLValue part;
+    part.semanticNode = selection.semanticNode;
+    if (!low) {
+      // The other operands are outside of the value that the select names.
+      part.kind = CapturedLValue::Kind::PackedValueSlice;
+      part.type = bitsOf(operand, *width);
+      part.index = selection.index;
+      part.padding = selection.padding + base;
+      part.children.push_back(operand);
+      parts.push_back({std::move(part), 0, *width});
+      continue;
+    }
+
+    int64_t first = std::max(*low, base);
+    int64_t end = std::min(*low + int64_t(*width), base + *operandWidth);
+    if (first >= end)
+      continue;
+    unsigned partWidth = end - first;
+    unsigned sourceLow = first - *low;
+    if (partWidth == *operandWidth) {
+      parts.push_back({operand, sourceLow, partWidth});
+      continue;
+    }
+    part.type = bitsOf(operand, partWidth);
+    if (operand.kind == CapturedLValue::Kind::Reference &&
+        isa<sim::RefType>(operand.reference.getType())) {
+      part.reference = sim::SimRefExtractOp::create(
+          builder, location,
+          sim::RefType::get(function.getContext(), part.type),
+          operand.reference, builder.getI64IntegerAttr(first - base));
+    } else {
+      part.kind = CapturedLValue::Kind::PackedValueSlice;
+      part.lowBit = first - base;
+      part.children.push_back(operand);
+    }
+    parts.push_back({std::move(part), sourceLow, partWidth});
+  }
+  return parts;
+}
+
 LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
                                                 Value value, bool sourceSigned,
                                                 bool nonblocking,
@@ -3422,6 +3498,22 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     if (failed(replacement))
       return failure();
 
+    if (nonblocking && isConcatenationSelection(destination)) {
+      // The other bits keep the value that they have when the update is made
+      // (IEEE 1800-2023 10.4.2), so write only the parts of the operands.
+      auto parts = splitConcatenationSelection(destination, location);
+      if (failed(parts))
+        return failure();
+      for (SelectedPart &part : *parts) {
+        Value bits = extractScalarBits(*replacement, part.sourceLow, part.width,
+                                       location);
+        if (failed(writeCapturedLValue(part.target, bits,
+                                       /*sourceSigned=*/false,
+                                       /*nonblocking=*/true, location, delay)))
+          return failure();
+      }
+      return success();
+    }
     if (nonblocking && isClassBackedSelection(destination))
       return enqueueClassBackedSelectionNBA(destination, *converted, location,
                                             delay);
@@ -3574,8 +3666,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     }
     if (nonblocking && !proceduralPath) {
       emitError(location)
-          << "nonblocking packed selection assignment requires a captured "
-             "whole-storage partial-update path";
+          << "nonblocking assignment to a bit-select or part-select of this "
+             "variable is not supported";
       return failure();
     }
     CapturedLValue &base = destination.children.front();
@@ -8041,14 +8133,31 @@ UnitLowering::lowerAssignment(semantic::SVAssignmentExpressionOp op) {
     // but it is this process's assignment: an always_comb or always_latch
     // does not watch what it writes (IEEE 1800-2023 9.2.2.2.1, 9.2.2.3).
     // Each part of a concatenation is written, as writeCapturedLValue records.
-    auto recordWritten = [&](auto &&self, const CapturedLValue &target) -> void {
+    auto recordWritten = [&](auto &&self,
+                             const CapturedLValue &target) -> LogicalResult {
       recordImplicitWrite(target.reference, /*nonblocking=*/true);
-      if (target.kind == CapturedLValue::Kind::Concatenation)
+      if (target.kind == CapturedLValue::Kind::Concatenation) {
         for (const CapturedLValue &child : target.children)
-          self(self, child);
+          if (failed(self(self, child)))
+            return failure();
+      } else if (isConcatenationSelection(target)) {
+        auto parts = splitConcatenationSelection(target, location);
+        if (failed(parts))
+          return failure();
+        for (const SelectedPart &part : *parts) {
+          // A variable index can select any bit of the operand.
+          bool variable =
+              part.target.index && !isConcatenationSelection(part.target);
+          if (failed(self(self, variable ? part.target.children.front()
+                                         : part.target)))
+            return failure();
+        }
+      }
+      return success();
     };
-    if (observeNonblockingWrites && !memberWriteRecorded)
-      recordWritten(recordWritten, *destinationCapture);
+    if (observeNonblockingWrites && !memberWriteRecorded &&
+        failed(recordWritten(recordWritten, *destinationCapture)))
+      return failure();
     if (failed(emitDeferredNBAEvent(op, control, std::move(*destinationCapture),
                                     *value, location)))
       return failure();

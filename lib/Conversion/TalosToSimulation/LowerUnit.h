@@ -481,6 +481,9 @@ private:
   /// width.
   ::llvm::FailureOr<::mlir::Value>
   loadPartSelect(const CapturedLValue &selection, ::mlir::Location location);
+  /// The bits [low, low + width) of a packed scalar.
+  ::mlir::Value extractScalarBits(::mlir::Value scalar, uint64_t low,
+                                  unsigned width, ::mlir::Location location);
   ::llvm::LogicalResult storePartSelect(const CapturedLValue &selection,
                                         ::mlir::Value value,
                                         ::mlir::Value scalar,
@@ -767,6 +770,20 @@ private:
   ::mlir::Value arrayIndexDenotesStorage(::mlir::Value index,
                                          ::mlir::Type arrayType,
                                          ::mlir::Location location);
+  /// Whether `captured` is a select of a concatenation, such as `x.o[i]` where
+  /// a modport declares `.o({a, b})` (IEEE 1800-2023 25.5.4).
+  static bool isConcatenationSelection(const CapturedLValue &captured);
+  /// The bits [sourceLow, sourceLow + width) of the value go to `target`.
+  struct SelectedPart {
+    CapturedLValue target;
+    unsigned sourceLow;
+    unsigned width;
+  };
+  /// Splits a select of a concatenation into a select of each operand that it
+  /// can reach. Bits outside of an operand are out of range there (11.5.1).
+  ::mlir::FailureOr<::llvm::SmallVector<SelectedPart>>
+  splitConcatenationSelection(const CapturedLValue &selection,
+                              ::mlir::Location location);
   /// Enqueue a nonblocking update of a fixed selection of class-backed storage
   /// as a masked merge at commit.
   ::mlir::LogicalResult
