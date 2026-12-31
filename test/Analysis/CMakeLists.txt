@@ -19,6 +19,7 @@ add_mlir_library(TalosAnalysisTestPasses
   NativeMethodEligibilityAnalysisTestPass.cpp
   NativeSizeCensusTestPass.cpp
   NativeStateLayoutAnalysisTestPass.cpp
+  ProceduralPathWriterAnalysisTestPass.cpp
   RandomProgramTestPass.cpp
   SimulationProcessFrameAnalysisTestPass.cpp
   SimulationScheduleAnalysisTestPass.cpp

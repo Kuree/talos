@@ -5297,6 +5297,9 @@ enum {
   TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT = UINT32_C(1) << 6,
   TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED = UINT32_C(1) << 7,
   TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED = UINT32_C(1) << 8,
+  // The optional SDF array has one handle for each of the twelve path
+  // transitions. Without this flag the array holds three gate delays.
+  TALOS_RT_PROCEDURAL_PATH_SDF_TRANSITIONS = UINT32_C(1) << 9,
 };
 // Register one procedural module-path rule on a destination variable so source
 // transitions record their qualifying edge times and destination writes select

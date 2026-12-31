@@ -611,6 +611,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
           op.getPulseError()[i] != op.getDelays()[i])
         pulseControlled = true;
     uint32_t flags =
+        (op.getSdfDelayCells().size() == 12
+             ? TALOS_RT_PROCEDURAL_PATH_SDF_TRANSITIONS
+             : 0) |
         (op.getFull() ? TALOS_RT_PROCEDURAL_PATH_FULL : 0) |
         (op.getEdgeSensitive() ? TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE : 0) |
         ((static_cast<uint32_t>(op.getEdgeIdentifier()) & 3u)

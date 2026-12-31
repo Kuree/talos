@@ -55,10 +55,12 @@ encodeSDFAnnotationTable(SimSDFAnnotateOp op,
     auto quantum = path.getAs<mlir::IntegerAttr>("precision");
     auto cells = path.getAs<mlir::DenseI64ArrayAttr>("cells");
     if (!quantum || quantum.getInt() <= 0 || !cells ||
-        cells.size() !=
-            talos::sdf::RuntimeAnnotationTable::Path::transitionCount)
-      return op.emitOpError("invalid runtime SDF path delay cells");
+        (cells.size() != 3 &&
+         cells.size() !=
+             talos::sdf::RuntimeAnnotationTable::Path::transitionCount))
+      return op.emitOpError("expected three or twelve SDF delays");
     appendWord(quantum.getInt());
+    appendWord(cells.size());
     for (int64_t cell : cells.asArrayRef()) {
       auto found = offsets.find(cell);
       if (found == offsets.end())

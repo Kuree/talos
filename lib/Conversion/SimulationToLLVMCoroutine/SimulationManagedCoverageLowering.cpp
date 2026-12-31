@@ -1202,35 +1202,33 @@ public:
           alignof(uint64_t));
     }
 
-    Value delaysArr =
-        entryAlloca(rewriter, location, i64, 12, alignof(uint64_t));
-    Value rejectArr =
-        entryAlloca(rewriter, location, i64, 12, alignof(uint64_t));
-    Value errorArr =
-        entryAlloca(rewriter, location, i64, 12, alignof(uint64_t));
-    bool pulseControlled =
-        op.getPulseOnDetect() || op.getPulseShowCancelled();
-    for (size_t i = 0; i != 12; ++i) {
-      uint64_t d = static_cast<uint64_t>(op.getDelays()[i]);
-      uint64_t r = static_cast<uint64_t>(op.getPulseReject()[i]);
-      uint64_t e = static_cast<uint64_t>(op.getPulseError()[i]);
-      if (r != d || e != d)
-        pulseControlled = true;
-      LLVM::StoreOp::create(
-          rewriter, location, llvmConstant(rewriter, location, i64, d),
-          byteGEP(rewriter, location, delaysArr, i * sizeof(uint64_t)),
-          alignof(uint64_t));
-      LLVM::StoreOp::create(
-          rewriter, location, llvmConstant(rewriter, location, i64, r),
-          byteGEP(rewriter, location, rejectArr, i * sizeof(uint64_t)),
-          alignof(uint64_t));
-      LLVM::StoreOp::create(
-          rewriter, location, llvmConstant(rewriter, location, i64, e),
-          byteGEP(rewriter, location, errorArr, i * sizeof(uint64_t)),
-          alignof(uint64_t));
-    }
+    // Registration only reads these tables. The default pulse limits
+    // equal the transition delays (30.7), so they can use the same array.
+    auto delayTable = [&](ArrayRef<int64_t> values) {
+      Value table = entryAlloca(rewriter, location, i64, 12, alignof(uint64_t));
+      auto type = VectorType::get({12}, i64);
+      auto data = DenseElementsAttr::get(type, values);
+      Value vector = LLVM::ConstantOp::create(rewriter, location, type, data);
+      LLVM::StoreOp::create(rewriter, location, vector, table,
+                            alignof(uint64_t));
+      return table;
+    };
+    Value delaysArr = delayTable(op.getDelays());
+    Value rejectArr = op.getPulseReject() == op.getDelays()
+                          ? delaysArr
+                          : delayTable(op.getPulseReject());
+    Value errorArr = op.getPulseError() == op.getPulseReject() ? rejectArr
+                     : op.getPulseError() == op.getDelays()
+                         ? delaysArr
+                         : delayTable(op.getPulseError());
+    bool pulseControlled = op.getPulseOnDetect() ||
+                           op.getPulseShowCancelled() ||
+                           rejectArr != delaysArr || errorArr != delaysArr;
 
     uint32_t flags =
+        (op.getSdfDelayCells().size() == 12
+             ? TALOS_RT_PROCEDURAL_PATH_SDF_TRANSITIONS
+             : 0) |
         (op.getFull() ? TALOS_RT_PROCEDURAL_PATH_FULL : 0) |
         (op.getEdgeSensitive() ? TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE : 0) |
         ((static_cast<uint32_t>(op.getEdgeIdentifier()) & 3u)
@@ -1245,10 +1243,10 @@ public:
 
     Value sdfCellsArr = null;
     if (!op.getSdfDelayCells().empty()) {
-      if (adaptor.getSdfDelayCells().size() != 3)
-        return failure();
-      sdfCellsArr = entryAlloca(rewriter, location, i64, 3, alignof(uint64_t));
-      for (size_t i = 0; i != 3; ++i) {
+      size_t count = adaptor.getSdfDelayCells().size();
+      sdfCellsArr =
+          entryAlloca(rewriter, location, i64, count, alignof(uint64_t));
+      for (size_t i = 0; i != count; ++i) {
         if (adaptor.getSdfDelayCells()[i].size() != 1)
           return failure();
         LLVM::StoreOp::create(

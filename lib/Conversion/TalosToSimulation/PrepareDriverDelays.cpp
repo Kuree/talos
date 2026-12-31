@@ -499,8 +499,10 @@ void DesignPreparation::prepareDriverDelays() {
       auto descriptor = descriptors.find(output);
       if (descriptor != descriptors.end() &&
           descriptor->second.kind == DescriptorInfo::Kind::Storage) {
+        // Adding SDF delays for one rule can grow the map before the next.
+        const DescriptorInfo destination = descriptor->second;
         std::optional<unsigned> destWidth =
-            sim::getPackedWidth(descriptor->second.type);
+            sim::getPackedWidth(destination.type);
         if (!destWidth || *destWidth != path.output.rootWidth) {
           emitError(getSemanticLocation(path.declaration))
               << "specify path output needs an integral type";
@@ -530,11 +532,27 @@ void DesignPreparation::prepareDriverDelays() {
           invalid = true;
           continue;
         }
-        for (const SimpleTimingPath &candidate : paths) {
+        // An IOPATH names one port pair. Each input of a full connection
+        // can receive a different annotation, including on conditional paths
+        // (32.4.1, 32.9). Keep one rule per pair in that case.
+        SmallVector<SimpleTimingPath, 0> pairs;
+        ArrayRef<SimpleTimingPath> rules = paths;
+        if (!runtimeSDFCalls.empty() &&
+            llvm::any_of(paths, [](const SimpleTimingPath &path) {
+              return path.inputs.size() > 1;
+            })) {
+          for (const SimpleTimingPath &candidate : paths)
+            for (const TimingTerminal &input : candidate.inputs) {
+              pairs.push_back(candidate);
+              pairs.back().inputs.assign(1, input);
+            }
+          rules = pairs;
+        }
+        for (const SimpleTimingPath &candidate : rules) {
           PreparedProceduralTimingPath rule;
           rule.declaration = candidate.declaration;
           rule.outputPath = output.str();
-          rule.destination = descriptor->second;
+          rule.destination = destination;
           rule.outputLow = candidate.output.low;
           rule.outputWidth = candidate.output.width;
           rule.outputRootWidth = candidate.output.rootWidth;
@@ -624,13 +642,7 @@ void DesignPreparation::prepareDriverDelays() {
             invalid = true;
             break;
           }
-          // IEEE 1800-2023 32.4.1, 32.9: expose unconditional single-input
-          // whole-output procedural specify paths to runtime $sdf_annotate
-          // through writable delay cells so late annotations update them.
-          if (!runtimeSDFCalls.empty() && candidate.inputs.size() == 1 &&
-              !candidate.condition && !candidate.ifnone &&
-              candidate.output.isWhole() && candidate.delays.size() >= 1 &&
-              candidate.delays.size() <= 3) {
+          if (!runtimeSDFCalls.empty() && candidate.inputs.size() == 1) {
             auto body = candidate.declaration->getParentOfType<
                 semantic::SVInstanceBodySymbolOp>();
             StringRef instance = body ? getHierarchyName(body) : StringRef{};
@@ -662,18 +674,16 @@ void DesignPreparation::prepareDriverDelays() {
             if (invalid)
               break;
             if (!callers.empty()) {
-              const auto expanded = timing::expandGateDelays(
-                  candidate.delays.data(), candidate.delays.size());
-              SmallVector<int64_t, 3> cellIds;
+              SmallVector<int64_t, 12> cellIds;
               OpBuilder::InsertionGuard guard(builder);
               builder.setInsertionPointToEnd(&design.getBody().front());
               uint64_t ruleOrdinal = preparedProceduralTimingPaths.size();
               auto declaration = candidate.declaration;
               uint64_t scope = getScopeId(declaration);
-              for (auto [slot, fs] : llvm::enumerate(expanded)) {
-                if (nextStorageId > INT64_MAX || fs < 0 ||
-                    uint64_t(fs) % designPrecisionFs) {
-                  declaration.emitOpError("invalid runtime SDF path delay");
+              for (auto [slot, ticks] : llvm::enumerate(rule.delays)) {
+                if (nextStorageId > INT64_MAX) {
+                  emitError(getSemanticLocation(declaration))
+                      << "too many specify path delays";
                   invalid = true;
                   break;
                 }
@@ -682,8 +692,8 @@ void DesignPreparation::prepareDriverDelays() {
                      Twine(slot))
                         .str();
                 if (descriptors.contains(cellName)) {
-                  declaration.emitOpError(
-                      "SDF delay cell has no unique storage");
+                  emitError(getSemanticLocation(declaration))
+                      << "conflicting names for specify path delays";
                   invalid = true;
                   break;
                 }
@@ -701,7 +711,7 @@ void DesignPreparation::prepareDriverDelays() {
                     sim::VPITypeSemanticsAttr{});
                 sim::set<sim::metadata::InitialValue>(
                     storage,
-                    builder.getI64IntegerAttr(uint64_t(fs) / designPrecisionFs));
+                    builder.getI64IntegerAttr(ticks));
                 sim::mark<sim::metadata::SdfDelayCell>(storage);
                 sim::mark<sim::metadata::InternalState>(storage);
                 rule.sdfDelayCells.push_back(cell);

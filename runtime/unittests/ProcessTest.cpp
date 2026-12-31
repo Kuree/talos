@@ -20369,14 +20369,15 @@ TEST(Scheduler, ProceduralPathFutureNBAPairAndRuntimeSDFRefresh) {
   context->activeLogicalProcessToken = 201;
   talos_rt_v1_scheduler_procedural_path_mark_activation(context);
 
-  // Future NBA pair: #3 -> 1 (due 8) and #13 -> 0 (due 18), pulse width 10 >= 2.
-  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_store(
-                context, valuePlane.data(), unknownPlane.data(), 194, dstHandle,
-                1, 2, /*nonblocking=*/1, /*nbaDelay=*/3, &oneBit, &zeroBit),
-            TALOS_RT_OK);
+  // Issue the later fall first. It equals the present value but follows
+  // the earlier rise at maturity (4.9.4).
   ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_store(
                 context, valuePlane.data(), unknownPlane.data(), 194, dstHandle,
                 1, 2, /*nonblocking=*/1, /*nbaDelay=*/13, &zeroBit, &zeroBit),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_store(
+                context, valuePlane.data(), unknownPlane.data(), 194, dstHandle,
+                1, 2, /*nonblocking=*/1, /*nbaDelay=*/3, &oneBit, &zeroBit),
             TALOS_RT_OK);
   ASSERT_EQ(context->scheduledInertialPathNBAs.size(), 2u);
   auto it = context->scheduledInertialPathNBAs.begin();

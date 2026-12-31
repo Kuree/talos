@@ -16,7 +16,7 @@ namespace talos::sdf {
 // text for instance path (relative to the call's root), cell type and ports.
 // All integers are little endian. A table starts with the header fields.
 struct RuntimeAnnotationTable {
-  static constexpr uint64_t version = 2;
+  static constexpr uint64_t version = 3;
   static constexpr uint64_t maxTargets = 1 << 20;
   static constexpr uint64_t maxApplicationWork = 1 << 22;
   static constexpr uint64_t maxInputBytes = 64 * 1024 * 1024;
@@ -31,8 +31,9 @@ struct RuntimeAnnotationTable {
   };
 
   struct Path {
-    static constexpr size_t transitionCount = 3;
+    static constexpr size_t transitionCount = 12;
     uint64_t precisionFs;
+    uint64_t cellCount;
     std::array<uint64_t, transitionCount> cells;
     std::string_view instance;
     std::string_view cellType;

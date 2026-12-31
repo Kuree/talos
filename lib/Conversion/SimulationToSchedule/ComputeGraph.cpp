@@ -1534,8 +1534,8 @@ void appendCallEffects(ArrayRef<ComputeEffect> summary,
           for (const HandleFact &cand : cands->second) {
             HandleFact target = widenDynamic(cand);
             if (accessesDesignState(effect.kind, target))
-              effects.push_back(
-                  {effect.kind, target, effect.trigger, effect.deferred});
+              effects.push_back({effect.kind, target, effect.trigger,
+                                 effect.deferred, effect.mayDeferPath});
           }
           continue;
         }

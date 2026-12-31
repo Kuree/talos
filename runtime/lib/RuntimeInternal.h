@@ -1336,9 +1336,7 @@ struct ProceduralSpecifyPathRule {
   std::array<uint64_t, 12> delays{};
   std::array<uint64_t, 12> pulseReject{};
   std::array<uint64_t, 12> pulseError{};
-  std::array<uint64_t, 3> sdfDelayCellHandles{UINT64_MAX, UINT64_MAX,
-                                              UINT64_MAX};
-  bool hasSDFDelayCells = false;
+  std::vector<uint64_t> sdfDelayCellHandles;
   uint64_t lastEdgeTime = 0;
   uint64_t lastEdgeEpoch = 0;
   uint64_t usedEpoch = UINT64_MAX;
@@ -1348,14 +1346,50 @@ struct ProceduralSpecifyPathRule {
   std::vector<uint8_t> usedMask;
 };
 
+/// The place of an update among all that are queued: updates take place in the
+/// order of their numbers (IEEE 1800-2023 4.6(b), 10.4.2). Only UpdateOrder
+/// makes one, so no queue can take an update without asking for what generated
+/// code has captured before.
+class UpdateNumber {
+  uint64_t number = 0;
+  explicit UpdateNumber(uint64_t number) : number(number) {}
+  friend class UpdateOrder;
+
+public:
+  UpdateNumber() = default;
+  operator uint64_t() const { return number; }
+};
+
+// An earlier assignment can change which transition a pending NBA makes.
+// Keep the delay chosen at issue for each possible preceding value, even
+// when the NBA would currently make no transition (4.9.4, 30.5.3).
+struct ProceduralPathWrite {
+  struct Timing {
+    uint64_t due, reject, error;
+    uint32_t flags;
+  };
+  struct Event {
+    uint64_t due = 0;
+    uint8_t symbol = UINT8_MAX;
+    bool live() const { return symbol != UINT8_MAX; }
+  };
+  std::array<Timing, 4> from{};
+  uint64_t maturity, issued;
+  UpdateNumber sequence;
+  uint32_t region;
+  uint8_t target;
+  bool qualified;
+  Event event;
+  std::shared_ptr<const SAIFCause> cause;
+};
+
 struct ProceduralSpecifyPathDest {
   uint32_t staticID = 0;
   uint64_t rootHandle = UINT64_MAX;
   uint64_t width = 0;
   uint64_t siteID = 0;
-  bool anyPulseControlled = false;
   bool hasConditionalRules = false;
-  InertialPathPending *pending = nullptr;
+  std::vector<std::vector<ProceduralPathWrite>> pending;
   std::vector<ProceduralSpecifyPathRule> rules;
 };
 
@@ -1575,22 +1609,9 @@ struct PublicationBatch {
 enum class NBACommitGuard : uint8_t {
   None,
   InertialPath,
+  ProceduralPath,
   PowerFirst,
   PowerSecond
-};
-
-/// The place of an update among all that are queued: updates take place in the
-/// order of their numbers (IEEE 1800-2023 4.6(b), 10.4.2). Only UpdateOrder
-/// makes one, so no queue can take an update without asking for what generated
-/// code has captured before.
-class UpdateNumber {
-  uint64_t number = 0;
-  explicit UpdateNumber(uint64_t number) : number(number) {}
-  friend class UpdateOrder;
-
-public:
-  UpdateNumber() = default;
-  operator uint64_t() const { return number; }
 };
 
 struct ScheduledNBA {
@@ -1639,9 +1660,9 @@ struct ScheduledNBA {
   bool continuousUpdate = false;
 
   uint8_t powerGuardHalf() const {
-    return commitGuard >= NBACommitGuard::PowerFirst
-               ? static_cast<uint8_t>(commitGuard) - 1
-               : 0;
+    if (commitGuard == NBACommitGuard::PowerFirst)
+      return 1;
+    return commitGuard == NBACommitGuard::PowerSecond ? 2 : 0;
   }
 };
 

@@ -56,6 +56,24 @@ namespace {
 __attribute__((noinline, cold)) bool
 currentConditionalNBAUpdateUnlocked(talos_rt_context *context,
                                     const ScheduledNBA &update) {
+  // A path event may have moved to the NBA queue before another Active
+  // write changes the pulse. Only the surviving transition can commit.
+  if (update.commitGuard == NBACommitGuard::ProceduralPath) {
+    auto &dest =
+        context->proceduralSpecifyPaths->dests[update.inertialSite.component];
+    auto &writes = dest.pending[update.inertialPathBit];
+    for (auto it = writes.begin(); it != writes.end(); ++it) {
+      if (it->sequence != update.sequence)
+        continue;
+      if (it->event.due != update.dueTime ||
+          it->event.symbol !=
+              (update.inlineValue | (update.inlineUnknown << 1)))
+        return false;
+      writes.erase(writes.begin(), it + 1);
+      return true;
+    }
+    return false;
+  }
   if (update.commitGuard != NBACommitGuard::InertialPath)
     return powerNBAAllowedUnlocked(context, update.sequence,
                                    update.powerGuardHalf());

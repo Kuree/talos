@@ -4109,7 +4109,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     uint32_t captureCount = static_cast<uint32_t>(*conditionCaptureCount);
     uint64_t expectedInputs =
         uint64_t{46} + uint64_t{inputCount} * 4 + captureCount;
-    bool hasSDFCells = site.inputCount == expectedInputs + 3;
+    unsigned sdfCount =
+        *flags & TALOS_RT_PROCEDURAL_PATH_SDF_TRANSITIONS ? 12 : 3;
+    bool hasSDFCells = site.inputCount == expectedInputs + sdfCount;
     if (site.inputCount != expectedInputs && !hasSDFCells)
       return TALOS_RT_INVALID_BYTECODE;
 
@@ -4153,9 +4155,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     } else if (captureCount != 0) {
       return TALOS_RT_INVALID_BYTECODE;
     }
-    std::array<uint64_t, 3> sdfCells{UINT64_MAX, UINT64_MAX, UINT64_MAX};
+    std::array<uint64_t, 12> sdfCells;
     if (hasSDFCells)
-      for (unsigned slot = 0; slot != 3; ++slot)
+      for (unsigned slot = 0; slot != sdfCount; ++slot)
         if (!decodeStaticHandleReg(cursor++, sdfCells[slot]))
           return TALOS_RT_INVALID_HANDLE;
     return talos_rt_v1_scheduler_procedural_path_register(

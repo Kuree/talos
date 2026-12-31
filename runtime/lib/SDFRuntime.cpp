@@ -5,6 +5,7 @@
 #include "talos/Runtime/SDFDecimal.h"
 #include "talos/Runtime/SDFRuntimeLayout.h"
 #include "talos/Runtime/SDFSyntax.h"
+#include "talos/Runtime/TimingPathDelays.h"
 
 #include <algorithm>
 #include <array>
@@ -240,7 +241,7 @@ public:
     for (size_t target = 0; target < staged.size(); ++target) {
       if (!staged[target])
         continue;
-      for (size_t slot = 0; slot < Path::transitionCount; ++slot) {
+      for (size_t slot = 0; slot < paths[target].cellCount; ++slot) {
         status = talos_rt_write_delay_cell(context, paths[target].cells[slot],
                                            (*staged[target])[slot]);
         if (status != TALOS_RT_OK)
@@ -332,9 +333,14 @@ private:
       if (!table.read(path.precisionFs) || !path.precisionFs ||
           path.precisionFs % designPrecisionFs)
         return false;
-      for (uint64_t &cell : path.cells)
+      if (!table.read(path.cellCount) ||
+          (path.cellCount != 3 && path.cellCount != Path::transitionCount))
+        return false;
+      for (size_t slot = 0; slot < path.cellCount; ++slot) {
+        uint64_t &cell = path.cells[slot];
         if (!table.read(cell) || cell > stateBits || stateBits - cell < 64)
           return false;
+      }
       if (!table.read(path.instance) || !table.read(path.cellType) ||
           !table.read(path.input) || !table.read(path.output))
         return false;
@@ -415,7 +421,7 @@ private:
     // IEEE 1800-2023 Table 32-1 (lrm-2023.txt:61000–61017) matches IOPATH
     // by the instance's cell type and its authored port terminals.
     if (!form(record, "IOPATH") || record.children.size() < 4 ||
-        record.children.size() > 3 + Path::transitionCount ||
+        !talos::timing::isPathDelayCount(record.children.size() - 3) ||
         record.children[1].kind != SDFNode::Kind::Atom ||
         record.children[2].kind != SDFNode::Kind::Atom) {
       warn(record, "unsupported runtime SDF delay construct");
@@ -461,22 +467,31 @@ private:
         if (!changes[slot])
           return warn(record, "invalid runtime SDF delay value");
       }
-      if (count == 1)
+      // Expand before adding increments, so each transition retains its
+      // own previous value. A missing operand leaves the delay alone (32.8).
+      if (path.cellCount == Path::transitionCount) {
+        using Delay = std::optional<int64_t>;
+        changes = talos::timing::expandPathDelays(
+            changes.data(), count,
+            [](Delay a, Delay b) { return a && b ? std::min(a, b) : Delay{}; },
+            [](Delay a, Delay b) { return a && b ? std::max(a, b) : Delay{}; });
+      } else if (count == 1) {
         changes.fill(changes.front());
-      if (count == 2 && changes[0] && changes[1])
+      } else if (count == 2 && changes[0] && changes[1]) {
         changes[2] = std::min(*changes[0], *changes[1]);
+      }
       auto &next = staged[target];
       if (!next) {
         next.emplace();
-        for (size_t slot = 0; slot < Path::transitionCount; ++slot)
+        for (size_t slot = 0; slot < path.cellCount; ++slot)
           if (talos_rt_read_delay_cell(context, path.cells[slot],
                                        (*next)[slot]) != TALOS_RT_OK)
-            return warn(record, "SDF path delay storage is unavailable");
+            return warn(record, "cannot read the specify path delay");
       }
       std::vector<AnnotationLogField> fields;
       // IEEE 1800-2023 32.6 (lrm-2023.txt:61372–61377) makes updates
       // relative to the banks established by all preceding annotations.
-      for (size_t slot = 0; slot < Path::transitionCount; ++slot) {
+      for (size_t slot = 0; slot < path.cellCount; ++slot) {
         if (!changes[slot])
           continue;
         __int128 ticks =

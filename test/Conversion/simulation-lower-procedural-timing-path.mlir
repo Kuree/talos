@@ -63,7 +63,10 @@ module attributes {
 }
 
 // CHECK-LABEL: llvm.func @__talos_root
-// CHECK: llvm.call @talos_rt_v1_scheduler_procedural_path_register
+// Default pulse limits share the table of transition delays.
+// CHECK: %[[TABLE:.*]] = llvm.mlir.constant(dense<6> : vector<12xi64>)
+// CHECK: llvm.store %[[TABLE]], %[[DELAYS:[a-zA-Z0-9_]+]]
+// CHECK: llvm.call @talos_rt_v1_scheduler_procedural_path_register({{.*}}, %[[DELAYS]], %[[DELAYS]], %[[DELAYS]],
 // CHECK: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK-LABEL: llvm.func @store
 // CHECK: llvm.call @talos_rt_v1_scheduler_procedural_path_mark_activation

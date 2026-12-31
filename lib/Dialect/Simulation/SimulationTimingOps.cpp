@@ -611,8 +611,8 @@ LogicalResult SimProceduralPathRegisterOp::verify() {
       return emitOpError("delays and pulse limits must be nonnegative and ordered");
   }
   if (!getSdfDelayCells().empty()) {
-    if (getSdfDelayCells().size() != 3)
-      return emitOpError("SDF delay cells must provide three i64 references");
+    if (getSdfDelayCells().size() != 3 && getSdfDelayCells().size() != 12)
+      return emitOpError("expected three or twelve SDF delays");
     for (Value cell : getSdfDelayCells()) {
       auto ref = dyn_cast<RefType>(cell.getType());
       if (!ref || !ref.getElementType().isSignlessInteger(64))
