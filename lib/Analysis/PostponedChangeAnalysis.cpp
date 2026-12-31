@@ -179,6 +179,9 @@ private:
     }
     if (path.empty() || name.starts_with("__talos") || path.contains("__talos"))
       return {};
+    SmallString<64> resolved;
+    if (auto design = declaration->template getParentOfType<SimDesignOp>())
+      path = getDisplayPath(design, path, resolved);
     return (verb + "'" + path + "'").str();
   }
 

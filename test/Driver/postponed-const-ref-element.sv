@@ -10,18 +10,18 @@
 // $strobe and $monitor can call a function that passes an element of a queue or
 // an associative array to a const ref argument. That changes no variable, also
 // where the array has no such element yet (IEEE 1800-2023 4.4.2.9, 7.8.7,
-// 13.5.2). The static variables of a function keep their values too.
+// 13.5.2). The static arguments of a function keep their values too.
 // CHECK: strobe 10 5
 // CHECK-NEXT: 0 10 13 16
 // CHECK-NEXT: 1 20 23 26
 // CHECK-NEXT: 20 20 20 0
 module top;
   int nested[int][$], none[int];
-  function int step();
-    int q[$], map[int];
-    q[0] += 3;
-    map[2] += 3;
-    return q[0];
+  function void step(bit keep, output int q[$], output int map[int]);
+    if (keep) begin
+      q[0] += 3;
+      map[2] += 3;
+    end
   endfunction
   function automatic int see(const ref int v);
     return v;
@@ -35,11 +35,13 @@ module top;
     return see(own[7]) + see(none[3]) + see(own[1]);
   endfunction
   function automatic int from_queue();
-    void'(step());
+    int q[$], m[int];
+    step(1, q, m);
     return see(step.q[0]);
   endfunction
   function automatic int from_map();
-    void'(step());
+    int q[$], m[int];
+    step(1, q, m);
     return see(step.map[2]);
   endfunction
   initial begin

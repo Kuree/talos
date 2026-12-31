@@ -82,7 +82,7 @@ module top;
   function void every(bit [7:0] n, output bit [7:0] y);
     for (int i = 7; i >= 0; i--) y[i] = ~n[i];
   endfunction
-  function int value(bit s); int y; f(s, y); return y; endfunction
+  function automatic int value(bit s); int y; f(s, y); return y; endfunction
 
   bit [7:0] v;
   sub #(1) s1();

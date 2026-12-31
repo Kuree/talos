@@ -49,9 +49,16 @@ module top;
     child_out(y);
   endfunction
 
-  function int bump();
-    static int c = 10;
-    c += 1;
+  function void bump_step(bit init, int v, output int c);
+    if (init)
+      c = v;
+    else
+      c += 1;
+  endfunction
+
+  function automatic int bump();
+    int c;
+    bump_step(0, 0, c);
     return c;
   endfunction
 
@@ -104,6 +111,8 @@ module top;
   Base b_der;
 
   initial begin
+    int tmp;
+    bump_step(1, 10, tmp);
     b_der = d;
     $strobe("strobe %0d %0d %0d %0d %0d %0d %0d %0d",
             w.read_case(), w.read_repeat(), w.read_after(), w.read_child(),
@@ -111,7 +120,7 @@ module top;
     #1 $monitor("mon %0d %0d", w.read_split(), b_der.get());
     #1 which = 0;
     #1 $monitoroff;
-    $display("saved %0d", bump.c);
+    $display("saved %0d", bump_step.c);
     $finish(0);
   end
 endmodule

@@ -502,7 +502,7 @@ module {
 !mode = !simulation.managed_ref<i64, @A>
 !group = !simulation.covergroup_handle<@G>
 module {
-  simulation.design @names {
+  simulation.design @names attributes {simulation.display_paths = {"top.f.x.$shadow.0" = "top.f.x"}} {
     simulation.class.decl @A id 1 <{debug_name = "A", is_abstract = false, is_final = false, is_interface = false}>
     simulation.class.field @A_rand of @A at 0 : i64 <{debug_name = "__talos_rand_mode", is_static = false, is_weak = false}>
     simulation.class.field @A_constraint of @A at 1 : i64 <{debug_name = "__talos_constraint_mode", is_static = false, is_weak = false}>
@@ -513,6 +513,7 @@ module {
     simulation.storage.decl 1 in 0 : i32 design hierarchy "top.G.type_option.$coverage$1$0"
     simulation.storage.decl 2 in 0 : i32 design hierarchy "top.G.cp.type_option.$coverage$1$5"
     simulation.storage.decl 3 in 0 : !group design hierarchy "top.g"
+    simulation.storage.decl 4 in 0 : i32 static hierarchy "top.f.x.$shadow.0" debug "x" {simulation.subroutine_storage}
     simulation.code_unit.decl 1 in 0 initial hierarchy "top.strobe"
     simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
         <{code_unit_id = 1 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
@@ -541,6 +542,9 @@ module {
       simulation.covergroup.stop %ctx, %handle item 0 : !ctx, !group
       // expected-error @below {{this starts 'top.g', which is not allowed in the Postponed region}}
       simulation.covergroup.start %ctx, %handle item 0 : !ctx, !group
+      %shadow = simulation.context.storage %ctx[4] : !simulation.ref<i32>
+      // expected-error @below {{this changes 'top.f.x', which is not allowed in the Postponed region}}
+      simulation.ref.store %one to %shadow : i32, !simulation.ref<i32>
       simulation.return
     }
   }
