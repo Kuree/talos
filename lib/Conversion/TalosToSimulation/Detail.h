@@ -162,6 +162,9 @@ enum class ObserverResult : uint32_t {
   /// A bit that flips when the value changes. The evaluator keeps the bit and
   /// the latest value in two variables that it is given.
   Flips,
+  /// Save the index for a following strength comparison. The index alone
+  /// never causes a display (21.2.1.4, 21.2.3).
+  MonitorIndex,
 };
 
 /// Whether a fixed array is compared without a loop: it is short, or all of its
@@ -174,6 +177,12 @@ inline constexpr ::llvm::StringLiteral displayedValuePath = "$displayed";
 /// The paths that bind the variables of a `Flips` evaluator.
 inline constexpr ::llvm::StringLiteral latestValuePath = "$latest";
 inline constexpr ::llvm::StringLiteral flippedBitPath = "$flipped";
+
+/// A scalar with one plane fits directly in the monitor's sample word.
+inline bool usesMonitorWord(::mlir::Type type) {
+  auto integer = ::mlir::dyn_cast<::mlir::IntegerType>(type);
+  return (integer && integer.getWidth() <= 64) || type.isF32() || type.isF64();
+}
 
 /// The type of that binding: a container or immutable string is given as it is,
 /// and any other value as the one element of a dynamic array.
@@ -289,6 +298,7 @@ struct ObserverReads {
   ::mlir::SmallVector<::mlir::Operation *> indices;
 };
 ObserverReads getObserverReads(::mlir::Operation *expression);
+ObserverReads getStrengthReads(::mlir::Operation *expression);
 inline constexpr ::llvm::StringLiteral clockingIndexPrefix = "$clocking_index.";
 inline std::string getClockingIndexPath(unsigned ordinal) {
   return (clockingIndexPrefix + ::llvm::Twine(ordinal)).str();
@@ -349,6 +359,8 @@ parseObserverResult(::mlir::IntegerAttr attribute) {
     return ObserverResult::NetDelay;
   case static_cast<uint32_t>(ObserverResult::Differs):
     return ObserverResult::Differs;
+  case static_cast<uint32_t>(ObserverResult::MonitorIndex):
+    return ObserverResult::MonitorIndex;
   case static_cast<uint32_t>(ObserverResult::Flips):
     return ObserverResult::Flips;
   default:

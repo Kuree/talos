@@ -2007,13 +2007,17 @@ static talos_rt_status nativeStateStorePlane(
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
     ContextMutexLock lock(context);
-    if (context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
+    uint32_t id = 0;
+    int64_t offset = 0;
+    const bool automatic = decodeNativeAutomatic(handle, id, offset);
+    // IEEE 1800-2023 4.4.2.9: the Postponed region writes no net or variable.
+    // The activation of a display that runs in it still has variables of its
+    // own.
+    if (!automatic && context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
       context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
       return context->schedulerStatus;
     }
-    uint32_t id = 0;
-    int64_t offset = 0;
-    if (decodeNativeAutomatic(handle, id, offset)) {
+    if (automatic) {
       auto found = context->nativeAutomaticStates.find(id);
       if (found == context->nativeAutomaticStates.end()) {
         context->schedulerStatus = TALOS_RT_INVALID_HANDLE;

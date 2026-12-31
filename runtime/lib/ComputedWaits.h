@@ -9,6 +9,7 @@
 #ifndef TALOS_RUNTIME_LIB_COMPUTEDWAITS_H
 #define TALOS_RUNTIME_LIB_COMPUTEDWAITS_H
 
+#include "MonitorWaits.h"
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
 #include "SignalSemantics.h"
@@ -46,6 +47,9 @@ inline constexpr uint32_t kComputedClauseOwed = kComputedClauseOwesPrimary |
 // clause again as its previous value before it waits on, unless it evaluates
 // the clause anyway.
 inline constexpr uint32_t kComputedClauseStale = UINT32_C(1) << 28;
+// The dependency kind of the end-of-slot evaluation of the monitors that are
+// due (MonitorWaits.cpp). It reaches MonitorWaiter::dueArguments.
+inline constexpr uint32_t kPostponedEvaluation = UINT32_MAX;
 inline constexpr uint32_t kComputedClauseRuntimeState =
     kComputedClauseOwed | kComputedClauseStale;
 
@@ -441,6 +445,22 @@ testsConditionWhenRun(const talos_rt_execution_descriptor_v1 *execution,
                                observers[clauses[0].primary_observer]);
 }
 
+// Reuse the two planes across evaluations in either tier. A nested
+// evaluation has its own buffers while the outer one holds the context's.
+struct ObserverScratch {
+  talos_rt_context *context;
+  bool nested = context->observerScratchInUse;
+  std::vector<uint64_t> localValue, localUnknown;
+  std::vector<uint64_t> &value =
+      nested ? localValue : context->observerValueScratch;
+  std::vector<uint64_t> &unknown =
+      nested ? localUnknown : context->observerUnknownScratch;
+  explicit ObserverScratch(talos_rt_context *context) : context(context) {
+    context->observerScratchInUse = true;
+  }
+  ~ObserverScratch() { context->observerScratchInUse = nested; }
+};
+
 // IEEE 1800-2023 9.4.2: whether the new value of `clause`'s primary observer
 // is an occurrence of the clause, given that the publication triggered an
 // event the clause names when `eventTriggered`. Records the value as the
@@ -519,6 +539,18 @@ inline bool computedConditionHolds(const std::vector<uint64_t> &value,
 // go to `extras[observerIndex]`. An observer with no managed dependency, such
 // as an iff guard, ignores its reads.
 using ComputedWaitExtraReads = std::vector<std::vector<uint64_t>>;
+
+inline bool
+watchesManagedValues(const talos_rt_computed_observer_v1 &binding,
+                     const talos_rt_computed_dependency_v1 *dependencies) {
+  const auto *first = dependencies + binding.dependency_begin;
+  return std::any_of(first, first + binding.dependency_count,
+                     [](const talos_rt_computed_dependency_v1 &dependency) {
+                       return dependency.kind ==
+                              TALOS_RT_OBSERVER_DEPENDENCY_MANAGED;
+                     });
+}
+
 bool rearmManagedObserverDependencies(talos_rt_context *context,
                                       talos_rt_computed_wait_record_v1 &wait,
                                       uint32_t observerIndex,
@@ -554,7 +586,7 @@ hasArgumentRefCaptures(const talos_rt_observer_descriptor_v1 &descriptor) {
 bool armComputedWaitReads(talos_rt_context *context,
                           talos_rt_computed_wait_record_v1 &wait,
                           ComputedWaitExtraReads &extras,
-                          ScheduledProcess *indexed);
+                          ScheduledProcess *indexed, uint64_t logical);
 
 // Whether the computed wait watches `token` for observer `observerIndex`
 // beyond the dependencies of its record. Each list is sorted.
@@ -563,6 +595,39 @@ inline bool watchesExtraRead(const ComputedWaitExtraReads &extras,
   return observerIndex < extras.size() &&
          std::binary_search(extras[observerIndex].begin(),
                             extras[observerIndex].end(), token);
+}
+
+// The event or managed object `handle` changed, which `process`, a waiting
+// monitor, depends on. The end of the time slot evaluates the arguments that
+// read it.
+template <typename Process>
+inline void markDueArguments(talos_rt_context *context, Process &process,
+                             const talos_rt_computed_wait_record_v1 *wait,
+                             uint32_t kind, uint64_t handle) {
+  SignalWaitLatch *latch = process.signalLatch.get();
+  if (!latch || !latch->dueArguments || !wait)
+    return;
+  const auto *observers =
+      talos::process::computedWaitSpan<talos_rt_computed_observer_v1>(
+          wait, wait->observers_offset, wait->observer_count);
+  const auto *dependencies =
+      talos::process::computedWaitSpan<talos_rt_computed_dependency_v1>(
+          wait, wait->dependencies_offset, wait->dependency_count);
+  if (!observers || !dependencies)
+    return;
+  for (uint32_t index = 0; index != wait->observer_count; ++index) {
+    const auto *first = dependencies + observers[index].dependency_begin;
+    if ((kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
+         watchesExtraRead(process.computedExtraReads, index, handle)) ||
+        std::any_of(first, first + observers[index].dependency_count,
+                    [&](const talos_rt_computed_dependency_v1 &dependency) {
+                      return dependency.kind == kind &&
+                             dependency.stable_id == handle;
+                    }))
+      latch->dueArguments->set(index);
+  }
+  if (latch->dueArguments->any())
+    context->slotWatches.pending |= kMonitorPendingDue;
 }
 
 // `scheduled` begins the computed wait `wait` in a time step in which the

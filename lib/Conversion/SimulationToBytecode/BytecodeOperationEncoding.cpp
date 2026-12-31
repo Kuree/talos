@@ -905,13 +905,14 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return success();
   }
   if (isa<sim::SimLogicFromBitsOp, sim::SimLogicToBitsOp,
-          sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp,
-          sim::SimLogicResizeOp>(operation) &&
+          sim::SimAggregateBitsOp, sim::SimPackedFlattenOp,
+          sim::SimPackedUnflattenOp, sim::SimLogicResizeOp>(operation) &&
       reg(plan, operation->getResult(0)) == reg(plan, operation->getOperand(0)))
     // The planner gave the result its operand's register (equal layouts).
     return success();
   if (isa<sim::SimLogicFromBitsOp, sim::SimLogicToBitsOp,
-          sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp>(operation)) {
+          sim::SimAggregateBitsOp, sim::SimPackedFlattenOp,
+          sim::SimPackedUnflattenOp>(operation)) {
     emit({Extract, TALOS_RT_DB_EXTRACT_ZERO_EXTEND,
           reg(plan, operation->getResult(0)),
           reg(plan, operation->getOperand(0)), kInvalidRegister});
@@ -1343,6 +1344,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimMonitorControlOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorControl, {}, {},
                          op.getEnabled() ? 1 : 0);
+  if (auto op = dyn_cast<sim::SimMonitorSampleOp>(operation))
+    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLE, {},
+                         {op.getReady(), op.getWord()}, op.getIndex());
   if (auto op = dyn_cast<sim::SimMonitorCurrentOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorCurrent, {}, {op.getCurrent()});
   if (std::optional<LogicalResult> encoded =

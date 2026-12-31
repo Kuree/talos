@@ -28,6 +28,7 @@ add_mlir_library(TalosSimulationAnalysis
   TaskActivationAnalysis.cpp
   ManagedClassLayoutAnalysis.cpp
   ManagedCollectionAnalysis.cpp
+  MonitorWatchAnalysis.cpp
   NativeEvalRankAnalysis.cpp
   NativeAOTAnalysis.cpp
   NativeMethodEligibilityAnalysis.cpp

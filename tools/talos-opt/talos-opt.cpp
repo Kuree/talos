@@ -72,6 +72,7 @@ int main(int argc, char **argv) {
   talos::registerLocalUnknownAnalysisTestPass();
   talos::registerSteadyUnknownAnalysisTestPass();
   talos::registerNativeAOTAnalysisTestPass();
+  talos::registerMonitorWatchTestPass();
   talos::registerWaiterLoadTestPass();
   talos::registerNativeSizeCensusTestPass();
   talos::registerNativeStateLayoutAnalysisTestPass();

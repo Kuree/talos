@@ -4,6 +4,7 @@
 #define TALOS_CONVERSION_SIMULATIONLOCALSTORAGELOWERING_H
 
 #include "PackedStorageLayout.h"
+#include "talos/Dialect/Simulation/SimulationTypes.h"
 #include "mlir/IR/Location.h"
 #include "mlir/IR/Value.h"
 #include "mlir/IR/ValueRange.h"
@@ -28,12 +29,6 @@ class SimFuncOp;
 class SimRefLoadOp;
 } // namespace talos::sim
 namespace talos::detail {
-
-/// The widest storage plane an unpacked aggregate may occupy as one LLVM
-/// integer. From this width on the native lowering has no scalar form either
-/// (lowerWideNativeBitwiseIntegers), and one instruction on the value costs
-/// instruction selection as many nodes as it has words.
-constexpr unsigned maximumScalarAggregateBits = 4096;
 
 /// Whether an activation can always keep a plane buffer on its stack.
 inline bool fitsStackBuffer(uint64_t bytes) { return bytes <= 16384; }

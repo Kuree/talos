@@ -1079,6 +1079,7 @@ static void buildTalosToSimulationPipelineImpl(
   designManager.addPass(createTalosSimPrivateArgumentCopiesPass());
   designManager.addPass(createTalosSimPruneAssignedContainersPass());
   designManager.addPass(createTalosSimFindReadOnlyConditionsPass());
+  designManager.addPass(createTalosSimFindTimeDependentArgumentsPass());
   if (optLevel > 0)
     designManager.addPass(createTalosSimDevirtualizeClassCallsPass());
   if (closedModel && vpiMode == "off")
@@ -1188,6 +1189,7 @@ static void buildTalosToSimulationPipelineImpl(
     periodicOptions.vpi = vpiMode.str();
     designManager.addPass(
         createTalosSimExtractPeriodicClocksPass(std::move(periodicOptions)));
+    designManager.addPass(createTalosSimNarrowMonitorReadsPass());
   }
 
   // Make continuation-frame state explicit before freezing whole-program

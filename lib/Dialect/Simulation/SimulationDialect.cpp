@@ -91,6 +91,13 @@ bool isPostponedDisplaySpawn(SimSpawnOp spawn) {
   return has<metadata::PostponedDisplay>(spawn);
 }
 
+bool isMonitorSpawn(SimSpawnOp spawn) {
+  return llvm::any_of(spawn.getProcess().getUsers(), [&](Operation *user) {
+    return isa<SimMonitorRegisterOp>(user) &&
+           user->getBlock() == spawn->getBlock();
+  });
+}
+
 bool isColdRuntimeCheckpoint(Operation *operation) {
   if (auto check = dyn_cast<SimStatusCheckOp>(operation)) {
     if (auto call = check.getStatus().getDefiningOp<SimDPICallOp>())
@@ -103,7 +110,8 @@ bool isColdRuntimeCheckpoint(Operation *operation) {
       return false;
   }
   if (auto spawn = dyn_cast<SimSpawnOp>(operation))
-    return isDeferredReportSpawn(spawn) || isPostponedDisplaySpawn(spawn);
+    return isDeferredReportSpawn(spawn) || isPostponedDisplaySpawn(spawn) ||
+           isMonitorSpawn(spawn);
   // Format value snapshots (21.3.3) in the managed checkpoint. A net
   // can query drive strength (21.2.1.4), and containers need heap access.
   if (auto format = dyn_cast<SimStringOutputFormatOp>(operation))
@@ -114,7 +122,7 @@ bool isColdRuntimeCheckpoint(Operation *operation) {
   return isa<SimFinishOp, SimStopOp, SimFatalOp, SimProgramExitOp, SimErrorOp,
              SimStatusCheckOp, SimDisplayOp, SimStringScanFieldOp,
              SimSampledReadOp, SimSampledHistoryOp, SimClockedSampleReadOp,
-             SimDeferredEnqueueOp>(operation);
+             SimDeferredEnqueueOp, SimMonitorRegisterOp>(operation);
 }
 
 bool isInlineStringOperation(Operation *operation) {
@@ -390,6 +398,13 @@ LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
               SimProcessSetRandomStateOp, SimRandomSetStateOp>(operation)) {
         // talos-sim-private-argument-copies replaces these.
         if (writesStaticArgument(operation))
+          return WalkResult::advance();
+        // A monitor can save its selector in private storage without
+        // changing any design variable (4.4.2.9, 21.2.3).
+        if (auto store = dyn_cast<SimRefStoreOp>(operation);
+            store && function == root &&
+            has<metadata::PersistentMonitor>(root) &&
+            isLocalAllocation(store.getReference()))
           return WalkResult::advance();
         operation->emitOpError(
             "is not permitted in a read-only postponed code unit");
@@ -886,7 +901,6 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::MixedEmptyAntecedentCurrentTickChannels,
       metadata::MixedEmptyAntecedentHandoffChannels,
       metadata::MixedEmptyAntecedentNonoverlap, metadata::MonitorCallback,
-      metadata::MonitorObservationComplete,
       metadata::MulticlockSequenceCoordinator,
       metadata::MulticlockSequenceEosCoordinator,
       metadata::NegatedOperandEndOfSimulationStrength,
@@ -990,7 +1004,8 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::NbaEventCodeUnitId, metadata::NbaEventHierarchy,
       metadata::ClockingIndex, metadata::Observer, metadata::ObserverCaptures,
       metadata::ObserverCoercedType, metadata::ObserverDependencies,
-      metadata::ObserverReadsOnly, metadata::ObserverResult,
+      metadata::ObserverReadsOnly, metadata::ObserverFollowsTime,
+      metadata::ObserverKeepsValue, metadata::ObserverResult,
       metadata::Placeholder, metadata::PreparedInitializer,
       metadata::ResumableControlTarget, metadata::ExternalControlTarget,
       metadata::OutermostScopeDisable, metadata::ReturnVariablePath,

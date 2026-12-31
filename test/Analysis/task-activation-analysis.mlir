@@ -25,7 +25,7 @@
 // CHECK-NEXT: @wrap: kills-caller controls-processes{{$}}
 // CHECK-NEXT: @pauser: suspends controls-processes{{$}}
 // CHECK-NEXT: @method: keeps-activation nonsuspending leaf{{$}}
-// CHECK-NEXT: @unresolved: suspends enables-task{{$}}
+// CHECK-NEXT: @unresolved: suspends enables-task follows-time{{$}}
 // CHECK-NEXT: @dispatcher: kills-caller controls-processes{{$}}
 // CHECK-NEXT: @vkill: suspends keeps-activation kills-caller controls-processes{{$}}
 // CHECK-NEXT: @direct: kills-caller controls-processes{{$}}
@@ -46,9 +46,14 @@
 // CHECK-NEXT: @calls_exits_block: keeps-activation controls-processes exits-caller{{$}}
 // CHECK-NEXT: @task_calls_exits: keeps-activation controls-processes exits-caller nonsuspending leaf{{$}}
 // CHECK-NEXT: @enables_exits: enables-task keeps-activation controls-processes nonsuspending{{$}}
+// IEEE 1800-2023 21.2.3: the result of a function that uses the time can differ
+// although nothing it reads was written. Printing the time changes no result.
+// CHECK-NEXT: @now: follows-time{{$}}
+// CHECK-NEXT: @calls_now: follows-time{{$}}
+// CHECK-NEXT: @prints_time: keeps-activation{{$}}
 
 // A dynamic dispatch that may run a method without a body may do anything.
-// CHECK-NEXT: @opaque_dispatcher: kills-caller controls-processes{{$}}
+// CHECK-NEXT: @opaque_dispatcher: kills-caller controls-processes follows-time{{$}}
 module {
   simulation.design @task_activation {
     simulation.scope.decl 0
@@ -83,6 +88,9 @@ module {
     simulation.code_unit.decl 29 in 0 function hierarchy "exits_block"
     simulation.code_unit.decl 30 in 0 function hierarchy "calls_exits_block"
     simulation.code_unit.decl 31 in 0 task hierarchy "task_calls_exits"
+    simulation.code_unit.decl 33 in 0 function hierarchy "now"
+    simulation.code_unit.decl 34 in 0 function hierarchy "calls_now"
+    simulation.code_unit.decl 35 in 0 function hierarchy "prints_time"
     simulation.code_unit.decl 32 in 0 task hierarchy "enables_exits"
     simulation.class.decl @cls id 1 <{
       is_abstract = false, is_final = false, is_interface = false}>
@@ -361,6 +369,29 @@ module {
         <{entry_kind = 12 : i32, code_unit_id = 32 : i64}> {
       simulation.task.call @task_calls_exits(%ctx) arguments 1 to ^done : !simulation.context
     ^done:
+      simulation.return
+    }
+
+    simulation.func private @now(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i64
+        <{entry_kind = 8 : i32, code_unit_id = 33 : i64}> {
+      %time = simulation.time.now %ctx
+      simulation.return %time : i64
+    }
+
+    simulation.func private @calls_now(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32}) -> i64
+        <{entry_kind = 8 : i32, code_unit_id = 34 : i64}> {
+      %time = simulation.call @now(%ctx) : (!simulation.context) -> i64
+      simulation.return %time : i64
+    }
+
+    simulation.func private @prints_time(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
+        <{entry_kind = 8 : i32, code_unit_id = 35 : i64}> {
+      %time = simulation.time.now %ctx
+      %stdout = arith.constant 1 : i32
+      simulation.display %ctx to %stdout(%time) newline = true radix = <decimal> flags = [0] : i64
       simulation.return
     }
 

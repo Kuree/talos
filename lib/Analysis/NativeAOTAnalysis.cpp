@@ -4,6 +4,7 @@
 //===- NativeAOTAnalysis.cpp - Native scheduler eligibility --------------===//
 
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Analysis/MonitorWatchAnalysis.h"
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/PeriodicClock.h"
@@ -1133,13 +1134,16 @@ static bool mayShareCalendar(ModuleOp module, sim::SimDesignOp design,
   // the lowering finds out, and a plan of such bodies is worse than none.
   if (design.getComputeGraphAttr().getVpi() == schedule::ComputeVPIMode::Full)
     return false;
-  return llvm::none_of(functions, [](sim::SimFuncOp function) {
+  const MonitorWatchAnalysis monitors(functions);
+  return llvm::none_of(functions, [&](sim::SimFuncOp function) {
     // A foreign caller can enter through an export at any point (35.5.3).
     if (dpi::has<dpi::Export>(function))
       return true;
     // Only the predicate of a disable iff has its complete read set on the
-    // transition bridge (16.12).
+    // transition bridge (16.12). The end of a time slot evaluates the arguments
+    // of a watched monitor.
     if (function.getEntryKind() == sim::EntryKind::Observer &&
+        !monitors.isArgument(function) &&
         !schedule::has<schedule::Field::ConcurrentCancelObserver>(function))
       return true;
     return function
@@ -1160,6 +1164,7 @@ static bool canShareCalendar(sim::SimDesignOp design,
   llvm::StringMap<sim::SimFuncOp> actors;
   for (sim::SimFuncOp function : functions)
     actors.try_emplace(function.getSymName(), function);
+  const MonitorWatchAnalysis monitors(functions);
   ComputeGraphBlockIndex blocks;
   for (Attribute node : graph.getNodes()) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
@@ -1168,6 +1173,8 @@ static bool canShareCalendar(sim::SimDesignOp design,
     auto actor = actors.lookup(fragment.getFunction().getValue());
     if (!actor)
       return false;
+    if (monitors.isWatched(actor))
+      continue;
     bool slotted = plan.getActorSlots().contains(actor);
     bool runtimeFanout = plan.getRuntimeOwnedFanoutActors().contains(actor);
     bool watches = false;
@@ -1529,6 +1536,13 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     else if (auto candidate = dyn_cast<sim::SimDesignOp>(operation))
       design = candidate;
   });
+
+  // The runtime owns a watched monitor and the evaluation of its arguments, and
+  // needs both only in a time slot that changes an argument.
+  const MonitorWatchAnalysis monitors(functions);
+  auto isMonitorWork = [&](sim::SimFuncOp function) {
+    return monitors.isWatched(function) || monitors.isArgument(function);
+  };
 
   // Native planning resolves the same recurrence to a physical bit.
   result.periodicClockCandidate = llvm::any_of(functions, [](auto function) {
@@ -2145,6 +2159,15 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       return;
     }
     if (!owner || owner != root) {
+      if (target && monitors.isWatched(target)) {
+        // IEEE 1800-2023 21.2.3: starting a monitor is a cold runtime leaf of
+        // the spawning activation, like a $strobe display below, wherever it
+        // is and however often it runs. The monitor stays a runtime process,
+        // and no generated code has to wake it.
+        excludeDynamicActor(target.getOperation(), "monitor");
+        reportEvaluators.insert(target.getOperation());
+        return;
+      }
       if (owner && target &&
           isStaticPersistentMonitorSpawn(spawn, owner, target)) {
         if (!llvm::is_contained(staticNestedActors, target))
@@ -2328,7 +2351,10 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       eventWatchers.insert(fn);
   };
   for (Operation *operation : restricted) {
-    bool hasRealValue = usesReal(operation);
+    sim::SimFuncOp container = findContainingFunction(operation);
+    if (monitors.isWatched(container))
+      continue;
+    bool hasRealValue = usesReal(operation) && !monitors.isArgument(container);
     // IEEE 1800-2023 20.10 makes $fatal an implicit $finish. Both native
     // coordinators honor the shared finish request, including final actors;
     // generated eval requests a taken $finish or $fatal inline and stops at
@@ -3123,9 +3149,11 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(attribute);
     if (!fragment)
       continue;
+    sim::SimFuncOp function = lookupFunction(fragment.getFunction().getValue());
+    if (isMonitorWork(function))
+      continue;
     uint64_t weight = std::max<uint64_t>(fragment.getCost(), 1);
     result.totalGraphCost += weight;
-    sim::SimFuncOp function = lookupFunction(fragment.getFunction().getValue());
     Block *block =
         function ? graphBlocks.lookup(function, fragment.getBlock()) : nullptr;
     auto charge = [&](ArrayRef<unsigned> indices, bool wholeActor) {

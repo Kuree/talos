@@ -211,6 +211,7 @@ native_members = [
     "OwnerRevocation.o",
     "SlotConvergence.o",
     "WakeupCheck.o",
+    "MonitorWaits.o",
     "LegacyPLI.o",
     "VPIGateDelays.o",
     "SDFRuntime.o",

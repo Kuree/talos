@@ -2,6 +2,8 @@
 #include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
 #include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
 #include "mlir/Analysis/DataFlow/SparseAnalysis.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
@@ -65,13 +67,20 @@ public:
     };
     if (!isMemoryEffectFree(op) || op->getNumRegions())
       return full();
+    // A constant selection of a two-state value is a shift and a truncation.
+    APInt shift;
+    const bool constantShift =
+        isa<arith::ShRUIOp>(op) &&
+        matchPattern(op->getOperand(1), m_ConstantInt(&shift)) &&
+        shift.ult(shift.getBitWidth());
     // Only explicit bitwise operations have a partial demand transfer. All
     // other users conservatively retain their full four-state semantics.
     bool supported = isa<sim::SimLogicExtractOp, sim::SimLogicConcatOp,
                          sim::SimLogicInsertOp, sim::SimLogicResizeOp,
                          sim::SimLogicFromBitsOp, sim::SimLogicToBitsOp,
                          sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp,
-                         SelectLikeOpInterface>(op);
+                         arith::TruncIOp, SelectLikeOpInterface>(op) ||
+                     constantShift;
     if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(op))
       supported = isa<sim::PackedArrayType, sim::PackedStructType>(
           extract.getInput().getType());
@@ -131,6 +140,11 @@ public:
       input.clearBits(low, low + width);
       put(0, input);
       put(1, mask.extractBits(width, low));
+    } else if (isa<arith::TruncIOp>(op)) {
+      put(0, mask.zext(bitWidth(op->getOperand(0))));
+    } else if (constantShift) {
+      put(0, mask.shl(shift.getZExtValue()));
+      setToExitState(operands[1]);
     } else if (auto select = dyn_cast<SelectLikeOpInterface>(op)) {
       // Every demanded result bit demands the same bit in both alternatives.
       // The predicate stays fully observed, including when it selects Z.

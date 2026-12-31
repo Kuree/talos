@@ -116,6 +116,12 @@ getPackedArrayLeaf(::mlir::Type type, uint64_t &low, uint64_t width,
 std::optional<::llvm::SmallVector<uint64_t>>
 getFixedBitStreamPlan(::mlir::Type type);
 
+/// Larger unpacked aggregate planes reside in memory during native lowering.
+inline constexpr unsigned maximumScalarAggregateBits = 4096;
+
+/// The normalized scalar storage image of a fixed integral aggregate.
+::mlir::Type getDenseAggregateBitsType(::mlir::Type type);
+
 /// Whether values of `type` have a fixed native bit image: a packed value, or
 /// an unpacked array or struct with a fixed bit-stream plan.
 bool hasFixedBitValue(::mlir::Type type);

@@ -15,6 +15,7 @@
 #include "talos/Analysis/ContributionMirrorAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/LocalStorageAnalysis.h"
+#include "talos/Analysis/MonitorWatchAnalysis.h"
 #include "talos/Analysis/NativeAOTAnalysis.h"
 #include "talos/Analysis/NativeWordAnalysis.h"
 #include "talos/Analysis/ParallelWalk.h"
@@ -1922,8 +1923,13 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
     bool hasStartupDelay = false;
     bool hasInactiveDelay = false;
     unsigned explainedObservers = 0, explainedDelays = 0;
+    const auto monitors =
+        analysis::MonitorWatchAnalysis::compute(metadataDesign);
     sim::forEachDesignOp(metadataDesign, [&](sim::SimFuncOp function) {
-      if (function.getEntryKind() == sim::EntryKind::Observer) {
+      // The end of a time slot evaluates the arguments of a watched monitor
+      // (IEEE 1800-2023 21.2.3).
+      if (function.getEntryKind() == sim::EntryKind::Observer &&
+          !monitors.isArgument(function)) {
         hasObserver = true;
         // A disable iff predicate reads the current publication image on
         // every transition of its inputs (IEEE 1800-2023 16.12,
@@ -2445,7 +2451,8 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
             if (isa<sim::SimDisplayOp, sim::SimStringOutputFormatOp,
                     sim::SimStringScanFieldOp, sim::SimStopOp, sim::SimSpawnOp,
                     sim::SimDeferredEnqueueOp, sim::SimFinishOp,
-                    sim::SimFatalOp, sim::SimClockedSampleReadOp>(operation) &&
+                    sim::SimFatalOp, sim::SimClockedSampleReadOp,
+                    sim::SimMonitorRegisterOp>(operation) &&
                 (analysis::isDirectOutput(operation) ||
                  sim::isColdRuntimeCheckpoint(operation)))
               return;
@@ -2454,13 +2461,15 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
                      operation) ||
                  !hotFor(current).canExecute(operation)))
               return;
-            // A postponed display's descriptor epoch is read at the same
-            // checkpoint as its spawn (21.3.1).
+            // The descriptor epoch of a postponed display or a monitor is
+            // read at the same checkpoint as its spawn (21.3.1).
             if (isa<sim::SimFileEpochOp>(operation) &&
                 !hotFor(current).canExecute(operation) &&
                 llvm::any_of(operation->getUsers(), [&](Operation *user) {
                   auto spawn = dyn_cast<sim::SimSpawnOp>(user);
-                  return spawn && sim::isPostponedDisplaySpawn(spawn) &&
+                  return spawn &&
+                         (sim::isPostponedDisplaySpawn(spawn) ||
+                          sim::isMonitorSpawn(spawn)) &&
                          user->getBlock() == operation->getBlock();
                 }))
               return;

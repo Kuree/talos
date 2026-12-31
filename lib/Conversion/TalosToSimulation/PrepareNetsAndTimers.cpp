@@ -40,9 +40,7 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
-namespace {
-
-static bool isStatefulResolutionSystemCall(StringRef name) {
+bool isStatefulSystemCall(StringRef name) {
   return llvm::StringSwitch<bool>(name)
       // Random-number functions update the process RNG state.
       .Cases({"$random", "$urandom", "$urandom_range", "$srandom"}, true)
@@ -85,6 +83,8 @@ static bool isStatefulResolutionSystemCall(StringRef name) {
       .Cases({"$info", "$warning", "$error", "$fatal"}, true)
       .Default(false);
 }
+
+namespace {
 
 /// The number of leading members of an aggregate that its default value
 /// initializes: an unpacked union starts as its first member (IEEE 1800-2023
@@ -316,8 +316,7 @@ void DesignPreparation::materializeNetsAndTimers() {
                 if (sideEffect)
                   return;
                 if (call.getIsSystemCall()) {
-                  sideEffect =
-                      isStatefulResolutionSystemCall(call.getCalleeName());
+                  sideEffect = isStatefulSystemCall(call.getCalleeName());
                   return;
                 }
                 Operation *target = resolveDirectCallee(call);

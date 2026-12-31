@@ -518,6 +518,34 @@ def TalosSimPruneAssignedContainersPass
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
+def TalosSimNarrowMonitorReadsPass
+    : Pass<"talos-sim-narrow-monitor-reads", "talos::sim::SimDesignOp"> {
+  let summary = "Have a $monitor watch only the bits that its arguments show";
+  let description = [{
+    A $monitor displays only when the value of an argument differs from what it
+    displayed last (IEEE 1800-2023 21.2.3), so the bits of a variable that no
+    argument uses need no look. For an argument that reads a variable or net
+    only through constant selections, the dependency becomes that part of it.
+    An argument that calls, or reads through anything but its captures, keeps
+    its dependencies.
+  }];
+  let dependentDialects = ["talos::sim::TalosSimulationDialect"];
+}
+
+def TalosSimFindTimeDependentArgumentsPass
+    : Pass<"talos-sim-find-time-dependent-arguments",
+           "talos::sim::SimDesignOp"> {
+  let summary = "Mark the $monitor arguments that may change in every time step";
+  let description = [{
+    A $monitor displays when the value of an argument changes (IEEE 1800-2023
+    21.2.3). That of `$sampled(x)`, `$past(x)` or `x + $time`, or of a function
+    that uses them, can change in a time step that writes nothing that the
+    argument reads. The observer of such an argument is marked
+    `simulation.observer_follows_time`, and the end of each time step compares
+    its value.
+  }];
+}
+
 def TalosSimFindReadOnlyConditionsPass
     : Pass<"talos-sim-find-read-only-conditions", "talos::sim::SimDesignOp"> {
   let summary = "Mark the wait conditions whose evaluation writes nothing";

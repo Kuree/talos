@@ -12,6 +12,7 @@
 #include "../lib/DesignBytecodeImage.h"
 #include "../lib/DesignBytecodeNets.h"
 #include "../lib/GeneratedNBAStorage.h"
+#include "../lib/MonitorWaits.h"
 #include "../lib/NativeRangeSync.h"
 #include "../lib/OwnerRevocation.h"
 #include "../lib/ProcessObservers.h"
@@ -1762,68 +1763,157 @@ TEST(RuntimeInternals, PostObservedResumesTheHomeIterationAfterObserved) {
   EXPECT_EQ(talos_rt_scheduler_rank(process), 3u);
 }
 
-TEST(RuntimeInternals, MonitorRepeatsOnlyWhenItsDisplayedValuesChange) {
-  // IEEE 1800-2017 21.2.3: a monitor reports when one of its arguments
-  // changes value. Waking it without a change -- an unrelated bit of a
-  // watched variable, say -- must not repeat the report.
+TEST(RuntimeInternals, ANewMonitorLeavesTheMonitorFlagOff) {
+  // IEEE 1800-2023 21.2.3: $monitoroff turns the flag off and $monitoron turns
+  // it on. A new display list does neither.
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
-  std::string path =
-      (std::filesystem::temp_directory_path() / "talos-monitor.bin").string();
-  std::string mode = "w+b";
-  uint32_t descriptor = 0;
-  ASSERT_EQ(talos_rt_v1_file_open(context, path.data(), path.size(),
-                                  mode.data(), mode.size(), &descriptor),
-            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_monitor_control(context, 0), TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_monitor_register(context, 21, 1), TALOS_RT_OK);
-  context->activeLogicalProcessToken = 21;
-
-  std::string formatString = "bit=%b";
-  uint64_t zero = 0;
-  uint64_t one = 1;
-  auto report = [&](const uint64_t &value) {
-    talos_rt_arg_v1 items[2] = {
-        {TALOS_RT_ARG_STRING, TALOS_RT_ARG_FORMAT_STRING, formatString.size(),
-         formatString.data(), nullptr},
-        {TALOS_RT_ARG_LOGIC, 0, 1, &value, nullptr}};
-    return talos_rt_v1_display(context, descriptor, 1, TALOS_RT_RADIX_DECIMAL,
-                               items, 2, nullptr);
-  };
-  ASSERT_EQ(report(zero), TALOS_RT_OK);
-  ASSERT_EQ(report(zero), TALOS_RT_OK);
-  ASSERT_EQ(report(one), TALOS_RT_OK);
-  ASSERT_EQ(report(one), TALOS_RT_OK);
-
-  // A simulation time argument advances on its own and never triggers a
-  // report, so a list carrying one still reports only on a value change.
-  std::string timedFormat = "%0t bit=%b";
-  uint64_t early = 10;
-  uint64_t late = 20;
-  auto timedReport = [&](const uint64_t &time, const uint64_t &value) {
-    talos_rt_arg_v1 items[3] = {{TALOS_RT_ARG_STRING,
-                                 TALOS_RT_ARG_FORMAT_STRING, timedFormat.size(),
-                                 timedFormat.data(), nullptr},
-                                {TALOS_RT_ARG_TIME, 0, 64, &time, nullptr},
-                                {TALOS_RT_ARG_LOGIC, 0, 1, &value, nullptr}};
-    return talos_rt_v1_display(context, descriptor, 1, TALOS_RT_RADIX_DECIMAL,
-                               items, 3, nullptr);
-  };
-  ASSERT_EQ(timedReport(early, one), TALOS_RT_OK);
-  ASSERT_EQ(timedReport(late, one), TALOS_RT_OK);
-  ASSERT_EQ(timedReport(late, zero), TALOS_RT_OK);
-  context->activeLogicalProcessToken = 0;
-
-  ASSERT_EQ(talos_rt_v1_file_flush(context, descriptor), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_file_rewind(context, descriptor), TALOS_RT_OK);
-  char bytes[64]{};
-  uint64_t read = 0;
-  ASSERT_EQ(
-      talos_rt_v1_file_read(context, descriptor, bytes, sizeof(bytes), &read),
-      TALOS_RT_OK);
-  EXPECT_EQ(std::string(bytes, static_cast<size_t>(read)),
-            "bit=0\nbit=1\n10 bit=1\n20 bit=0\n");
+  EXPECT_FALSE(context->monitorEnabled);
+  ASSERT_EQ(talos_rt_v1_monitor_control(context, 1), TALOS_RT_OK);
+  EXPECT_TRUE(context->monitorEnabled);
   talos_rt_v1_context_destroy(context);
-  std::filesystem::remove(path);
+}
+
+TEST(RuntimeInternals, AMonitorIsDueOnlyWhenAWordThatItReadsDiffers) {
+  // IEEE 1800-2023 21.2.3: the end of a time slot finds a monitor due by the
+  // bits that its arguments read, in either plane, as they were at its last
+  // evaluation. The generated clock loop makes the same comparison.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.state_bit_count = 128;
+  context->execution = &execution;
+  alignas(8) uint64_t value[3] = {0, 0x30, 0};
+  alignas(8) uint64_t unknown[3] = {};
+  context->stateValue.bind(reinterpret_cast<uint8_t *>(value), 2);
+  context->stateUnknown.bind(reinterpret_cast<uint8_t *>(unknown), 2);
+  ASSERT_EQ(talos_rt_v1_monitor_register(context, 21, 1), TALOS_RT_OK);
+  context->monitorWaiters.emplace_back();
+  MonitorWaiter &waiter = context->monitorWaiters.back();
+  waiter.logical = 21;
+  waiter.waiting = true;
+  waiter.words.push_back({1, 0x1f0, 0x30, 0, 0, 2});
+  waiter.reads = {{0xf0, 0}, {0x100, 1}};
+  talos_rt_update_slot_watches_unlocked(context);
+  // The two arguments share a word of each plane.
+  EXPECT_EQ(context->slotWatches.pending, 0u);
+  EXPECT_EQ(context->slotWatches.count, 2u);
+  EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
+  value[1] = 0x1000f30 & ~uint64_t{0x100};
+  value[0] = 1;
+  EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
+  value[1] |= 0x100;
+  EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
+  value[1] = 0x30;
+  EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
+  unknown[1] = 0x10;
+  EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
+  // While $monitoroff holds the flag off, nothing is compared.
+  context->monitorEnabled = false;
+  talos_rt_update_slot_watches_unlocked(context);
+  EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
+  EXPECT_EQ(context->slotWatches.count, 0u);
+  // An argument that follows the time is due once in each time step.
+  context->monitorEnabled = true;
+  unknown[1] = 0;
+  waiter.stepArguments.set(0);
+  talos_rt_update_slot_watches_unlocked(context);
+  EXPECT_NE(context->slotWatches.pending, 0u);
+  EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
+  context->monitorStep = context->schedulerTime;
+  EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
+  ++context->schedulerTime;
+  EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
+  context->monitorWaiters.clear();
+  context->execution = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, MonitorArgumentsKeepSeparateBitsAcrossWords) {
+  MonitorArguments changes, steps;
+  changes.reset(130);
+  steps.reset(130);
+  changes.set(64);
+  steps.set(128);
+  changes.merge(steps);
+  EXPECT_TRUE(changes.any());
+  for (unsigned i = 0; i != 130; ++i)
+    EXPECT_EQ(changes.test(i), i == 64 || i == 128);
+  changes.clear();
+  EXPECT_FALSE(changes.any());
+  changes.set(63);
+  EXPECT_TRUE(changes.test(63));
+  EXPECT_FALSE(changes.test(64));
+  EXPECT_FALSE(changes.test(128));
+}
+
+TEST(RuntimeInternals, AMonitorThatWaitsAgainKeepsTheListOfItsWords) {
+  // IEEE 1800-2023 21.2.3: a display changes the values that the end of the
+  // next time step compares with, not the state that the arguments read. The
+  // cost of a display so depends on its own monitor only.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_observer_descriptor_v1 observer{};
+  observer.code_unit_id = 5;
+  observer.result_width = 64;
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.state_bit_count = 128;
+  execution.observers = &observer;
+  execution.observer_count = 1;
+  context->execution = &execution;
+  alignas(8) uint64_t value[3] = {};
+  alignas(8) uint64_t unknown[3] = {};
+  context->stateValue.bind(reinterpret_cast<uint8_t *>(value), 2);
+  context->stateUnknown.bind(reinterpret_cast<uint8_t *>(unknown), 2);
+  struct Wait {
+    talos_rt_computed_wait_record_v1 record;
+    talos_rt_computed_observer_v1 observer;
+    talos_rt_computed_dependency_v1 dependency;
+  } wait{};
+  wait.record.total_size = sizeof(wait);
+  wait.record.observer_count = 1;
+  wait.record.observers_offset = offsetof(Wait, observer);
+  wait.record.dependency_count = 1;
+  wait.record.dependencies_offset = offsetof(Wait, dependency);
+  wait.observer.code_unit_id = 5;
+  wait.observer.dependency_count = 1;
+  wait.dependency.kind = TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL;
+  wait.dependency.stable_id = 64;
+  wait.dependency.width = 8;
+  auto begin = [&](uint64_t monitor) {
+    return talos_rt_begin_monitor_wait_unlocked(context, wait.record,
+                                                &execution, monitor);
+  };
+  ASSERT_EQ(talos_rt_v1_file_monitor_register_logical(context, 21, 1, 0),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_file_monitor_register_logical(context, 22, 1, 0),
+            TALOS_RT_OK);
+  // Two small ranges fit even without a compiled clock loop.
+  ASSERT_EQ(begin(21), MonitorWaitKind::Watched);
+  ASSERT_EQ(begin(22), MonitorWaitKind::Watched);
+  ASSERT_EQ(context->monitorWaiters.size(), 2u);
+  const talos_rt_slot_watch_v1 *entries = context->slotWatches.entries;
+  ASSERT_EQ(context->slotWatches.count, 4u);
+  value[1] = 0x1007;
+  EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
+  for (uint64_t monitor : {21, 22}) {
+    EXPECT_FALSE(talos_rt_end_monitor_wait_unlocked(context, monitor));
+    ASSERT_EQ(begin(monitor), MonitorWaitKind::Watched);
+  }
+  EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
+  EXPECT_EQ(context->slotWatches.entries, entries);
+  EXPECT_EQ(context->slotWatches.count, 4u);
+  EXPECT_EQ(entries[0].expected, 7u);
+  // Another range is another list.
+  EXPECT_FALSE(talos_rt_end_monitor_wait_unlocked(context, 21));
+  wait.dependency.width = 16;
+  ASSERT_EQ(begin(21), MonitorWaitKind::Watched);
+  EXPECT_EQ(context->slotWatches.entries[0].expected, 0x1007u);
+  context->monitorWaiters.clear();
+  context->execution = nullptr;
+  talos_rt_v1_context_destroy(context);
 }
 
 TEST(RuntimeInternals, ClosingAChannelDisablesTheMonitorWritingToIt) {

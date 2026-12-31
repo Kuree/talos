@@ -15,6 +15,7 @@
 #include "PrepareStatements.h"
 #include "PrepareTopology.h"
 #include "PrepareUnits.h"
+#include "UnitLoweringInputs.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
@@ -264,8 +265,74 @@ void DesignPreparation::inventoryCodeUnits() {
     staticLiteralNets.try_emplace(net, builder.getStringAttr(*spelling));
   }
 
+  // For a wire with one fixed driver, the value determines the strength
+  // shown by %v (21.2.1.4). A connection, a force or an external write
+  // can supply a different strength without changing the bit.
+  llvm::DenseMap<uint64_t, sim::SimDriverDeclOp> fixedStrength;
+  if (!enableVPITimingWrites && !hasPowerIntent(module) &&
+      design.getOps<sim::SimNetConnectDeclOp>().empty() &&
+      design.getOps<sim::SimPassSwitchDeclOp>().empty() &&
+      !semanticRoot
+           .walk([](semantic::SVProceduralAssignStatementOp op) {
+             return op.getIsForce() ? WalkResult::interrupt()
+                                    : WalkResult::advance();
+           })
+           .wasInterrupted()) {
+    llvm::DenseSet<uint64_t> multiple;
+    for (auto driver : design.getOps<sim::SimDriverDeclOp>())
+      if (!fixedStrength.try_emplace(driver.getNetId(), driver).second)
+        multiple.insert(driver.getNetId());
+    for (uint64_t id : multiple)
+      fixedStrength.erase(id);
+  }
+  auto valueDeterminesStrength = [&](Operation *argument) {
+    Operation *base = argument;
+    if (isa<semantic::SVElementSelectExpressionOp>(argument)) {
+      // Repeating the selection for display must be harmless. An unknown
+      // or out-of-range index has no driver of its own (21.2.1.4).
+      auto operands = getChildren(argument);
+      if (operands.size() != 2 || keepsMonitorValue(argument))
+        return false;
+      base = operands[0];
+      auto type = base->getAttrOfType<TypeAttr>("semantic_type");
+      auto layout =
+          type ? getSemanticSelectionLayout(type.getValue()) : std::nullopt;
+      auto index = queryNormalizedSemanticType(operands[1]);
+      auto bits =
+          succeeded(index)
+              ? dyn_cast_or_null<IntegerType>(sim::getPackedScalarType(*index))
+              : IntegerType{};
+      if (!layout || layout->elementWidth != 1 || !bits ||
+          isSignedExpression(operands[1]) || bits.getWidth() >= 63 ||
+          std::min(layout->left, layout->right) > 0 ||
+          std::max(layout->left, layout->right) <
+              (int64_t{1} << bits.getWidth()) - 1)
+        return false;
+    }
+    auto name = base->getAttrOfType<StringAttr>("referenced_path");
+    if (!name)
+      return false;
+    auto target = descriptors.find(name.getValue());
+    if (target == descriptors.end())
+      return false;
+    const DescriptorInfo &net = target->second;
+    auto driver = fixedStrength.lookup(net.id);
+    if (!driver || net.kind != DescriptorInfo::Kind::Net ||
+        net.netKind != sim::NetResolutionKind::Wire || net.delayedNet ||
+        net.runtimeNetDelay)
+      return false;
+    if (base == argument)
+      return true;
+    // Every possible selection must have the same driver.
+    auto width = sim::getPackedWidth(net.type);
+    return width && driver.getDrivenLow().value_or(0) == 0 &&
+           driver.getDrivenWidth().value_or(*width) == *width &&
+           driver.getStrength0() != sim::Strength::HighZ &&
+           driver.getStrength1() != sim::Strength::HighZ;
+  };
   FailureOr<PreparedUnits> materializedUnits = materializeCodeUnitDeclarations(
-      module, semanticRoot, sourceUnits, semanticSymbols, scopes, builder);
+      module, semanticRoot, sourceUnits, semanticSymbols, scopes, builder,
+      valueDeterminesStrength);
   if (failed(materializedUnits))
     return abort();
   preparedUnits = std::move(*materializedUnits);
@@ -912,6 +979,7 @@ void DesignPreparation::materializeCodeUnits() {
       if (unit.observerResult == ObserverResult::Truth ||
           unit.observerResult == ObserverResult::Event ||
           unit.observerResult == ObserverResult::Differs ||
+          unit.observerResult == ObserverResult::MonitorIndex ||
           unit.observerResult == ObserverResult::Flips) {
         resultType = builder.getI1Type();
       } else if (unit.observerResult == ObserverResult::NetDelay) {
@@ -1208,6 +1276,9 @@ void DesignPreparation::materializeCodeUnits() {
         subroutine && subroutine.getIsConstructor().value_or(false))
       functionAttrs.push_back(
           sim::named<sim::metadata::Constructor>(builder.getUnitAttr()));
+    if (unit.observerResult == ObserverResult::MonitorIndex)
+      functionAttrs.push_back(
+          sim::named<sim::metadata::ObserverKeepsValue>(builder.getUnitAttr()));
     if (unit.entryKind == sim::EntryKind::Observer)
       functionAttrs.push_back(
           sim::named<sim::metadata::ObserverResult>(builder.getI32IntegerAttr(

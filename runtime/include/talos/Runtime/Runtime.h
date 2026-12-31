@@ -784,12 +784,12 @@ typedef struct talos_rt_observer_capture_abi_v1 {
 #define TALOS_RT_OBSERVER_FOUR_STATE (UINT32_C(1) << 0)
 #define TALOS_RT_OBSERVER_REAL32 (UINT32_C(1) << 1)
 #define TALOS_RT_OBSERVER_REAL64 (UINT32_C(1) << 2)
-// A $monitor argument observer that calls a function or task, reads the
-// simulation time or draws a random number: evaluating it again may give a
-// different value with no argument change, or have an effect. It is evaluated
-// only when one of its dependencies is published, never once per time slot.
-// Set only on the observers a $monitor's change wait binds.
-#define TALOS_RT_OBSERVER_IMPURE (UINT32_C(1) << 3)
+// The value may differ from one time step to the next while nothing that the
+// observer depends on changes: it reads the time, a sampled value (IEEE
+// 1800-2023 16.5.1, 16.9.3), whether an event is triggered (15.5.3) or the
+// status of a process (9.7). The end of each time step compares such an
+// argument of a $monitor (21.2.3).
+#define TALOS_RT_OBSERVER_FOLLOWS_TIME (UINT32_C(1) << 3)
 // The observer may control a process (IEEE 1800-2023 9.6, 9.7): it calls a
 // subroutine that may kill, suspend or resume a process or disable a block,
 // a task or forked children. A computed wait evaluates it as the waiting
@@ -1474,6 +1474,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RELEASE = UINT32_C(0x00010262),
   TALOS_RT_INTRINSIC_V1_DEFERRED_FLUSH = UINT32_C(0x00010263),
   TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_OCCURRED = UINT32_C(0x00010264),
+  TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLE = UINT32_C(0x00010265),
   TALOS_RT_INTRINSIC_V1_IMPORT = UINT32_C(0x00010300),
   TALOS_RT_INTRINSIC_V1_DPI_IMPORT = UINT32_C(0x00010301),
   TALOS_RT_INTRINSIC_V1_CLASS_ALLOC = UINT32_C(0x00010400),
@@ -4121,6 +4122,23 @@ typedef struct talos_rt_native_periodic_alias_v1 {
   uint64_t driver_bit_offset;
 } talos_rt_native_periodic_alias_v1;
 
+// Eight bytes of the design state that a $monitor reads: it is due when
+// load(address) & mask is not expected (IEEE 1800-2023 21.2.3).
+typedef struct talos_rt_slot_watch_v1 {
+  const uint8_t *address;
+  uint64_t mask;
+  uint64_t expected;
+} talos_rt_slot_watch_v1;
+
+// What the end of a time slot compares for the waiting $monitor and $fmonitor
+// tasks. A slot in which `pending` is zero and no entry differs has nothing to
+// display.
+typedef struct talos_rt_slot_watches_v1 {
+  uint32_t pending;
+  uint32_t count;
+  const talos_rt_slot_watch_v1 *entries;
+} talos_rt_slot_watches_v1;
+
 typedef struct talos_rt_native_periodic_control_v1 {
   uint64_t *scheduler_time;
   uint32_t *termination_requested;
@@ -4128,7 +4146,14 @@ typedef struct talos_rt_native_periodic_control_v1 {
   // Nonzero while end-of-slot (Postponed) runtime work is active, such as an
   // open value change dump. Stable for the life of the context.
   const uint8_t *postponed_slot_hooks;
+  // What the end of a slot compares when a waiting $monitor is all that
+  // `postponed_slot_hooks` stands for. Stable like it.
+  const talos_rt_slot_watches_v1 *slot_watches;
 } talos_rt_native_periodic_control_v1;
+
+// The value of `postponed_slot_hooks` for which `slot_watches` tells whether
+// the end of the slot needs the runtime.
+#define TALOS_RT_POSTPONED_HOOK_MONITOR UINT8_C(2)
 
 typedef uint32_t talos_rt_static_nba_storage;
 enum {
@@ -4908,6 +4933,10 @@ talos_rt_v1_file_monitor_register_logical(talos_rt_context *context,
 talos_rt_status talos_rt_v1_monitor_control(talos_rt_context *context,
                                             uint32_t enabled);
 uint32_t talos_rt_v1_monitor_current(talos_rt_context *context);
+// Whether the current monitor compared argument index in this time step.
+// Writes its low value word to out_value, or zero without a sample.
+uint32_t talos_rt_v1_monitor_sample(talos_rt_context *context, uint32_t index,
+                                    uint64_t *out_value);
 // Dynamic named-block activations are inherited by spawned logical
 // processes. A nonzero activation selects one lexical activation. With a zero
 // activation, TALOS_RT_CONTROL_DISABLE_ALL selects every live activation with

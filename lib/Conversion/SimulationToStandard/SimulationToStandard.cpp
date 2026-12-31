@@ -2077,7 +2077,8 @@ public:
 
 void populateSimulationPackedAggregateViewPatterns(
     const TypeConverter &converter, RewritePatternSet &patterns) {
-  patterns.add<PackedAggregateViewConversion<sim::SimPackedFlattenOp>,
+  patterns.add<PackedAggregateViewConversion<sim::SimAggregateBitsOp>,
+               PackedAggregateViewConversion<sim::SimPackedFlattenOp>,
                PackedAggregateViewConversion<sim::SimPackedUnflattenOp>>(
       converter, patterns.getContext());
 }

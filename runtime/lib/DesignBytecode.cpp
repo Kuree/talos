@@ -4244,9 +4244,17 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
       bool isContinuous =
           !isLoad && !isOverride &&
           (instruction.flags & TALOS_RT_DB_STORE_STATE_CONTINUOUS) != 0;
+      // IEEE 1800-2023 4.4.2.9: the Postponed region writes no net or variable
+      // but those of the display's own activation.
       if (!isLoad && context &&
-          context->activeExecRegion == TALOS_RT_REGION_POSTPONED)
-        return TALOS_RT_INVALID_LIFECYCLE;
+          context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
+        Layout target = layout(instruction.source0);
+        uint32_t targetKind = 0;
+        if (target.kind == TALOS_RT_DBREG_HANDLE)
+          std::memcpy(&targetKind, frame.data + target.offset, 4);
+        if (!(targetKind & (kLocalHandleKind | kAutomaticHandleKind)))
+          return TALOS_RT_INVALID_LIFECYCLE;
+      }
       bool gateSite =
           !isLoad && !isOverride &&
           (instruction.flags & TALOS_RT_DB_STORE_STATE_VPI_GATE_SITE) &&

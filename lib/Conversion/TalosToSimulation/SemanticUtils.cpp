@@ -1215,7 +1215,39 @@ void prepareClockingIndices(Operation *primary) {
       sim::mark<sim::metadata::ClockingIndex>(index);
 }
 
+// A %v observer reads the selected net at the indices kept by the
+// preceding observers. Each index depends only on its own inputs (21.2.3).
+ObserverReads getStrengthReads(Operation *expression) {
+  ObserverReads reads{expression, {}};
+  Operation *base = expression;
+  while (isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp,
+             semantic::SVMemberAccessExpressionOp>(base)) {
+    auto children = getChildren(base);
+    if (children.empty())
+      break;
+    auto type = children.front()->getAttrOfType<TypeAttr>("semantic_type");
+    if (!type || isa<semantic::VirtualInterfaceType>(type.getValue()))
+      break;
+    if (children.size() > 1 &&
+        (sim::has<sim::metadata::ObserverCoercedType>(expression)
+             ? parseObserverResult(sim::get<sim::metadata::ObserverResult>(
+                   children[1])) == ObserverResult::MonitorIndex
+             : !isInvariantSelectIndex(children[1])))
+      reads.indices.push_back(children[1]);
+    base = children.front();
+  }
+  if (!reads.indices.empty()) {
+    reads.root = base;
+    std::reverse(reads.indices.begin(), reads.indices.end());
+  }
+  return reads;
+}
+
 ObserverReads getObserverReads(Operation *expression) {
+  if (auto type = sim::get<sim::metadata::ObserverCoercedType>(expression);
+      type && isa<sim::StringType>(type.getValue()))
+    return getStrengthReads(expression);
   auto reads = getClockingSlice(expression);
   llvm::erase_if(reads.indices, [](Operation *index) {
     return !sim::has<sim::metadata::ClockingIndex>(index);

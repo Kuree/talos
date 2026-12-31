@@ -4,6 +4,7 @@
 #include "talos/Analysis/GraphAlgorithms.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 
 #include "mlir/Analysis/DataFlowFramework.h"
@@ -22,12 +23,12 @@ using Fact = TaskActivationAnalysis::Fact;
 /// dispatch or a DPI reentry passes through the status the callee returns,
 /// and those an ordinary call passes, which the inliner can also give the
 /// block exits of its callee.
-constexpr uint8_t enableFacts = Fact::Suspends | Fact::KeepsActivation |
-                                Fact::LatchesTermination |
-                                Fact::ControlsProcesses | Fact::Writes;
-constexpr uint8_t indirectFacts =
-    Fact::KillsCaller | Fact::ControlsProcesses | Fact::Writes;
-constexpr uint8_t callFacts = indirectFacts | Fact::ExitsCaller;
+constexpr uint16_t enableFacts =
+    Fact::Suspends | Fact::KeepsActivation | Fact::LatchesTermination |
+    Fact::ControlsProcesses | Fact::Writes | Fact::FollowsTime;
+constexpr uint16_t indirectFacts = Fact::KillsCaller | Fact::ControlsProcesses |
+                                   Fact::Writes | Fact::FollowsTime;
+constexpr uint16_t callFacts = indirectFacts | Fact::ExitsCaller;
 
 class SubroutineAnchor final
     : public GenericLatticeAnchorBase<SubroutineAnchor, Operation *> {
@@ -64,20 +65,20 @@ public:
 class SubroutineFacts final : public AnalysisState {
 public:
   using AnalysisState::AnalysisState;
-  ChangeResult join(uint8_t more) {
-    uint8_t next = facts | more;
+  ChangeResult join(uint16_t more) {
+    uint16_t next = facts | more;
     if (next == facts)
       return ChangeResult::NoChange;
     facts = next;
     return ChangeResult::Change;
   }
   void print(raw_ostream &os) const override { os << unsigned(facts); }
-  uint8_t facts = 0;
+  uint16_t facts = 0;
 };
 
 /// A subroutine's own facts and the subroutines it reaches.
 struct Summary {
-  uint8_t local = 0;
+  uint16_t local = 0;
   SmallVector<Operation *> enabled, called;
   /// Calls a class method through dynamic dispatch.
   bool dispatches = false;
@@ -112,7 +113,7 @@ public:
 
   LogicalResult initialize(Operation *) override {
     if (subroutines.unknownMethod)
-      join(indirect(IndirectCall::Dispatch), UINT8_MAX);
+      join(indirect(IndirectCall::Dispatch), TaskActivationAnalysis::allFacts);
     for (auto &[subroutine, summary] : subroutines.summaries)
       visitSubroutine(subroutine, summary);
     return success();
@@ -135,7 +136,7 @@ private:
     auto of = [&](LatticeAnchor anchor) {
       return getOrCreateFor<SubroutineFacts>(entry, anchor)->facts;
     };
-    uint8_t facts = summary.local;
+    uint16_t facts = summary.local;
     for (Operation *task : summary.enabled)
       facts |= of(getLatticeAnchor<SubroutineAnchor>(task)) & enableFacts;
     for (Operation *function : summary.called)
@@ -159,10 +160,10 @@ private:
     return getLatticeAnchor<IndirectCallAnchor>(
         std::pair{subroutines.symbolTable, unsigned(kind)});
   }
-  void join(LatticeAnchor anchor, uint8_t facts) {
+  void join(LatticeAnchor anchor, uint16_t facts) {
     join(getOrCreate<SubroutineFacts>(anchor), facts);
   }
-  void join(SubroutineFacts *state, uint8_t facts) {
+  void join(SubroutineFacts *state, uint16_t facts) {
     propagateIfChanged(state, state->join(facts));
   }
 
@@ -227,10 +228,59 @@ bool mayWrite(Operation *operation) {
                       });
 }
 
+/// Whether `value` reaches displays only. No result depends on it then.
+bool onlyDisplayed(Value value) {
+  SmallVector<Value> work{value};
+  DenseSet<Value> visited{value};
+  while (!work.empty())
+    for (Operation *user : work.pop_back_val().getUsers()) {
+      if (isa<sim::SimDisplayOp>(user))
+        continue;
+      if (user->getNumRegions() != 0 || user->getNumResults() == 0 ||
+          !isMemoryEffectFree(user))
+        return false;
+      for (Value result : user->getResults())
+        if (visited.insert(result).second)
+          work.push_back(result);
+    }
+  return true;
+}
+
+/// Whether a result of `operation` may differ from one time step to the next
+/// while no state that it names changes. Calls pass on what their callees do.
+bool mayFollowTime(Operation *operation) {
+  // The strength of a net can change alone (IEEE 1800-2023 21.2.1.4).
+  if (auto format = dyn_cast<sim::SimStringOutputFormatOp>(operation))
+    return llvm::any_of(format.getItems(), [](Value item) {
+      return isa<sim::NetType>(item.getType());
+    });
+  if (operation->getNumResults() == 0 || isa<CallOpInterface>(operation))
+    return false;
+  // These name the activation or what it watches, or attempt an action.
+  if (isa<sim::SimManagedWatchOp, sim::SimManagedWatchNullOp,
+          sim::SimTerminationRequestedOp, sim::SimProcessCurrentOp,
+          sim::SimProgramOwnedOp, sim::SimSemaphoreTryGetOp,
+          sim::SimStochasticQueueOp, sim::SimClassDirectCallOp,
+          sim::SimClassVirtualCallOp, sim::SimClassDispatchTargetsOp,
+          sim::SimCallOp, sim::SimDPICallOp, sim::SimTaskCallOp,
+          sim::SimSpawnOp>(operation))
+    return false;
+  auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
+  if (!effects)
+    return false;
+  SmallVector<MemoryEffects::EffectInstance> instances;
+  effects.getEffectsOnResource(sim::SchedulerResource::get(), instances);
+  return llvm::any_of(instances,
+                      [](const MemoryEffects::EffectInstance &instance) {
+                        return isa<MemoryEffects::Read>(instance.getEffect());
+                      }) &&
+         !llvm::all_of(operation->getResults(), onlyDisplayed);
+}
+
 /// The facts `operation` gives the subroutine that contains it.
-uint8_t localFacts(Operation *operation,
-                   llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter) {
-  uint8_t facts = 0;
+uint16_t localFacts(Operation *operation,
+                    llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter) {
+  uint16_t facts = 0;
   if (isa<sim::SimTaskCallOp>(operation))
     facts |= Fact::EnablesTask;
   else if (sim::isSuspensionOp(operation) ||
@@ -280,6 +330,8 @@ uint8_t localFacts(Operation *operation,
     facts |= Fact::ControlsProcesses;
   if (mayWrite(operation))
     facts |= Fact::Writes;
+  if (mayFollowTime(operation))
+    facts |= Fact::FollowsTime;
   return facts;
 }
 
@@ -328,17 +380,17 @@ TaskActivationAnalysis::TaskActivationAnalysis(
         if (Operation *task = resolve(call.getCallee(), /*task=*/true))
           summary.enabled.push_back(task);
         else
-          summary.local |= Fact::Suspends | Fact::Writes;
+          summary.local |= Fact::Suspends | Fact::Writes | Fact::FollowsTime;
       } else if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
         if (Operation *callee = resolve(call.getCallee(), /*task=*/false))
           summary.called.push_back(callee);
         else
-          summary.local |= Fact::Writes;
+          summary.local |= Fact::Writes | Fact::FollowsTime;
       } else if (auto call = dyn_cast<sim::SimClassDirectCallOp>(operation)) {
         if (Operation *callee = resolve(call.getCallee(), /*task=*/false))
           summary.called.push_back(callee);
         else
-          summary.local |= Fact::Writes;
+          summary.local |= Fact::Writes | Fact::FollowsTime;
       } else if (isa<sim::SimClassVirtualCallOp,
                      schedule::NativeSynchronousClassCallOp>(operation)) {
         summary.dispatches = true;
@@ -381,18 +433,17 @@ TaskActivationAnalysis::TaskActivationAnalysis(
   solver.load<SubroutineFactsAnalysis>(subroutines);
   if (failed(solver.initializeAndRun(symbolTable))) {
     for (auto &[subroutine, summary] : summaries)
-      facts[subroutine] = UINT8_MAX;
-    dispatchFacts = reentryFacts = UINT8_MAX;
+      facts[subroutine] = TaskActivationAnalysis::allFacts;
+    dispatchFacts = reentryFacts = TaskActivationAnalysis::allFacts;
     return;
   }
   for (auto &[subroutine, summary] : summaries)
     if (const auto *state = solver.lookupState<SubroutineFacts>(
             solver.getLatticeAnchor<SubroutineAnchor>(subroutine)))
       facts[subroutine] = state->facts;
-  auto factsOf = [&](IndirectCall kind) -> uint8_t {
-    const auto *state =
-        solver.lookupState<SubroutineFacts>(solver.getLatticeAnchor<
-                                            IndirectCallAnchor>(
+  auto factsOf = [&](IndirectCall kind) -> uint16_t {
+    const auto *state = solver.lookupState<SubroutineFacts>(
+        solver.getLatticeAnchor<IndirectCallAnchor>(
             std::pair{symbolTable, unsigned(kind)}));
     return state ? state->facts : 0;
   };
@@ -400,16 +451,17 @@ TaskActivationAnalysis::TaskActivationAnalysis(
   reentryFacts = factsOf(IndirectCall::DPIReentry);
 }
 
-uint8_t TaskActivationAnalysis::getFacts(Operation *subroutine) const {
+uint16_t TaskActivationAnalysis::getFacts(Operation *subroutine) const {
   auto found = facts.find(subroutine);
-  return found == facts.end() ? UINT8_MAX : found->second;
+  return found == facts.end() ? TaskActivationAnalysis::allFacts
+                              : found->second;
 }
 
 bool TaskActivationAnalysis::isNonSuspending(sim::SimFuncOp task,
                                              bool taskEnables) const {
   if (!task || task.getEntryKind() != sim::EntryKind::Task)
     return false;
-  uint8_t blocking = Fact::Suspends | (taskEnables ? 0 : Fact::EnablesTask);
+  uint16_t blocking = Fact::Suspends | (taskEnables ? 0 : Fact::EnablesTask);
   return !(getFacts(task) & blocking);
 }
 

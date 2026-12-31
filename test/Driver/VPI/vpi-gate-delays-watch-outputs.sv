@@ -1,6 +1,6 @@
 // REQUIRES: native-elf
 // RUN: %target_clang -fPIC -shared -nostdlib %S/Inputs/vpi-gate-delays-watch.c -I%resource_dir/include -o %t.plugin.so
-// RUN: talos --std=1800-2023 --top=top --vpi=full -O1 %s %t.plugin.so -o %t.sim
+// RUN: talos --native-scheduler=generic --std=1800-2023 --top=top --vpi=full -O1 %s %t.plugin.so -o %t.sim
 // RUN: env TALOS_RT_SIGNAL_DIAGNOSTICS=1 %t.sim > %t.out 2> %t.diag
 // RUN: FileCheck %s < %t.out
 // RUN: FileCheck %s --check-prefix=DIAG < %t.diag

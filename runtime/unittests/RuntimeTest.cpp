@@ -2237,8 +2237,6 @@ TEST_F(RuntimeTest, EvalDisplayUsesSnapshotsWithoutMonitorOrSchedulerEffects) {
   context->activeLogicalProcessToken = 17;
   context->monitorLogicalProcessToken = 17;
   context->monitorEnabled = false;
-  context->monitorReported = true;
-  context->monitorReport = "unchanged";
   testing::internal::CaptureStdout();
   EXPECT_EQ(talos_rt_v1_eval_display(context, 1, 1, TALOS_RT_RADIX_DECIMAL,
                                      items.data(), items.size(), nullptr),
@@ -2246,7 +2244,6 @@ TEST_F(RuntimeTest, EvalDisplayUsesSnapshotsWithoutMonitorOrSchedulerEffects) {
   EXPECT_EQ(testing::internal::GetCapturedStdout(), "bits=10xz\n");
   EXPECT_EQ(context->activeLogicalProcessToken, 17u);
   EXPECT_EQ(context->monitorLogicalProcessToken, 17u);
-  EXPECT_EQ(context->monitorReport, "unchanged");
   EXPECT_FALSE(context->monitorEnabled);
   EXPECT_FALSE(context->schedulerFinishRequested);
 }
@@ -2255,13 +2252,11 @@ TEST_F(RuntimeTest, EvalDisplayWritesDiagnosticSnapshotsToStandardError) {
   std::string diagnostic = "unique case warning";
   talos_rt_arg_v1 item = stringArg(diagnostic, TALOS_RT_ARG_FORMAT_STRING);
   context->monitorEnabled = false;
-  context->monitorReport = "unchanged";
   testing::internal::CaptureStderr();
   EXPECT_EQ(talos_rt_v1_eval_display(context, 0x80000002u, 1,
                                      TALOS_RT_RADIX_DECIMAL, &item, 1, nullptr),
             TALOS_RT_OK);
   EXPECT_EQ(testing::internal::GetCapturedStderr(), diagnostic + "\n");
-  EXPECT_EQ(context->monitorReport, "unchanged");
   EXPECT_FALSE(context->schedulerFinishRequested);
 }
 

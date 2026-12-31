@@ -23,6 +23,9 @@ mlir::LogicalResult verifyVPIInterfaceDispatch(SimDesignOp design);
 /// Verifies that a postponed-region function reads state without writing it.
 mlir::LogicalResult verifyPostponedReadOnly(SimFuncOp root);
 
+/// Whether every incoming reference is a local allocation.
+bool isLocalAllocation(mlir::Value reference);
+
 /// Collect every whole declaration root through CFG argument forwarding.
 /// Reject projected views, local allocations, opaque formals and rootless
 /// cycles. Declaration lifetimes are checked by the design's bulk verifier.

@@ -4021,6 +4021,7 @@ FailureOr<Value> UnitLowering::bindObserver(
   if (*parsedResult == ObserverResult::Truth ||
       *parsedResult == ObserverResult::Event ||
       *parsedResult == ObserverResult::Differs ||
+      *parsedResult == ObserverResult::MonitorIndex ||
       *parsedResult == ObserverResult::Flips) {
     resultType = builder.getI1Type();
   } else if (auto coerced =
@@ -4052,10 +4053,103 @@ FailureOr<Value> UnitLowering::bindObserver(
   return binding.getResult();
 }
 
+void UnitLowering::addKeptValue(Operation *expression,
+                                llvm::StringMap<Value> &overrides) {
+  if (Value cell = keptValues.lookup(expression))
+    overrides[latestValuePath] = cell;
+  if (showsStrength(expression))
+    for (auto [ordinal, index] :
+         llvm::enumerate(getObserverReads(expression).indices))
+      overrides[getClockingIndexPath(ordinal)] = keptValues.lookup(index);
+}
+
 bool UnitLowering::observesDifference(Operation *expression) {
   auto kind = sim::get<sim::metadata::ObserverResult>(expression);
   std::optional<ObserverResult> result = parseObserverResult(kind);
   return result == ObserverResult::Differs || result == ObserverResult::Flips;
+}
+
+FailureOr<Value> UnitLowering::lowerKeptValue(Operation *expression,
+                                              unsigned index) {
+  Location location = getSemanticLocation(expression);
+  FailureOr<Type> type = getNormalizedSemanticType(expression);
+  if (showsStrength(expression))
+    type = sim::StringType::get(function.getContext());
+  if (failed(type))
+    return failure();
+  // A comparison stops on the first difference. Read its samples, then
+  // evaluate only the remaining arguments. At installation and $monitoron
+  // there are no samples (IEEE 1800-2023 21.2.3).
+  auto sample = sim::SimMonitorSampleOp::create(
+      builder, location, builder.getI1Type(), builder.getI64Type(), index);
+  Block *take = addBlock(), *evaluate = addBlock(), *result = addBlock();
+  result->addArgument(*type, location);
+  cf::CondBranchOp::create(builder, location, sample.getReady(), take,
+                           evaluate);
+  setCurrent(take);
+  Value latest = sample.getWord();
+  const bool selector =
+      parseObserverResult(sim::get<sim::metadata::ObserverResult>(
+          expression)) == ObserverResult::MonitorIndex;
+  if (selector || !usesMonitorWord(*type)) {
+    // The cell outlives every wait of the monitor. Its type keeps managed
+    // values reachable until the display has used them.
+    OpBuilder entry = OpBuilder::atBlockBegin(&function.getBody().front());
+    Value initial = createDefaultValue(entry, location, *type);
+    if (!initial)
+      return emitError(location) << "cannot initialize a kept monitor argument",
+             failure();
+    Value cell = sim::SimRefAllocOp::create(
+        entry, location, sim::RefType::get(builder.getContext(), *type),
+        initial);
+    keptValues[expression] = cell;
+    latest = sim::SimRefLoadOp::create(builder, location, *type, cell);
+  } else {
+    unsigned width = type->getIntOrFloatBitWidth();
+    if (width < 64)
+      latest = arith::TruncIOp::create(builder, location,
+                                       builder.getIntegerType(width), latest);
+    if (isa<FloatType>(*type))
+      latest = arith::BitcastOp::create(builder, location, *type, latest);
+  }
+  cf::BranchOp::create(builder, location, result, ValueRange{latest});
+  setCurrent(evaluate);
+  FailureOr<Value> evaluated = showsStrength(expression)
+                                   ? lowerStrengthText(expression)
+                                   : lowerExpression(expression);
+  if (failed(evaluated))
+    return failure();
+  if (selector)
+    sim::SimRefStoreOp::create(builder, location, *evaluated,
+                               keptValues.lookup(expression));
+  cf::BranchOp::create(builder, location, result, ValueRange{*evaluated});
+  setCurrent(result);
+  return Value(result->getArgument(0));
+}
+
+bool UnitLowering::showsStrength(Operation *expression) {
+  auto type = sim::get<sim::metadata::ObserverCoercedType>(expression);
+  return type && isa<sim::StringType>(type.getValue()) &&
+         observesDifference(expression);
+}
+
+FailureOr<Value> UnitLowering::lowerStrengthText(Operation *expression) {
+  auto items = lowerOutputListItems(
+      expression, /*interpretLiteralsAsFormats=*/true, std::nullopt, {'v'});
+  if (failed(items))
+    return failure();
+  Location location = getSemanticLocation(expression);
+  Value format = sim::SimBytesConstantOp::create(builder, location, "%v");
+  items->items.insert(items->items.begin(), format);
+  items->flags.insert(items->flags.begin(),
+                      TALOS_RT_OUTPUT_ITEM_DESIGNATED_FORMAT);
+  return sim::SimStringOutputFormatOp::create(
+             builder, location, sim::StringType::get(function.getContext()),
+             function.getArgument(0), items->items, sim::Radix::Decimal,
+             items->flags, getUnitDisplayScope(), StringAttr{},
+             sim::get<sim::metadata::DelayScale>(function),
+             designTimePrecisionExponent())
+      .getResult();
 }
 
 bool UnitLowering::observesFlips(Operation *expression) {
@@ -4086,6 +4180,7 @@ UnitLowering::bindDifferenceObserver(Operation *expression, Value current,
   } else {
     compared[displayedValuePath] = cloneSequentialValue(current, location);
   }
+  addKeptValue(expression, compared);
   return bindObserver(expression, dynamicDependencies,
                       /*includeStaticDependencies=*/true, &compared);
 }
@@ -9059,7 +9154,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
           sim::has<sim::metadata::ReportsManagedReads>(roots.front())
               ? &observed
               : observedDependencies);
-      result = lowerExpression(roots.front());
+      result = showsStrength(roots.front()) ? lowerStrengthText(roots.front())
+                                            : lowerExpression(roots.front());
     }
     if (failed(result))
       return failure();
@@ -9071,6 +9167,17 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       sim::SimObserverManagedReadOp::create(
           builder, read.getLoc(), function.getBody().front().getArgument(0),
           read);
+    }
+    if (sim::has<sim::metadata::ObserverKeepsValue>(roots.front()) &&
+        !usesMonitorWord((*result).getType())) {
+      Value latest = values.lookup(latestValuePath);
+      if (!latest) {
+        function.emitError("observer has no variable to keep its value in");
+        return failure();
+      }
+      Location location = function.getLoc();
+      sim::SimRefStoreOp::create(
+          builder, location, cloneSequentialValue(*result, location), latest);
     }
     auto resultKind = sim::get<sim::metadata::ObserverResult>(function);
     if (!resultKind) {
@@ -9084,7 +9191,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                            << resultKind.getValue().getZExtValue();
       return failure();
     }
-    if (*parsedResult == ObserverResult::Event) {
+    if (*parsedResult == ObserverResult::MonitorIndex) {
+      sim::SimRefStoreOp::create(builder, function.getLoc(), *result,
+                                 values.lookup(latestValuePath));
+      result = arith::ConstantIntOp::create(builder, function.getLoc(), 0, 1)
+                   .getResult();
+    } else if (*parsedResult == ObserverResult::Event) {
       if (!isa<sim::EventType>((*result).getType())) {
         function.emitError("named-event observer did not produce an event");
         return failure();
@@ -9194,6 +9306,11 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
           coerced.getValue() == builder.getI64Type())
         result = sim::SimClassIdOp::create(builder, function.getLoc(),
                                            builder.getI64Type(), *result)
+                     .getResult();
+      else if (sim::getDenseAggregateBitsType((*result).getType()) ==
+               coerced.getValue())
+        result = sim::SimAggregateBitsOp::create(builder, function.getLoc(),
+                                                 coerced.getValue(), *result)
                      .getResult();
       else
         result = convert(*result, coerced.getValue(),

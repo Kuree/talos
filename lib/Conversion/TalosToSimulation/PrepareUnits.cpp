@@ -428,12 +428,8 @@ static LogicalResult validateBackgroundFunctionCallers(
 }
 
 /// Whether a $monitor argument of this type, which is no scalar, is watched by
-/// comparing it with a copy of the displayed value. An aggregate with too many
-/// different members to compare them in line is not.
-static bool comparesWithDisplayed(Type type, unsigned &budget) {
-  if (budget == 0)
-    return false;
-  --budget;
+/// comparing it with a copy of the displayed value.
+static bool comparesWithDisplayed(Type type) {
   if (isa<sim::StringType, sim::ClassHandleType, FloatType, sim::EventType,
           sim::ChandleType, sim::VirtualInterfaceType, sim::ProcessType,
           sim::SemaphoreType, sim::MailboxType, sim::CovergroupHandleType>(
@@ -441,22 +437,19 @@ static bool comparesWithDisplayed(Type type, unsigned &budget) {
       sim::getPackedScalarType(type))
     return true;
   if (auto array = dyn_cast<sim::DynamicArrayType>(type))
-    return comparesWithDisplayed(array.getElementType(), budget);
+    return comparesWithDisplayed(array.getElementType());
   if (auto queue = dyn_cast<sim::QueueType>(type))
-    return comparesWithDisplayed(queue.getElementType(), budget);
+    return comparesWithDisplayed(queue.getElementType());
   if (auto array = dyn_cast<sim::AssocArrayType>(type))
-    return comparesWithDisplayed(array.getElementType(), budget);
+    return comparesWithDisplayed(array.getElementType());
   if (!isa<sim::UnpackedArrayType, sim::UnpackedStructType,
            sim::UnpackedUnionType>(type))
     return false;
   unsigned count = sim::getAggregateNumElements(type);
-  // A longer array is compared in a loop.
-  if (auto array = dyn_cast<sim::UnpackedArrayType>(type);
-      array && !comparesInline(array))
-    count = 1;
+  if (isa<sim::UnpackedArrayType>(type))
+    count = std::min(count, 1u);
   for (unsigned index = 0; index != count; ++index)
-    if (!comparesWithDisplayed(sim::getAggregateElementType(type, index),
-                               budget))
+    if (!comparesWithDisplayed(sim::getAggregateElementType(type, index)))
       return false;
   return true;
 }
@@ -478,7 +471,8 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     ModuleOp module, semantic::SVRootSymbolOp semanticRoot,
     ArrayRef<Operation *> sourceUnits,
     const llvm::StringMap<Operation *> &semanticSymbols,
-    const PreparedScopeDeclarations &scopes, OpBuilder &builder) {
+    const PreparedScopeDeclarations &scopes, OpBuilder &builder,
+    llvm::function_ref<bool(Operation *)> valueDeterminesStrength) {
   MLIRContext *context = builder.getContext();
   bool invalid = false;
   bool powerIntent = hasPowerIntent(module);
@@ -1193,13 +1187,37 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           // The arguments whose value is no scalar, such as a string. Their
           // observers compare with the value that was displayed.
           SmallVector<Operation *> differingArguments;
-          bool complete = true;
+          SmallVector<Operation *> strengthArguments;
+          auto refuse = [&](Operation *argument) {
+            emitError(getSemanticLocation(argument))
+                << "'" << name << "' does not support an argument of this type";
+            invalid = true;
+          };
+          // What the literal format before an argument prints it with.
+          SmallVector<char> conversions;
+          size_t conversion = 0;
           for (Operation *argument :
                ArrayRef(arguments).drop_front(fileMonitor ? 1 : 0)) {
+            char specifier = conversion < conversions.size()
+                                 ? conversions[conversion++]
+                                 : '\0';
+            if (auto format = getOutputLiteral(argument);
+                format && !specifier) {
+              conversions.clear();
+              conversion = 0;
+              (void)parseOutputConversions(format.getConstantValue(),
+                                           conversions);
+              continue;
+            }
             if (isa<semantic::SVEmptyArgumentExpressionOp>(argument))
               continue;
+            // An explicit cast (6.24.1) makes an expression of a bare
+            // time function, so the exception in 21.2.3 no longer applies.
+            bool explicitCast = false;
             Operation *spelling = argument;
             while (isa<semantic::SVConversionExpressionOp>(spelling)) {
+              auto implicit = spelling->getAttrOfType<BoolAttr>("is_implicit");
+              explicitCast |= !implicit || !implicit.getValue();
               SmallVector<Operation *> converted = getChildren(spelling);
               if (converted.size() != 1)
                 break;
@@ -1207,50 +1225,72 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
             }
             if (isa<semantic::SVStringLiteralOp, semantic::SVIntegerLiteralOp,
                     semantic::SVUnbasedUnsizedIntegerLiteralOp,
-                    semantic::SVRealLiteralOp, semantic::SVTimeLiteralOp>(
-                    spelling) ||
+                    semantic::SVRealLiteralOp, semantic::SVTimeLiteralOp,
+                    semantic::SVNullLiteralOp>(spelling) ||
                 sim::has<sim::metadata::ConstantValue>(spelling))
               continue;
             if (auto system = dyn_cast<semantic::SVCallExpressionOp>(spelling);
-                system && system.getIsSystemCall() &&
+                !explicitCast && system && system.getIsSystemCall() &&
                 (system.getCalleeName() == "$time" ||
                  system.getCalleeName() == "$stime" ||
                  system.getCalleeName() == "$realtime"))
               continue;
             FailureOr<Type> normalized = queryNormalizedSemanticType(argument);
             if (failed(normalized)) {
-              complete = false;
+              refuse(argument);
+              return;
+            }
+            // The strength of a net can change while its value stays (IEEE
+            // 1800-2023 21.2.1.4), so the text of %v is what is compared.
+            if (specifier == 'v' && !valueDeterminesStrength(argument)) {
+              auto reads = getStrengthReads(argument);
+              auto name =
+                  reads.root->getAttrOfType<SymbolRefAttr>("referenced_symbol");
+              if (name && isa_and_nonnull<semantic::SVNetSymbolOp>(
+                              semanticSymbols.lookup(name.getLeafReference())))
+                for (Operation *index : reads.indices)
+                  observerCandidates.push_back(
+                      {index, ObserverResult::MonitorIndex, "monitor", unit.id,
+                       unit.hierarchy});
+              strengthArguments.push_back(argument);
+              differingArguments.push_back(argument);
               continue;
             }
             if (isa<sim::ClassHandleType>(*normalized))
               classArguments.push_back(argument);
             else if (!isa<FloatType>(*normalized) &&
                      !sim::getPackedScalarType(*normalized)) {
-              unsigned budget = 256;
-              if (comparesWithDisplayed(*normalized, budget))
-                differingArguments.push_back(argument);
-              else
-                complete = false;
+              // A dense integral aggregate can be compared as one value,
+              // including X and Z (21.2.3).
+              if (Type bits = sim::getDenseAggregateBitsType(*normalized)) {
+                sim::set<sim::metadata::ObserverCoercedType>(
+                    argument, TypeAttr::get(bits));
+                observedArguments.push_back(argument);
+                continue;
+              }
+              if (!comparesWithDisplayed(*normalized)) {
+                refuse(argument);
+                return;
+              }
+              differingArguments.push_back(argument);
               continue;
             }
             observedArguments.push_back(argument);
           }
-          if (complete) {
-            for (Operation *argument : classArguments)
-              sim::set<sim::metadata::ObserverCoercedType>(
-                  argument,
-                  TypeAttr::get(IntegerType::get(module.getContext(), 64)));
-            for (Operation *argument : observedArguments)
-              observerCandidates.push_back({argument, ObserverResult::Value,
-                                            "monitor", unit.id,
-                                            unit.hierarchy});
-            for (Operation *argument : differingArguments)
-              observerCandidates.push_back({argument, ObserverResult::Differs,
-                                            "monitor", unit.id,
-                                            unit.hierarchy});
-          }
-          sim::set<sim::metadata::MonitorObservationComplete>(
-              call, builder.getBoolAttr(complete));
+          for (Operation *argument : classArguments)
+            sim::set<sim::metadata::ObserverCoercedType>(
+                argument,
+                TypeAttr::get(IntegerType::get(module.getContext(), 64)));
+          for (Operation *argument : strengthArguments)
+            sim::set<sim::metadata::ObserverCoercedType>(
+                argument,
+                TypeAttr::get(sim::StringType::get(module.getContext())));
+          for (Operation *argument : observedArguments)
+            observerCandidates.push_back({argument, ObserverResult::Value,
+                                          "monitor", unit.id, unit.hierarchy});
+          for (Operation *argument : differingArguments)
+            observerCandidates.push_back({argument, ObserverResult::Differs,
+                                          "monitor", unit.id, unit.hierarchy});
         }
       }
       auto event = dyn_cast<semantic::SVSignalEventControlOp>(nested);

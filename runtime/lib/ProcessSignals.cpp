@@ -2,6 +2,7 @@
 
 #include "ProcessSignals.h"
 #include "ComputedWaits.h"
+#include "MonitorWaits.h"
 #include "ProcessContext.h"
 #include "ProcessObservers.h"
 #include "ProcessShared.h"
@@ -1622,34 +1623,38 @@ void talos_rt_unregister_signal_wait_unlocked(
   }
   if (waiterToken != 0) {
     bool *computedRegistered = nullptr;
+    bool *postponedWait = nullptr;
     if (designWaiter) {
       // Generic computed waits may depend only on events or managed objects.
       // Such a wait has no signal subscription, and a dequeued design task is
       // owner-addressable only through the active-task slot until finalization
       // reindexes it.
+      ScheduledDesignTask *task = nullptr;
       if (context->activeDesignTaskID == waiterToken &&
           context->activeDesignTask)
-        computedRegistered =
-            &context->activeDesignTask->computedObserverWaitRegistered;
+        task = context->activeDesignTask;
       else {
         auto indexed = context->scheduledDesignTaskIndices.find(waiterToken);
         if (indexed != context->scheduledDesignTaskIndices.end() &&
             indexed->second < context->scheduledDesignTasks.size())
-          computedRegistered = &context->scheduledDesignTasks[indexed->second]
-                                    .computedObserverWaitRegistered;
+          task = &context->scheduledDesignTasks[indexed->second];
+      }
+      if (task) {
+        computedRegistered = &task->computedObserverWaitRegistered;
+        postponedWait = &task->postponedObserverWait;
       }
     } else if (ScheduledProcess *process =
                    findScheduledProcess(context, waiterToken)) {
-      if (process->postponedObserverWait) {
-        // A postponed observer wait was never counted as a computed waiter.
-        process->postponedObserverWait = false;
-        process->computedObserverWaitRegistered = false;
-        auto &waiters = context->postponedObserverWaiters;
-        waiters.erase(std::remove(waiters.begin(), waiters.end(), waiterToken),
-                      waiters.end());
-      } else {
-        computedRegistered = &process->computedObserverWaitRegistered;
-      }
+      computedRegistered = &process->computedObserverWaitRegistered;
+      postponedWait = &process->postponedObserverWait;
+    }
+    if (postponedWait && *postponedWait) {
+      *postponedWait = false;
+      // A monitor without subscriptions was never counted as a computed waiter.
+      if (!talos_rt_end_monitor_wait_unlocked(
+              context, designWaiter ? waiterToken
+                                    : kNativeLogicalProcessTag | waiterToken))
+        *computedRegistered = false;
     }
     if (computedRegistered && *computedRegistered) {
       *computedRegistered = false;
@@ -1849,6 +1854,7 @@ bool talos_rt_register_signal_wait_unlocked(
   if (latch) {
     latch->triggered = false;
     latch->affected = false;
+    latch->dueArguments.reset();
     latch->armed = true;
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
@@ -2193,6 +2199,11 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     std::vector<std::vector<uint64_t>> &extraReads) {
   if (!context || !wait || waiterToken == 0)
     return false;
+  // IEEE 1800-2023 21.2.3, 21.3.2: from here on a $monitor or $fmonitor
+  // resumes only when the value of an argument changed.
+  const uint64_t logicalWaiter =
+      designWaiter ? waiterToken
+                   : TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | waiterToken;
   const talos_rt_execution_descriptor_v1 *execution = context->execution;
   if (!designWaiter) {
     ScheduledProcess *process = findScheduledProcess(context, waiterToken);
@@ -2212,71 +2223,31 @@ bool talos_rt_register_computed_signal_wait_unlocked(
     return false;
   // IEEE 1800-2023 9.4.2: the waiter watches what the subroutines read that
   // the expressions it evaluated before waiting call.
-  if (!armComputedWaitReads(context, *wait, extraReads, indexed))
+  if (!armComputedWaitReads(context, *wait, extraReads, indexed, logicalWaiter))
     return false;
-  // IEEE 1800-2023 21.2.3, 21.3.2: the $monitor, and each $fmonitor,
-  // reports at the end of a time step in which one of its arguments changed
-  // value, from the Postponed region (4.4.2.9). Comparing the arguments there,
-  // once per slot, needs no subscription to every write of them, which would
-  // keep a generated periodic loop from owning the clock. Only signal
-  // dependencies qualify, and only under a generated plan with postponed hooks,
-  // whose every slot end reaches the postponed pass. The runtime's own
-  // scheduler runs every slot anyway: there a subscription, paid per write,
-  // costs less than an evaluation per slot.
-  if (!designWaiter) {
-    ScheduledProcess *process = findScheduledProcess(context, waiterToken);
-    const talos_rt_native_schedule_plan *plan = context->nativeSchedulePlan;
-    bool signalsOnly = true;
-    const auto *dependencies =
-        reinterpret_cast<const talos_rt_computed_dependency_v1 *>(
-            reinterpret_cast<const uint8_t *>(wait) +
-            wait->dependencies_offset);
-    for (uint32_t index = 0; index != wait->dependency_count; ++index)
-      signalsOnly &=
-          dependencies[index].kind == TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL;
-    // An observer that reads time or calls out keeps its subscriptions: its
-    // value can change with no argument change (21.2.3).
-    const auto *observers =
-        reinterpret_cast<const talos_rt_computed_observer_v1 *>(
-            reinterpret_cast<const uint8_t *>(wait) + wait->observers_offset);
-    for (uint32_t index = 0; signalsOnly && index != wait->observer_count;
-         ++index) {
-      const talos_rt_observer_descriptor_v1 *descriptor =
-          execution ? findObserverDescriptor(execution,
-                                             observers[index].code_unit_id)
-                    : nullptr;
-      signalsOnly = descriptor &&
-                    (descriptor->flags & TALOS_RT_OBSERVER_IMPURE) == 0;
-    }
-    const uint64_t logical = TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | waiterToken;
-    if (process && signalsOnly &&
-        process->homeRegion == TALOS_RT_REGION_POSTPONED &&
-        (context->monitorLogicalProcessToken == logical ||
-         context->fileMonitors.count(logical) != 0) &&
-        plan && (plan->flags & TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS)) {
-      talos_rt_unregister_signal_wait_unlocked(context, subscriptions,
-                                               waiterToken, designWaiter);
-      TALOS_RT_TRY { context->postponedObserverWaiters.push_back(waiterToken); }
-      TALOS_RT_CATCH(const std::bad_alloc &) {
-        context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
-        return false;
-      }
-      process->postponedObserverWait = true;
+  talos_rt_unregister_signal_wait_unlocked(context, subscriptions, waiterToken,
+                                           designWaiter);
+  // A monitor compares its arguments at the end of the time slot.
+  const MonitorWaitKind monitorWait = talos_rt_begin_monitor_wait_unlocked(
+      context, *wait, execution, logicalWaiter);
+  if (monitorWait != MonitorWaitKind::None) {
+    ScheduledDesignTask *task =
+        designWaiter ? findDesignTask(context, waiterToken) : nullptr;
+    if (indexed)
+      indexed->postponedObserverWait = true;
+    else if (task)
+      task->postponedObserverWait = true;
+    if (monitorWait == MonitorWaitKind::Watched) {
       // Keeps every suspend, resume and termination path unregistering it.
-      process->computedObserverWaitRegistered = true;
-      context->postponedSlotHooks |= kMonitorSlotHook;
+      if (indexed)
+        indexed->computedObserverWaitRegistered = true;
+      else if (task)
+        task->computedObserverWaitRegistered = true;
       return true;
     }
-    // IEEE 1800-2023 4.4.2.9, 21.2.3, 21.3.2: a subscribed $monitor or
-    // $fmonitor still compares its touched arguments once, in the Postponed
-    // region, so transient changes undone within a time step do not display
-    // and every tier agrees with the postponed-hook path above.
-    if (process && process->homeRegion == TALOS_RT_REGION_POSTPONED)
-      context->waitersEvaluateObservers = true;
-  } else if (ScheduledDesignTask *task = findDesignTask(context, waiterToken);
-             task && task->homeRegion == TALOS_RT_REGION_POSTPONED) {
-    context->waitersEvaluateObservers = true;
   }
+  if (context->schedulerStatus != TALOS_RT_OK)
+    return false;
   // A computed waiter is outside the exact generated fanout inventory. It can
   // be installed dynamically after AOT startup selected its guarded fast
   // path, so invalidate that cached proof before registering dependencies.
@@ -2284,13 +2255,21 @@ bool talos_rt_register_computed_signal_wait_unlocked(
       context->nativeSchedulePlan->specialization_fast)
     *context->nativeSchedulePlan->specialization_fast = 0;
   context->nativeScheduleGuardedFanoutActive = false;
-  talos_rt_unregister_signal_wait_unlocked(context, subscriptions, waiterToken,
-                                           designWaiter);
   TALOS_RT_TRY {
     if (!latch)
       latch = std::make_unique<SignalWaitLatch>();
     latch->triggered = false;
     latch->affected = false;
+    if (monitorWait == MonitorWaitKind::Subscribed) {
+      if (!latch->dueArguments)
+        latch->dueArguments = std::make_unique<MonitorArguments>();
+      const uint32_t count = wait->observer_count;
+      latch->dueArguments->reset(count);
+      latch->allArguments =
+          count && count <= 64 ? UINT64_MAX >> (64 - count) : 0;
+    } else {
+      latch->dueArguments.reset();
+    }
     latch->armed = true;
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;

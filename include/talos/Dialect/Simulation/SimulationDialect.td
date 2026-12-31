@@ -322,6 +322,9 @@ def TalosSimulationDialect : Dialect {
     // whatever it calls, and controls no process: the process evaluates it when
     // it runs.
     "::mlir::UnitAttr":$observer_reads_only,
+    // The value of a $monitor argument with this observer may change in a time
+    // step that writes nothing that it reads (IEEE 1800-2023 21.2.3).
+    "::mlir::UnitAttr":$observer_follows_time,
     // A wait statement in a design with deferred reports: its end flushes the
     // ones on the queue of its process (IEEE 1800-2023 16.4.2).
     "::mlir::UnitAttr":$flushes_deferred_reports,
@@ -358,7 +361,6 @@ def TalosSimulationDialect : Dialect {
     "::mlir::IntegerAttr":$mixed_empty_antecedent_handoff_channels,
     "::mlir::UnitAttr":$mixed_empty_antecedent_nonoverlap,
     "::mlir::UnitAttr":$monitor_callback,
-    "::mlir::BoolAttr":$monitor_observation_complete,
     "::mlir::UnitAttr":$multiclock_sequence_coordinator,
     "::mlir::UnitAttr":$multiclock_sequence_eos_coordinator,
     "::mlir::StringAttr":$negated_operand_end_of_simulation_strength,
@@ -630,6 +632,9 @@ def TalosSimulationDialect : Dialect {
     // type so every reevaluation has exactly the same conversion as the initial
     // statement execution.
     "::mlir::TypeAttr":$observer_coerced_type,
+    // On a $monitor argument: its observer keeps the value, for the display. On
+    // the simulation.time.now of that observer: the time that it keeps with it.
+    "::mlir::UnitAttr":$observer_keeps_value,
     "::mlir::ArrayAttr":$observer_dependencies,
     "::mlir::IntegerAttr":$observer_result,
     "::mlir::UnitAttr":$placeholder,

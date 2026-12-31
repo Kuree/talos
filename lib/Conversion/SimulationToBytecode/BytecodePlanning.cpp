@@ -555,8 +555,9 @@ LogicalResult Encoder::planFunctions() {
           // later redefinition of the operand without that redefinition
           // having re-executed the conversion first.
           if (isa<sim::SimLogicFromBitsOp, sim::SimLogicToBitsOp,
-                  sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp,
-                  sim::SimLogicResizeOp>(operation)) {
+                  sim::SimAggregateBitsOp, sim::SimPackedFlattenOp,
+                  sim::SimPackedUnflattenOp, sim::SimLogicResizeOp>(
+                  operation)) {
             auto source = plan.registers.find(operation.getOperand(0));
             FailureOr<Layout> layout = getValueLayout(result);
             if (source != plan.registers.end() && succeeded(layout)) {

@@ -101,6 +101,7 @@ set(_talos_runtime_cold_tail_sources
   lib/OwnerRevocation.cpp
   lib/SlotConvergence.cpp
   lib/WakeupCheck.cpp
+  lib/MonitorWaits.cpp
   lib/LegacyPLI.cpp
   lib/VPIGateDelays.cpp
   lib/SDFRuntime.cpp

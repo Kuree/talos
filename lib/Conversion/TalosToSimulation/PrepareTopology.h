@@ -97,6 +97,9 @@ void shareContainerPorts(ir::SVRootSymbolOp semanticRoot,
 
 /// Whether a semantic symbol uses activation-local automatic storage.
 bool isAutomaticLocalSymbol(mlir::Operation *operation);
+/// Whether a call of the system task or function `name` changes state, such as
+/// that of a random number generator, or has an effect outside the design.
+bool isStatefulSystemCall(llvm::StringRef name);
 
 /// Whether a formal belongs to a subroutine with static default lifetime.
 bool isStaticFormal(mlir::Operation *operation);

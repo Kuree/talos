@@ -11,6 +11,7 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 #include "talos/Analysis/ClockInferenceAnalysis.h"
+#include "talos/Analysis/MonitorWatchAnalysis.h"
 #include "talos/Analysis/PeriodicClock.h"
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationScheduleAnalysis.h"
@@ -30,6 +31,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 
 #include <map>
 #include <memory>
@@ -1048,6 +1050,32 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
   };
   DenseMap<Operation *, bool> conditionalActors;
   analysis::ComputeGraphBlockIndex graphBlocks;
+  const auto monitors = analysis::MonitorWatchAnalysis::compute(design);
+  // The runtime admits waits in registration order. It can omit subscriptions
+  // unconditionally only when every monitor fits, in any order. A $monitor
+  // replaces its predecessor, but each $fmonitor adds a new wait (21.2.3,
+  // 21.3.2), so count a file monitor only if its site runs at most once.
+  llvm::StringSet<> files;
+  bool bounded =
+      llvm::all_of(design.getOps<sim::SimFuncOp>(), [&](sim::SimFuncOp fn) {
+        if (sim::has<sim::metadata::PersistentMonitor>(fn))
+          return monitors.isWatched(fn);
+        return !fn.walk([&](sim::SimMonitorRegisterOp op) {
+                    if (!op.getDescriptor())
+                      return WalkResult::advance();
+                    auto spawn =
+                        op.getProcess().getDefiningOp<sim::SimSpawnOp>();
+                    Block *site = op->getBlock();
+                    if (!spawn ||
+                        fn.getEntryKind() != sim::EntryKind::Initial ||
+                        !files.insert(spawn.getCallee()).second ||
+                        llvm::any_of(site->getSuccessors(), [&](Block *next) {
+                          return next == site || next->isReachable(site);
+                        }))
+                      return WalkResult::interrupt();
+                    return WalkResult::advance();
+                  }).wasInterrupted();
+      });
   for (auto [fragmentIndex, node] : llvm::enumerate(graph.getNodes())) {
     auto fragment = dyn_cast<schedule::ComputeFragmentAttr>(node);
     if (!fragment)
@@ -1060,6 +1088,10 @@ FailureOr<NativeStaticFanoutPlan> buildNativeStaticFanoutPlan(
     }
     sim::SimFuncOp function =
         symbols.lookup<sim::SimFuncOp>(fragment.getFunction().getValue());
+    // IEEE 1800-2023 21.2.3: the end of a time slot compares what such a
+    // monitor reads, so no write has to reach it.
+    if (bounded && monitors.isWatched(function))
+      continue;
     Block *block =
         function ? graphBlocks.lookup(function, fragment.getBlock()) : nullptr;
     if (watches.empty()) {

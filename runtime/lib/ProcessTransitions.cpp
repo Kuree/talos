@@ -7,6 +7,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "MonitorWaits.h"
 #include "ProcessAllocation.h"
 #include "ProcessContext.h"
 #include "ProcessObservers.h"
@@ -1794,6 +1795,17 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
             !talos_rt_vpi_capture_change_unlocked(context,
                                                   subscription->waiterToken))
           return false;
+        continue;
+      }
+      // IEEE 1800-2023 4.4.2.9, 21.2.3: the end of the time slot evaluates the
+      // arguments of a monitor. What an evaluation of its own writes is for
+      // the walk of the computed waiters.
+      if (subscription->latch->dueArguments &&
+          context->evaluatingComputedWaits.empty()) {
+        talos_rt_note_monitor_change_unlocked(
+            context, *subscription->latch, subscription->waiterToken,
+            subscription->target == SignalSubscription::DesignComputedWait,
+            stableID, bitWidth);
         continue;
       }
       if (subscription->latch->affected)

@@ -3369,6 +3369,11 @@ struct SimplifyAggregateExtract final
       if (auto width = getPackedWidth(load.getResult().getType());
           width && *width <= 64 && !load.getResult().hasOneUse())
         return failure();
+      // The comparison already needs the complete value. Extract its
+      // fields for display without loading the same bits again (21.2.3).
+      if (llvm::any_of(load.getResult().getUsers(),
+                       llvm::IsaPred<SimAggregateBitsOp>))
+        return failure();
       // Preserve the whole automatic value for mem2reg (LRM 6.21, 7.4.5).
       if (auto allocation = load.getReference().getDefiningOp<SimRefAllocOp>();
           allocation && !allocation.getPromotableSlots().empty() &&

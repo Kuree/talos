@@ -2432,6 +2432,16 @@ private:
         });
       }
     }
+    // A waiting $monitor compares words of the state with what they were
+    // (MonitorWaits.cpp). An object that such a word names keeps its address,
+    // so that no later one is taken for it.
+    if (context)
+      for (const MonitorWaiter &waiter : context->monitorWaiters)
+        for (const MonitorWord &word : waiter.words)
+          if (word.mask == UINT64_MAX && word.unknown == 0)
+            mark(candidateRootMetadata(this, word.value,
+                                       TALOS_RT_MANAGED_ROOT_KIND_ALL),
+                 pending);
     talos_rt_enumerate_design_managed_roots(context, visitProviderRoot,
                                             &providerVisitor);
     enumerateAllocated([&](ObjectMetadata *metadata) {

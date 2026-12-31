@@ -34,7 +34,8 @@ static bool acceptsOnePlaneLogic(Operation *operation) {
       sim::SimLogicIsTrueOp, sim::SimLogicLogicalOp, sim::SimLogicMuxOp,
       sim::SimLogicPowerOp, sim::SimLogicReductionOp, sim::SimLogicReplicateOp,
       sim::SimLogicResizeOp, sim::SimLogicShiftOp, sim::SimLogicToBitsOp,
-      sim::SimLogicUnaryOp, sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp,
+      sim::SimLogicUnaryOp, sim::SimAggregateBitsOp, sim::SimPackedFlattenOp,
+      sim::SimPackedUnflattenOp,
       // Aggregates, where the scalar is an element or an index.
       sim::SimAggregateExtractOp, sim::SimAggregateInsertOp,
       sim::SimArrayDynExtractOp, sim::SimArrayDynInsertOp,

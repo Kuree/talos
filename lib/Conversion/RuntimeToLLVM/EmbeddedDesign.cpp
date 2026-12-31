@@ -10,6 +10,7 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
+#include "talos/Runtime/MonitorWatch.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -608,22 +609,15 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     bool fourState;
     bool real32;
     bool real64;
-    bool impure;
     bool controlsProcesses;
     bool readsOnly;
+    bool followsTime;
+    bool monitorIndex;
     SmallVector<std::pair<uint32_t, uint32_t>> captures;
     std::string capturesSymbol;
   };
   SmallVector<ObserverInfo> observers;
   bool invalidObserver = false;
-  // The evaluators a persistent $monitor's change wait binds: only the
-  // runtime's monitor registration reads their purity.
-  llvm::DenseSet<StringAttr> monitorEvaluators;
-  module.walk([&](sim::SimObserverBindOp bind) {
-    auto owner = bind->getParentOfType<sim::SimFuncOp>();
-    if (owner && sim::has<sim::metadata::PersistentMonitor>(owner))
-      monitorEvaluators.insert(bind.getEvaluatorAttr().getAttr());
-  });
   // What each design's subroutines may do, computed once per design that has
   // an observer. A DPI call may reenter the design through an export.
   DenseMap<Operation *, std::unique_ptr<analysis::TaskActivationAnalysis>>
@@ -661,38 +655,11 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                       resultType.isF32(),
                       resultType.isF64(),
                       false,
-                      false,
                       sim::has<sim::metadata::ObserverReadsOnly>(function),
+                      sim::has<sim::metadata::ObserverFollowsTime>(function),
+                      sim::has<sim::metadata::ObserverKeepsValue>(function),
                       {},
                       {}};
-    // IEEE 1800-2023 21.2.3 compares the arguments' values. An observer that
-    // calls out, reads scheduler state (the time) or has any other effect
-    // than reading state (a random draw advances its stream, 18.13) can
-    // change value, or act, with no change of the state it reads.
-    info.impure =
-        monitorEvaluators.contains(function.getSymNameAttr()) &&
-        function
-            .walk([&](Operation *operation) {
-              if (isa<CallOpInterface>(operation))
-                return WalkResult::interrupt();
-              // Nested operations are visited on their own.
-              if (operation == function.getOperation() ||
-                  operation->hasTrait<OpTrait::IsTerminator>() ||
-                  operation->hasTrait<OpTrait::HasRecursiveMemoryEffects>())
-                return WalkResult::advance();
-              auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
-              if (!effects)
-                return WalkResult::interrupt();
-              SmallVector<MemoryEffects::EffectInstance> instances;
-              effects.getEffects(instances);
-              for (const MemoryEffects::EffectInstance &instance : instances)
-                if (!isa<MemoryEffects::Read>(instance.getEffect()) ||
-                    isa<sim::SchedulerResource, sim::ProcessResource>(
-                        instance.getResource()))
-                  return WalkResult::interrupt();
-              return WalkResult::advance();
-            })
-            .wasInterrupted();
     // IEEE 1800-2023 4.5, 9.4.3: the waiting process evaluates its event
     // expression when it runs. An observer that may control a process (9.6,
     // 9.7) is evaluated there, as the waiter, rather than when the producer
@@ -914,12 +881,15 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                     (observer.fourState ? TALOS_RT_OBSERVER_FOUR_STATE : 0) |
                         (observer.real32 ? TALOS_RT_OBSERVER_REAL32 : 0) |
                         (observer.real64 ? TALOS_RT_OBSERVER_REAL64 : 0) |
-                        (observer.impure ? TALOS_RT_OBSERVER_IMPURE : 0) |
                         (observer.controlsProcesses
                              ? TALOS_RT_OBSERVER_CONTROLS_PROCESSES
                              : 0) |
                         (observer.readsOnly ? TALOS_RT_OBSERVER_READS_ONLY
-                                            : 0)),
+                                            : 0) |
+                        (observer.monitorIndex ? TALOS_RT_OBSERVER_MONITOR_INDEX
+                                               : 0) |
+                        (observer.followsTime ? TALOS_RT_OBSERVER_FOLLOWS_TIME
+                                              : 0)),
                 4);
             record = insertValue(
                 builder, module.getLoc(), record,

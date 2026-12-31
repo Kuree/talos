@@ -8,6 +8,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "MonitorWaits.h"
 #include "OwnerRevocation.h"
 #include "PrivateEntries.h"
 #include "ProcessAllocation.h"
@@ -563,6 +564,9 @@ void markNativeDirtyRootUnlocked(talos_rt_context *context, uint32_t id,
       summary[summaryWord] |= uint64_t{1} << (word % 64);
   }
   context->nativeScheduleDirtyRootsPresent = true;
+  // The generated loop cannot compare what monitors read (currentPlanes).
+  if (context->slotWatches.count)
+    context->slotWatches.pending |= kMonitorPendingRead;
   if (context->observedWriters)
     context->observedWriters->revokeOwnerGuard();
   // The root's owners leave native execution before the write is published.
@@ -1080,6 +1084,8 @@ void talos_rt_aot_observation_demand_changed_unlocked(talos_rt_context *context,
   if (!context || context->vpiObservationDemand == active)
     return;
   context->vpiObservationDemand = active;
+  if (context->slotWatches.count)
+    context->slotWatches.pending |= kMonitorPendingRead;
   talos_rt_owner_revocation_refresh_unlocked(context,
                                              active ? "observe" : "unobserve");
   if (!active)
@@ -3708,6 +3714,9 @@ static talos_rt_status preparePeriodicClock(
             std::min(outControl->next_runtime_deadline, edge);
       }
     outControl->postponed_slot_hooks = &context->postponedSlotHooks;
+    outControl->slot_watches = &context->slotWatches;
+    if (context->postponedSlotHooks & kMonitorSlotHook)
+      talos_rt_refresh_slot_watches_unlocked(context);
     // The loop reads the postponed byte afresh after this; a disarm by the
     // bootstrap's own slot dumps above needs no transient handoff.
     context->postponedHooksDisarmed = false;

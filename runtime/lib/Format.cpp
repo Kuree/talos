@@ -1676,38 +1676,6 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
     auto fileMonitor = active != 0 ? context->fileMonitors.find(active)
                                    : context->fileMonitors.end();
     bool fileMonitorReport = fileMonitor != context->fileMonitors.end();
-    if (monitorReport || fileMonitorReport) {
-      // IEEE 1800-2017 21.2.3: the simulation time arguments never trigger a
-      // report, so they are held at zero while rendering what the report is
-      // compared against.
-      std::string report = output;
-      if (std::any_of(items, items + itemCount,
-                      [](const talos_rt_arg_v1 &item) {
-                        return item.kind == TALOS_RT_ARG_TIME;
-                      })) {
-        static const uint64_t frozenTime = 0;
-        std::vector<talos_rt_arg_v1> untimed(items, items + itemCount);
-        for (talos_rt_arg_v1 &item : untimed)
-          if (item.kind == TALOS_RT_ARG_TIME)
-            item.data = &frozenTime;
-        std::string keyError;
-        std::vector<std::string> keyWarnings;
-        std::string keyed;
-        if (buildDisplay(context, keyed, defaultRadix, untimed.data(),
-                         untimed.size(), environment, timeFormat, keyError,
-                         keyWarnings) == TALOS_RT_OK)
-          report = std::move(keyed);
-      }
-      // IEEE 1800-2023 21.3.2: each $fmonitor reports on its own.
-      std::string &last =
-          monitorReport ? context->monitorReport : fileMonitor->second.report;
-      bool &reported = monitorReport ? context->monitorReported
-                                     : fileMonitor->second.reported;
-      if (reported && last == report)
-        return TALOS_RT_OK;
-      last = std::move(report);
-      reported = true;
-    }
     talos_rt_status written = writeUnlocked(context, descriptor, output.data(),
                                             output.size(), nullptr);
     if (written != TALOS_RT_INVALID_HANDLE)
@@ -1716,8 +1684,6 @@ talos_rt_v1_display(talos_rt_context *context, uint32_t descriptor,
       // A $monitor whose channel is no longer open stops: unregistering it
       // leaves the monitor process nothing to resume for.
       context->monitorLogicalProcessToken = 0;
-      context->monitorReported = false;
-      context->monitorReport.clear();
       return TALOS_RT_OK;
     }
     // IEEE 1800-2023 21.3.1: so does an $fmonitor whose descriptor was

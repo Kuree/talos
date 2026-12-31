@@ -77,5 +77,21 @@ module {
     // CHECK: returned-right{{.*}} demand=18446744073709551617
     // CHECK: returned-low{{.*}} demand=1
     // CHECK: returned-high{{.*}} demand=1
+
+    // A shift by a constant and a truncation select bits of a two-state value.
+    simulation.code_unit.decl 5 in 0 function hierarchy "shifts"
+    simulation.func @shifts(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %x: i16 {simulation.capture_kind = 2 : i32}, %amount: i16 {simulation.capture_kind = 2 : i32}) -> (i2, i2) <{entry_kind = 8 : i32, code_unit_id = 5 : i64}> {
+      %three = arith.constant 3 : i16
+      %fixed = arith.xori %x, %amount {test.fact = "fixed-shift"} : i16
+      %high = arith.shrui %fixed, %three {test.fact = "shifted"} : i16
+      %part = arith.trunci %high : i16 to i2
+      %any = arith.addi %x, %amount {test.fact = "any-shift"} : i16
+      %moved = arith.shrui %any, %amount : i16
+      %rest = arith.trunci %moved : i16 to i2
+      simulation.return %part, %rest : i2, i2
+    }
+    // CHECK: fixed-shift{{.*}} demand=24
+    // CHECK: shifted{{.*}} demand=3
+    // CHECK: any-shift{{.*}} demand=65535
   }
 }

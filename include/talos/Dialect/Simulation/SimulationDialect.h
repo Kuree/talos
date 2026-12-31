@@ -378,6 +378,8 @@ using DeferredEpochStorage =
 using ImmediateViolationReport =
     TalosSimulationDialect::ImmediateViolationReportAttrHelper;
 using ObserverReadsOnly = TalosSimulationDialect::ObserverReadsOnlyAttrHelper;
+using ObserverFollowsTime =
+    TalosSimulationDialect::ObserverFollowsTimeAttrHelper;
 using FlushesDeferredReports =
     TalosSimulationDialect::FlushesDeferredReportsAttrHelper;
 using DeferredEvaluator = TalosSimulationDialect::DeferredEvaluatorAttrHelper;
@@ -428,8 +430,6 @@ using MixedEmptyAntecedentHandoffChannels =
 using MixedEmptyAntecedentNonoverlap =
     TalosSimulationDialect::MixedEmptyAntecedentNonoverlapAttrHelper;
 using MonitorCallback = TalosSimulationDialect::MonitorCallbackAttrHelper;
-using MonitorObservationComplete =
-    TalosSimulationDialect::MonitorObservationCompleteAttrHelper;
 using MulticlockSequenceCoordinator =
     TalosSimulationDialect::MulticlockSequenceCoordinatorAttrHelper;
 using MulticlockSequenceEosCoordinator =
@@ -715,6 +715,7 @@ using ObserverCoercedType =
     TalosSimulationDialect::ObserverCoercedTypeAttrHelper;
 using ObserverDependencies =
     TalosSimulationDialect::ObserverDependenciesAttrHelper;
+using ObserverKeepsValue = TalosSimulationDialect::ObserverKeepsValueAttrHelper;
 using ObserverResult = TalosSimulationDialect::ObserverResultAttrHelper;
 using Placeholder = TalosSimulationDialect::PlaceholderAttrHelper;
 using PreparedInitializer =

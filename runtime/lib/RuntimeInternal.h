@@ -155,6 +155,38 @@ inline bool talos_rt_decode_scan_raw(const char *input, uint64_t inputSize,
 
 struct SAIFCause;
 
+// One bit per observer (21.2.3). A short list fits in the first word.
+// Allocate any additional words when arming, never during publication.
+struct MonitorArguments {
+  uint64_t first = 0;
+  std::vector<uint64_t> more;
+
+  void reset(uint32_t count) {
+    first = 0;
+    more.assign(count ? (count - 1) / 64 : 0, 0);
+  }
+  void clear() {
+    first = 0;
+    std::fill(more.begin(), more.end(), 0);
+  }
+  void set(uint32_t index) {
+    (index < 64 ? first : more[index / 64 - 1]) |= uint64_t{1} << (index % 64);
+  }
+  bool test(uint32_t index) const {
+    return (index < 64 ? first : more[index / 64 - 1]) &
+           (uint64_t{1} << (index % 64));
+  }
+  bool any() const {
+    return first || std::any_of(more.begin(), more.end(),
+                                [](uint64_t bits) { return bits != 0; });
+  }
+  void merge(const MonitorArguments &other) {
+    first |= other.first;
+    for (size_t i = 0; i != more.size(); ++i)
+      more[i] |= other.more[i];
+  }
+};
+
 struct SignalWaitLatch {
   bool triggered = false;
   bool affected = false;
@@ -174,9 +206,73 @@ struct SignalWaitLatch {
   // wait has no condition.
   uint64_t conditionID = UINT64_MAX;
   uint64_t conditionWidth = 0;
+  // Only a subscribed monitor collects changes for the end of the slot.
+  // When all arguments fit in one word, keep the mask for an early exit.
+  uint64_t allArguments = 0;
+  std::unique_ptr<MonitorArguments> dueArguments;
 };
 
 struct SignalSubscription;
+
+// A 64-bit word of the design state that the arguments of a monitor read: the
+// bits that they use, and the word as it was when the monitor last evaluated
+// its arguments (MonitorWaits.cpp).
+struct MonitorWord {
+  uint64_t word;
+  uint64_t mask;
+  uint64_t value;
+  uint64_t unknown;
+  // The arguments that read it, in MonitorWaiter::reads.
+  uint32_t firstRead;
+  uint32_t endRead;
+};
+
+// The bits that one argument reads of a word.
+struct MonitorRead {
+  uint64_t mask;
+  uint32_t argument;
+};
+
+// A $monitor or $fmonitor by logical process. The record stays from one wait of
+// the monitor to the next.
+struct MonitorWaiter {
+  uint64_t logical = 0;
+  // The monitor waits. Otherwise it displays, or it ended.
+  bool waiting = false;
+  // It subscribes to what its arguments read. Otherwise it reads `words` only.
+  bool subscribed = false;
+  // slotWatchEntries has the comparisons of `words`, from `firstEntry` on.
+  bool compared = false;
+  size_t firstEntry = 0;
+  // The arguments whose value may differ in each time step.
+  MonitorArguments stepArguments;
+  // The arguments to evaluate now.
+  MonitorArguments dueArguments;
+  // A display and its next wait use the same sample as the comparison.
+  // The observer reports the objects it read even if it returns a scalar.
+  uint64_t sampledAt = UINT64_MAX;
+  struct Sample {
+    std::vector<uint64_t> reads;
+    uint64_t word = 0;
+    bool ready = false;
+    bool selector = false;
+  };
+  std::vector<Sample> samples;
+  std::vector<MonitorWord> words;
+  std::vector<MonitorRead> reads;
+  // The observers and dependencies of the wait that these come from.
+  std::vector<talos_rt_computed_observer_v1> observers;
+  std::vector<talos_rt_computed_dependency_v1> dependencies;
+};
+
+// talos_rt_slot_watches_v1::pending: why the end of a time slot needs the
+// runtime for a monitor, whatever the comparisons say. Something that a
+// subscribed monitor reads changed, or a monitor is due again.
+inline constexpr uint32_t kMonitorPendingDue = 1;
+// An argument may have another value in each time step.
+inline constexpr uint32_t kMonitorPendingStep = 2;
+// No one image holds the state, so the runtime reads the words.
+inline constexpr uint32_t kMonitorPendingRead = 4;
 
 struct FileEntry {
   enum class Direction { None, Input, Output };
@@ -968,13 +1064,8 @@ struct ScheduledProcess {
   bool rootProcess = false;
   bool explicitlySuspended = false;
   bool computedObserverWaitRegistered = false;
-  // The process is the $monitor waiting in the Postponed region on a change of
-  // its arguments: the runtime evaluates its observer at the end of each time
-  // slot instead of subscribing to every dependency (IEEE 1800-2023 21.2.3).
+  // The process is in talos_rt_context::monitorWaiters.
   bool postponedObserverWait = false;
-  // The slot in which the postponed pass last woke it (21.2.3: one report per
-  // time step).
-  uint64_t postponedWakeTime = UINT64_MAX;
   // The managed values its computed wait watches beyond the dependencies of
   // its record, by observer: what the subroutines its expressions call read
   // (rearmManagedObserverDependencies).
@@ -1640,6 +1731,8 @@ struct ScheduledDesignTask {
   bool prioritySignal = false;
   bool explicitlySuspended = false;
   bool computedObserverWaitRegistered = false;
+  // See ScheduledProcess::postponedObserverWait.
+  bool postponedObserverWait = false;
   // The task's last wait was not proven (designWaitProven); the context counts
   // it in unprovenDesignTasks until the next wait begins or the task ends.
   bool unprovenWait = false;
@@ -3857,11 +3950,6 @@ struct talos_rt_context {
   talos_rt_random_state_v1 *activeRandom = nullptr;
   uint64_t monitorLogicalProcessToken = 0;
   bool monitorEnabled = true;
-  // What the registered monitor reported last. A monitor process wakes on any
-  // change to a variable it reads, but IEEE 1800-2017 21.2.3 reports only when
-  // one of its own arguments changes value.
-  std::string monitorReport;
-  bool monitorReported = false;
   std::vector<uint64_t> activeControls;
   talos_rt_process_instance_v1 *activeNativeProcess = nullptr;
   bool designTaskExecuting = false;
@@ -3969,10 +4057,25 @@ struct talos_rt_context {
   // runtime re-enters it through a transient handoff (one slot), which then
   // reads zero. Cleared by that handoff.
   bool postponedHooksDisarmed = false;
-  // Processes with a postponed observer wait (postponedObserverWait), and
-  // whether the last end-of-slot evaluation woke one inside a generated loop
-  // (the loop then hands the slot to the runtime once to run it).
-  std::vector<uint64_t> postponedObserverWaiters;
+  // The $monitor and $fmonitor processes (MonitorWaits.cpp), how many of them
+  // do not wait now, and where findWaiter begins.
+  std::vector<MonitorWaiter> monitorWaiters;
+  size_t runningMonitors = 0;
+  size_t monitorWaiterHint = 0;
+  // The time step whose end last evaluated the monitors.
+  uint64_t monitorStep = UINT64_MAX;
+  // The lists of an evaluation of monitors, kept for their storage.
+  std::vector<uint64_t> dueMonitorProcesses;
+  std::vector<uint64_t> dueMonitorTasks;
+  // The comparisons of the watched words, for the generated loop: one or two,
+  // for the planes of the state, for each word. The addresses point into the
+  // image at `slotWatchPlane`.
+  talos_rt_slot_watches_v1 slotWatches{};
+  std::vector<talos_rt_slot_watch_v1> slotWatchEntries;
+  const uint8_t *slotWatchPlane = nullptr;
+  uint32_t slotWatchPlanes = 0;
+  // The last end-of-slot evaluation woke a monitor inside a generated loop. The
+  // loop then hands the slot to the runtime once to run it.
   bool postponedObserversPending = false;
   // Observer results of evaluateNativeComputedWaiters, reused across calls;
   // a nested evaluation uses its own buffers.
@@ -4536,8 +4639,6 @@ struct talos_rt_context {
   // process. Each reports on its own to the channels its descriptor named at
   // the call (`epoch`); closing the last of them cancels it (21.3.1).
   struct FileMonitor {
-    std::string report;
-    bool reported = false;
     uint32_t descriptor = 0;
     uint64_t epoch = 0;
   };
@@ -5109,6 +5210,10 @@ talos_rt_design_signal_wait_blocked(const ScheduledDesignTask &task) {
     if (talos_rt_is_clock_occurrence_wait_flags(wait->flags))
       return true;
   }
+  // The end of the time slot wakes a monitor (IEEE 1800-2023 21.2.3).
+  if (task.postponedObserverWait &&
+      task.suspendKind == TALOS_RT_SUSPEND_OBSERVER)
+    return true;
   return !task.signalSubscriptions.empty() && task.signalLatch &&
          !task.signalLatch->triggered &&
          (signalSuspend || task.suspendKind == TALOS_RT_SUSPEND_OBSERVER);
@@ -6641,7 +6746,7 @@ talos_rt_status talos_rt_vpi_enter_time_slot_unlocked(talos_rt_context *);
 // change dump whose file is open.
 inline constexpr uint8_t kDumpSlotHook = 1;
 // talos_rt_context::postponedSlotHooks: a $monitor waits on its arguments.
-inline constexpr uint8_t kMonitorSlotHook = 2;
+inline constexpr uint8_t kMonitorSlotHook = TALOS_RT_POSTPONED_HOOK_MONITOR;
 // A source route queued work outside the generated periodic NBA barrier.
 inline constexpr uint8_t kVPIWriterSlotHook = 4;
 // --debug-check-wakeups: every waiter is checked (WakeupCheck.cpp).

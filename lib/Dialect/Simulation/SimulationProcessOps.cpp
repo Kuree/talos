@@ -2588,8 +2588,8 @@ LogicalResult SimDynamicOverrideOp::verify() {
   return success();
 }
 
-bool collectWholeStorageRoots(Value reference,
-                              SmallVectorImpl<SimContextStorageOp> &roots) {
+template <typename Root>
+static bool collectRoots(Value reference, SmallVectorImpl<Root> &roots) {
   SmallVector<Value> pending{reference};
   DenseSet<Value> seen;
   size_t start = roots.size();
@@ -2597,7 +2597,7 @@ bool collectWholeStorageRoots(Value reference,
     Value value = pending.pop_back_val();
     if (!seen.insert(value).second)
       continue;
-    if (auto root = value.getDefiningOp<SimContextStorageOp>()) {
+    if (auto root = value.getDefiningOp<Root>()) {
       roots.push_back(root);
       continue;
     }
@@ -2620,6 +2620,16 @@ bool collectWholeStorageRoots(Value reference,
     }
   }
   return roots.size() != start;
+}
+
+bool collectWholeStorageRoots(Value reference,
+                              SmallVectorImpl<SimContextStorageOp> &roots) {
+  return collectRoots(reference, roots);
+}
+
+bool isLocalAllocation(Value reference) {
+  SmallVector<SimRefAllocOp> roots;
+  return collectRoots(reference, roots);
 }
 
 LogicalResult SimPowerNBAOp::verify() {

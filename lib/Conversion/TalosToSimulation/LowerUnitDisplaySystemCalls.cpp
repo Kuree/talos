@@ -832,6 +832,7 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
   // Marks an argument whose text a deferred report has already.
   constexpr char formatted = '-';
   unsigned pendingConversion = 0;
+  unsigned monitorIndex = 0;
   bool dynamicFormatOwnsRemainder = false;
   // Whether the format is a constant that is no literal: the frontend checks
   // the types of the arguments only against a literal.
@@ -867,7 +868,26 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       if (unconsumed) {
         pendingConversions.clear();
         pendingConversion = 0;
-        (void)parseOutputConversions(format, pendingConversions);
+        SmallVector<OutputSpecifier> fields;
+        (void)parseOutputConversions(format, pendingConversions, &fields);
+        // A monitor compares and prints the same strength text (21.2.3).
+        // Leave the other fields of the format, including %% and %m, alone.
+        size_t operand = index + 1;
+        for (const OutputSpecifier &field : fields) {
+          if (field.letter == 'm' || field.letter == 'l')
+            continue;
+          if (operand == operations.size())
+            break;
+          if (field.letter == 'v' && showsStrength(operations[operand])) {
+            if (rewritten.empty())
+              rewritten = format.str();
+            rewritten[field.end - 1] = 's';
+            pendingConversions[operand - index - 1] = 's';
+          }
+          ++operand;
+        }
+        if (!rewritten.empty())
+          format = rewritten;
         // The report has the text of the fields with %v as one string, which
         // includes the strengths at evaluation (IEEE 1800-2023 16.4,
         // 21.2.1.4).
@@ -899,18 +919,63 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       continue;
     }
 
-    // The operand of %v is lowered once for its value and once for its net.
-    // An input already passed by value (16.4) has no live net to select.
+    // Start a separate group of managed reads for each monitor argument
+    // that needs one. A write to one object must not evaluate the arguments
+    // that read other objects (21.2.3).
+    const bool monitor =
+        initialConversions.empty() &&
+        sim::has<sim::metadata::Observer>(child) &&
+        sim::has<sim::metadata::MonitorCallback>(child->getParentOp());
     bool captured = expressionCaptures.contains(child);
     SmallVector<Operation *> capturedOperands;
     llvm::scope_exit releaseOperands([&] {
       for (Operation *operand : capturedOperands)
         expressionCaptures.erase(operand);
     });
-    if (!captured && (consumingSpecifier == 'v' || consumingSpecifier == '?') &&
-        failed(captureSelectOperands(child, capturedOperands)))
-      return failure();
-    FailureOr<Value> value = lowerExpression(child);
+    auto evaluate = [&](Operation *operand, bool keep) -> FailureOr<Value> {
+      sim::SimObserverReadsBeginOp begin;
+      llvm::SetVector<Value> reads;
+      llvm::SaveAndRestore recording(observedDependencies,
+                                     monitor ? &reads : observedDependencies);
+      if (monitor)
+        begin = sim::SimObserverReadsBeginOp::create(
+            builder, getSemanticLocation(operand), function.getArgument(0));
+      // %v uses the selection twice, for the value and for the net.
+      if (!captured &&
+          (consumingSpecifier == 'v' || consumingSpecifier == '?') &&
+          failed(captureSelectOperands(operand, capturedOperands)))
+        return failure();
+      FailureOr<Value> value = keep ? lowerKeptValue(operand, monitorIndex)
+                                    : lowerExpression(operand);
+      if (!monitor || failed(value))
+        return value;
+      ++monitorIndex;
+      bool managed = callsReportingSubroutine(operand);
+      for (Value read : reads)
+        if (read.getDefiningOp<sim::SimManagedWatchOp>()) {
+          OpBuilder::InsertionGuard guard(builder);
+          builder.setInsertionPointAfterValue(read);
+          sim::SimObserverManagedReadOp::create(builder, read.getLoc(),
+                                                function.getArgument(0), read);
+          managed = true;
+        }
+      if (managed)
+        output.managedArguments.insert(operand);
+      else
+        begin.erase();
+      return value;
+    };
+    if (monitor && showsStrength(child))
+      for (Operation *selector : getObserverReads(child).indices) {
+        auto selected = evaluate(selector, true);
+        if (failed(selected))
+          return failure();
+        expressionCaptures[selector] = *selected;
+        capturedOperands.push_back(selector);
+      }
+    auto value =
+        evaluate(child, monitor && !captured &&
+                            sim::has<sim::metadata::ObserverKeepsValue>(child));
     if (failed(value))
       return failure();
     output.sourceValues[index] = *value;
@@ -1849,80 +1914,89 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
     // properties that its arguments, or functions they call, read. Which
     // objects those are is known when it evaluates them.
     const bool monitor = sim::has<sim::metadata::MonitorCallback>(op);
-    llvm::SetVector<Value> monitorReads;
-    Block *readsBlock = current;
-    Operation *readsAfter = current->empty() ? nullptr : &current->back();
-    if (monitor)
-      beginCalleeReads(ArrayRef(children).drop_front(firstItem), location);
-    FailureOr<LoweredOutputList> output = [&] {
-      llvm::SaveAndRestore<llvm::SetVector<Value> *> recording(
-          observedDependencies, monitor ? &monitorReads : observedDependencies);
-      return lowerOutputListItems(ArrayRef(children).drop_front(firstItem),
-                                  true);
-    }();
+    FailureOr<LoweredOutputList> output =
+        lowerOutputListItems(ArrayRef(children).drop_front(firstItem), true);
     if (failed(output))
       return failure();
-    bool reportsReads = false;
-    for (Value read : monitorReads)
-      if (read.getDefiningOp<sim::SimManagedWatchOp>()) {
-        reportManagedWatchWhereMade(read, readsBlock, readsAfter);
-        reportsReads = true;
-      }
     if (monitor) {
-      auto complete = sim::get<sim::metadata::MonitorObservationComplete>(op);
-      monitorObservationComplete = complete && complete.getValue();
-      if (monitorObservationComplete) {
-        ArrayRef<Operation *> monitored =
-            ArrayRef(children).drop_front(firstItem);
-        for (auto [index, child] : llvm::enumerate(monitored)) {
-          if (!sim::has<sim::metadata::Observer>(child))
-            continue;
-          Value initial = output->sourceValues[index];
-          if (!initial) {
-            emitError(getSemanticLocation(child))
-                << "monitor observer has no evaluated initial value";
-            return failure();
-          }
-          SmallVector<Value> managedDependencies;
-          reserveCalleeReads(child, managedDependencies);
-          if (reportsReads && managedDependencies.empty())
-            managedDependencies.push_back(
+      ArrayRef<Operation *> monitored =
+          ArrayRef(children).drop_front(firstItem);
+      for (auto [index, child] : llvm::enumerate(monitored)) {
+        if (!sim::has<sim::metadata::Observer>(child))
+          continue;
+        Value initial = output->sourceValues[index];
+        if (!initial) {
+          emitError(getSemanticLocation(child))
+              << "monitor observer has no evaluated initial value";
+          return failure();
+        }
+        auto dependencies = [&](Operation *operand) {
+          SmallVector<Value> managed;
+          if (output->managedArguments.contains(operand))
+            managed.push_back(
                 sim::SimManagedWatchNullOp::create(builder, location));
-          // A value that is no scalar is compared with a copy of the
-          // displayed one.
-          if (observesDifference(child)) {
-            FailureOr<Value> observer = bindDifferenceObserver(
-                child, initial, managedDependencies, location);
+          return managed;
+        };
+        if (showsStrength(child))
+          for (Operation *selector : getObserverReads(child).indices) {
+            llvm::StringMap<Value> kept;
+            addKeptValue(selector, kept);
+            auto observer =
+                bindObserver(selector, dependencies(selector),
+                             /*includeStaticDependencies=*/true, &kept);
             if (failed(observer))
               return failure();
-            Value same = arith::ConstantOp::create(builder, location,
-                                                   builder.getI1Type(),
-                                                   builder.getBoolAttr(false));
+            Value same = arith::ConstantIntOp::create(builder, location, 0, 1);
             monitorObservations.push_back({*observer, same});
-            continue;
           }
-          FailureOr<Value> observer = bindObserver(child, managedDependencies);
+        auto managedDependencies = dependencies(child);
+        // A value that is no scalar is compared with a copy of the
+        // displayed one.
+        if (observesDifference(child)) {
+          FailureOr<Value> observer = bindDifferenceObserver(
+              child, initial, managedDependencies, location);
           if (failed(observer))
             return failure();
-          Type resultType =
-              cast<sim::ObserverType>((*observer).getType()).getResultType();
-          if (!isa<FloatType>(resultType)) {
-            FailureOr<Value> scalar =
-                toPackedScalar(initial, getSemanticLocation(child));
-            if (failed(scalar))
-              return failure();
-            initial = *scalar;
-          }
-          if (initial.getType() != resultType) {
-            FailureOr<Value> converted =
-                convert(initial, resultType, isSignedNode(child),
-                        getSemanticLocation(child));
-            if (failed(converted))
-              return failure();
-            initial = *converted;
-          }
-          monitorObservations.push_back({*observer, initial});
+          Value same =
+              arith::ConstantOp::create(builder, location, builder.getI1Type(),
+                                        builder.getBoolAttr(false));
+          monitorObservations.push_back({*observer, same});
+          continue;
         }
+        llvm::StringMap<Value> kept;
+        addKeptValue(child, kept);
+        FailureOr<Value> observer =
+            bindObserver(child, managedDependencies,
+                         /*includeStaticDependencies=*/true, &kept);
+        if (failed(observer))
+          return failure();
+        Type resultType =
+            cast<sim::ObserverType>((*observer).getType()).getResultType();
+        if (isa<sim::ClassHandleType>(initial.getType())) {
+          // Keep the handle for %p. The observer compares its identity
+          // (IEEE 1800-2023 8.12, 21.2.1.6).
+          initial = sim::SimClassIdOp::create(
+              builder, getSemanticLocation(child), resultType, initial);
+        } else if (!isa<FloatType>(resultType)) {
+          FailureOr<Value> scalar =
+              sim::getDenseAggregateBitsType(initial.getType()) == resultType
+                  ? FailureOr<Value>(sim::SimAggregateBitsOp::create(
+                                         builder, location, resultType, initial)
+                                         .getResult())
+                  : toPackedScalar(initial, getSemanticLocation(child));
+          if (failed(scalar))
+            return failure();
+          initial = *scalar;
+        }
+        if (initial.getType() != resultType) {
+          FailureOr<Value> converted =
+              convert(initial, resultType, isSignedNode(child),
+                      getSemanticLocation(child));
+          if (failed(converted))
+            return failure();
+          initial = *converted;
+        }
+        monitorObservations.push_back({*observer, initial});
       }
     }
     llvm::append_range(items, output->items);

@@ -20,6 +20,45 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
+/// A monitor can rematerialize a plain value from unchanged storage in
+/// Postponed (4.4.2.9). A call or assignment must supply its actual result,
+/// including the text of a strength select (21.2.3).
+bool keepsMonitorValue(Operation *argument) {
+  auto monitor =
+      dyn_cast_or_null<semantic::SVCallExpressionOp>(argument->getParentOp());
+  if (!monitor || !monitor.getIsSystemCall() ||
+      !(monitor.getCalleeName().starts_with("$monitor") ||
+        monitor.getCalleeName().starts_with("$fmonitor")))
+    return false;
+  if (auto coerced = sim::get<sim::metadata::ObserverCoercedType>(argument);
+      coerced && isa<sim::StringType>(coerced.getValue()))
+    return true;
+  return argument
+      ->walk([](Operation *op) {
+        // Even a read-only call such as $ftell may observe state that
+        // another argument changes.
+        // The current time, like a plain variable, stays fixed throughout
+        // the Postponed region (4.4.2.9).
+        if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op))
+          return call.getIsSystemCall() &&
+                         llvm::is_contained({"$time", "$stime", "$realtime"},
+                                            call.getCalleeName())
+                     ? WalkResult::advance()
+                     : WalkResult::interrupt();
+        if (auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(op)) {
+          using Unary = semantic::SVUnaryOperator;
+          const Unary kind = unary.getOperatorKind();
+          if (kind == Unary::Preincrement || kind == Unary::Predecrement ||
+              kind == Unary::Postincrement || kind == Unary::Postdecrement)
+            return WalkResult::interrupt();
+        }
+        return isa<semantic::SVAssignmentExpressionOp>(op)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
+}
+
 static bool containsNestedOperation(Operation *root, Operation *nested) {
   for (Operation *current = nested; current; current = current->getParentOp())
     if (current == root)
@@ -1111,18 +1150,46 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         Type capture = *type;
         if (covergroup)
           capture = sim::DynamicArrayType::get(index->getContext(), *type);
-        else if (!word || word.getWidth() > 64)
+        else if (!word || word.getWidth() > 64 ||
+                 unit.observerResult == ObserverResult::Differs)
           capture = sim::RefType::get(index->getContext(), *type);
         result.observerValues[unit.source].push_back(
             {getClockingIndexPath(ordinal), capture});
       }
       if (unit.observerResult == ObserverResult::Differs) {
         FailureOr<Type> type = getNormalizedSemanticType(unit.source);
+        if (auto coerced =
+                sim::get<sim::metadata::ObserverCoercedType>(unit.source))
+          type = coerced.getValue();
         if (failed(type))
           invalid = true;
         else
           result.observerValues[unit.source].push_back(
               {displayedValuePath.str(), getDisplayedValueType(*type)});
+      }
+      if (unit.observerResult == ObserverResult::MonitorIndex) {
+        auto type = getNormalizedSemanticType(unit.source);
+        if (failed(type))
+          return failure();
+        result.observerValues[unit.source].push_back(
+            {latestValuePath.str(),
+             sim::RefType::get(unit.source->getContext(), *type)});
+      }
+      if (keepsMonitorValue(unit.source)) {
+        FailureOr<Type> type = getNormalizedSemanticType(unit.source);
+        if (auto coerced =
+                sim::get<sim::metadata::ObserverCoercedType>(unit.source);
+            coerced && isa<sim::StringType>(coerced.getValue()))
+          type = coerced.getValue();
+        MLIRContext *context = unit.source->getContext();
+        if (failed(type)) {
+          invalid = true;
+        } else {
+          sim::mark<sim::metadata::ObserverKeepsValue>(unit.source);
+          if (!usesMonitorWord(*type))
+            result.observerValues[unit.source].push_back(
+                {latestValuePath.str(), sim::RefType::get(context, *type)});
+        }
       }
       if (unit.observerResult == ObserverResult::Flips) {
         FailureOr<Type> type = getNormalizedSemanticType(unit.source);

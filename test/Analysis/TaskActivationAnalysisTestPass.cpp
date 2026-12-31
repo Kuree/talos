@@ -37,7 +37,8 @@ public:
               {Analysis::LatchesTermination, "latches-termination"},
               {Analysis::KillsCaller, "kills-caller"},
               {Analysis::ControlsProcesses, "controls-processes"},
-              {Analysis::ExitsCaller, "exits-caller"}})
+              {Analysis::ExitsCaller, "exits-caller"},
+              {Analysis::FollowsTime, "follows-time"}})
           if (analysis.has(function, fact))
             llvm::errs() << ' ' << name;
         if (function.getEntryKind() == talos::sim::EntryKind::Task)

@@ -651,6 +651,27 @@ std::optional<SmallVector<uint64_t>> getFixedBitStreamPlan(Type type) {
   return getFixedBitStreamPlanImpl(type, false, false);
 }
 
+Type getDenseAggregateBitsType(Type type) {
+  auto plan = getFixedBitStreamPlan(type);
+  if (!plan)
+    return {};
+  // Loads clear padding in both planes. Keep those zero bits in place so
+  // the comparison can use the same image as the member extracts.
+  const uint64_t width = (*plan)[2];
+  if (!width || width > maximumScalarAggregateBits)
+    return {};
+  if (containsFourStateLeaf(type))
+    return LogicType::get(type.getContext(), width);
+  return IntegerType::get(type.getContext(), width);
+}
+
+LogicalResult SimAggregateBitsOp::verify() {
+  if (getDenseAggregateBitsType(getInput().getType()) != getResult().getType())
+    return emitOpError(
+        "expected the scalar image of a dense integral aggregate");
+  return success();
+}
+
 bool hasFixedBitValue(Type type) {
   return isa<IntegerType>(type) || getPackedWidth(type) ||
          (isa<UnpackedArrayType, UnpackedStructType>(type) &&

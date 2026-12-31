@@ -28,7 +28,7 @@ namespace talos::analysis {
 /// that never suspends runs to completion in a finite chain of activations.
 class TaskActivationAnalysis {
 public:
-  enum Fact : uint8_t {
+  enum Fact : uint16_t {
     /// May suspend or leave its caller's activation (IEEE 1800-2023 13.3):
     /// a time control, a spawn, dynamic dispatch, process or named-block
     /// control, a DPI call that may reenter the design, a recursive or
@@ -65,7 +65,14 @@ public:
     /// coverage effects, a DPI call that is not pure, or an effect or callee
     /// that is not known, itself or through a subroutine it calls.
     Writes = 1 << 7,
+    /// May give another result in a later time step although nothing that it
+    /// reads has changed: it uses the time, a sampled value (IEEE 1800-2023
+    /// 16.5.1, 16.9.3), whether an event is triggered (15.5.3), the status of a
+    /// process (9.7) or the strength of a net, itself or through a subroutine
+    /// it calls, for more than a display.
+    FollowsTime = 1 << 8,
   };
+  static constexpr uint16_t allFacts = UINT16_MAX;
 
   /// `dpiMayReenter` tells whether a DPI call may reenter the design (35.5.3)
   /// and so suspend the activation that makes it.
@@ -74,13 +81,13 @@ public:
       llvm::function_ref<bool(sim::SimDPICallOp)> dpiMayReenter);
 
   /// The facts of `subroutine`; every fact for one with no body.
-  uint8_t getFacts(mlir::Operation *subroutine) const;
+  uint16_t getFacts(mlir::Operation *subroutine) const;
   /// The facts of every class method body a dynamic dispatch may run (IEEE
   /// 1800-2023 8.20, 8.26); every fact without a symbol table.
-  uint8_t getDispatchFacts() const { return dispatchFacts; }
+  uint16_t getDispatchFacts() const { return dispatchFacts; }
   /// The facts of every exported subroutine a DPI call that may reenter the
   /// design may run (35.5.3); every fact without a symbol table.
-  uint8_t getDPIReentryFacts() const { return reentryFacts; }
+  uint16_t getDPIReentryFacts() const { return reentryFacts; }
   bool has(mlir::Operation *subroutine, Fact fact) const {
     return getFacts(subroutine) & fact;
   }
@@ -90,8 +97,8 @@ public:
   bool isNonSuspending(sim::SimFuncOp task, bool taskEnables = true) const;
 
 private:
-  llvm::DenseMap<mlir::Operation *, uint8_t> facts;
-  uint8_t dispatchFacts = UINT8_MAX, reentryFacts = UINT8_MAX;
+  llvm::DenseMap<mlir::Operation *, uint16_t> facts;
+  uint16_t dispatchFacts = allFacts, reentryFacts = allFacts;
 };
 
 /// IEEE 1800-2023 9.7, 24.7: whether `operation` kills a process, which may

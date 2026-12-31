@@ -1069,8 +1069,7 @@ UnitLowering::outlineForkBranch(
     ArrayRef<std::pair<Operation *, Value>> expressionCaptures,
     ArrayRef<std::pair<Operation *, Value>> globalFutureCurrentCaptures,
     ArrayRef<std::pair<StringRef, Value>> explicitCaptures,
-    SmallVectorImpl<MonitorObservation> *outlinedMonitorObservations,
-    bool *outlinedMonitorObservationComplete) {
+    SmallVectorImpl<MonitorObservation> *outlinedMonitorObservations) {
   auto design = designOp;
   if (!design)
     return function.emitError("fork outlining requires a simulation design"),
@@ -1516,8 +1515,6 @@ UnitLowering::outlineForkBranch(
   if (outlinedMonitorObservations)
     llvm::append_range(*outlinedMonitorObservations,
                        nested.monitorObservations);
-  if (outlinedMonitorObservationComplete)
-    *outlinedMonitorObservationComplete = nested.monitorObservationComplete;
   root->erase();
   sim::mark<sim::metadata::Lowered>(outlined);
   return std::make_pair(outlined, std::move(captures));
@@ -1546,7 +1543,6 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   if (persistent)
     sim::mark<sim::metadata::MonitorCallback>(call);
   SmallVector<MonitorObservation> observations;
-  bool observationComplete = false;
   SmallVector<std::pair<Operation *, Value>> expressionCaptures;
   SmallVector<std::pair<StringRef, Value>> explicitCaptures;
   if (epoch) {
@@ -1563,8 +1559,7 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
       outlineForkBranch(call, node, static_cast<unsigned>(ordinal),
                         sim::EventRegion::Postponed,
                         /*captureReferences=*/true, expressionCaptures, {},
-                        explicitCaptures, persistent ? &observations : nullptr,
-                        persistent ? &observationComplete : nullptr);
+                        explicitCaptures, persistent ? &observations : nullptr);
   call->setAttr("callee_name", previousName);
   if (previousMonitorCallback)
     sim::set<sim::metadata::MonitorCallback>(call, previousMonitorCallback);
@@ -1588,7 +1583,19 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   sim::mark<sim::metadata::PersistentMonitor>(callback);
 
   Block &entry = callback.getBody().front();
-  Block *loop = entry.splitBlock(entry.begin());
+  // What keeps the value of an argument stays from one wait to the next
+  // (lowerKeptValue).
+  Block::iterator first = entry.begin();
+  for (const MonitorObservation &observation : observations)
+    if (auto binding =
+            observation.observer.getDefiningOp<sim::SimObserverBindOp>())
+      for (Value capture : binding.getCaptures())
+        if (auto variable = capture.getDefiningOp<sim::SimRefAllocOp>();
+            variable && variable->getBlock() == &entry &&
+            (first == entry.end() || first == entry.begin() ||
+             std::prev(first)->isBeforeInBlock(variable)))
+          first = std::next(variable->getIterator());
+  Block *loop = entry.splitBlock(first);
   SmallVector<sim::SimReturnOp> returns;
   callback.walk([&](sim::SimReturnOp op) { returns.push_back(op); });
 
@@ -1604,16 +1611,11 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   cf::CondBranchOp::create(dispatchBuilder, callback.getLoc(), current, loop,
                            stale);
 
-  SmallVector<Value> watched;
-  for (BlockArgument argument : entry.getArguments().drop_front())
-    if (isa<sim::RefType, sim::NetType>(argument.getType()))
-      watched.push_back(argument);
   DominanceInfo dominance(callback);
   for (sim::SimReturnOp returnOp : returns) {
     // A return the observations do not reach follows a call that latched
     // termination (IEEE 1800-2023 20.2): the monitor ends there.
-    if (observationComplete &&
-        llvm::any_of(observations, [&](const MonitorObservation &observation) {
+    if (llvm::any_of(observations, [&](const MonitorObservation &observation) {
           return !dominance.properlyDominates(observation.observer, returnOp) ||
                  !dominance.properlyDominates(observation.initial, returnOp);
         }))
@@ -1623,7 +1625,7 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
     // values, also when every argument is a plain variable. One observer wait
     // per argument lets a generated periodic loop compare them at the end of
     // each time slot (4.4.2.9) instead of the runtime subscribing to them.
-    if (observationComplete && !observations.empty()) {
+    if (!observations.empty()) {
       SmallVector<Value> operands;
       SmallVector<int32_t> edges(observations.size(),
                                  static_cast<int32_t>(sim::EdgeKind::Change));
@@ -1639,27 +1641,9 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
           sim::EventRegionAttr::get(function.getContext(),
                                     sim::EventRegion::Postponed),
           dispatch);
-    } else if ((observationComplete && observations.empty()) ||
-               watched.empty()) {
+    } else {
       sim::SimSuspendForeverOp::create(
           waitBuilder, returnOp.getLoc(), ValueRange{},
-          schedule::ContinuationSiteAttr{},
-          sim::EventRegionAttr::get(function.getContext(),
-                                    sim::EventRegion::Postponed),
-          dispatch);
-    } else if (watched.size() == 1) {
-      sim::SimSuspendChangeOp::create(
-          waitBuilder, returnOp.getLoc(), watched.front(), ValueRange{},
-          schedule::ContinuationSiteAttr{},
-          sim::EventRegionAttr::get(function.getContext(),
-                                    sim::EventRegion::Postponed),
-          dispatch);
-    } else {
-      SmallVector<int32_t> edges(watched.size(),
-                                 static_cast<int32_t>(sim::EdgeKind::Change));
-      sim::SimSuspendAnyOp::create(
-          waitBuilder, returnOp.getLoc(), watched,
-          waitBuilder.getDenseI32ArrayAttr(edges),
           schedule::ContinuationSiteAttr{},
           sim::EventRegionAttr::get(function.getContext(),
                                     sim::EventRegion::Postponed),

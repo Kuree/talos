@@ -145,10 +145,14 @@ bool isDeferredReportSpawn(SimSpawnOp spawn);
 /// 21.2.2). Nothing waits for it.
 bool isPostponedDisplaySpawn(SimSpawnOp spawn);
 
+/// Whether a spawn starts a $monitor or $fmonitor process, which the same block
+/// registers (IEEE 1800-2023 21.2.3, 21.3.2). Nothing waits for it.
+bool isMonitorSpawn(SimSpawnOp spawn);
+
 /// Whether an operation is a cold exit to the runtime from generated
 /// combinational evaluation: a status, termination, or output effect, a read
-/// of runtime-owned sampled history, a pending deferred assertion report, or a
-/// $strobe display.
+/// of runtime-owned sampled history, a pending deferred assertion report, a
+/// $strobe display, or the start of a $monitor.
 /// A generated eval closure takes a checkpoint before its block instead of
 /// calling the runtime.
 bool isColdRuntimeCheckpoint(::mlir::Operation *operation);

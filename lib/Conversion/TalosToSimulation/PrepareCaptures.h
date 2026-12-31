@@ -13,6 +13,9 @@
 
 namespace talos::simlowering {
 
+/// Whether the monitor must save this expression for display (21.2.3).
+bool keepsMonitorValue(mlir::Operation *argument);
+
 struct PreparedLocal {
   std::string path;
   mlir::Type type;

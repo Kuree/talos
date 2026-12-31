@@ -116,6 +116,8 @@ private:
     /// The value produced directly from each semantic output operand. String
     /// literals and omitted operands have no entry value.
     ::mlir::SmallVector<::mlir::Value> sourceValues;
+    /// Monitor arguments and selectors that reported managed reads.
+    ::llvm::SmallPtrSet<::mlir::Operation *, 4> managedArguments;
   };
 
   struct MonitorObservation {
@@ -1124,7 +1126,8 @@ private:
       std::pair<sim::SimFuncOp, ::mlir::SmallVector<::mlir::Value>>>
   outlineForkBranch(
       ::mlir::Operation *branch, uint64_t forkNode, unsigned branchIndex,
-      std::optional<sim::EventRegion> fixedRegion, bool captureReferences = false,
+      std::optional<sim::EventRegion> fixedRegion,
+      bool captureReferences = false,
       ::mlir::ArrayRef<std::pair<::mlir::Operation *, ::mlir::Value>>
           expressionCaptures = {},
       ::mlir::ArrayRef<std::pair<::mlir::Operation *, ::mlir::Value>>
@@ -1132,8 +1135,7 @@ private:
       ::mlir::ArrayRef<std::pair<::llvm::StringRef, ::mlir::Value>>
           explicitCaptures = {},
       ::mlir::SmallVectorImpl<MonitorObservation> *monitorObservations =
-          nullptr,
-      bool *monitorObservationComplete = nullptr);
+          nullptr);
   /// Record that `thread` runs the source statement `source`: a branch of a
   /// fork or the action block of an assertion. The declarations in it keep
   /// their lexical owner. Helpers that are outlined for other reasons are no
@@ -1278,6 +1280,20 @@ private:
   /// Whether the observer of `expression` tells that its value differs from a
   /// given one, instead of its value.
   static bool observesDifference(::mlir::Operation *expression);
+  /// Storage for arguments that need more than the sample word (21.2.3).
+  ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> keptValues;
+  /// Reads the value that the observer of `expression` kept in this time step,
+  /// or evaluates the argument if the observer did not run in it: another
+  /// argument changed, or $monitoron displays.
+  ::mlir::FailureOr<::mlir::Value> lowerKeptValue(::mlir::Operation *expression,
+                                                  unsigned index);
+  void addKeptValue(::mlir::Operation *expression,
+                    ::llvm::StringMap<::mlir::Value> &overrides);
+  /// Whether the observer of `expression`, a $monitor argument, compares the
+  /// text that %v prints for it.
+  bool showsStrength(::mlir::Operation *expression);
+  ::mlir::FailureOr<::mlir::Value>
+  lowerStrengthText(::mlir::Operation *expression);
   static bool observesFlips(::mlir::Operation *expression);
   /// Binds such an observer. It compares with a copy of `current`.
   ::mlir::FailureOr<::mlir::Value>
@@ -2513,7 +2529,6 @@ private:
   ::llvm::StringMap<uint64_t> inheritedControlIDs;
   ::llvm::StringMap<uint64_t> assertionControlIDs;
   ::mlir::SmallVector<MonitorObservation> monitorObservations;
-  bool monitorObservationComplete = false;
   /// Whether conditionalEqual compares a value with an earlier one of the same
   /// expression, to find a change.
   bool comparesForChange = false;

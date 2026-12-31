@@ -1447,6 +1447,8 @@ ABI_FUNCTION(talos_rt_v1_file_monitor_register_logical,
 ABI_FUNCTION(talos_rt_v1_monitor_control,
              talos_rt_status (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_monitor_current, uint32_t (*)(talos_rt_context *));
+ABI_FUNCTION(talos_rt_v1_monitor_sample,
+             uint32_t (*)(talos_rt_context *, uint32_t, uint64_t *));
 ABI_FUNCTION(talos_rt_v1_scheduler_finish,
              talos_rt_status (*)(talos_rt_context *, uint32_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_program_exit,

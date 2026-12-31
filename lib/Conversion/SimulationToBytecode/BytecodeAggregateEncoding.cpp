@@ -46,6 +46,18 @@ LogicalResult Encoder::normalizeAggregateRegister(FunctionPlan &plan,
   if (!value.use_empty() &&
       llvm::all_of(value.getUsers(), llvm::IsaPred<sim::SimArrayCompareOp>))
     return success();
+  // Padding in a two-state value needs only a mask. In particular a
+  // monitor can then compare an integral record as one storage image.
+  if (!fourState && sim::getDenseAggregateBitsType(type)) {
+    Type bits = IntegerType::get(type.getContext(), logical.getBitWidth());
+    uint32_t mask = temporary(plan, bits);
+    if (mask == kInvalidRegister)
+      return failure();
+    emit({Constant, 0, mask, 0, 0, 0, 0,
+          addConstant(plan.layouts[mask], logical)});
+    emit({And, 0, destination, destination, mask});
+    return success();
+  }
   // The existing aggregate transport preserves X and Z independently and
   // converts two-state leaves without exposing padding to the interpreter.
   auto exportPlan = sim::getAggregateNormalizationPlan(type);

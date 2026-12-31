@@ -3,6 +3,7 @@
 #include "ComputedWaits.h"
 #include "DesignBytecodeImage.h"
 #include "DesignBytecodeNets.h"
+#include "MonitorWaits.h"
 #include "OwnerRevocation.h"
 #include "ProcessAllocation.h"
 #include "ProcessContext.h"
@@ -3358,8 +3359,11 @@ talos_rt_v1_scheduler_install_aot(talos_rt_context *context,
   bool runtimeCalendarEvalValid =
       !(plan->flags & TALOS_RT_NATIVE_SCHEDULE_RUNTIME_CALENDAR_EVAL) ||
       (staticEvalIsland && context->execution &&
+       // The end of a slot evaluates the arguments of a monitor
+       // (MonitorWaits.cpp). The plan has no other observers then.
        (context->execution->observer_count == 0 ||
-        (plan->flags & TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS)) &&
+        (plan->flags & (TALOS_RT_NATIVE_SCHEDULE_ASSERTION_OBSERVERS |
+                        TALOS_RT_NATIVE_SCHEDULE_POSTPONED_HOOKS))) &&
        (!(context->execution->flags & TALOS_RT_EXECUTION_COVERAGE_SCHEMA) ||
         functionalCoverageOnly(context)) &&
        (!(context->execution->flags & TALOS_RT_EXECUTION_DPI_EXPORTS) ||
@@ -4659,11 +4663,9 @@ talos_rt_v1_monitor_register(talos_rt_context *context, uint64_t processToken,
         designProcess ? processToken
                       : TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | processToken;
     uint64_t previous = context->monitorLogicalProcessToken;
+    // IEEE 1800-2023 21.2.3: a new display list leaves the monitor flag alone.
+    // While $monitoroff holds it off, the list waits for $monitoron.
     context->monitorLogicalProcessToken = replacement;
-    context->monitorEnabled = true;
-    // A newly registered argument list always reports once.
-    context->monitorReported = false;
-    context->monitorReport.clear();
     if (previous != replacement)
       wakeMonitorProcessUnlocked(context, previous);
     return TALOS_RT_OK;
@@ -4691,7 +4693,7 @@ talos_rt_v1_file_monitor_register_logical(talos_rt_context *context,
     return TALOS_RT_INVALID_ARGUMENT;
   TALOS_RT_TRY {
     ContextMutexLock lock(context);
-    context->fileMonitors[logicalProcess] = {{}, false, descriptor, epoch};
+    context->fileMonitors[logicalProcess] = {descriptor, epoch};
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -6206,7 +6208,8 @@ static bool nativeSignalWaitsAfterCut(talos_rt_context *context, uint32_t cut) {
 // An indexed runtime calendar keeps every runnable actor in the poll
 // candidate set (see the index rebuild below), so an empty set proves that no
 // process can be selected. Lazy erasure of stale unstarted actor entries is
-// left to the next full pass.
+// left to the next full pass. A monitor that is due counts as no work here
+// (monitorHoldsSlot).
 __attribute__((always_inline)) inline std::optional<talos_rt_status>
 idleCurrentSlotResult(talos_rt_context *context,
                       const SchedulerRunOptions &options) {
@@ -6267,6 +6270,17 @@ idleCurrentSlotResult(talos_rt_context *context,
   refreshNativeStaticSpecializationFastUnlocked(context);
   return midSimulationStatusUnlocked(context);
 }
+
+// Whether the slot that a run with `options` ends still has to display a
+// monitor (IEEE 1800-2023 4.4.2.9, 21.2.3).
+__attribute__((always_inline)) inline bool
+monitorHoldsSlot(talos_rt_context *context,
+                 const SchedulerRunOptions &options) {
+  if (context->postponedSlotHooks & kMonitorSlotHook) [[unlikely]]
+    return options.completeNBABarrier == UINT32_MAX && !options.stopBeforeNBA &&
+           talos_rt_monitor_due_unlocked(context);
+  return false;
+}
 } // namespace
 
 // A shared periodic plan has one generated ingress set. Its compiler
@@ -6294,11 +6308,14 @@ static bool periodicQuiet(talos_rt_context *context) {
       context->exactEvents || context->noChangeChecks)
     return 0;
 
-  // Observers of the slot, such as a dump file (21.7.1), and overrides.
+  // Observers of the slot, such as a dump file (21.7.1), and overrides. The
+  // end of a quiet slot looks at the monitors itself
+  // (talos_rt_v1_periodic_quiet_end). One that subscribes counts as a computed
+  // waiter above.
   if (context->wakeupCheck || context->vpiState || context->vpiNBACapture ||
-      context->preponedSlotHooks || context->postponedSlotHooks ||
+      context->preponedSlotHooks ||
+      (context->postponedSlotHooks & ~kMonitorSlotHook) ||
       context->postponedObserversPending ||
-      context->monitorLogicalProcessToken || !context->fileMonitors.empty() ||
       !context->signalValueSnapshots.empty() || context->coverage ||
       context->saif || context->vcdState || context->evcdState ||
       context->overridesActive())
@@ -6391,7 +6408,8 @@ static bool checkQuietEdge(talos_rt_context *context) {
   SchedulerRunOptions options;
   options.nativePlan = true;
   options.currentSlotOnly = true;
-  return idleCurrentSlotResult(context, options) == TALOS_RT_OK;
+  return idleCurrentSlotResult(context, options) == TALOS_RT_OK &&
+         !monitorHoldsSlot(context, options);
 }
 
 extern "C" uint32_t talos_rt_v1_periodic_quiet_end(talos_rt_context *context) {
@@ -6415,7 +6433,9 @@ extern "C" uint32_t talos_rt_v1_periodic_quiet_end(talos_rt_context *context) {
     return 0;
   }
   if (context->nativeScheduleClockIngressPending ||
-      talos_rt_v1_periodic_handoff_pending(context))
+      talos_rt_v1_periodic_handoff_pending(context) ||
+      ((context->postponedSlotHooks & kMonitorSlotHook) &&
+       talos_rt_monitor_due_unlocked(context)))
     return 0;
   if (context->signalDiagnosticsEnabled)
     ++context->periodicQuietEdges;
@@ -7181,15 +7201,29 @@ drainSimpleWaiters(talos_rt_context *context,
                    const SchedulerRunOptions &options,
                    RuntimeDrain *drained) {
   auto readmit = [](const ScheduledProcess &, size_t, bool) {};
-  // A waiter can change what $monitor reads, end the last program or begin to
-  // watch the status of a process. The general loop then ends the slot (9.4.3,
-  // 21.2.3, 24.3).
+  // A waiter can end the last program or begin to watch the status of a
+  // process. The general loop then ends the slot (9.4.3, 24.3).
+  // IEEE 1800-2023 4.4.2.9, 21.2.3: a slot without other work compares what
+  // its monitors display. The general loop runs one that has a difference. An
+  // argument can call a function, so look at the slot again after it.
   auto endSlot = [&]() -> std::optional<talos_rt_status> {
-    if ((context->postponedSlotHooks &
-         (kMonitorSlotHook | kVPIWriterSlotHook)) ||
-        context->programFinishPending || !context->processStateWatches.empty())
-      return std::nullopt;
-    return idleCurrentSlotResult(context, options);
+    for (bool evaluated = false;; evaluated = true) {
+      if ((context->postponedSlotHooks & kVPIWriterSlotHook) ||
+          context->programFinishPending ||
+          !context->processStateWatches.empty())
+        return std::nullopt;
+      std::optional<talos_rt_status> idle =
+          idleCurrentSlotResult(context, options);
+      if (!idle || !monitorHoldsSlot(context, options))
+        return idle;
+      if (evaluated || *idle != TALOS_RT_OK)
+        return std::nullopt;
+      bool triggered = false;
+      if (!talos_rt_evaluate_postponed_observers_unlocked(context, triggered))
+        return context->schedulerStatus;
+      if (triggered)
+        return std::nullopt;
+    }
   };
   SimpleWaiterBatch batch;
   while (auto index =
@@ -7299,9 +7333,11 @@ talos_rt_status runScheduler(talos_rt_context *context,
     return TALOS_RT_INVALID_LIFECYCLE;
   if (std::optional<talos_rt_status> idle =
           idleCurrentSlotResult(context, options)) {
-    if (drained && *idle == TALOS_RT_OK)
-      *drained = RuntimeDrain::ActiveAndInactive;
-    return *idle;
+    if (!monitorHoldsSlot(context, options)) {
+      if (drained && *idle == TALOS_RT_OK)
+        *drained = RuntimeDrain::ActiveAndInactive;
+      return *idle;
+    }
   }
   // Keep this thread's managed lane entered from the run's first activation
   // to its end rather than entering it around every activation (two-tier B2
@@ -10878,6 +10914,7 @@ talos_rt_v1_monitor_control(talos_rt_context *context, uint32_t enabled) {
     {
       ContextMutexLock lock(context);
       context->monitorEnabled = enabled != 0;
+      talos_rt_update_slot_watches_unlocked(context);
       monitor = context->monitorLogicalProcessToken;
       // An argument of the $monitor that calls $monitoron is already being
       // displayed.
@@ -10901,8 +10938,6 @@ talos_rt_v1_monitor_control(talos_rt_context *context, uint32_t enabled) {
       }
       // IEEE 1800-2023 21.2.3: $monitoron displays at once, whether or not a
       // value changed. The process then waits for changes from here on.
-      context->monitorReported = false;
-      context->monitorReport.clear();
       wakeMonitorProcessUnlocked(context, monitor);
     }
     // A final procedure runs after a $finish (9.2.3), which must not end the
@@ -10916,8 +10951,14 @@ talos_rt_v1_monitor_control(talos_rt_context *context, uint32_t enabled) {
           request.store(earlier, std::memory_order_relaxed);
       }
     } finish{context->schedulerFinishRequested};
-    return instance ? runScheduledProcessNow(context, instance, true)
-                    : talos_rt_prime_design_task(context, monitor, true);
+    talos_rt_status status =
+        instance ? runScheduledProcessNow(context, instance, true)
+                 : talos_rt_prime_design_task(context, monitor, true);
+    // The immediate display (21.2.3) leaves the Postponed sample outstanding.
+    ContextMutexLock lock(context);
+    if (auto *waiter = talos_rt_monitor_waiter_unlocked(context, monitor))
+      waiter->sampledAt = UINT64_MAX;
+    return status;
   }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }
 }

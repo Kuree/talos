@@ -40,7 +40,7 @@ bool isWideAggregate(Type type) {
            sim::UnpackedUnionType>(type))
     return false;
   std::optional<unsigned> width = nativeStateWidth(type);
-  return width && *width > maximumScalarAggregateBits;
+  return width && *width > sim::maximumScalarAggregateBits;
 }
 
 void localizeWideAggregateConstants(ModuleOp module) {

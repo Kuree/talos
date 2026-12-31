@@ -22,6 +22,8 @@
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
 #include "talos/Dialect/Schedule/ScheduleOps.h"
+#include "talos/Dialect/Simulation/SimulationDesignOps.h"
+#include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/LLVM/FunctionRoles.h"
 
 #include "talos/Conversion/RuntimeToLLVM.h"
@@ -621,7 +623,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     Value nextEdges =
         entryAlloca(builder, location, i64, periodicClocks.size(), 8);
     Type controlType = LLVM::LLVMStructType::getLiteral(
-        context, {pointer, pointer, i64, pointer});
+        context, {pointer, pointer, i64, pointer, pointer});
     Value control = entryAlloca(builder, location, controlType, 1, 8);
     Value nodes =
         LLVM::AddressOfOp::create(builder, location, pointer, nodesName);
@@ -834,10 +836,20 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     // byte is set, every slot this loop owns ends in the runtime's hook; a
     // design without dump tasks never opens a file and carries no hook.
     Value postponedHooksAddress;
-    if (postponedHooks)
+    Value slotWatches;
+    if (postponedHooks) {
       postponedHooksAddress = LLVM::LoadOp::create(
           builder, location, pointer,
           fieldGEP(builder, location, control, controlType, 3), 0);
+      bool hasMonitor = false;
+      sim::forEachDesignOp(module, [&](sim::SimFuncOp function) {
+        hasMonitor |= sim::has<sim::metadata::PersistentMonitor>(function);
+      });
+      if (hasMonitor)
+        slotWatches = LLVM::LoadOp::create(
+            builder, location, pointer,
+            fieldGEP(builder, location, control, controlType, 4), 0);
+    }
     auto loadPostponedHooks = [&] {
       Value hooks = LLVM::LoadOp::create(builder, location, builder.getI8Type(),
                                          postponedHooksAddress, 1);
@@ -922,6 +934,77 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     auto postponedHooksActive = [&]() -> Value {
       return entryPostponedHooks ? entryPostponedHooks : loadPostponedHooks();
     };
+    // IEEE 1800-2023 4.4.2.9, 21.2.3: a $monitor displays at the end of a time
+    // slot in which one of its arguments changed value. When a waiting monitor
+    // is all that the byte stands for, compare the state that its arguments
+    // read, as talos_rt_monitor_due_unlocked does, and continue at `next` if
+    // nothing differs. Otherwise the insertion point is where the runtime ends
+    // the slot.
+    auto emitSlotWatches = [&](Block *next) {
+      Type watchesType =
+          LLVM::LLVMStructType::getLiteral(context, {i32, i32, pointer});
+      Type watchType =
+          LLVM::LLVMStructType::getLiteral(context, {pointer, i64, i64});
+      Block *compare = new Block, *test = new Block, *advance = new Block,
+            *due = new Block;
+      for (Block *block : {compare, test, advance, due})
+        run.getBody().push_back(block);
+      Value hooks = LLVM::LoadOp::create(builder, location, builder.getI8Type(),
+                                         postponedHooksAddress, 1);
+      Value onlyMonitor = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, hooks,
+          llvmConstant(builder, location, builder.getI8Type(),
+                       TALOS_RT_POSTPONED_HOOK_MONITOR));
+      Value pending = LLVM::LoadOp::create(
+          builder, location, i32,
+          fieldGEP(builder, location, slotWatches, watchesType, 0), 4);
+      Value none = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, pending,
+          llvmConstant(builder, location, i32, 0));
+      Value comparable =
+          arith::AndIOp::create(builder, location, onlyMonitor, none);
+      cf::CondBranchOp::create(builder, location, comparable, compare,
+                               ValueRange{}, due, ValueRange{});
+
+      builder.setInsertionPointToStart(compare);
+      Value count = LLVM::LoadOp::create(
+          builder, location, i32,
+          fieldGEP(builder, location, slotWatches, watchesType, 1), 4);
+      Value entries = LLVM::LoadOp::create(
+          builder, location, pointer,
+          fieldGEP(builder, location, slotWatches, watchesType, 2), 8);
+      Value end = LLVM::GEPOp::create(builder, location, pointer, watchType,
+                                      entries, ArrayRef<LLVM::GEPArg>{count});
+      Value cursor = test->addArgument(pointer, location);
+      cf::BranchOp::create(builder, location, test, ValueRange{entries});
+
+      builder.setInsertionPointToStart(test);
+      Value done = LLVM::ICmpOp::create(builder, location,
+                                        LLVM::ICmpPredicate::eq, cursor, end);
+      cf::CondBranchOp::create(builder, location, done, next, ValueRange{},
+                               advance, ValueRange{});
+
+      builder.setInsertionPointToStart(advance);
+      Value address = LLVM::LoadOp::create(
+          builder, location, pointer,
+          fieldGEP(builder, location, cursor, watchType, 0), 8);
+      Value mask = LLVM::LoadOp::create(
+          builder, location, i64,
+          fieldGEP(builder, location, cursor, watchType, 1), 8);
+      Value expected = LLVM::LoadOp::create(
+          builder, location, i64,
+          fieldGEP(builder, location, cursor, watchType, 2), 8);
+      Value word = LLVM::LoadOp::create(builder, location, i64, address, 1);
+      Value current = arith::AndIOp::create(builder, location, word, mask);
+      Value same = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::eq, current, expected);
+      Value following =
+          LLVM::GEPOp::create(builder, location, pointer, watchType, cursor,
+                              ArrayRef<LLVM::GEPArg>{1});
+      cf::CondBranchOp::create(builder, location, same, test,
+                               ValueRange{following}, due, ValueRange{});
+      builder.setInsertionPointToStart(due);
+    };
     // End the current slot, then continue at `next`. The shared loop keeps
     // its forwarding drivers current; the exclusive one restores them first.
     // `skip`, tested only once the byte is set, defers the slot's end.
@@ -939,6 +1022,8 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
                                  endSlot, ValueRange{});
         builder.setInsertionPointToStart(endSlot);
       }
+      if (slotWatches)
+        emitSlotWatches(next);
       if (!sharedPeriodic)
         reconstructAliasDrivers();
       Value status =

@@ -5179,6 +5179,14 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
   }
   case TALOS_RT_INTRINSIC_V1_MONITOR_CONTROL:
     return talos_rt_v1_monitor_control(context, signature.flags);
+  case TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLE: {
+    uint64_t word;
+    uint32_t ready =
+        talos_rt_v1_monitor_sample(context, signature.flags, &word);
+    if (sentinel(0, ready) != TALOS_RT_OK)
+      return TALOS_RT_INVALID_BYTECODE;
+    return sentinel(1, word);
+  }
   case TALOS_RT_INTRINSIC_V1_MONITOR_CURRENT:
     return sentinel(0, talos_rt_v1_monitor_current(context));
   case TALOS_RT_INTRINSIC_V1_IMPORT:

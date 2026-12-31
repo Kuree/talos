@@ -5574,6 +5574,21 @@ def SimMonitorCurrentOp : SimOp<"monitor.current", [
   let assemblyFormat = "prop-dict attr-dict";
 }
 
+def SimMonitorSampleOp : SimOp<"monitor.sample", [
+    MemoryEffects<[MemRead<SimSchedulerResource>]>
+  ]> {
+  let summary = "read the low value word compared for a monitor argument";
+  let description = [{
+    The index selects a primary of this monitor's observer wait. If the
+    Postponed comparison evaluated that argument in this time step, return
+    true and the low word of its value plane. Otherwise return false and zero.
+    The monitor then evaluates the argument itself (IEEE 1800-2023 21.2.3).
+  }];
+  let arguments = (ins I32Attr:$index);
+  let results = (outs I1:$ready, I64:$word);
+  let assemblyFormat = "$index attr-dict";
+}
+
 def SimDisableChildrenOp : SimOp<"children.disable", [
     MemoryEffects<[MemWrite<SimSchedulerResource>,
                    MemWrite<SimProcessResource>]>
@@ -5654,6 +5669,18 @@ def SimPackedUnflattenOp : SimOp<"packed.unflatten", [
   let assemblyFormat = "$input attr-dict `:` functional-type(operands, results)";
   let hasVerifier = 1;
   let hasCanonicalizer = 1;
+}
+
+def SimAggregateBitsOp : SimOp<"aggregate.bits", [Pure]> {
+  let summary = "view a dense aggregate in storage order for equality";
+  let description = [{
+    This view keeps the normalized storage planes of an integral aggregate,
+    including zero padding. Comparing them compares every member at once.
+  }];
+  let arguments = (ins AnyType:$input);
+  let results = (outs AnyType:$result);
+  let assemblyFormat = "$input attr-dict `:` functional-type(operands, results)";
+  let hasVerifier = 1;
 }
 
 def SimAggregateDefaultOp : SimOp<"aggregate.default", [Pure]> {
