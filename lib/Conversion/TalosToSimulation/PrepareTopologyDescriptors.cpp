@@ -1415,8 +1415,13 @@ void DesignDescriptorMaterializer::emitInterfaceAliasesAndPortRelations() {
       invalid = true;
       continue;
     }
-    if (source->second.kind == DescriptorInfo::Kind::Event)
-      continue; // It is the event of its actual, and has no value for EVCD.
+    // A port that is an event or an array of events has no value for EVCD, and
+    // the design database has no port object for it.
+    Type element = source->second.type;
+    while (auto array = dyn_cast<sim::UnpackedArrayType>(element))
+      element = array.getElementType();
+    if (isa<sim::EventType>(element))
+      continue;
     if (source->second.kind != DescriptorInfo::Kind::Storage &&
         source->second.kind != DescriptorInfo::Kind::Net) {
       emitError(getSemanticLocation(connection))
