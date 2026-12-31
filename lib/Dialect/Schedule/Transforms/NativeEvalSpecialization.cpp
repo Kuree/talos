@@ -484,9 +484,7 @@ LogicalResult materializeEvalTwoStateVariants(
             isa<sim::SimDriverDriveDelayedNetOp>(operation) ||
             (stateLayout.hasPassSwitch &&
              isa<sim::SimDriverDriveOp, sim::SimDriverDriveInertialOp,
-                 sim::SimDriverDriveInertialPathOp,
                  sim::SimDriverDriveInertialStrengthPairOp,
-                 sim::SimDriverDriveInertialPathStrengthPairOp,
                  sim::SimDriverDriveChangedOp>(operation));
       });
     if (hasRuntimeDriverResolution)
@@ -648,9 +646,7 @@ LogicalResult materializeEvalTwoStateVariants(
         // so this operation cannot enter a runtime-free eval closure.
         if (stateLayout.hasPassSwitch &&
             isa<sim::SimDriverDriveOp, sim::SimDriverDriveInertialOp,
-                sim::SimDriverDriveInertialPathOp,
                 sim::SimDriverDriveInertialStrengthPairOp,
-                sim::SimDriverDriveInertialPathStrengthPairOp,
                 sim::SimDriverDriveDelayedNetOp, sim::SimDriverDriveChangedOp>(
                 operation)) {
           runtimeFree = false;
@@ -809,41 +805,7 @@ LogicalResult materializeEvalTwoStateVariants(
                                     footprints, localRanges);
           return;
         }
-        if (auto drive =
-                dyn_cast<sim::SimDriverDriveInertialPathOp>(operation)) {
-          auto found = provenance.find(drive.getDriver());
-          if (found != provenance.end() && found->second.descriptor &&
-              domains->isInductivelyTwoState(found->second.resource,
-                                             *found->second.descriptor))
-            (void)selectRange(operation, drive.getDriver(), handles, footprints,
-                              inductiveRanges);
-          preserving &= knownStateDomains->isTwoStateWithInductiveRoots(
-                            drive.getValue()) &&
-                        selectRange(operation, drive.getDriver(), handles,
-                                    footprints, localRanges);
-          return;
-        }
         if (auto pair = dyn_cast<sim::SimDriverDriveInertialStrengthPairOp>(
-                operation)) {
-          auto inspect = [&](Value driver, Value value) {
-            auto found = provenance.find(driver);
-            if (found != provenance.end() && found->second.descriptor &&
-                domains->isInductivelyTwoState(found->second.resource,
-                                               *found->second.descriptor))
-              (void)selectRange(operation, driver, handles, footprints,
-                                inductiveRanges);
-            preserving &=
-                knownStateDomains->isTwoStateWithInductiveRoots(value) &&
-                selectRange(operation, driver, handles, footprints,
-                            localRanges);
-          };
-          inspect(pair.getLowDriver(), pair.getLowValue());
-          inspect(pair.getHighDriver(), pair.getHighValue());
-          preserving &= knownStateDomains->isTwoStateWithInductiveRoots(
-              pair.getTransitionValue());
-          return;
-        }
-        if (auto pair = dyn_cast<sim::SimDriverDriveInertialPathStrengthPairOp>(
                 operation)) {
           auto inspect = [&](Value driver, Value value) {
             auto found = provenance.find(driver);

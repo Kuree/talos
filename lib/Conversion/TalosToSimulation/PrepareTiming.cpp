@@ -159,8 +159,7 @@ struct AuthoredPulseSeed {
 static std::optional<ReplayedPathTiming>
 replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
                    std::optional<AuthoredPulseSeed> sourcePulse,
-                   uint64_t rejectPercent, uint64_t errorPercent,
-                   bool capPulse) {
+                   uint64_t rejectPercent, uint64_t errorPercent) {
   if (!plan || plan.empty() || !precision || rejectPercent > 100 ||
       errorPercent > 100)
     return std::nullopt;
@@ -269,7 +268,7 @@ replaySDFPulsePlan(ArrayAttr plan, uint64_t precision,
         if (!value)
           return;
         for (auto [limit, delay] : llvm::zip_equal(bank, delays))
-          limit = capPulse && delay ? std::min(value, delay) : value;
+          limit = delay ? std::min(value, delay) : value;
         annotated = 0xfff;
       };
       set(reject, (*fields)[0], annotatedReject);
@@ -736,7 +735,6 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         timing.getAs<IntegerAttr>("sdf_pulse_reject_millipercent");
     auto sdfErrorPercent =
         timing.getAs<IntegerAttr>("sdf_pulse_error_millipercent");
-    bool capPulse = path->hasAttr("timing_variable_pulse");
     std::optional<ReplayedPathTiming> sdfTiming;
     if (sdfPlan) {
       std::optional<AuthoredPulseSeed> sourcePulse;
@@ -744,7 +742,7 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
         sourcePulse =
             AuthoredPulseSeed{selectedPulse->reject, selectedPulse->error};
       sdfTiming = replaySDFPulsePlan(sdfPlan, pulsePrecision, sourcePulse,
-                                     rejectPercent, errorPercent, capPulse);
+                                     rejectPercent, errorPercent);
       if (!sdfTiming || sdfTiming->delays !=
                             timing::expandPathDelays(normalizedDelays.data(),
                                                      normalizedDelays.size())) {
@@ -848,11 +846,10 @@ void DesignPreparation::prepareNetTopologyAndTiming() {
           std::optional<AuthoredPulseSeed> seed;
           if (selectedPulse)
             seed = selectedPulse->atCorner(index);
-          auto result =
-              index == selected.getUInt()
-                  ? sdfTiming
-                  : replaySDFPulsePlan(plan, pulsePrecision, seed,
-                                       rejectPercent, errorPercent, capPulse);
+          auto result = index == selected.getUInt()
+                            ? sdfTiming
+                            : replaySDFPulsePlan(plan, pulsePrecision, seed,
+                                                 rejectPercent, errorPercent);
           auto expected = delaysAt(index);
           if (!result ||
               result->delays !=

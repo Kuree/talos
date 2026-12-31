@@ -1353,28 +1353,6 @@ struct InertialDriverPending {
   std::vector<uint8_t> secondUnknown{};
 };
 
-struct InertialPathPending {
-  uint64_t destination = UINT64_MAX;
-  uint64_t width = 0;
-  bool pulseControlled = false;
-  uint32_t nextGroup = 0;
-  uint32_t groupCount = 0;
-  std::vector<uint64_t> generation;
-  std::vector<uint8_t> targetValue;
-  std::vector<uint8_t> targetUnknown;
-  std::vector<uint8_t> valid;
-  std::vector<uint8_t> delayed;
-  std::vector<uint8_t> needsSchedule;
-  std::vector<uint64_t> candidateDelay;
-  std::vector<uint64_t> candidatePulseReject;
-  std::vector<uint64_t> candidatePulseError;
-  std::vector<uint8_t> candidatePulseFlags;
-  std::vector<uint8_t> candidateFromSymbol;
-  std::vector<uint64_t> scheduledDueTime;
-  std::vector<uint64_t> scheduledSequence;
-  std::vector<std::vector<uint64_t>> liveSequences;
-};
-
 // The last transition is a property of the source, independent of the
 // number and activation times of writers to the destination (30.5.3).
 struct PathSourceChange {
@@ -1404,7 +1382,6 @@ struct ProceduralSpecifyPathRule {
   std::array<uint64_t, 12> delays{};
   std::array<uint64_t, 12> pulseReject{};
   std::array<uint64_t, 12> pulseError{};
-  std::vector<uint64_t> sdfDelayCellHandles;
   unsigned condition() const {
     return (flags & TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK) >>
            TALOS_RT_PROCEDURAL_PATH_CONDITION_SHIFT;
@@ -1429,11 +1406,14 @@ struct ProceduralPathBit {
   struct Event {
     uint64_t due = 0, id = 0;
     uint8_t symbol = 0;
+    // A resolved net carries the complete strength range across a delay.
+    uint16_t strengths = 0;
   };
   Event first;
   std::unique_ptr<std::deque<Event>> more;
 
   bool empty() const { return !first.id; }
+  Event &last() { return more ? more->back() : first; }
   const Event &last() const { return more ? more->back() : first; }
   uint8_t target(uint8_t visible) const {
     return empty() ? visible : last().symbol;
@@ -1539,6 +1519,15 @@ struct ProceduralSpecifyPathDest {
   uint64_t width = 0;
   std::vector<ProceduralPathBit> transitions;
   std::vector<ProceduralSpecifyPathRule> rules;
+  // Present on a module output net. Different scopes can share one
+  // collapsed net while contributing separate module delays (30.6).
+  struct NetBit {
+    uint64_t root = UINT64_MAX;
+    uint16_t visible = 0;
+    uint16_t requested = 0;
+  };
+  std::vector<NetBit> net;
+  std::vector<uint64_t> drivers;
 };
 
 std::optional<PathTiming>
@@ -1546,7 +1535,28 @@ selectProceduralPath(talos_rt_context *context,
                      const ProceduralSpecifyPathDest &dest, uint64_t bit,
                      uint8_t from, uint8_t target);
 
+struct NetPathRoot {
+  // Each raw driver or nested output contributes once to a resolution.
+  struct Inputs {
+    std::vector<size_t> drivers;
+    std::vector<size_t> children;
+  };
+  struct Stage {
+    size_t dest;
+    uint64_t bit;
+    Inputs inputs;
+  };
+  std::vector<Stage> stages;
+  Inputs outside;
+};
+
 struct ProceduralSpecifyPathState {
+  // SDF references the root initializer's ordered registrations. Keep
+  // indices stable even as another declaration grows a destination.
+  std::vector<std::pair<size_t, size_t>> registrations;
+  std::unordered_map<uint64_t, size_t> netSites;
+  std::unordered_map<uint64_t, NetPathRoot> netRoots;
+  bool boundNets = false;
   struct SourceRef {
     size_t destIndex = 0;
     size_t ruleIndex = 0;
@@ -1566,33 +1576,6 @@ struct ProceduralSpecifyPathState {
     uint32_t index = destIndexByStaticID[staticID];
     return index == UINT32_MAX ? nullptr : &dests[index];
   }
-};
-
-struct InertialStrengthPathPending {
-  uint64_t lowDestination = UINT64_MAX;
-  uint64_t highDestination = UINT64_MAX;
-  uint64_t width = 0;
-  uint32_t nextGroup = 0;
-  uint32_t groupCount = 0;
-  bool pulseControlled = false;
-  std::vector<uint8_t> lowValue;
-  std::vector<uint8_t> lowUnknown;
-  std::vector<uint8_t> highValue;
-  std::vector<uint8_t> highUnknown;
-  std::vector<uint8_t> transitionValue;
-  std::vector<uint8_t> transitionUnknown;
-  std::vector<uint8_t> valid;
-  std::vector<uint8_t> needsSchedule;
-  std::vector<uint64_t> candidateDelay;
-  std::vector<uint64_t> candidatePulseReject;
-  std::vector<uint64_t> candidatePulseError;
-  std::vector<uint8_t> candidatePulseFlags;
-  std::vector<uint8_t> candidateFromSymbol;
-  std::vector<uint64_t> generation;
-  std::vector<uint64_t> scheduledDueTime;
-  std::vector<uint64_t> lowSequence;
-  std::vector<uint64_t> highSequence;
-  std::vector<std::vector<uint64_t>> liveSequences;
 };
 
 struct SwitchNetRecord;
@@ -1708,9 +1691,9 @@ struct PublicationBatch {
 // the original None fast path without a separate power-feature check.
 enum class NBACommitGuard : uint8_t {
   None,
-  InertialPath,
   ProceduralPath,
   ProceduralDelivery,
+  NetDelivery,
   PowerFirst,
   PowerSecond
 };
@@ -1756,13 +1739,10 @@ struct ScheduledNBA {
   std::vector<uint8_t> unknown;
   InertialDriverSite inertialSite{UINT64_MAX, 0, false};
   NBACommitGuard commitGuard = NBACommitGuard::None;
-  bool inertialPathStrengthPair = false;
-  bool inertialPathStrengthFinal = false;
-  uint64_t inertialPathBit = UINT64_MAX;
-  union {
-    uint64_t inertialPathGeneration = 0;
-    uint64_t livePathBits;
-  };
+  // A captured store can retain the offset of its static root. A net
+  // delivery uses the first affected bit and the count of live bits.
+  uint64_t pathStart = UINT64_MAX;
+  uint64_t livePathBits = 0;
   uint64_t inertialNetBit = UINT64_MAX;
   uint64_t inertialNetGroup = UINT64_MAX;
   bool inertialNetChargeDecay = false;
@@ -1791,6 +1771,12 @@ struct InertialKey {
   }
 };
 using InertialCalendar = std::map<InertialKey, ScheduledNBA>;
+
+void cancelPathEvent(talos_rt_context *context, ProceduralPathBit::Event event,
+                     uint64_t handle = UINT64_MAX, uint8_t next = 0);
+ScheduledNBA *allocatePathDelivery(talos_rt_context *context, uint64_t due);
+bool deliverNetPath(talos_rt_context *context, ScheduledNBA &event,
+                    bool &changed);
 
 template <typename Calendar>
 inline auto firstInRegion(Calendar &calendar, uint32_t region) {
@@ -4088,12 +4074,6 @@ struct talos_rt_context {
   std::unordered_map<InertialDriverSite, InertialDriverPending,
                      InertialDriverSiteHash>
       inertialDriverPending;
-  std::unordered_map<InertialDriverSite, InertialPathPending,
-                     InertialDriverSiteHash>
-      inertialPathPending;
-  std::unordered_map<InertialDriverSite, InertialStrengthPathPending,
-                     InertialDriverSiteHash>
-      inertialStrengthPathPending;
   std::unordered_map<uint64_t, InertialNetPending> inertialNetPending;
   // The strengths that each root with a delay passes on, if it lies on no loop
   // of switches.
@@ -6689,7 +6669,6 @@ bool talos_rt_notify_procedural_path_sources_unlocked(
 bool talos_rt_notify_procedural_path_source_edges_unlocked(
     talos_rt_context *context, uint64_t stableID, uint64_t bitWidth,
     uint32_t edges);
-void talos_rt_refresh_procedural_path_sdf_delays(talos_rt_context *context);
 bool talos_rt_notify_event_order_waiters_unlocked(talos_rt_context *context,
                                                   uint64_t stableID);
 bool talos_rt_notify_observer_signal_unlocked(talos_rt_context *context,

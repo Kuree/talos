@@ -1561,12 +1561,6 @@ void inventoryWrites(const ValueFactProgram &program, unsigned index,
       writes.back().copy = operation;
       return;
     }
-    if (auto pair = dyn_cast<sim::SimDriverDriveInertialPathStrengthPairOp>(
-            operation)) {
-      writes.push_back({pair.getLowDriver(), pair.getLowValue()});
-      writes.push_back({pair.getHighDriver(), pair.getHighValue()});
-      return;
-    }
     if (auto pair =
             dyn_cast<sim::SimDriverDriveInertialStrengthPairOp>(operation)) {
       writes.push_back({pair.getLowDriver(), pair.getLowValue()});
@@ -1599,10 +1593,6 @@ void inventoryWrites(const ValueFactProgram &program, unsigned index,
       destination = nba.getDestination();
       value = nba.getValue();
     } else if (auto store =
-                   dyn_cast<sim::SimRefStoreInertialPathOp>(operation)) {
-      destination = store.getReference();
-      value = store.getValue();
-    } else if (auto store =
                    dyn_cast<sim::SimRefStoreProceduralPathOp>(operation)) {
       destination = store.getReference();
       value = store.getValue();
@@ -1620,10 +1610,6 @@ void inventoryWrites(const ValueFactProgram &program, unsigned index,
       value = drive.getValue();
     } else if (auto drive =
                    dyn_cast<sim::SimDriverDriveInertialOp>(operation)) {
-      destination = drive.getDriver();
-      value = drive.getValue();
-    } else if (auto drive =
-                   dyn_cast<sim::SimDriverDriveInertialPathOp>(operation)) {
       destination = drive.getDriver();
       value = drive.getValue();
     } else if (auto drive =

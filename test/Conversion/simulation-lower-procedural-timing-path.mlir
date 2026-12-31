@@ -9,9 +9,6 @@ module attributes {
     simulation.scope.decl 0
     simulation.net.decl 0 in 0 : !simulation.logic<1> design
     simulation.storage.decl 0 in 0 : !simulation.logic<2> design
-    simulation.storage.decl 1 in 0 : i64 design
-    simulation.storage.decl 2 in 0 : i64 design
-    simulation.storage.decl 3 in 0 : i64 design
     simulation.code_unit.decl 16 in 0 root_initializer hierarchy "__talos_root"
     simulation.code_unit.decl 17 in 0 function hierarchy "top.store"
 
@@ -22,11 +19,7 @@ module attributes {
           !simulation.ref<!simulation.logic<2>>
       %src = simulation.context.net %ctx[0] :
           !simulation.net<!simulation.logic<1>>
-      %c0 = simulation.context.storage %ctx[1] : !simulation.ref<i64>
-      %c1 = simulation.context.storage %ctx[2] : !simulation.ref<i64>
-      %c2 = simulation.context.storage %ctx[3] : !simulation.ref<i64>
       simulation.timing_path.procedural.register %ctx, %dest inputs(%src)
-          sdf_cells(%c0, %c1, %c2 : !simulation.ref<i64>, !simulation.ref<i64>, !simulation.ref<i64>)
           site 0 <{
         condition_group = 0 : i32,
         condition_kind = 0 : i32,

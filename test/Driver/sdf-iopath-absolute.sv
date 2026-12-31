@@ -1,7 +1,8 @@
 // RUN: cd %S && talos -O3 --native-scheduler=generic %s -o %t.generic
 // RUN: %t.generic > %t.generic.out
 // RUN: FileCheck %s --check-prefix=OUTPUT < %t.generic.out
-// RUN: cd %S && not talos -O3 --native-scheduler=aot %s -o %t.aot-o3 2>&1 | FileCheck %s --check-prefix=AOT
+// RUN: cd %S && talos -O3 --native-scheduler=aot %s -o %t.aot-o3
+// RUN: %t.aot-o3 | diff -u %t.generic.out -
 // RUN: cd %S && talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | diff -u %t.generic.out -
 
@@ -47,6 +48,3 @@ module sdf_iopath_absolute;
 endmodule
 
 // OUTPUT: SDF PASSED
-// Strict AOT still refuses the design: its delayed continuous assignment is a
-// runtime-owned actor, which only the hybrid schedulers accept.
-// AOT: design is ineligible for native AOT scheduling: delayed continuous assignment is runtime-owned

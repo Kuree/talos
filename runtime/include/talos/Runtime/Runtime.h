@@ -1441,16 +1441,13 @@ enum {
   TALOS_RT_INTRINSIC_V1_PASS_SWITCH_CONTROL_DELAYED = UINT32_C(0x0001023e),
   TALOS_RT_INTRINSIC_V1_MOS_DRIVE_DELAYED = UINT32_C(0x0001023f),
   TALOS_RT_INTRINSIC_V1_LOGIC_CASE_DIFFERENCE_MASK = UINT32_C(0x00010240),
-  TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_DRIVER = UINT32_C(0x00010241),
   TALOS_RT_INTRINSIC_V1_TIME_SCAN_SCALE = UINT32_C(0x00010242),
   TALOS_RT_INTRINSIC_V1_STRING_SCAN_RAW = UINT32_C(0x00010243),
   TALOS_RT_INTRINSIC_V1_FILE_SCAN_RAW = UINT32_C(0x00010244),
-  TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STORAGE = UINT32_C(0x00010245),
   TALOS_RT_INTRINSIC_V1_STRING_SCAN_DYNAMIC = UINT32_C(0x00010246),
   TALOS_RT_INTRINSIC_V1_FILE_SCAN_DYNAMIC = UINT32_C(0x00010247),
   TALOS_RT_INTRINSIC_V1_SCAN_DYNAMIC_VALIDATE = UINT32_C(0x00010248),
   TALOS_RT_INTRINSIC_V1_CLOCK_OCCURRENCE_CONSUME = UINT32_C(0x00010249),
-  TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STRENGTH_PAIR = UINT32_C(0x0001024a),
   // Compiler-private replace/cancel service for one static Clause 31 timer.
   // Keeping this separate preserves the ordinary EVENT_TRIGGER bytecode hot
   // case and its flags ABI exactly.
@@ -5247,9 +5244,6 @@ talos_rt_status talos_rt_v1_scheduler_driver_nba(
 #define TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW UINT32_C(4)
 #define TALOS_RT_INERTIAL_DRIVER_REAL32 UINT32_C(8)
 #define TALOS_RT_INERTIAL_DRIVER_REAL64 UINT32_C(16)
-#define TALOS_RT_INERTIAL_PATH_ON_DETECT UINT32_C(32)
-#define TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED UINT32_C(64)
-#define TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS UINT32_C(128)
 // A converted destination of a continuous assignment. A null unknown
 // pointer denotes a two-state value. Driver leaves can also request deferred
 // resolution and raw publication using the inertial driver flags above.
@@ -5278,50 +5272,6 @@ talos_rt_status talos_rt_v1_scheduler_inertial_driver(
     uint64_t code_unit, uint32_t component, uint32_t flags, uint64_t rise_delay,
     uint64_t fall_delay, uint64_t turnoff_delay, const uint8_t *value,
     const uint8_t *unknown);
-// Schedule one statically unrolled module-path delay group. Group zero starts
-// a new per-bit generation batch; stale queue entries are rejected by keyed
-// generation at maturity instead of being erased from the global queue.
-talos_rt_status talos_rt_v1_scheduler_inertial_path_driver(
-    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
-    uint64_t plane_bit_count, uint64_t bit_offset, uint64_t bit_width,
-    uint64_t code_unit, uint32_t component, uint32_t group,
-    uint32_t group_count, uint32_t flags, uint64_t rise_delay,
-    uint64_t fall_delay, uint64_t turnoff_delay, const uint8_t *value,
-    const uint8_t *unknown, const uint8_t *active_mask,
-    const uint8_t *rise_mask, const uint8_t *fall_mask,
-    const uint8_t *turnoff_mask);
-talos_rt_status talos_rt_v1_scheduler_inertial_path_driver_pulse(
-    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
-    uint64_t plane_bit_count, uint64_t bit_offset, uint64_t bit_width,
-    uint64_t code_unit, uint32_t component, uint32_t group,
-    uint32_t group_count, uint32_t flags, uint64_t rise_delay,
-    uint64_t fall_delay, uint64_t turnoff_delay, uint64_t pulse_reject,
-    uint64_t pulse_error, const uint8_t *value, const uint8_t *unknown,
-    const uint8_t *active_mask, const uint8_t *rise_mask,
-    const uint8_t *fall_mask, const uint8_t *turnoff_mask,
-    const uint8_t *pulse_transition_masks);
-// Schedule one masked procedural-storage module-path delay group. Bits outside
-// `write_mask` are untouched. Unqualified blocking bits publish before the
-// call returns; nonblocking bits retain the NBA region at their due time.
-talos_rt_status talos_rt_v1_scheduler_inertial_path_storage(
-    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
-    uint64_t plane_bit_count, uint64_t bit_offset, uint64_t bit_width,
-    uint64_t site_id, uint32_t component, uint32_t group, uint32_t group_count,
-    uint32_t nonblocking, uint64_t rise_delay, uint64_t fall_delay,
-    uint64_t turnoff_delay, const uint8_t *value, const uint8_t *unknown,
-    const uint8_t *write_mask, const uint8_t *active_mask,
-    const uint8_t *rise_mask, const uint8_t *fall_mask,
-    const uint8_t *turnoff_mask);
-talos_rt_status talos_rt_v1_scheduler_inertial_path_storage_pulse(
-    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
-    uint64_t plane_bit_count, uint64_t bit_offset, uint64_t bit_width,
-    uint64_t site_id, uint32_t component, uint32_t group, uint32_t group_count,
-    uint32_t nonblocking, uint32_t pulse_flags, uint64_t rise_delay,
-    uint64_t fall_delay, uint64_t turnoff_delay, uint64_t pulse_reject,
-    uint64_t pulse_error, const uint8_t *value, const uint8_t *unknown,
-    const uint8_t *write_mask, const uint8_t *active_mask,
-    const uint8_t *rise_mask, const uint8_t *fall_mask,
-    const uint8_t *turnoff_mask, const uint8_t *pulse_transition_masks);
 enum {
   TALOS_RT_PROCEDURAL_PATH_FULL = UINT32_C(1) << 0,
   TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE = UINT32_C(1) << 1,
@@ -5331,12 +5281,9 @@ enum {
   TALOS_RT_PROCEDURAL_PATH_CONDITION_MASK = UINT32_C(3) << 4,
   TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT = UINT32_C(1) << 6,
   TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED = UINT32_C(1) << 7,
-  TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED = UINT32_C(1) << 8,
-  // The optional SDF array has one handle for each of the twelve path
-  // transitions. Without this flag the array holds three gate delays.
-  TALOS_RT_PROCEDURAL_PATH_SDF_TRANSITIONS = UINT32_C(1) << 9,
+  TALOS_RT_PATH_NET = UINT32_C(1) << 10,
 };
-// Register one procedural module-path rule on a destination variable so source
+// Register one module path on a variable or a net so source
 // transitions record their qualifying edge times and destination writes select
 // the active path delay at write time (IEEE 1800-2023 30.4.3, 30.5.3).
 talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
@@ -5349,7 +5296,7 @@ talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
     const uint64_t *input_lows, const uint64_t *input_widths,
     const uint64_t *input_lsbs, const uint64_t *delays_12,
     const uint64_t *pulse_reject_12, const uint64_t *pulse_error_12,
-    const uint64_t *sdf_delay_cell_handles);
+    uint32_t driver_count, const uint64_t *driver_handles);
 // Write packed bits to a procedural specify-path destination variable, choosing
 // the active module path at write time and scheduling an inertial/pulse update.
 talos_rt_status talos_rt_v1_scheduler_procedural_path_store(
@@ -5368,32 +5315,6 @@ talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
     const uint8_t *low_value, const uint8_t *low_unknown,
     const uint8_t *high_value, const uint8_t *high_unknown,
     const uint8_t *transition_value, const uint8_t *transition_unknown);
-// Schedule one statically unrolled module-path delay group for the two
-// complementary strength banks of a conditional primitive. The banks mature
-// atomically and resolve only after the high-bank event is committed.
-talos_rt_status talos_rt_v1_scheduler_inertial_path_strength_pair_pulse(
-    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
-    uint64_t plane_bit_count, uint64_t low_bit_offset, uint64_t high_bit_offset,
-    uint64_t bit_width, uint64_t code_unit, uint32_t component, uint32_t group,
-    uint32_t group_count, uint32_t pulse_flags, uint64_t rise_delay,
-    uint64_t fall_delay, uint64_t turnoff_delay, uint64_t pulse_reject,
-    uint64_t pulse_error, const uint8_t *low_value, const uint8_t *low_unknown,
-    const uint8_t *high_value, const uint8_t *high_unknown,
-    const uint8_t *transition_value, const uint8_t *transition_unknown,
-    const uint8_t *active_mask, const uint8_t *rise_mask,
-    const uint8_t *fall_mask, const uint8_t *turnoff_mask,
-    const uint8_t *pulse_transition_masks);
-talos_rt_status talos_rt_v1_scheduler_inertial_path_strength_pair(
-    talos_rt_context *context, uint8_t *value_plane, uint8_t *unknown_plane,
-    uint64_t plane_bit_count, uint64_t low_bit_offset, uint64_t high_bit_offset,
-    uint64_t bit_width, uint64_t code_unit, uint32_t component, uint32_t group,
-    uint32_t group_count, uint64_t rise_delay, uint64_t fall_delay,
-    uint64_t turnoff_delay, const uint8_t *low_value,
-    const uint8_t *low_unknown, const uint8_t *high_value,
-    const uint8_t *high_unknown, const uint8_t *transition_value,
-    const uint8_t *transition_unknown, const uint8_t *active_mask,
-    const uint8_t *rise_mask, const uint8_t *fall_mask,
-    const uint8_t *turnoff_mask);
 // Resolve a canonical driver-state range after an immediate native store.
 // Net declarations with propagation delays schedule their post-resolution
 // visible transitions; other nets publish immediately.

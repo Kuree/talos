@@ -679,31 +679,6 @@ bool validIntrinsic(const Image &image, const Function &function,
            bits(input(6), 64) && bits(input(7), 64) && bits(input(8), 64) &&
            bits(input(9), 64);
   }
-  case TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STRENGTH_PAIR: {
-    auto low = input(0);
-    if (signature.flags != 0 ||
-        (site.inputCount != 16 && site.inputCount != 20) ||
-        site.outputCount != 0 || !numeric(low) || !handle(input(1)) ||
-        !bits(input(2), low->width) || !handle(input(3)) ||
-        !bits(input(4), low->width))
-      return false;
-    for (unsigned index = 5; index != 9; ++index) {
-      auto mask = input(index);
-      if (!mask || mask->kind != TALOS_RT_DBREG_BITS ||
-          mask->width != low->width)
-        return false;
-    }
-    unsigned scalarEnd = site.inputCount == 16 ? 16 : 19;
-    for (unsigned index = 9; index != scalarEnd; ++index)
-      if (!bits(input(index), 64))
-        return false;
-    if (site.inputCount == 16)
-      return true;
-    auto pulseTransitions = input(19);
-    return low->width <= UINT32_MAX / 12 && pulseTransitions &&
-           pulseTransitions->kind == TALOS_RT_DBREG_BITS &&
-           pulseTransitions->width == low->width * 12;
-  }
   case TALOS_RT_INTRINSIC_V1_LOGIC_CASE_DIFFERENCE_MASK: {
     auto lhs = input(0);
     auto rhs = input(1);
@@ -712,50 +687,6 @@ bool validIntrinsic(const Image &image, const Function &function,
            site.outputCount == 1 && numeric(lhs) && numeric(rhs) &&
            compatible(*lhs, *rhs) && result &&
            result->kind == TALOS_RT_DBREG_BITS && result->width == lhs->width;
-  }
-  case TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_DRIVER: {
-    auto value = input(0);
-    if (signature.flags != 0 ||
-        (site.inputCount != 14 && site.inputCount != 17) ||
-        site.outputCount != 0 || !numeric(value) || !handle(input(1)))
-      return false;
-    for (unsigned index = 2; index != 6; ++index) {
-      auto mask = input(index);
-      if (!mask || mask->kind != TALOS_RT_DBREG_BITS ||
-          mask->width != value->width)
-        return false;
-    }
-    unsigned scalarEnd = site.inputCount == 14 ? 14 : 16;
-    for (unsigned index = 6; index != scalarEnd; ++index)
-      if (!bits(input(index), 64))
-        return false;
-    if (site.inputCount == 14)
-      return true;
-    auto transitions = input(16);
-    return transitions && transitions->kind == TALOS_RT_DBREG_BITS &&
-           transitions->width == value->width * 12;
-  }
-  case TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STORAGE: {
-    auto value = input(0);
-    if (signature.flags != 0 ||
-        (site.inputCount != 15 && site.inputCount != 19) ||
-        site.outputCount != 0 || !numeric(value) || !handle(input(1)))
-      return false;
-    for (unsigned index = 2; index != 7; ++index) {
-      auto mask = input(index);
-      if (!mask || mask->kind != TALOS_RT_DBREG_BITS ||
-          mask->width != value->width)
-        return false;
-    }
-    unsigned scalarEnd = site.inputCount == 15 ? 15 : 18;
-    for (unsigned index = 7; index != scalarEnd; ++index)
-      if (!bits(input(index), 64))
-        return false;
-    if (site.inputCount == 15)
-      return true;
-    auto transitions = input(18);
-    return transitions && transitions->kind == TALOS_RT_DBREG_BITS &&
-           transitions->width == value->width * 12;
   }
   case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER: {
     if (signature.flags != 0 || site.inputCount < 50 || site.outputCount != 0 ||

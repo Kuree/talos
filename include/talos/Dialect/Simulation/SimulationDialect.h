@@ -615,9 +615,6 @@ using TimingDelayedStorageIds =
     TalosSimulationDialect::TimingDelayedStorageIdsAttrHelper;
 using TimingDelayedTerminalIndices =
     TalosSimulationDialect::TimingDelayedTerminalIndicesAttrHelper;
-using TimingPathMonitorRules =
-    TalosSimulationDialect::TimingPathMonitorRulesAttrHelper;
-using TimingPathRules = TalosSimulationDialect::TimingPathRulesAttrHelper;
 using TimingTimerHelper = TalosSimulationDialect::TimingTimerHelperAttrHelper;
 using TimingTimerStorage = TalosSimulationDialect::TimingTimerStorageAttrHelper;
 using UdpMetadata = TalosSimulationDialect::UdpMetadataAttrHelper;
@@ -813,8 +810,6 @@ using VpiStatementScope = TalosSimulationDialect::VpiStatementScopeAttrHelper;
 using VpiCallSite = TalosSimulationDialect::VpiCallSiteAttrHelper;
 using VpiResolutionNet = TalosSimulationDialect::VpiResolutionNetAttrHelper;
 using VpiDelayCells = TalosSimulationDialect::VpiDelayCellsAttrHelper;
-using SdfDelayCells = TalosSimulationDialect::SdfDelayCellsAttrHelper;
-using SdfDelayCell = TalosSimulationDialect::SdfDelayCellAttrHelper;
 using VpiDelaySite = TalosSimulationDialect::VpiDelaySiteAttrHelper;
 using VpiDelaySiteDrivers =
     TalosSimulationDialect::VpiDelaySiteDriversAttrHelper;

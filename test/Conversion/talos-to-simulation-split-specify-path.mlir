@@ -108,13 +108,9 @@ module {
   }
 }
 
-// The one four-bit parallel path is clipped into two two-bit driver-local
-// plans. Its upper owner reads source[3:2], while its lower owner reads [1:0].
-// CHECK-COUNT-2: simulation.storage.decl
-// CHECK-LABEL: simulation.func private @unit_0
-// CHECK: selection = <inputLows = [2]{{.*}}outputRootWidth = 2, driverNode = 11>{{.*}}selection = <inputLows = [0]{{.*}}outputRootWidth = 2, driverNode = 15>
-// CHECK-COUNT-2: simulation.logic.case_difference_mask
-// CHECK: simulation.driver.read
-// CHECK-COUNT-12: simulation.driver.drive_inertial_path
-// CHECK: simulation.driver.read
-// CHECK-COUNT-12: simulation.driver.drive_inertial_path
+// The two drivers share one four-bit parallel registration (30.4.5).
+// CHECK: simulation.timing_path.procedural.register
+// CHECK-SAME: drivers({{%[a-zA-Z0-9_]+}}, {{%[a-zA-Z0-9_]+}} :
+// CHECK-SAME: input_widths = array<i64: 4>
+// CHECK-SAME: output_width = 4
+// CHECK-COUNT-2: simulation.driver.drive_delayed_net

@@ -17,6 +17,8 @@
 
 // Today: module paths, their terminals and authored delays are reachable.
 // Delay operands share the specparam declared in the owning instance.
+// The seven registers are the five inputs in top, r and notifier. Path
+// snapshots and edge flags no longer contribute registers or range bounds.
 // Timing checks still contribute synthetic vpiAlways processes
 // (IEEE 1800-2023 37.39-37.40).
 
@@ -57,7 +59,7 @@ endmodule
 // CHECK-NEXT: vpiAlways objects=6 properties=6/6 relations=4/5 answers=56
 // CHECK-NEXT: vpiAssignment objects=2 properties=7/8 relations=3/8 answers=20
 // CHECK-NEXT: vpiBegin objects=1 properties=5/7 relations=3/21 answers=8
-// CHECK-NEXT: vpiConstant objects=58 properties=8/10 relations=3/5 answers=448
+// CHECK-NEXT: vpiConstant objects=50 properties=8/10 relations=3/5 answers=392
 // CHECK-NEXT: vpiContAssign objects=3 properties=8/8 relations=4/6 answers=36
 // CHECK-NEXT: vpiDelayControl objects=2 properties=5/6 relations=3/5 answers=16
 // CHECK-NEXT: vpiEventControl objects=1 properties=5/6 relations=3/5 answers=8
@@ -71,7 +73,7 @@ endmodule
 // CHECK-NEXT: vpiOperation objects=3 properties=7/11 relations=4/7 answers=27
 // CHECK-NEXT: vpiPathTerm objects=7 properties=7/7 relations=2/3 answers=63
 // CHECK-NEXT: vpiPort objects=8 properties=14/14 relations=5/7 answers=152
-// CHECK-NEXT: vpiReg objects=11 properties=21/24 relations=10/24 answers=310
+// CHECK-NEXT: vpiReg objects=7 properties=21/24 relations=10/24 answers=206
 // CHECK-NEXT: vpiSpecParam objects=1 properties=13/13 relations=1/6 answers=14
 // CHECK-NEXT: vpiSysTaskCall objects=1 properties=8/9 relations=1/6 answers=9
 // CHECK-NEXT: vpiTchk objects=4 properties=6/6 relations=6/7 answers=43

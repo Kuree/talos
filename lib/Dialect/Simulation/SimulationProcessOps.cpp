@@ -2920,54 +2920,15 @@ LogicalResult SimMosDriveDelayedOp::verify() {
 
 // The bank storage may be integer, but delay selection always observes the
 // logical gate transition, including turn-off.
-template <typename Op> static LogicalResult verifyStrengthPair(Op op) {
-  Type type = op.getLowDriver().getType().getElementType();
-  if (type != op.getHighDriver().getType().getElementType() ||
-      type != op.getLowValue().getType() || type != op.getHighValue().getType())
-    return op.emitOpError("requires matching driver and bank value types");
-  auto transition = dyn_cast<LogicType>(op.getTransitionValue().getType());
+LogicalResult SimDriverDriveInertialStrengthPairOp::verify() {
+  Type type = getLowDriver().getType().getElementType();
+  if (type != getHighDriver().getType().getElementType() ||
+      type != getLowValue().getType() || type != getHighValue().getType())
+    return emitOpError("requires matching driver and bank value types");
+  auto transition = dyn_cast<LogicType>(getTransitionValue().getType());
   if (!isa<IntegerType, LogicType>(type) || !transition ||
       getPackedWidth(type) != transition.getWidth())
-    return op.emitOpError("requires a four-state transition of the bank width");
-  return success();
-}
-
-LogicalResult SimDriverDriveInertialStrengthPairOp::verify() {
-  return verifyStrengthPair(*this);
-}
-
-LogicalResult SimDriverDriveInertialPathStrengthPairOp::verify() {
-  if (failed(verifyStrengthPair(*this)))
-    return failure();
-  auto width = getPackedWidth(getLowValue().getType());
-  auto sameWidth = [&](Value mask) {
-    auto type = dyn_cast<IntegerType>(mask.getType());
-    return type && type.getWidth() == *width;
-  };
-  if (!sameWidth(getActiveMask()) || !sameWidth(getRiseMask()) ||
-      !sameWidth(getFallMask()) || !sameWidth(getTurnoffMask()))
-    return emitOpError("all masks must match the paired driver width");
-  if (Value pulseTransitions = getPulseTransitionMasks()) {
-    auto pulseType = dyn_cast<IntegerType>(pulseTransitions.getType());
-    if (*width > std::numeric_limits<unsigned>::max() / 12 || !pulseType ||
-        pulseType.getWidth() != *width * 12)
-      return emitOpError(
-          "packed pulse transition masks must have twelve times the paired "
-          "driver width");
-  }
-  bool defaultReject = getPulseReject() == UINT64_MAX;
-  bool defaultError = getPulseError() == UINT64_MAX;
-  if (!getPulseTransitionMasks() &&
-      (!defaultReject || !defaultError || getPulseOnDetect() ||
-       getPulseShowCancelled()))
-    return emitOpError(
-        "explicit pulse policy requires packed pulse transition masks");
-  if (defaultReject != defaultError ||
-      (!defaultReject && getPulseError() < getPulseReject()))
-    return emitOpError("pulse limits must be defaulted or nonnegative with "
-                       "error not less than reject");
-  if (getGroupCount() == 0 || getGroup() >= getGroupCount())
-    return emitOpError("group index must be within a nonempty batch");
+    return emitOpError("requires a four-state transition of the bank width");
   return success();
 }
 

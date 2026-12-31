@@ -208,12 +208,6 @@ static bool acceptsStatePlane(LLVM::CallOp call, unsigned index) {
   case E::SchedulerContinuousUpdate:
   case E::SchedulerInertialDriver:
   case E::SchedulerInertialDriverStrengthPair:
-  case E::SchedulerInertialPathDriver:
-  case E::SchedulerInertialPathDriverPulse:
-  case E::SchedulerInertialPathStorage:
-  case E::SchedulerInertialPathStoragePulse:
-  case E::SchedulerInertialPathStrengthPair:
-  case E::SchedulerInertialPathStrengthPairPulse:
   case E::SchedulerNbaScalar:
   case E::SchedulerPackedSliceNba:
   case E::SchedulerDriverPackedSliceNba:

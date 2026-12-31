@@ -62,24 +62,18 @@ module {
       simulation.return
     }
 
-    // Only bit 1 follows the module path. Bit 0 publishes immediately
-    // or goes through an NBA commit (30.4, 30.5, 10.4.1, 10.4.2).
     // CHECK-LABEL: simulation.func @paths(
     // CHECK-SAME: effect_summary = [#schedule.effect<effect = read, resource = storage, target = descriptor, descriptor = 2, {{[^>]*}}width = 2, dynamic = false, deferred = false
     // CHECK-SAME: effect = read, resource = storage, target = descriptor, descriptor = 3, {{[^>]*}}width = 2, dynamic = false, deferred = false
-    // CHECK-SAME: effect = write, resource = storage, target = descriptor, descriptor = 2, formal = 0, low = 0, width = 1, dynamic = false, deferred = false
-    // CHECK-SAME: effect = write, resource = storage, target = descriptor, descriptor = 2, formal = 0, low = 1, width = 1, dynamic = false, deferred = true
-    // CHECK-SAME: effect = write, resource = storage, target = descriptor, descriptor = 3, formal = 0, low = 1, width = 1, dynamic = false, deferred = true
-    // CHECK-SAME: effect = nba, resource = storage, target = descriptor, descriptor = 3, formal = 0, low = 0, width = 1, dynamic = false, deferred = false
+    // CHECK-SAME: effect = write, resource = storage, target = descriptor, descriptor = 2, {{[^>]*}}deferred = false
+    // CHECK-SAME: effect = write, resource = storage, target = descriptor, descriptor = 3, {{[^>]*}}deferred = true
+    // CHECK-SAME: effect = nba, resource = storage, target = descriptor, descriptor = 3,
     simulation.func @paths(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 3 : i64, entry_kind = 1 : i32}> {
       %x = simulation.context.storage %ctx[2] : !out
       %y = simulation.context.storage %ctx[3] : !out
       %v = simulation.logic.constant 3 : i2, 0 : i2 : !pair
-      %both = arith.constant 3 : i2
-      %high = arith.constant 2 : i2
-      %d = simulation.time.constant 2
-      simulation.ref.store_inertial_path %v to %x write %both active %high masks[%high, %high, %high] after[%d, %d, %d] site 1 : 0 group 0 of 1 nonblocking = false : !out, !pair, i2
-      simulation.ref.store_inertial_path %v to %y write %both active %high masks[%high, %high, %high] after[%d, %d, %d] site 2 : 0 group 0 of 1 nonblocking = true : !out, !pair, i2
+      simulation.ref.store_procedural_path %v to %x site 1 nonblocking = false : !out, !pair
+      simulation.ref.store_procedural_path %v to %y site 2 nonblocking = true : !out, !pair
       simulation.return
     }
   }

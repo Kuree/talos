@@ -101,12 +101,10 @@ bool hasReferenceEffects(sim::SimFuncOp function,
             sim::SimDriverReadOp, sim::SimRefAllocOp, sim::SimRefStoreOp,
             sim::SimRefReleaseOwnerOp, sim::SimDriverDriveOp,
             sim::SimDriverDriveChangedOp, sim::SimDriverDriveDelayedNetOp,
-            sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
+            sim::SimDriverDriveInertialOp,
             sim::SimDriverDriveInertialStrengthPairOp,
-            sim::SimDriverDriveInertialPathStrengthPairOp,
-            sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp,
-            sim::SimContinuousUpdateOp, sim::SimGCSafepointOp,
-            sim::SimTerminationRequestedOp>(op))
+            sim::SimRefStoreProceduralPathOp, sim::SimContinuousUpdateOp,
+            sim::SimGCSafepointOp, sim::SimTerminationRequestedOp>(op))
       return;
     pure = false;
   });
@@ -226,23 +224,13 @@ bool isSAIFReference(sim::SimFuncOp function,
       }
     } else if (auto delayed = dyn_cast<sim::SimDriverDriveInertialOp>(op))
       drive(delayed.getDriver(), delayed.getValue());
-    else if (auto delayed = dyn_cast<sim::SimDriverDriveInertialPathOp>(op))
-      drive(delayed.getDriver(), delayed.getValue());
     else if (auto delayed = dyn_cast<sim::SimDriverDriveDelayedNetOp>(op))
       drive(delayed.getDriver(), delayed.getValue());
     else if (auto pair =
                  dyn_cast<sim::SimDriverDriveInertialStrengthPairOp>(op)) {
       drive(pair.getLowDriver(), pair.getLowValue());
       drive(pair.getHighDriver(), pair.getHighValue());
-    } else if (auto pair =
-                   dyn_cast<sim::SimDriverDriveInertialPathStrengthPairOp>(
-                       op)) {
-      drive(pair.getLowDriver(), pair.getLowValue());
-      drive(pair.getHighDriver(), pair.getHighValue());
-    } else if (auto delayed = dyn_cast<sim::SimRefStoreInertialPathOp>(op))
-      sim::SimRefStoreOp::create(builder, op->getLoc(), delayed.getValue(),
-                                 delayed.getReference());
-    else if (auto delayed = dyn_cast<sim::SimRefStoreProceduralPathOp>(op))
+    } else if (auto delayed = dyn_cast<sim::SimRefStoreProceduralPathOp>(op))
       sim::SimRefStoreOp::create(builder, op->getLoc(), delayed.getValue(),
                                  delayed.getReference());
     else

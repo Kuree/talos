@@ -9,7 +9,7 @@
 // record before its invalid field, so committing during parsing fails here.
 // WARN-NOT: warning:
 // WARN: {{.*}}missing.sdf: warning: could not open SDF annotation input
-// WARN-NEXT: {{.*}}malformed.sdf:3:39: warning: invalid runtime SDF delay value
+// WARN-NEXT: {{.*}}malformed.sdf:3:39: warning: invalid SDF delay value
 // WARN-NEXT: {{.*}}syntax.sdf:1:1: warning: unterminated SDF list
 // WARN-NOT: warning:
 // OUT-NOT: after-

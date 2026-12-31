@@ -97,67 +97,7 @@ void DesignPreparation::freezeFinalCaptures() {
     });
   });
 
-  // Resolve the condition-node identities only after capture analysis has
-  // frozen each outlined evaluator ABI. Copy that immutable ABI into the
-  // driver rule so per-unit lowering needs no semantic-tree lookup.
-  // Records the outlined evaluator of an `if` path condition.
-  auto freezeTimingCondition = [&](PreparedUnit &unit,
-                                   sim::TimingPathConditionAttr condition)
-      -> FailureOr<sim::TimingPathConditionAttr> {
-    if (!condition || !condition.getNode())
-      return condition;
-    auto found = timingConditions.find(*condition.getNode());
-    auto evaluator = found == timingConditions.end()
-                         ? FlatSymbolRefAttr{}
-                         : sim::get<sim::metadata::Observer>(found->second);
-    auto captures =
-        found == timingConditions.end()
-            ? ArrayAttr{}
-            : sim::get<sim::metadata::ObserverCaptures>(found->second);
-    if (!evaluator || !captures) {
-      emitError(getSemanticLocation(unit.source))
-          << "timing path condition has no frozen evaluator ABI";
-      return failure();
-    }
-    return sim::TimingPathConditionAttr::get(
-        context, condition.getKind(), condition.getGroup(), condition.getNode(),
-        evaluator, captures);
-  };
-  for (PreparedUnit &unit : units) {
-    SmallVector<Attribute> frozen;
-    if (auto rules =
-            unit.source->getAttrOfType<ArrayAttr>("talos.timing_path_rules")) {
-      for (auto rule : rules.getAsRange<sim::TimingPathRuleAttr>()) {
-        FailureOr<sim::TimingPathConditionAttr> condition =
-            freezeTimingCondition(unit, rule.getCondition());
-        if (failed(condition)) {
-          invalid = true;
-          break;
-        }
-        frozen.push_back(rule.withCondition(*condition));
-      }
-      if (!invalid)
-        unit.source->setAttr("talos.timing_path_rules",
-                             builder.getArrayAttr(frozen));
-    }
-    frozen.clear();
-    if (auto rules = unit.source->getAttrOfType<ArrayAttr>(
-            timingPathMonitorRulesAttrName)) {
-      for (auto rule : rules.getAsRange<sim::TimingPathMonitorAttr>()) {
-        FailureOr<sim::TimingPathConditionAttr> condition =
-            freezeTimingCondition(unit, rule.getCondition());
-        if (failed(condition)) {
-          invalid = true;
-          break;
-        }
-        frozen.push_back(rule.withCondition(*condition));
-      }
-      if (!invalid)
-        unit.source->setAttr(timingPathMonitorRulesAttrName,
-                             builder.getArrayAttr(frozen));
-    }
-  }
-  for (PreparedProceduralTimingPath &rule : preparedProceduralTimingPaths) {
+  for (PreparedTimingPath &rule : preparedTimingPaths) {
     if (!rule.conditionNode)
       continue;
     auto found = timingConditions.find(*rule.conditionNode);
@@ -166,7 +106,7 @@ void DesignPreparation::freezeFinalCaptures() {
                          : sim::get<sim::metadata::Observer>(found->second);
     if (!evaluator) {
       emitError(getSemanticLocation(rule.declaration))
-          << "timing path condition has no frozen evaluator ABI";
+          << "cannot evaluate the specify path condition";
       invalid = true;
       continue;
     }

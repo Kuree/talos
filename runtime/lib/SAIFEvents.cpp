@@ -331,7 +331,14 @@ void recordRejectedAt(talos_rt_context *context, uint64_t absolute, bool from,
   observationsAt(context, absolute, points);
   auto *cache = talos::designbytecode::getNetAliasCache(
       context->designBytecodeImage, context);
-  if (cache)
+  if (cache && leading.commitGuard == NBACommitGuard::NetDelivery) {
+    // A resolved path already names a net bit. Count every observation
+    // of its collapsed aliases once (23.3.3.7).
+    auto root = cache->rootByBit.find(absolute);
+    if (root != cache->rootByBit.end())
+      for (uint64_t member : cache->members.at(root->second))
+        observationsAt(context, member, points);
+  } else if (cache)
     for (const auto &driver : cache->drivers) {
       if (absolute < driver.valueOffset ||
           absolute - driver.valueOffset >= driver.width)

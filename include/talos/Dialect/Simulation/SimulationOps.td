@@ -6239,109 +6239,23 @@ def SimDriverDriveInertialOp : SimOp<"driver.drive_inertial", [
   }];
 }
 
-def SimDriverDriveInertialPathOp : SimOp<"driver.drive_inertial_path", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>, MemRead<SimNetResource>,
-                   MemWrite<SimNetResource>]>,
-    SimDriverElementMatches<"driver", "value">,
-    AllTypesMatch<["active_mask", "rise_mask", "fall_mask", "turnoff_mask"]>
-  ]> {
-  let summary = "schedule one packed module-path inertial delay group";
-  let description = [{
-    `active_mask` selects bits governed by a path on this activation. The
-    transition masks assign each active bit to this static delay group for
-    rise, fall, and turnoff independently. Groups with the same site execute
-    consecutively; group zero starts a keyed generation batch, avoiding any
-    scheduler-queue cancellation scan.
-  }];
-  let arguments = (ins SimDriverType:$driver, AnyType:$value,
-                       AnySignlessInteger:$active_mask,
-                       AnySignlessInteger:$rise_mask,
-                       AnySignlessInteger:$fall_mask,
-                       AnySignlessInteger:$turnoff_mask,
-                       Optional<AnySignlessInteger>:$pulse_transition_masks,
-                       SimTimeType:$rise_delay, SimTimeType:$fall_delay,
-                       SimTimeType:$turnoff_delay,
-                       I64Attr:$code_unit_id,
-                       I32Attr:$component, I32Attr:$group,
-                       I32Attr:$group_count,
-                       DefaultValuedAttr<BoolAttr, "false">:$defer_resolution,
-                       DefaultValuedAttr<I64Attr, "-1">:$pulse_reject,
-                       DefaultValuedAttr<I64Attr, "-1">:$pulse_error,
-                       DefaultValuedAttr<BoolAttr, "false">:$pulse_on_detect,
-                       DefaultValuedAttr<BoolAttr, "false">:$pulse_show_cancelled);
-  let assemblyFormat = [{
-    $driver `=` $value `active` $active_mask `masks` `[` $rise_mask `,`
-    $fall_mask `,` $turnoff_mask `]` `after` `[` $rise_delay `,`
-    $fall_delay `,` $turnoff_delay `]` `site` $code_unit_id `:` $component
-    `group` $group `of` $group_count
-    (`pulse_transitions` $pulse_transition_masks^ `:` type($pulse_transition_masks))?
-    prop-dict attr-dict `:` qualified(type($driver)) `,`
-    type($value) `,` type($active_mask)
-  }];
-  let hasVerifier = 1;
-}
-
-def SimRefStoreInertialPathOp : SimOp<"ref.store_inertial_path", [
-    MemoryEffects<[MemWrite<SimSchedulerResource>, MemRead<SimStorageResource>,
-                   MemWrite<SimStorageResource>]>,
-    SimRefElementMatches<"reference", "value">,
-    AllTypesMatch<["write_mask", "active_mask", "rise_mask", "fall_mask",
-                   "turnoff_mask"]>
-  ]> {
-  let summary = "schedule one packed procedural module-path write group";
-  let description = [{
-    `write_mask` identifies the bits written by this procedural assignment.
-    `active_mask` selects the written bits governed by a qualified module path;
-    uncovered bits retain ordinary blocking or NBA region semantics. Groups
-    with one shared site arbitrate and cancel through the same keyed per-bit
-    runtime state used by continuous module-path drivers.
-  }];
-  let arguments = (ins SimRefType:$reference, AnyType:$value,
-                       AnySignlessInteger:$write_mask,
-                       AnySignlessInteger:$active_mask,
-                       AnySignlessInteger:$rise_mask,
-                       AnySignlessInteger:$fall_mask,
-                       AnySignlessInteger:$turnoff_mask,
-                       Optional<AnySignlessInteger>:$pulse_transition_masks,
-                       SimTimeType:$rise_delay, SimTimeType:$fall_delay,
-                       SimTimeType:$turnoff_delay,
-                       I64Attr:$site_id,
-                       I32Attr:$component, I32Attr:$group,
-                       I32Attr:$group_count, BoolAttr:$nonblocking,
-                       DefaultValuedAttr<I64Attr, "-1">:$pulse_reject,
-                       DefaultValuedAttr<I64Attr, "-1">:$pulse_error,
-                       DefaultValuedAttr<BoolAttr, "false">:$pulse_on_detect,
-                       DefaultValuedAttr<BoolAttr, "false">:$pulse_show_cancelled);
-  let assemblyFormat = [{
-    $value `to` $reference `write` $write_mask `active` $active_mask
-    `masks` `[` $rise_mask `,` $fall_mask `,` $turnoff_mask `]`
-    `after` `[` $rise_delay `,` $fall_delay `,` $turnoff_delay `]`
-    `site` $site_id `:` $component `group` $group `of` $group_count
-    `nonblocking` `=` $nonblocking
-    (`pulse_transitions` $pulse_transition_masks^ `:` type($pulse_transition_masks))?
-    prop-dict attr-dict `:` qualified(type($reference))
-    `,` type($value) `,` type($write_mask)
-  }];
-  let hasVerifier = 1;
-}
-
 def SimProceduralPathRegisterOp : SimOp<"timing_path.procedural.register", [
     AttrSizedOperandSegments,
     DeclareOpInterfaceMethods<SymbolUserOpInterface>,
     MemoryEffects<[MemWrite<SimSchedulerResource>]>
   ]> {
-  let summary = "register one procedural specify-path rule on a destination variable";
+  let summary = "register a module path to a variable or a net";
   let description = [{
-    Registers one module-path rule targeting a procedural destination variable.
-    Source transitions synchronously record their qualifying edge time (and
-    sampled condition truth) in the runtime; writes to the destination select
-    among active paths at write time (IEEE 1800-2023 30.4.3, 30.5.3).
+    Record input changes and edge conditions at their source. Choose a delay
+    at the output update (30.5.3). For a net, the first rule for a site names
+    the drivers inside the module, including both banks of a strength pair.
+    Register nested sites from the inside out (30.6).
   }];
   let arguments = (ins SimContextType:$execution_context,
-                       SimRefType:$destination,
+                       AnyTypeOf<[SimRefType, SimNetType]>:$destination,
                        Optional<SimObserverType>:$condition,
                        Variadic<AnyTypeOf<[SimNetType, SimRefType]>>:$inputs,
-                       Variadic<SimRefType>:$sdf_delay_cells,
+                       Variadic<SimDriverType>:$drivers,
                        I64Attr:$site_id,
                        I64Attr:$output_low,
                        I64Attr:$output_width,
@@ -6362,7 +6276,7 @@ def SimProceduralPathRegisterOp : SimOp<"timing_path.procedural.register", [
   let assemblyFormat = [{
     $execution_context `,` $destination (`cond` $condition^ `:` qualified(type($condition)))?
     `inputs` `(` $inputs `)`
-    (`sdf_cells` `(` $sdf_delay_cells^ `:` qualified(type($sdf_delay_cells)) `)`)?
+    (`drivers` `(` $drivers^ `:` qualified(type($drivers)) `)`)?
     `site` $site_id
     prop-dict attr-dict `:` qualified(type($destination))
     (`,` qualified(type($inputs))^)?
@@ -6419,50 +6333,6 @@ def SimDriverDriveInertialStrengthPairOp : SimOp<
     qualified(type($low_driver)) `,` type($low_value) `,`
     qualified(type($high_driver)) `,` type($high_value) `,`
     type($transition_value)
-  }];
-  let hasVerifier = 1;
-}
-
-def SimDriverDriveInertialPathStrengthPairOp : SimOp<
-    "driver.drive_inertial_path_strength_pair", [
-      MemoryEffects<[MemWrite<SimSchedulerResource>,
-                     MemRead<SimNetResource>, MemWrite<SimNetResource>]>,
-      AllTypesMatch<["active_mask", "rise_mask", "fall_mask",
-                     "turnoff_mask"]>
-    ]> {
-  let summary = "schedule one masked module-path strength-pair delay group";
-  let description = [{
-    Schedules the complementary polarity banks of a conditional primitive as
-    one atomic masked module-path update. All groups for a site execute
-    consecutively; group zero starts one per-bit arbitration batch.
-  }];
-  let arguments = (ins SimDriverType:$low_driver, AnyType:$low_value,
-                       SimDriverType:$high_driver, AnyType:$high_value,
-                       AnyType:$transition_value,
-                       AnySignlessInteger:$active_mask,
-                       AnySignlessInteger:$rise_mask,
-                       AnySignlessInteger:$fall_mask,
-                       AnySignlessInteger:$turnoff_mask,
-                       Optional<AnySignlessInteger>:$pulse_transition_masks,
-                       SimTimeType:$rise_delay, SimTimeType:$fall_delay,
-                       SimTimeType:$turnoff_delay, I64Attr:$code_unit_id,
-                       I32Attr:$component, I32Attr:$group,
-                       I32Attr:$group_count,
-                       DefaultValuedAttr<I64Attr, "-1">:$pulse_reject,
-                       DefaultValuedAttr<I64Attr, "-1">:$pulse_error,
-                       DefaultValuedAttr<BoolAttr, "false">:$pulse_on_detect,
-                       DefaultValuedAttr<BoolAttr, "false">:$pulse_show_cancelled);
-  let assemblyFormat = [{
-    $low_driver `=` $low_value `,` $high_driver `=` $high_value
-    `transition` $transition_value `active` $active_mask `masks` `[`
-    $rise_mask `,` $fall_mask `,` $turnoff_mask `]` `after` `[`
-    $rise_delay `,` $fall_delay `,` $turnoff_delay `]` `site`
-    $code_unit_id `:` $component `group` $group `of` $group_count
-    (`pulse_transitions` $pulse_transition_masks^ `:` type($pulse_transition_masks))?
-    prop-dict attr-dict
-    `:` qualified(type($low_driver)) `,` type($low_value) `,`
-    qualified(type($high_driver)) `,` type($high_value) `,`
-    type($transition_value) `,` type($active_mask)
   }];
   let hasVerifier = 1;
 }

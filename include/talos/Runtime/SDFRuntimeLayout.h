@@ -3,7 +3,6 @@
 #ifndef TALOS_RUNTIME_SDFRUNTIMELAYOUT_H
 #define TALOS_RUNTIME_SDFRUNTIMELAYOUT_H
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -16,7 +15,7 @@ namespace talos::sdf {
 // text for instance path (relative to the call's root), cell type and ports.
 // All integers are little endian. A table starts with the header fields.
 struct RuntimeAnnotationTable {
-  static constexpr uint64_t version = 4;
+  static constexpr uint64_t version = 5;
   static constexpr uint64_t maxTargets = 1 << 20;
   static constexpr uint64_t maxApplicationWork = 1 << 22;
   static constexpr uint64_t maxInputBytes = 64 * 1024 * 1024;
@@ -33,13 +32,12 @@ struct RuntimeAnnotationTable {
   struct Path {
     static constexpr size_t transitionCount = 12;
     uint64_t precisionFs;
-    uint64_t cellCount;
-    std::array<uint64_t, transitionCount> cells;
+    uint64_t registration;
     std::string_view instance;
     std::string_view cellType;
     std::string_view input;
     std::string_view output;
-    // Variable path records also carry the authored condition and the
+    // Path records carry the expanded guard and the
     // invocation percentages used for omitted pulse limits (32.7).
     std::string_view guard;
     uint64_t rejectPercent = 100, errorPercent = 100;

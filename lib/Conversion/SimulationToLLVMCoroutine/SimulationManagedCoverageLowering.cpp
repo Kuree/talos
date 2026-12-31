@@ -1173,8 +1173,12 @@ public:
         entryAlloca(rewriter, location, i64, inputCount, alignof(uint64_t));
     Value inputWidths =
         entryAlloca(rewriter, location, i64, inputCount, alignof(uint64_t));
-    Value inputLsbs =
-        entryAlloca(rewriter, location, i64, inputCount, alignof(uint64_t));
+    // The LSB of an ascending or descending selection normally shares
+    // its physical offset with the low end of the range (30.4.3).
+    Value inputLsbs = op.getInputLsbs() == op.getInputLows()
+                          ? inputLows
+                          : entryAlloca(rewriter, location, i64, inputCount,
+                                        alignof(uint64_t));
     for (size_t i = 0; i != inputCount; ++i) {
       if (adaptor.getInputs()[i].size() != 1)
         return failure();
@@ -1194,12 +1198,13 @@ public:
                        static_cast<uint64_t>(op.getInputWidths()[i])),
           byteGEP(rewriter, location, inputWidths, i * sizeof(uint64_t)),
           alignof(uint64_t));
-      LLVM::StoreOp::create(
-          rewriter, location,
-          llvmConstant(rewriter, location, i64,
-                       static_cast<uint64_t>(op.getInputLsbs()[i])),
-          byteGEP(rewriter, location, inputLsbs, i * sizeof(uint64_t)),
-          alignof(uint64_t));
+      if (inputLsbs != inputLows)
+        LLVM::StoreOp::create(
+            rewriter, location,
+            llvmConstant(rewriter, location, i64,
+                         static_cast<uint64_t>(op.getInputLsbs()[i])),
+            byteGEP(rewriter, location, inputLsbs, i * sizeof(uint64_t)),
+            alignof(uint64_t));
     }
 
     // Registration only reads these tables. The default pulse limits
@@ -1221,12 +1226,10 @@ public:
                      : op.getPulseError() == op.getDelays()
                          ? delaysArr
                          : delayTable(op.getPulseError());
-    bool pulseControlled = rejectArr != delaysArr || errorArr != delaysArr;
 
     uint32_t flags =
-        (op.getSdfDelayCells().size() == 12
-             ? TALOS_RT_PROCEDURAL_PATH_SDF_TRANSITIONS
-             : 0) |
+        (isa<sim::NetType>(op.getDestination().getType()) ? TALOS_RT_PATH_NET
+                                                          : 0) |
         (op.getFull() ? TALOS_RT_PROCEDURAL_PATH_FULL : 0) |
         (op.getEdgeSensitive() ? TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE : 0) |
         ((static_cast<uint32_t>(op.getEdgeIdentifier()) & 3u)
@@ -1236,21 +1239,18 @@ public:
         (op.getPulseOnDetect() ? TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT : 0) |
         (op.getPulseShowCancelled()
              ? TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED
-             : 0) |
-        (pulseControlled ? TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED : 0);
+             : 0);
 
-    Value sdfCellsArr = null;
-    if (!op.getSdfDelayCells().empty()) {
-      size_t count = adaptor.getSdfDelayCells().size();
-      sdfCellsArr =
-          entryAlloca(rewriter, location, i64, count, alignof(uint64_t));
-      for (size_t i = 0; i != count; ++i) {
-        if (adaptor.getSdfDelayCells()[i].size() != 1)
+    Value drivers = null;
+    if (!op.getDrivers().empty()) {
+      drivers = entryAlloca(rewriter, location, i64, op.getDrivers().size(),
+                            alignof(uint64_t));
+      for (auto [i, driver] : llvm::enumerate(adaptor.getDrivers())) {
+        if (driver.size() != 1)
           return failure();
-        LLVM::StoreOp::create(
-            rewriter, location, adaptor.getSdfDelayCells()[i].front(),
-            byteGEP(rewriter, location, sdfCellsArr, i * sizeof(uint64_t)),
-            alignof(uint64_t));
+        Value slot = byteGEP(rewriter, location, drivers, i * sizeof(uint64_t));
+        LLVM::StoreOp::create(rewriter, location, driver.front(), slot,
+                              alignof(uint64_t));
       }
     }
 
@@ -1281,8 +1281,15 @@ public:
                 llvmConstant(rewriter, location, i32, 1),
                 llvmConstant(rewriter, location, i32,
                              static_cast<uint32_t>(inputCount)),
-                inputHandles, inputLows, inputWidths, inputLsbs, delaysArr,
-                rejectArr, errorArr, sdfCellsArr})
+                inputHandles,
+                inputLows,
+                inputWidths,
+                inputLsbs,
+                delaysArr,
+                rejectArr,
+                errorArr,
+                llvmConstant(rewriter, location, i32, op.getDrivers().size()),
+                drivers})
             .getResult();
     LLVM::CallOp::create(
         rewriter, location, TypeRange{},

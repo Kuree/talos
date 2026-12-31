@@ -51,4 +51,5 @@ module specify_partial_path;
 endmodule
 
 // CHECK: PASSED
-// SIM-COUNT-2: simulation.driver.drive_inertial_path
+// SIM-COUNT-2: simulation.timing_path.procedural.register
+// SIM: simulation.driver.drive_delayed_net

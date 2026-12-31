@@ -793,11 +793,6 @@ static bool matchTerminals(const slang::ast::TimingPathSymbol &path,
   auto outputs = path.getOutputs();
   if (outputs.empty())
     return false;
-  auto *symbol = outputs.front()->getSymbolReference();
-  update.variablePath = symbol && symbol->kind != slang::ast::SymbolKind::Net;
-  if (!update.variablePath && (output || input) &&
-      (outputs.size() != 1 || (input && path.getInputs().size() != 1)))
-    return false;
   return match(path.getInputs(), input, update.inputs) &&
          match(outputs, output, update.outputs);
 }

@@ -20,10 +20,7 @@ module attributes {
     simulation.code_unit.decl 11 in 0 function hierarchy "driver_lowering.drive_delayed_trireg"
     simulation.code_unit.decl 12 in 0 function hierarchy "driver_lowering.drive_inertial_strength_pair"
     simulation.code_unit.decl 13 in 0 function hierarchy "driver_lowering.drive_inertial_real"
-    simulation.code_unit.decl 14 in 0 function hierarchy "driver_lowering.drive_inertial_path"
     simulation.code_unit.decl 15 in 0 function hierarchy "driver_lowering.case_difference"
-    simulation.code_unit.decl 16 in 0 function hierarchy "driver_lowering.drive_inertial_path_strength_pair"
-    simulation.code_unit.decl 17 in 0 function hierarchy "driver_lowering.drive_inertial_path_strength_pair_pulse"
     simulation.net.decl 0 in 0 : !simulation.logic<2> design
     simulation.driver.decl 0 in 0 drives 0 :
         !simulation.logic<2> design
@@ -175,29 +172,6 @@ module attributes {
       simulation.return
     }
 
-    simulation.func @drive_inertial_path(
-        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        <{entry_kind = 8 : i32, code_unit_id = 14 : i64}> {
-      %driver = simulation.context.driver %ctx[0] :
-          !simulation.driver<!simulation.logic<2>>
-      %value = simulation.logic.constant 1 : i2, 0 : i2 :
-          !simulation.logic<2>
-      %active = arith.constant 3 : i2
-      %rise_mask = arith.constant 1 : i2
-      %fall_mask = arith.constant 2 : i2
-      %turnoff_mask = arith.constant 3 : i2
-      %rise = simulation.time.constant 7
-      %fall = simulation.time.constant 11
-      %turnoff = simulation.time.constant 13
-      simulation.driver.drive_inertial_path %driver = %value
-          active %active masks [%rise_mask, %fall_mask, %turnoff_mask]
-          after [%rise, %fall, %turnoff] site 14 : 2 group 0 of 1
-          <{defer_resolution = true}> :
-          !simulation.driver<!simulation.logic<2>>,
-          !simulation.logic<2>, i2
-      simulation.return
-    }
-
     simulation.func @case_difference(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %lhs: !simulation.logic<2> {simulation.capture_kind = 2 : i32},
@@ -229,70 +203,6 @@ module attributes {
           !simulation.logic<1>,
           !simulation.driver<!simulation.logic<1>>,
           !simulation.logic<1>, !simulation.logic<1>
-      simulation.return
-    }
-
-    // IEEE 1800-2017 28.12.2 and 30.5.1 require the complementary L/H banks
-    // to mature atomically after per-path transition-delay arbitration.
-    simulation.func @drive_inertial_path_strength_pair(
-        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        <{entry_kind = 8 : i32, code_unit_id = 16 : i64}> {
-      %low = simulation.context.driver %ctx[2] :
-          !simulation.driver<!simulation.logic<1>>
-      %high = simulation.context.driver %ctx[3] :
-          !simulation.driver<!simulation.logic<1>>
-      %z = simulation.logic.constant true, true : !simulation.logic<1>
-      %one = simulation.logic.constant true, false : !simulation.logic<1>
-      %active = arith.constant true
-      %rise_mask = arith.constant true
-      %fall_mask = arith.constant false
-      %turnoff_mask = arith.constant false
-      %rise = simulation.time.constant 7
-      %fall = simulation.time.constant 11
-      %turnoff = simulation.time.constant 13
-      simulation.driver.drive_inertial_path_strength_pair
-          %low = %z, %high = %one transition %one active %active
-          masks [%rise_mask, %fall_mask, %turnoff_mask]
-          after [%rise, %fall, %turnoff] site 16 : 0 group 0 of 1 :
-          !simulation.driver<!simulation.logic<1>>,
-          !simulation.logic<1>,
-          !simulation.driver<!simulation.logic<1>>,
-          !simulation.logic<1>, !simulation.logic<1>, i1
-      simulation.return
-    }
-
-    // IEEE 1800-2017 30.7 and 30.7.4.1 require PATHPULSE rejection and
-    // error limits to compose with the same atomic strength-pair update.
-    simulation.func @drive_inertial_path_strength_pair_pulse(
-        %ctx: !simulation.context {simulation.capture_kind = 0 : i32})
-        <{entry_kind = 8 : i32, code_unit_id = 17 : i64}> {
-      %low = simulation.context.driver %ctx[2] :
-          !simulation.driver<!simulation.logic<1>>
-      %high = simulation.context.driver %ctx[3] :
-          !simulation.driver<!simulation.logic<1>>
-      %z = simulation.logic.constant true, true : !simulation.logic<1>
-      %one = simulation.logic.constant true, false : !simulation.logic<1>
-      %active = arith.constant true
-      %rise_mask = arith.constant true
-      %fall_mask = arith.constant false
-      %turnoff_mask = arith.constant false
-      %pulse_masks = arith.constant 4095 : i12
-      %rise = simulation.time.constant 7
-      %fall = simulation.time.constant 11
-      %turnoff = simulation.time.constant 13
-      simulation.driver.drive_inertial_path_strength_pair
-          %low = %z, %high = %one transition %one active %active
-          masks [%rise_mask, %fall_mask, %turnoff_mask]
-          after [%rise, %fall, %turnoff] site 17 : 0 group 0 of 1
-          pulse_transitions %pulse_masks : i12 <{
-            pulse_error = 5 : i64,
-            pulse_on_detect = true,
-            pulse_reject = 3 : i64,
-            pulse_show_cancelled = true
-          }> : !simulation.driver<!simulation.logic<1>>,
-          !simulation.logic<1>,
-          !simulation.driver<!simulation.logic<1>>,
-          !simulation.logic<1>, !simulation.logic<1>, i1
       simulation.return
     }
 
@@ -429,11 +339,6 @@ module attributes {
 // CHECK: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK-NOT: simulation.driver.drive_inertial
 
-// CHECK-LABEL: llvm.func @drive_inertial_path
-// CHECK: llvm.call @talos_rt_v1_scheduler_inertial_path_driver
-// CHECK: llvm.call @talos_rt_v1_scheduler_fail
-// CHECK-NOT: simulation.driver.drive_inertial_path
-
 // CHECK-LABEL: llvm.func @case_difference
 // CHECK: llvm.xor
 // CHECK: llvm.xor
@@ -447,18 +352,6 @@ module attributes {
 // CHECK: llvm.call @talos_rt_v1_scheduler_inertial_driver_strength_pair
 // CHECK: llvm.call @talos_rt_v1_scheduler_fail
 // CHECK-NOT: simulation.driver.drive_inertial_strength_pair
-
-// CHECK-LABEL: llvm.func @drive_inertial_path_strength_pair
-// CHECK: llvm.call @talos_rt_v1_scheduler_inertial_path_strength_pair
-// CHECK: llvm.call @talos_rt_v1_scheduler_fail
-// CHECK-NOT: simulation.driver.drive_inertial_path_strength_pair
-
-// The pulse-free operation above retains the compact ABI. Only a path with
-// pulse metadata pays for the extended scheduler call and packed 12-class mask.
-// CHECK-LABEL: llvm.func @drive_inertial_path_strength_pair_pulse
-// CHECK: llvm.call @talos_rt_v1_scheduler_inertial_path_strength_pair_pulse
-// CHECK: llvm.call @talos_rt_v1_scheduler_fail
-// CHECK-NOT: simulation.driver.drive_inertial_path_strength_pair
 
 // The driver contribution is stored immediately, then resolution schedules
 // the delayed visible-net update through the runtime.
@@ -523,13 +416,7 @@ module attributes {
 
 // BYTECODE: intrinsic {{[0-9]+}}: id=0x00010236 inputs=8 outputs=0 flags=0
 // BYTECODE: intrinsic {{[0-9]+}}: id=0x00010237 inputs=10 outputs=0 flags=0
-// BYTECODE: intrinsic {{[0-9]+}}: id=0x00010241 inputs=14 outputs=0 flags=0
 // BYTECODE: intrinsic {{[0-9]+}}: id=0x00010240 inputs=2 outputs=1 flags=0
-// BYTECODE: intrinsic {{[0-9]+}}: id=0x0001024a inputs=16 outputs=0 flags=0
-// BYTECODE: intrinsic {{[0-9]+}}: id=0x0001024a inputs=20 outputs=0 flags=0
 // BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010236 inputs={{\[[0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+\]}} outputs=[]
 // BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010237 inputs={{\[[0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+, [0-9]+\]}} outputs=[]
-// BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010241 inputs={{\[[0-9, ]+\]}} outputs=[]
 // BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x00010240 inputs={{\[[0-9]+, [0-9]+\]}} outputs={{\[[0-9]+\]}}
-// BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x0001024a inputs={{\[[0-9, ]+\]}} outputs=[]
-// BYTECODE: site {{[0-9]+}}: signature={{[0-9]+}} id=0x0001024a inputs={{\[[0-9, ]+\]}} outputs=[]

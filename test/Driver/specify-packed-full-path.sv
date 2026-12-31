@@ -76,4 +76,5 @@ module specify_packed_full_path;
 endmodule
 
 // CHECK: PASSED
-// SIM-COUNT-2: simulation.driver.drive_inertial
+// SIM-COUNT-3: simulation.timing_path.procedural.register
+// SIM: simulation.driver.drive_delayed_net

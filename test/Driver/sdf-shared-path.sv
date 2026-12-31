@@ -1,6 +1,6 @@
 // RUN: cd %S && talos -emit-slang %s -o %t.mlir 2>%t.err
 // RUN: FileCheck %s --check-prefix=IR < %t.mlir
-// RUN: FileCheck %s --check-prefix=WARN < %t.err
+// RUN: FileCheck %s --allow-empty --check-prefix=WARN < %t.err
 
 `timescale 1ns / 1ns
 
@@ -17,6 +17,7 @@ module sdf_shared_path;
 endmodule
 
 // IEEE 1800-2017 32.4.1: a one-port IOPATH must not alter b's shared path.
-// IR: timing_delay_fs = array<i64: 9000000>
-// IR-NOT: timing_delay_fs = array<i64: 2000000>
-// WARN: warning: SDF IOPATH did not match a specify path
+// IR: timing_port_pairs = [
+// IR-SAME: timing_delay_fs = array<i64: 2000000>
+// IR-SAME: timing_delay_fs = array<i64: 9000000>
+// WARN-NOT: warning:

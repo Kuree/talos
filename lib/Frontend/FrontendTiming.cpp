@@ -161,13 +161,11 @@ applySDFPathDelays(ArrayRef<std::optional<int64_t>> source,
         continue;
       int64_t value = *prior, increment = *update;
       uint64_t decrease = increment < 0 ? uint64_t(0) - uint64_t(increment) : 0;
-      if (annotation.variablePath && increment < 0 &&
-          uint64_t(value) < decrease) {
+      if (increment < 0 && uint64_t(value) < decrease) {
         prior = 0; // 30.5.1
         continue;
       }
-      if ((increment > 0 && value > INT64_MAX - increment) ||
-          (increment < 0 && (value < 0 || uint64_t(value) < decrease))) {
+      if (increment > 0 && value > INT64_MAX - increment) {
         if (overflow)
           *overflow = &annotation;
         return std::nullopt;
@@ -1422,14 +1420,11 @@ void SlangASTImporter::addTimingPathAttributes(
   if (inputs.size() == 1)
     attrs.set("timing_input_path", inputPaths.front());
   SmallVector<Attribute> outputTerminals;
-  bool variables = true;
   for (auto *expr : outputs) {
     auto terminal = directStaticTerminal(expr);
     if (!terminal)
       return;
     outputTerminals.push_back(describe(*terminal, expr));
-    variables &=
-        expr->getSymbolReference()->kind != slang::ast::SymbolKind::Net;
   }
   if (inputs.empty() || outputs.empty())
     return;
@@ -1437,8 +1432,14 @@ void SlangASTImporter::addTimingPathAttributes(
   attrs.set("timing_output_path", builder.getStringAttr(output->path));
   attrs.set("timing_output_width", builder.getI64IntegerAttr(output->width));
   attrs.set("timing_output_terminal", outputTerminals.front());
-  if (auto *guard = node.getConditionExpr())
-    attrs.set("timing_guard", builder.getStringAttr(getSpelling(*guard)));
+  if (auto *guard = node.getConditionExpr()) {
+    // Use the expanded tokens. A macro definition's source range can
+    // name its formal parameters instead of the operands of COND (32.4.1).
+    auto *syntax = guard->unwrapImplicitConversions().syntax;
+    attrs.set("timing_guard", syntax
+                                  ? builder.getStringAttr(syntax->toString())
+                                  : builder.getStringAttr(getSpelling(*guard)));
+  }
   slang::TimeScale scale;
   if (const slang::ast::Scope *scope = node.getParentScope())
     scale = scope->getTimeScale().value_or(slang::TimeScale{});
@@ -1449,8 +1450,6 @@ void SlangASTImporter::addTimingPathAttributes(
                                                        authored.size());
   const auto *annotations = sdfAnnotations.getTimingPathAnnotations(node);
   const auto *pulses = sdfAnnotations.getPathPulseAnnotations(node);
-  if (variables && pulses)
-    attrs.set("timing_variable_pulse", builder.getUnitAttr());
   auto freeze = [&](NamedAttrList &attrs, unsigned in, unsigned out) {
     SmallVector<PathAnnotationEvent, 4> sdfEvents;
     auto collect = [&](const auto *updates, auto kind) {
@@ -1488,10 +1487,10 @@ void SlangASTImporter::addTimingPathAttributes(
       delays = std::move(*active);
     } else if (hasDelayUpdates) {
       if (overflow)
-        llvm::errs() << *overflow->filename << ':' << overflow->line << ':'
-                     << overflow->column
-                     << ": error: SDF INCREMENT produces a negative "
-                        "or overflowing path delay\n";
+        llvm::errs()
+            << *overflow->filename << ':' << overflow->line << ':'
+            << overflow->column
+            << ": error: SDF INCREMENT makes the path delay too large\n";
       else
         emitError(sourceLocation(node.location))
             << "static SDF sparse or incremental delay fields require "
@@ -1629,7 +1628,7 @@ void SlangASTImporter::addTimingPathAttributes(
     // is selected. All three legal simple-path polarities can therefore use
     // the same frozen driver-delay representation.
     bool supportedCandidate =
-        shapeSupported && (outputs.size() == 1 || variables) && staticDelays &&
+        shapeSupported && staticDelays &&
         (!edgeSource || !node.isStateDependent || node.getConditionExpr()) &&
         (edgeSource || (node.edgePolarity == TimingPath::Polarity::Unknown &&
                         node.edgeIdentifier == slang::ast::EdgeKind::None)) &&
@@ -1642,8 +1641,7 @@ void SlangASTImporter::addTimingPathAttributes(
   freeze(attrs, 0, 0);
   // Retain the authored first pair for PATHPULSE$ (30.7.1). The executable
   // rules below have independent delay and pulse banks (30.4.6).
-  if (variables &&
-      (outputs.size() > 1 || (inputs.size() > 1 && (annotations || pulses)))) {
+  if (outputs.size() > 1 || (inputs.size() > 1 && (annotations || pulses))) {
     SmallVector<Attribute> pairs;
     for (unsigned j = 0; j < outputs.size(); ++j)
       for (unsigned i = 0; i < inputs.size(); ++i) {

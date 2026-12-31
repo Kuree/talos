@@ -1823,6 +1823,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
     if (function.getEntryKind() != sim::EntryKind::RootInitializer)
       continue;
     function.walk([&](sim::SimProceduralPathRegisterOp reg) {
+      if (isa<sim::NetType>(reg.getDestination().getType()))
+        return;
       if (auto root =
               reg.getDestination().getDefiningOp<sim::SimContextStorageOp>())
         pathOutputs.insert(root.getId());
@@ -2368,34 +2370,32 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
            (isa<sim::SimDriverDriveDelayedNetOp>(operation) ||
             (hasPassSwitch &&
              isa<sim::SimDriverDriveOp, sim::SimDriverDriveInertialOp,
-                 sim::SimDriverDriveInertialPathOp,
                  sim::SimDriverDriveInertialStrengthPairOp,
-                 sim::SimDriverDriveInertialPathStrengthPairOp,
                  sim::SimDriverDriveChangedOp>(operation)));
   };
   // Only these operations reach a check below.
-  SmallVector<Operation *> restricted = collectInWalkOrder<
-      Operation *>(module, [&](Operation *operation) {
-    return usesReal(operation) || sim::isSuspensionOp(operation) ||
-           resolvesNetInRuntime(operation) ||
-           isa<sim::SimProcessControlOp, sim::SimProgramExitOp,
-               sim::SimPowerCancelNBAOp, sim::SimEventSnapshotRegisterOp,
-               sim::SimEventSnapshotMaskOp, sim::SimEventSnapshotFlushOp,
-               sim::SimPowerNBAOp, sim::SimPowerNBAViewOp,
-               sim::SimProcessEventPendingOp, sim::SimSchedulerCohortOp,
-               sim::SimDPICallOp, sim::SimDynamicOverrideOp,
-               sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp,
-               sim::SimContinuousUpdateOp,
-               sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
-               sim::SimDriverDriveInertialStrengthPairOp,
-               sim::SimDriverDriveInertialPathStrengthPairOp,
-               sim::SimPassSwitchControlOp, sim::SimPassSwitchControlDelayedOp,
-               sim::SimMosDriveDelayedOp, sim::SimOverrideOp,
-               sim::SimReleaseOverrideOp, sim::SimManagedNBAEnqueueOp,
-               sim::SimManagedNBAEnqueueMaskedOp,
-               sim::SimReferencePathNBAEnqueueOp, sim::SimTaskCallOp,
-               sim::SimClassVirtualTaskCallOp, sim::SimNBAEnqueueOp>(operation);
-  });
+  SmallVector<Operation *> restricted =
+      collectInWalkOrder<Operation *>(module, [&](Operation *operation) {
+        return usesReal(operation) || sim::isSuspensionOp(operation) ||
+               resolvesNetInRuntime(operation) ||
+               isa<sim::SimProcessControlOp, sim::SimProgramExitOp,
+                   sim::SimPowerCancelNBAOp, sim::SimEventSnapshotRegisterOp,
+                   sim::SimEventSnapshotMaskOp, sim::SimEventSnapshotFlushOp,
+                   sim::SimPowerNBAOp, sim::SimPowerNBAViewOp,
+                   sim::SimProcessEventPendingOp, sim::SimSchedulerCohortOp,
+                   sim::SimDPICallOp, sim::SimDynamicOverrideOp,
+                   sim::SimRefStoreProceduralPathOp, sim::SimContinuousUpdateOp,
+                   sim::SimDriverDriveInertialOp,
+                   sim::SimDriverDriveInertialStrengthPairOp,
+                   sim::SimPassSwitchControlOp,
+                   sim::SimPassSwitchControlDelayedOp,
+                   sim::SimMosDriveDelayedOp, sim::SimOverrideOp,
+                   sim::SimReleaseOverrideOp, sim::SimManagedNBAEnqueueOp,
+                   sim::SimManagedNBAEnqueueMaskedOp,
+                   sim::SimReferencePathNBAEnqueueOp, sim::SimTaskCallOp,
+                   sim::SimClassVirtualTaskCallOp, sim::SimNBAEnqueueOp>(
+                   operation);
+      });
   DenseSet<Operation *> eventWatchers;
   auto noteEventWatcher = [&](Operation *wait, ValueRange watched) {
     bool event = false;
@@ -2502,8 +2502,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
       // alone would not protect a dynamically forced net (two-tier P1e).
       rejectPlan("dynamic override ownership requires generic ordering",
                  operation);
-    } else if (isa<sim::SimRefStoreInertialPathOp,
-                   sim::SimRefStoreProceduralPathOp>(operation)) {
+    } else if (isa<sim::SimRefStoreProceduralPathOp>(operation)) {
       hasRuntimePathPublication = true;
       // This operation may either publish storage immediately or insert a
       // keyed calendar transaction after per-bit path arbitration. The AOT
@@ -2516,9 +2515,7 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
                               "procedural path scheduling is runtime-owned");
       excludeBytecodeActor(operation);
     } else if (isa<sim::SimContinuousUpdateOp, sim::SimDriverDriveInertialOp,
-                   sim::SimDriverDriveInertialPathOp,
-                   sim::SimDriverDriveInertialStrengthPairOp,
-                   sim::SimDriverDriveInertialPathStrengthPairOp>(operation) &&
+                   sim::SimDriverDriveInertialStrengthPairOp>(operation) &&
                operation->getParentOfType<sim::SimFuncOp>().getEntryKind() ==
                    sim::EntryKind::Continuous) {
       // An explicit delayed continuous assignment evaluates once at time

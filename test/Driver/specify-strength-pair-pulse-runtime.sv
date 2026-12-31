@@ -71,8 +71,9 @@ module specify_strength_pair_pulse_runtime;
 endmodule
 
 // CHECK: PASSED
-// SIM: simulation.driver.drive_inertial_path_strength_pair
-// SIM-SAME: group 0 of 1 pulse_transitions
-// SIM: pulse_error = 4000 : i64
-// SIM: pulse_on_detect = true
-// SIM: pulse_reject = 2000 : i64
+// SIM: simulation.timing_path.procedural.register
+// SIM-SAME: drivers({{%[a-zA-Z0-9_]+}}, {{%[a-zA-Z0-9_]+}} :
+// SIM-SAME: pulse_error = array<i64: 4000,
+// SIM-SAME: pulse_on_detect = true
+// SIM-SAME: pulse_reject = array<i64: 2000,
+// SIM-COUNT-2: simulation.driver.drive_delayed_net

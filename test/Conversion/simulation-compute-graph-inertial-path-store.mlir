@@ -45,6 +45,16 @@ module attributes {
       %clk = simulation.context.storage %ctx[0] : !clkref
       %trig = simulation.context.storage %ctx[1] : !clkref
       %y = simulation.context.storage %ctx[2] : !bitref
+      simulation.timing_path.procedural.register %ctx, %y inputs(%trig) site 2 <{
+        condition_group = 0 : i32, condition_kind = 0 : i32,
+        delays = array<i64: 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2>,
+        edge_identifier = 0 : i32, edge_sensitive = false, full = true,
+        input_lows = array<i64: 0>, input_lsbs = array<i64: 0>,
+        input_widths = array<i64: 1>, output_low = 0 : i64,
+        output_root_width = 1 : i64, output_width = 1 : i64,
+        pulse_error = array<i64: 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2>,
+        pulse_reject = array<i64: 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2>
+      }> : !bitref, !clkref
       %b = simulation.context.storage %ctx[3] : !intref
       %seen = simulation.context.storage %ctx[4] : !intref
       %p0 = simulation.spawn @clock(%ctx, %clk) : !simulation.context, !clkref -> !simulation.process
@@ -91,7 +101,7 @@ module attributes {
     ^wait:
       simulation.suspend.edge posedge %trig to ^body : !clkref
     ^body:
-      simulation.ref.store_inertial_path %one to %y write %mask active %mask masks[%mask, %mask, %mask] after[%delay, %delay, %delay] site 2 : 0 group 0 of 1 nonblocking = false : !bitref, !bit, i1
+      simulation.ref.store_procedural_path %one to %y site 2 nonblocking = false : !bitref, !bit
       cf.br ^wait
     }
     simulation.func private @watcher(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %y: !bitref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %b: !intref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %seen: !intref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
@@ -106,7 +116,7 @@ module attributes {
 
 // -----
 
-// A root written by both an ordinary NBA and a nonblocking inertial-path store
+// A root written by both an ordinary NBA and a nonblocking path store
 // must remain on the ordered runtime NBA queue rather than a static NBA
 // accumulator (IEEE 1800-2023 4.6(b), 10.4.2).
 
@@ -156,7 +166,7 @@ module attributes {
     ^wait:
       simulation.suspend.edge posedge %clk to ^body : !clkref
     ^body:
-      simulation.ref.store_inertial_path %one to %y write %mask active %mask masks[%mask, %mask, %mask] after[%delay, %delay, %delay] site 1 : 0 group 0 of 1 nonblocking = true : !bitref, !bit, i1
+      simulation.ref.store_procedural_path %one to %y site 1 nonblocking = true : !bitref, !bit
       cf.br ^wait
     }
   }

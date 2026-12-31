@@ -68,13 +68,19 @@ module attributes {
           !simulation.driver<!simulation.logic<1>>
       %value = simulation.logic.constant 0 : i1, 0 : i1 :
           !simulation.logic<1>
-      %active = arith.constant 1 : i1
-      %delay = simulation.time.constant 5
-      simulation.driver.drive_inertial_path %driver = %value active %active
-          masks[%active, %active, %active] after[%delay, %delay, %delay]
-          site 2 : 0 group 0 of 1 :
-          !simulation.driver<!simulation.logic<1>>,
-          !simulation.logic<1>, i1
+      %src = simulation.context.net %ctx[1] : !simulation.net<!simulation.logic<1>>
+      %out = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<1>>
+      simulation.timing_path.procedural.register %ctx, %out inputs(%src) drivers(%driver : !simulation.driver<!simulation.logic<1>>) site 0 <{
+        condition_group = 0 : i32, condition_kind = 0 : i32,
+        delays = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>,
+        edge_identifier = 0 : i32, edge_sensitive = false, full = true,
+        input_lows = array<i64: 0>, input_lsbs = array<i64: 0>,
+        input_widths = array<i64: 1>, output_low = 0 : i64,
+        output_root_width = 1 : i64, output_width = 1 : i64,
+        pulse_error = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>,
+        pulse_reject = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>
+      }> : !simulation.net<!simulation.logic<1>>, !simulation.net<!simulation.logic<1>>
+      simulation.driver.drive_delayed_net %driver = %value : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.return
     }
 
@@ -111,16 +117,20 @@ module attributes {
           !simulation.logic<1>
       %one = simulation.logic.constant 1 : i1, 0 : i1 :
           !simulation.logic<1>
-      %active = arith.constant 1 : i1
-      %delay = simulation.time.constant 5
-      simulation.driver.drive_inertial_path_strength_pair
-          %low = %z, %high = %one transition %one active %active
-          masks[%active, %active, %active] after[%delay, %delay, %delay]
-          site 4 : 0 group 0 of 1 :
-          !simulation.driver<!simulation.logic<1>>,
-          !simulation.logic<1>,
-          !simulation.driver<!simulation.logic<1>>,
-          !simulation.logic<1>, !simulation.logic<1>, i1
+      %src = simulation.context.net %ctx[1] : !simulation.net<!simulation.logic<1>>
+      %out = simulation.context.net %ctx[2] : !simulation.net<!simulation.logic<1>>
+      simulation.timing_path.procedural.register %ctx, %out inputs(%src) drivers(%low, %high : !simulation.driver<!simulation.logic<1>>, !simulation.driver<!simulation.logic<1>>) site 2 <{
+        condition_group = 0 : i32, condition_kind = 0 : i32,
+        delays = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>,
+        edge_identifier = 0 : i32, edge_sensitive = false, full = true,
+        input_lows = array<i64: 0>, input_lsbs = array<i64: 0>,
+        input_widths = array<i64: 1>, output_low = 0 : i64,
+        output_root_width = 1 : i64, output_width = 1 : i64,
+        pulse_error = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>,
+        pulse_reject = array<i64: 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5>
+      }> : !simulation.net<!simulation.logic<1>>, !simulation.net<!simulation.logic<1>>
+      simulation.driver.drive_delayed_net %low = %z <{defer_resolution = true}> : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
+      simulation.driver.drive_delayed_net %high = %one : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.return
     }
   }

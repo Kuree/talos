@@ -41,6 +41,7 @@
 #include <optional>
 #include <tuple>
 #include <type_traits>
+#include <unordered_set>
 
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
@@ -1555,7 +1556,7 @@ enqueueImmediateNBA(talos_rt_context *context, uint8_t *valuePlane,
       // Retain the validated root address without enabling packed replay.
       // A path assignment always goes through its ordered commit (4.9.4).
       update.commitGuard = NBACommitGuard::ProceduralPath;
-      update.inertialPathBit = state->bitOffset;
+      update.pathStart = state->bitOffset;
     } else {
       update.packedPlaneBit = state->bitOffset + uint64_t(offset);
     }
@@ -2646,541 +2647,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver(
   }
 }
 
-template <bool Storage>
-static talos_rt_status schedulerInertialPath(
-    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
-    uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
-    uint64_t codeUnit, uint32_t component, uint32_t group, uint32_t groupCount,
-    uint32_t flags, uint64_t riseDelay, uint64_t fallDelay,
-    uint64_t turnoffDelay, uint64_t pulseReject, uint64_t pulseError,
-    const uint8_t *value, const uint8_t *unknown, const uint8_t *writeMask,
-    const uint8_t *activeMask, const uint8_t *riseMask, const uint8_t *fallMask,
-    const uint8_t *turnoffMask, const uint8_t *pulseTransitionMasks,
-    bool nonblocking) {
-  if (context && context->saifReferenceModel) {
-    riseDelay = fallDelay = turnoffDelay = 0;
-    if (pulseReject != UINT64_MAX)
-      pulseReject = 0;
-    if (pulseError != UINT64_MAX)
-      pulseError = 0;
-  }
-  if (!context || !context->execution || !valuePlane || bitWidth == 0 ||
-      codeUnit == UINT64_MAX || groupCount == 0 || group >= groupCount ||
-      (flags & ~(TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION |
-                 TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW |
-                 TALOS_RT_INERTIAL_PATH_ON_DETECT |
-                 TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED |
-                 TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS)) != 0 ||
-      !value || (unknownPlane && !unknown) || !activeMask || !riseMask ||
-      !fallMask || !turnoffMask ||
-      (((flags & TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS) != 0) !=
-       (pulseTransitionMasks != nullptr)) ||
-      (((pulseReject != UINT64_MAX || pulseError != UINT64_MAX ||
-         (flags & (TALOS_RT_INERTIAL_PATH_ON_DETECT |
-                   TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED)) != 0)) &&
-       pulseTransitionMasks == nullptr) ||
-      (Storage && !writeMask))
-    return TALOS_RT_INVALID_ARGUMENT;
-  TALOS_RT_TRY {
-    ContextTransaction transaction(context);
-    ContextMutexLock lock(context);
-    if (!validInertialStatePlanesUnlocked(context, valuePlane, unknownPlane,
-                                          planeBitCount))
-      return TALOS_RT_INVALID_HANDLE;
-
-    uint32_t staticID = 0;
-    int64_t offset = 0;
-    uint64_t rootHandle = bitOffset;
-    bool boundedStatic = decodeNativeStatic(bitOffset, staticID, offset);
-    if (!boundedStatic && !decodeNativeGlobal(bitOffset, offset))
-      return TALOS_RT_INVALID_HANDLE;
-    const NativeStaticState *nativeState =
-        boundedStatic ? findNativeStaticState(context, staticID) : nullptr;
-    if (boundedStatic && !nativeState)
-      return TALOS_RT_INVALID_HANDLE;
-    uint64_t availableWidth =
-        boundedStatic ? nativeState->bitWidth : planeBitCount;
-    if (offset < 0 || static_cast<uint64_t>(offset) > availableWidth ||
-        bitWidth > availableWidth - static_cast<uint64_t>(offset))
-      return TALOS_RT_INVALID_HANDLE;
-    uint64_t selectedHandle =
-        boundedStatic
-            ? talos::designbytecode::encodeStaticHandle(staticID, offset)
-            : rootHandle;
-    if (selectedHandle == UINT64_MAX)
-      return TALOS_RT_INVALID_HANDLE;
-
-    InertialDriverSite site{codeUnit, component, Storage};
-    InertialPathPending &pending = context->inertialPathPending[site];
-    bool pulseControlled = pulseTransitionMasks != nullptr;
-    size_t bytes = static_cast<size_t>((bitWidth - 1) / 8 + 1);
-    auto cancelScheduled = [&](uint64_t bit) {
-      size_t index = static_cast<size_t>(bit);
-      if (index >= pending.scheduledSequence.size() ||
-          pending.scheduledSequence[index] == 0)
-        return;
-      uint64_t sequence = pending.scheduledSequence[index];
-      if (context->saif) {
-        auto leading = context->scheduledInertialPathNBAs.find(
-            {pending.scheduledDueTime[index], sequence});
-        if (leading != context->scheduledInertialPathNBAs.end())
-          talos_rt_saif_reject_pulse_unlocked(context, leading->second,
-                                              selectedHandle, bitWidth, value,
-                                              unknown);
-      }
-      context->scheduledInertialPathNBAs.erase(
-          {pending.scheduledDueTime[index], sequence});
-      if (pending.pulseControlled) {
-        auto &live = pending.liveSequences[index];
-        live.erase(std::remove(live.begin(), live.end(), sequence), live.end());
-      }
-      pending.scheduledDueTime[index] = 0;
-      pending.scheduledSequence[index] = 0;
-    };
-    auto resetState = [&] {
-      for (uint64_t bit = 0; bit != pending.width; ++bit)
-        cancelScheduled(bit);
-      pending = InertialPathPending{};
-      pending.destination = selectedHandle;
-      pending.width = bitWidth;
-      pending.pulseControlled = pulseControlled;
-      pending.generation.assign(static_cast<size_t>(bitWidth), 1);
-      pending.targetValue.assign(bytes, 0);
-      pending.targetUnknown.assign(bytes, 0);
-      pending.valid.assign(static_cast<size_t>(bitWidth), 0);
-      pending.delayed.assign(static_cast<size_t>(bitWidth), 0);
-      pending.needsSchedule.assign(static_cast<size_t>(bitWidth), 0);
-      pending.candidateDelay.assign(static_cast<size_t>(bitWidth), UINT64_MAX);
-      if (pulseControlled) {
-        pending.candidatePulseReject.assign(static_cast<size_t>(bitWidth),
-                                            UINT64_MAX);
-        pending.candidatePulseError.assign(static_cast<size_t>(bitWidth),
-                                           UINT64_MAX);
-        pending.candidatePulseFlags.assign(static_cast<size_t>(bitWidth), 0);
-        pending.candidateFromSymbol.assign(static_cast<size_t>(bitWidth), 0);
-      }
-      pending.scheduledDueTime.assign(static_cast<size_t>(bitWidth), 0);
-      pending.scheduledSequence.assign(static_cast<size_t>(bitWidth), 0);
-      if (pulseControlled)
-        pending.liveSequences.resize(static_cast<size_t>(bitWidth));
-    };
-    if (group == 0) {
-      if (pending.destination != selectedHandle || pending.width != bitWidth ||
-          pending.pulseControlled != pulseControlled)
-        resetState();
-      pending.nextGroup = 0;
-      pending.groupCount = groupCount;
-    } else if (pending.destination != selectedHandle ||
-               pending.width != bitWidth || pending.groupCount != groupCount ||
-               pending.nextGroup != group ||
-               pending.pulseControlled != pulseControlled)
-      return TALOS_RT_INVALID_ARGUMENT;
-
-    auto currentBit = [&](bool unknownBit, uint64_t bit) {
-      uint64_t absolute = (boundedStatic ? nativeState->bitOffset : 0) +
-                          static_cast<uint64_t>(offset) + bit;
-      // Read the issuing planes, including prior direct stores. Only a
-      // two-state image can omit the unknown plane, which then reads as zero.
-      return absolute < planeBitCount &&
-             byteBit(unknownBit ? unknownPlane : valuePlane, absolute);
-    };
-    auto commitImmediateStorage = [&](uint64_t bit, bool nextValue,
-                                      bool nextUnknown) {
-      uint64_t handle =
-          nativeHandleOffset(selectedHandle, static_cast<int64_t>(bit));
-      if (handle == UINT64_MAX)
-        return TALOS_RT_INVALID_HANDLE;
-      uint8_t oldValue = currentBit(false, bit) ? 1 : 0;
-      uint8_t oldUnknown = currentBit(true, bit) ? 1 : 0;
-      uint8_t storedValue = nextValue ? 1 : 0;
-      uint8_t storedUnknown = nextUnknown ? 1 : 0;
-      uint8_t changed = 0;
-      talos_rt_status status = talos_rt_v1_native_state_store_plane(
-          context, valuePlane, planeBitCount, handle, 1, 0, &storedValue,
-          &changed);
-      if (status != TALOS_RT_OK)
-        return status;
-      if (unknownPlane) {
-        status = talos_rt_v1_native_state_store_plane(
-            context, unknownPlane, planeBitCount, handle, 1, 1, &storedUnknown,
-            &changed);
-        if (status != TALOS_RT_OK)
-          return status;
-      }
-      uint8_t finalValue = currentBit(false, bit) ? 1 : 0;
-      uint8_t finalUnknown = currentBit(true, bit) ? 1 : 0;
-      if (oldValue != finalValue || oldUnknown != finalUnknown)
-        talos_rt_v1_scheduler_signal_transition(context, handle, 1, &oldValue,
-                                                &oldUnknown, &finalValue,
-                                                &finalUnknown);
-      return context->schedulerStatus;
-    };
-    auto enqueueAt = [&](uint64_t bit, uint64_t dueTime, bool targetValue,
-                         bool targetUnknown) {
-      if constexpr (Storage)
-        if (!nonblocking && dueTime == context->schedulerTime)
-          return commitImmediateStorage(bit, targetValue, targetUnknown) ==
-                 TALOS_RT_OK;
-      if (context->nextSchedulerSequence == 0 ||
-          context->nextSchedulerSequence == UINT64_MAX)
-        return false;
-      const uint32_t region =
-          Storage && nonblocking ? TALOS_RT_REGION_NBA : TALOS_RT_REGION_ACTIVE;
-      UpdateOrder order;
-      if (UpdateOrder::ask(context, region, dueTime - context->schedulerTime,
-                           UpdateOrder::Target::Variable, order) != TALOS_RT_OK)
-        return false;
-      ScheduledNBA update;
-      if (context->saif) {
-        update.saifCause = talos_rt_saif_capture_cause_unlocked(context);
-        update.saifInputTime = context->schedulerTime;
-      }
-      update.valuePlane = valuePlane;
-      update.unknownPlane = unknownPlane;
-      update.planeBitCount = planeBitCount;
-      update.bitOffset =
-          nativeHandleOffset(selectedHandle, static_cast<int64_t>(bit));
-      if (update.bitOffset == UINT64_MAX)
-        return false;
-      update.bitWidth = 1;
-      update.driver = !Storage;
-      update.deferDriverResolution =
-          (flags & TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION) != 0;
-      update.publishDriverTransition =
-          (flags & TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW) != 0;
-      update.execRegion = region;
-      update.sequence = order.next(context);
-      update.dueTime = dueTime;
-      update.inertialSite = site;
-      update.commitGuard = NBACommitGuard::InertialPath;
-      update.inertialPathBit = bit;
-      update.inertialPathGeneration =
-          pending.generation[static_cast<size_t>(bit)];
-      update.inlinePacked = true;
-      update.inlineValue = targetValue ? 1 : 0;
-      update.inlineUnknown = targetUnknown ? 1 : 0;
-      InertialKey key{update.dueTime, update.sequence};
-      if (context->saif)
-        talos_rt_saif_event_issued_unlocked(context, update);
-      if (!context->scheduledInertialPathNBAs.emplace(key, std::move(update))
-               .second)
-        return false;
-      pending.scheduledDueTime[static_cast<size_t>(bit)] = key.time;
-      pending.scheduledSequence[static_cast<size_t>(bit)] = key.sequence;
-      if (pending.pulseControlled)
-        pending.liveSequences[static_cast<size_t>(bit)].push_back(key.sequence);
-      return true;
-    };
-    auto enqueue = [&](uint64_t bit, uint64_t delay) {
-      uint64_t dueTime = delay > UINT64_MAX - context->schedulerTime
-                             ? UINT64_MAX
-                             : context->schedulerTime + delay;
-      return enqueueAt(bit, dueTime, byteBit(value, bit),
-                       unknownPlane && byteBit(unknown, bit));
-    };
-
-    if (group == 0) {
-      for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-        if (writeMask && !byteBit(writeMask, bit))
-          continue;
-        bool targetValue = byteBit(value, bit);
-        bool targetUnknown = unknownPlane && byteBit(unknown, bit);
-        bool active = byteBit(activeMask, bit);
-        bool sameTarget =
-            pending.valid[static_cast<size_t>(bit)] &&
-            byteBit(pending.targetValue.data(), bit) == targetValue &&
-            byteBit(pending.targetUnknown.data(), bit) == targetUnknown;
-        // An unrelated path activation still presents the whole driver value.
-        // Preserve a delayed bit whose target did not change instead of
-        // treating its absence from this activation's mask as an immediate
-        // update. Conversely, an applicable delayed path supersedes a pending
-        // zero-delay outside-path update at the same scheduler time.
-        bool pendingSame =
-            sameTarget &&
-            (Storage ? active && pending.delayed[static_cast<size_t>(bit)]
-                     : pending.delayed[static_cast<size_t>(bit)] || !active);
-        pending.needsSchedule[static_cast<size_t>(bit)] = 0;
-        pending.candidateDelay[static_cast<size_t>(bit)] = UINT64_MAX;
-        if (pending.pulseControlled) {
-          pending.candidatePulseReject[static_cast<size_t>(bit)] = UINT64_MAX;
-          pending.candidatePulseError[static_cast<size_t>(bit)] = UINT64_MAX;
-          pending.candidatePulseFlags[static_cast<size_t>(bit)] = 0;
-        }
-        if (pendingSame)
-          continue;
-        if (pending.pulseControlled) {
-          bool previousValue =
-              pending.scheduledSequence[static_cast<size_t>(bit)] != 0
-                  ? byteBit(pending.targetValue.data(), bit)
-                  : currentBit(false, bit);
-          bool previousUnknown =
-              pending.scheduledSequence[static_cast<size_t>(bit)] != 0
-                  ? byteBit(pending.targetUnknown.data(), bit)
-                  : currentBit(true, bit);
-          pending.candidateFromSymbol[static_cast<size_t>(bit)] =
-              previousUnknown ? (previousValue ? 3 : 2)
-                              : (previousValue ? 1 : 0);
-        }
-        setByteBit(pending.targetValue.data(), bit, targetValue);
-        setByteBit(pending.targetUnknown.data(), bit, targetUnknown);
-        bool differs = currentBit(false, bit) != targetValue ||
-                       currentBit(true, bit) != targetUnknown;
-        bool changed =
-            differs || pending.scheduledSequence[static_cast<size_t>(bit)] != 0;
-        pending.valid[static_cast<size_t>(bit)] = 1;
-        pending.delayed[static_cast<size_t>(bit)] = active ? 1 : 0;
-        if (active) {
-          if (!pending.pulseControlled && !differs) {
-            // IEEE 1800-2023 30.7: returning to the published value before
-            // the leading update matures rejects a default-inertial pulse.
-            // There is no destination transition to select a delay for: the
-            // caller's transition masks may all be empty. Cancel this bit
-            // without publishing a write or disturbing other pending bits.
-            // Explicit pulse controls still classify both scheduled edges.
-            cancelScheduled(bit);
-            pending.valid[static_cast<size_t>(bit)] = 0;
-            pending.delayed[static_cast<size_t>(bit)] = 0;
-          } else {
-            pending.needsSchedule[static_cast<size_t>(bit)] = changed ? 1 : 0;
-          }
-        } else {
-          cancelScheduled(bit);
-          if (changed && !enqueue(bit, 0))
-            return TALOS_RT_OUT_OF_RESOURCES;
-          if (Storage && !nonblocking) {
-            pending.valid[static_cast<size_t>(bit)] = 0;
-            pending.delayed[static_cast<size_t>(bit)] = 0;
-          }
-        }
-      }
-    }
-
-    for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-      if (!pending.needsSchedule[static_cast<size_t>(bit)])
-        continue;
-      bool targetValue = byteBit(value, bit);
-      bool targetUnknown = unknownPlane && byteBit(unknown, bit);
-      uint64_t candidate = UINT64_MAX;
-      if ((flags & TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS) != 0) {
-        // IEEE 1800-2017 30.5.1 assigns distinct delays (and therefore 30.7
-        // pulse limits) to all twelve four-state transitions.  While a
-        // leading edge is pending, its target is the old symbol; consulting
-        // the published destination here would collapse a real trailing edge
-        // into a non-transition and select the wrong pulse policy.
-        uint8_t from = pending.candidateFromSymbol[static_cast<size_t>(bit)];
-        uint8_t to =
-            targetUnknown ? (targetValue ? 3 : 2) : (targetValue ? 1 : 0);
-        constexpr uint8_t noTransition = UINT8_MAX;
-        constexpr uint8_t transition[4][4] = {{noTransition, 0, 6, 2},
-                                              {1, noTransition, 8, 4},
-                                              {9, 7, noTransition, 10},
-                                              {5, 3, 11, noTransition}};
-        uint8_t index = transition[from][to];
-        if (index != noTransition &&
-            byteBit(pulseTransitionMasks,
-                    static_cast<uint64_t>(index) * bitWidth + bit))
-          candidate = riseDelay;
-      } else if (!targetUnknown && targetValue && byteBit(riseMask, bit))
-        candidate = riseDelay;
-      else if (!targetUnknown && !targetValue && byteBit(fallMask, bit))
-        candidate = fallDelay;
-      else if (targetUnknown && targetValue && byteBit(turnoffMask, bit))
-        candidate = turnoffDelay;
-      else if (targetUnknown) {
-        if (byteBit(riseMask, bit))
-          candidate = std::min(candidate, riseDelay);
-        if (byteBit(fallMask, bit))
-          candidate = std::min(candidate, fallDelay);
-        if (byteBit(turnoffMask, bit))
-          candidate = std::min(candidate, turnoffDelay);
-      }
-      size_t index = static_cast<size_t>(bit);
-      if (candidate < pending.candidateDelay[index]) {
-        pending.candidateDelay[index] = candidate;
-        if (pending.pulseControlled) {
-          pending.candidatePulseReject[index] =
-              pulseReject == UINT64_MAX ? candidate : pulseReject;
-          pending.candidatePulseError[index] =
-              pulseError == UINT64_MAX ? candidate : pulseError;
-          pending.candidatePulseFlags[index] = static_cast<uint8_t>(
-              flags & (TALOS_RT_INERTIAL_PATH_ON_DETECT |
-                       TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED));
-        }
-      }
-    }
-    pending.nextGroup = group + 1;
-    if (group + 1 == groupCount) {
-      for (uint64_t bit = 0; bit != bitWidth; ++bit) {
-        size_t index = static_cast<size_t>(bit);
-        if (!pending.needsSchedule[index])
-          continue;
-        uint64_t delay = pending.candidateDelay[index];
-        if (!pending.pulseControlled) {
-          if (delay == UINT64_MAX)
-            return TALOS_RT_INVALID_ARGUMENT;
-          cancelScheduled(bit);
-          if (!enqueue(bit, delay))
-            return TALOS_RT_OUT_OF_RESOURCES;
-          if (Storage && !nonblocking && delay == 0) {
-            pending.valid[index] = 0;
-            pending.delayed[index] = 0;
-          }
-          pending.needsSchedule[index] = 0;
-          continue;
-        }
-        uint64_t reject = pending.candidatePulseReject[index];
-        uint64_t error = pending.candidatePulseError[index];
-        uint8_t pulseFlags = pending.candidatePulseFlags[index];
-        if (delay == UINT64_MAX || reject == UINT64_MAX ||
-            error == UINT64_MAX || error < reject)
-          return TALOS_RT_INVALID_ARGUMENT;
-        uint64_t dueTime = delay > UINT64_MAX - context->schedulerTime
-                               ? UINT64_MAX
-                               : context->schedulerTime + delay;
-        bool targetValue = byteBit(value, bit);
-        bool targetUnknown = unknownPlane && byteBit(unknown, bit);
-        uint64_t leadingSequence = pending.scheduledSequence[index];
-        uint64_t leadingDue = pending.scheduledDueTime[index];
-        auto scheduleFinalIfNeeded = [&](uint64_t finalDue) {
-          bool differs = currentBit(false, bit) != targetValue ||
-                         currentBit(true, bit) != targetUnknown;
-          return !differs ||
-                 enqueueAt(bit, finalDue, targetValue, targetUnknown);
-        };
-        if (leadingSequence == 0) {
-          if (!enqueueAt(bit, dueTime, targetValue, targetUnknown))
-            return TALOS_RT_OUT_OF_RESOURCES;
-        } else {
-          bool negative = dueTime < leadingDue;
-          uint64_t width =
-              negative ? leadingDue - dueTime : dueTime - leadingDue;
-          bool showCancelled =
-              (pulseFlags & TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED) != 0;
-          bool onDetect = (pulseFlags & TALOS_RT_INERTIAL_PATH_ON_DETECT) != 0;
-
-          // IEEE 1800-2017 30.7: the trailing edge's limits classify the
-          // pulse. Width >= error passes; reject <= width < error produces X;
-          // width < reject disappears. 30.7.4.1 moves only the X-leading
-          // event to detection time, while 30.7.4.2 applies the same X policy
-          // to a negative pulse only when showcancelled is enabled.
-          bool passPulse = !negative && width >= error;
-          bool xPulse = (!negative && width >= reject && width < error) ||
-                        (negative && showCancelled);
-          if (passPulse) {
-            if (!enqueueAt(bit, dueTime, targetValue, targetUnknown))
-              return TALOS_RT_OUT_OF_RESOURCES;
-          } else if (xPulse) {
-            cancelScheduled(bit);
-            uint64_t xDue = onDetect ? context->schedulerTime
-                                     : std::min(leadingDue, dueTime);
-            uint64_t finalDue =
-                negative ? std::max(leadingDue, dueTime) : dueTime;
-            if (!enqueueAt(bit, xDue, false, true) ||
-                !enqueueAt(bit, finalDue, targetValue, targetUnknown))
-              return TALOS_RT_OUT_OF_RESOURCES;
-          } else {
-            cancelScheduled(bit);
-            if (!scheduleFinalIfNeeded(dueTime))
-              return TALOS_RT_OUT_OF_RESOURCES;
-          }
-        }
-        if (Storage && !nonblocking && delay == 0) {
-          pending.valid[index] = 0;
-          pending.delayed[index] = 0;
-        }
-        pending.needsSchedule[index] = 0;
-      }
-      pending.nextGroup = 0;
-    }
-    return TALOS_RT_OK;
-  }
-  TALOS_RT_CATCH(const std::bad_alloc &) {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
-    return TALOS_RT_OUT_OF_MEMORY;
-  }
-  TALOS_RT_CATCH_ALL {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
-    return TALOS_RT_INVALID_ARGUMENT;
-  }
-}
-
-extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_path_driver_pulse(
-    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
-    uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
-    uint64_t codeUnit, uint32_t component, uint32_t group, uint32_t groupCount,
-    uint32_t flags, uint64_t riseDelay, uint64_t fallDelay,
-    uint64_t turnoffDelay, uint64_t pulseReject, uint64_t pulseError,
-    const uint8_t *value, const uint8_t *unknown, const uint8_t *activeMask,
-    const uint8_t *riseMask, const uint8_t *fallMask,
-    const uint8_t *turnoffMask, const uint8_t *pulseTransitionMasks) {
-  if (context && context->saifReferenceModel) {
-    riseDelay = fallDelay = turnoffDelay = 0;
-    if (pulseReject != UINT64_MAX)
-      pulseReject = 0;
-    if (pulseError != UINT64_MAX)
-      pulseError = 0;
-  }
-  return schedulerInertialPath<false>(
-      context, valuePlane, unknownPlane, planeBitCount, bitOffset, bitWidth,
-      codeUnit, component, group, groupCount, flags, riseDelay, fallDelay,
-      turnoffDelay, pulseReject, pulseError, value, unknown, nullptr,
-      activeMask, riseMask, fallMask, turnoffMask, pulseTransitionMasks, false);
-}
-
-extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_path_driver(
-    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
-    uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
-    uint64_t codeUnit, uint32_t component, uint32_t group, uint32_t groupCount,
-    uint32_t flags, uint64_t riseDelay, uint64_t fallDelay,
-    uint64_t turnoffDelay, const uint8_t *value, const uint8_t *unknown,
-    const uint8_t *activeMask, const uint8_t *riseMask, const uint8_t *fallMask,
-    const uint8_t *turnoffMask) {
-  return talos_rt_v1_scheduler_inertial_path_driver_pulse(
-      context, valuePlane, unknownPlane, planeBitCount, bitOffset, bitWidth,
-      codeUnit, component, group, groupCount, flags, riseDelay, fallDelay,
-      turnoffDelay, UINT64_MAX, UINT64_MAX, value, unknown, activeMask,
-      riseMask, fallMask, turnoffMask, nullptr);
-}
-
-extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_path_storage_pulse(
-    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
-    uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
-    uint64_t siteID, uint32_t component, uint32_t group, uint32_t groupCount,
-    uint32_t nonblocking, uint32_t pulseFlags, uint64_t riseDelay,
-    uint64_t fallDelay, uint64_t turnoffDelay, uint64_t pulseReject,
-    uint64_t pulseError, const uint8_t *value, const uint8_t *unknown,
-    const uint8_t *writeMask, const uint8_t *activeMask,
-    const uint8_t *riseMask, const uint8_t *fallMask,
-    const uint8_t *turnoffMask, const uint8_t *pulseTransitionMasks) {
-  if (nonblocking > 1 ||
-      (pulseFlags & ~(TALOS_RT_INERTIAL_PATH_ON_DETECT |
-                      TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED |
-                      TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS)) != 0)
-    return TALOS_RT_INVALID_ARGUMENT;
-  return schedulerInertialPath<true>(
-      context, valuePlane, unknownPlane, planeBitCount, bitOffset, bitWidth,
-      siteID, component, group, groupCount, pulseFlags, riseDelay, fallDelay,
-      turnoffDelay, pulseReject, pulseError, value, unknown, writeMask,
-      activeMask, riseMask, fallMask, turnoffMask, pulseTransitionMasks,
-      nonblocking != 0);
-}
-
-extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_path_storage(
-    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
-    uint64_t planeBitCount, uint64_t bitOffset, uint64_t bitWidth,
-    uint64_t siteID, uint32_t component, uint32_t group, uint32_t groupCount,
-    uint32_t nonblocking, uint64_t riseDelay, uint64_t fallDelay,
-    uint64_t turnoffDelay, const uint8_t *value, const uint8_t *unknown,
-    const uint8_t *writeMask, const uint8_t *activeMask,
-    const uint8_t *riseMask, const uint8_t *fallMask,
-    const uint8_t *turnoffMask) {
-  return talos_rt_v1_scheduler_inertial_path_storage_pulse(
-      context, valuePlane, unknownPlane, planeBitCount, bitOffset, bitWidth,
-      siteID, component, group, groupCount, nonblocking, 0, riseDelay,
-      fallDelay, turnoffDelay, UINT64_MAX, UINT64_MAX, value, unknown,
-      writeMask, activeMask, riseMask, fallMask, turnoffMask, nullptr);
-}
-
 namespace {
 
 bool evaluateProceduralPathConditionUnlocked(
@@ -3362,47 +2828,65 @@ selectProceduralPath(talos_rt_context *context,
       {0, 0, 6, 2}, {1, 0, 8, 4}, {9, 7, 0, 10}, {5, 3, 11, 0}};
   unsigned transition = transitions[from][target];
   uint64_t latest = 0;
-  for (const auto &rule : dest.rules)
+  bool hasFallback = false;
+  for (const auto &rule : dest.rules) {
+    hasFallback |= rule.condition() == 2 && rule.covers(bit);
     pathSources(rule, bit, [&](auto, auto, const PathSourceChange &change) {
       if (change.valid)
         latest = std::max(latest, change.time);
     });
+  }
 
   // A newer, disabled path still rules out an older input (30.5.3).
-  // Sample simple conditions at the update and edge guards at the input
-  // transition (30.4.4.3). Equal delays retain declaration order.
-  auto enabled = [&](const auto &rule, const PathSourceChange &change) {
-    return rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE
-               ? change.guard
-               : pathGuard(context, rule);
-  };
+  // Sample a simple guard once per rule, and use the saved input sample
+  // for an edge guard (30.4.4.3). Index enabled pairs once, so multiple
+  // ifnone rules need no further scans of the conditional paths (30.4.4.4).
+  std::optional<std::unordered_set<uint64_t>> guarded;
+  if (hasFallback)
+    guarded.emplace();
   const ProceduralSpecifyPathRule *best = nullptr;
+  auto choose = [&](const ProceduralSpecifyPathRule &rule) {
+    if (!best || rule.delays[transition] < best->delays[transition] ||
+        (rule.delays[transition] == best->delays[transition] && &rule < best))
+      best = &rule;
+  };
   for (const auto &rule : dest.rules) {
-    if (best && best->delays[transition] <= rule.delays[transition])
+    if (rule.condition() == 2)
       continue;
+    bool sampled = false, truth = false;
     pathSources(
         rule, bit,
         [&](uint32_t id, uint64_t source, const PathSourceChange &change) {
-          if (!change.valid || change.time != latest || !change.edge ||
-              !enabled(rule, change))
+          if (!change.valid || change.time != latest)
             return;
-          if (rule.condition() == 2) {
-            bool guarded = false;
-            for (const auto &other : dest.rules)
-              if (other.condition() == 1)
-                pathSources(
-                    other, bit,
-                    [&](auto otherID, auto otherBit, const auto &sample) {
-                      if (id == otherID && source == otherBit &&
-                          enabled(other, sample))
-                        guarded = true;
-                    });
-            if (guarded)
+          if (rule.condition() == 1) {
+            if (rule.flags & TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE)
+              truth = change.guard;
+            else if (!sampled) {
+              truth = pathGuard(context, rule);
+              sampled = true;
+            }
+            if (!truth)
               return;
+            if (guarded)
+              guarded->insert(talos_rt_stable_handle_encode(
+                  TALOS_RT_STABLE_HANDLE_STATIC, id, source));
           }
-          best = &rule;
+          if (change.edge)
+            choose(rule);
         });
   }
+  if (guarded)
+    for (const auto &rule : dest.rules)
+      if (rule.condition() == 2)
+        pathSources(
+            rule, bit,
+            [&](uint32_t id, uint64_t source, const PathSourceChange &change) {
+              if (change.valid && change.time == latest && change.edge &&
+                  !guarded->count(talos_rt_stable_handle_encode(
+                      TALOS_RT_STABLE_HANDLE_STATIC, id, source)))
+                choose(rule);
+            });
   if (!best || context->saifReferenceModel)
     return std::nullopt;
   auto delay = best->delays[transition];
@@ -3484,62 +2968,6 @@ bool talos_rt_notify_procedural_path_source_edges_unlocked(
                                          nullptr);
 }
 
-void talos_rt_refresh_procedural_path_sdf_delays(talos_rt_context *context) {
-  if (!context || !context->execution || !context->proceduralSpecifyPaths)
-    return;
-  ContextMutexLock lock(context);
-  ProceduralSpecifyPathState *state = context->proceduralSpecifyPaths.get();
-  if (!state)
-    return;
-  const uint64_t stateBits = context->execution->state_bit_count;
-  for (ProceduralSpecifyPathDest &dest : state->dests) {
-    for (ProceduralSpecifyPathRule &rule : dest.rules) {
-      // Three-cell registrations use the compact rise/fall/turn-off
-      // layout. The annotator installs twelve-cell banks with their limits.
-      if (rule.sdfDelayCellHandles.size() != 3)
-        continue;
-      std::array<uint64_t, 12> ticks{};
-      bool ok = true;
-      size_t count = rule.sdfDelayCellHandles.size();
-      for (size_t slot = 0; slot != count; ++slot) {
-        uint32_t staticID = 0;
-        int64_t offset = 0;
-        if (!decodeNativeStatic(rule.sdfDelayCellHandles[slot], staticID,
-                                offset) ||
-            offset < 0) {
-          ok = false;
-          break;
-        }
-        const NativeStaticState *cellState =
-            findNativeStaticState(context, staticID);
-        if (!cellState) {
-          ok = false;
-          break;
-        }
-        uint64_t stateBit =
-            cellState->bitOffset + static_cast<uint64_t>(offset);
-        if (stateBit > stateBits || stateBits - stateBit < 64) {
-          ok = false;
-          break;
-        }
-        ticks[slot] = loadPackedBits(context->stateValue, stateBit, 64);
-      }
-      if (!ok)
-        continue;
-      auto expanded = talos::timing::expandPathDelays(ticks.data(), count);
-      const bool pulseControlled =
-          (rule.flags & TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED) != 0;
-      for (unsigned i = 0; i != 12; ++i) {
-        rule.delays[i] = expanded[i];
-        if (!pulseControlled) {
-          rule.pulseReject[i] = expanded[i];
-          rule.pulseError[i] = expanded[i];
-        }
-      }
-    }
-  }
-}
-
 extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
     talos_rt_context *context, uint64_t destHandle, uint64_t destWidth,
     uint64_t siteID, uint64_t outputLow, uint64_t outputWidth, uint32_t flags,
@@ -3550,11 +2978,12 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
     const uint64_t *inputLows, const uint64_t *inputWidths,
     const uint64_t *inputLsbs, const uint64_t *delays12,
     const uint64_t *pulseReject12, const uint64_t *pulseError12,
-    const uint64_t *sdfDelayCellHandles) {
-  if (!context || destWidth == 0 || outputWidth == 0 ||
-      outputLow > destWidth || outputWidth > destWidth - outputLow ||
-      inputCount == 0 || !inputHandles || !inputLows || !inputWidths ||
-      !inputLsbs || !delays12 || !pulseReject12 || !pulseError12 ||
+    uint32_t driverCount, const uint64_t *driverHandles) {
+  if (!context || destWidth == 0 || outputWidth == 0 || outputLow > destWidth ||
+      outputWidth > destWidth - outputLow || inputCount == 0 || !inputHandles ||
+      !inputLows || !inputWidths || !inputLsbs || !delays12 || !pulseReject12 ||
+      !pulseError12 ||
+      (driverCount && (!driverHandles || !(flags & TALOS_RT_PATH_NET))) ||
       (conditionCaptureCount != 0 && !conditionCaptures))
     return TALOS_RT_INVALID_ARGUMENT;
   uint32_t destStaticID = 0;
@@ -3574,21 +3003,35 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
       context->proceduralSpecifyPaths =
           std::make_unique<ProceduralSpecifyPathState>();
     ProceduralSpecifyPathState &state = *context->proceduralSpecifyPaths;
-    if (destStaticID >= state.destIndexByStaticID.size())
-      state.destIndexByStaticID.resize(static_cast<size_t>(destStaticID) + 1,
-                                       UINT32_MAX);
-    size_t destIndex = state.destIndexByStaticID[destStaticID];
-    if (destIndex == UINT32_MAX) {
-      destIndex = state.dests.size();
-      state.destIndexByStaticID[destStaticID] =
-          static_cast<uint32_t>(destIndex);
+    bool net = flags & TALOS_RT_PATH_NET;
+    size_t destIndex;
+    if (net) {
+      destIndex =
+          state.netSites.try_emplace(siteID, state.dests.size()).first->second;
+    } else {
+      if (destStaticID >= state.destIndexByStaticID.size())
+        state.destIndexByStaticID.resize(static_cast<size_t>(destStaticID) + 1,
+                                         UINT32_MAX);
+      auto &index = state.destIndexByStaticID[destStaticID];
+      if (index == UINT32_MAX)
+        index = static_cast<uint32_t>(state.dests.size());
+      destIndex = index;
+    }
+    if (destIndex == state.dests.size()) {
       ProceduralSpecifyPathDest dest;
       dest.staticID = destStaticID;
       dest.rootHandle = destHandle;
       dest.width = destWidth;
       dest.transitions.resize(destWidth);
+      if (net) {
+        dest.net.resize(destWidth);
+        if (driverCount)
+          dest.drivers.assign(driverHandles, driverHandles + driverCount);
+        state.boundNets = false;
+      }
       state.dests.push_back(std::move(dest));
-    } else if (state.dests[destIndex].width != destWidth) {
+    } else if (state.dests[destIndex].width != destWidth ||
+               state.dests[destIndex].staticID != destStaticID || driverCount) {
       return TALOS_RT_INVALID_ARGUMENT;
     }
 
@@ -3608,20 +3051,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
       rule.pulseError[i] = pulseError12[i];
       if (pulseError12[i] < pulseReject12[i])
         return TALOS_RT_INVALID_ARGUMENT;
-    }
-    if (sdfDelayCellHandles) {
-      unsigned count =
-          flags & TALOS_RT_PROCEDURAL_PATH_SDF_TRANSITIONS ? 12 : 3;
-      rule.sdfDelayCellHandles.reserve(count);
-      for (unsigned slot = 0; slot != count; ++slot) {
-        uint32_t cellStaticID = 0;
-        int64_t cellOffset = 0;
-        if (!decodeNativeStatic(sdfDelayCellHandles[slot], cellStaticID,
-                                cellOffset) ||
-            cellOffset < 0)
-          return TALOS_RT_INVALID_HANDLE;
-        rule.sdfDelayCellHandles.push_back(sdfDelayCellHandles[slot]);
-      }
     }
     size_t ruleIndex = dest.rules.size();
     rule.inputs.reserve(inputCount);
@@ -3655,6 +3084,7 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_procedural_path_register(
                                          srcStaticID, false);
     }
     dest.rules.push_back(std::move(rule));
+    state.registrations.emplace_back(destIndex, ruleIndex);
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) {
@@ -3682,20 +3112,53 @@ void setPathSymbol(ScheduledNBA &update, uint64_t bit, uint8_t symbol) {
     setByteBit(pathPlane(update, true), bit, symbol >> 1);
 }
 
+} // namespace
+
 void cancelPathEvent(talos_rt_context *context, ProceduralPathBit::Event event,
-                     uint64_t handle = UINT64_MAX, uint8_t next = 0) {
+                     uint64_t handle, uint8_t next) {
   auto &calendar = context->scheduledInertialPathNBAs;
   auto old = calendar.find({event.due, event.id});
   if (old == calendar.end())
     return;
   if (context->saif && handle != UINT64_MAX) {
+    // The calendar identifies a whole delivery. The bit being removed
+    // carries the leading value, including for a resolved strength pair
+    // (28.12, 30.7). Report the two rejected edges once on that bit.
+    ScheduledNBA leading;
+    leading.commitGuard = old->second.commitGuard;
+    leading.saifCause = old->second.saifCause;
+    leading.saifInputTime = old->second.saifInputTime;
+    leading.dueTime = event.due;
+    leading.bitOffset = handle;
+    leading.bitWidth = 1;
+    leading.inlinePacked = true;
+    leading.inlineValue = event.symbol & 1;
+    leading.inlineUnknown = event.symbol >> 1;
     uint8_t value = next & 1, unknown = next >> 1;
-    talos_rt_saif_reject_pulse_unlocked(context, old->second, handle, 1, &value,
+    talos_rt_saif_reject_pulse_unlocked(context, leading, handle, 1, &value,
                                         &unknown);
   }
   if (!--old->second.livePathBits)
     calendar.erase(old);
 }
+
+ScheduledNBA *allocatePathDelivery(talos_rt_context *context, uint64_t due) {
+  if (!context->nextSchedulerSequence ||
+      context->nextSchedulerSequence == UINT64_MAX) {
+    context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
+    return nullptr;
+  }
+  auto id = UpdateOrder::withoutCaptures(context);
+  auto &calendar = context->scheduledInertialPathNBAs;
+  auto &event = calendar.try_emplace(InertialKey{due, id}).first->second;
+  event.sequence = id;
+  event.dueTime = due;
+  event.execRegion = TALOS_RT_REGION_ACTIVE;
+  event.livePathBits = 0;
+  return &event;
+}
+
+namespace {
 
 // Group coincident bits of one store. Different stores always get distinct
 // sequence numbers, including at the same time (4.6, 30.7).
@@ -3716,20 +3179,11 @@ public:
                       ? first
                       : additional[{due, recovery}];
     if (!group) {
-      if (!context->nextSchedulerSequence ||
-          context->nextSchedulerSequence == UINT64_MAX) {
-        context->schedulerStatus = TALOS_RT_OUT_OF_RESOURCES;
+      group = allocatePathDelivery(context, due);
+      if (!group)
         return 0;
-      }
-      auto id = UpdateOrder::withoutCaptures(context);
-      auto &calendar = context->scheduledInertialPathNBAs;
-      auto &event = calendar.try_emplace(InertialKey{due, id}).first->second;
-      group = &event;
-      event.sequence = id;
-      event.dueTime = due;
-      event.execRegion = TALOS_RT_REGION_ACTIVE;
+      auto &event = *group;
       event.commitGuard = NBACommitGuard::ProceduralDelivery;
-      event.livePathBits = 0;
       event.valuePlane = store.valuePlane;
       event.unknownPlane = store.unknownPlane;
       event.planeBitCount = store.planeBitCount;
@@ -3762,6 +3216,8 @@ void talos_rt_context::cancelProceduralTarget(uint64_t start, uint64_t width,
   if (!proceduralSpecifyPaths || !width)
     return;
   for (auto &dest : proceduralSpecifyPaths->dests) {
+    if (!dest.net.empty())
+      continue; // Net release reveals the current drivers (10.6.2).
     auto *root = findNativeStaticState(this, dest.staticID);
     if (!root)
       continue;
@@ -3788,7 +3244,7 @@ bool prepareProceduralPathUpdate(talos_rt_context *context,
   auto *dest = state->findDest(id);
   if (!dest)
     return true;
-  uint64_t base = update.inertialPathBit;
+  uint64_t base = update.pathStart;
   if (base == UINT64_MAX) {
     auto *root = findNativeStaticState(context, id);
     if (!root || root->bitOffset > update.planeBitCount ||
@@ -3806,6 +3262,21 @@ bool prepareProceduralPathUpdate(talos_rt_context *context,
                       ((fourState && byteBit(update.unknownPlane, at)) << 1);
     uint8_t next = update.inlineValue | (update.inlineUnknown << 1);
     if (dest->transitions[offset].target(visible) == next)
+      return false;
+  }
+  // A packed write equal to the published word still has to cancel
+  // pending changes. Only skip the bit walk if every covered tail is
+  // empty (30.5.3, 30.7). Test this at maturity, never at NBA capture.
+  if (!delivery && update.inlinePacked && update.bitWidth > 1 &&
+      uint64_t(offset) < dest->width &&
+      update.bitWidth <= dest->width - uint64_t(offset) &&
+      loadPackedBytes(update.valuePlane, base + offset, update.bitWidth) ==
+          update.inlineValue &&
+      (!fourState || loadPackedBytes(update.unknownPlane, base + offset,
+                                     update.bitWidth) == update.inlineUnknown)) {
+    auto first = dest->transitions.begin() + offset;
+    if (std::all_of(first, first + update.bitWidth,
+                    [](const auto &bit) { return bit.empty(); }))
       return false;
   }
   uint64_t now = context->schedulerTime;
@@ -4173,581 +3644,6 @@ extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_driver_strength_pair(
     talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
     return TALOS_RT_INVALID_ARGUMENT;
   }
-}
-
-template <bool PulseControlled>
-static talos_rt_status schedulerInertialPathStrengthPair(
-    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
-    uint64_t planeBitCount, uint64_t lowBitOffset, uint64_t highBitOffset,
-    uint64_t bitWidth, uint64_t codeUnit, uint32_t component, uint32_t group,
-    uint32_t groupCount, uint32_t pulseFlags, uint64_t riseDelay,
-    uint64_t fallDelay, uint64_t turnoffDelay, uint64_t pulseReject,
-    uint64_t pulseError, const uint8_t *lowValue, const uint8_t *lowUnknown,
-    const uint8_t *highValue, const uint8_t *highUnknown,
-    const uint8_t *transitionValue, const uint8_t *transitionUnknown,
-    const uint8_t *activeMask, const uint8_t *riseMask, const uint8_t *fallMask,
-    const uint8_t *turnoffMask, const uint8_t *pulseTransitionMasks) {
-  if (context && context->saifReferenceModel) {
-    riseDelay = fallDelay = turnoffDelay = 0;
-    if (pulseReject != UINT64_MAX)
-      pulseReject = 0;
-    if (pulseError != UINT64_MAX)
-      pulseError = 0;
-  }
-  if (!context || !context->execution || !valuePlane ||
-      (!unknownPlane && !context->twoState()) || bitWidth == 0 ||
-      codeUnit == UINT64_MAX || groupCount == 0 || group >= groupCount ||
-      !lowValue || !lowUnknown || !highValue || !highUnknown ||
-      !transitionValue || !transitionUnknown || !activeMask || !riseMask ||
-      !fallMask || !turnoffMask)
-    return TALOS_RT_INVALID_ARGUMENT;
-  if constexpr (PulseControlled) {
-    if ((pulseFlags & ~(TALOS_RT_INERTIAL_PATH_ON_DETECT |
-                        TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED |
-                        TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS)) != 0 ||
-        (pulseFlags & TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS) == 0 ||
-        !pulseTransitionMasks)
-      return TALOS_RT_INVALID_ARGUMENT;
-  }
-  TALOS_RT_TRY {
-    ContextTransaction transaction(context);
-    ContextMutexLock lock(context);
-    if (!validInertialStatePlanesUnlocked(context, valuePlane, unknownPlane,
-                                          planeBitCount))
-      return TALOS_RT_INVALID_HANDLE;
-
-    struct Selection {
-      uint32_t staticID = 0;
-      int64_t offset = 0;
-      uint64_t first = 0;
-      uint64_t width = 0;
-      uint64_t handle = UINT64_MAX;
-      const NativeStaticState *state = nullptr;
-    };
-    auto select = [&](uint64_t handle) -> std::optional<Selection> {
-      Selection selected;
-      if (!decodeNativeStatic(handle, selected.staticID, selected.offset))
-        return std::nullopt;
-      selected.state = findNativeStaticState(context, selected.staticID);
-      if (!selected.state)
-        return std::nullopt;
-      __int128 first =
-          std::max<__int128>(0, -static_cast<__int128>(selected.offset));
-      __int128 last = std::min<__int128>(
-          bitWidth,
-          static_cast<__int128>(selected.state->bitWidth) - selected.offset);
-      if (first >= last) {
-        selected.first = bitWidth;
-        return selected;
-      }
-      selected.first = static_cast<uint64_t>(first);
-      selected.width = static_cast<uint64_t>(last - first);
-      __int128 offset = static_cast<__int128>(selected.offset) + first;
-      if (offset < 0 || offset > INT64_MAX)
-        return std::nullopt;
-      selected.offset = static_cast<int64_t>(offset);
-      selected.handle = talos::designbytecode::encodeStaticHandle(
-          selected.staticID, selected.offset);
-      if (selected.handle == UINT64_MAX)
-        return std::nullopt;
-      return selected;
-    };
-    std::optional<Selection> low = select(lowBitOffset);
-    std::optional<Selection> high = select(highBitOffset);
-    if (!low || !high || low->first != high->first ||
-        low->width != high->width || low->width == 0 ||
-        !validInertialStrengthPairUnlocked(context, *low->state, low->offset,
-                                           *high->state, high->offset,
-                                           low->width))
-      return TALOS_RT_INVALID_HANDLE;
-    if (static_cast<__int128>(low->offset) + low->width - 1 > INT64_MAX ||
-        static_cast<__int128>(high->offset) + high->width - 1 > INT64_MAX)
-      return TALOS_RT_INVALID_HANDLE;
-
-    InertialDriverSite site{codeUnit, component};
-    InertialStrengthPathPending &pending =
-        context->inertialStrengthPathPending[site];
-    constexpr bool pulseControlled = PulseControlled;
-    auto cancelScheduled = [&](uint64_t bit, bool invalidateGeneration) {
-      size_t index = static_cast<size_t>(bit);
-      if (index >= pending.highSequence.size() ||
-          pending.highSequence[index] == 0)
-        return;
-      if (context->saif && !context->saifReferenceModel) {
-        auto lo = context->scheduledInertialPathNBAs.find(
-            {pending.scheduledDueTime[index], pending.lowSequence[index]});
-        auto hi = context->scheduledInertialPathNBAs.find(
-            {pending.scheduledDueTime[index], pending.highSequence[index]});
-        if (lo != context->scheduledInertialPathNBAs.end() &&
-            hi != context->scheduledInertialPathNBAs.end())
-          talos_rt_saif_reject_pair_unlocked(
-              context, lo->second, hi->second, lowBitOffset, highBitOffset,
-              bitWidth, lowValue, lowUnknown, highValue, highUnknown);
-      }
-      context->scheduledInertialPathNBAs.erase(
-          {pending.scheduledDueTime[index], pending.lowSequence[index]});
-      context->scheduledInertialPathNBAs.erase(
-          {pending.scheduledDueTime[index], pending.highSequence[index]});
-      if constexpr (PulseControlled) {
-        auto &live = pending.liveSequences[index];
-        live.erase(
-            std::remove(live.begin(), live.end(), pending.lowSequence[index]),
-            live.end());
-        live.erase(
-            std::remove(live.begin(), live.end(), pending.highSequence[index]),
-            live.end());
-      }
-      pending.scheduledDueTime[index] = 0;
-      pending.lowSequence[index] = 0;
-      pending.highSequence[index] = 0;
-      // Pulse mode can retain older passed pairs in the keyed calendar. IEEE
-      // 1800-2017 30.7 cancellation removes only the current leading pair;
-      // generation invalidation is reserved for a nonpulse replacement or a
-      // complete site reset so those earlier live pairs remain observable.
-      if (invalidateGeneration && ++pending.generation[index] == 0)
-        pending.generation[index] = 1;
-    };
-    size_t bytes = static_cast<size_t>((low->width - 1) / 8 + 1);
-    auto resetState = [&] {
-      // A site reset can cross the compact/pulse ABI boundary. Purge every
-      // old strength-pair event by site before resetting generations: using
-      // the new mode's latest-event cancellation would either index absent
-      // pulse state or leave older Clause 30.7 passed pairs able to alias the
-      // new generation. This scan is confined to rare identity/mode resets.
-      if (pending.width != 0) {
-        for (auto iterator = context->scheduledInertialPathNBAs.begin();
-             iterator != context->scheduledInertialPathNBAs.end();) {
-          const ScheduledNBA &update = iterator->second;
-          if (update.inertialPathStrengthPair && update.inertialSite == site)
-            iterator = context->scheduledInertialPathNBAs.erase(iterator);
-          else
-            ++iterator;
-        }
-      }
-      pending = InertialStrengthPathPending{};
-      pending.lowDestination = low->handle;
-      pending.highDestination = high->handle;
-      pending.width = low->width;
-      pending.pulseControlled = pulseControlled;
-      pending.lowValue.assign(bytes, 0);
-      pending.lowUnknown.assign(bytes, 0);
-      pending.highValue.assign(bytes, 0);
-      pending.highUnknown.assign(bytes, 0);
-      if constexpr (PulseControlled) {
-        pending.transitionValue.assign(bytes, 0);
-        pending.transitionUnknown.assign(bytes, 0);
-      }
-      pending.valid.assign(static_cast<size_t>(low->width), 0);
-      pending.needsSchedule.assign(static_cast<size_t>(low->width), 0);
-      pending.candidateDelay.assign(static_cast<size_t>(low->width),
-                                    UINT64_MAX);
-      if constexpr (PulseControlled) {
-        pending.candidatePulseReject.assign(static_cast<size_t>(low->width),
-                                            UINT64_MAX);
-        pending.candidatePulseError.assign(static_cast<size_t>(low->width),
-                                           UINT64_MAX);
-        pending.candidatePulseFlags.assign(static_cast<size_t>(low->width), 0);
-        pending.candidateFromSymbol.assign(static_cast<size_t>(low->width), 0);
-      }
-      pending.generation.assign(static_cast<size_t>(low->width), 1);
-      pending.scheduledDueTime.assign(static_cast<size_t>(low->width), 0);
-      pending.lowSequence.assign(static_cast<size_t>(low->width), 0);
-      pending.highSequence.assign(static_cast<size_t>(low->width), 0);
-      if constexpr (PulseControlled)
-        pending.liveSequences.resize(static_cast<size_t>(low->width));
-    };
-    if (group == 0) {
-      if (pending.lowDestination != low->handle ||
-          pending.highDestination != high->handle ||
-          pending.width != low->width ||
-          pending.pulseControlled != pulseControlled)
-        resetState();
-      pending.nextGroup = 0;
-      pending.groupCount = groupCount;
-    } else if (pending.lowDestination != low->handle ||
-               pending.highDestination != high->handle ||
-               pending.width != low->width ||
-               pending.groupCount != groupCount || pending.nextGroup != group ||
-               pending.pulseControlled != pulseControlled)
-      return TALOS_RT_INVALID_ARGUMENT;
-
-    auto sourceBit = [&](const uint8_t *plane, uint64_t bit) {
-      return byteBit(plane, low->first + bit);
-    };
-    auto currentBit = [&](const Selection &selection, bool unknown,
-                          uint64_t bit) {
-      uint64_t absolute = selection.state->bitOffset +
-                          static_cast<uint64_t>(selection.offset) + bit;
-      const auto &plane = unknown ? context->stateUnknown : context->stateValue;
-      return absolute / 64 < plane.size() &&
-             ((plane[absolute / 64] >> (absolute % 64)) & 1) != 0;
-    };
-    auto currentSymbol = [&](uint64_t bit) -> uint8_t {
-      auto symbol = talos::runtime::strengthPairValue(
-          {currentBit(*low, false, bit), currentBit(*low, true, bit)},
-          {currentBit(*high, false, bit), currentBit(*high, true, bit)});
-      return (symbol.unknown << 1) | symbol.value;
-    };
-    auto enqueuePairAt = [&](uint64_t bit, uint64_t due, bool lowValueBit,
-                             bool lowUnknownBit, bool highValueBit,
-                             bool highUnknownBit) {
-      if (context->nextSchedulerSequence == 0 ||
-          context->nextSchedulerSequence > UINT64_MAX - 2)
-        return false;
-      size_t index = static_cast<size_t>(bit);
-      auto enqueue = [&](const Selection &selection, bool value, bool unknown,
-                         bool final) -> std::optional<uint64_t> {
-        ScheduledNBA update;
-        if (context->saif) {
-          update.saifCause = talos_rt_saif_capture_cause_unlocked(context);
-          update.saifInputTime = context->schedulerTime;
-        }
-        update.valuePlane = valuePlane;
-        update.unknownPlane = unknownPlane;
-        update.planeBitCount = planeBitCount;
-        update.bitOffset = talos::designbytecode::encodeStaticHandle(
-            selection.staticID, selection.offset + static_cast<int64_t>(bit));
-        if (update.bitOffset == UINT64_MAX)
-          return std::nullopt;
-        update.bitWidth = 1;
-        update.driver = true;
-        update.deferDriverResolution = !final;
-        update.forceDriverResolution = final;
-        update.execRegion = TALOS_RT_REGION_ACTIVE;
-        update.sequence = UpdateOrder::withoutCaptures(context);
-        update.dueTime = due;
-        update.inertialSite = site;
-        update.commitGuard = NBACommitGuard::InertialPath;
-        update.inertialPathStrengthPair = true;
-        update.inertialPathStrengthFinal = final;
-        update.inertialPathBit = bit;
-        update.inertialPathGeneration = pending.generation[index];
-        update.inlinePacked = true;
-        update.inlineValue = value ? 1 : 0;
-        update.inlineUnknown = unknown ? 1 : 0;
-        if (context->saif)
-          talos_rt_saif_event_issued_unlocked(context, update);
-        uint64_t sequence = update.sequence;
-        if (!context->scheduledInertialPathNBAs
-                 .emplace(InertialKey{due, sequence}, std::move(update))
-                 .second)
-          return std::nullopt;
-        return sequence;
-      };
-      std::optional<uint64_t> lowSequence =
-          enqueue(*low, lowValueBit, lowUnknownBit, false);
-      if (!lowSequence)
-        return false;
-      std::optional<uint64_t> highSequence =
-          enqueue(*high, highValueBit, highUnknownBit, true);
-      if (!highSequence) {
-        context->scheduledInertialPathNBAs.erase({due, *lowSequence});
-        return false;
-      }
-      pending.scheduledDueTime[index] = due;
-      pending.lowSequence[index] = *lowSequence;
-      pending.highSequence[index] = *highSequence;
-      if constexpr (PulseControlled) {
-        pending.liveSequences[index].push_back(*lowSequence);
-        pending.liveSequences[index].push_back(*highSequence);
-      }
-      return true;
-    };
-    auto enqueuePair = [&](uint64_t bit, uint64_t delay) {
-      uint64_t due = delay > UINT64_MAX - context->schedulerTime
-                         ? UINT64_MAX
-                         : context->schedulerTime + delay;
-      return enqueuePairAt(bit, due, byteBit(pending.lowValue.data(), bit),
-                           byteBit(pending.lowUnknown.data(), bit),
-                           byteBit(pending.highValue.data(), bit),
-                           byteBit(pending.highUnknown.data(), bit));
-    };
-
-    if (group == 0) {
-      for (uint64_t bit = 0; bit != low->width; ++bit) {
-        size_t index = static_cast<size_t>(bit);
-        bool nextLowValue = sourceBit(lowValue, bit);
-        bool nextLowUnknown = sourceBit(lowUnknown, bit);
-        bool nextHighValue = sourceBit(highValue, bit);
-        bool nextHighUnknown = sourceBit(highUnknown, bit);
-        bool sameTarget =
-            pending.valid[index] &&
-            byteBit(pending.lowValue.data(), bit) == nextLowValue &&
-            byteBit(pending.lowUnknown.data(), bit) == nextLowUnknown &&
-            byteBit(pending.highValue.data(), bit) == nextHighValue &&
-            byteBit(pending.highUnknown.data(), bit) == nextHighUnknown;
-        bool active = sourceBit(activeMask, bit);
-        pending.needsSchedule[index] = 0;
-        pending.candidateDelay[index] = UINT64_MAX;
-        if constexpr (PulseControlled) {
-          pending.candidatePulseReject[index] = UINT64_MAX;
-          pending.candidatePulseError[index] = UINT64_MAX;
-          pending.candidatePulseFlags[index] = 0;
-        }
-        if (sameTarget)
-          continue;
-        if constexpr (PulseControlled)
-          pending.candidateFromSymbol[index] =
-              pending.highSequence[index] != 0
-                  ? (byteBit(pending.transitionUnknown.data(), bit)
-                         ? (byteBit(pending.transitionValue.data(), bit) ? 3
-                                                                         : 2)
-                         : (byteBit(pending.transitionValue.data(), bit) ? 1
-                                                                         : 0))
-                  : currentSymbol(bit);
-        bool changed = currentBit(*low, false, bit) != nextLowValue ||
-                       currentBit(*low, true, bit) != nextLowUnknown ||
-                       currentBit(*high, false, bit) != nextHighValue ||
-                       currentBit(*high, true, bit) != nextHighUnknown;
-        bool pulseEdge = PulseControlled && pending.highSequence[index] != 0;
-        if constexpr (!PulseControlled)
-          cancelScheduled(bit, true);
-        setByteBit(pending.lowValue.data(), bit, nextLowValue);
-        setByteBit(pending.lowUnknown.data(), bit, nextLowUnknown);
-        setByteBit(pending.highValue.data(), bit, nextHighValue);
-        setByteBit(pending.highUnknown.data(), bit, nextHighUnknown);
-        if constexpr (PulseControlled) {
-          setByteBit(pending.transitionValue.data(), bit,
-                     sourceBit(transitionValue, bit));
-          setByteBit(pending.transitionUnknown.data(), bit,
-                     sourceBit(transitionUnknown, bit));
-        }
-        pending.valid[index] = changed || pulseEdge ? 1 : 0;
-        if (!changed && !pulseEdge)
-          continue;
-        if (active)
-          pending.needsSchedule[index] = 1;
-        else {
-          cancelScheduled(bit, !PulseControlled);
-          if (changed && !enqueuePair(bit, 0))
-            return TALOS_RT_OUT_OF_RESOURCES;
-        }
-      }
-    }
-
-    for (uint64_t bit = 0; bit != low->width; ++bit) {
-      size_t index = static_cast<size_t>(bit);
-      if (!pending.needsSchedule[index])
-        continue;
-      bool targetValue = sourceBit(transitionValue, bit);
-      bool targetUnknown = sourceBit(transitionUnknown, bit);
-      uint64_t candidate = UINT64_MAX;
-      if constexpr (PulseControlled) {
-        uint8_t from = pending.candidateFromSymbol[index];
-        uint8_t to =
-            targetUnknown ? (targetValue ? 3 : 2) : (targetValue ? 1 : 0);
-        constexpr uint8_t noTransition = UINT8_MAX;
-        constexpr uint8_t transition[4][4] = {{noTransition, 0, 6, 2},
-                                              {1, noTransition, 8, 4},
-                                              {9, 7, noTransition, 10},
-                                              {5, 3, 11, noTransition}};
-        uint8_t transitionIndex = transition[from][to];
-        // IEEE 1800-2017 30.5.1 keeps twelve independent transition-class
-        // masks. A clipped native view therefore preserves the original
-        // bitWidth class stride and applies its selected low->first offset.
-        if (transitionIndex != noTransition &&
-            byteBit(pulseTransitionMasks,
-                    static_cast<uint64_t>(transitionIndex) * bitWidth +
-                        low->first + bit))
-          candidate = riseDelay;
-      } else if (!targetUnknown && targetValue && sourceBit(riseMask, bit))
-        candidate = riseDelay;
-      else if (!targetUnknown && !targetValue && sourceBit(fallMask, bit))
-        candidate = fallDelay;
-      else if (targetUnknown && targetValue && sourceBit(turnoffMask, bit))
-        candidate = turnoffDelay;
-      else if (targetUnknown) {
-        if (sourceBit(riseMask, bit))
-          candidate = std::min(candidate, riseDelay);
-        if (sourceBit(fallMask, bit))
-          candidate = std::min(candidate, fallDelay);
-        if (sourceBit(turnoffMask, bit))
-          candidate = std::min(candidate, turnoffDelay);
-      }
-      if (candidate < pending.candidateDelay[index]) {
-        pending.candidateDelay[index] = candidate;
-        if constexpr (PulseControlled) {
-          pending.candidatePulseReject[index] =
-              pulseReject == UINT64_MAX ? candidate : pulseReject;
-          pending.candidatePulseError[index] =
-              pulseError == UINT64_MAX ? candidate : pulseError;
-          pending.candidatePulseFlags[index] = static_cast<uint8_t>(
-              pulseFlags & (TALOS_RT_INERTIAL_PATH_ON_DETECT |
-                            TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED));
-        }
-      }
-    }
-    pending.nextGroup = group + 1;
-    if (group + 1 == groupCount) {
-      __uint128_t updateCount = 0;
-      for (uint8_t needed : pending.needsSchedule)
-        updateCount += needed ? (PulseControlled ? 4 : 2) : 0;
-      if (context->nextSchedulerSequence == 0 ||
-          updateCount > static_cast<__uint128_t>(UINT64_MAX) -
-                            context->nextSchedulerSequence)
-        return TALOS_RT_OUT_OF_RESOURCES;
-      for (uint64_t bit = 0; bit != low->width; ++bit) {
-        size_t index = static_cast<size_t>(bit);
-        if (!pending.needsSchedule[index])
-          continue;
-        uint64_t delay = pending.candidateDelay[index];
-        // IEEE 1800-2017 28.12.2 and 30.5.1 permit an L/H strength-range
-        // change without a new 0/1/X/Z transition. Under 30.7 it is not a new
-        // pulse edge: replace an already pending pair at its original due time
-        // or publish the strength-only change immediately when none is pending.
-        if (delay == UINT64_MAX && PulseControlled) {
-          bool differs = currentBit(*low, false, bit) !=
-                             byteBit(pending.lowValue.data(), bit) ||
-                         currentBit(*low, true, bit) !=
-                             byteBit(pending.lowUnknown.data(), bit) ||
-                         currentBit(*high, false, bit) !=
-                             byteBit(pending.highValue.data(), bit) ||
-                         currentBit(*high, true, bit) !=
-                             byteBit(pending.highUnknown.data(), bit);
-          bool hadPending = pending.highSequence[index] != 0;
-          uint64_t replacementDue = hadPending ? pending.scheduledDueTime[index]
-                                               : context->schedulerTime;
-          cancelScheduled(bit, false);
-          if (differs &&
-              !enqueuePairAt(bit, replacementDue,
-                             byteBit(pending.lowValue.data(), bit),
-                             byteBit(pending.lowUnknown.data(), bit),
-                             byteBit(pending.highValue.data(), bit),
-                             byteBit(pending.highUnknown.data(), bit)))
-            return TALOS_RT_OUT_OF_RESOURCES;
-          pending.needsSchedule[index] = 0;
-          continue;
-        }
-        if (delay == UINT64_MAX)
-          delay = 0;
-        if constexpr (PulseControlled) {
-          uint64_t reject = pending.candidatePulseReject[index];
-          uint64_t error = pending.candidatePulseError[index];
-          uint8_t flags = pending.candidatePulseFlags[index];
-          if (reject == UINT64_MAX || error == UINT64_MAX || error < reject)
-            return TALOS_RT_INVALID_ARGUMENT;
-          uint64_t dueTime = delay > UINT64_MAX - context->schedulerTime
-                                 ? UINT64_MAX
-                                 : context->schedulerTime + delay;
-          uint64_t leadingSequence = pending.highSequence[index];
-          uint64_t leadingDue = pending.scheduledDueTime[index];
-          auto enqueueTargetAt = [&](uint64_t due) {
-            return enqueuePairAt(bit, due,
-                                 byteBit(pending.lowValue.data(), bit),
-                                 byteBit(pending.lowUnknown.data(), bit),
-                                 byteBit(pending.highValue.data(), bit),
-                                 byteBit(pending.highUnknown.data(), bit));
-          };
-          auto scheduleFinalIfNeeded = [&](uint64_t due) {
-            bool differs = currentBit(*low, false, bit) !=
-                               byteBit(pending.lowValue.data(), bit) ||
-                           currentBit(*low, true, bit) !=
-                               byteBit(pending.lowUnknown.data(), bit) ||
-                           currentBit(*high, false, bit) !=
-                               byteBit(pending.highValue.data(), bit) ||
-                           currentBit(*high, true, bit) !=
-                               byteBit(pending.highUnknown.data(), bit);
-            return !differs || enqueueTargetAt(due);
-          };
-          if (leadingSequence == 0) {
-            if (!enqueueTargetAt(dueTime))
-              return TALOS_RT_OUT_OF_RESOURCES;
-          } else {
-            bool negative = dueTime < leadingDue;
-            uint64_t pulseWidth =
-                negative ? leadingDue - dueTime : dueTime - leadingDue;
-            bool showCancelled =
-                (flags & TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED) != 0;
-            bool onDetect = (flags & TALOS_RT_INERTIAL_PATH_ON_DETECT) != 0;
-            // IEEE 1800-2017 30.7 applies the trailing transition's pulse
-            // limits to the one logical strength-pair destination. Clauses
-            // 30.7.4.1 and 30.7.4.2 place an inserted X at detection/event
-            // time and define negative-pulse display; the X is an atomic L/H
-            // pair so resolution never observes a half-strength contribution.
-            bool passPulse = !negative && pulseWidth >= error;
-            bool xPulse =
-                (!negative && pulseWidth >= reject && pulseWidth < error) ||
-                (negative && showCancelled);
-            if (passPulse) {
-              if (!enqueueTargetAt(dueTime))
-                return TALOS_RT_OUT_OF_RESOURCES;
-            } else if (xPulse) {
-              cancelScheduled(bit, false);
-              uint64_t xDue = onDetect ? context->schedulerTime
-                                       : std::min(leadingDue, dueTime);
-              uint64_t finalDue =
-                  negative ? std::max(leadingDue, dueTime) : dueTime;
-              if (!enqueuePairAt(bit, xDue, false, true, false, true) ||
-                  !enqueueTargetAt(finalDue))
-                return TALOS_RT_OUT_OF_RESOURCES;
-            } else {
-              cancelScheduled(bit, false);
-              if (!scheduleFinalIfNeeded(dueTime))
-                return TALOS_RT_OUT_OF_RESOURCES;
-            }
-          }
-          pending.needsSchedule[index] = 0;
-          continue;
-        }
-        // IEEE 1800-2017 28.12.2 strength ranges are one logical primitive
-        // output, while 30.5.1 delays its destination transition. Queue the low
-        // bank first with deferred resolution and force resolution only after
-        // the matching high-bank event matures at the same time.
-        if (!enqueuePair(bit, delay))
-          return TALOS_RT_OUT_OF_RESOURCES;
-        pending.needsSchedule[index] = 0;
-      }
-      pending.nextGroup = 0;
-    }
-    return TALOS_RT_OK;
-  }
-  TALOS_RT_CATCH(const std::bad_alloc &) {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_OUT_OF_MEMORY);
-    return TALOS_RT_OUT_OF_MEMORY;
-  }
-  TALOS_RT_CATCH_ALL {
-    talos_rt_v1_scheduler_fail(context, TALOS_RT_INVALID_ARGUMENT);
-    return TALOS_RT_INVALID_ARGUMENT;
-  }
-}
-
-extern "C" talos_rt_status
-talos_rt_v1_scheduler_inertial_path_strength_pair_pulse(
-    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
-    uint64_t planeBitCount, uint64_t lowBitOffset, uint64_t highBitOffset,
-    uint64_t bitWidth, uint64_t codeUnit, uint32_t component, uint32_t group,
-    uint32_t groupCount, uint32_t pulseFlags, uint64_t riseDelay,
-    uint64_t fallDelay, uint64_t turnoffDelay, uint64_t pulseReject,
-    uint64_t pulseError, const uint8_t *lowValue, const uint8_t *lowUnknown,
-    const uint8_t *highValue, const uint8_t *highUnknown,
-    const uint8_t *transitionValue, const uint8_t *transitionUnknown,
-    const uint8_t *activeMask, const uint8_t *riseMask, const uint8_t *fallMask,
-    const uint8_t *turnoffMask, const uint8_t *pulseTransitionMasks) {
-  return schedulerInertialPathStrengthPair<true>(
-      context, valuePlane, unknownPlane, planeBitCount, lowBitOffset,
-      highBitOffset, bitWidth, codeUnit, component, group, groupCount,
-      pulseFlags, riseDelay, fallDelay, turnoffDelay, pulseReject, pulseError,
-      lowValue, lowUnknown, highValue, highUnknown, transitionValue,
-      transitionUnknown, activeMask, riseMask, fallMask, turnoffMask,
-      pulseTransitionMasks);
-}
-
-extern "C" talos_rt_status talos_rt_v1_scheduler_inertial_path_strength_pair(
-    talos_rt_context *context, uint8_t *valuePlane, uint8_t *unknownPlane,
-    uint64_t planeBitCount, uint64_t lowBitOffset, uint64_t highBitOffset,
-    uint64_t bitWidth, uint64_t codeUnit, uint32_t component, uint32_t group,
-    uint32_t groupCount, uint64_t riseDelay, uint64_t fallDelay,
-    uint64_t turnoffDelay, const uint8_t *lowValue, const uint8_t *lowUnknown,
-    const uint8_t *highValue, const uint8_t *highUnknown,
-    const uint8_t *transitionValue, const uint8_t *transitionUnknown,
-    const uint8_t *activeMask, const uint8_t *riseMask, const uint8_t *fallMask,
-    const uint8_t *turnoffMask) {
-  return schedulerInertialPathStrengthPair<false>(
-      context, valuePlane, unknownPlane, planeBitCount, lowBitOffset,
-      highBitOffset, bitWidth, codeUnit, component, group, groupCount, 0,
-      riseDelay, fallDelay, turnoffDelay, UINT64_MAX, UINT64_MAX, lowValue,
-      lowUnknown, highValue, highUnknown, transitionValue, transitionUnknown,
-      activeMask, riseMask, fallMask, turnoffMask, nullptr);
 }
 
 extern "C" talos_rt_status talos_rt_v1_scheduler_clocking_nba(

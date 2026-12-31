@@ -3494,7 +3494,7 @@ size_t replayPackedFIFOPrefixUnlocked(talos_rt_context *context,
           (update.realSpanCount && first != last) || update.driver ||
           update.commitGuard != NBACommitGuard::None ||
           update.inertialNetBit != UINT64_MAX ||
-          update.inertialPathBit != UINT64_MAX ||
+          update.pathStart != UINT64_MAX ||
           update.clockingOutput != UINT64_MAX || update.value.size() != bytes ||
           (update.unknownPlane ? update.unknown.size() != bytes
                                : !update.unknown.empty()) ||

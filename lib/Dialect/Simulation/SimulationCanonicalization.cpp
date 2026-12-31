@@ -943,38 +943,6 @@ OpFoldResult SimLogicCaseDifferenceMaskOp::fold(FoldAdaptor adaptor) {
                                     (lhs->unknown ^ rhs->unknown));
 }
 
-LogicalResult SimDriverDriveInertialPathOp::verify() {
-  std::optional<unsigned> width = getPackedWidth(getValue().getType());
-  auto sameWidth = [&](Value mask) {
-    auto type = dyn_cast<IntegerType>(mask.getType());
-    return width && type && type.getWidth() == *width;
-  };
-  if (!sameWidth(getActiveMask()) || !sameWidth(getRiseMask()) ||
-      !sameWidth(getFallMask()) || !sameWidth(getTurnoffMask()))
-    return emitOpError("all masks must match the packed driven width");
-  if (Value transitions = getPulseTransitionMasks()) {
-    auto type = dyn_cast<IntegerType>(transitions.getType());
-    if (!width || !type || type.getWidth() != *width * 12)
-      return emitOpError(
-          "packed pulse transition masks must have twelve times the driven "
-          "width");
-  }
-  if (getGroupCount() == 0 || getGroup() >= getGroupCount())
-    return emitOpError("group index must be within a nonempty batch");
-  bool defaultReject = getPulseReject() == UINT64_MAX;
-  bool defaultError = getPulseError() == UINT64_MAX;
-  if (!getPulseTransitionMasks() &&
-      (!defaultReject || !defaultError || getPulseOnDetect() ||
-       getPulseShowCancelled()))
-    return emitOpError(
-        "explicit pulse policy requires packed pulse transition masks");
-  if (defaultReject != defaultError ||
-      (!defaultReject && getPulseError() < getPulseReject()))
-    return emitOpError("pulse limits must be defaulted or nonnegative with "
-                       "error not less than reject");
-  return success();
-}
-
 LogicalResult SimContinuousUpdateOp::verify() {
   if (getTargets().empty() || getTargets().size() != getValues().size() ||
       getTargets().size() != getRawDrivers().size())
@@ -994,39 +962,6 @@ LogicalResult SimContinuousUpdateOp::verify() {
         (!getPackedWidth(element) && !isa<Float32Type, Float64Type>(element)))
       return emitOpError("requires matching packed or real target/value pairs");
   }
-  return success();
-}
-
-LogicalResult SimRefStoreInertialPathOp::verify() {
-  std::optional<unsigned> width = getPackedWidth(getValue().getType());
-  auto sameWidth = [&](Value mask) {
-    auto type = dyn_cast<IntegerType>(mask.getType());
-    return width && type && type.getWidth() == *width;
-  };
-  if (!sameWidth(getWriteMask()) || !sameWidth(getActiveMask()) ||
-      !sameWidth(getRiseMask()) || !sameWidth(getFallMask()) ||
-      !sameWidth(getTurnoffMask()))
-    return emitOpError("all masks must match the packed stored width");
-  if (Value transitions = getPulseTransitionMasks()) {
-    auto type = dyn_cast<IntegerType>(transitions.getType());
-    if (!width || !type || type.getWidth() != *width * 12)
-      return emitOpError(
-          "packed pulse transition masks must have twelve times the stored "
-          "width");
-  }
-  if (getGroupCount() == 0 || getGroup() >= getGroupCount())
-    return emitOpError("group index must be within a nonempty batch");
-  bool defaultReject = getPulseReject() == UINT64_MAX;
-  bool defaultError = getPulseError() == UINT64_MAX;
-  if (!getPulseTransitionMasks() &&
-      (!defaultReject || !defaultError || getPulseOnDetect() ||
-       getPulseShowCancelled()))
-    return emitOpError(
-        "explicit pulse policy requires packed pulse transition masks");
-  if (defaultReject != defaultError ||
-      (!defaultReject && getPulseError() < getPulseReject()))
-    return emitOpError("pulse limits must be defaulted or nonnegative with "
-                       "error not less than reject");
   return success();
 }
 

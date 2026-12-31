@@ -105,14 +105,8 @@ constexpr uint32_t kIntrinsicInertialDriver =
     TALOS_RT_INTRINSIC_V1_INERTIAL_DRIVER;
 constexpr uint32_t kIntrinsicInertialDriverStrengthPair =
     TALOS_RT_INTRINSIC_V1_INERTIAL_DRIVER_STRENGTH_PAIR;
-constexpr uint32_t kIntrinsicInertialPathStrengthPair =
-    TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STRENGTH_PAIR;
 constexpr uint32_t kIntrinsicLogicCaseDifferenceMask =
     TALOS_RT_INTRINSIC_V1_LOGIC_CASE_DIFFERENCE_MASK;
-constexpr uint32_t kIntrinsicInertialPathDriver =
-    TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_DRIVER;
-constexpr uint32_t kIntrinsicInertialPathStorage =
-    TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STORAGE;
 constexpr uint32_t kIntrinsicProceduralPathRegister =
     TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER;
 constexpr uint32_t kIntrinsicProceduralPathStore =

@@ -3025,9 +3025,11 @@ TEST(GeneratedDesignDatabase, PrimitiveDelayBanks) {
     ASSERT_EQ(vpi_chk_error(nullptr), 0);
     check(gate, 3, true, {11, 12, 4, 14, 15, 9, 17, 18, 4});
     EXPECT_TRUE(delayCells.holds(gate, {4, 9, 4}));
+    // A module path leaves the primitive's own delays writable (30.6, 38.32).
     vpi_put_delays(composed, &write);
-    EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
-    check(composed, 3, false, {2, 3, 2});
+    ASSERT_EQ(vpi_chk_error(nullptr), 0);
+    check(composed, 3, false, {4, 9, 4});
+    EXPECT_TRUE(delayCells.holds(composed, {4, 9, 4}));
     vpi_put_delays(mixed, &write);
     EXPECT_EQ(vpi_chk_error(nullptr), vpiNotice);
     check(mixed, 3, false, {2, 3, 2});
@@ -3901,16 +3903,19 @@ TEST(GeneratedDesignDatabase, ModulePathSDFDelayCorners) {
     EXPECT_EQ(value.value.integer, static_cast<int32_t>(cast[selected] / 1000));
     EXPECT_EQ(vpi_scan(paths), nullptr);
   };
+  // PATHPULSE caps the error limit at each corner's delay (32.7).
+  // A pinned annotation selects the same SDF value at every corner,
+  // while the path itself still has the three delays 2, 3 and 4.
   checkInstance("top.follow", {9500, 5000, 14500, 41000, 51000, 61000},
                 {1000, 5000, 2000, 4000, 6000, 8000},
                 {41000, 101000, 45000, 41000, 101000, 45000},
                 Corners{1000, 3000, 3000, 1000, 3000, 3000},
-                Corners{4000, 3000, 6000, 4000, 3000, 6000});
+                Corners{2000, 3000, 4000, 2000, 3000, 4000});
   checkInstance("top.pinned_min", {9500, 9500, 9500, 41000, 41000, 41000},
                 {1000, 1000, 1000, 4000, 4000, 4000},
                 {41000, 41000, 41000, 41000, 41000, 41000},
                 Corners{1000, 1000, 1000, 1000, 1000, 1000},
-                Corners{4000, 4000, 4000, 4000, 4000, 4000});
+                Corners{2000, 3000, 4000, 2000, 3000, 4000});
   checkInstance("top.pinned_typ", {3000, 5000, 7000, 51000, 51000, 51000},
                 {3000, 5000, 7000, 6000, 6000, 6000},
                 {101000, 101000, 101000, 101000, 101000, 101000});

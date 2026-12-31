@@ -21,11 +21,7 @@
 // CHECK-NEXT: simulation.event.snapshot.flush
 // CHECK: simulation.driver.drive_inertial
 // CHECK-NEXT: simulation.event.snapshot.flush
-// CHECK: simulation.driver.drive_inertial_path
-// CHECK-NEXT: simulation.event.snapshot.flush
 // CHECK: simulation.driver.drive_inertial_strength_pair
-// CHECK-NEXT: simulation.event.snapshot.flush
-// CHECK: simulation.driver.drive_inertial_path_strength_pair
 // CHECK-NEXT: simulation.event.snapshot.flush
 // CHECK: simulation.driver.drive_delayed_net
 // CHECK-NEXT: simulation.event.snapshot.flush
@@ -37,10 +33,10 @@
 // CHECK-NEXT: simulation.event.snapshot.flush
 // CHECK: simulation.supply.control
 // CHECK-NEXT: simulation.event.snapshot.flush
-// CHECK: simulation.ref.store_inertial_path
+// CHECK: simulation.ref.store_procedural_path
 // CHECK-NEXT: simulation.event.snapshot.flush
 // CHECK: simulation.nba.enqueue
-// CHECK-NEXT: simulation.ref.store_inertial_path {{.*}}nonblocking = true
+// CHECK-NEXT: simulation.ref.store_procedural_path {{.*}}nonblocking = true
 // CHECK-NEXT: simulation.return
 module attributes {simulation.snapshot_publications} {
   simulation.design @publishers {
@@ -79,17 +75,15 @@ module attributes {simulation.snapshot_publications} {
       simulation.driver.drive %lo = %v : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       %changed = simulation.driver.drive_changed %lo = %v : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.driver.drive_inertial %lo = %v after[%d,%d,%d] site 1 : 0 vector = false : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
-      simulation.driver.drive_inertial_path %lo = %v active %mask masks[%mask,%mask,%mask] after[%d,%d,%d] site 1 : 1 group 0 of 1 : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>, i1
       simulation.driver.drive_inertial_strength_pair %lo = %v, %hi = %v transition %v after[%d,%d,%d] site 1 : 2 : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>, !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>, !simulation.logic<1>
-      simulation.driver.drive_inertial_path_strength_pair %lo = %v, %hi = %v transition %v active %mask masks[%mask,%mask,%mask] after[%d,%d,%d] site 1 : 3 group 0 of 1 : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>, !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>, !simulation.logic<1>, i1
       simulation.driver.drive_delayed_net %lo = %v : !simulation.driver<!simulation.logic<1>>, !simulation.logic<1>
       simulation.net.pass.control 0 = %v : !simulation.logic<1>
       simulation.net.pass.control_delayed 0 = %v after[%d,%d,%d] : !simulation.logic<1>
       simulation.net.mos.drive_delayed 1 = %v after[%d,%d,%d] : !simulation.logic<1>
       %on = simulation.supply.control %ctx %name voltage %voltage state %full_on
-      simulation.ref.store_inertial_path %v to %ref write %mask active %mask masks[%mask,%mask,%mask] after[%d,%d,%d] site 9 : 0 group 0 of 1 nonblocking = false : !simulation.ref<!simulation.logic<1>>, !simulation.logic<1>, i1
+      simulation.ref.store_procedural_path %v to %ref site 9 nonblocking = false : !simulation.ref<!simulation.logic<1>>, !simulation.logic<1>
       simulation.nba.enqueue %v to %ref : (!simulation.logic<1>, !simulation.ref<!simulation.logic<1>>) -> ()
-      simulation.ref.store_inertial_path %v to %ref write %mask active %mask masks[%mask,%mask,%mask] after[%d,%d,%d] site 9 : 1 group 0 of 1 nonblocking = true : !simulation.ref<!simulation.logic<1>>, !simulation.logic<1>, i1
+      simulation.ref.store_procedural_path %v to %ref site 9 nonblocking = true : !simulation.ref<!simulation.logic<1>>, !simulation.logic<1>
       simulation.return
     }
   }

@@ -1195,18 +1195,18 @@ private:
   /// Binds the targets to the drivers of the low (0) or high (1) strength bank.
   /// Returns false if this unit has none.
   bool selectStrengthBank(unsigned bank);
-  /// Whether this unit schedules its drives, for a delay or a module path.
+  /// Whether this unit schedules its drives after a delay.
   bool schedulesDrives();
   /// The rise, fall and turn-off delays of this unit.
   ::mlir::FailureOr<std::array<::mlir::Value, 3>>
   lowerDriveDelays(::mlir::Location location);
   /// Schedules the drives of both banks of one net driver as one. `transition`
-  /// is their logical value. Without `delays`, a module path gives them.
+  /// is their logical value.
   ::mlir::LogicalResult
   driveStrengthPair(std::array<CapturedLValue, 2> &targets,
                     std::array<::mlir::Value, 2> values,
                     ::mlir::Value transition,
-                    const std::optional<std::array<::mlir::Value, 3>> &delays,
+                    const std::array<::mlir::Value, 3> &delays,
                     ::mlir::Location location);
   /// Evaluates the value of a driver, and its mask if it is needed.
   ::mlir::FailureOr<::mlir::Value>
@@ -1224,7 +1224,7 @@ private:
   scheduleHighZDriver(std::array<CapturedLValue, 2> &targets,
                       std::array<::mlir::Value, 2> values,
                       ::mlir::Value transition,
-                      const std::optional<std::array<::mlir::Value, 3>> &delays,
+                      const std::array<::mlir::Value, 3> &delays,
                       ::mlir::Location location);
   /// Drive one primitive output terminal, marking the drive of a VPI-writable
   /// gate without delays with its inertial site.
@@ -2353,47 +2353,6 @@ private:
   // of its plain driver writes, and their count.
   ::talos::sim::VPIDelaySiteAttr gateOutputSite;
   unsigned gateOutputDrives = 0;
-  struct TimingPathDelayGroup {
-    std::array<::mlir::Value, 12> masks;
-    ::mlir::Value delay;
-    int64_t delayTicks = 0;
-    int64_t pulseReject = -1;
-    int64_t pulseError = -1;
-    bool pulseOnDetect = false;
-    bool pulseShowCancelled = false;
-    bool pulseControlled = false;
-  };
-  struct TimingPathMaskedPlan {
-    ::mlir::Value coverageMask;
-    ::mlir::SmallVector<TimingPathDelayGroup, 4> groups;
-    /// Every rule uses one delay for all destination transition classes. The
-    /// write site can therefore pass the selected mask to all runtime banks
-    /// without materializing twelve wide symbol-transition masks.
-    bool transitionIndependent = false;
-    bool proceduralStorage = false;
-    /// Scheduler time at which an edge-sensitive procedural source qualified.
-    /// Delayed destination writers subtract elapsed time from the path delay.
-    ::mlir::Value qualificationTime;
-    uint64_t siteID = 0;
-    /// Qualification state for edge rules in this driver-local plan. The
-    /// lvalue write consumes only bits that actually make a destination
-    /// transition, leaving unmatched bits available to a later zero-time
-    /// derived update in the same scheduler epoch.
-    ::mlir::SmallVector<::mlir::Value, 2> edgePending;
-  };
-  /// Packed per-destination-bit applicability for a partial or overlapping
-  /// path set. Distinct static delays are grouped once, with independently
-  /// disjoint masks for all twelve four-state transition classes.
-  std::optional<TimingPathMaskedPlan> timingPathMaskedPlan;
-  /// Driver actors can publish several disjoint lvalue leaves (for example a
-  /// concatenation assignment).  A split specify destination selects its
-  /// driver-local plan by the stable semantic lvalue node ID.
-  ::llvm::DenseMap<uint64_t, TimingPathMaskedPlan> timingPathMaskedPlans;
-  ::llvm::DenseSet<uint64_t> usedTimingPathMaskedPlans;
-  /// Procedural path qualification must execute after the outer event wait,
-  /// immediately before the assignment body that consumes it.
-  std::function<::mlir::LogicalResult()> prepareProceduralTimingPaths;
-  std::function<::mlir::LogicalResult()> initializeProceduralTimingPaths;
   /// Returns the destination storage descriptor ID if `reference` writes to a
   /// procedural specify-path destination outside a declaration initializer.
   std::optional<uint64_t>
@@ -2407,10 +2366,6 @@ private:
   ::mlir::FailureOr<std::array<::mlir::Value, 3>>
   loadPropagationDelayCells(::mlir::DenseI64ArrayAttr cells,
                             ::mlir::Location location);
-  std::optional<::mlir::Value> proceduralTimingWriteMask;
-  /// Per-activation rise, fall, and turnoff delays selected from statically
-  /// frozen overlapping specify paths.
-  std::optional<std::array<::mlir::Value, 3>> timingPathDelays;
   ::llvm::StringMap<std::array<::mlir::Value, 2>> strengthDriverLvalues;
   ::llvm::DenseMap<uint64_t, std::array<::mlir::Value, 2>> strengthNodeLvalues;
   ::llvm::StringMap<::mlir::Value> localDefaults;

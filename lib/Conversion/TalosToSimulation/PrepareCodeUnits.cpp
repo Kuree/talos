@@ -1182,8 +1182,6 @@ void DesignPreparation::materializeCodeUnits() {
         bindingAttr, delayScaleAttr, delayQuantumAttr,
         builder.getNamedAttr("code_unit_id",
                              builder.getI64IntegerAttr(unit.id))};
-    if (auto cells = sdfDelayCells.lookup(unit.source))
-      functionAttrs.push_back(sim::named<sim::metadata::SdfDelayCells>(cells));
     if (auto cells = primitiveDelayCells.lookup(unit.id))
       functionAttrs.push_back(sim::named<sim::metadata::VpiDelayCells>(cells));
     if (auto gate = undelayedWritableGates.lookup(unit.id))
@@ -1337,42 +1335,6 @@ void DesignPreparation::materializeCodeUnits() {
       functionAttrs.push_back(
           sim::named<sim::metadata::UdpMetadata>(declaration));
     }
-    if (auto rules =
-            unit.source->getAttrOfType<ArrayAttr>("talos.timing_path_rules")) {
-      SmallVector<Attribute> tickRules;
-      bool rulesInvalid = false;
-      for (auto rule : rules.getAsRange<sim::TimingPathRuleAttr>()) {
-        DenseI64ArrayAttr delays = delayTicks(rule.getDelays().asArrayRef());
-        DenseI64ArrayAttr reject =
-            rule.getPulseReject()
-                ? delayTicks(rule.getPulseReject().asArrayRef())
-                : DenseI64ArrayAttr{};
-        DenseI64ArrayAttr error =
-            rule.getPulseError() ? delayTicks(rule.getPulseError().asArrayRef())
-                                 : DenseI64ArrayAttr{};
-        if (!delays || !reject || !error ||
-            llvm::any_of(llvm::zip(reject.asArrayRef(), error.asArrayRef()),
-                         [](auto pair) {
-                           return std::get<1>(pair) < std::get<0>(pair);
-                         })) {
-          rulesInvalid = true;
-          break;
-        }
-        tickRules.push_back(rule.withDelays(delays, reject, error));
-      }
-      if (rulesInvalid) {
-        emitError(getSemanticLocation(unit.source))
-            << "timing path delay is incompatible with design precision";
-        invalid = true;
-        continue;
-      }
-      functionAttrs.push_back(sim::named<sim::metadata::TimingPathRules>(
-          builder.getArrayAttr(tickRules)));
-    }
-    if (auto monitorRules = unit.source->getAttrOfType<ArrayAttr>(
-            timingPathMonitorRulesAttrName))
-      functionAttrs.push_back(
-          sim::named<sim::metadata::TimingPathMonitorRules>(monitorRules));
     if (instanceClassMethod)
       functionAttrs.push_back(sim::named<sim::metadata::ThisArgument>(
           builder.getI32IntegerAttr(1)));

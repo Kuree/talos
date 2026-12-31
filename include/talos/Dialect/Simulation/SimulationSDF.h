@@ -6,7 +6,6 @@
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Runtime/SDFRuntimeLayout.h"
 
-#include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/Endian.h"
 
 #include <cstdint>
@@ -14,11 +13,10 @@
 
 namespace talos::sim {
 
-// Resolve storage IDs at code generation, when the selected backend has
-// assigned state offsets. The static SDF frontend has no runtime table.
+// Each target names one rule in the order in which the root initializer
+// registers them. The mutable timing banks belong to the rules themselves.
 inline mlir::FailureOr<std::string>
-encodeSDFAnnotationTable(SimSDFAnnotateOp op,
-                         const llvm::DenseMap<uint64_t, uint64_t> &offsets) {
+encodeSDFAnnotationTable(SimSDFAnnotateOp op) {
   auto table = op.getTable();
   auto paths = table.getAs<mlir::ArrayAttr>("paths");
   auto precision = table.getAs<mlir::IntegerAttr>("precision");
@@ -53,36 +51,24 @@ encodeSDFAnnotationTable(SimSDFAnnotateOp op,
     if (!path)
       return op.emitOpError("invalid runtime SDF path record");
     auto quantum = path.getAs<mlir::IntegerAttr>("precision");
-    auto cells = path.getAs<mlir::DenseI64ArrayAttr>("cells");
-    if (!quantum || quantum.getInt() <= 0 || !cells ||
-        (cells.size() != 3 &&
-         cells.size() !=
-             talos::sdf::RuntimeAnnotationTable::Path::transitionCount))
-      return op.emitOpError("expected three or twelve SDF delays");
+    auto registration = path.getAs<mlir::IntegerAttr>("registration");
+    if (!quantum || quantum.getInt() <= 0 || !registration ||
+        registration.getInt() < 0)
+      return op.emitOpError("invalid SDF path registration");
     appendWord(quantum.getInt());
-    appendWord(cells.size());
-    for (int64_t cell : cells.asArrayRef()) {
-      auto found = offsets.find(cell);
-      if (found == offsets.end())
-        return op.emitOpError(
-            "runtime SDF path delay cell has no state offset");
-      appendWord(found->second);
-    }
+    appendWord(registration.getUInt());
     for (llvm::StringRef name : {"instance", "cell_type", "input", "output"}) {
       auto value = path.getAs<mlir::StringAttr>(name);
       if (!value)
         return op.emitOpError("invalid runtime SDF path identity");
       appendText(value.getValue());
     }
-    if (cells.size() ==
-        talos::sdf::RuntimeAnnotationTable::Path::transitionCount) {
       auto guard = path.getAs<mlir::StringAttr>("guard");
       appendText(guard ? guard.getValue() : llvm::StringRef());
       for (auto name : {"reject_percent", "error_percent"}) {
         auto percent = path.getAs<mlir::IntegerAttr>(name);
         appendWord(percent ? percent.getUInt() : 100);
       }
-    }
   }
   return bytes;
 }

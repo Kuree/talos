@@ -73,4 +73,5 @@ module specify_simple_path;
 endmodule
 
 // CHECK: PASSED
-// SIM-COUNT-2: simulation.driver.drive_inertial
+// SIM-COUNT-2: simulation.timing_path.procedural.register
+// SIM: simulation.driver.drive_delayed_net

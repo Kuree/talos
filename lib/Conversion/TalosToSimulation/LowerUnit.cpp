@@ -199,85 +199,6 @@ describeContainerElementImpl(Type type, Location location) {
 
 } // namespace
 
-/// Read bit `bit` of a packed value.
-static Value extractBit(OpBuilder &builder, Location location, Value value,
-                        uint64_t bit) {
-  if (isa<sim::LogicType>(value.getType()))
-    return sim::SimLogicExtractOp::create(
-        builder, location, sim::LogicType::get(builder.getContext(), 1), value,
-        bit);
-  if (bit != 0)
-    value = arith::ShRUIOp::create(
-        builder, location, value,
-        arith::ConstantOp::create(
-            builder, location, value.getType(),
-            builder.getIntegerAttr(value.getType(), bit)));
-  if (cast<IntegerType>(value.getType()).getWidth() != 1)
-    value =
-        arith::TruncIOp::create(builder, location, builder.getI1Type(), value);
-  return value;
-}
-
-/// The edges of one bit between two values of a module path source.
-struct BitTransition {
-  Value posedge;
-  Value negedge;
-};
-
-/// Classify the transition of bit `bit` from `previous` to `current`
-/// (IEEE 1800-2023 Table 9-2).
-static BitTransition classifyBitTransition(OpBuilder &builder,
-                                           Location location, Value previous,
-                                           Value current, uint64_t bit) {
-  Value previousBit = extractBit(builder, location, previous, bit);
-  Value currentBit = extractBit(builder, location, current, bit);
-  auto both = [&](Value lhs, Value rhs) -> Value {
-    return arith::AndIOp::create(builder, location, lhs, rhs);
-  };
-  auto either = [&](Value lhs, Value rhs) -> Value {
-    return arith::OrIOp::create(builder, location, lhs, rhs);
-  };
-  Value one = arith::ConstantOp::create(builder, location, builder.getI1Type(),
-                                        builder.getBoolAttr(true));
-  auto invert = [&](Value value) -> Value {
-    return arith::XOrIOp::create(builder, location, value, one);
-  };
-  if (!isa<sim::LogicType>(currentBit.getType())) {
-    Value posedge = both(invert(previousBit), currentBit);
-    return {posedge, both(previousBit, invert(currentBit))};
-  }
-  auto is = [&](Value value, bool symbol) -> Value {
-    Value constant = sim::SimLogicConstantOp::create(
-        builder, location, value.getType(),
-        builder.getIntegerAttr(builder.getI1Type(), symbol),
-        builder.getIntegerAttr(builder.getI1Type(), 0));
-    return sim::SimLogicCompareOp::create(
-        builder, location, builder.getI1Type(), sim::CompareKind::CaseEq, value,
-        constant);
-  };
-  Value oldZero = is(previousBit, false);
-  Value oldOne = is(previousBit, true);
-  Value newZero = is(currentBit, false);
-  Value newOne = is(currentBit, true);
-  Value oldUnknown = invert(either(oldZero, oldOne));
-  Value fromZero = both(oldZero, invert(newZero));
-  Value posedge = either(fromZero, both(oldUnknown, newOne));
-  Value fromOne = both(oldOne, invert(newOne));
-  return {posedge, either(fromOne, both(oldUnknown, newZero))};
-}
-
-/// Whether bit `bit` differs between `previous` and `current`.
-static Value classifyBitChange(OpBuilder &builder, Location location,
-                               Value previous, Value current, uint64_t bit) {
-  Value previousBit = extractBit(builder, location, previous, bit);
-  Value currentBit = extractBit(builder, location, current, bit);
-  if (isa<sim::LogicType>(currentBit.getType()))
-    return sim::SimLogicCompareOp::create(
-        builder, location, builder.getI1Type(), sim::CompareKind::CaseNe,
-        previousBit, currentBit);
-  return arith::XOrIOp::create(builder, location, previousBit, currentBit);
-}
-
 namespace simlowering {
 
 uint64_t getStableTypeID(Type type, uint32_t descriptorFlags) {
@@ -7580,13 +7501,9 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
       return emitError(location)
              << "conditional primitive has no polarity-specific drivers";
     if (schedulesDrives()) {
-      std::optional<std::array<Value, 3>> driveDelays;
-      if (!timingPathMaskedPlan && timingPathMaskedPlans.empty()) {
-        FailureOr<std::array<Value, 3>> lowered = lowerDriveDelays(location);
-        if (failed(lowered))
-          return failure();
-        driveDelays = *lowered;
-      }
+      FailureOr<std::array<Value, 3>> driveDelays = lowerDriveDelays(location);
+      if (failed(driveDelays))
+        return failure();
       for (Operation *output : outputs) {
         std::array<CapturedLValue, 2> targets;
         for (unsigned bank = 0; bank != 2; ++bank) {
@@ -7599,7 +7516,7 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
           targets[bank] = std::move(*target);
         }
         if (failed(driveStrengthPair(targets, *strengthResults, result,
-                                     driveDelays, location)))
+                                     *driveDelays, location)))
           return failure();
       }
       return success();
@@ -7649,8 +7566,7 @@ bool UnitLowering::selectStrengthBank(unsigned bank) {
 }
 
 bool UnitLowering::schedulesDrives() {
-  return timingPathMaskedPlan || !timingPathMaskedPlans.empty() ||
-         timingPathDelays || runtimePropagationControl ||
+  return runtimePropagationControl ||
          sim::has<sim::metadata::PropagationDelays>(function);
 }
 
@@ -7671,20 +7587,14 @@ UnitLowering::lowerDriveDelays(Location location) {
   Value fallDelay;
   Value turnoffDelay;
   auto delayCells = sim::get<sim::metadata::VpiDelayCells>(function);
-  if (!delayCells)
-    delayCells = sim::get<sim::metadata::SdfDelayCells>(function);
-  if (timingPathDelays) {
-    riseDelay = (*timingPathDelays)[0];
-    fallDelay = (*timingPathDelays)[1];
-    turnoffDelay = (*timingPathDelays)[2];
-  } else if (runtimePropagationControl) {
+  if (runtimePropagationControl) {
     auto dynamic = lowerRuntimePropagationDelays();
     if (failed(dynamic))
       return failure();
     std::tie(riseDelay, fallDelay, turnoffDelay) =
         std::tuple((*dynamic)[0], (*dynamic)[1], (*dynamic)[2]);
   } else if (delayCells) {
-    // Load the delays that runtime SDF or VPI can replace.
+    // Load the delays that VPI can replace.
     auto loaded = loadPropagationDelayCells(delayCells, location);
     if (failed(loaded))
       return failure();
@@ -7702,7 +7612,7 @@ UnitLowering::lowerDriveDelays(Location location) {
 
 LogicalResult UnitLowering::driveStrengthPair(
     std::array<CapturedLValue, 2> &targets, std::array<Value, 2> values,
-    Value transition, const std::optional<std::array<Value, 3>> &delays,
+    Value transition, const std::array<Value, 3> &delays,
     Location location) {
   CapturedLValue &low = targets[0], &high = targets[1];
   if (low.kind != CapturedLValue::Kind::Reference ||
@@ -7712,9 +7622,6 @@ LogicalResult UnitLowering::driveStrengthPair(
     return emitError(location)
            << "delayed conditional primitive output is not a first-class net "
               "driver";
-  // An integer low bank releases with 1 (its one strength is highz).
-  // An integer high bank releases with 0 (its zero strength is highz).
-  bool integerBanks = isa<IntegerType>(values[0].getType());
   FailureOr<Value> lowValue = convert(values[0], low.type, false, location,
                                       isSignedNode(low.semanticNode));
   FailureOr<Value> highValue = convert(values[1], high.type, false, location,
@@ -7726,240 +7633,13 @@ LogicalResult UnitLowering::driveStrengthPair(
     return function.emitError("delayed drive has no stable code unit identity");
   if (nextInertialDriveComponent > UINT32_MAX)
     return function.emitError("too many delayed drive sites");
-  if (delays) {
-    recordImplicitWrite(low.reference);
-    recordImplicitWrite(high.reference);
-    sim::SimDriverDriveInertialStrengthPairOp::create(
-        builder, location, low.reference, *lowValue, high.reference, *highValue,
-        transition, (*delays)[0], (*delays)[1], (*delays)[2], codeUnitID,
-        builder.getI32IntegerAttr(
-            static_cast<uint32_t>(nextInertialDriveComponent++)));
-    return success();
-  }
-
-  Operation *driverNode = low.semanticNode;
-  while (isa_and_nonnull<semantic::SVElementSelectExpressionOp,
-                         semantic::SVRangeSelectExpressionOp,
-                         semantic::SVMemberAccessExpressionOp>(driverNode)) {
-    SmallVector<Operation *> children = getChildren(driverNode);
-    if (children.empty())
-      break;
-    driverNode = children.front();
-  }
-  TimingPathMaskedPlan *plan = nullptr;
-  if (auto nodeID = driverNode
-                        ? driverNode->getAttrOfType<IntegerAttr>("node_id")
-                        : IntegerAttr{}) {
-    uint64_t id = nodeID.getValue().getZExtValue();
-    if (auto found = timingPathMaskedPlans.find(id);
-        found != timingPathMaskedPlans.end()) {
-      plan = &found->second;
-      usedTimingPathMaskedPlans.insert(id);
-    }
-  }
-  if (!plan && timingPathMaskedPlan)
-    plan = &*timingPathMaskedPlan;
-  if (!plan)
-    return emitError(location)
-           << "conditional primitive output has no masked path plan";
-  if (plan->groups.empty() || plan->groups.size() > UINT32_MAX)
-    return function.emitError("invalid strength-pair path group batch");
-  std::optional<unsigned> width = sim::getPackedWidth(low.type);
-  auto maskType = dyn_cast<IntegerType>(plan->coverageMask.getType());
-  if (!width || !maskType || maskType.getWidth() != *width)
-    return function.emitError("invalid strength-pair path mask width");
-  auto logicType = sim::LogicType::get(function.getContext(), *width);
-  auto toLogic = [&](Value value) -> FailureOr<Value> {
-    if (!isa<IntegerType, sim::LogicType>(value.getType())) {
-      FailureOr<Value> scalar = toPackedScalar(value, location);
-      if (failed(scalar))
-        return failure();
-      value = *scalar;
-    }
-    if (isa<sim::LogicType>(value.getType()))
-      return value;
-    return Value(
-        sim::SimLogicFromBitsOp::create(builder, location, logicType, value));
-  };
-  FailureOr<Value> previousLow = toLogic(
-      sim::SimDriverReadOp::create(builder, location, low.type, low.reference));
-  FailureOr<Value> previousHigh = toLogic(sim::SimDriverReadOp::create(
-      builder, location, high.type, high.reference));
-  Value nextLogic = transition;
-  if (failed(previousLow) || failed(previousHigh))
-    return function.emitError("strength-pair path values are not packed logic");
-  APInt zeroBits = APInt::getZero(*width);
-  APInt oneBits = APInt::getAllOnes(*width);
-  auto logicConstant = [&](const APInt &value, const APInt &unknown) {
-    return Value(sim::SimLogicConstantOp::create(
-        builder, location, logicType, builder.getIntegerAttr(maskType, value),
-        builder.getIntegerAttr(maskType, unknown)));
-  };
-  Value zeroLogic = logicConstant(zeroBits, zeroBits);
-  Value oneLogic = logicConstant(oneBits, zeroBits);
-  Value xLogic = logicConstant(zeroBits, oneBits);
-  Value zLogic = logicConstant(oneBits, oneBits);
-  Value onesMask = arith::ConstantOp::create(
-      builder, location, maskType, builder.getIntegerAttr(maskType, oneBits));
-  Value zeroMask = arith::ConstantOp::create(
-      builder, location, maskType, builder.getIntegerAttr(maskType, zeroBits));
-  auto packPulseTransitions = [&](const std::array<Value, 12> &masks) {
-    IntegerType packedType = builder.getIntegerType(*width * 12);
-    if (llvm::all_equal(masks)) {
-      APInt replicate = APInt::getZero(packedType.getWidth());
-      for (unsigned transition = 0; transition != 12; ++transition)
-        replicate.setBit(transition * *width);
-      Value extended =
-          arith::ExtUIOp::create(builder, location, packedType, masks.front());
-      Value factor = arith::ConstantOp::create(
-          builder, location, packedType,
-          builder.getIntegerAttr(packedType, replicate));
-      return Value(arith::MulIOp::create(builder, location, extended, factor));
-    }
-    Value packed = arith::ConstantOp::create(
-        builder, location, packedType, builder.getIntegerAttr(packedType, 0));
-    for (auto [transition, mask] : llvm::enumerate(masks)) {
-      Value extended =
-          arith::ExtUIOp::create(builder, location, packedType, mask);
-      if (transition != 0) {
-        Value shift = arith::ConstantOp::create(
-            builder, location, packedType,
-            builder.getIntegerAttr(packedType, transition * *width));
-        extended = arith::ShLIOp::create(builder, location, extended, shift);
-      }
-      packed = arith::OrIOp::create(builder, location, packed, extended);
-    }
-    return packed;
-  };
-  auto equalMask = [&](Value value, Value constant) {
-    Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
-        builder, location, maskType, value, constant);
-    return Value(
-        arith::XOrIOp::create(builder, location, difference, onesMask));
-  };
-  Value lowOff = integerBanks ? oneLogic : zLogic;
-  Value highOff = integerBanks ? zeroLogic : zLogic;
-  Value previousZero = arith::AndIOp::create(builder, location,
-                                             equalMask(*previousLow, zeroLogic),
-                                             equalMask(*previousHigh, highOff));
-  Value previousOne =
-      arith::AndIOp::create(builder, location, equalMask(*previousLow, lowOff),
-                            equalMask(*previousHigh, oneLogic));
-  Value previousZ =
-      arith::AndIOp::create(builder, location, equalMask(*previousLow, lowOff),
-                            equalMask(*previousHigh, highOff));
-  // IEEE 1800-2017 28.12.2 defines the L/H strength-pair encoding, and
-  // 30.5.1/30.5.2 select module-path delays from the complete 0/1/X/Z
-  // transition. Reconstruct Z explicitly; treating a released driver as
-  // X would select the wrong member of a 6- or 12-delay declaration.
-  Value previousLogical =
-      sim::SimLogicMuxOp::create(builder, location, logicType,
-                                 sim::SimLogicFromBitsOp::create(
-                                     builder, location, logicType, previousOne),
-                                 oneLogic, xLogic);
-  previousLogical = sim::SimLogicMuxOp::create(
-      builder, location, logicType,
-      sim::SimLogicFromBitsOp::create(builder, location, logicType, previousZ),
-      zLogic, previousLogical);
-  previousLogical = sim::SimLogicMuxOp::create(
-      builder, location, logicType,
-      sim::SimLogicFromBitsOp::create(builder, location, logicType,
-                                      previousZero),
-      zeroLogic, previousLogical);
-
-  std::array<Value, 12> transitions;
-  Value consumed = zeroMask;
-  if (plan->transitionIndependent) {
-    Value difference = sim::SimLogicCaseDifferenceMaskOp::create(
-        builder, location, maskType, previousLogical, nextLogic);
-    consumed = difference;
-    transitions.fill(difference);
-  } else {
-    std::array<Value, 4> oldSymbols;
-    std::array<Value, 4> newSymbols;
-    for (unsigned symbol = 0; symbol != 4; ++symbol) {
-      Value constant = symbol == 0   ? zeroLogic
-                       : symbol == 1 ? oneLogic
-                       : symbol == 2 ? xLogic
-                                     : zLogic;
-      oldSymbols[symbol] = equalMask(previousLogical, constant);
-      newSymbols[symbol] = equalMask(nextLogic, constant);
-    }
-    constexpr std::array<unsigned, 12> from = {0, 1, 0, 3, 1, 3,
-                                               0, 2, 1, 2, 2, 3};
-    constexpr std::array<unsigned, 12> to = {1, 0, 3, 1, 3, 0,
-                                             2, 1, 2, 0, 3, 2};
-    for (unsigned index = 0; index != transitions.size(); ++index) {
-      transitions[index] = arith::AndIOp::create(
-          builder, location, oldSymbols[from[index]], newSymbols[to[index]]);
-      consumed =
-          arith::OrIOp::create(builder, location, consumed, transitions[index]);
-    }
-  }
-  if (!plan->edgePending.empty()) {
-    // IEEE 1800-2017 28.12.2 permits the L/H range to change while the
-    // resolved primitive value remains X. Under 30.4.3 that destination
-    // evaluation still consumes its sampled source-edge qualification;
-    // retain it only where the two-bank contribution did not change.
-    auto lowBits = toLogic(*lowValue);
-    auto highBits = toLogic(*highValue);
-    if (failed(lowBits) || failed(highBits))
-      return failure();
-    Value bankDifference = arith::OrIOp::create(
-        builder, location,
-        sim::SimLogicCaseDifferenceMaskOp::create(builder, location, maskType,
-                                                  *previousLow, *lowBits),
-        sim::SimLogicCaseDifferenceMaskOp::create(builder, location, maskType,
-                                                  *previousHigh, *highBits));
-    bankDifference = arith::AndIOp::create(builder, location, bankDifference,
-                                           plan->coverageMask);
-    consumed =
-        arith::OrIOp::create(builder, location, consumed, bankDifference);
-    Value retained =
-        arith::XOrIOp::create(builder, location, consumed, onesMask);
-    for (Value pendingRef : plan->edgePending) {
-      Value pending =
-          sim::SimRefLoadOp::create(builder, location, maskType, pendingRef);
-      pending = arith::AndIOp::create(builder, location, pending, retained);
-      sim::SimRefStoreOp::create(builder, location, pending, pendingRef);
-    }
-  }
-  uint32_t component = static_cast<uint32_t>(nextInertialDriveComponent++);
-  uint32_t groupCount = static_cast<uint32_t>(plan->groups.size());
   recordImplicitWrite(low.reference);
   recordImplicitWrite(high.reference);
-  for (auto [groupIndex, group] : llvm::enumerate(plan->groups)) {
-    std::array<Value, 3> runtimeMasks{zeroMask, zeroMask, zeroMask};
-    auto add = [&, &group = group](unsigned bank, unsigned transition) {
-      Value selected = arith::AndIOp::create(
-          builder, location, group.masks[transition], transitions[transition]);
-      runtimeMasks[bank] =
-          arith::OrIOp::create(builder, location, runtimeMasks[bank], selected);
-    };
-    for (unsigned transition : {0u, 3u, 7u})
-      add(0, transition);
-    for (unsigned transition : {1u, 5u, 9u})
-      add(1, transition);
-    for (unsigned transition : {2u, 4u, 10u})
-      add(2, transition);
-    for (unsigned transition : {6u, 8u, 11u})
-      add(0, transition);
-    Value pulseTransitions =
-        group.pulseControlled ? packPulseTransitions(group.masks) : Value{};
-    sim::SimDriverDriveInertialPathStrengthPairOp::create(
-        builder, location, low.reference, *lowValue, high.reference, *highValue,
-        nextLogic, plan->coverageMask, runtimeMasks[0], runtimeMasks[1],
-        runtimeMasks[2], pulseTransitions, group.delay, group.delay,
-        group.delay, codeUnitID, builder.getI32IntegerAttr(component),
-        builder.getI32IntegerAttr(static_cast<uint32_t>(groupIndex)),
-        builder.getI32IntegerAttr(groupCount),
-        builder.getI64IntegerAttr(group.pulseControlled ? group.pulseReject
-                                                        : -1),
-        builder.getI64IntegerAttr(group.pulseControlled ? group.pulseError
-                                                        : -1),
-        builder.getBoolAttr(group.pulseControlled && group.pulseOnDetect),
-        builder.getBoolAttr(group.pulseControlled && group.pulseShowCancelled));
-  }
+  sim::SimDriverDriveInertialStrengthPairOp::create(
+      builder, location, low.reference, *lowValue, high.reference, *highValue,
+      transition, delays[0], delays[1], delays[2], codeUnitID,
+      builder.getI32IntegerAttr(
+          static_cast<uint32_t>(nextInertialDriveComponent++)));
   return success();
 }
 
@@ -8016,7 +7696,7 @@ bool UnitLowering::namesDriver(const CapturedLValue &target) {
 
 LogicalResult UnitLowering::scheduleHighZDriver(
     std::array<CapturedLValue, 2> &targets, std::array<Value, 2> values,
-    Value transition, const std::optional<std::array<Value, 3>> &delays,
+    Value transition, const std::array<Value, 3> &delays,
     Location location) {
   auto extract = [&](uint64_t low, unsigned width) {
     return std::pair(
@@ -8062,11 +7742,9 @@ LogicalResult UnitLowering::scheduleHighZDriver(
         target.reference, 0);
     target.type = scalar;
   }
-  if (!delays)
-    return driveStrengthPair(targets, values, transition, delays, location);
   // One delay for the whole vector: the turn-off delay if all bits become z,
   // the fall delay if all become 0, else the rise delay (10.3.3).
-  auto [rise, fall, turnoff] = *delays;
+  auto [rise, fall, turnoff] = delays;
   auto type = cast<IntegerType>(values[0].getType());
   Value ones = arith::ConstantOp::create(
       builder, location,
@@ -8085,7 +7763,7 @@ LogicalResult UnitLowering::scheduleHighZDriver(
   Value delay = arith::SelectOp::create(builder, location, isZero, fall, rise);
   delay = arith::SelectOp::create(builder, location, isHighZ, turnoff, delay);
   return driveStrengthPair(targets, values, transition,
-                           std::array<Value, 3>{delay, delay, delay}, location);
+                           {delay, delay, delay}, location);
 }
 
 LogicalResult UnitLowering::writeHighZDriver(
@@ -8130,13 +7808,9 @@ LogicalResult UnitLowering::writeHighZDriver(
     }
     return success();
   }
-  std::optional<std::array<Value, 3>> delays;
-  if (!timingPathMaskedPlan && timingPathMaskedPlans.empty()) {
-    FailureOr<std::array<Value, 3>> lowered = lowerDriveDelays(location);
-    if (failed(lowered))
-      return failure();
-    delays = *lowered;
-  }
+  FailureOr<std::array<Value, 3>> delays = lowerDriveDelays(location);
+  if (failed(delays))
+    return failure();
   auto logicType = sim::LogicType::get(function.getContext(), type.getWidth());
   auto toLogic = [&](Value bits) {
     return sim::SimLogicFromBitsOp::create(builder, location, logicType, bits);
@@ -8147,7 +7821,7 @@ LogicalResult UnitLowering::writeHighZDriver(
                                                 planes, planes);
   Value transition = sim::SimLogicBitwiseMuxOp::create(
       builder, location, logicType, toLogic(mask), highZ, toLogic(*scalar));
-  return scheduleHighZDriver(targets, values, transition, delays, location);
+  return scheduleHighZDriver(targets, values, transition, *delays, location);
 }
 
 LogicalResult UnitLowering::writeGateOutput(Operation *output, Value value,
@@ -9564,233 +9238,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     // dependency controls when that evaluator is invoked.
     sampleAssertionValues =
         sim::has<sim::metadata::SampledObserver>(roots.front());
-    if (auto monitorRules =
-            sim::get<sim::metadata::TimingPathMonitorRules>(function)) {
-      struct MonitorSource {
-        Value input;
-        Value snapshot;
-        std::string snapshotPath;
-        uint64_t lsb = 0;
-      };
-      struct MonitorRule {
-        SmallVector<MonitorSource, 2> sources;
-        Value pending;
-        Value epoch;
-        uint64_t outputLow = 0;
-        uint64_t outputWidth = 0;
-        uint64_t outputRootWidth = 0;
-        int32_t edge = 0;
-        int32_t conditionKind = 0;
-        int32_t conditionGroup = 0;
-        FlatSymbolRefAttr conditionEvaluator;
-        SmallVector<Value, 4> conditionCaptures;
-      };
-      SmallVector<MonitorRule, 4> monitors;
-      for (auto rule : monitorRules.getAsRange<sim::TimingPathMonitorAttr>()) {
-        sim::TimingPathSelectionAttr selection = rule.getSelection();
-        sim::TimingPathEdgeAttr edge = rule.getEdge();
-        MonitorRule monitor;
-        monitor.outputLow = selection.getOutputLow();
-        monitor.outputWidth = selection.getOutputWidth();
-        monitor.outputRootWidth = selection.getOutputRootWidth();
-        monitor.edge = static_cast<int32_t>(edge.getIdentifier());
-        monitor.pending = values.lookup(edge.getPending().getValue());
-        monitor.epoch = values.lookup(edge.getEpoch().getValue());
-        auto pendingRef =
-            monitor.pending ? dyn_cast<sim::RefType>(monitor.pending.getType())
-                            : sim::RefType{};
-        auto epochRef = monitor.epoch
-                            ? dyn_cast<sim::RefType>(monitor.epoch.getType())
-                            : sim::RefType{};
-        if (!pendingRef ||
-            pendingRef.getElementType() !=
-                builder.getIntegerType(monitor.outputRootWidth) ||
-            !epochRef || epochRef.getElementType() != builder.getI64Type())
-          return function.emitError(
-              "derived procedural monitor state no longer resolves");
-        for (auto [inputPath, snapshotPath, lsb] :
-             llvm::zip(rule.getInputs().getAsRange<StringAttr>(),
-                       rule.getSnapshots().getAsRange<StringAttr>(),
-                       selection.getInputLsbs().asArrayRef())) {
-          Value input = values.lookup(inputPath.getValue());
-          Value snapshot = values.lookup(snapshotPath.getValue());
-          if (!input || !snapshot || !isa<sim::RefType>(snapshot.getType()))
-            return function.emitError(
-                "derived procedural monitor source no longer resolves");
-          monitor.sources.push_back({input, snapshot,
-                                     snapshotPath.getValue().str(),
-                                     static_cast<uint64_t>(lsb)});
-        }
-        if (sim::TimingPathConditionAttr condition = rule.getCondition()) {
-          monitor.conditionKind = static_cast<int32_t>(condition.getKind());
-          monitor.conditionGroup = static_cast<int32_t>(condition.getGroup());
-        }
-        if (monitor.conditionKind ==
-            static_cast<int32_t>(sim::TimingPathConditionKind::If)) {
-          monitor.conditionEvaluator = rule.getCondition().getEvaluator();
-          ArrayAttr captures = rule.getCondition().getCaptures();
-          if (!monitor.conditionEvaluator || !captures)
-            return function.emitError(
-                "derived procedural monitor condition has no evaluator ABI");
-          for (auto capturePath : captures.getAsRange<StringAttr>()) {
-            Value capture = values.lookup(capturePath.getValue());
-            if (!capture)
-              capture = lvalues.lookup(capturePath.getValue());
-            if (!capture)
-              return function.emitError(
-                  "derived procedural monitor condition capture is missing");
-            monitor.conditionCaptures.push_back(capture);
-          }
-        }
-        monitors.push_back(std::move(monitor));
-      }
-
-      struct Transition {
-        Value current;
-        Value previous;
-      };
-      llvm::StringMap<Transition> transitions;
-      auto readSource = [&](Value input) -> Value {
-        Value current;
-        if (auto ref = dyn_cast<sim::RefType>(input.getType()))
-          current = sim::SimRefLoadOp::create(builder, function.getLoc(),
-                                              ref.getElementType(), input);
-        else if (auto net = dyn_cast<sim::NetType>(input.getType()))
-          current = sim::SimNetReadOp::create(builder, function.getLoc(),
-                                              net.getElementType(), input);
-        if (!current || isa<IntegerType, sim::LogicType>(current.getType()))
-          return current;
-        FailureOr<Value> scalar = toPackedScalar(current, function.getLoc());
-        return succeeded(scalar) ? *scalar : Value{};
-      };
-      SmallVector<Value> matchedEdges;
-      SmallVector<Value> conditions;
-      llvm::DenseMap<int32_t, Value> anyConditional;
-      llvm::StringMap<BitTransition> classifiedEdges;
-      Value knownTrue = arith::ConstantOp::create(builder, function.getLoc(),
-                                                  builder.getI1Type(),
-                                                  builder.getBoolAttr(true));
-      for (MonitorRule &monitor : monitors) {
-        Value matched = arith::ConstantOp::create(builder, function.getLoc(),
-                                                  builder.getI1Type(),
-                                                  builder.getBoolAttr(false));
-        for (const MonitorSource &source : monitor.sources) {
-          auto found = transitions.find(source.snapshotPath);
-          if (found == transitions.end()) {
-            Value current = readSource(source.input);
-            auto snapshotRef = cast<sim::RefType>(source.snapshot.getType());
-            Value previous = sim::SimRefLoadOp::create(
-                builder, function.getLoc(), snapshotRef.getElementType(),
-                source.snapshot);
-            if (!current || current.getType() != previous.getType() ||
-                source.lsb >=
-                    sim::getPackedWidth(current.getType()).value_or(0))
-              return function.emitError(
-                  "derived procedural monitor requires a packed source");
-            found = transitions
-                        .try_emplace(source.snapshotPath,
-                                     Transition{current, previous})
-                        .first;
-          }
-          std::string edgeKey =
-              (source.snapshotPath + ":" + Twine(source.lsb)).str();
-          auto classified = classifiedEdges.find(edgeKey);
-          if (classified == classifiedEdges.end())
-            classified =
-                classifiedEdges
-                    .try_emplace(edgeKey,
-                                 classifyBitTransition(
-                                     builder, function.getLoc(),
-                                     found->second.previous,
-                                     found->second.current, source.lsb))
-                    .first;
-          const auto &[posedge, negedge] = classified->second;
-          Value selected = monitor.edge == 1 ? posedge : negedge;
-          if (monitor.edge == 0)
-            selected = classifyBitChange(builder, function.getLoc(),
-                                         found->second.previous,
-                                         found->second.current, source.lsb);
-          if (monitor.edge == 3)
-            selected = arith::OrIOp::create(builder, function.getLoc(), posedge,
-                                            negedge);
-          matched = arith::OrIOp::create(builder, function.getLoc(), matched,
-                                         selected);
-        }
-        matchedEdges.push_back(matched);
-        Value condition = knownTrue;
-        if (monitor.conditionKind == 1) {
-          SmallVector<Value, 5> operands{
-              function.getBody().front().getArgument(0)};
-          llvm::append_range(operands, monitor.conditionCaptures);
-          condition = sim::SimCallOp::create(builder, function.getLoc(),
-                                             TypeRange{builder.getI1Type()},
-                                             monitor.conditionEvaluator,
-                                             operands, ArrayAttr{}, ArrayAttr{})
-                          .getResult(0);
-          Value previous = anyConditional.lookup(monitor.conditionGroup);
-          anyConditional[monitor.conditionGroup] =
-              previous ? arith::OrIOp::create(builder, function.getLoc(),
-                                              previous, condition)
-                       : condition;
-        }
-        conditions.push_back(condition);
-      }
-      Value now = sim::SimTimeNowOp::create(
-          builder, function.getLoc(), builder.getI64Type(),
-          function.getBody().front().getArgument(0));
-      for (auto [index, monitor] : llvm::enumerate(monitors)) {
-        Value condition = conditions[index];
-        if (monitor.conditionKind == 2) {
-          Value any = anyConditional.lookup(monitor.conditionGroup);
-          condition = any ? arith::XOrIOp::create(builder, function.getLoc(),
-                                                  any, knownTrue)
-                          : knownTrue;
-        }
-        Value qualified = arith::AndIOp::create(builder, function.getLoc(),
-                                                matchedEdges[index], condition);
-        IntegerType maskType = builder.getIntegerType(monitor.outputRootWidth);
-        APInt bits =
-            APInt::getBitsSet(monitor.outputRootWidth, monitor.outputLow,
-                              monitor.outputLow + monitor.outputWidth);
-        Value selected = arith::SelectOp::create(
-            builder, function.getLoc(), qualified,
-            arith::ConstantOp::create(builder, function.getLoc(), maskType,
-                                      builder.getIntegerAttr(maskType, bits)),
-            arith::ConstantOp::create(builder, function.getLoc(), maskType,
-                                      builder.getIntegerAttr(maskType, 0)));
-        Value pending = sim::SimRefLoadOp::create(builder, function.getLoc(),
-                                                  maskType, monitor.pending);
-        Value epoch = sim::SimRefLoadOp::create(
-            builder, function.getLoc(), builder.getI64Type(), monitor.epoch);
-        Value sameEpoch = arith::CmpIOp::create(
-            builder, function.getLoc(), arith::CmpIPredicate::eq, epoch, now);
-        pending = arith::SelectOp::create(
-            builder, function.getLoc(), sameEpoch, pending,
-            arith::ConstantOp::create(builder, function.getLoc(), maskType,
-                                      builder.getIntegerAttr(maskType, 0)));
-        pending =
-            arith::OrIOp::create(builder, function.getLoc(), pending, selected);
-        // IEEE 1800-2017 30.5.3 samples path activity at the declared source
-        // transition. Retaining the packed mask for this scheduler epoch lets
-        // a later same-time derived wake consume that exact qualification.
-        sim::SimRefStoreOp::create(builder, function.getLoc(), pending,
-                                   monitor.pending);
-        sim::SimRefStoreOp::create(builder, function.getLoc(), now,
-                                   monitor.epoch);
-      }
-      for (auto &entry : transitions) {
-        Value snapshot;
-        for (MonitorRule &monitor : monitors)
-          for (MonitorSource &source : monitor.sources)
-            if (source.snapshotPath == entry.getKey()) {
-              snapshot = source.snapshot;
-              break;
-            }
-        if (snapshot)
-          sim::SimRefStoreOp::create(builder, function.getLoc(),
-                                     entry.getValue().current, snapshot);
-      }
-    }
     // The process that armed this observer evaluated each dynamic index
     // once. Subsequent samples use those same values (IEEE 1800-2023 14.15).
     auto reads = getObserverReads(roots.front());
@@ -9996,195 +9443,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     sim::SimReturnOp::create(builder, function.getLoc(), ValueRange{*result});
     return success();
   }
-  struct TimingPathRuleState {
-    struct Source {
-      Value input;
-      Value snapshot;
-      std::string snapshotPath;
-      uint64_t low = 0;
-      uint64_t width = 0;
-      uint64_t lsb = 0;
-    };
-    SmallVector<Source, 2> sources;
-    std::array<int64_t, 12> delays;
-    std::array<int64_t, 12> pulseReject;
-    std::array<int64_t, 12> pulseError;
-    std::array<int64_t, 3> legacyDelays;
-    unsigned delayCount = 0;
-    bool edgeSensitive = false;
-    int32_t edgeIdentifier = 0;
-    int32_t edgePolarity = 0;
-    Value edgePending;
-    Value edgeEpoch;
-    int32_t conditionKind = 0;
-    int32_t conditionGroup = 0;
-    FlatSymbolRefAttr conditionEvaluator;
-    SmallVector<Value, 4> conditionCaptures;
-    uint64_t outputLow = 0;
-    uint64_t outputWidth = 0;
-    uint64_t outputRootWidth = 0;
-    std::optional<uint64_t> driverNodeID;
-    bool proceduralStorage = false;
-    bool proceduralMonitor = false;
-    int32_t proceduralWakeKind = 0;
-    uint64_t siteID = 0;
-    bool full = false;
-    bool masked = false;
-    bool pulseOnDetect = false;
-    bool pulseShowCancelled = false;
-  };
-  SmallVector<TimingPathRuleState, 4> allTimingPathRules;
-  auto readTimingPathInput = [&](Value input) -> Value {
-    recordSensitivity(input);
-    Value current;
-    if (auto ref = dyn_cast<sim::RefType>(input.getType()))
-      current = sim::SimRefLoadOp::create(builder, function.getLoc(),
-                                          ref.getElementType(), input);
-    else if (auto net = dyn_cast<sim::NetType>(input.getType()))
-      current = sim::SimNetReadOp::create(builder, function.getLoc(),
-                                          net.getElementType(), input);
-    if (!current)
-      return {};
-    if (isa<IntegerType, sim::LogicType>(current.getType()))
-      return current;
-    FailureOr<Value> scalar = toPackedScalar(current, function.getLoc());
-    return succeeded(scalar) ? *scalar : Value{};
-  };
-  if (auto rules = sim::get<sim::metadata::TimingPathRules>(function)) {
-    bool proceduralActor = entryKind == sim::EntryKind::Always ||
-                           entryKind == sim::EntryKind::AlwaysComb ||
-                           entryKind == sim::EntryKind::AlwaysFF ||
-                           entryKind == sim::EntryKind::AlwaysLatch;
-    if ((entryKind != sim::EntryKind::Continuous &&
-         entryKind != sim::EntryKind::PortOutput && !proceduralActor) ||
-        rules.empty())
-      return function.emitError("invalid timing path actor");
-    for (auto rule : rules.getAsRange<sim::TimingPathRuleAttr>()) {
-      DenseI64ArrayAttr delays = rule.getDelays();
-      DenseI64ArrayAttr pulseReject = rule.getPulseReject();
-      DenseI64ArrayAttr pulseError = rule.getPulseError();
-      sim::TimingPathSelectionAttr selection = rule.getSelection();
-      sim::TimingPathEdgeAttr edge = rule.getEdge();
-      TimingPathRuleState state;
-      if (sim::TimingPathProceduralAttr procedural = rule.getProcedural()) {
-        state.proceduralStorage = true;
-        state.proceduralWakeKind =
-            static_cast<int32_t>(procedural.getWakeKind());
-        state.proceduralMonitor = procedural.getMonitor();
-        state.siteID = procedural.getSite();
-      }
-      if (state.proceduralStorage != proceduralActor)
-        return function.emitError("timing path actor kind does not match rule");
-      state.edgeSensitive = static_cast<bool>(edge);
-      state.pulseOnDetect = rule.getPulseOnDetect();
-      state.pulseShowCancelled = rule.getPulseShowCancelled();
-      state.edgeIdentifier =
-          edge ? static_cast<int32_t>(edge.getIdentifier()) : 0;
-      state.edgePolarity = edge ? static_cast<int32_t>(edge.getPolarity()) : 0;
-      state.masked = static_cast<bool>(selection);
-      if (selection) {
-        state.outputLow = selection.getOutputLow();
-        state.outputWidth = selection.getOutputWidth();
-        state.outputRootWidth = selection.getOutputRootWidth();
-        state.full = selection.getFull();
-        if (std::optional<uint64_t> driverNode = selection.getDriverNode())
-          state.driverNodeID = *driverNode;
-      }
-      for (auto [index, terminal] : llvm::enumerate(
-               llvm::zip(rule.getInputs().getAsRange<StringAttr>(),
-                         rule.getSnapshots().getAsRange<StringAttr>()))) {
-        auto [inputPath, snapshotPath] = terminal;
-        Value input = values.lookup(inputPath.getValue());
-        Value snapshot = values.lookup(snapshotPath.getValue());
-        Value current = input ? readTimingPathInput(input) : Value{};
-        if (!current || !snapshot || !isa<sim::RefType>(snapshot.getType()) ||
-            cast<sim::RefType>(snapshot.getType()).getElementType() !=
-                current.getType() ||
-            !isa<IntegerType, sim::LogicType>(current.getType()))
-          return function.emitError("invalid frozen timing path source");
-        uint64_t low = 0;
-        uint64_t width = sim::getPackedWidth(current.getType()).value_or(0);
-        uint64_t lsb = 0;
-        if (selection) {
-          low = static_cast<uint64_t>(selection.getInputLows()[index]);
-          width = static_cast<uint64_t>(selection.getInputWidths()[index]);
-          std::optional<unsigned> rootWidth =
-              sim::getPackedWidth(current.getType());
-          if (!rootWidth || low >= *rootWidth || width > *rootWidth - low)
-            return function.emitError("timing path source is out of bounds");
-          if (edge) {
-            lsb = static_cast<uint64_t>(selection.getInputLsbs()[index]);
-            if (lsb < low || lsb >= low + width)
-              return function.emitError(
-                  "timing path source LSB is out of bounds");
-          }
-        }
-        state.sources.push_back(
-            {input, snapshot, snapshotPath.getValue().str(), low, width, lsb});
-      }
-      if (edge) {
-        state.edgePending = values.lookup(edge.getPending().getValue());
-        state.edgeEpoch = values.lookup(edge.getEpoch().getValue());
-        sim::RefType pendingRef =
-            state.edgePending
-                ? dyn_cast<sim::RefType>(state.edgePending.getType())
-                : sim::RefType{};
-        sim::RefType epochRef =
-            state.edgeEpoch
-                ? dyn_cast<sim::RefType>(state.edgeEpoch.getType())
-                : sim::RefType{};
-        if (!pendingRef ||
-            pendingRef.getElementType() !=
-                builder.getIntegerType(state.outputRootWidth) ||
-            !epochRef || epochRef.getElementType() != builder.getI64Type())
-          return function.emitError(
-              "invalid edge-sensitive timing path qualification state");
-      }
-      if (state.masked && !state.full && !state.edgeSensitive &&
-          (state.sources.size() != 1 ||
-           state.sources.front().width != state.outputWidth))
-        return function.emitError("parallel timing path widths do not match");
-      ArrayRef<int64_t> delayValues = delays.asArrayRef();
-      state.delayCount = delayValues.size();
-      int64_t rise = delayValues[0];
-      int64_t fall = delayValues.size() == 1 ? rise : delayValues[1];
-      int64_t turnoff = delayValues.size() == 1   ? rise
-                        : delayValues.size() == 2 ? std::min(rise, fall)
-                                                  : delayValues[2];
-      state.legacyDelays = {rise, fall, turnoff};
-      auto expand = [](ArrayRef<int64_t> values) {
-        return timing::expandPathDelays(values.data(), values.size());
-      };
-      state.delays = expand(delayValues);
-      state.pulseReject =
-          expand(pulseReject ? pulseReject.asArrayRef() : delayValues);
-      state.pulseError =
-          expand(pulseError ? pulseError.asArrayRef() : delayValues);
-      if (sim::TimingPathConditionAttr condition = rule.getCondition()) {
-        state.conditionKind = static_cast<int32_t>(condition.getKind());
-        state.conditionGroup = static_cast<int32_t>(condition.getGroup());
-      }
-      if (state.conditionKind ==
-          static_cast<int32_t>(sim::TimingPathConditionKind::If)) {
-        state.conditionEvaluator = rule.getCondition().getEvaluator();
-        ArrayAttr captures = rule.getCondition().getCaptures();
-        if (!state.conditionEvaluator || !captures)
-          return function.emitError(
-              "conditional timing path has no evaluator ABI");
-        for (auto capturePath : captures.getAsRange<StringAttr>()) {
-          Value capture = values.lookup(capturePath.getValue());
-          if (!capture)
-            capture = lvalues.lookup(capturePath.getValue());
-          if (!capture)
-            return function.emitError(
-                "conditional timing path capture no longer resolves");
-          state.conditionCaptures.push_back(capture);
-        }
-      }
-      allTimingPathRules.push_back(std::move(state));
-    }
-  }
-
   // Keep track of the outer timing control. An always procedure returns to
   // this same control after every iteration, unlike a nested control that has
   // not necessarily been reached when an earlier statement updates a signal.
@@ -10294,493 +9552,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                                          enabled, functionCoveragePoint);
     }
   }
-  auto buildTimingPathPlan =
-      [&](MutableArrayRef<TimingPathRuleState> timingPathRules,
-          std::optional<uint64_t> driverNodeID) -> LogicalResult {
-    SmallVector<Value, 4> changed;
-    SmallVector<Value, 4> changedMasks;
-    struct SourceTransition {
-      Value current;
-      Value previous;
-      Value differs;
-      Value differenceMask;
-    };
-    llvm::StringMap<SourceTransition> changedSnapshots;
-    llvm::StringMap<BitTransition> edgeTransitions;
-    bool maskedRules = timingPathRules.front().masked;
-    if (llvm::any_of(timingPathRules, [&](const TimingPathRuleState &rule) {
-          return rule.masked != maskedRules ||
-                 (maskedRules && rule.outputRootWidth !=
-                                     timingPathRules.front().outputRootWidth);
-        }))
-      return function.emitError("incompatible timing path rule forms");
-    IntegerType destinationMaskType =
-        maskedRules
-            ? builder.getIntegerType(timingPathRules.front().outputRootWidth)
-            : IntegerType{};
-    auto integerZero = [&](IntegerType type) {
-      return arith::ConstantOp::create(builder, function.getLoc(), type,
-                                       builder.getIntegerAttr(type, 0));
-    };
-    auto selectBits = [&](Value mask, uint64_t low, uint64_t width) -> Value {
-      auto rootType = cast<IntegerType>(mask.getType());
-      Value selected = mask;
-      if (low != 0) {
-        Value amount =
-            arith::ConstantOp::create(builder, function.getLoc(), rootType,
-                                      builder.getIntegerAttr(rootType, low));
-        selected = arith::ShRUIOp::create(builder, function.getLoc(), selected,
-                                          amount);
-      }
-      if (width != rootType.getWidth())
-        selected =
-            arith::TruncIOp::create(builder, function.getLoc(),
-                                    builder.getIntegerType(width), selected);
-      return selected;
-    };
-    auto placeBits = [&](Value selected, uint64_t low) -> Value {
-      Value placed = selected;
-      if (cast<IntegerType>(placed.getType()).getWidth() !=
-          destinationMaskType.getWidth())
-        placed = arith::ExtUIOp::create(builder, function.getLoc(),
-                                        destinationMaskType, placed);
-      if (low != 0) {
-        Value amount = arith::ConstantOp::create(
-            builder, function.getLoc(), destinationMaskType,
-            builder.getIntegerAttr(destinationMaskType, low));
-        placed =
-            arith::ShLIOp::create(builder, function.getLoc(), placed, amount);
-      }
-      return placed;
-    };
-    SmallVector<Value, 4> applicable;
-    SmallVector<Value, 4> applicableMasks;
-    Value schedulerNow;
-    for (TimingPathRuleState &rule : timingPathRules) {
-      Value ruleChanged = arith::ConstantOp::create(
-          builder, function.getLoc(), builder.getI1Type(),
-          builder.getBoolAttr(false));
-      Value ruleMask = maskedRules ? integerZero(destinationMaskType) : Value{};
-      for (const TimingPathRuleState::Source &source : rule.sources) {
-        auto cached = changedSnapshots.find(source.snapshotPath);
-        if (cached == changedSnapshots.end()) {
-          Value current = readTimingPathInput(source.input);
-          Value previous = sim::SimRefLoadOp::create(
-              builder, function.getLoc(), current.getType(), source.snapshot);
-          std::optional<unsigned> sourceRootWidth =
-              sim::getPackedWidth(current.getType());
-          if (!sourceRootWidth)
-            return function.emitError("timing path source has no packed width");
-          IntegerType sourceMaskType = builder.getIntegerType(*sourceRootWidth);
-          Value differs;
-          Value differenceMask;
-          if (isa<sim::LogicType>(current.getType()) && maskedRules) {
-            differenceMask = sim::SimLogicCaseDifferenceMaskOp::create(
-                builder, function.getLoc(), sourceMaskType, current, previous);
-            Value zeroSource = integerZero(sourceMaskType);
-            differs = arith::CmpIOp::create(builder, function.getLoc(),
-                                            arith::CmpIPredicate::ne,
-                                            differenceMask, zeroSource);
-          } else if (isa<sim::LogicType>(current.getType())) {
-            differs = sim::SimLogicCompareOp::create(
-                builder, function.getLoc(), builder.getI1Type(),
-                sim::CompareKind::CaseNe, current, previous);
-          } else {
-            if (maskedRules)
-              differenceMask = arith::XOrIOp::create(builder, function.getLoc(),
-                                                     current, previous);
-            differs = arith::CmpIOp::create(builder, function.getLoc(),
-                                            arith::CmpIPredicate::ne, current,
-                                            previous);
-          }
-          sim::SimRefStoreOp::create(builder, function.getLoc(), current,
-                                     source.snapshot);
-          auto inserted = changedSnapshots.try_emplace(
-              source.snapshotPath,
-              SourceTransition{current, previous, differs, differenceMask});
-          cached = inserted.first;
-        }
-        SourceTransition &transition = cached->second;
-        Value terminalChanged = transition.differs;
-        if (maskedRules) {
-          Value selected;
-          if (rule.proceduralStorage && rule.proceduralWakeKind != 2) {
-            bool qualified = rule.proceduralWakeKind == 1;
-            terminalChanged = arith::ConstantOp::create(
-                builder, function.getLoc(), builder.getI1Type(),
-                builder.getBoolAttr(qualified));
-            selected = arith::ConstantOp::create(
-                builder, function.getLoc(), builder.getI1Type(),
-                builder.getBoolAttr(qualified));
-          } else if (rule.edgeSensitive && rule.edgeIdentifier != 0) {
-            std::string edgeKey =
-                (source.snapshotPath + ":" + Twine(source.lsb)).str();
-            auto edge = edgeTransitions.find(edgeKey);
-            if (edge == edgeTransitions.end()) {
-              edge = edgeTransitions
-                         .try_emplace(edgeKey,
-                                      classifyBitTransition(
-                                          builder, function.getLoc(),
-                                          transition.previous,
-                                          transition.current, source.lsb))
-                         .first;
-            }
-            selected = edge->second.posedge;
-            if (rule.edgeIdentifier == 2)
-              selected = edge->second.negedge;
-            else if (rule.edgeIdentifier == 3)
-              selected = arith::OrIOp::create(builder, function.getLoc(),
-                                              edge->second.posedge,
-                                              edge->second.negedge);
-          } else {
-            selected = selectBits(transition.differenceMask, source.low,
-                                  source.width);
-          }
-          Value zeroSelected =
-              integerZero(cast<IntegerType>(selected.getType()));
-          terminalChanged = arith::CmpIOp::create(builder, function.getLoc(),
-                                                  arith::CmpIPredicate::ne,
-                                                  selected, zeroSelected);
-          if (rule.full || rule.edgeSensitive) {
-            APInt bits = APInt::getBitsSet(rule.outputRootWidth, rule.outputLow,
-                                           rule.outputLow + rule.outputWidth);
-            Value destination = arith::ConstantOp::create(
-                builder, function.getLoc(), destinationMaskType,
-                builder.getIntegerAttr(destinationMaskType, bits));
-            Value zeroDest = integerZero(destinationMaskType);
-            selected = arith::SelectOp::create(builder, function.getLoc(),
-                                               terminalChanged, destination,
-                                               zeroDest);
-          } else {
-            selected = placeBits(selected, rule.outputLow);
-          }
-          ruleMask =
-              arith::OrIOp::create(builder, function.getLoc(), ruleMask,
-                                   selected);
-        }
-        ruleChanged = arith::OrIOp::create(builder, function.getLoc(),
-                                           ruleChanged, terminalChanged);
-      }
-      changed.push_back(ruleChanged);
-      if (maskedRules)
-        changedMasks.push_back(ruleMask);
-    }
-
-    SmallVector<Value, 4> conditions;
-    llvm::DenseMap<int32_t, Value> anyConditional;
-    Value knownTrue = arith::ConstantOp::create(builder, function.getLoc(),
-                                                builder.getI1Type(),
-                                                builder.getBoolAttr(true));
-    for (TimingPathRuleState &rule : timingPathRules) {
-      Value condition = knownTrue;
-      if (rule.conditionKind == 1) {
-        SmallVector<Value, 5> operands{
-            function.getBody().front().getArgument(0)};
-        llvm::append_range(operands, rule.conditionCaptures);
-        condition = sim::SimCallOp::create(builder, function.getLoc(),
-                                           TypeRange{builder.getI1Type()},
-                                           rule.conditionEvaluator, operands,
-                                           ArrayAttr{}, ArrayAttr{})
-                        .getResult(0);
-        Value previous = anyConditional.lookup(rule.conditionGroup);
-        anyConditional[rule.conditionGroup] =
-            previous ? arith::OrIOp::create(builder, function.getLoc(),
-                                            previous, condition)
-                     : condition;
-      }
-      conditions.push_back(condition);
-    }
-
-    if (maskedRules &&
-        llvm::any_of(timingPathRules, [](const TimingPathRuleState &rule) {
-          return rule.edgeSensitive || rule.proceduralStorage;
-        }))
-      schedulerNow = sim::SimTimeNowOp::create(
-          builder, function.getLoc(), builder.getI64Type(),
-          function.getBody().front().getArgument(0));
-    for (auto [index, rule] : llvm::enumerate(timingPathRules)) {
-      Value condition = conditions[index];
-      if (rule.conditionKind == 2) {
-        Value any = anyConditional.lookup(rule.conditionGroup);
-        condition = any ? arith::XOrIOp::create(builder, function.getLoc(), any,
-                                                knownTrue)
-                        : knownTrue;
-      }
-      Value applicableMask;
-      if (maskedRules) {
-        Value zeroDest = integerZero(destinationMaskType);
-        applicableMask = arith::SelectOp::create(
-            builder, function.getLoc(), condition, changedMasks[index],
-            zeroDest);
-        if (rule.edgeSensitive) {
-          Value pending = sim::SimRefLoadOp::create(builder, function.getLoc(),
-                                                    destinationMaskType,
-                                                    rule.edgePending);
-          Value epoch = sim::SimRefLoadOp::create(builder, function.getLoc(),
-                                                  builder.getI64Type(),
-                                                  rule.edgeEpoch);
-          Value sameEpoch = arith::CmpIOp::create(builder, function.getLoc(),
-                                                  arith::CmpIPredicate::eq,
-                                                  epoch, schedulerNow);
-          Value zeroPending = integerZero(destinationMaskType);
-          pending = arith::SelectOp::create(builder, function.getLoc(),
-                                            sameEpoch, pending, zeroPending);
-          applicableMask = arith::OrIOp::create(builder, function.getLoc(),
-                                                pending, applicableMask);
-          sim::SimRefStoreOp::create(builder, function.getLoc(), applicableMask,
-                                     rule.edgePending);
-          sim::SimRefStoreOp::create(builder, function.getLoc(), schedulerNow,
-                                     rule.edgeEpoch);
-        }
-        applicableMasks.push_back(applicableMask);
-      }
-      if (maskedRules) {
-        Value zeroDest = integerZero(destinationMaskType);
-        applicable.push_back(arith::CmpIOp::create(builder, function.getLoc(),
-                                                   arith::CmpIPredicate::ne,
-                                                   applicableMask, zeroDest));
-      } else {
-        applicable.push_back(arith::AndIOp::create(builder, function.getLoc(),
-                                                   changed[index], condition));
-      }
-    }
-    if (maskedRules) {
-      TimingPathMaskedPlan plan;
-      plan.proceduralStorage = timingPathRules.front().proceduralStorage;
-      plan.siteID = timingPathRules.front().siteID;
-      if (plan.proceduralStorage)
-        plan.qualificationTime = schedulerNow;
-      if (llvm::any_of(timingPathRules, [&](const TimingPathRuleState &rule) {
-            return rule.proceduralStorage != plan.proceduralStorage ||
-                   rule.siteID != plan.siteID;
-          }))
-        return function.emitError("mixed procedural timing path sites");
-      plan.transitionIndependent =
-          llvm::all_of(timingPathRules,
-                       [](const TimingPathRuleState &rule) {
-                         return llvm::all_equal(rule.delays) &&
-                                llvm::all_equal(rule.pulseReject) &&
-                                llvm::all_equal(rule.pulseError);
-                       }) &&
-          llvm::all_of(timingPathRules, [&](const TimingPathRuleState &rule) {
-            const TimingPathRuleState &first = timingPathRules.front();
-            return rule.delays.front() == first.delays.front() &&
-                   rule.pulseReject.front() == first.pulseReject.front() &&
-                   rule.pulseError.front() == first.pulseError.front() &&
-                   rule.pulseOnDetect == first.pulseOnDetect &&
-                   rule.pulseShowCancelled == first.pulseShowCancelled;
-          });
-      plan.coverageMask = integerZero(destinationMaskType);
-      for (auto [rule, mask] : llvm::zip(timingPathRules, applicableMasks)) {
-        plan.coverageMask = arith::OrIOp::create(builder, function.getLoc(),
-                                                 plan.coverageMask, mask);
-        if (rule.edgeSensitive && rule.edgePending)
-          plan.edgePending.push_back(rule.edgePending);
-      }
-      using PulsePolicy = std::tuple<int64_t, int64_t, int64_t, bool, bool>;
-      // IEEE 1800-2017 30.7 associates reject/error limits with the delay
-      // forming the trailing edge, and 30.7.4 makes on-detect/showcancelled
-      // part of that output event policy. Coalesce only identical complete
-      // policies; grouping merely by propagation delay would lose semantics.
-      SmallVector<PulsePolicy, 12> distinctPolicies;
-      unsigned policyTransitionCount = plan.transitionIndependent ? 1 : 12;
-      for (const TimingPathRuleState &rule : timingPathRules)
-        for (unsigned transition = 0; transition != policyTransitionCount;
-             ++transition)
-          distinctPolicies.emplace_back(
-              rule.delays[transition], rule.pulseReject[transition],
-              rule.pulseError[transition], rule.pulseOnDetect,
-              rule.pulseShowCancelled);
-      llvm::sort(distinctPolicies);
-      distinctPolicies.erase(
-          std::unique(distinctPolicies.begin(), distinctPolicies.end()),
-          distinctPolicies.end());
-      plan.groups.resize(distinctPolicies.size());
-      for (auto [index, policy] : llvm::enumerate(distinctPolicies)) {
-        plan.groups[index].masks.fill(integerZero(destinationMaskType));
-        auto timeValue = [&](int64_t ticks) {
-          Value value = arith::ConstantOp::create(
-              builder, function.getLoc(), builder.getI64Type(),
-              builder.getI64IntegerAttr(ticks));
-          return Value(sim::SimTimeScaleOp::create(
-              builder, function.getLoc(),
-              sim::TimeType::get(function.getContext()), value,
-              builder.getI64IntegerAttr(1), builder.getBoolAttr(false)));
-        };
-        plan.groups[index].delay = timeValue(std::get<0>(policy));
-        plan.groups[index].delayTicks = std::get<0>(policy);
-        plan.groups[index].pulseReject = std::get<1>(policy);
-        plan.groups[index].pulseError = std::get<2>(policy);
-        plan.groups[index].pulseOnDetect = std::get<3>(policy);
-        plan.groups[index].pulseShowCancelled = std::get<4>(policy);
-        plan.groups[index].pulseControlled =
-            std::get<1>(policy) != std::get<0>(policy) ||
-            std::get<2>(policy) != std::get<0>(policy) || std::get<3>(policy) ||
-            std::get<4>(policy);
-      }
-      bool batchPulseControlled =
-          llvm::any_of(plan.groups, [](const TimingPathDelayGroup &group) {
-            return group.pulseControlled;
-          });
-      if (batchPulseControlled) {
-        // IEEE 1800-2017 30.7 classifies a pulse across its leading and
-        // trailing transitions, which can select different static groups.
-        // Make the mode batch-wide so mixed styled/unstyled packed paths keep
-        // one coherent pending calendar. Ordinary batches retain minimal IR.
-        for (TimingPathDelayGroup &group : plan.groups)
-          group.pulseControlled = true;
-      }
-      unsigned transitionCount = plan.transitionIndependent ? 1 : 12;
-      for (unsigned transition = 0; transition != transitionCount;
-           ++transition) {
-        SmallVector<unsigned, 4> order;
-        for (unsigned index = 0; index != timingPathRules.size(); ++index)
-          order.push_back(index);
-        llvm::sort(order, [&](unsigned lhs, unsigned rhs) {
-          return timingPathRules[lhs].delays[transition] <
-                 timingPathRules[rhs].delays[transition];
-        });
-        Value claimed = integerZero(destinationMaskType);
-        for (unsigned index : order) {
-          Value available = arith::AndIOp::create(
-              builder, function.getLoc(), applicableMasks[index],
-              arith::XOrIOp::create(
-                  builder, function.getLoc(), claimed,
-                  arith::ConstantOp::create(
-                      builder, function.getLoc(), destinationMaskType,
-                      builder.getIntegerAttr(
-                          destinationMaskType,
-                          APInt::getAllOnes(destinationMaskType.getWidth())))));
-          PulsePolicy policy{timingPathRules[index].delays[transition],
-                             timingPathRules[index].pulseReject[transition],
-                             timingPathRules[index].pulseError[transition],
-                             timingPathRules[index].pulseOnDetect,
-                             timingPathRules[index].pulseShowCancelled};
-          unsigned group = static_cast<unsigned>(
-              llvm::lower_bound(distinctPolicies, policy) -
-              distinctPolicies.begin());
-          plan.groups[group].masks[transition] = arith::OrIOp::create(
-              builder, function.getLoc(), plan.groups[group].masks[transition],
-              available);
-          claimed = arith::OrIOp::create(builder, function.getLoc(), claimed,
-                                         applicableMasks[index]);
-        }
-      }
-      if (plan.transitionIndependent)
-        for (TimingPathDelayGroup &group : plan.groups)
-          for (unsigned transition = 1; transition != group.masks.size();
-               ++transition)
-            group.masks[transition] = group.masks.front();
-      if (driverNodeID)
-        timingPathMaskedPlans.try_emplace(*driverNodeID, std::move(plan));
-      else
-        timingPathMaskedPlan = std::move(plan);
-    } else {
-      if (llvm::any_of(timingPathRules, [](const TimingPathRuleState &rule) {
-            return rule.delayCount > 3;
-          }))
-        return function.emitError(
-            "six/twelve timing paths require packed destination metadata");
-      std::array<Value, 3> selected;
-      for (unsigned transition = 0; transition != selected.size();
-           ++transition) {
-        SmallVector<unsigned, 4> order;
-        for (unsigned index = 0; index != timingPathRules.size(); ++index)
-          order.push_back(index);
-        llvm::sort(order, [&](unsigned lhs, unsigned rhs) {
-          return timingPathRules[lhs].legacyDelays[transition] >
-                 timingPathRules[rhs].legacyDelays[transition];
-        });
-        Value selectedTicks = arith::ConstantOp::create(
-            builder, function.getLoc(), builder.getI64Type(),
-            builder.getI64IntegerAttr(0));
-        for (unsigned index : order) {
-          Value delayTicks = arith::ConstantOp::create(
-              builder, function.getLoc(), builder.getI64Type(),
-              builder.getI64IntegerAttr(
-                  timingPathRules[index].legacyDelays[transition]));
-          selectedTicks = arith::SelectOp::create(builder, function.getLoc(),
-                                                  applicable[index], delayTicks,
-                                                  selectedTicks);
-        }
-        selected[transition] = sim::SimTimeScaleOp::create(
-            builder, function.getLoc(),
-            sim::TimeType::get(function.getContext()), selectedTicks,
-            builder.getI64IntegerAttr(1), builder.getBoolAttr(false));
-      }
-      if (driverNodeID)
-        return function.emitError(
-            "driver-specific timing paths require masked rules");
-      timingPathDelays = selected;
-    }
-    return success();
-  };
-  auto materializeTimingPathPlans = [&]() -> LogicalResult {
-    if (allTimingPathRules.empty())
-      return success();
-    // Every path plan schedules with the path's delays, so it would never
-    // read the cells of delays VPI may write (IEEE 1800-2023 38.32); such a
-    // primitive is never writable.
-    if (sim::has<sim::metadata::VpiDelayCells>(function) ||
-        sim::has<sim::metadata::VpiPrimitiveDelaySource>(function))
-      return function.emitError(
-          "VPI-writable primitive delays cannot follow path timing");
-    bool keyed = allTimingPathRules.front().driverNodeID.has_value();
-    if (llvm::any_of(allTimingPathRules, [&](const TimingPathRuleState &rule) {
-          return rule.driverNodeID.has_value() != keyed;
-        }))
-      return function.emitError("mixed timing path driver identities");
-    if (!keyed) {
-      if (failed(buildTimingPathPlan(allTimingPathRules, std::nullopt)))
-        return failure();
-    } else {
-      llvm::MapVector<uint64_t, SmallVector<TimingPathRuleState, 4>> groups;
-      for (TimingPathRuleState &rule : allTimingPathRules)
-        groups[*rule.driverNodeID].push_back(std::move(rule));
-      for (auto &entry : groups)
-        if (failed(buildTimingPathPlan(entry.second, entry.first)))
-          return failure();
-    }
-    return success();
-  };
-  if (!allTimingPathRules.empty() &&
-      allTimingPathRules.front().proceduralStorage &&
-      (entryKind == sim::EntryKind::Always ||
-       entryKind == sim::EntryKind::AlwaysFF) &&
-      llvm::any_of(allTimingPathRules, [](const TimingPathRuleState &rule) {
-        return rule.proceduralMonitor;
-      })) {
-    initializeProceduralTimingPaths = [&]() -> LogicalResult {
-      llvm::StringSet<> initializedSnapshots;
-      for (TimingPathRuleState &rule : allTimingPathRules) {
-        if (!rule.proceduralMonitor)
-          continue;
-        for (const TimingPathRuleState::Source &source : rule.sources) {
-          if (!initializedSnapshots.insert(source.snapshotPath).second)
-            continue;
-          Value current = readTimingPathInput(source.input);
-          if (!current)
-            return function.emitError(
-                "procedural timing path source cannot be initialized");
-          // IEEE 1800-2017 9.4.2 starts edge detection from the value present
-          // when the event control is encountered. Seed the shared snapshot
-          // before suspending so observer-side monitoring never invents an
-          // X-to-known edge from design-storage initialization.
-          sim::SimRefStoreOp::create(builder, function.getLoc(), current,
-                                     source.snapshot);
-        }
-      }
-      return success();
-    };
-  }
-  if (!allTimingPathRules.empty() &&
-      allTimingPathRules.front().proceduralStorage &&
-      (entryKind == sim::EntryKind::Always ||
-       entryKind == sim::EntryKind::AlwaysFF)) {
-    prepareProceduralTimingPaths = materializeTimingPathPlans;
-  } else if (failed(materializeTimingPathPlans())) {
-    return failure();
-  }
   auto primitive =
       ::talos::schedule::get<::talos::schedule::Field::PrimitiveName>(function);
   SmallVector<Operation *> driverRoots;
@@ -10854,13 +9625,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   }
   observedWrites = savedWrites;
   observedDependencies = savedDependencies;
-  prepareProceduralTimingPaths = {};
-  initializeProceduralTimingPaths = {};
   if (failed(lowered))
     return failure();
-  if (usedTimingPathMaskedPlans.size() != timingPathMaskedPlans.size())
-    return function.emitError(
-        "timing path driver identity did not match an assignment leaf");
   auto warnOmission = [&](bool empty) {
     if (excludesWrittenSensitivity)
       snapshot.warnOmittedRead(function,

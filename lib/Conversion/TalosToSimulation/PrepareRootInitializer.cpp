@@ -40,21 +40,31 @@ using namespace mlir;
 namespace talos::simlowering {
 
 void DesignPreparation::fillRootInitializer() {
-  // Register procedural specify paths before variable initializers and root
+  // Register module paths before variable initializers and root
   // process spawns so source transitions at time zero (including port inputs
   // or aliased initialized inputs) are observed, while variable initializers
   // still write their initial values directly.
-  if (!preparedProceduralTimingPaths.empty()) {
+  if (!preparedTimingPaths.empty()) {
     llvm::StringMap<PreparedUnit *> unitsBySymbol;
     for (PreparedUnit &unit : units)
       unitsBySymbol.try_emplace(unit.symbol, &unit);
-    for (const PreparedProceduralTimingPath &rule :
-         preparedProceduralTimingPaths) {
+    for (const PreparedTimingPath &rule : preparedTimingPaths) {
       Location loc = getSemanticLocation(rule.declaration);
-      Value destination = sim::SimContextStorageOp::create(
-          rootBuilder, loc,
-          sim::RefType::get(context, rule.destination.type), simContext,
-          rootBuilder.getI64IntegerAttr(rule.destination.id));
+      Value destination;
+      auto id = rootBuilder.getI64IntegerAttr(rule.destination.id);
+      if (rule.destination.kind == DescriptorInfo::Kind::Net)
+        destination = sim::SimContextNetOp::create(
+            rootBuilder, loc, sim::NetType::get(context, rule.destination.type),
+            simContext, id);
+      else
+        destination = sim::SimContextStorageOp::create(
+            rootBuilder, loc, sim::RefType::get(context, rule.destination.type),
+            simContext, id);
+      SmallVector<Value> drivers;
+      for (const DescriptorInfo &driver : rule.drivers)
+        drivers.push_back(sim::SimContextDriverOp::create(
+            rootBuilder, loc, sim::DriverType::get(context, driver.rootType),
+            simContext, rootBuilder.getI64IntegerAttr(driver.id)));
       Value condition;
       if (rule.conditionKind == 1) {
         PreparedUnit *condUnit =
@@ -98,14 +108,9 @@ void DesignPreparation::fillRootInitializer() {
         inputWidths.push_back(static_cast<int64_t>(input.width));
         inputLsbs.push_back(static_cast<int64_t>(input.lsb));
       }
-      SmallVector<Value, 3> sdfDelayCells;
-      for (const DescriptorInfo &cell : rule.sdfDelayCells)
-        sdfDelayCells.push_back(sim::SimContextStorageOp::create(
-            rootBuilder, loc, sim::RefType::get(context, cell.type), simContext,
-            rootBuilder.getI64IntegerAttr(cell.id)));
       sim::SimProceduralPathRegisterOp::create(
-          rootBuilder, loc, simContext, destination, condition, inputs,
-          sdfDelayCells, rootBuilder.getI64IntegerAttr(rule.destination.id),
+          rootBuilder, loc, simContext, destination, condition, inputs, drivers,
+          rootBuilder.getI64IntegerAttr(rule.site),
           rootBuilder.getI64IntegerAttr(rule.outputLow),
           rootBuilder.getI64IntegerAttr(rule.outputWidth),
           rootBuilder.getI64IntegerAttr(rule.outputRootWidth),
@@ -254,8 +259,7 @@ void DesignPreparation::fillRootInitializer() {
     bool unitDelayed =
         !initialized &&
         ((unitDelays && delayed(unitDelays.asArrayRef())) ||
-         sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit.function) ||
-         mergedPathDrivers.contains(unit.source));
+         sim::has<sim::metadata::RuntimePropagationUnitDelay>(unit.function));
     for (unsigned index = 1; index < unit.function.getNumArguments(); ++index) {
       if (!isa<sim::DriverType>(unit.function.getArgumentTypes()[index]))
         continue;

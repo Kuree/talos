@@ -20142,100 +20142,6 @@ TEST(SchedulerDeathTest, UnknownSummaryVerificationRejectsUnreportedWrites) {
   talos_rt_v1_context_destroy(context);
 }
 
-TEST(Scheduler, ProceduralPathsUseNativeDestinationBeforeCanonicalBinding) {
-  for (auto [oldValue, oldUnknown, nextValue] :
-       {std::tuple<uint8_t, uint8_t, uint8_t>{1, 0, 0}, {0, 1, 0}, {1, 1, 1}}) {
-    talos_rt_execution_descriptor_v1 execution{};
-    execution.version = TALOS_RT_VERSION;
-    execution.state_bit_count = 1;
-    talos_rt_context *context = nullptr;
-    ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
-              TALOS_RT_OK);
-    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
-              TALOS_RT_OK);
-    // Canonical storage exists, but only the coroutine's plane is current.
-    // Deliberately make the stale image equal to the requested target.
-    context->stateValue[0] = nextValue;
-    context->stateUnknown[0] = 0;
-    context->signalDiagnosticsEnabled = true;
-    uint8_t nativeValue = oldValue, nativeUnknown = oldUnknown;
-    uint8_t known = 0, write = 1, inactive = 0;
-    uint64_t handle = talos_rt_v1_native_state_static_handle(1);
-    ASSERT_EQ(talos_rt_v1_scheduler_inertial_path_storage(
-                  context, &nativeValue, &nativeUnknown, 1, handle, 1, 17, 0, 0,
-                  1, 0, 4, 4, 4, &nextValue, &known, &write, &inactive,
-                  &inactive, &inactive, &inactive),
-              TALOS_RT_OK);
-    EXPECT_EQ(nativeValue, nextValue);
-    EXPECT_EQ(nativeUnknown, 0);
-    EXPECT_EQ(context->signalDiagnostics.publications, 1u);
-    EXPECT_TRUE(context->scheduledInertialPathNBAs.empty());
-    talos_rt_v1_context_destroy(context);
-  }
-}
-
-TEST(Scheduler, InertialPathsCancelReturnToPublishedFourStateValue) {
-  // Compare all distinct leading targets and returns to 0, 1, X and Z. The
-  // same shared calendar handles drivers, blocking paths and NBA paths.
-  for (unsigned kind = 0; kind != 3; ++kind)
-    for (uint8_t original = 0; original != 4; ++original)
-      for (uint8_t leading = 0; leading != 4; ++leading) {
-        if (leading == original)
-          continue;
-        for (uint8_t returnMask : {uint8_t{0}, uint8_t{1}}) {
-          SCOPED_TRACE(::testing::Message()
-                       << "kind=" << kind << " original=" << unsigned(original)
-                       << " leading=" << unsigned(leading)
-                       << " returnMask=" << unsigned(returnMask));
-          talos_rt_execution_descriptor_v1 execution{};
-          execution.version = TALOS_RT_VERSION;
-          execution.state_bit_count = 1;
-          talos_rt_context *context = nullptr;
-          ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
-                    TALOS_RT_OK);
-          ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 1),
-                    TALOS_RT_OK);
-          uint8_t oldValue = original & 1, oldUnknown = original >> 1;
-          uint8_t nextValue = leading & 1, nextUnknown = leading >> 1;
-          uint8_t nativeValue = oldValue, nativeUnknown = oldUnknown;
-          context->stateValue[0] = oldValue;
-          context->stateUnknown[0] = oldUnknown;
-          context->signalDiagnosticsEnabled = true;
-          uint64_t handle = talos_rt_v1_native_state_static_handle(1);
-          uint8_t active = 1;
-          auto schedule = [&](uint8_t value, uint8_t unknown, uint8_t mask,
-                              uint32_t group, uint32_t groups) {
-            if (kind == 0)
-              return talos_rt_v1_scheduler_inertial_path_driver(
-                  context, &nativeValue, &nativeUnknown, 1, handle, 1, 17, 0,
-                  group, groups, TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION, 5,
-                  5, 5, &value, &unknown, &active, &mask, &mask, &mask);
-            return talos_rt_v1_scheduler_inertial_path_storage(
-                context, &nativeValue, &nativeUnknown, 1, handle, 1, 17, 0,
-                group, groups, kind == 2, 5, 5, 5, &value, &unknown, &active,
-                &active, &mask, &mask, &mask);
-          };
-          ASSERT_EQ(schedule(nextValue, nextUnknown, 1, 0, 1), TALOS_RT_OK);
-          ASSERT_EQ(context->scheduledInertialPathNBAs.size(), 1u);
-          EXPECT_EQ(context->scheduledInertialPathNBAs.begin()->first.time, 5u);
-          context->schedulerTime = 1;
-          ASSERT_EQ(schedule(oldValue, oldUnknown, returnMask, 0, 2),
-                    TALOS_RT_OK);
-          ASSERT_EQ(schedule(oldValue, oldUnknown, returnMask, 1, 2),
-                    TALOS_RT_OK);
-          EXPECT_TRUE(context->scheduledInertialPathNBAs.empty());
-          EXPECT_EQ(nativeValue, oldValue);
-          EXPECT_EQ(nativeUnknown, oldUnknown);
-          EXPECT_EQ(context->stateValue[0], oldValue);
-          EXPECT_EQ(context->stateUnknown[0], oldUnknown);
-          EXPECT_EQ(context->signalDiagnostics.publications, 0u);
-          ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
-          EXPECT_EQ(context->schedulerTime, 1u);
-          talos_rt_v1_context_destroy(context);
-        }
-      }
-}
-
 TEST(Scheduler, ProceduralPathLatestSourceBeforeEligibility) {
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;
@@ -20257,7 +20163,7 @@ TEST(Scheduler, ProceduralPathLatestSourceBeforeEligibility) {
     ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
                   context, y, 1, 7 + i, 0, 1, flags, 0, 0, nullptr, 0, 0, 1,
                   &input, &zero, &one, &zero, delays.data(), delays.data(),
-                  delays.data(), nullptr),
+                  delays.data(), 0, nullptr),
               TALOS_RT_OK);
   }
   auto change = [&](unsigned i, uint64_t time, uint32_t edge) {
@@ -20374,7 +20280,7 @@ TEST(Scheduler, ProceduralPathLaterWriterSharesSource) {
   ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
                 context, output, 1, 1, 0, 1, 0, 0, 0, nullptr, 0, 0, 1, &input,
                 &zero, &one, &zero, delays.data(), delays.data(), delays.data(),
-                nullptr),
+                0, nullptr),
             TALOS_RT_OK);
   uint8_t value = 0, unknown = 0, high = 1, low = 0;
   context->schedulerTime = 5;
@@ -20412,7 +20318,7 @@ TEST(Scheduler, ProceduralPathCancelOneBitOfSharedDelivery) {
   ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
                 context, dst, 4, 8, 0, 4, TALOS_RT_PROCEDURAL_PATH_FULL, 0, 0,
                 nullptr, 0, 0, 1, &src, &zero, &one, &zero, delay.data(),
-                delay.data(), delay.data(), nullptr),
+                delay.data(), delay.data(), 0, nullptr),
             TALOS_RT_OK);
   context->schedulerTime = 5;
   ASSERT_TRUE(talos_rt_notify_procedural_path_source_edges_unlocked(
@@ -20440,13 +20346,11 @@ TEST(Scheduler, ProceduralPathCancelOneBitOfSharedDelivery) {
   talos_rt_v1_context_destroy(context);
 }
 
-TEST(Scheduler, ProceduralPathFutureNBAPairAndRuntimeSDFRefresh) {
-  // IEEE 1800-2023 10.4.2, 30.7, 32.9: two future NBAs separated by at least
-  // the path delay both mature, a shorter pulse is rejected, and updating SDF
-  // delay cells refreshes the registered procedural path delays.
+TEST(Scheduler, ProceduralPathFutureNBAPair) {
+  // Both updates survive capture and mature in time order (4.9.4).
   talos_rt_execution_descriptor_v1 execution{};
   execution.version = TALOS_RT_VERSION;
-  execution.state_bit_count = 194; // bit 0: src, bit 1: dst, bits 2..193: 3x64 SDF cells
+  execution.state_bit_count = 2;
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
             TALOS_RT_OK);
@@ -20454,18 +20358,8 @@ TEST(Scheduler, ProceduralPathFutureNBAPairAndRuntimeSDFRefresh) {
             TALOS_RT_OK);
   ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 2, 1, 1),
             TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 3, 2, 64),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 4, 66, 64),
-            TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 5, 130, 64),
-            TALOS_RT_OK);
-
   uint64_t srcHandle = talos_rt_v1_native_state_static_handle(1);
   uint64_t dstHandle = talos_rt_v1_native_state_static_handle(2);
-  uint64_t sdfCells[3] = {talos_rt_v1_native_state_static_handle(3),
-                          talos_rt_v1_native_state_static_handle(4),
-                          talos_rt_v1_native_state_static_handle(5)};
   uint64_t zero = 0, one = 1;
   uint64_t delays[12];
   for (uint64_t &d : delays)
@@ -20475,7 +20369,7 @@ TEST(Scheduler, ProceduralPathFutureNBAPairAndRuntimeSDFRefresh) {
   ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
                 context, dstHandle, 1, 2, 0, 1, flags, 0, 0, nullptr, 0, 0, 1,
                 &srcHandle, &zero, &one, &zero, delays, delays, delays,
-                sdfCells),
+                0, nullptr),
             TALOS_RT_OK);
 
   std::vector<uint8_t> valuePlane(32, 0), unknownPlane(32, 0);
@@ -20503,15 +20397,6 @@ TEST(Scheduler, ProceduralPathFutureNBAPairAndRuntimeSDFRefresh) {
   EXPECT_LT(context->scheduledNBAs[0].sequence,
             context->scheduledNBAs[1].sequence);
 
-  // Refresh delays from SDF cells (rise=3, fall=4, turnoff=3) and verify next edge.
-  ASSERT_EQ(talos_rt_write_delay_cell(context, 2, 3), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_write_delay_cell(context, 66, 4), TALOS_RT_OK);
-  ASSERT_EQ(talos_rt_write_delay_cell(context, 130, 3), TALOS_RT_OK);
-  talos_rt_refresh_procedural_path_sdf_delays(context);
-  const auto &rule = context->proceduralSpecifyPaths->dests[0].rules[0];
-  EXPECT_EQ(rule.delays[0], 3u);
-  EXPECT_EQ(rule.delays[1], 4u);
-  EXPECT_EQ(rule.delays[2], 3u);
   talos_rt_v1_context_destroy(context);
 }
 
@@ -20751,6 +20636,62 @@ TEST(Scheduler, InertialStrengthPairsClipOnlyMatchingDynamicViews) {
             talos::designbytecode::encodeStaticHandle(2, 1));
   for (const auto &update : context->scheduledNBAs)
     EXPECT_EQ(update.dueTime, 11u);
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(Scheduler, ModulePathFiltersResolvedDriverChanges) {
+  using namespace talos::designbytecode;
+  // A two-bit output with one driver and a separate scalar path input.
+  std::array<uint64_t, 8> words{
+      kNetStateDescriptor | (uint64_t{1} << 32),    0, 0, 2,
+      kDriverStateDescriptor | (uint64_t{1} << 32), 2, 0, 2};
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 5;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  auto &image = context->designBytecodeImage;
+  image.data = reinterpret_cast<uint8_t *>(words.data());
+  image.size = sizeof(words);
+  image.stateDescriptorCount = 2;
+  image.stateBitCount = 5;
+  for (uint32_t i = 1; i <= 3; ++i)
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, i, 2 * (i - 1),
+                                                       i == 3 ? 1 : 2),
+              TALOS_RT_OK);
+  uint64_t output = talos_rt_v1_native_state_static_handle(1);
+  uint64_t driver = talos_rt_v1_native_state_static_handle(2);
+  uint64_t input = talos_rt_v1_native_state_static_handle(3);
+  uint64_t zero = 0, one = 1;
+  std::array<uint64_t, 12> delay;
+  delay.fill(10);
+  ASSERT_EQ(talos_rt_v1_scheduler_procedural_path_register(
+                context, output, 2, 1, 0, 2,
+                TALOS_RT_PATH_NET | TALOS_RT_PROCEDURAL_PATH_FULL, 0, 0,
+                nullptr, 0, 0, 1, &input, &zero, &one, &zero, delay.data(),
+                delay.data(), delay.data(), 1, &driver),
+            TALOS_RT_OK);
+  bool changed = false;
+  auto drive = [&](uint64_t time, uint64_t value) {
+    context->schedulerTime = time;
+    ASSERT_TRUE(talos_rt_notify_procedural_path_source_edges_unlocked(
+        context, input, 1, TALOS_RT_SIGNAL_CHANGE));
+    context->stateValue[0] = (context->stateValue[0] & 3) | (value << 2);
+    ASSERT_TRUE(resolveDrivenNets(image, context, 2, 4, changed));
+  };
+  drive(0, 0);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  drive(20, 3);
+  drive(22, 2);
+  // Only the pulse on bit zero is rejected (30.7).
+  auto &queue = context->scheduledInertialPathNBAs;
+  ASSERT_EQ(queue.size(), 1u);
+  EXPECT_EQ(queue.begin()->first.time, 30u);
+  EXPECT_EQ(queue.begin()->second.livePathBits, 1u);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(context->stateValue[0] & 3, 2u);
+  EXPECT_EQ(context->schedulerTime, 30u);
   talos_rt_v1_context_destroy(context);
 }
 

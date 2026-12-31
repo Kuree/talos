@@ -119,7 +119,6 @@ private:
          design.getBody().front().getOps<sim::SimStorageDeclOp>()) {
       Type type = storage.getType();
       if (storage.getLifetime() == sim::Lifetime::Design &&
-          !sim::has<sim::metadata::SdfDelayCell>(storage) &&
           (!storage.getObservability() ||
            *storage.getObservability() !=
                schedule::ComputeObservabilityKind::ExternallyWritable) &&
@@ -254,7 +253,6 @@ private:
               continue;
             if (isa<sim::SimRefStoreOp, sim::SimRefCopyOp, sim::SimOverrideOp,
                     sim::SimDynamicOverrideOp, sim::SimReleaseOverrideOp,
-                    sim::SimRefStoreInertialPathOp,
                     sim::SimRefStoreProceduralPathOp,
                     sim::SimContinuousUpdateOp>(operation))
               continue;

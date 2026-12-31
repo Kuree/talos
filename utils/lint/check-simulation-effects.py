@@ -34,14 +34,13 @@ reviewed = {
     # Signal operands and switch controls in collectDirectEffects.
     "SimArgumentRefLoadOp", "SimArgumentRefStoreOp", "SimContinuousUpdateOp",
     "SimDriverDriveChangedOp", "SimDriverDriveDelayedNetOp", "SimDriverDriveInertialOp",
-    "SimDriverDriveInertialPathOp", "SimDriverDriveInertialPathStrengthPairOp",
     "SimDriverDriveInertialStrengthPairOp", "SimDriverDriveOp", "SimDriverReadOp",
     "SimDynamicOverrideOp", "SimEventSnapshotRegisterOp", "SimMosDriveDelayedOp",
     "SimCovergroupCreateOp", "SimCovergroupTypeOptionReferenceOp",
     "SimCovergroupFormalReadOp", "SimNetCountDriversOp", "SimNetReadOp", "SimNetWriteOp", "SimOverrideOp",
     "SimPassSwitchControlDelayedOp", "SimPassSwitchControlOp", "SimPowerNBAOp",
     "SimPowerNBAViewOp", "SimProcessEventPendingOp", "SimRefCopyOp", "SimRefLoadOp",
-    "SimRefStoreInertialPathOp", "SimRefStoreOp", "SimRefStoreProceduralPathOp",
+    "SimRefStoreOp", "SimRefStoreProceduralPathOp",
     "SimReleaseOverrideOp", "SimSampledReadOp", "SimContainerNotifyOwnerOp",
     "SimTimeStepNotifyOp",
     # Subscriptions, queued updates and event-time callbacks.

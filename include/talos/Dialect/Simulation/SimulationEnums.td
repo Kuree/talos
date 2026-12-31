@@ -223,17 +223,6 @@ def SimVPITypeKind : I32EnumAttr<
   let cppNamespace = "::talos::sim";
 }
 
-// Condition of a module path (IEEE 1800 30.4.4).
-def SimTimingPathUnconditional : I32EnumAttrCase<"Unconditional", 0, "none">;
-def SimTimingPathIf : I32EnumAttrCase<"If", 1, "if">;
-def SimTimingPathIfNone : I32EnumAttrCase<"IfNone", 2, "ifnone">;
-def SimTimingPathConditionKind
-    : I32EnumAttr<"TimingPathConditionKind", "module path condition", [
-        SimTimingPathUnconditional, SimTimingPathIf, SimTimingPathIfNone
-      ]> {
-  let cppNamespace = "::talos::sim";
-}
-
 // Direction of a subroutine formal argument (IEEE 1800 13.5).
 def SimFormalIn : I32EnumAttrCase<"In", 0, "in">;
 def SimFormalOut : I32EnumAttrCase<"Out", 1, "out">;

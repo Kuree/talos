@@ -3,6 +3,7 @@
 #include "ProcessPacking.h"
 #include "ProcessShared.h"
 #include "RuntimeInternal.h"
+#include "SDFCondition.h"
 #include "talos/Runtime/SDFAnnotationLog.h"
 #include "talos/Runtime/SDFDecimal.h"
 #include "talos/Runtime/SDFRuntimeLayout.h"
@@ -206,38 +207,6 @@ static Fields expand(const Fields &values, size_t count) {
       [](Delay a, Delay b) { return a && b ? std::max(a, b) : Delay{}; });
 }
 
-static std::string conditionText(std::string_view text) {
-  std::string result;
-  for (unsigned char c : text)
-    if (!std::isspace(c))
-      result += c;
-  // Ignore parentheses enclosing the entire expression, preserving
-  // parentheses that group individual operands.
-  while (result.size() >= 2 && result.front() == '(' && result.back() == ')') {
-    size_t depth = 0, i = 0;
-    for (; i < result.size(); ++i) {
-      if (result[i] == '(')
-        ++depth;
-      else if (result[i] == ')' && --depth == 0)
-        break;
-    }
-    if (i != result.size() - 1)
-      break;
-    result = result.substr(1, result.size() - 2);
-  }
-  return result;
-}
-
-static void appendCondition(const SDFNode &node, std::string &text) {
-  if (node.kind == SDFNode::Kind::List) {
-    text += '(';
-    for (const auto &child : node.children)
-      appendCondition(child, text);
-    text += ')';
-  } else if (node.kind == SDFNode::Kind::Atom)
-    text += node.text;
-}
-
 class Annotation {
 public:
   Annotation(talos_rt_context *context, std::string_view filename,
@@ -269,25 +238,19 @@ public:
     }
     ContextTransaction transaction(context);
     staged.resize(paths.size());
-    // Each variable path owns a distinct set of delay cells. Resolve the
-    // first cell to its registered bank once per annotation, including when
-    // several declarations share the same terminals (32.4.1).
-    if (context->proceduralSpecifyPaths) {
-      ContextMutexLock lock(context);
-      for (auto &dest : context->proceduralSpecifyPaths->dests)
-        for (auto &rule : dest.rules) {
-          if (rule.sdfDelayCellHandles.size() != Path::transitionCount)
-            continue;
-          uint32_t id;
-          int64_t offset;
-          if (decodeNativeStatic(rule.sdfDelayCellHandles.front(), id, offset))
-            if (auto *cell = findNativeStaticState(context, id))
-              rules[cell->bitOffset + offset] = &rule;
-        }
+    // The root registers the rules before the first process runs.
+    // Read a single snapshot per annotation. No delayed event refers
+    // back to a bank once its date is chosen (32.5, 32.7).
+    auto *registered = context->proceduralSpecifyPaths.get();
+    rules.reserve(paths.size());
+    for (const Path &path : paths) {
+      if (!registered || path.registration >= registered->registrations.size())
+        return TALOS_RT_INVALID_DESIGN;
+      auto [dest, index] = registered->registrations[path.registration];
+      rules.push_back(&registered->dests[dest].rules[index]);
     }
-    // IEEE 1800-2023 32.3 (lrm-2023.txt:60954–60965): warn and skip
-    // unsupported records. An invalid value rejects this file's staged
-    // update before publishing any cell, and the simulation continues.
+    // Warn and skip unsupported records (32.3). An invalid value leaves
+    // every bank at the value it had before this file.
     for (const SDFNode &child : root->children)
       if (form(child, "CELL") && !applyCell(child, log))
         return TALOS_RT_OK;
@@ -302,19 +265,6 @@ public:
       if (status != TALOS_RT_OK)
         return status;
     }
-    for (size_t target = 0; target < staged.size(); ++target) {
-      if (!staged[target])
-        continue;
-      for (size_t slot = 0; slot < paths[target].cellCount; ++slot) {
-        status = talos_rt_write_delay_cell(context, paths[target].cells[slot],
-                                           staged[target]->delays[slot]);
-        if (status != TALOS_RT_OK)
-          return status;
-      }
-    }
-    if (std::any_of(paths.begin(), paths.end(),
-                    [](const Path &p) { return p.cellCount == 3; }))
-      talos_rt_refresh_procedural_path_sdf_delays(context);
     // Live deliveries keep their dates. Only subsequent selections see
     // the newly annotated transition and pulse limits (32.5, 32.7).
     ContextMutexLock lock(context);
@@ -401,28 +351,17 @@ private:
       if (!factor || factor->negative)
         return false;
     }
-    uint64_t stateBits = context->execution->state_bit_count;
     paths.reserve(header.targetCount);
     for (uint64_t target = 0; target < header.targetCount; ++target) {
       Path path{};
       if (!table.read(path.precisionFs) || !path.precisionFs ||
           path.precisionFs % designPrecisionFs)
         return false;
-      if (!table.read(path.cellCount) ||
-          (path.cellCount != 3 && path.cellCount != Path::transitionCount))
-        return false;
-      for (size_t slot = 0; slot < path.cellCount; ++slot) {
-        uint64_t &cell = path.cells[slot];
-        if (!table.read(cell) || cell > stateBits || stateBits - cell < 64)
-          return false;
-      }
-      if (!table.read(path.instance) || !table.read(path.cellType) ||
-          !table.read(path.input) || !table.read(path.output))
-        return false;
-      if (path.cellCount == Path::transitionCount &&
-          (!table.read(path.guard) || !table.read(path.rejectPercent) ||
-           !table.read(path.errorPercent) || path.errorPercent > 100 ||
-           path.rejectPercent > path.errorPercent))
+      if (!table.read(path.registration) || !table.read(path.instance) ||
+          !table.read(path.cellType) || !table.read(path.input) ||
+          !table.read(path.output) || !table.read(path.guard) ||
+          !table.read(path.rejectPercent) || !table.read(path.errorPercent) ||
+          path.errorPercent > 100 || path.rejectPercent > path.errorPercent)
         return false;
       paths.push_back(path);
     }
@@ -445,6 +384,17 @@ private:
     if (std::ferror(stream.get()))
       return warnFile("could not read SDF annotation input");
     return true;
+  }
+
+  void skipped(const SDFNode &node, std::string_view cellType) const {
+    std::string keyword =
+        node.children.empty() ? "" : node.children.front().text;
+    if (keyword.empty() ||
+        keyword.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQR"
+                                  "STUVWXYZ0123456789_") != std::string::npos)
+      keyword = "record";
+    warn(node, "cannot apply SDF " + keyword + " to cell '" +
+                   std::string(cellType) + "'");
   }
 
   bool applyCell(const SDFNode &cell, bool log) {
@@ -474,7 +424,7 @@ private:
       if (form(child, "TIMINGENV"))
         continue;
       if (!form(child, "DELAY")) {
-        warn(child, "unsupported runtime SDF CELL construct");
+        skipped(child, cellType);
         continue;
       }
       for (const SDFNode &mode : child.children) {
@@ -482,7 +432,7 @@ private:
           continue;
         bool increment = form(mode, "INCREMENT");
         if (!increment && !form(mode, "ABSOLUTE")) {
-          warn(mode, "unsupported runtime SDF DELAY construct");
+          skipped(mode, cellType);
           continue;
         }
         for (size_t index = 1; index < mode.children.size(); ++index) {
@@ -501,12 +451,11 @@ private:
     const SDFNode *item = &record;
     bool fallback = form(record, "CONDELSE");
     bool conditional = form(record, "COND");
-    std::string guard;
-    if ((conditional || fallback) && record.children.size() >= 2) {
+    if ((conditional || fallback) && record.children.size() >= 2)
       item = &record.children.back();
-      for (size_t i = 1; i + 1 < record.children.size(); ++i)
-        appendCondition(record.children[i], guard);
-    }
+    PathCondition::Expression guard;
+    if (conditional)
+      guard = PathCondition::condition(record);
     bool percent = form(*item, "PATHPULSEPERCENT");
     bool pulse = percent || form(*item, "PATHPULSE");
     auto &args = item->children;
@@ -514,7 +463,7 @@ private:
     size_t first = all ? 1 : 3;
     size_t count = args.size() > first ? args.size() - first : 0;
     auto skip = [&] {
-      warn(record, "unsupported runtime SDF delay construct");
+      skipped(record, cellType);
       return true;
     };
     if (pulse ? (count != 1 && count != 2)
@@ -568,7 +517,7 @@ private:
             !read(parts.back(), field.error))
           return warn(record, "invalid SDF path delay or pulse limit");
       } else if (!read(value, field.delay))
-        return warn(record, "invalid runtime SDF delay value");
+        return warn(record, "invalid SDF delay value");
     }
     bool matched = false;
     auto kind = args.front().text;
@@ -580,29 +529,16 @@ private:
           (!wildcard && path.instance != instance) ||
           (!all && (path.input != input || path.output != output)))
         continue;
-      auto found = rules.find(path.cells[0]);
-      auto *rule = found == rules.end() ? nullptr : found->second;
-      if ((edge && (!rule || rule->edge() != edge)) ||
-          (fallback && (!rule || rule->condition() != 2)) ||
-          (conditional &&
-           (!rule || rule->condition() != 1 || guard.empty() ||
-            conditionText(path.guard) != conditionText(guard))) ||
-          (pulse && !rule))
+      auto *rule = rules[target];
+      if ((edge && rule->edge() != edge) ||
+          (fallback && rule->condition() != 2) ||
+          (conditional && (rule->condition() != 1 || guard.empty() ||
+                           PathCondition::guard(path.guard) != guard)))
         continue;
       matched = true;
       auto &next = staged[target];
-      if (!next) {
-        next.emplace();
-        next->rule = rule;
-        if (rule) {
-          next->reject = rule->pulseReject;
-          next->error = rule->pulseError;
-        }
-        for (size_t i = 0; i < path.cellCount; ++i)
-          if (talos_rt_read_delay_cell(context, path.cells[i],
-                                       next->delays[i]) != TALOS_RT_OK)
-            return warn(record, "cannot read the specify path delay");
-      }
+      if (!next)
+        next = Timing{rule->delays, rule->pulseReject, rule->pulseError, rule};
       std::vector<AnnotationLogField> logFields;
       // Round percentages to the module precision (30.7.2, 32.7).
       auto ratio = [&](uint64_t ticks,
@@ -639,8 +575,8 @@ private:
           auto &f = fields[i];
           if (!convert(f.delay, changes[i]) || !convert(f.reject, reject[i]) ||
               !convert(f.error, error[i]))
-            return warn(record, "invalid runtime SDF delay value");
-          if (rule && !f.limits && changes[i]) {
+            return warn(record, "invalid SDF delay value");
+          if (!f.limits && changes[i]) {
             auto scaled = [&](uint64_t percent) {
               __int128 steps = *changes[i] / int64_t(path.precisionFs);
               return int64_t((steps * percent + (steps < 0 ? -50 : 50)) / 100 *
@@ -652,16 +588,11 @@ private:
         }
         // Table 32-4 expands increments before addition, including the X/Z
         // entries. A missing field retains its own previous value (32.3).
-        if (path.cellCount == Path::transitionCount) {
-          changes = expand(changes, count);
-          reject = expand(reject, count);
-          error = expand(error, count);
-        } else if (count == 1)
-          changes.fill(changes.front());
-        else if (count == 2 && changes[0] && changes[1])
-          changes[2] = std::min(*changes[0], *changes[1]);
+        changes = expand(changes, count);
+        reject = expand(reject, count);
+        error = expand(error, count);
       }
-      for (size_t i = 0; i < path.cellCount; ++i) {
+      for (size_t i = 0; i < Path::transitionCount; ++i) {
         auto update = [&](uint64_t &ticks, std::optional<int64_t> change,
                           const char *label) {
           if (!change)
@@ -669,7 +600,7 @@ private:
           __int128 value = *change / int64_t(designPrecisionFs);
           if (increment)
             value += ticks;
-          if (value > INT64_MAX || (!rule && value < 0))
+          if (value > INT64_MAX)
             return false;
           ticks = value < 0 ? 0 : uint64_t(value);
           if (pulse)
@@ -679,11 +610,10 @@ private:
           return true;
         };
         if (!update(next->delays[i], changes[i], "value") ||
-            (rule && (!update(next->reject[i], reject[i], "reject") ||
-                      !update(next->error[i], error[i], "error") ||
-                      next->reject[i] > next->error[i])))
-          return warn(record, rule ? "invalid SDF path delay or pulse limits"
-                                   : "SDF INCREMENT produces an invalid delay");
+            !update(next->reject[i], reject[i], "reject") ||
+            !update(next->error[i], error[i], "error") ||
+            next->reject[i] > next->error[i])
+          return warn(record, "invalid SDF path delay or pulse limits");
       }
       if (log) {
         std::string name(scope);
@@ -697,8 +627,12 @@ private:
       }
     }
     if (!matched) {
-      warn(record,
-           std::string(kind) + " has no writable specify path in this scope");
+      if (conditional)
+        warn(record, "SDF condition does not match a specify path from '" +
+                         input + "' to '" + output + "'");
+      else
+        warn(record,
+             std::string(kind) + " has no writable specify path in this scope");
       if (log)
         appendAnnotationLogEntry(logEntries, basename, record.line,
                                  record.column, kind, instance, {},
@@ -712,7 +646,7 @@ private:
   std::string_view basename;
   TableReader table;
   std::vector<Path> paths;
-  std::unordered_map<uint64_t, ProceduralSpecifyPathRule *> rules;
+  std::vector<ProceduralSpecifyPathRule *> rules;
   std::vector<std::optional<Timing>> staged;
   std::string text;
   std::string logEntries;

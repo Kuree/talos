@@ -323,9 +323,7 @@ bool publishesAssertionInputsInOrder(
                    : WalkResult::interrupt();
       }
       if (!isa<sim::SimContinuousUpdateOp, sim::SimDriverDriveInertialOp,
-               sim::SimDriverDriveInertialPathOp,
                sim::SimDriverDriveInertialStrengthPairOp,
-               sim::SimDriverDriveInertialPathStrengthPairOp,
                sim::SimDriverDriveDelayedNetOp>(op))
         return WalkResult::advance();
       for (Value operand : op->getOperands())

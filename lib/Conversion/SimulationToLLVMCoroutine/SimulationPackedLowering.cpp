@@ -1221,8 +1221,7 @@ LogicalResult lowerPackedSimulationOperations(
       return WalkResult::advance();
     }
     if (auto sdf = dyn_cast<sim::SimSDFAnnotateOp>(operation)) {
-      auto data =
-          sim::encodeSDFAnnotationTable(sdf, stateLayout.storageOffsets);
+      auto data = sim::encodeSDFAnnotationTable(sdf);
       if (failed(data))
         return WalkResult::interrupt();
       StringAttr name =
@@ -1791,11 +1790,9 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimMosAttachDelaySourceOp, sim::SimContinuousUpdateOp,
         sim::SimPassSwitchControlOp, sim::SimPassSwitchControlDelayedOp,
         sim::SimMosDriveDelayedOp, sim::SimDriverDriveInertialOp,
-        sim::SimDriverDriveInertialPathOp, sim::SimRefStoreInertialPathOp,
         sim::SimRefStoreProceduralPathOp, sim::SimProceduralPathRegisterOp,
         sim::SimDriverDriveOp,
         sim::SimDriverDriveInertialStrengthPairOp,
-        sim::SimDriverDriveInertialPathStrengthPairOp,
         sim::SimDriverDriveDelayedNetOp, sim::SimDriverDriveChangedOp,
         sim::SimDriverExtractOp, sim::SimDriverDynExtractOp,
         sim::SimDriverSubelementOp, sim::SimDriverArrayElementOp,

@@ -4369,202 +4369,12 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         {*rise, *fall, *turnoff}, *codeUnit, static_cast<uint32_t>(*component),
         static_cast<uint32_t>(*flags));
   }
-  case TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_DRIVER: {
-    if (!context || !context->execution)
-      return TALOS_RT_INVALID_ARGUMENT;
-    auto rise = scalar(6);
-    auto fall = scalar(7);
-    auto turnoff = scalar(8);
-    auto codeUnit = scalar(9);
-    auto component = scalar(10);
-    auto group = scalar(11);
-    auto groupCount = scalar(12);
-    auto flags = scalar(13);
-    if (!rise || !fall || !turnoff || !codeUnit || !component || !group ||
-        !groupCount || !flags || *component > UINT32_MAX ||
-        *group > UINT32_MAX || *groupCount > UINT32_MAX || *flags > UINT32_MAX)
-      return TALOS_RT_INVALID_BYTECODE;
-    Layout valueLayout = layoutAt(image, frame.function, inputRegister(0));
-    Logic value = readLogic(frame.data, valueLayout);
-    Layout destination = layoutAt(image, frame.function, inputRegister(1));
-    uint32_t kind = 0;
-    uint64_t objectBase = 0;
-    int64_t begin = 0, start = kInvalidHandleStart, end = 0;
-    const uint8_t *address = frame.data + destination.offset;
-    std::memcpy(&kind, address, 4);
-    std::memcpy(&objectBase, address + 8, 8);
-    std::memcpy(&start, address + 16, 8);
-    std::memcpy(&end, address + 24, 8);
-    uint32_t staticID = 0;
-    if (kind != TALOS_RT_DESCRIPTOR_DRIVER ||
-        !decodeStaticHandle(objectBase, staticID, begin) || begin > end ||
-        start == kInvalidHandleStart || start < begin || start > end ||
-        end - start < static_cast<int64_t>(value.width))
-      return TALOS_RT_INVALID_HANDLE;
-    uint64_t stable = encodeStaticHandle(staticID, start);
-    if (stable == UINT64_MAX)
-      return TALOS_RT_INVALID_HANDLE;
-    size_t bytes = static_cast<size_t>((value.width + 7) / 8);
-    auto pack = [&](const Logic &logic) {
-      std::vector<uint8_t> packed(bytes, 0);
-      for (uint64_t bitIndex = 0; bitIndex != value.width; ++bitIndex)
-        if (bit(logic.value, bitIndex))
-          packed[static_cast<size_t>(bitIndex / 8)] |=
-              static_cast<uint8_t>(1u << (bitIndex % 8));
-      return packed;
-    };
-    std::vector<uint8_t> packedValue = pack(value);
-    std::vector<uint8_t> packedUnknown(bytes, 0);
-    if (value.fourState)
-      for (uint64_t bitIndex = 0; bitIndex != value.width; ++bitIndex)
-        if (bit(value.unknown, bitIndex))
-          packedUnknown[static_cast<size_t>(bitIndex / 8)] |=
-              static_cast<uint8_t>(1u << (bitIndex % 8));
-    std::array<std::vector<uint8_t>, 4> masks;
-    for (unsigned index = 0; index != masks.size(); ++index)
-      masks[index] =
-          pack(readLogic(frame.data, layoutAt(image, frame.function,
-                                              inputRegister(index + 2))));
-    if (site.inputCount == 14)
-      return talos_rt_v1_scheduler_inertial_path_driver(
-          context, queuedValuePlane(), queuedUnknownPlane(),
-          context->execution->state_bit_count, stable, value.width, *codeUnit,
-          static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
-          static_cast<uint32_t>(*groupCount), static_cast<uint32_t>(*flags),
-          *rise, *fall, *turnoff, packedValue.data(), packedUnknown.data(),
-          masks[0].data(), masks[1].data(), masks[2].data(), masks[3].data());
-    auto pulseReject = scalar(14);
-    auto pulseError = scalar(15);
-    if (!pulseReject || !pulseError)
-      return TALOS_RT_INVALID_BYTECODE;
-    Logic pulseTransitions = readLogic(
-        frame.data, layoutAt(image, frame.function, inputRegister(16)));
-    bool exactTransitions =
-        (*flags & TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS) != 0;
-    if (!exactTransitions || pulseTransitions.width != value.width * 12)
-      return TALOS_RT_INVALID_BYTECODE;
-    std::vector<uint8_t> packedPulseTransitions;
-    if (exactTransitions) {
-      packedPulseTransitions.assign(
-          static_cast<size_t>((pulseTransitions.width + 7) / 8), 0);
-      for (uint64_t bitIndex = 0; bitIndex != pulseTransitions.width;
-           ++bitIndex)
-        if (bit(pulseTransitions.value, bitIndex))
-          packedPulseTransitions[static_cast<size_t>(bitIndex / 8)] |=
-              static_cast<uint8_t>(1u << (bitIndex % 8));
-    }
-    return talos_rt_v1_scheduler_inertial_path_driver_pulse(
-        context, queuedValuePlane(), queuedUnknownPlane(),
-        context->execution->state_bit_count, stable, value.width, *codeUnit,
-        static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
-        static_cast<uint32_t>(*groupCount), static_cast<uint32_t>(*flags),
-        *rise, *fall, *turnoff, *pulseReject, *pulseError, packedValue.data(),
-        packedUnknown.data(), masks[0].data(), masks[1].data(), masks[2].data(),
-        masks[3].data(),
-        exactTransitions ? packedPulseTransitions.data() : nullptr);
-  }
-  case TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STORAGE: {
-    if (!context || !context->execution)
-      return TALOS_RT_INVALID_ARGUMENT;
-    auto rise = scalar(7);
-    auto fall = scalar(8);
-    auto turnoff = scalar(9);
-    auto siteID = scalar(10);
-    auto component = scalar(11);
-    auto group = scalar(12);
-    auto groupCount = scalar(13);
-    auto nonblocking = scalar(14);
-    if (!rise || !fall || !turnoff || !siteID || !component || !group ||
-        !groupCount || !nonblocking || *component > UINT32_MAX ||
-        *group > UINT32_MAX || *groupCount > UINT32_MAX || *nonblocking > 1)
-      return TALOS_RT_INVALID_BYTECODE;
-    Layout valueLayout = layoutAt(image, frame.function, inputRegister(0));
-    Logic value = readLogic(frame.data, valueLayout);
-    Layout destination = layoutAt(image, frame.function, inputRegister(1));
-    uint32_t kind = 0;
-    uint64_t objectBase = 0;
-    int64_t begin = 0, start = kInvalidHandleStart, end = 0;
-    const uint8_t *address = frame.data + destination.offset;
-    std::memcpy(&kind, address, 4);
-    std::memcpy(&objectBase, address + 8, 8);
-    std::memcpy(&start, address + 16, 8);
-    std::memcpy(&end, address + 24, 8);
-    uint32_t staticID = 0;
-    if (kind != TALOS_RT_DESCRIPTOR_STORAGE ||
-        !decodeStaticHandle(objectBase, staticID, begin) || begin > end ||
-        start == kInvalidHandleStart || start < begin || start > end ||
-        end - start < static_cast<int64_t>(value.width))
-      return TALOS_RT_INVALID_HANDLE;
-    uint64_t stable = encodeStaticHandle(staticID, start);
-    if (stable == UINT64_MAX)
-      return TALOS_RT_INVALID_HANDLE;
-    size_t bytes = static_cast<size_t>((value.width + 7) / 8);
-    auto pack = [&](const Logic &logic) {
-      std::vector<uint8_t> packed(bytes, 0);
-      for (uint64_t bitIndex = 0; bitIndex != value.width; ++bitIndex)
-        if (bit(logic.value, bitIndex))
-          packed[static_cast<size_t>(bitIndex / 8)] |=
-              static_cast<uint8_t>(1u << (bitIndex % 8));
-      return packed;
-    };
-    std::vector<uint8_t> packedValue = pack(value);
-    std::vector<uint8_t> packedUnknown(bytes, 0);
-    if (value.fourState)
-      for (uint64_t bitIndex = 0; bitIndex != value.width; ++bitIndex)
-        if (bit(value.unknown, bitIndex))
-          packedUnknown[static_cast<size_t>(bitIndex / 8)] |=
-              static_cast<uint8_t>(1u << (bitIndex % 8));
-    std::array<std::vector<uint8_t>, 5> masks;
-    for (unsigned index = 0; index != masks.size(); ++index)
-      masks[index] =
-          pack(readLogic(frame.data, layoutAt(image, frame.function,
-                                              inputRegister(index + 2))));
-    if (site.inputCount == 15)
-      return talos_rt_v1_scheduler_inertial_path_storage(
-          context, queuedValuePlane(), queuedUnknownPlane(),
-          context->execution->state_bit_count, stable, value.width, *siteID,
-          static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
-          static_cast<uint32_t>(*groupCount),
-          static_cast<uint32_t>(*nonblocking), *rise, *fall, *turnoff,
-          packedValue.data(), packedUnknown.data(), masks[0].data(),
-          masks[1].data(), masks[2].data(), masks[3].data(), masks[4].data());
-    auto pulseFlags = scalar(15);
-    auto pulseReject = scalar(16);
-    auto pulseError = scalar(17);
-    if (!pulseFlags || !pulseReject || !pulseError || *pulseFlags > UINT32_MAX)
-      return TALOS_RT_INVALID_BYTECODE;
-    Logic pulseTransitions = readLogic(
-        frame.data, layoutAt(image, frame.function, inputRegister(18)));
-    bool exactTransitions =
-        (*pulseFlags & TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS) != 0;
-    if (!exactTransitions || pulseTransitions.width != value.width * 12)
-      return TALOS_RT_INVALID_BYTECODE;
-    std::vector<uint8_t> packedPulseTransitions;
-    if (exactTransitions) {
-      packedPulseTransitions.assign(
-          static_cast<size_t>((pulseTransitions.width + 7) / 8), 0);
-      for (uint64_t bitIndex = 0; bitIndex != pulseTransitions.width;
-           ++bitIndex)
-        if (bit(pulseTransitions.value, bitIndex))
-          packedPulseTransitions[static_cast<size_t>(bitIndex / 8)] |=
-              static_cast<uint8_t>(1u << (bitIndex % 8));
-    }
-    return talos_rt_v1_scheduler_inertial_path_storage_pulse(
-        context, queuedValuePlane(), queuedUnknownPlane(),
-        context->execution->state_bit_count, stable, value.width, *siteID,
-        static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
-        static_cast<uint32_t>(*groupCount), static_cast<uint32_t>(*nonblocking),
-        static_cast<uint32_t>(*pulseFlags), *rise, *fall, *turnoff,
-        *pulseReject, *pulseError, packedValue.data(), packedUnknown.data(),
-        masks[0].data(), masks[1].data(), masks[2].data(), masks[3].data(),
-        masks[4].data(),
-        exactTransitions ? packedPulseTransitions.data() : nullptr);
-  }
   case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER: {
     if (!context || !context->execution || site.inputCount < 50 ||
         site.outputCount != 0)
       return TALOS_RT_INVALID_BYTECODE;
-    auto decodeStaticHandleReg = [&](uint32_t inputIdx, uint64_t &outHandle) {
+    auto decodeStaticHandleReg = [&](uint32_t inputIdx, uint64_t &outHandle,
+                                     bool driver = false) {
       Layout reg = layoutAt(image, frame.function, inputRegister(inputIdx));
       if (reg.kind != TALOS_RT_DBREG_HANDLE)
         return false;
@@ -4577,8 +4387,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       std::memcpy(&start, address + 16, 8);
       std::memcpy(&end, address + 24, 8);
       uint32_t staticID = 0;
-      if ((kind != TALOS_RT_DESCRIPTOR_STORAGE &&
-           kind != TALOS_RT_DESCRIPTOR_NET) ||
+      if ((driver ? kind != TALOS_RT_DESCRIPTOR_DRIVER
+                  : (kind != TALOS_RT_DESCRIPTOR_STORAGE &&
+                     kind != TALOS_RT_DESCRIPTOR_NET)) ||
           !decodeStaticHandle(objectBase, staticID, begin) ||
           start == kInvalidHandleStart || start < begin || start > end)
         return false;
@@ -4602,10 +4413,19 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     uint32_t captureCount = static_cast<uint32_t>(*conditionCaptureCount);
     uint64_t expectedInputs =
         uint64_t{46} + uint64_t{inputCount} * 4 + captureCount;
-    unsigned sdfCount =
-        *flags & TALOS_RT_PROCEDURAL_PATH_SDF_TRANSITIONS ? 12 : 3;
-    bool hasSDFCells = site.inputCount == expectedInputs + sdfCount;
-    if (site.inputCount != expectedInputs && !hasSDFCells)
+    std::vector<uint64_t> drivers;
+    if (*flags & TALOS_RT_PATH_NET) {
+      if (expectedInputs >= site.inputCount)
+        return TALOS_RT_INVALID_BYTECODE;
+      auto count = scalar(expectedInputs++);
+      if (!count || *count != site.inputCount - expectedInputs)
+        return TALOS_RT_INVALID_BYTECODE;
+      drivers.resize(*count);
+      for (auto &driver : drivers)
+        if (!decodeStaticHandleReg(expectedInputs++, driver, true))
+          return TALOS_RT_INVALID_HANDLE;
+    }
+    if (site.inputCount != expectedInputs)
       return TALOS_RT_INVALID_BYTECODE;
 
     std::array<uint64_t, 12> delays{}, pulseReject{}, pulseError{};
@@ -4648,11 +4468,6 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     } else if (captureCount != 0) {
       return TALOS_RT_INVALID_BYTECODE;
     }
-    std::array<uint64_t, 12> sdfCells;
-    if (hasSDFCells)
-      for (unsigned slot = 0; slot != sdfCount; ++slot)
-        if (!decodeStaticHandleReg(cursor++, sdfCells[slot]))
-          return TALOS_RT_INVALID_HANDLE;
     return talos_rt_v1_scheduler_procedural_path_register(
         context, destHandle, *destWidth, *siteID, *outputLow, *outputWidth,
         static_cast<uint32_t>(*flags), static_cast<int32_t>(*conditionGroup),
@@ -4660,7 +4475,7 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         captureCount, /*nativeCondition=*/0, inputCount, inputHandles.data(),
         inputLows.data(), inputWidths.data(), inputLsbs.data(), delays.data(),
         pulseReject.data(), pulseError.data(),
-        hasSDFCells ? sdfCells.data() : nullptr);
+        static_cast<uint32_t>(drivers.size()), drivers.data());
   }
   case TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_STORE: {
     if (!context || !context->execution)
@@ -4753,146 +4568,6 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         context, logicInput(0), handleInput(1), logicInput(2), handleInput(3),
         logicInput(4), {*rise, *fall, *turnoff}, *codeUnit,
         static_cast<uint32_t>(*component));
-  }
-  case TALOS_RT_INTRINSIC_V1_INERTIAL_PATH_STRENGTH_PAIR: {
-    if (!context || !context->execution)
-      return TALOS_RT_INVALID_ARGUMENT;
-    auto rise = scalar(9);
-    auto fall = scalar(10);
-    auto turnoff = scalar(11);
-    auto codeUnit = scalar(12);
-    auto component = scalar(13);
-    auto group = scalar(14);
-    auto groupCount = scalar(15);
-    if (!rise || !fall || !turnoff || !codeUnit || !component || !group ||
-        !groupCount || *component > UINT32_MAX || *group > UINT32_MAX ||
-        *groupCount > UINT32_MAX)
-      return TALOS_RT_INVALID_BYTECODE;
-    Logic low = readLogic(frame.data,
-                          layoutAt(image, frame.function, inputRegister(0)));
-    Logic high = readLogic(frame.data,
-                           layoutAt(image, frame.function, inputRegister(2)));
-    Logic transition = readLogic(
-        frame.data, layoutAt(image, frame.function, inputRegister(4)));
-    struct Selection {
-      uint64_t stable = UINT64_MAX;
-      int64_t first = 0;
-      int64_t last = 0;
-    };
-    auto select = [&](unsigned inputIndex) -> std::optional<Selection> {
-      Layout destination =
-          layoutAt(image, frame.function, inputRegister(inputIndex));
-      uint32_t kind = 0;
-      uint64_t objectBase = 0;
-      int64_t begin = 0, start = kInvalidHandleStart, end = 0;
-      const uint8_t *address = frame.data + destination.offset;
-      std::memcpy(&kind, address, 4);
-      std::memcpy(&objectBase, address + 8, 8);
-      std::memcpy(&start, address + 16, 8);
-      std::memcpy(&end, address + 24, 8);
-      uint32_t staticID = 0;
-      if (kind != TALOS_RT_DESCRIPTOR_DRIVER ||
-          !decodeStaticHandle(objectBase, staticID, begin) || begin > end ||
-          start == kInvalidHandleStart)
-        return std::nullopt;
-      int64_t first = start < begin ? begin - start : 0;
-      int64_t last = static_cast<int64_t>(low.width);
-      if (start > end || end - start < last)
-        last = end - start;
-      if (first >= last)
-        return std::nullopt;
-      uint64_t stable = encodeStaticHandle(staticID, start + first);
-      if (stable == UINT64_MAX)
-        return std::nullopt;
-      return Selection{stable, first, last};
-    };
-    std::optional<Selection> lowSelection = select(1);
-    std::optional<Selection> highSelection = select(3);
-    if (!lowSelection || !highSelection ||
-        lowSelection->first != highSelection->first ||
-        lowSelection->last != highSelection->last)
-      return TALOS_RT_INVALID_HANDLE;
-    uint64_t width =
-        static_cast<uint64_t>(lowSelection->last - lowSelection->first);
-    uint64_t bytes = (width + 7) / 8;
-    struct Planes {
-      std::vector<uint8_t> value;
-      std::vector<uint8_t> unknown;
-    };
-    auto extract = [&](const Logic &source) {
-      Planes planes{std::vector<uint8_t>(static_cast<size_t>(bytes), 0),
-                    std::vector<uint8_t>(static_cast<size_t>(bytes), 0)};
-      for (uint64_t bitIndex = 0; bitIndex != width; ++bitIndex) {
-        uint64_t sourceBit =
-            static_cast<uint64_t>(lowSelection->first) + bitIndex;
-        uint8_t mask = static_cast<uint8_t>(1u << (bitIndex % 8));
-        if (bit(source.value, sourceBit))
-          planes.value[bitIndex / 8] |= mask;
-        if (source.fourState && bit(source.unknown, sourceBit))
-          planes.unknown[bitIndex / 8] |= mask;
-      }
-      return planes;
-    };
-    auto extractMask = [&](unsigned inputIndex) {
-      Logic source = readLogic(frame.data, layoutAt(image, frame.function,
-                                                    inputRegister(inputIndex)));
-      return extract(source).value;
-    };
-    Planes lowPlanes = extract(low);
-    Planes highPlanes = extract(high);
-    Planes transitionPlanes = extract(transition);
-    std::array<std::vector<uint8_t>, 4> masks;
-    for (unsigned index = 0; index != masks.size(); ++index)
-      masks[index] = extractMask(index + 5);
-    if (site.inputCount == 20) {
-      auto pulseFlags = scalar(16);
-      auto pulseReject = scalar(17);
-      auto pulseError = scalar(18);
-      if (!pulseFlags || !pulseReject || !pulseError ||
-          *pulseFlags > UINT32_MAX)
-        return TALOS_RT_INVALID_BYTECODE;
-      Logic sourceTransitions = readLogic(
-          frame.data, layoutAt(image, frame.function, inputRegister(19)));
-      uint64_t packedWidth = width * 12;
-      std::vector<uint8_t> pulseTransitions(
-          static_cast<size_t>((packedWidth + 7) / 8), 0);
-      // Each 30.5.1 transition class is an independent packed mask. A clipped
-      // driver view must select the same bit window from every class rather
-      // than one contiguous window from the first class.
-      for (uint64_t transitionIndex = 0; transitionIndex != 12;
-           ++transitionIndex)
-        for (uint64_t bitIndex = 0; bitIndex != width; ++bitIndex) {
-          uint64_t sourceBit = transitionIndex * low.width +
-                               static_cast<uint64_t>(lowSelection->first) +
-                               bitIndex;
-          if (bit(sourceTransitions.value, sourceBit))
-            pulseTransitions[(transitionIndex * width + bitIndex) / 8] |=
-                static_cast<uint8_t>(
-                    1u << ((transitionIndex * width + bitIndex) % 8));
-        }
-      return talos_rt_v1_scheduler_inertial_path_strength_pair_pulse(
-          context, queuedValuePlane(), queuedUnknownPlane(),
-          context->execution->state_bit_count, lowSelection->stable,
-          highSelection->stable, width, *codeUnit,
-          static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
-          static_cast<uint32_t>(*groupCount),
-          static_cast<uint32_t>(*pulseFlags), *rise, *fall, *turnoff,
-          *pulseReject, *pulseError, lowPlanes.value.data(),
-          lowPlanes.unknown.data(), highPlanes.value.data(),
-          highPlanes.unknown.data(), transitionPlanes.value.data(),
-          transitionPlanes.unknown.data(), masks[0].data(), masks[1].data(),
-          masks[2].data(), masks[3].data(), pulseTransitions.data());
-    }
-    return talos_rt_v1_scheduler_inertial_path_strength_pair(
-        context, queuedValuePlane(), queuedUnknownPlane(),
-        context->execution->state_bit_count, lowSelection->stable,
-        highSelection->stable, width, *codeUnit,
-        static_cast<uint32_t>(*component), static_cast<uint32_t>(*group),
-        static_cast<uint32_t>(*groupCount), *rise, *fall, *turnoff,
-        lowPlanes.value.data(), lowPlanes.unknown.data(),
-        highPlanes.value.data(), highPlanes.unknown.data(),
-        transitionPlanes.value.data(), transitionPlanes.unknown.data(),
-        masks[0].data(), masks[1].data(), masks[2].data(), masks[3].data());
   }
   case TALOS_RT_INTRINSIC_V1_POWER_CANCEL_NBA: {
     auto width = scalar(1);

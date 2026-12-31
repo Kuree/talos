@@ -4,7 +4,7 @@
 // graphs, sample storage for clocking input reads, VPI delay cells), the
 // analysis itself, and what completes its result: procedural locals and
 // expression relations, VPI specify and attribute objects, timing-check limit
-// cells, SDF call tables, the delay-cell, SDF and timing-path rule captures,
+// cells, SDF call tables, the VPI delay captures,
 // read-only event evaluators and the monitor state of computed procedural
 // controls.
 //
@@ -460,14 +460,8 @@ void DesignPreparation::computeCaptureSets() {
                                        std::string_view(subtype.getValue()))
                                  : nullptr;
       if (!enableVPITimingWrites || !gate || gate->value >= 25 ||
-          !source->hasAttr("vpi_primitive_enable_delay_writes") ||
-          mergedPathDrivers.contains(source) || frozenTimingRules.count(source))
+          !source->hasAttr("vpi_primitive_enable_delay_writes"))
         continue;
-      // The delay cells start from the reflected delays, so the actor must
-      // schedule with exactly those. The frontend gives a primitive whose
-      // delays VPI may write the same delays to schedule with and to reflect
-      // (no delay schedules with zero), and only path merging, excluded
-      // above, composes them with other delays.
       auto ownDelays = source.getDelayFsAttr();
       if (ownDelays ? ownDelays != delays
                     : delays.asArrayRef() != ArrayRef<int64_t>{0}) {
@@ -615,8 +609,6 @@ void DesignPreparation::computeCaptureSets() {
     table.set("paths", builder.getArrayAttr(sdfCallTargets.lookup(call)));
     call.setSdfRuntimeAttr(table.getDictionary(context));
   }
-  for (auto &[reader, cells] : sdfDelayCaptures)
-    llvm::append_range(unitCaptures[reader], cells);
   // Only the image initializes a cell and only VPI writes it, so a cell read
   // orders no unit after another.
   for (auto &[reader, cells] : delayCellCaptures)
@@ -726,182 +718,13 @@ void DesignPreparation::computeCaptureSets() {
       timingConditions.try_emplace(nodeID.getValue().getZExtValue(), nested);
   });
 
-  for (PreparedUnit &unit : units) {
-    auto rules =
-        unit.source->getAttrOfType<ArrayAttr>("talos.timing_path_rules");
-    if (!rules)
-      continue;
-    llvm::StringSet<> existingCaptures;
-    for (const auto &capture : unitCaptures[unit.source])
-      existingCaptures.insert(capture.first);
-    for (auto rule : rules.getAsRange<sim::TimingPathRuleAttr>()) {
-      sim::TimingPathEdgeAttr edge = rule.getEdge();
-      for (auto input : rule.getInputs().getAsRange<StringAttr>()) {
-        // The driver of a simple path reads the source, but it can name the
-        // net differently, as through a port of a module inside.
-        if (!edge && existingCaptures.contains(input.getValue()))
-          continue;
-        auto found = descriptors.find(input.getValue());
-        if (found == descriptors.end()) {
-          emitError(getSemanticLocation(unit.source))
-              << "timing path source no longer resolves";
-          invalid = true;
-          continue;
-        }
-        if (existingCaptures.insert(input.getValue()).second)
-          unitCaptures[unit.source].push_back(
-              {input.getValue().str(), found->second});
-        unitReadCaptures[unit.source].insert(input.getValue());
-      }
-      if (edge)
-        for (StringAttr state : {edge.getPending(), edge.getEpoch()}) {
-          auto found = descriptors.find(state.getValue());
-          if (found == descriptors.end()) {
-            emitError(getSemanticLocation(unit.source))
-                << "edge-sensitive timing path qualification state no longer "
-                   "resolves";
-            invalid = true;
-            continue;
-          }
-          if (existingCaptures.insert(state.getValue()).second)
-            unitCaptures[unit.source].push_back(
-                {state.getValue().str(), found->second});
-          unitWrittenCaptures[unit.source].insert(state.getValue());
-        }
-      for (auto snapshot : rule.getSnapshots().getAsRange<StringAttr>()) {
-        auto found = descriptors.find(snapshot.getValue());
-        if (found == descriptors.end()) {
-          emitError(getSemanticLocation(unit.source))
-              << "timing path snapshot no longer resolves";
-          invalid = true;
-          continue;
-        }
-        if (existingCaptures.insert(snapshot.getValue()).second)
-          unitCaptures[unit.source].push_back(
-              {snapshot.getValue().str(), found->second});
-      }
-      sim::TimingPathConditionAttr pathCondition = rule.getCondition();
-      std::optional<uint64_t> conditionNode =
-          pathCondition ? pathCondition.getNode() : std::nullopt;
-      if (!conditionNode)
-        continue;
-      auto condition = timingConditions.find(*conditionNode);
-      if (condition == timingConditions.end()) {
-        emitError(getSemanticLocation(unit.source))
-            << "timing path condition evaluator no longer resolves";
-        invalid = true;
-        continue;
-      }
-      condition->second->setAttr("talos.timing_path_condition_truth",
-                                 builder.getUnitAttr());
-      if (!observerLocalCaptures[condition->second].empty() ||
-          !observerValueCaptures[condition->second].empty()) {
-        emitError(getSemanticLocation(condition->second))
-            << "specify path condition can't use an automatic variable";
-        invalid = true;
-        continue;
-      }
-      for (const auto &capture : unitCaptures[condition->second])
-        if (existingCaptures.insert(capture.first).second)
-          unitCaptures[unit.source].push_back(capture);
-    }
-  }
-
-  for (const PreparedProceduralTimingPath &rule :
-       preparedProceduralTimingPaths) {
+  for (const PreparedTimingPath &rule : preparedTimingPaths) {
     if (!rule.conditionNode)
       continue;
     auto condition = timingConditions.find(*rule.conditionNode);
     if (condition == timingConditions.end()) {
       emitError(getSemanticLocation(rule.declaration))
-          << "timing path condition evaluator no longer resolves";
-      invalid = true;
-      continue;
-    }
-    condition->second->setAttr("talos.timing_path_condition_truth",
-                               builder.getUnitAttr());
-    if (!observerLocalCaptures[condition->second].empty() ||
-        !observerValueCaptures[condition->second].empty()) {
-      emitError(getSemanticLocation(condition->second))
-          << "specify path condition can't use an automatic variable";
-      invalid = true;
-      continue;
-    }
-  }
-
-  // Computed procedural controls monitor the declared Clause 30 source in
-  // their already-outlined event-primary observer. Add monitor state as
-  // captures only; snapshot/pending/condition captures are deliberately not
-  // observer dependencies, so their writes cannot recursively activate the
-  // observer or make condition-only changes look like source events.
-  for (PreparedUnit &unit : units) {
-    if (unit.entryKind != sim::EntryKind::Observer)
-      continue;
-    auto rules =
-        unit.source->getAttrOfType<ArrayAttr>(timingPathMonitorRulesAttrName);
-    if (!rules)
-      continue;
-    llvm::StringSet<> existingCaptures;
-    for (const auto &capture : unitCaptures[unit.source])
-      existingCaptures.insert(capture.first);
-    auto addCapture = [&](StringAttr path, bool dependency) {
-      auto found = path ? descriptors.find(path.getValue()) : descriptors.end();
-      if (!path || found == descriptors.end()) {
-        invalid = true;
-        return;
-      }
-      if (existingCaptures.insert(path.getValue()).second)
-        unitCaptures[unit.source].push_back(
-            {path.getValue().str(), found->second});
-      if (dependency)
-        unitReadCaptures[unit.source].insert(path.getValue());
-      else
-        unitWrittenCaptures[unit.source].insert(path.getValue());
-    };
-    for (auto rule : rules.getAsRange<sim::TimingPathMonitorAttr>()) {
-      for (auto [input, snapshot] :
-           llvm::zip(rule.getInputs().getAsRange<StringAttr>(),
-                     rule.getSnapshots().getAsRange<StringAttr>())) {
-        addCapture(input, true);
-        addCapture(snapshot, false);
-      }
-      addCapture(rule.getEdge().getPending(), false);
-      addCapture(rule.getEdge().getEpoch(), false);
-      sim::TimingPathConditionAttr pathCondition = rule.getCondition();
-      std::optional<uint64_t> conditionNode =
-          pathCondition ? pathCondition.getNode() : std::nullopt;
-      if (!conditionNode)
-        continue;
-      auto condition = timingConditions.find(*conditionNode);
-      if (condition == timingConditions.end()) {
-        emitError(getSemanticLocation(unit.source))
-            << "derived procedural path condition no longer resolves";
-        invalid = true;
-        continue;
-      }
-      condition->second->setAttr("talos.timing_path_condition_truth",
-                                 builder.getUnitAttr());
-      if (!observerLocalCaptures[condition->second].empty() ||
-          !observerValueCaptures[condition->second].empty()) {
-        emitError(getSemanticLocation(condition->second))
-            << "specify path condition can't use an automatic variable";
-        invalid = true;
-        continue;
-      }
-      for (const auto &capture : unitCaptures[condition->second])
-        if (existingCaptures.insert(capture.first).second)
-          unitCaptures[unit.source].push_back(capture);
-    }
-  }
-
-  for (const PreparedProceduralTimingPath &rule :
-       preparedProceduralTimingPaths) {
-    if (!rule.conditionNode)
-      continue;
-    auto condition = timingConditions.find(*rule.conditionNode);
-    if (condition == timingConditions.end()) {
-      emitError(getSemanticLocation(rule.declaration))
-          << "timing path condition evaluator no longer resolves";
+          << "cannot evaluate the specify path condition";
       invalid = true;
       continue;
     }

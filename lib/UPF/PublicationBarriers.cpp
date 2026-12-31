@@ -70,9 +70,6 @@ std::optional<Value> publicationTarget(Operation *operation) {
   if (auto notify = dyn_cast<sim::SimContainerNotifyOwnerOp>(operation))
     if (!isa<sim::ManagedRefType>(notify.getReference().getType()))
       return notify.getReference();
-  if (auto store = dyn_cast<sim::SimRefStoreInertialPathOp>(operation))
-    return store.getNonblocking() ? std::nullopt
-                                  : std::optional<Value>(store.getReference());
   if (auto store = dyn_cast<sim::SimRefStoreProceduralPathOp>(operation))
     return store.getNonblocking() ? std::nullopt
                                   : std::optional<Value>(store.getReference());
@@ -87,9 +84,7 @@ std::optional<Value> publicationTarget(Operation *operation) {
   // alias groups require their separate complete-publication protocol.
   if (isa<sim::SimNetWriteOp, sim::SimDriverDriveOp,
           sim::SimDriverDriveChangedOp, sim::SimDriverDriveInertialOp,
-          sim::SimDriverDriveInertialPathOp,
           sim::SimDriverDriveInertialStrengthPairOp,
-          sim::SimDriverDriveInertialPathStrengthPairOp,
           sim::SimDriverDriveDelayedNetOp, sim::SimPassSwitchControlOp,
           sim::SimPassSwitchControlDelayedOp, sim::SimMosDriveDelayedOp,
           sim::SimSupplyControlOp, sim::SimSupplyStateSetOp,
@@ -174,7 +169,6 @@ bool deferredOrInspected(Operation *operation) {
              sim::SimReferencePathNBAEnqueueOp, sim::SimPowerNBAOp,
              sim::SimPowerNBAViewOp, sim::SimEventSnapshotRegisterOp,
              sim::SimEventSnapshotFlushOp, sim::SimContinuousUpdateOp,
-             sim::SimRefStoreInertialPathOp,
              sim::SimRefStoreProceduralPathOp>(operation);
 }
 

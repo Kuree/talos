@@ -203,17 +203,16 @@ module specify_edge_path;
     #1;
     if (derived_destination !== 0) $fatal(1, "derived second late");
 
-    // One edge qualifies the NBA-derived 0->1 update. A second zero-time
-    // tail update changes the same destination to X and must publish
-    // immediately rather than reusing already consumed qualification.
+    // Both updates use the latest edge (30.5.3). The pulse has zero
+    // width. Its unequal endpoint X remains due at clock + 3 (30.7).
     consumed_data = 1;
     #0;
     consumed_clock = 1;
     #1;
-    if (consumed_destination !== 1'bx)
-      $fatal(1, "edge not consumed: %b", consumed_destination);
+    if (consumed_destination !== 0)
+      $fatal(1, "second update arrived early");
     #3;
-    if (consumed_destination !== 1'bx) $fatal(1, "consumed edge resurfaced");
+    if (consumed_destination !== 1'bx) $fatal(1, "missing X endpoint");
 
     // A transition on another vector bit is not a posedge path event. The
     // functional value therefore publishes immediately.
@@ -390,6 +389,8 @@ module specify_edge_path;
     conditional_data = 0;
     #1;
     conditional_enable = 1;
+    // Let the input port drive enable before sampling at the clock edge.
+    #0;
     conditional_clock = 1;
     #0;
     conditional_data = 1;

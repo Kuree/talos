@@ -32,6 +32,10 @@ module top;
   buf #(1, 2) gates[1:0](array_outputs, array_inputs);
 `ifdef RUN_ACTOR
   import "DPI-C" context function int replace_gate_delays();
+  // At 10 the new gate delay of 8 wins over 5. At 27 the path delay
+  // of 6 wins over 4 (30.6). Each is measured from the input change.
+  time path_change;
+  always @(path_out) path_change = $time;
   initial begin
     #5;
     if (replace_gate_delays() != 0)
@@ -42,12 +46,15 @@ module top;
     #2;
     if (tri_value !== 1 || immediate !== 0) $fatal;
     #3;
-    if (immediate !== 1) $fatal;
+    if (immediate !== 1 || path_out !== 0) $fatal;
     #4 en = 0;
     #5;
-    if (tri_value !== 1) $fatal;
+    if (tri_value !== 1 || path_out !== 1 || path_change != 18) $fatal;
     #2;
     if (tri_value !== 1'bz) $fatal;
+    a = 0;
+    #7;
+    if (path_out !== 0 || path_change != 33) $fatal;
     $finish;
   end
 `endif

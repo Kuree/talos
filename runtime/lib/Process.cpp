@@ -60,41 +60,8 @@ currentConditionalNBAUpdateUnlocked(talos_rt_context *context,
   if (update.commitGuard == NBACommitGuard::ProceduralPath ||
       update.commitGuard == NBACommitGuard::ProceduralDelivery)
     return prepareProceduralPathUpdate(context, update);
-  if (update.commitGuard != NBACommitGuard::InertialPath)
-    return powerNBAAllowedUnlocked(context, update.sequence,
-                                   update.powerGuardHalf());
-  if (update.inertialPathStrengthPair) {
-    auto pending =
-        context->inertialStrengthPathPending.find(update.inertialSite);
-    if (pending == context->inertialStrengthPathPending.end() ||
-        update.inertialPathBit >= pending->second.width ||
-        update.inertialPathGeneration !=
-            pending->second
-                .generation[static_cast<size_t>(update.inertialPathBit)])
-      return false;
-    size_t index = static_cast<size_t>(update.inertialPathBit);
-    if (pending->second.pulseControlled) {
-      const auto &live = pending->second.liveSequences[index];
-      return std::find(live.begin(), live.end(), update.sequence) != live.end();
-    }
-    return (update.inertialPathStrengthFinal
-                ? pending->second.highSequence[index]
-                : pending->second.lowSequence[index]) == update.sequence;
-  }
-  auto pending = context->inertialPathPending.find(update.inertialSite);
-  if (pending == context->inertialPathPending.end() ||
-      update.inertialPathBit >= pending->second.width ||
-      update.inertialPathGeneration !=
-          pending->second
-              .generation[static_cast<size_t>(update.inertialPathBit)])
-    return false;
-  size_t index = static_cast<size_t>(update.inertialPathBit);
-  if (index < pending->second.liveSequences.size() &&
-      !pending->second.liveSequences[index].empty()) {
-    const auto &live = pending->second.liveSequences[index];
-    return std::find(live.begin(), live.end(), update.sequence) != live.end();
-  }
-  return pending->second.scheduledSequence[index] == update.sequence;
+  return powerNBAAllowedUnlocked(context, update.sequence,
+                                 update.powerGuardHalf());
 }
 
 inline bool currentNativeNBAUpdateUnlocked(talos_rt_context *context,
@@ -10031,50 +9998,6 @@ talos_rt_status runScheduler(talos_rt_context *context,
           }
           if (update.inertialSite.codeUnit == UINT64_MAX)
             return;
-          if (update.commitGuard == NBACommitGuard::InertialPath) {
-            if (update.inertialPathStrengthPair) {
-              auto pending = context->inertialStrengthPathPending.find(
-                  update.inertialSite);
-              if (pending != context->inertialStrengthPathPending.end() &&
-                  update.inertialPathBit < pending->second.width) {
-                size_t index = static_cast<size_t>(update.inertialPathBit);
-                if (pending->second.pulseControlled) {
-                  auto &live = pending->second.liveSequences[index];
-                  live.erase(
-                      std::remove(live.begin(), live.end(), update.sequence),
-                      live.end());
-                }
-                if (update.inertialPathStrengthFinal &&
-                    pending->second.highSequence[index] == update.sequence) {
-                  pending->second.valid[index] = 0;
-                  pending->second.scheduledDueTime[index] = 0;
-                  pending->second.lowSequence[index] = 0;
-                  pending->second.highSequence[index] = 0;
-                }
-              }
-              return;
-            }
-            auto pending =
-                context->inertialPathPending.find(update.inertialSite);
-            if (pending != context->inertialPathPending.end() &&
-                update.inertialPathBit < pending->second.width) {
-              size_t index = static_cast<size_t>(update.inertialPathBit);
-              if (index < pending->second.liveSequences.size() &&
-                  !pending->second.liveSequences[index].empty()) {
-                auto &live = pending->second.liveSequences[index];
-                live.erase(
-                    std::remove(live.begin(), live.end(), update.sequence),
-                    live.end());
-              }
-              if (pending->second.scheduledSequence[index] == update.sequence) {
-                pending->second.valid[index] = 0;
-                pending->second.delayed[index] = 0;
-                pending->second.scheduledDueTime[index] = 0;
-                pending->second.scheduledSequence[index] = 0;
-              }
-            }
-            return;
-          }
           auto pending =
               context->inertialDriverPending.find(update.inertialSite);
           if (pending == context->inertialDriverPending.end())
@@ -10511,6 +10434,13 @@ talos_rt_status runScheduler(talos_rt_context *context,
               context->scheduledInertialPathNBAs.erase(pathUpdate);
               if (update.execRegion != TALOS_RT_REGION_ACTIVE) {
                 context->enqueueNBA(std::move(update));
+                continue;
+              }
+              if (update.commitGuard == NBACommitGuard::NetDelivery) {
+                if (!deliverNetPath(context, update, changed))
+                  return context->schedulerStatus == TALOS_RT_OK
+                             ? TALOS_RT_INVALID_DESIGN
+                             : context->schedulerStatus;
                 continue;
               }
               bool pathCurrent =

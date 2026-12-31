@@ -20,18 +20,16 @@ module {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !bit design
     simulation.storage.decl 1 in 0 : !bit design
-    simulation.storage.decl 2 in 0 : !bit design
     simulation.net.decl 0 in 0 : !bit design
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "root"
     simulation.code_unit.decl 2 in 0 always hierarchy "proc"
-    simulation.code_unit.decl 3 in 0 always hierarchy "inertial"
     simulation.code_unit.decl 4 in 0 always hierarchy "ref_caller"
     simulation.code_unit.decl 5 in 0 function hierarchy "ref_callee"
 
     simulation.func @root(%ctx: !ctx {simulation.capture_kind = 0 : i32})
         <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
       %y0 = simulation.context.storage %ctx[0] : !ref
-      %y2 = simulation.context.storage %ctx[2] : !ref
+      %y1 = simulation.context.storage %ctx[1] : !ref
       %c = simulation.context.net %ctx[0] : !net
       simulation.timing_path.procedural.register %ctx, %y0 inputs(%c) site 1 <{
         condition_group = 0 : i32, condition_kind = 0 : i32,
@@ -43,7 +41,7 @@ module {
         pulse_error = array<i64: 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4>,
         pulse_reject = array<i64: 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4>
       }> : !ref, !net
-      simulation.timing_path.procedural.register %ctx, %y2 inputs(%c) site 2 <{
+      simulation.timing_path.procedural.register %ctx, %y1 inputs(%c) site 2 <{
         condition_group = 0 : i32, condition_kind = 0 : i32,
         delays = array<i64: 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4>,
         edge_identifier = 1 : i32, edge_sensitive = true, full = false,
@@ -54,9 +52,7 @@ module {
         pulse_reject = array<i64: 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4>
       }> : !ref, !net
       %p0 = simulation.spawn @proc(%ctx, %y0, %c) : !ctx, !ref, !net -> !simulation.process
-      %y1 = simulation.context.storage %ctx[1] : !ref
-      %p1 = simulation.spawn @inertial(%ctx, %y1, %c) : !ctx, !ref, !net -> !simulation.process
-      %p2 = simulation.spawn @ref_caller(%ctx, %y2, %c) : !ctx, !ref, !net -> !simulation.process
+      %p2 = simulation.spawn @ref_caller(%ctx, %y1, %c) : !ctx, !ref, !net -> !simulation.process
       simulation.return
     }
 
@@ -76,31 +72,11 @@ module {
       cf.br ^wait
     }
 
-    // EFFECTS: simulation.func private @inertial
-    // EFFECTS-SAME: effect = write, resource = storage, target = descriptor, descriptor = 1, {{[^>]*}}deferred = true
-    simulation.func private @inertial(
-        %ctx: !ctx {simulation.capture_kind = 0 : i32},
-        %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
-        %c: !net {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64})
-        <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
-      cf.br ^wait
-    ^wait:
-      simulation.suspend.edge posedge %c to ^body : !net
-    ^body:
-      %one = simulation.logic.constant true, false : !bit
-      %m = arith.constant true
-      %d = simulation.time.constant 4
-      simulation.ref.store_inertial_path %one to %y write %m active %m
-          masks[%m, %m, %m] after[%d, %d, %d] site 3 : 0 group 0 of 1
-          nonblocking = false : !ref, !bit, i1
-      cf.br ^wait
-    }
-
     // EFFECTS: simulation.func private @ref_caller
-    // EFFECTS-SAME: effect = write, resource = storage, target = descriptor, descriptor = 2, {{[^>]*}}deferred = true
+    // EFFECTS-SAME: effect = write, resource = storage, target = descriptor, descriptor = 1, {{[^>]*}}deferred = true
     simulation.func private @ref_caller(
         %ctx: !ctx {simulation.capture_kind = 0 : i32},
-        %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64},
+        %y: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %c: !net {simulation.capture_kind = 4 : i32, simulation.descriptor_id = 0 : i64})
         <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
       cf.br ^wait

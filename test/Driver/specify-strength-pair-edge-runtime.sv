@@ -33,16 +33,16 @@ module specify_strength_pair_edge_runtime;
     enable = 0;
     #0;
     $display("release-now=%v", destination);
-    #15;
-    $display("release-later=%v", destination);
+    #10 $display("release-pending=%v", destination);
+    #2 $display("release-later=%v", destination);
     $finish;
   end
 endmodule
 
-// IEEE 1800-2017 28.12.2 and 30.4.3: the X-valued L-to-H range change
-// consumes the posedge qualification. The later control-only release must not
-// reuse that stale edge and acquire a path delay.
+// The change from L to H retains X and changes strength immediately.
+// X to Z uses the latest posedge and delay 11 (28.12.2, 30.5.1, 30.5.3).
 // CHECK: initial=PuL
 // CHECK-NEXT: strength-change=StH
-// CHECK-NEXT: release-now=HiZ
+// CHECK-NEXT: release-now=StH
+// CHECK-NEXT: release-pending=StH
 // CHECK-NEXT: release-later=HiZ

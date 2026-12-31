@@ -564,8 +564,12 @@ LogicalResult SimProceduralPathRegisterOp::verifySymbolUses(
 }
 
 LogicalResult SimProceduralPathRegisterOp::verify() {
-  std::optional<unsigned> destWidth =
-      getPackedWidth(getDestination().getType().getElementType());
+  Type dest = getDestination().getType();
+  auto net = dyn_cast<NetType>(dest);
+  if (!net && !getDrivers().empty())
+    return emitOpError("only a net destination can have drivers");
+  auto destWidth = getPackedWidth(net ? net.getElementType()
+                                      : cast<RefType>(dest).getElementType());
   if (!destWidth || *destWidth == 0 ||
       static_cast<uint64_t>(getOutputRootWidth()) != *destWidth)
     return emitOpError("destination must have packed width matching root width");
@@ -607,15 +611,6 @@ LogicalResult SimProceduralPathRegisterOp::verify() {
     if (getDelays()[i] < 0 || getPulseReject()[i] < 0 ||
         getPulseError()[i] < getPulseReject()[i])
       return emitOpError("delays and pulse limits must be nonnegative and ordered");
-  }
-  if (!getSdfDelayCells().empty()) {
-    if (getSdfDelayCells().size() != 3 && getSdfDelayCells().size() != 12)
-      return emitOpError("expected three or twelve SDF delays");
-    for (Value cell : getSdfDelayCells()) {
-      auto ref = dyn_cast<RefType>(cell.getType());
-      if (!ref || !ref.getElementType().isSignlessInteger(64))
-        return emitOpError("SDF delay cell must be an i64 reference");
-    }
   }
   return success();
 }

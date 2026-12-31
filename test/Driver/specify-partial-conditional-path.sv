@@ -24,7 +24,7 @@ module partial_conditional_paths(
       (source[3:2] +=> destination[3:2]) = 6;
 
     // Group 2: the same terminals as group 0 but a full connection. The
-    // connection kind is part of ifnone identity even when ranges match.
+    // full connection adds the two cross-bit pairs.
     if (enable)
       (source[1:0] +*> destination[1:0]) = 2;
     ifnone
@@ -77,15 +77,13 @@ endmodule
 
 // CHECK: PASSED
 
-// The three exact ifnone identities are (parallel, low), (parallel, high),
-// and (full, low). Each ordinary `if` and its ifnone fallback share one group;
-// neither the terminal selection nor connection kind may be omitted.
-// GROUP-COUNT-2: group = 0{{[,>]}}
-// GROUP-COUNT-2: group = 1{{[,>]}}
-// GROUP-COUNT-2: group = 2{{[,>]}}
-// KIND-IF-COUNT-3: kind = if,
-// KIND-NONE-COUNT-3: kind = ifnone,
-// POL-POS-COUNT-3: polarity = 1, delays =
-// POL-NEG-COUNT-3: polarity = 2, delays =
-// Four distinct static delays are shared across the six conditional rules.
-// DRIVE-COUNT-4: simulation.driver.drive_inertial_path
+// Each rule keeps its own source selection and connection kind. Resolve
+// ifnone for each corresponding bit pair (30.4.4.4).
+// GROUP-COUNT-2: full = false{{.*}}input_lows = array<i64: 0>
+// GROUP-COUNT-2: full = false{{.*}}input_lows = array<i64: 2>
+// GROUP-COUNT-2: full = true{{.*}}input_lows = array<i64: 0>
+// KIND-IF-COUNT-3: condition_kind = 1
+// KIND-NONE-COUNT-3: condition_kind = 2
+// POL-POS-COUNT-3: timing_polarity = 1
+// POL-NEG-COUNT-3: timing_polarity = 2
+// DRIVE: simulation.driver.drive_delayed_net

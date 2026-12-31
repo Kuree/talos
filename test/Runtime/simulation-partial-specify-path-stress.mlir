@@ -35,6 +35,17 @@ module attributes {
           !simulation.ref<!simulation.logic<64>>
       %driver = simulation.context.driver %ctx[0] :
           !simulation.driver<!simulation.logic<512>>
+      %out = simulation.context.net %ctx[0] : !simulation.net<!simulation.logic<512>>
+      simulation.timing_path.procedural.register %ctx, %out inputs(%count) drivers(%driver : !simulation.driver<!simulation.logic<512>>) site 1 <{
+        condition_group = 0 : i32, condition_kind = 0 : i32,
+        delays = array<i64: 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000>,
+        edge_identifier = 0 : i32, edge_sensitive = false, full = true,
+        input_lows = array<i64: 0>, input_lsbs = array<i64: 0>,
+        input_widths = array<i64: 1>, output_low = 0 : i64,
+        output_root_width = 512 : i64, output_width = 512 : i64,
+        pulse_error = array<i64: 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000>,
+        pulse_reject = array<i64: 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000, 10000>
+      }> : !simulation.net<!simulation.logic<512>>, !simulation.ref<!simulation.logic<64>>
       %test = simulation.spawn @test(%ctx, %count, %driver) :
           !simulation.context, !simulation.ref<!simulation.logic<64>>,
           !simulation.driver<!simulation.logic<512>> -> !simulation.process
@@ -73,13 +84,8 @@ module attributes {
           !simulation.logic<64> -> !simulation.logic<1>
       %value = simulation.logic.replicate %bit times 512 :
           !simulation.logic<1> -> !simulation.logic<512>
-      %mask = arith.constant -1 : i512
-      %delay = simulation.time.constant 10000
-      simulation.driver.drive_inertial_path %driver = %value active %mask
-          masks[%mask, %mask, %mask] after[%delay, %delay, %delay]
-          site 9931101 : 0 group 0 of 1 :
-          !simulation.driver<!simulation.logic<512>>,
-          !simulation.logic<512>, i512
+      simulation.driver.drive_delayed_net %driver = %value :
+          !simulation.driver<!simulation.logic<512>>, !simulation.logic<512>
       %one_tick = simulation.time.constant 1
       simulation.suspend.delay %one_tick to ^resume
 

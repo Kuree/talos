@@ -1,8 +1,8 @@
 // RUN: talos -emit-sim %s -o - | FileCheck %s
 
 // A specify path (IEEE 1800-2023 30.4) whose destination has several
-// continuous drivers keeps per-driver source snapshots. They are numbered in
-// driver order, so a design always compiles to the same state layout.
+// continuous drivers needs one registration per source, shared by all
+// eight drivers in declaration order.
 
 module path_cell(input logic d, e, output wire struct packed {logic a, b, c, f, g, h, i, j;} q);
   and g0(q.a, d, e);
@@ -27,19 +27,8 @@ module top;
   end
 endmodule
 
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_34_0"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_34_1"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_41_0"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_41_1"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_48_0"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_48_1"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_55_0"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_55_1"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_62_0"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_62_1"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_69_0"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_69_1"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_76_0"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_76_1"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_83_0"
-// CHECK: hierarchy "top.u.q.$timing_path_snapshot_83_1"
+// CHECK-NOT: $timing_path_snapshot
+// CHECK: simulation.timing_path.procedural.register
+// CHECK-SAME: drivers({{(%[a-zA-Z0-9_]+, ){7}%[a-zA-Z0-9_]+}} :
+// CHECK: simulation.timing_path.procedural.register
+// CHECK-NOT: simulation.timing_path.procedural.register

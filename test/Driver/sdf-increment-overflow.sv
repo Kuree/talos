@@ -27,11 +27,11 @@ module sdf_increment_overflow;
   sdf_increment_overflow_cell over(source, over_destination);
   sdf_increment_underflow_cell under(source, under_destination);
   initial begin
-    // IEEE 1800-2017 32.6 updates the currently effective value. Neither
-    // signed underflow, including the exactly representable INT64_MIN
-    // increment, nor the bounded time representation can be silently wrapped.
+    // A negative total clamps to zero, even with an INT64_MIN
+    // increment (30.5.1). Only the positive overflow is an error.
     $sdf_annotate("Inputs/sdf-increment-overflow.sdf");
   end
 endmodule
 
-// CHECK-COUNT-2: error: SDF INCREMENT produces a negative or overflowing path delay
+// CHECK: error: SDF INCREMENT makes the path delay too large
+// CHECK-NOT: error:

@@ -98,10 +98,12 @@ private:
     mlir::Operation *condition = nullptr;
     bool ifnone = false;
   };
-  struct PreparedProceduralTimingPath {
+  struct PreparedTimingPath {
     semantic::SVTimingPathSymbolOp declaration;
     std::string outputPath;
     DescriptorInfo destination;
+    uint64_t site = 0;
+    mlir::SmallVector<DescriptorInfo, 1> drivers;
     uint64_t outputLow = 0;
     uint64_t outputWidth = 0;
     uint64_t outputRootWidth = 0;
@@ -123,7 +125,6 @@ private:
     mlir::SmallVector<int64_t, 12> delays;
     mlir::SmallVector<int64_t, 12> pulseReject;
     mlir::SmallVector<int64_t, 12> pulseError;
-    mlir::SmallVector<DescriptorInfo, 3> sdfDelayCells;
     bool pulseOnDetect = false;
     bool pulseShowCancelled = false;
   };
@@ -194,8 +195,7 @@ private:
   /// and the records of the sequence method matched.
   void prepareNetTopologyAndTiming();
 
-  /// Freezes the delay rules, SDF delay cells and monitor rules of each module
-  /// path onto the continuous driver actors of its output.
+  /// Prepares each module path and its SDF targets for registration.
   void prepareDriverDelays();
 
   /// Records the nets whose sole driver is a literal, for static initializers
@@ -216,9 +216,9 @@ private:
   /// that observes changes its own sample storage and allocates VPI delay
   /// cells; analyzes the captures of every code unit; then completes them:
   /// procedural locals and expression relations, VPI specify and attribute
-  /// objects, timing-check limit cells, SDF call tables, the delay-cell, SDF
-  /// and timing-path rule captures, the read-only check of event evaluators,
-  /// and the monitor state of computed procedural controls.
+  /// objects, timing-check limit cells, SDF call tables, the VPI delay
+  /// captures, the read-only check of event evaluators,
+  /// and the observers of computed procedural controls.
   void computeCaptureSets();
 
   /// Records each observer's final capture and dependency lists, and freezes
@@ -469,14 +469,6 @@ private:
   /// the constraints again.
   llvm::DenseSet<mlir::Location> warnedDistributionItems;
 
-  // Driver actors and SDF delay cells.
-  llvm::DenseMap<mlir::Operation *, mlir::SmallVector<mlir::Attribute>>
-      frozenTimingRules;
-  llvm::DenseSet<mlir::Operation *> mergedPathDrivers;
-  llvm::DenseMap<mlir::Operation *, mlir::DenseI64ArrayAttr> sdfDelayCells;
-  llvm::DenseMap<mlir::Operation *,
-                 mlir::SmallVector<std::pair<std::string, DescriptorInfo>, 3>>
-      sdfDelayCaptures;
   llvm::DenseMap<mlir::Operation *, mlir::SmallVector<mlir::Attribute>>
       sdfCallTargets;
 
@@ -540,11 +532,9 @@ private:
   llvm::DenseSet<mlir::Operation *> &indirectRefTasks =
       preparedCaptures.indirectRefTasks;
   llvm::DenseMap<uint64_t, mlir::Operation *> timingConditions;
-  /// Procedural specify-path rules registered at startup in RootInitializer so
-  /// source transitions record qualifying edge times and writes to the
-  /// destination variable select the active path at write time.
-  mlir::SmallVector<PreparedProceduralTimingPath, 0>
-      preparedProceduralTimingPaths;
+  /// The root initializer registers each rule before the first input drive.
+  mlir::SmallVector<PreparedTimingPath, 0>
+      preparedTimingPaths;
   // Each callee's sorted capture path lists, built once after the capture sets
   // are final: a callee has many call sites.
   llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> readCaptureCache,

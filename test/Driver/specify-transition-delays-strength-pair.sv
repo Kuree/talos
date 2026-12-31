@@ -9,9 +9,9 @@ module specify_transition_delays_strength_pair(
   endspecify
 endmodule
 
-// IEEE 1800-2017 28.12.2 and 30.5.1: the L/H strength banks form one logical
-// path destination, so every transition-delay group must schedule them with
-// one atomic masked operation.
-// SIM-COUNT-12: simulation.driver.drive_inertial_path_strength_pair
-// SIM-NOT: simulation.driver.drive_inertial_path {{.*}}
-// SIM-NOT: simulation.driver.drive_inertial_strength_pair
+// Both banks feed one output. Each pair keeps all twelve transitions.
+// SIM: simulation.timing_path.procedural.register
+// SIM-SAME: drivers({{%[a-zA-Z0-9_]+}}, {{%[a-zA-Z0-9_]+}} :
+// SIM-SAME: delays = array<i64: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12>
+// SIM: simulation.timing_path.procedural.register
+// SIM-COUNT-2: simulation.driver.drive_delayed_net

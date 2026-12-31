@@ -2709,7 +2709,6 @@ struct Lowering {
         // Those cancellation queues are outside the initial packed-NBA slice.
         if (name.contains("drive_inertial") ||
             name.contains("drive_delayed_net") ||
-            name == "simulation.ref.store_inertial_path" ||
             isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
                 sim::SimReleaseOverrideOp>(op)) {
           op->emitError("delayed drivers and force/release inside a switchable "

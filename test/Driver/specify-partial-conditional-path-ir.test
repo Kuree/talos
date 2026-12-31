@@ -4,6 +4,6 @@
 // RUN: FileCheck %S/specify-partial-conditional-path.sv --check-prefix=GROUP < %t.sim.mlir
 // RUN: FileCheck %S/specify-partial-conditional-path.sv --check-prefix=KIND-IF < %t.sim.mlir
 // RUN: FileCheck %S/specify-partial-conditional-path.sv --check-prefix=KIND-NONE < %t.sim.mlir
-// RUN: FileCheck %S/specify-partial-conditional-path.sv --check-prefix=POL-POS < %t.sim.mlir
-// RUN: FileCheck %S/specify-partial-conditional-path.sv --check-prefix=POL-NEG < %t.sim.mlir
+// RUN: talos -emit-slang %S/specify-partial-conditional-path.sv -o - | FileCheck %S/specify-partial-conditional-path.sv --check-prefix=POL-POS
+// RUN: talos -emit-slang %S/specify-partial-conditional-path.sv -o - | FileCheck %S/specify-partial-conditional-path.sv --check-prefix=POL-NEG
 // RUN: FileCheck %S/specify-partial-conditional-path.sv --check-prefix=DRIVE < %t.sim.mlir

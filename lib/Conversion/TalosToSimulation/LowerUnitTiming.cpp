@@ -1370,7 +1370,6 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     bool computed =
         !clockingBlockEvent &&
         (sampledClockingVariable || observesFlips(children.front()) ||
-         children.front()->hasAttr(timingPathMonitorRulesAttrName) ||
          !isAddressableExpression(children.front()) ||
          !hasWatchableSignalHandle(children.front()) ||
          (event.getHasIff() &&
@@ -1389,8 +1388,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
                  continuationOperands);
       return success();
     }
-    if (computed && !sampledClockingVariable &&
-        !children.front()->hasAttr(timingPathMonitorRulesAttrName))
+    if (computed && !sampledClockingVariable)
       if (auto window = convertedChange(event))
         if (Value view = convertedView(*window)) {
           SmallVector<Value> values{view};
@@ -1944,7 +1942,6 @@ FailureOr<bool> UnitLowering::classifyEventList(
         event.getHasIff() ||
         eventChildren.front()->hasAttr(clockingVariableAttrName) ||
         eventChildren.front()->hasAttr("virtual_interface_clocking") ||
-        eventChildren.front()->hasAttr(timingPathMonitorRulesAttrName) ||
         !isAddressableExpression(eventChildren.front()) ||
         (!hasWatchableSignalHandle(eventChildren.front()) &&
          !convertedChange(event)) ||
@@ -2715,24 +2712,10 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
                                         Operation *statement) {
   Location location = getSemanticLocation(control);
   SmallVector<Operation *> children = getChildren(control);
-  if (initializeProceduralTimingPaths) {
-    auto initialize = std::move(initializeProceduralTimingPaths);
-    initializeProceduralTimingPaths = {};
-    if (failed(initialize()))
-      return failure();
-  }
   auto lowerControlledStatement =
       [&](Operation *sampledClock) -> LogicalResult {
     Operation *savedClock = activeSampledClock;
     activeSampledClock = sampledClock;
-    if (prepareProceduralTimingPaths) {
-      auto prepare = std::move(prepareProceduralTimingPaths);
-      prepareProceduralTimingPaths = {};
-      if (failed(prepare())) {
-        activeSampledClock = savedClock;
-        return failure();
-      }
-    }
     LogicalResult result = lowerStatement(statement);
     activeSampledClock = savedClock;
     return result;

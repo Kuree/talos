@@ -163,7 +163,6 @@ struct TalosSimRefineContinuousSensitivityPass
               unknownWrite = true;
             if (!isa<sim::StorageResource>(effect.getResource()) ||
                 isa<sim::SimRefStoreOp, sim::SimRefCopyOp,
-                    sim::SimRefStoreInertialPathOp,
                     sim::SimRefStoreProceduralPathOp,
                     sim::SimContinuousUpdateOp>(op))
               continue;

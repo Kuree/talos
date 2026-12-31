@@ -1289,49 +1289,16 @@ TALOS_NATIVE_RUNTIME(SchedulerInertialDriverStrengthPair,
                      SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I64, I32, I64,
                          I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr),
                      None)
-TALOS_NATIVE_RUNTIME(SchedulerInertialPathDriver,
-                     talos_rt_v1_scheduler_inertial_path_driver,
-                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I32, I32, I32,
-                         I32, I64, I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr),
-                     None)
-TALOS_NATIVE_RUNTIME(SchedulerInertialPathDriverPulse,
-                     talos_rt_v1_scheduler_inertial_path_driver_pulse,
-                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I32, I32, I32,
-                         I32, I64, I64, I64, I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr,
-                         Ptr, Ptr),
-                     None)
-TALOS_NATIVE_RUNTIME(SchedulerInertialPathStorage,
-                     talos_rt_v1_scheduler_inertial_path_storage,
-                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I32, I32, I32,
-                         I32, I64, I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr),
-                     None)
-TALOS_NATIVE_RUNTIME(SchedulerInertialPathStoragePulse,
-                     talos_rt_v1_scheduler_inertial_path_storage_pulse,
-                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I32, I32, I32,
-                         I32, I32, I64, I64, I64, I64, I64, Ptr, Ptr, Ptr, Ptr,
-                         Ptr, Ptr, Ptr, Ptr),
-                     None)
 TALOS_NATIVE_RUNTIME(SchedulerProceduralPathRegister,
                      talos_rt_v1_scheduler_procedural_path_register,
                      SIG(I32, Ptr, I64, I64, I64, I64, I64, I32, I32, I64, Ptr,
-                         I32, I32, I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr),
+                         I32, I32, I32, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, I32,
+                         Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(SchedulerProceduralPathStore,
                      talos_rt_v1_scheduler_procedural_path_store,
                      SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I64, I32, I64,
                          Ptr, Ptr),
-                     None)
-TALOS_NATIVE_RUNTIME(SchedulerInertialPathStrengthPair,
-                     talos_rt_v1_scheduler_inertial_path_strength_pair,
-                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I64, I32, I32,
-                         I32, I64, I64, I64, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr,
-                         Ptr, Ptr, Ptr),
-                     None)
-TALOS_NATIVE_RUNTIME(SchedulerInertialPathStrengthPairPulse,
-                     talos_rt_v1_scheduler_inertial_path_strength_pair_pulse,
-                     SIG(I32, Ptr, Ptr, Ptr, I64, I64, I64, I64, I64, I32, I32,
-                         I32, I32, I64, I64, I64, I64, I64, Ptr, Ptr, Ptr, Ptr,
-                         Ptr, Ptr, Ptr, Ptr, Ptr, Ptr, Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(SchedulerInstallAot, talos_rt_v1_scheduler_install_aot,
                      SIG(I32, Ptr, Ptr), None)

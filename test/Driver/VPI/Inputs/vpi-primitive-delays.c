@@ -14,6 +14,7 @@ static int replace(char *name, int count, int rise, int fall, int turnoff) {
 }
 
 int replace_gate_delays(void) {
-  return replace("top.plain", 2, 5, 7, 0) ||
+  return replace("top.path_inst.g", 2, 8, 4, 0) ||
+         replace("top.plain", 2, 5, 7, 0) ||
          replace("top.live_gate", 3, 2, 3, 6);
 }

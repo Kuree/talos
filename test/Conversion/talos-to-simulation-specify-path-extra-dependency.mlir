@@ -93,16 +93,10 @@ module {
   }
 }
 
-// A control-only activation has no applicable module path and therefore uses
-// the masked runtime's immediate outside-path update. Source activations retain
-// the declared two-tick path delay.
+// Use the source time even on a control-only activation (30.5.3).
+// CHECK: simulation.timing_path.procedural.register
+// CHECK-SAME: delays = array<i64: 2,
 // CHECK-LABEL: simulation.func private @unit_0
-// CHECK: %[[ACTIVE:.+]] = simulation.logic.case_difference_mask
-// CHECK: %[[RISE:.+]] = simulation.time.constant 2
-// CHECK: %[[FALL:.+]] = simulation.time.constant 2
-// CHECK: %[[OFF:.+]] = simulation.time.constant 2
-// CHECK: simulation.driver.drive_inertial_path
-// CHECK-SAME: active %[[ACTIVE]]
-// CHECK-SAME: after[%[[RISE]], %[[FALL]], %[[OFF]]]
+// CHECK: simulation.driver.drive_delayed_net
 // CHECK: simulation.suspend.any
 // CHECK-NOT: talos.sv.

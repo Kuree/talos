@@ -342,20 +342,14 @@ NativeStateLayoutAnalysis::compute(ModuleOp module) {
            offset, *width, static_cast<unsigned>(drivenLow),
            static_cast<unsigned>(drivenWidth), declaration.getStrength0(),
            declaration.getStrength1(), false, strengthGroup, strengthBank});
-    } else if (auto drive =
-                   dyn_cast<sim::SimDriverDriveInertialPathOp>(operation)) {
-      if (std::optional<uint64_t> id =
-              getNativeStaticDriverID(drive.getDriver()))
-        initialXDrivers.insert(*id);
-    } else if (auto drive =
-                   dyn_cast<sim::SimDriverDriveInertialPathStrengthPairOp>(
-                       operation)) {
-      if (std::optional<uint64_t> id =
-              getNativeStaticDriverID(drive.getLowDriver()))
-        initialXDrivers.insert(*id);
-      if (std::optional<uint64_t> id =
-              getNativeStaticDriverID(drive.getHighDriver()))
-        initialXDrivers.insert(*id);
+    } else if (auto path =
+                   dyn_cast<sim::SimProceduralPathRegisterOp>(operation)) {
+      // The drivers start at X until their first path delivery. Initialize
+      // both planes before the root runs, so a partial driver cannot make
+      // an artificial transition on a neighboring bit at time zero (6.7.1).
+      for (Value driver : path.getDrivers())
+        if (auto id = getNativeStaticDriverID(driver))
+          initialXDrivers.insert(*id);
     } else if (isa<sim::SimDriverDriveChangedOp,
                    sim::SimDriverDriveDelayedNetOp>(operation) &&
                sim::has<sim::metadata::InitialDriverX>(operation)) {

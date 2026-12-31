@@ -690,10 +690,10 @@ struct Inputs {
 /// writes.
 std::pair<Value, Value> modeledWrite(Operation *op) {
   return llvm::TypeSwitch<Operation *, std::pair<Value, Value>>(op)
-      .Case<sim::SimRefStoreOp, sim::SimRefStoreInertialPathOp,
-            sim::SimRefStoreProceduralPathOp>([](auto store) {
-        return std::pair{store.getReference(), store.getValue()};
-      })
+      .Case<sim::SimRefStoreOp, sim::SimRefStoreProceduralPathOp>(
+          [](auto store) {
+            return std::pair{store.getReference(), store.getValue()};
+          })
       .Case<sim::SimRefAllocOp>([](auto allocation) {
         return std::pair{allocation.getResult(), allocation.getInitialValue()};
       })
@@ -711,8 +711,7 @@ std::pair<Value, Value> modeledWrite(Operation *op) {
 bool isWrite(Operation *op) {
   if (isa<sim::SimRefStoreOp, sim::SimRefAllocOp, sim::SimNBAEnqueueOp,
           sim::SimPowerNBAOp, sim::SimPowerNBAViewOp,
-          sim::SimRefStoreInertialPathOp, sim::SimRefStoreProceduralPathOp>(
-          op))
+          sim::SimRefStoreProceduralPathOp>(op))
     return true;
   if (isa<sim::SimCallOp, sim::SimTaskCallOp>(op) || op->getNumRegions())
     return false;

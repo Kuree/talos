@@ -1148,12 +1148,15 @@ lowerToLLVM(ModuleOp module, TargetMachine &targetMachine, StringRef triple,
             return mlir::isa<talos::sim::DriverType>(target.getType());
           });
     }
+    // A net path resolves the module's drivers in the runtime. Generic
+    // native designs need the same topology even without a gate delay.
+    if (auto path =
+            mlir::dyn_cast<talos::sim::SimProceduralPathRegisterOp>(operation))
+      hasInertialDriver |=
+          mlir::isa<talos::sim::NetType>(path.getDestination().getType());
     hasInertialDriver |=
         mlir::isa<talos::sim::SimDriverDriveInertialOp,
-                  talos::sim::SimDriverDriveInertialPathOp,
-                  talos::sim::SimDriverDriveInertialStrengthPairOp,
-                  talos::sim::SimDriverDriveInertialPathStrengthPairOp>(
-            operation);
+                  talos::sim::SimDriverDriveInertialStrengthPairOp>(operation);
     hasPassSwitch |= mlir::isa<talos::sim::SimPassSwitchDeclOp>(operation);
     if (auto wait = mlir::dyn_cast<talos::sim::SimSuspendClockSetOp>(operation))
       hasClockOccurrenceCondition |= !wait.getConditions().empty();

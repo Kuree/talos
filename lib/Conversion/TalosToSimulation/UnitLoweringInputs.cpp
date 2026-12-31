@@ -263,6 +263,8 @@ UnitLoweringInputs::Design::Design(sim::SimDesignOp design)
         function.walk([&](sim::SimProceduralPathRegisterOp reg) {
           // A site groups paths. The reference identifies the storage.
           Value ref = reg.getDestination();
+          if (isa<sim::NetType>(ref.getType()))
+            return;
           if (auto storage = ref.getDefiningOp<sim::SimContextStorageOp>()) {
             proceduralTimingPathStorages.insert(storage.getId());
             return;

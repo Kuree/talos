@@ -1951,31 +1951,6 @@ ABI_FUNCTION(talos_rt_v1_scheduler_inertial_driver,
                                  uint64_t, uint64_t, uint64_t, uint64_t,
                                  uint32_t, uint32_t, uint64_t, uint64_t,
                                  uint64_t, const uint8_t *, const uint8_t *));
-ABI_FUNCTION(talos_rt_v1_scheduler_inertial_path_driver,
-             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
-                                 uint64_t, uint64_t, uint64_t, uint64_t,
-                                 uint32_t, uint32_t, uint32_t, uint32_t,
-                                 uint64_t, uint64_t, uint64_t, const uint8_t *,
-                                 const uint8_t *, const uint8_t *,
-                                 const uint8_t *, const uint8_t *,
-                                 const uint8_t *));
-ABI_FUNCTION(talos_rt_v1_scheduler_inertial_path_driver_pulse,
-             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
-                                 uint64_t, uint64_t, uint64_t, uint64_t,
-                                 uint32_t, uint32_t, uint32_t, uint32_t,
-                                 uint64_t, uint64_t, uint64_t, uint64_t,
-                                 uint64_t, const uint8_t *, const uint8_t *,
-                                 const uint8_t *, const uint8_t *,
-                                 const uint8_t *, const uint8_t *,
-                                 const uint8_t *));
-ABI_FUNCTION(talos_rt_v1_scheduler_inertial_path_storage,
-             talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
-                                 uint64_t, uint64_t, uint64_t, uint64_t,
-                                 uint32_t, uint32_t, uint32_t, uint32_t,
-                                 uint64_t, uint64_t, uint64_t, const uint8_t *,
-                                 const uint8_t *, const uint8_t *,
-                                 const uint8_t *, const uint8_t *,
-                                 const uint8_t *, const uint8_t *));
 ABI_FUNCTION(talos_rt_v1_scheduler_procedural_path_register,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint64_t,
                                  uint64_t, uint64_t, uint64_t, uint32_t,
@@ -1985,7 +1960,7 @@ ABI_FUNCTION(talos_rt_v1_scheduler_procedural_path_register,
                                  const uint64_t *, const uint64_t *,
                                  const uint64_t *, const uint64_t *,
                                  const uint64_t *, const uint64_t *,
-                                 const uint64_t *));
+                                 uint32_t, const uint64_t *));
 ABI_FUNCTION(talos_rt_v1_scheduler_procedural_path_store,
              talos_rt_status (*)(talos_rt_context *, uint8_t *, uint8_t *,
                                  uint64_t, uint64_t, uint64_t, uint64_t,
@@ -1998,23 +1973,6 @@ ABI_FUNCTION(talos_rt_v1_scheduler_inertial_driver_strength_pair,
                                  uint64_t, const uint8_t *, const uint8_t *,
                                  const uint8_t *, const uint8_t *,
                                  const uint8_t *, const uint8_t *));
-ABI_FUNCTION(talos_rt_v1_scheduler_inertial_path_strength_pair,
-             talos_rt_status (*)(
-                 talos_rt_context *, uint8_t *, uint8_t *, uint64_t, uint64_t,
-                 uint64_t, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t,
-                 uint64_t, uint64_t, uint64_t, const uint8_t *, const uint8_t *,
-                 const uint8_t *, const uint8_t *, const uint8_t *,
-                 const uint8_t *, const uint8_t *, const uint8_t *,
-                 const uint8_t *, const uint8_t *));
-ABI_FUNCTION(talos_rt_v1_scheduler_inertial_path_strength_pair_pulse,
-             talos_rt_status (*)(
-                 talos_rt_context *, uint8_t *, uint8_t *, uint64_t, uint64_t,
-                 uint64_t, uint64_t, uint64_t, uint32_t, uint32_t, uint32_t,
-                 uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
-                 const uint8_t *, const uint8_t *, const uint8_t *,
-                 const uint8_t *, const uint8_t *, const uint8_t *,
-                 const uint8_t *, const uint8_t *, const uint8_t *,
-                 const uint8_t *, const uint8_t *));
 ABI_FUNCTION(talos_rt_v1_scheduler_resolve_drivers,
              talos_rt_status (*)(talos_rt_context *, uint64_t, uint64_t));
 ABI_FUNCTION(talos_rt_v1_scheduler_resolve_initial_drivers,
@@ -2132,14 +2090,6 @@ ABI_FUNCTION(talos_rt_v1_scheduler_signal,
 ABI_FUNCTION(talos_rt_v1_scheduler_signal_transition,
              void (*)(talos_rt_context *, uint64_t, uint64_t, const uint8_t *,
                       const uint8_t *, const uint8_t *, const uint8_t *));
-ABI_FUNCTION(talos_rt_v1_scheduler_inertial_path_storage_pulse,
-             talos_rt_status (*)(
-                 talos_rt_context *, uint8_t *, uint8_t *, uint64_t, uint64_t,
-                 uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t,
-                 uint32_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
-                 const uint8_t *, const uint8_t *, const uint8_t *,
-                 const uint8_t *, const uint8_t *, const uint8_t *,
-                 const uint8_t *, const uint8_t *));
 ABI_FUNCTION(talos_rt_v1_scheduler_static_transition,
              void (*)(talos_rt_context *, uint32_t, uint64_t, uint64_t,
                       uint64_t, uint64_t, uint64_t, uint64_t));

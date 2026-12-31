@@ -236,7 +236,7 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     return emitIntrinsic(plan, kIntrinsicFileErrorString, {op.getDescriptor()},
                          {op.getMessage(), op.getCode()});
   if (auto op = dyn_cast<sim::SimSDFAnnotateOp>(operation)) {
-    auto table = sim::encodeSDFAnnotationTable(op, state.storageOffsets);
+    auto table = sim::encodeSDFAnnotationTable(op);
     if (failed(table))
       return failure();
     ArrayRef<uint8_t> data(reinterpret_cast<const uint8_t *>(table->data()),
@@ -544,106 +544,6 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
          reg(plan, op.getTurnoffDelay()), codeUnit, component, flags},
         {});
   }
-  if (auto op = dyn_cast<sim::SimDriverDriveInertialPathOp>(operation)) {
-    bool pulseControlled = static_cast<bool>(op.getPulseTransitionMasks());
-    uint32_t codeUnit = emitU64Constant(plan, op.getCodeUnitId());
-    uint32_t component = emitU64Constant(plan, op.getComponent());
-    uint32_t group = emitU64Constant(plan, op.getGroup());
-    uint32_t groupCount = emitU64Constant(plan, op.getGroupCount());
-    uint32_t pulseReject =
-        pulseControlled ? emitU64Constant(plan, op.getPulseReject()) : 0;
-    uint32_t pulseError =
-        pulseControlled ? emitU64Constant(plan, op.getPulseError()) : 0;
-    uint32_t flags = emitU64Constant(
-        plan,
-        (op.getDeferResolution() ? TALOS_RT_INERTIAL_DRIVER_DEFER_RESOLUTION
-                                 : 0) |
-            (sim::has<sim::metadata::UserNetRawDrive>(op)
-                 ? TALOS_RT_INERTIAL_DRIVER_PUBLISH_RAW
-                 : 0) |
-            (op.getPulseOnDetect() ? TALOS_RT_INERTIAL_PATH_ON_DETECT : 0) |
-            (op.getPulseShowCancelled() ? TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED
-                                        : 0) |
-            (op.getPulseTransitionMasks()
-                 ? TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS
-                 : 0));
-    if (codeUnit == kInvalidRegister || component == kInvalidRegister ||
-        group == kInvalidRegister || groupCount == kInvalidRegister ||
-        (pulseControlled &&
-         (pulseReject == kInvalidRegister || pulseError == kInvalidRegister)) ||
-        flags == kInvalidRegister)
-      return op.emitOpError("cannot encode inertial path identity");
-    if (!pulseControlled)
-      return emitIntrinsicRegisters(
-          plan, kIntrinsicInertialPathDriver,
-          {reg(plan, op.getValue()), reg(plan, op.getDriver()),
-           reg(plan, op.getActiveMask()), reg(plan, op.getRiseMask()),
-           reg(plan, op.getFallMask()), reg(plan, op.getTurnoffMask()),
-           reg(plan, op.getRiseDelay()), reg(plan, op.getFallDelay()),
-           reg(plan, op.getTurnoffDelay()), codeUnit, component, group,
-           groupCount, flags},
-          {});
-    return emitIntrinsicRegisters(
-        plan, kIntrinsicInertialPathDriver,
-        {reg(plan, op.getValue()), reg(plan, op.getDriver()),
-         reg(plan, op.getActiveMask()), reg(plan, op.getRiseMask()),
-         reg(plan, op.getFallMask()), reg(plan, op.getTurnoffMask()),
-         reg(plan, op.getRiseDelay()), reg(plan, op.getFallDelay()),
-         reg(plan, op.getTurnoffDelay()), codeUnit, component, group,
-         groupCount, flags, pulseReject, pulseError,
-         reg(plan, op.getPulseTransitionMasks() ? op.getPulseTransitionMasks()
-                                                : op.getActiveMask())},
-        {});
-  }
-  if (auto op = dyn_cast<sim::SimRefStoreInertialPathOp>(operation)) {
-    bool pulseControlled = static_cast<bool>(op.getPulseTransitionMasks());
-    uint32_t siteID = emitU64Constant(plan, op.getSiteId());
-    uint32_t component = emitU64Constant(plan, op.getComponent());
-    uint32_t group = emitU64Constant(plan, op.getGroup());
-    uint32_t groupCount = emitU64Constant(plan, op.getGroupCount());
-    uint32_t nonblocking = emitU64Constant(plan, op.getNonblocking());
-    uint32_t pulseReject =
-        pulseControlled ? emitU64Constant(plan, op.getPulseReject()) : 0;
-    uint32_t pulseError =
-        pulseControlled ? emitU64Constant(plan, op.getPulseError()) : 0;
-    uint32_t pulseFlags = emitU64Constant(
-        plan,
-        (op.getPulseOnDetect() ? TALOS_RT_INERTIAL_PATH_ON_DETECT : 0) |
-            (op.getPulseShowCancelled() ? TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED
-                                        : 0) |
-            (op.getPulseTransitionMasks()
-                 ? TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS
-                 : 0));
-    if (siteID == kInvalidRegister || component == kInvalidRegister ||
-        group == kInvalidRegister || groupCount == kInvalidRegister ||
-        nonblocking == kInvalidRegister ||
-        (pulseControlled &&
-         (pulseReject == kInvalidRegister || pulseError == kInvalidRegister)) ||
-        pulseFlags == kInvalidRegister)
-      return op.emitOpError("cannot encode inertial path storage identity");
-    if (!pulseControlled)
-      return emitIntrinsicRegisters(
-          plan, kIntrinsicInertialPathStorage,
-          {reg(plan, op.getValue()), reg(plan, op.getReference()),
-           reg(plan, op.getWriteMask()), reg(plan, op.getActiveMask()),
-           reg(plan, op.getRiseMask()), reg(plan, op.getFallMask()),
-           reg(plan, op.getTurnoffMask()), reg(plan, op.getRiseDelay()),
-           reg(plan, op.getFallDelay()), reg(plan, op.getTurnoffDelay()),
-           siteID, component, group, groupCount, nonblocking},
-          {});
-    return emitIntrinsicRegisters(
-        plan, kIntrinsicInertialPathStorage,
-        {reg(plan, op.getValue()), reg(plan, op.getReference()),
-         reg(plan, op.getWriteMask()), reg(plan, op.getActiveMask()),
-         reg(plan, op.getRiseMask()), reg(plan, op.getFallMask()),
-         reg(plan, op.getTurnoffMask()), reg(plan, op.getRiseDelay()),
-         reg(plan, op.getFallDelay()), reg(plan, op.getTurnoffDelay()), siteID,
-         component, group, groupCount, nonblocking, pulseFlags, pulseReject,
-         pulseError,
-         reg(plan, op.getPulseTransitionMasks() ? op.getPulseTransitionMasks()
-                                                : op.getActiveMask())},
-        {});
-  }
   if (auto op = dyn_cast<sim::SimProceduralPathRegisterOp>(operation)) {
     uint64_t conditionObserverID = 0;
     sim::SimObserverBindOp condBinding;
@@ -658,15 +558,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
             "procedural path condition observer has malformed bytecode metadata");
       conditionObserverID = plans[evaluator->second].stableID;
     }
-    bool pulseControlled = false;
-    for (size_t i = 0; i != 12; ++i)
-      if (op.getPulseReject()[i] != op.getDelays()[i] ||
-          op.getPulseError()[i] != op.getDelays()[i])
-        pulseControlled = true;
     uint32_t flags =
-        (op.getSdfDelayCells().size() == 12
-             ? TALOS_RT_PROCEDURAL_PATH_SDF_TRANSITIONS
-             : 0) |
+        (isa<sim::NetType>(op.getDestination().getType()) ? TALOS_RT_PATH_NET
+                                                          : 0) |
         (op.getFull() ? TALOS_RT_PROCEDURAL_PATH_FULL : 0) |
         (op.getEdgeSensitive() ? TALOS_RT_PROCEDURAL_PATH_EDGE_SENSITIVE : 0) |
         ((static_cast<uint32_t>(op.getEdgeIdentifier()) & 3u)
@@ -676,8 +570,7 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
         (op.getPulseOnDetect() ? TALOS_RT_PROCEDURAL_PATH_PULSE_ON_DETECT : 0) |
         (op.getPulseShowCancelled()
              ? TALOS_RT_PROCEDURAL_PATH_PULSE_SHOW_CANCELLED
-             : 0) |
-        (pulseControlled ? TALOS_RT_PROCEDURAL_PATH_PULSE_CONTROLLED : 0);
+             : 0);
     SmallVector<uint32_t> inputs;
     inputs.push_back(reg(plan, op.getDestination()));
     inputs.push_back(emitU64Constant(plan, op.getOutputRootWidth()));
@@ -709,8 +602,11 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
     if (condBinding)
       for (Value capture : condBinding.getCaptures())
         inputs.push_back(reg(plan, capture));
-    for (Value cell : op.getSdfDelayCells())
-      inputs.push_back(reg(plan, cell));
+    if (flags & TALOS_RT_PATH_NET) {
+      inputs.push_back(emitU64Constant(plan, op.getDrivers().size()));
+      for (Value driver : op.getDrivers())
+        inputs.push_back(reg(plan, driver));
+    }
     return emitIntrinsicRegisters(plan, kIntrinsicProceduralPathRegister,
                                   inputs, {});
   }
@@ -742,59 +638,6 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
          reg(plan, op.getFallDelay()), reg(plan, op.getTurnoffDelay()),
          codeUnit, component},
         {});
-  }
-  if (auto op =
-          dyn_cast<sim::SimDriverDriveInertialPathStrengthPairOp>(operation)) {
-    uint32_t codeUnit = emitU64Constant(plan, op.getCodeUnitId());
-    uint32_t component = emitU64Constant(plan, op.getComponent());
-    uint32_t group = emitU64Constant(plan, op.getGroup());
-    uint32_t groupCount = emitU64Constant(plan, op.getGroupCount());
-    bool pulseControlled = static_cast<bool>(op.getPulseTransitionMasks());
-    uint32_t pulseFlags =
-        pulseControlled
-            ? emitU64Constant(plan,
-                              TALOS_RT_INERTIAL_PATH_EXACT_TRANSITIONS |
-                                  (op.getPulseOnDetect()
-                                       ? TALOS_RT_INERTIAL_PATH_ON_DETECT
-                                       : 0) |
-                                  (op.getPulseShowCancelled()
-                                       ? TALOS_RT_INERTIAL_PATH_SHOW_CANCELLED
-                                       : 0))
-            : 0;
-    uint32_t pulseReject =
-        pulseControlled ? emitU64Constant(plan, op.getPulseReject()) : 0;
-    uint32_t pulseError =
-        pulseControlled ? emitU64Constant(plan, op.getPulseError()) : 0;
-    if (codeUnit == kInvalidRegister || component == kInvalidRegister ||
-        group == kInvalidRegister || groupCount == kInvalidRegister ||
-        (pulseControlled &&
-         (pulseFlags == kInvalidRegister || pulseReject == kInvalidRegister ||
-          pulseError == kInvalidRegister)))
-      return op.emitOpError("cannot encode inertial strength-path identity");
-    SmallVector<uint32_t> inputs{reg(plan, op.getLowValue()),
-                                 reg(plan, op.getLowDriver()),
-                                 reg(plan, op.getHighValue()),
-                                 reg(plan, op.getHighDriver()),
-                                 reg(plan, op.getTransitionValue()),
-                                 reg(plan, op.getActiveMask()),
-                                 reg(plan, op.getRiseMask()),
-                                 reg(plan, op.getFallMask()),
-                                 reg(plan, op.getTurnoffMask()),
-                                 reg(plan, op.getRiseDelay()),
-                                 reg(plan, op.getFallDelay()),
-                                 reg(plan, op.getTurnoffDelay()),
-                                 codeUnit,
-                                 component,
-                                 group,
-                                 groupCount};
-    if (pulseControlled) {
-      inputs.push_back(pulseFlags);
-      inputs.push_back(pulseReject);
-      inputs.push_back(pulseError);
-      inputs.push_back(reg(plan, op.getPulseTransitionMasks()));
-    }
-    return emitIntrinsicRegisters(plan, kIntrinsicInertialPathStrengthPair,
-                                  inputs, {});
   }
   if (auto op = dyn_cast<sim::SimEventTriggerOp>(operation)) {
     SmallVector<Value> inputs{op.getEvent()};

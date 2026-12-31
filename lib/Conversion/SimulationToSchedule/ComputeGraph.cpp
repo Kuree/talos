@@ -562,38 +562,9 @@ void appendDeclaredEffects(Operation *op,
   }
 }
 
-/// The active bits take the module path delay. The other written bits
-/// retain the assignment's blocking or NBA semantics (IEEE 1800-2023
-/// 30.4, 30.5, 10.4.1-2). A dynamic mask can select either case.
-std::optional<HandleFact> pathTarget(const FunctionInfo &info,
-                                     sim::SimRefStoreInertialPathOp op,
-                                     bool delayed) {
-  HandleFact target = info.provenance.lookup(op.getReference());
-  if (!accessesDesignState(schedule::ComputeEffectKind::Write, target))
-    return std::nullopt;
-  APInt written, active;
-  if (!matchPattern(op.getWriteMask(), m_ConstantInt(&written)))
-    written = APInt::getAllOnes(op.getWriteMask().getType().getWidth());
-  if (matchPattern(op.getActiveMask(), m_ConstantInt(&active)))
-    written &= delayed ? active : ~active;
-  else if (!delayed && op.getWriteMask() == op.getActiveMask())
-    return std::nullopt;
-  if (written.isZero())
-    return std::nullopt;
-  if (target.dynamic || target.width != written.getBitWidth())
-    return target;
-  unsigned low = written.countr_zero();
-  return narrowProvenance(target, low, written.getActiveBits() - low);
-}
-
 /// These NBAs use the runtime queue. The same decision supplies the fragment
 /// effect and its dynamic frontier site, even inside a zero-time function.
 std::optional<HandleFact> runtimeNBA(const FunctionInfo &info, Operation *op) {
-  if (auto store = dyn_cast<sim::SimRefStoreInertialPathOp>(op)) {
-    if (store.getNonblocking())
-      return pathTarget(info, store, false);
-    return std::nullopt;
-  }
   Value path;
   if (auto store = dyn_cast<sim::SimRefStoreProceduralPathOp>(op);
       store && store.getNonblocking())
@@ -1222,32 +1193,6 @@ collectDirectEffects(const FunctionInfo &info, const DesignBindings &bindings,
           appendEffect(info, schedule::ComputeEffectKind::Write,
                        op.getDestination(), effects);
         })
-        .Case<sim::SimRefStoreInertialPathOp>([&](auto op) {
-          // The issuer compares even the uncovered bits with the current
-          // output. A blocking path can publish now for zero delay or an
-          // on-detect X pulse (30.5.1, 30.7.4.1).
-          appendEffect(info, schedule::ComputeEffectKind::Read,
-                       op.getReference(), effects);
-          if (auto target = pathTarget(info, op, true)) {
-            effects.push_back({schedule::ComputeEffectKind::Write, *target,
-                               schedule::ComputeTriggerKind::None, true});
-            auto mayBeZero = [](Value delay) {
-              auto time = delay.getDefiningOp<sim::SimTimeConstantOp>();
-              return !time || !time.getValue();
-            };
-            if (!op.getNonblocking() &&
-                (op.getPulseOnDetect() || mayBeZero(op.getRiseDelay()) ||
-                 mayBeZero(op.getFallDelay()) ||
-                 mayBeZero(op.getTurnoffDelay())))
-              effects.push_back({schedule::ComputeEffectKind::Write, *target});
-          }
-          if (op.getNonblocking()) {
-            if (auto target = runtimeNBA(info, op))
-              effects.push_back({schedule::ComputeEffectKind::NBA, *target});
-          } else if (auto target = pathTarget(info, op, false)) {
-            effects.push_back({schedule::ComputeEffectKind::Write, *target});
-          }
-        })
         .Case<sim::SimReferencePathNBAEnqueueOp,
               sim::SimManagedNBAEnqueueMaskedOp>([&](auto op) {
           if (auto target = runtimeNBA(info, op))
@@ -1304,17 +1249,16 @@ collectDirectEffects(const FunctionInfo &info, const DesignBindings &bindings,
               appendEffect(info, schedule::ComputeEffectKind::Drive,
                            op.getDriver(), effects);
             })
-        .Case<sim::SimDriverDriveInertialOp, sim::SimDriverDriveInertialPathOp,
-              sim::SimDriverDriveDelayedNetOp>([&](auto op) {
-          // A net delay postpones only the resolved value. $countdrivers
-          // can see the new contribution immediately (28.16, D.2).
-          if (isa<sim::SimDriverDriveDelayedNetOp>(op))
-            appendEffect(info, schedule::ComputeEffectKind::Drive,
-                         op.getDriver(), effects);
-          inertial(op.getDriver());
-        })
-        .Case<sim::SimDriverDriveInertialStrengthPairOp,
-              sim::SimDriverDriveInertialPathStrengthPairOp>([&](auto op) {
+        .Case<sim::SimDriverDriveInertialOp, sim::SimDriverDriveDelayedNetOp>(
+            [&](auto op) {
+              // A net delay postpones only the resolved value. $countdrivers
+              // can see the new contribution immediately (28.16, D.2).
+              if (isa<sim::SimDriverDriveDelayedNetOp>(op))
+                appendEffect(info, schedule::ComputeEffectKind::Drive,
+                             op.getDriver(), effects);
+              inertial(op.getDriver());
+            })
+        .Case<sim::SimDriverDriveInertialStrengthPairOp>([&](auto op) {
           inertial(op.getLowDriver());
           inertial(op.getHighDriver());
         })
@@ -2389,6 +2333,8 @@ ProgramAnalysis analyzeProgram(sim::SimDesignOp design,
         else
           addGuard(reg.getDestination());
       }
+      if (isa<sim::NetType>(reg.getDestination().getType()))
+        continue;
       auto found = info.provenance.find(reg.getDestination());
       if (found != info.provenance.end() &&
           found->second.resource == schedule::ComputeResourceKind::Storage &&

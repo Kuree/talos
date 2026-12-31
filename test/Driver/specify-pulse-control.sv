@@ -130,19 +130,15 @@ module specify_pulse_control;
 endmodule
 
 // CHECK: PASSED
-// SIM: pulse_transitions
-// SIM: pulse_error = 4000 : i64
-// SIM: pulse_on_detect = true
-// SIM: pulse_reject = 2000 : i64
-// SIM: pulse_show_cancelled = true
-// SIM: group 0 of 3 pulse_transitions
-// SIM: group 1 of 3 pulse_transitions
-// SIM: group 2 of 3 pulse_transitions
-// SIM: pulse_error = 3000 : i64
-// SIM: pulse_reject = 1000 : i64
-// GLOBAL: pulse_error = 4000 : i64
-// GLOBAL: pulse_on_detect = true
-// GLOBAL: pulse_reject = 2000 : i64
-// GLOBAL: pulse_show_cancelled = true
-// GLOBAL: pulse_error = 3000 : i64
-// GLOBAL: pulse_reject = 1000 : i64
+// SIM-DAG: pulse_error = array<i64: 4000,
+// SIM-DAG: pulse_on_detect = true
+// SIM-DAG: pulse_reject = array<i64: 2000,
+// SIM-DAG: pulse_show_cancelled = true
+// SIM-DAG: pulse_error = array<i64: 3000,
+// SIM-DAG: pulse_reject = array<i64: 1000,
+// GLOBAL-DAG: pulse_error = array<i64: 4000,
+// GLOBAL-DAG: pulse_on_detect = true
+// GLOBAL-DAG: pulse_reject = array<i64: 2000,
+// GLOBAL-DAG: pulse_show_cancelled = true
+// GLOBAL-DAG: pulse_error = array<i64: 3000,
+// GLOBAL-DAG: pulse_reject = array<i64: 1000,
