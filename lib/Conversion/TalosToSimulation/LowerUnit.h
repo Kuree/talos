@@ -451,17 +451,35 @@ private:
   lowerClockingOutputTarget(::mlir::Operation *destination,
                             ::mlir::Operation *clockingVariable,
                             ::mlir::Value target);
-  ::mlir::LogicalResult emitCapturedClockingOutputDrive(
-      ::mlir::Operation *destination, CapturedLValue &target,
+  /// The bits [low, low + width) of a clocking output, which `reference`
+  /// holds.
+  struct ClockingPart {
+    ::mlir::Value reference;
+    ::mlir::Type type;
+    uint64_t low;
+    unsigned width;
+  };
+  /// Adds the signals that hold the bits of `target`, which starts at bit `low`
+  /// of the clocking output. Bits outside of a signal have none (11.5.1).
+  ::mlir::LogicalResult
+  collectClockingOutputParts(const CapturedLValue &target, uint64_t low,
+                             ::mlir::Location location,
+                             ::llvm::SmallVectorImpl<ClockingPart> &parts);
+  /// Drives `value` to `target`, or to the bits of it that `selection` names.
+  ::mlir::LogicalResult driveClockingOutputParts(
+      ::mlir::Operation *clockingVariable, const CapturedLValue &target,
+      const std::optional<PackedSelectionAddress> &selection,
       ::mlir::Value clock, ::mlir::Value value, ::mlir::Location location,
-      semantic::SVCycleDelayControlOp cycleDelay, ::mlir::Value edgeSkewClock,
-      unsigned &component);
+      semantic::SVCycleDelayControlOp cycleDelay, ::mlir::Value edgeSkewClock);
   ::mlir::LogicalResult emitClockingOutputDrive(
       ::mlir::Operation *destination, ::mlir::Value target, ::mlir::Value clock,
       ::mlir::Value value, bool virtualInterface, ::mlir::Location location,
       ::mlir::Value virtualInterfaceHandle = {},
       ::mlir::Value edgeSkewClock = {},
       semantic::SVCycleDelayControlOp cycleDelay = {}, unsigned component = 0);
+  /// Whether `captured` names bits outside of a net, so that its driver, if it
+  /// has one, is narrower than its type and starts at bit `sourceLow` (11.5.1).
+  bool isClippedDriver(const CapturedLValue &captured);
   ::mlir::FailureOr<CapturedLValue>
   captureLValue(::mlir::Operation *destination, ::mlir::Location location);
   /// Capture the target of a plain write, which writes it without reading it.

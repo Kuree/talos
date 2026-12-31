@@ -323,6 +323,16 @@ FailureOr<Value> viewFourStateBits(OpBuilder &builder, Location location,
 
 } // namespace
 
+bool UnitLowering::isClippedDriver(const CapturedLValue &captured) {
+  if (captured.kind != CapturedLValue::Kind::Reference)
+    return false;
+  if (!captured.reference)
+    return true;
+  auto driver = dyn_cast<sim::DriverType>(captured.reference.getType());
+  return driver && sim::getPackedWidth(driver.getElementType()) !=
+                       sim::getPackedWidth(captured.type);
+}
+
 FailureOr<UnitLowering::CapturedLValue>
 UnitLowering::captureLValue(Operation *destination, Location location) {
   CapturedLValue captured;
@@ -873,14 +883,27 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             captureLValue(selection.front(), location);
         if (failed(base))
           return failure();
-        if (continuousProjection &&
-            base->kind == CapturedLValue::Kind::Reference &&
-            (!base->reference ||
-             isa<sim::RefType, sim::DriverType>(base->reference.getType()))) {
-          auto address = lowerPackedSelectionAddress(
+        bool driver =
+            base->reference && isa<sim::DriverType>(base->reference.getType());
+        bool view = base->kind == CapturedLValue::Kind::Reference &&
+                    (!base->reference || driver ||
+                     (continuousProjection &&
+                      isa<sim::RefType>(base->reference.getType())));
+        FailureOr<PackedSelectionAddress> address = PackedSelectionAddress{};
+        if (view)
+          address = lowerPackedSelectionAddress(
               destination, *baseType, *destinationType, /*constantOnly=*/true,
               /*clipWrite=*/true);
-          if (failed(address) || !address->constant) {
+        if (failed(address))
+          return failure();
+        // A net has no driver for the bits outside of it, so a constant select
+        // that reaches past the net drives only the bits inside (11.5.1).
+        bool partial =
+            address->constant && address->selectedWidth &&
+            address->selectedWidth != *sim::getPackedWidth(*destinationType);
+        if (view &&
+            (continuousProjection || partial || isClippedDriver(*base))) {
+          if (!address->constant) {
             emitError(location)
                 << "delayed continuous assignment requires a constant select";
             return failure();
@@ -889,7 +912,6 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
           // widths. Only the final store uses the narrower reference.
           if (!address->selectedWidth || !base->reference)
             return captured;
-          bool driver = isa<sim::DriverType>(base->reference.getType());
           auto reference = base->reference;
           Type storage =
               driver
@@ -899,8 +921,20 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
           uint64_t end = std::min<uint64_t>(
               address->lowBit + address->selectedWidth,
               uint64_t(base->sourceLow) + *sim::getPackedWidth(storage));
-          if (begin >= end)
+          if (begin >= end) {
+            // A view past the end of the driver drives nothing.
+            if (driver && !continuousProjection &&
+                *sim::getPackedWidth(*destinationType) <=
+                    *sim::getPackedWidth(storage)) {
+              Value past = arith::ConstantIntOp::create(
+                  builder, location, *sim::getPackedWidth(storage), 64);
+              captured.reference = sim::SimDriverDynExtractOp::create(
+                  builder, location,
+                  sim::DriverType::get(function.getContext(), *destinationType),
+                  reference, past);
+            }
             return captured;
+          }
           uint64_t offset = begin - base->sourceLow;
           unsigned width = end - begin;
           Type scalar = address->scalarResultType;
@@ -2713,6 +2747,25 @@ UnitLowering::CapturedLValue UnitLowering::captureBits(CapturedLValue operand,
   }
   if (operand.kind == CapturedLValue::Kind::Missing) {
     part.kind = operand.kind;
+  } else if (isClippedDriver(operand)) {
+    // Only the bits of the operand that its driver has are left.
+    BitPiece piece{};
+    if (operand.reference) {
+      Type inside =
+          cast<sim::DriverType>(operand.reference.getType()).getElementType();
+      piece = selectBitsOf(operand.semanticNode, operand.sourceLow,
+                           *sim::getPackedWidth(inside), low, width);
+    }
+    if (!piece.width) {
+      part.kind = CapturedLValue::Kind::Missing;
+      return part;
+    }
+    part.sourceLow = piece.resultLow;
+    part.reference = sim::SimDriverExtractOp::create(
+        builder, location,
+        sim::DriverType::get(function.getContext(),
+                             bitType(operand.type, piece.width)),
+        operand.reference, piece.low);
   } else if (operand.kind == CapturedLValue::Kind::Reference &&
              operand.reference &&
              isa<sim::RefType>(operand.reference.getType())) {
@@ -3191,6 +3244,17 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       }
       continuousProjection->stores.emplace_back(target, published);
       return success();
+    }
+    if (isClippedDriver(destination)) {
+      if (!destination.reference)
+        return success();
+      Type inside = cast<sim::DriverType>(destination.reference.getType())
+                        .getElementType();
+      FailureOr<Value> scalar = toPackedScalar(published, location);
+      if (failed(scalar))
+        return failure();
+      published = extractScalarBits(*scalar, destination.sourceLow,
+                                    *sim::getPackedWidth(inside), location);
     }
     Type referenceType = destination.reference.getType();
     if (isa<sim::ManagedRefType>(referenceType)) {
@@ -5204,7 +5268,7 @@ LogicalResult UnitLowering::writeLValue(Operation *destination, Value value,
   FailureOr<CapturedLValue> captured = captureWriteTarget(destination, location);
   if (failed(captured))
     return failure();
-  if (captured->kind == CapturedLValue::Kind::Reference)
+  if (captured->kind == CapturedLValue::Kind::Reference && captured->reference)
     recordWholeContainerWrite(captured->reference, nonblocking);
   return writeCapturedLValue(*captured, value, sourceSigned, nonblocking,
                              location, delay, stored);
@@ -5222,40 +5286,156 @@ FailureOr<Value> UnitLowering::lowerClockingOutputTarget(
   return selected;
 }
 
-LogicalResult UnitLowering::emitCapturedClockingOutputDrive(
-    Operation *destination, CapturedLValue &target, Value clock, Value value,
-    Location location, semantic::SVCycleDelayControlOp cycleDelay,
-    Value edgeSkewClock, unsigned &component) {
-  if (target.kind == CapturedLValue::Kind::Reference) {
+LogicalResult
+UnitLowering::collectClockingOutputParts(const CapturedLValue &target,
+                                         uint64_t low, Location location,
+                                         SmallVectorImpl<ClockingPart> &parts) {
+  using Kind = CapturedLValue::Kind;
+  std::optional<unsigned> width = sim::getPackedWidth(target.type);
+  auto unsupportedTarget = [&] {
+    return emitError(location)
+           << "this expression cannot be a clocking output; use a signal, a "
+              "constant select of one, or a concatenation of these";
+  };
+  if (!width)
+    return unsupportedTarget();
+  if (target.kind == Kind::Reference) {
+    if (!target.reference)
+      return success();
+    Type element;
+    if (auto driver = dyn_cast<sim::DriverType>(target.reference.getType()))
+      element = driver.getElementType();
+    else
+      element = getReferenceElementType(target.reference);
+    std::optional<unsigned> inside =
+        element ? sim::getPackedWidth(element) : std::nullopt;
+    if (!inside)
+      return unsupportedTarget();
+    parts.push_back({target.reference, inside == width ? target.type : element,
+                     low + target.sourceLow, *inside});
+    return success();
+  }
+  if (target.kind == Kind::Missing)
+    return success();
+  if (target.kind == Kind::Concatenation) {
+    for (const CapturedLValue &child : target.children)
+      if (failed(collectClockingOutputParts(child, low + child.resultLow,
+                                            location, parts)))
+        return failure();
+    return success();
+  }
+  std::optional<int64_t> first = target.index
+                                     ? getConstantIndex(target.index)
+                                     : std::optional<int64_t>(target.lowBit);
+  if (!first)
+    return unsupportedTarget();
+  // A constant select that reaches outside of a variable writes only the bits
+  // inside (IEEE 1800-2023 11.5.1).
+  Value variable = target.reference;
+  if (target.kind == Kind::PackedValueSlice && target.children.size() == 1 &&
+      target.children.front().kind == Kind::Reference)
+    variable = target.children.front().reference;
+  else if (target.kind != Kind::PackedDynamicSlice)
+    return unsupportedTarget();
+  if (!variable || !isa<sim::RefType>(variable.getType()))
+    return unsupportedTarget();
+  *first -= target.padding;
+  Type element = getReferenceElementType(variable);
+  int64_t begin = std::max<int64_t>(*first, 0);
+  int64_t end =
+      std::min<int64_t>(*first + *width, *sim::getPackedWidth(element));
+  if (begin >= end)
+    return success();
+  Type type =
+      isFourStatePacked(element)
+          ? Type(sim::LogicType::get(function.getContext(), end - begin))
+          : Type(builder.getIntegerType(end - begin));
+  Value inside = sim::SimRefExtractOp::create(
+      builder, location, sim::RefType::get(function.getContext(), type),
+      variable, builder.getI64IntegerAttr(begin));
+  parts.push_back({inside, type, low + begin - *first, unsigned(end - begin)});
+  return success();
+}
+
+LogicalResult UnitLowering::driveClockingOutputParts(
+    Operation *clockingVariable, const CapturedLValue &target,
+    const std::optional<PackedSelectionAddress> &selection, Value clock,
+    Value value, Location location, semantic::SVCycleDelayControlOp cycleDelay,
+    Value edgeSkewClock) {
+  unsigned component = 0;
+  auto drive = [&](Value reference, Type type, Value part) -> LogicalResult {
+    FailureOr<Value> converted = convert(part, type, false, location);
+    if (failed(converted))
+      return failure();
+    return emitClockingOutputDrive(clockingVariable, reference, clock,
+                                   *converted, /*virtualInterface=*/false,
+                                   location, Value{}, edgeSkewClock, cycleDelay,
+                                   ++component);
+  };
+  if (!selection && target.kind == CapturedLValue::Kind::Reference &&
+      target.reference && !isClippedDriver(target)) {
     FailureOr<Value> converted = convert(value, target.type, false, location,
                                          isSignedNode(target.semanticNode));
     if (failed(converted))
       return failure();
-    return emitClockingOutputDrive(
-        destination, target.reference, clock, *converted,
-        /*virtualInterface=*/false, location, Value{}, edgeSkewClock,
-        cycleDelay, ++component);
+    return drive(target.reference, target.type, *converted);
   }
-  if (target.kind != CapturedLValue::Kind::Concatenation ||
-      target.children.empty())
-    return emitError(location)
-           << "clocking output expression has no first-class lvalue target";
-
-  FailureOr<Value> converted = convert(value, target.type, false, location,
-                                       isSignedNode(target.semanticNode));
-  FailureOr<Value> scalar = succeeded(converted)
-                                ? toPackedScalar(*converted, location)
-                                : FailureOr<Value>(failure());
-  if (failed(scalar))
+  SmallVector<ClockingPart> parts;
+  if (failed(collectClockingOutputParts(target, 0, location, parts)))
     return failure();
-  for (CapturedLValue &child : target.children) {
-    if (child.kind == CapturedLValue::Kind::Missing)
-      continue;
-    Value part = extractScalarBits(*scalar, child.resultLow,
-                                   *sim::getPackedWidth(child.type), location);
-    if (failed(emitCapturedClockingOutputDrive(destination, child, clock, part,
-                                               location, cycleDelay,
-                                               edgeSkewClock, component)))
+  if (!selection) {
+    FailureOr<Value> converted = convert(value, target.type, false, location,
+                                         isSignedNode(target.semanticNode));
+    FailureOr<Value> scalar = succeeded(converted)
+                                  ? toPackedScalar(*converted, location)
+                                  : FailureOr<Value>(failure());
+    if (failed(scalar))
+      return failure();
+    for (const ClockingPart &part : parts)
+      if (failed(drive(
+              part.reference, part.type,
+              extractScalarBits(*scalar, part.low, part.width, location))))
+        return failure();
+    return success();
+  }
+  // Express the same select relative to each part. An NBA clips the view to
+  // that part, preserving the corresponding bits of the value on both sides
+  // of a concatenation boundary (IEEE 1800-2023 14.16, 11.5.1).
+  MLIRContext *context = builder.getContext();
+  unsigned width = *sim::getPackedWidth(selection->scalarResultType);
+  for (const ClockingPart &part : parts) {
+    Value low = selection->dynamicLow;
+    if (selection->constant) {
+      uint64_t start = selection->lowBit;
+      if (start >= part.low + part.width || start + width <= part.low)
+        continue;
+      low = arith::ConstantIntOp::create(
+          builder, location, int64_t(start) - int64_t(part.low), 64);
+    } else if (part.low) {
+      Type type = low.getType();
+      Value delta = arith::ConstantIntOp::create(builder, location, part.low,
+                                                 *sim::getPackedWidth(type));
+      if (isa<sim::LogicType>(type)) {
+        delta = sim::SimLogicFromBitsOp::create(builder, location, type, delta);
+        low = sim::SimLogicBinaryOp::create(builder, location, type,
+                                            sim::BinaryKind::Sub, low, delta);
+      } else {
+        low = arith::SubIOp::create(builder, location, low, delta);
+      }
+    }
+    Type type = isFourStatePacked(part.type)
+                    ? Type(sim::LogicType::get(context, width))
+                    : Type(builder.getIntegerType(width));
+    Value view;
+    if (isa<sim::DriverType>(part.reference.getType()))
+      view = sim::SimDriverDynExtractOp::create(
+          builder, location, sim::DriverType::get(context, type),
+          part.reference, low);
+    else
+      view = sim::SimRefDynExtractOp::create(builder, location,
+                                             sim::RefType::get(context, type),
+                                             part.reference, low);
+    if (failed(drive(view, type, value)))
       return failure();
   }
   return success();
@@ -5402,7 +5582,8 @@ LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
     // A select of the clockvar selects within bits that have one reference.
     std::optional<unsigned> width = sim::getPackedWidth(captured->type);
     Type element;
-    if (captured->kind == CapturedLValue::Kind::Reference) {
+    if (captured->kind == CapturedLValue::Kind::Reference &&
+        captured->reference) {
       if (auto driver =
               dyn_cast<sim::DriverType>(captured->reference.getType()))
         element = driver.getElementType();
@@ -5435,9 +5616,12 @@ LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
     if (failed(target))
       return failure();
   } else if (destination != clockingVariable) {
-    if (expressionTarget->kind != CapturedLValue::Kind::Concatenation ||
-        !isa<semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(destination))
+    // One select of the whole clocking variable; a select of a select is not
+    // composed.
+    if (!isa<semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(destination) ||
+        getChildren(destination).front() != clockingVariable ||
+        !sim::getPackedWidth(expressionTarget->type))
       return emitError(location)
              << "a selected clocking output requires a packed output lvalue";
     auto type = getNormalizedSemanticType(destination);
@@ -5466,7 +5650,6 @@ LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
                           clockingEventRawBitAttrName));
   }
   if (expressionTarget) {
-    unsigned component = 0;
     Operation *cycleCountExpression = nullptr;
     if (cycleDelay) {
       SmallVector<Operation *> cycleChildren = getChildren(cycleDelay);
@@ -5478,59 +5661,9 @@ LogicalResult UnitLowering::lowerStaticClockingOutputAssignment(
         expressionCaptures[cycleCountExpression] = *count;
       }
     }
-    // IEEE 1800-2023 14.16, 11.5.1. Express the same select relative
-    // to each leaf. An NBA clips the view to that leaf, preserving the
-    // corresponding RHS bits on both sides of a concatenation boundary.
-    auto drive = [&](auto &self, CapturedLValue &part,
-                     uint64_t offset) -> LogicalResult {
-      if (selection && part.kind == CapturedLValue::Kind::Concatenation) {
-        for (auto &child : part.children)
-          if (child.kind != CapturedLValue::Kind::Missing &&
-              failed(self(self, child, offset + child.resultLow)))
-            return failure();
-        return success();
-      }
-      if (selection && part.kind == CapturedLValue::Kind::Reference) {
-        unsigned width = *sim::getPackedWidth(selection->scalarResultType);
-        Value low = selection->dynamicLow;
-        if (selection->constant) {
-          uint64_t start = selection->lowBit;
-          if (start >= offset + *sim::getPackedWidth(part.type) ||
-              start + width <= offset)
-            return success();
-          low = arith::ConstantIntOp::create(
-              builder, location, int64_t(start) - int64_t(offset), 64);
-        } else if (offset) {
-          Type type = low.getType();
-          Value delta = arith::ConstantIntOp::create(
-              builder, location, offset, *sim::getPackedWidth(type));
-          if (isa<sim::LogicType>(type)) {
-            delta = sim::SimLogicFromBitsOp::create(builder, location, type,
-                                                    delta);
-            low = sim::SimLogicBinaryOp::create(
-                builder, location, type, sim::BinaryKind::Sub, low, delta);
-          } else {
-            low = arith::SubIOp::create(builder, location, low, delta);
-          }
-        }
-        MLIRContext *context = builder.getContext();
-        part.type = isFourStatePacked(part.type)
-                        ? Type(sim::LogicType::get(context, width))
-                        : Type(builder.getIntegerType(width));
-        if (isa<sim::DriverType>(part.reference.getType()))
-          part.reference = sim::SimDriverDynExtractOp::create(
-              builder, location, sim::DriverType::get(context, part.type),
-              part.reference, low);
-        else
-          part.reference = sim::SimRefDynExtractOp::create(
-              builder, location, sim::RefType::get(context, part.type),
-              part.reference, low);
-      }
-      return emitCapturedClockingOutputDrive(
-          clockingVariable, part, clock, value, location, cycleDelay,
-          edgeSkewClock, component);
-    };
-    LogicalResult result = drive(drive, *expressionTarget, 0);
+    LogicalResult result = driveClockingOutputParts(
+        clockingVariable, *expressionTarget, selection, clock, value, location,
+        cycleDelay, edgeSkewClock);
     if (cycleCountExpression)
       expressionCaptures.erase(cycleCountExpression);
     return result;

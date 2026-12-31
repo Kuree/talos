@@ -6731,6 +6731,12 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
         return failure();
       if (!knownLow->isSignedIntN(*sim::getPackedWidth(*arithmeticType)))
         *knownLow = APInt(knownLow->getBitWidth(), *sourceWidth);
+      // Count the padding in here, so that the index is a constant.
+      if (pad && *resultWidth > *sourceWidth) {
+        address.padding = *resultWidth;
+        *knownLow = knownLow->sext(knownLow->getBitWidth() + 1);
+        *knownLow += address.padding;
+      }
       address.dynamicLow = createKnownIndex(*arithmeticType, *knownLow);
     }
   }
@@ -6779,7 +6785,8 @@ UnitLowering::lowerPackedSelectionAddress(Operation *op, Type sourceValueType,
   // out-of-range bits on either side gives every position the select can name
   // a window inside the padded value, so the caller reads x out of the padding
   // and discards whatever a write leaves there.
-  if (pad && *resultWidth > *sourceWidth && address.dynamicLow) {
+  if (pad && *resultWidth > *sourceWidth && address.dynamicLow &&
+      !address.padding) {
     address.padding = *resultWidth;
     unsigned arithmeticWidth =
         *sim::getPackedWidth(address.dynamicLow.getType());
@@ -7889,8 +7896,9 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   // hand back a view of the storage it came from.
   if (address->padding &&
       isa<sim::RefType, sim::NetType, sim::DriverType>((*input).getType())) {
-    unsupported(op) << " (reference to a part-select wider than its value)";
-    return failure();
+    return emitError(location) << "this part-select is wider than the value it "
+                                  "selects from; select only bits that exist",
+           failure();
   }
 
   // As above, a dynamically addressed packed subreference cannot identify one
@@ -7923,7 +7931,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
   if (isa<sim::NetType>((*input).getType())) {
     if (!constant) {
       emitError(location)
-          << "force and release require constant built-in net selects";
+          << "force and release cannot select bits outside of the net";
       return failure();
     }
     Type viewType = getNetViewElementType(
