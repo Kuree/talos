@@ -343,9 +343,8 @@ void DesignPreparation::inventoryCodeUnits() {
     // net.
     bool sameBit = true, inRange = true;
     if (isa<semantic::SVElementSelectExpressionOp>(argument)) {
-      // Repeating the selection for display must be harmless.
       auto operands = getChildren(argument);
-      if (operands.size() != 2 || keepsMonitorValue(argument))
+      if (operands.size() != 2)
         return false;
       base = operands[0];
       sameBit = getConstantSpelling(operands[1]).has_value();
@@ -390,7 +389,7 @@ void DesignPreparation::inventoryCodeUnits() {
   };
   FailureOr<PreparedUnits> materializedUnits = materializeCodeUnitDeclarations(
       module, semanticRoot, sourceUnits, semanticSymbols, scopes, builder,
-      findNet, valueDeterminesStrength);
+      valueDeterminesStrength);
   if (failed(materializedUnits))
     return abort();
   preparedUnits = std::move(*materializedUnits);
@@ -795,7 +794,8 @@ void DesignPreparation::materializeCodeUnits() {
           /*copyIn=*/true));
       if (value.path != displayedValuePath && value.path != latestValuePath &&
           value.path != flippedBitPath &&
-          !StringRef(value.path).starts_with(clockingIndexPrefix))
+          !StringRef(value.path).starts_with(clockingIndexPrefix) &&
+          !StringRef(value.path).starts_with(keptSelectorPrefix))
         observerThisArgument = argument;
     }
 
@@ -1104,7 +1104,6 @@ void DesignPreparation::materializeCodeUnits() {
       if (unit.observerResult == ObserverResult::Truth ||
           unit.observerResult == ObserverResult::Event ||
           unit.observerResult == ObserverResult::Differs ||
-          unit.observerResult == ObserverResult::MonitorIndex ||
           unit.observerResult == ObserverResult::Flips) {
         resultType = builder.getI1Type();
       } else if (unit.observerResult == ObserverResult::NetDelay) {
@@ -1401,7 +1400,8 @@ void DesignPreparation::materializeCodeUnits() {
         subroutine && subroutine.getIsConstructor().value_or(false))
       functionAttrs.push_back(
           sim::named<sim::metadata::Constructor>(builder.getUnitAttr()));
-    if (unit.observerResult == ObserverResult::MonitorIndex)
+    if (unit.entryKind == sim::EntryKind::Observer &&
+        sim::has<sim::metadata::ObserverKeepsValue>(unit.source))
       functionAttrs.push_back(
           sim::named<sim::metadata::ObserverKeepsValue>(builder.getUnitAttr()));
     if (unit.entryKind == sim::EntryKind::Observer)

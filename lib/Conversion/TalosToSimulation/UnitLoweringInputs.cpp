@@ -363,8 +363,10 @@ UnitLoweringInputs::UnitLoweringInputs(Operation *module)
         }
       }
     }
-    if (auto call = dyn_cast<ir::SVCallExpressionOp>(operation))
+    if (auto call = dyn_cast<ir::SVCallExpressionOp>(operation)) {
       suspendsProcesses |= call.getCalleeName() == "suspend";
+      turnsMonitorOff |= call.getCalleeName() == "$monitoroff";
+    }
     if (auto design = dyn_cast<sim::SimDesignOp>(operation)) {
       symbols.getSymbolTable(design);
       designs.try_emplace(design, std::make_unique<Design>(design));

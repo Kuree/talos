@@ -1884,7 +1884,7 @@ bool talos_rt_register_signal_wait_unlocked(
   if (latch) {
     latch->triggered = false;
     latch->affected = false;
-    latch->dueArguments.reset();
+    latch->monitorChange = MonitorChange::Unused;
     latch->armed = true;
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;
@@ -2259,7 +2259,7 @@ bool talos_rt_register_computed_signal_wait_unlocked(
                                            designWaiter);
   // A monitor compares its arguments at the end of the time slot.
   const MonitorWaitKind monitorWait = talos_rt_begin_monitor_wait_unlocked(
-      context, *wait, execution, logicalWaiter);
+      context, *wait, execution, logicalWaiter, extraReads);
   if (monitorWait != MonitorWaitKind::None) {
     ScheduledDesignTask *task =
         designWaiter ? findDesignTask(context, waiterToken) : nullptr;
@@ -2290,16 +2290,12 @@ bool talos_rt_register_computed_signal_wait_unlocked(
       latch = std::make_unique<SignalWaitLatch>();
     latch->triggered = false;
     latch->affected = false;
-    if (monitorWait == MonitorWaitKind::Subscribed) {
-      if (!latch->dueArguments)
-        latch->dueArguments = std::make_unique<MonitorChanges>();
-      const uint32_t count = wait->observer_count;
-      latch->dueArguments->reset(count);
-      latch->allArguments =
-          count && count <= 64 ? UINT64_MAX >> (64 - count) : 0;
-    } else {
-      latch->dueArguments.reset();
-    }
+    // A change since the evaluation that a monitor displayed stays noted.
+    if (monitorWait != MonitorWaitKind::Subscribed)
+      latch->monitorChange = MonitorChange::Unused;
+    else
+      latch->monitorChange =
+          std::max(latch->monitorChange, MonitorChange::None);
     latch->armed = true;
     latch->disarmWhileRunning =
         (wait->flags & TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF) != 0;

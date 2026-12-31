@@ -801,11 +801,10 @@ typedef struct talos_rt_observer_capture_abi_v1 {
 // Any other condition is evaluated once for each change that it depends on,
 // where the change is made, and a true value ends the wait.
 #define TALOS_RT_OBSERVER_READS_ONLY (UINT32_C(1) << 5)
-// Bit 6 is TALOS_RT_OBSERVER_MONITOR_INDEX (MonitorWatch.h).
-// The evaluation of this $monitor argument has an effect, so the comparison at
-// the end of a time step evaluates it only if something that it reads has
-// another value than at the last evaluation (IEEE 1800-2023 21.2.3).
-#define TALOS_RT_OBSERVER_HAS_EFFECTS (UINT32_C(1) << 7)
+// The evaluation of this $monitor argument has an effect, so the end of a time
+// step evaluates the arguments only if something that they read has another
+// value than at the last evaluation (IEEE 1800-2023 21.2.3).
+#define TALOS_RT_OBSERVER_HAS_EFFECTS (UINT32_C(1) << 6)
 #define TALOS_RT_OBSERVER_NO_BYTECODE UINT32_MAX
 
 // `captures` addresses `capture_count` consecutive four-word computed-capture
@@ -1481,7 +1480,7 @@ enum {
   TALOS_RT_INTRINSIC_V1_ARGUMENT_REF_FRAME_RELEASE = UINT32_C(0x00010262),
   TALOS_RT_INTRINSIC_V1_DEFERRED_FLUSH = UINT32_C(0x00010263),
   TALOS_RT_INTRINSIC_V1_CLOCKING_BLOCK_EVENT_OCCURRED = UINT32_C(0x00010264),
-  TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLE = UINT32_C(0x00010265),
+  TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLED = UINT32_C(0x00010265),
   TALOS_RT_INTRINSIC_V1_TIME_STEP_NOTIFY = UINT32_C(0x00010266),
   TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_REGISTER = UINT32_C(0x00010267),
   TALOS_RT_INTRINSIC_V1_PROCEDURAL_PATH_MARK_ACTIVATION = UINT32_C(0x00010268),
@@ -4976,10 +4975,9 @@ uint32_t talos_rt_v1_monitor_current(talos_rt_context *context);
 // Zero if the executing process is the current $monitor and $monitoroff holds
 // its display off (IEEE 1800-2023 21.2.3).
 uint32_t talos_rt_v1_monitor_enabled(talos_rt_context *context);
-// Whether the current monitor compared argument index in this time step.
-// Writes its low value word to out_value, or zero without a sample.
-uint32_t talos_rt_v1_monitor_sample(talos_rt_context *context, uint32_t index,
-                                    uint64_t *out_value);
+// Whether the end of this time step evaluated the arguments of the executing
+// monitor, whose display then takes these values (IEEE 1800-2023 21.2.3).
+uint32_t talos_rt_v1_monitor_sampled(talos_rt_context *context);
 // Dynamic named-block activations are inherited by spawned logical
 // processes. A nonzero activation selects one lexical activation. With a zero
 // activation, TALOS_RT_CONTROL_DISABLE_ALL selects every live activation with

@@ -1798,14 +1798,11 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
         continue;
       }
       // IEEE 1800-2023 4.4.2.9, 21.2.3: the end of the time slot evaluates the
-      // arguments of a monitor. What an evaluation of its own writes is for
-      // the walk of the computed waiters.
-      if (subscription->latch->dueArguments &&
-          context->evaluatingComputedWaits.empty()) {
-        talos_rt_note_monitor_change_unlocked(
-            context, *subscription->latch, subscription->waiterToken,
-            subscription->target == SignalSubscription::DesignComputedWait,
-            stableID, bitWidth);
+      // arguments of a monitor.
+      if (MonitorChange &change = subscription->latch->monitorChange;
+          change != MonitorChange::Unused) {
+        change = std::max(change, MonitorChange::Signal);
+        context->slotWatches.pending |= kMonitorPendingDue;
         continue;
       }
       if (subscription->latch->affected)

@@ -7,6 +7,8 @@
 
 #include "mlir/Pass/Pass.h"
 
+#include "llvm/ADT/BitVector.h"
+
 namespace talos {
 
 /// Optional pass-owned counters populated by the shared boundary eliminator.
@@ -29,6 +31,11 @@ mlir::LogicalResult
 eliminateDeadSimulationBoundaries(sim::SimDesignOp design,
                                   bool eliminateResults, bool missedRemarks,
                                   EliminationStatistics statistics);
+
+/// Removes the bindings of the arguments in `erase`, which `function` is about
+/// to lose, and renumbers the others.
+void eraseArgumentBindings(sim::SimFuncOp function,
+                           const llvm::BitVector &erase);
 
 } // namespace talos
 

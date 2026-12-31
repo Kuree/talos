@@ -11062,7 +11062,7 @@ talos_rt_v1_monitor_control(talos_rt_context *context, uint32_t enabled) {
     // The immediate display (21.2.3) leaves the Postponed sample outstanding.
     ContextMutexLock lock(context);
     if (auto *waiter = talos_rt_monitor_waiter_unlocked(context, monitor))
-      waiter->sampledAt = UINT64_MAX;
+      waiter->evaluatedAt = UINT64_MAX;
     return status;
   }
   TALOS_RT_CATCH_ALL { return TALOS_RT_INVALID_ARGUMENT; }

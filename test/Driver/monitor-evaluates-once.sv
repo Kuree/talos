@@ -33,8 +33,8 @@ endmodule
 // CHECK-NEXT: I 3
 // CHECK-NEXT: S 0
 // CHECK-NEXT: 1: 3 <0> 3
-// CHECK-NEXT: S 4
 // CHECK-NEXT: I 3
+// CHECK-NEXT: S 4
 // CHECK-NEXT: 2: 3 <4> 7
 // CHECK-NEXT: I 6
 // CHECK-NEXT: S 4

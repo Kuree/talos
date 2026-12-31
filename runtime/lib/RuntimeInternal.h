@@ -155,53 +155,16 @@ inline bool talos_rt_decode_scan_raw(const char *input, uint64_t inputSize,
 
 struct SAIFCause;
 
-// One bit per observer (21.2.3). A short list fits in the first word.
-// Allocate any additional words when arming, never during publication.
-struct MonitorArguments {
-  uint64_t first = 0;
-  std::vector<uint64_t> more;
-
-  void reset(uint32_t count) {
-    first = 0;
-    more.assign(count ? (count - 1) / 64 : 0, 0);
-  }
-  void clear() {
-    first = 0;
-    std::fill(more.begin(), more.end(), 0);
-  }
-  void set(uint32_t index) {
-    (index < 64 ? first : more[index / 64 - 1]) |= uint64_t{1} << (index % 64);
-  }
-  bool test(uint32_t index) const {
-    return (index < 64 ? first : more[index / 64 - 1]) &
-           (uint64_t{1} << (index % 64));
-  }
-  bool any() const {
-    return first || std::any_of(more.begin(), more.end(),
-                                [](uint64_t bits) { return bits != 0; });
-  }
-  void merge(const MonitorArguments &other) {
-    first |= other.first;
-    for (size_t i = 0; i != more.size(); ++i)
-      more[i] |= other.more[i];
-  }
-};
-
-// The arguments of a subscribed monitor that depend on something that changed
-// in this time step.
-struct MonitorChanges : MonitorArguments {
-  // Those among them that depend on an object or event that changed. Their
-  // earlier value is not kept.
-  MonitorArguments objects;
-
-  void reset(uint32_t count) {
-    MonitorArguments::reset(count);
-    objects.reset(count);
-  }
-  void clear() {
-    MonitorArguments::clear();
-    objects.clear();
-  }
+// What the arguments of a subscribed monitor read changed since they were
+// evaluated last (MonitorWaits.cpp).
+enum class MonitorChange : uint8_t {
+  // The wait is no monitor's.
+  Unused,
+  None,
+  // Signals only. They can have changed back.
+  Signal,
+  // An object or a named event. Its earlier state is not kept.
+  Object,
 };
 
 struct SignalWaitLatch {
@@ -223,41 +186,20 @@ struct SignalWaitLatch {
   // wait has no condition.
   uint64_t conditionID = UINT64_MAX;
   uint64_t conditionWidth = 0;
-  // Only a subscribed monitor collects changes for the end of the slot.
-  // When all arguments fit in one word, keep the mask for an early exit.
-  uint64_t allArguments = 0;
-  std::unique_ptr<MonitorChanges> dueArguments;
+  MonitorChange monitorChange = MonitorChange::Unused;
 };
 
 struct SignalSubscription;
 
 // A 64-bit word of the design state that the arguments of a monitor read: the
-// bits that they use, and the word as it was when the monitor last evaluated
-// its arguments (MonitorWaits.cpp).
+// bits that they use, the arguments, one bit for each (monitorArgumentBit), and
+// the word as it was when the monitor last evaluated them (MonitorWaits.cpp).
 struct MonitorWord {
   uint64_t word;
   uint64_t mask;
+  uint64_t arguments;
   uint64_t value;
   uint64_t unknown;
-  // The arguments that read it, in MonitorWaiter::reads.
-  uint32_t firstRead;
-  uint32_t endRead;
-};
-
-// The bits that one argument reads of a word.
-struct MonitorRead {
-  uint64_t mask;
-  uint32_t argument;
-};
-
-// Bits of a word of the design state that an argument with an effect reads, and
-// the word as it was at the last evaluation (TALOS_RT_OBSERVER_HAS_EFFECTS).
-struct MonitorInput {
-  uint64_t word;
-  uint64_t mask;
-  uint64_t value;
-  uint64_t unknown;
-  uint32_t argument;
 };
 
 // A $monitor or $fmonitor by logical process. The record stays from one wait of
@@ -266,31 +208,37 @@ struct MonitorWaiter {
   uint64_t logical = 0;
   // The monitor waits. Otherwise it displays, or it ended.
   bool waiting = false;
-  // It subscribes to what its arguments read. Otherwise it reads `words` only.
+  // It subscribes to what its arguments read. Otherwise `words` has all of it.
   bool subscribed = false;
+  // `words` has every signal that the arguments read.
+  bool comparesWords = false;
   // slotWatchEntries has the comparisons of `words`, from `firstEntry` on.
   bool compared = false;
+  // The value of an argument may differ in each time step.
+  bool followsTime = false;
+  // The evaluation of an argument may have an effect.
+  bool hasEffects = true;
+  // It is due only because it follows the time.
+  bool dueByTime = false;
+  // All arguments were evaluated, and one of them differs. The display that
+  // follows takes these values (talos_rt_v1_monitor_sampled).
+  bool sampled = false;
+  // The evaluation looks only for what changes with the time.
+  bool comparesTime = false;
+  // It took the kept selectors of a strength, for argument `evaluated`.
+  bool usesSelectors = false;
+  uint32_t evaluated = 0;
   size_t firstEntry = 0;
-  // The arguments whose value may differ in each time step.
-  MonitorArguments stepArguments;
-  // The arguments to evaluate now.
-  MonitorArguments dueArguments;
-  // A display and its next wait use the same sample as the comparison.
-  // The observer reports the objects it read even if it returns a scalar.
-  uint64_t sampledAt = UINT64_MAX;
-  struct Sample {
-    std::vector<uint64_t> reads;
-    uint64_t word = 0;
-    bool ready = false;
-    bool selector = false;
-  };
-  std::vector<Sample> samples;
+  // The time step that last evaluated the arguments.
+  uint64_t evaluatedAt = UINT64_MAX;
+  // The time step of that evaluation, if it read the state of an event that was
+  // triggered in it. The state ends with the step (15.5.3).
+  uint64_t triggeredAt = UINT64_MAX;
+  // The objects that each argument read.
+  std::vector<std::vector<uint64_t>> reads;
   std::vector<MonitorWord> words;
-  std::vector<MonitorRead> reads;
-  // If it subscribes: the signals that the arguments in `comparedArguments`
-  // read. Such an argument is due only if one of them has another value.
-  std::vector<MonitorInput> inputs;
-  MonitorArguments comparedArguments;
+  // The arguments that `words` does not cover, as in MonitorWord.
+  uint64_t otherArguments = ~uint64_t{0};
   // The observers and dependencies of the wait that these come from.
   std::vector<talos_rt_computed_observer_v1> observers;
   std::vector<talos_rt_computed_dependency_v1> dependencies;
@@ -298,7 +246,7 @@ struct MonitorWaiter {
 
 // talos_rt_slot_watches_v1::pending: why the end of a time slot needs the
 // runtime for a monitor, whatever the comparisons say. Something that a
-// subscribed monitor reads changed, or a monitor is due again.
+// subscribed monitor reads changed, or the state of an event ends.
 inline constexpr uint32_t kMonitorPendingDue = 1;
 // An argument may have another value in each time step.
 inline constexpr uint32_t kMonitorPendingStep = 2;
@@ -4243,9 +4191,8 @@ struct talos_rt_context {
   size_t monitorWaiterHint = 0;
   // The time step whose end last evaluated the monitors.
   uint64_t monitorStep = UINT64_MAX;
-  // The lists of an evaluation of monitors, kept for their storage.
-  std::vector<uint64_t> dueMonitorProcesses;
-  std::vector<uint64_t> dueMonitorTasks;
+  // The monitors to evaluate, kept for the storage.
+  std::vector<uint64_t> dueMonitors;
   // The comparisons of the watched words, for the generated loop: one or two,
   // for the planes of the state, for each word. The addresses point into the
   // image at `slotWatchPlane`.
@@ -5397,6 +5344,8 @@ inline bool
 talos_rt_design_signal_wait_blocked(const ScheduledDesignTask &task) {
   if (task.terminated || !task.started || task.signalTriggered)
     return false;
+  if (task.suspendKind == TALOS_RT_SUSPEND_FOREVER)
+    return true;
   bool signalSuspend = task.suspendKind == TALOS_RT_SUSPEND_CHANGE ||
                        task.suspendKind == TALOS_RT_SUSPEND_EDGE;
   if (signalSuspend && task.waitSize >= sizeof(talos_rt_wait_record_v1) &&

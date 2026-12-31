@@ -956,8 +956,8 @@ TALOS_NATIVE_RUNTIME(MonitorCurrent, talos_rt_v1_monitor_current, SIG(I32, Ptr),
                      None)
 TALOS_NATIVE_RUNTIME(MonitorEnabled, talos_rt_v1_monitor_enabled, SIG(I32, Ptr),
                      None)
-TALOS_NATIVE_RUNTIME(MonitorSample, talos_rt_v1_monitor_sample,
-                     SIG(I32, Ptr, I32, Ptr), None)
+TALOS_NATIVE_RUNTIME(MonitorSampled, talos_rt_v1_monitor_sampled, SIG(I32, Ptr),
+                     None)
 TALOS_NATIVE_RUNTIME(MonitorRegisterLogical,
                      talos_rt_v1_monitor_register_logical, SIG(I32, Ptr, I64),
                      None)

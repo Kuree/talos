@@ -5017,63 +5017,28 @@ FailureOr<Value> UnitLowering::lowerStaticNetRead(Operation *op) {
   return convert(*loaded, *resultType, false, location);
 }
 
-/// The member, element and range selects of a value expression, from the
-/// outermost to the innermost, and what they select from. A member of a virtual
-/// interface is a variable or net of its own and ends the chain.
-static Operation *getSelectChain(Operation *op,
-                                 SmallVectorImpl<Operation *> &chain) {
-  while (isa<semantic::SVMemberAccessExpressionOp,
-             semantic::SVElementSelectExpressionOp,
-             semantic::SVRangeSelectExpressionOp>(op)) {
-    SmallVector<Operation *> children = getChildren(op);
-    if (children.empty())
-      break;
-    auto type = children.front()->getAttrOfType<TypeAttr>("semantic_type");
-    if (!type || isa<semantic::VirtualInterfaceType>(type.getValue()))
-      break;
-    chain.push_back(op);
-    op = children.front();
-  }
-  return op;
-}
-
 LogicalResult
 UnitLowering::captureSelectOperands(Operation *op,
                                     SmallVectorImpl<Operation *> &captured) {
-  SmallVector<Operation *> chain;
-  Operation *base = getSelectChain(op, chain);
-  auto capture = [&](Operation *operand) -> LogicalResult {
-    if (expressionCaptures.contains(operand) ||
-        !operand
-             ->walk([](Operation *nested) {
-               using Unary = semantic::SVUnaryOperator;
-               auto unary = dyn_cast<semantic::SVUnaryExpressionOp>(nested);
-               bool effect =
-                   unary ? llvm::is_contained(
-                               {Unary::Preincrement, Unary::Predecrement,
-                                Unary::Postincrement, Unary::Postdecrement},
-                               unary.getOperatorKind())
-                         : isa<semantic::SVCallExpressionOp,
-                               semantic::SVAssignmentExpressionOp>(nested);
-               return effect ? WalkResult::interrupt() : WalkResult::advance();
-             })
-             .wasInterrupted())
-      return success();
+  for (Operation *operand : getEffectfulSelectors(op)) {
+    if (expressionCaptures.contains(operand))
+      continue;
+    Value cell = keptValues.lookup(operand);
+    // A comparison of the strength alone selects as the last one did
+    // (evaluateMonitorArguments).
+    Block *selected =
+        cell ? branchIfSampled(getSemanticLocation(operand)) : nullptr;
     FailureOr<Value> value = lowerExpression(operand);
     if (failed(value))
       return failure();
+    if (cell) {
+      keepMonitorValue(operand, *value);
+      cf::BranchOp::create(builder, getSemanticLocation(operand), selected);
+      setCurrent(selected);
+      value = lowerMonitorValue(operand);
+    }
     expressionCaptures[operand] = *value;
     captured.push_back(operand);
-    return success();
-  };
-  if (isa<semantic::SVMemberAccessExpressionOp>(base) &&
-      failed(capture(getChildren(base).front())))
-    return failure();
-  for (Operation *select : llvm::reverse(chain)) {
-    SmallVector<Operation *> children = getChildren(select);
-    for (Operation *operand : llvm::drop_begin(children))
-      if (failed(capture(operand)))
-        return failure();
   }
   return success();
 }

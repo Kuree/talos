@@ -10,7 +10,6 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
-#include "talos/Runtime/MonitorWatch.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
@@ -613,7 +612,6 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
     bool readsOnly;
     bool followsTime;
     bool hasEffects;
-    bool monitorIndex;
     SmallVector<std::pair<uint32_t, uint32_t>> captures;
     std::string capturesSymbol;
   };
@@ -659,7 +657,6 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                       sim::has<sim::metadata::ObserverReadsOnly>(function),
                       sim::has<sim::metadata::ObserverFollowsTime>(function),
                       sim::has<sim::metadata::ObserverHasEffects>(function),
-                      sim::has<sim::metadata::ObserverKeepsValue>(function),
                       {},
                       {}};
     // IEEE 1800-2023 4.5, 9.4.3: the waiting process evaluates its event
@@ -888,8 +885,6 @@ materializeEmbeddedSimulationDesign(ModuleOp module,
                              : 0) |
                         (observer.readsOnly ? TALOS_RT_OBSERVER_READS_ONLY
                                             : 0) |
-                        (observer.monitorIndex ? TALOS_RT_OBSERVER_MONITOR_INDEX
-                                               : 0) |
                         (observer.followsTime ? TALOS_RT_OBSERVER_FOLLOWS_TIME
                                               : 0) |
                         (observer.hasEffects ? TALOS_RT_OBSERVER_HAS_EFFECTS

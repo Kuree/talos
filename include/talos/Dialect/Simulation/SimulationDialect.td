@@ -337,8 +337,8 @@ def TalosSimulationDialect : Dialect {
     // step that writes nothing that it reads (IEEE 1800-2023 21.2.3).
     "::mlir::UnitAttr":$observer_follows_time,
     // Evaluating the $monitor argument with this observer has an effect, such as
-    // reading a file, so it is evaluated only for another value of something
-    // that it reads (IEEE 1800-2023 21.2.3).
+    // reading a file, so the arguments are evaluated only for another value of
+    // something that they read (IEEE 1800-2023 21.2.3).
     "::mlir::UnitAttr":$observer_has_effects,
     // A wait statement in a design with deferred reports: its end flushes the
     // ones on the queue of its process (IEEE 1800-2023 16.4.2).
@@ -659,8 +659,8 @@ def TalosSimulationDialect : Dialect {
     // type so every reevaluation has exactly the same conversion as the initial
     // statement execution.
     "::mlir::TypeAttr":$observer_coerced_type,
-    // On a $monitor argument: its observer keeps the value, for the display. On
-    // the simulation.time.now of that observer: the time that it keeps with it.
+    // On a $monitor argument and its observer: the observer keeps the value, for
+    // the display (IEEE 1800-2023 21.2.3).
     "::mlir::UnitAttr":$observer_keeps_value,
     "::mlir::ArrayAttr":$observer_dependencies,
     "::mlir::IntegerAttr":$observer_result,

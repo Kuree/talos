@@ -1800,10 +1800,9 @@ TEST(RuntimeInternals, AMonitorIsDueOnlyWhenAWordThatItReadsDiffers) {
   MonitorWaiter &waiter = context->monitorWaiters.back();
   waiter.logical = 21;
   waiter.waiting = true;
-  waiter.words.push_back({1, 0x1f0, 0x30, 0, 0, 2});
-  waiter.reads = {{0xf0, 0}, {0x100, 1}};
+  waiter.words.push_back({1, 0x1f0, 3, 0x30, 0});
   talos_rt_update_slot_watches_unlocked(context);
-  // The two arguments share a word of each plane.
+  // The two arguments, bits 4 to 7 and bit 8, share a word of each plane.
   EXPECT_EQ(context->slotWatches.pending, 0u);
   EXPECT_EQ(context->slotWatches.count, 2u);
   EXPECT_FALSE(talos_rt_monitor_due_unlocked(context));
@@ -1824,7 +1823,7 @@ TEST(RuntimeInternals, AMonitorIsDueOnlyWhenAWordThatItReadsDiffers) {
   // An argument that follows the time is due once in each time step.
   context->monitorEnabled = true;
   unknown[1] = 0;
-  waiter.stepArguments.set(0);
+  waiter.followsTime = true;
   talos_rt_update_slot_watches_unlocked(context);
   EXPECT_NE(context->slotWatches.pending, 0u);
   EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
@@ -1835,24 +1834,6 @@ TEST(RuntimeInternals, AMonitorIsDueOnlyWhenAWordThatItReadsDiffers) {
   context->monitorWaiters.clear();
   context->execution = nullptr;
   talos_rt_v1_context_destroy(context);
-}
-
-TEST(RuntimeInternals, MonitorArgumentsKeepSeparateBitsAcrossWords) {
-  MonitorArguments changes, steps;
-  changes.reset(130);
-  steps.reset(130);
-  changes.set(64);
-  steps.set(128);
-  changes.merge(steps);
-  EXPECT_TRUE(changes.any());
-  for (unsigned i = 0; i != 130; ++i)
-    EXPECT_EQ(changes.test(i), i == 64 || i == 128);
-  changes.clear();
-  EXPECT_FALSE(changes.any());
-  changes.set(63);
-  EXPECT_TRUE(changes.test(63));
-  EXPECT_FALSE(changes.test(64));
-  EXPECT_FALSE(changes.test(128));
 }
 
 TEST(RuntimeInternals, AMonitorThatWaitsAgainKeepsTheListOfItsWords) {
@@ -1890,7 +1871,7 @@ TEST(RuntimeInternals, AMonitorThatWaitsAgainKeepsTheListOfItsWords) {
   wait.dependency.width = 8;
   auto begin = [&](uint64_t monitor) {
     return talos_rt_begin_monitor_wait_unlocked(context, wait.record,
-                                                &execution, monitor);
+                                                &execution, monitor, {});
   };
   ASSERT_EQ(talos_rt_v1_file_monitor_register_logical(context, 21, 1, 0),
             TALOS_RT_OK);
@@ -3634,6 +3615,18 @@ TEST(RuntimeInternals, ConditionalWakeUpdatesSchedulerSelectionGeneration) {
   EXPECT_EQ(context->conditionalSignalSubscriptions, 0u);
 
   talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, ATaskThatWaitsForeverIsNoPollCandidate) {
+  // IEEE 1800-2023 9.7, 21.2.3: a monitor that $monitoroff holds off, or a
+  // process that suspended itself, waits for no signal. Only a control resumes
+  // it.
+  ScheduledDesignTask task;
+  task.started = true;
+  task.suspendKind = TALOS_RT_SUSPEND_FOREVER;
+  EXPECT_TRUE(talos_rt_design_signal_wait_blocked(task));
+  task.signalTriggered = true;
+  EXPECT_FALSE(talos_rt_design_signal_wait_blocked(task));
 }
 
 TEST(Scheduler, NamedEventWaitersExcludeReadyAndTerminatedThreads) {

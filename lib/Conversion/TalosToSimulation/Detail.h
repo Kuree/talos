@@ -171,9 +171,6 @@ enum class ObserverResult : uint32_t {
   /// A bit that flips when the value changes. The evaluator keeps the bit and
   /// the latest value in two variables that it is given.
   Flips,
-  /// Save the index for a following strength comparison. The index alone
-  /// never causes a display (21.2.1.4, 21.2.3).
-  MonitorIndex,
 };
 
 /// Whether a fixed array is compared without a loop: it is short, or all of its
@@ -186,11 +183,11 @@ inline constexpr ::llvm::StringLiteral displayedValuePath = "$displayed";
 /// The paths that bind the variables of a `Flips` evaluator.
 inline constexpr ::llvm::StringLiteral latestValuePath = "$latest";
 inline constexpr ::llvm::StringLiteral flippedBitPath = "$flipped";
-
-/// A scalar with one plane fits directly in the monitor's sample word.
-inline bool usesMonitorWord(::mlir::Type type) {
-  auto integer = ::mlir::dyn_cast<::mlir::IntegerType>(type);
-  return (integer && integer.getWidth() <= 64) || type.isF32() || type.isF64();
+/// Where the observer of a %v argument of a monitor keeps the value of a
+/// selector whose evaluation has an effect (getEffectfulSelectors).
+inline constexpr ::llvm::StringLiteral keptSelectorPrefix = "$selector.";
+inline std::string getKeptSelectorPath(unsigned ordinal) {
+  return (keptSelectorPrefix + ::llvm::Twine(ordinal)).str();
 }
 
 /// The type of that binding: a container or immutable string is given as it is,
@@ -312,7 +309,6 @@ struct ObserverReads {
   ::mlir::SmallVector<::mlir::Operation *> indices;
 };
 ObserverReads getObserverReads(::mlir::Operation *expression);
-ObserverReads getStrengthReads(::mlir::Operation *expression);
 inline constexpr ::llvm::StringLiteral clockingIndexPrefix = "$clocking_index.";
 inline std::string getClockingIndexPath(unsigned ordinal) {
   return (clockingIndexPrefix + ::llvm::Twine(ordinal)).str();
@@ -373,8 +369,6 @@ parseObserverResult(::mlir::IntegerAttr attribute) {
     return ObserverResult::NetDelay;
   case static_cast<uint32_t>(ObserverResult::Differs):
     return ObserverResult::Differs;
-  case static_cast<uint32_t>(ObserverResult::MonitorIndex):
-    return ObserverResult::MonitorIndex;
   case static_cast<uint32_t>(ObserverResult::Flips):
     return ObserverResult::Flips;
   default:
@@ -551,6 +545,20 @@ std::optional<bool> foldConstantTruth(::mlir::Value value);
 /// Whether an expression denotes stable storage that the scheduler can watch
 /// directly, without a computed observer.
 bool isAddressableExpression(::mlir::Operation *operation);
+/// Whether evaluating `expression` may change something or call what does: it
+/// contains an assignment or a call other than of a time function.
+bool mayHaveEffect(::mlir::Operation *expression);
+/// The member, element and range selects of a value expression, from the
+/// outermost to the innermost, and what they select from. A member of a virtual
+/// interface is a variable or net of its own and ends the chain.
+::mlir::Operation *
+getSelectChain(::mlir::Operation *op,
+               ::mlir::SmallVectorImpl<::mlir::Operation *> &chain);
+/// The operands of these selects whose evaluation may have an effect, in the
+/// order of their evaluation.
+::mlir::SmallVector<::mlir::Operation *>
+getEffectfulSelectors(::mlir::Operation *expression);
+
 bool isIncrementOrDecrement(semantic::SVUnaryOperator kind);
 /// Whether an expression is a const cast, whose sampled value is the current
 /// value of its operand (IEEE 1800-2023 16.5.1).

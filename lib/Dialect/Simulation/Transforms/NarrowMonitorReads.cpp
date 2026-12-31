@@ -9,7 +9,6 @@
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Interfaces/ViewLikeInterface.h"
 
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
 #include <optional>
@@ -59,48 +58,6 @@ bool readsOnlyArguments(sim::SimFuncOp observer) {
   });
   return !walk.wasInterrupted();
 }
-
-/// The variables and nets that `function`, or a function that it calls, names
-/// itself instead of getting them as an argument.
-class NamedState {
-public:
-  NamedState(sim::SimFuncOp function, const SymbolTable &symbols) {
-    SmallVector<sim::SimFuncOp> work{function};
-    llvm::SmallPtrSet<Operation *, 8> visited{function};
-    while (!work.empty() && !unknown) {
-      sim::SimFuncOp current = work.pop_back_val();
-      unknown |= current.isExternal();
-      current.walk([&](Operation *operation) {
-        if (auto storage = dyn_cast<sim::SimContextStorageOp>(operation)) {
-          variables.insert(storage.getId());
-        } else if (auto net = dyn_cast<sim::SimContextNetOp>(operation)) {
-          nets.insert(net.getId());
-        } else if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
-          auto callee = symbols.lookup<sim::SimFuncOp>(call.getCallee());
-          unknown |= !callee;
-          if (callee && visited.insert(callee).second)
-            work.push_back(callee);
-        } else if (operation != current && isa<CallOpInterface>(operation)) {
-          unknown = true;
-        }
-      });
-    }
-  }
-
-  /// Whether it may name what `argument` of `observer` refers to.
-  bool mayName(sim::SimFuncOp observer, unsigned argument) const {
-    std::optional<uint64_t> id = sim::getCapturedDescriptor(observer, argument);
-    if (unknown || !id)
-      return true;
-    return isa<sim::NetType>(observer.getArgument(argument).getType())
-               ? nets.contains(*id)
-               : variables.contains(*id);
-  }
-
-private:
-  llvm::DenseSet<uint64_t> variables, nets;
-  bool unknown = false;
-};
 
 /// The part of `dependency` that `observer` uses of its argument `argument`,
 /// as a view that `builder` makes, or `dependency` itself.
@@ -156,10 +113,6 @@ class TalosSimNarrowMonitorReadsPass final
     : public impl::TalosSimNarrowMonitorReadsPassBase<
           TalosSimNarrowMonitorReadsPass> {
 public:
-  using Base = impl::TalosSimNarrowMonitorReadsPassBase<
-      TalosSimNarrowMonitorReadsPass>;
-  using Base::Base;
-
   void runOnOperation() override {
     sim::SimDesignOp design = getOperation();
     SmallVector<sim::SimObserverBindOp> bindings;
@@ -174,7 +127,6 @@ public:
     // might read. When no subroutine reports any such read, these empty
     // groups would only force the monitor to subscribe to static signals.
     bool reportsReads =
-        effectsOnly ||
         design
             .walk([](Operation *op) {
               return isa<sim::SimObserverManagedReadOp, sim::SimDPICallOp>(op)
@@ -188,6 +140,13 @@ public:
           function.walk(
               [](sim::SimObserverReadsBeginOp begin) { begin.erase(); });
     SymbolTable symbols(design);
+    // The monitors that have an argument with an effect.
+    llvm::SmallPtrSet<Operation *, 4> effects;
+    for (sim::SimObserverBindOp binding : bindings) {
+      auto observer = symbols.lookup<sim::SimFuncOp>(binding.getEvaluator());
+      if (!observer || sim::has<sim::metadata::ObserverHasEffects>(observer))
+        effects.insert(binding->getParentOfType<sim::SimFuncOp>());
+    }
     for (sim::SimObserverBindOp binding : bindings) {
       if (!reportsReads)
         for (unsigned i = binding.getValues().size();
@@ -197,12 +156,9 @@ public:
             binding->eraseOperand(i - 1);
       auto observer = symbols.lookup<sim::SimFuncOp>(binding.getEvaluator());
       if (!observer ||
-          effectsOnly != sim::has<sim::metadata::ObserverHasEffects>(observer) ||
-          (!effectsOnly && !readsOnlyArguments(observer)))
+          effects.contains(binding->getParentOfType<sim::SimFuncOp>()) ||
+          !readsOnlyArguments(observer))
         continue;
-      std::optional<NamedState> named;
-      if (effectsOnly)
-        named.emplace(observer, symbols);
       const analysis::DemandedBitAnalysis demands(observer);
       OpBuilder builder(binding);
       const unsigned captures = binding.getCaptures().size();
@@ -219,7 +175,7 @@ public:
             capture = other;
             ++count;
           }
-        if (count != 1 || (named && named->mayName(observer, *capture + 1)))
+        if (count != 1)
           continue;
         Value part = narrow(builder, dependency,
                             observer.getArgument(*capture + 1), demands);

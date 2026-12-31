@@ -5,7 +5,6 @@
 #include "RuntimeInternal.h"
 #include "SlotConvergence.h"
 #include "VPIGateDelays.h"
-#include "talos/Runtime/MonitorWatch.h"
 #include "talos/Runtime/StableHash.h"
 
 #include <atomic>
@@ -101,8 +100,7 @@ bool validObserverInventory(const talos_rt_execution_descriptor_v1 &execution) {
         (observer.flags &
          ~(TALOS_RT_OBSERVER_FOUR_STATE | TALOS_RT_OBSERVER_REAL32 |
            TALOS_RT_OBSERVER_REAL64 | TALOS_RT_OBSERVER_FOLLOWS_TIME |
-           TALOS_RT_OBSERVER_CONTROLS_PROCESSES |
-           TALOS_RT_OBSERVER_MONITOR_INDEX | TALOS_RT_OBSERVER_READS_ONLY |
+           TALOS_RT_OBSERVER_CONTROLS_PROCESSES | TALOS_RT_OBSERVER_READS_ONLY |
            TALOS_RT_OBSERVER_HAS_EFFECTS)) != 0 ||
         ((observer.flags & TALOS_RT_OBSERVER_REAL32) != 0 &&
          (observer.result_width != 32 ||

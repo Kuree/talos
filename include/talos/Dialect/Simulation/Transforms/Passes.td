@@ -532,13 +532,10 @@ def TalosSimNarrowMonitorReadsPass
     An argument that calls, or reads through anything but its captures, keeps
     its dependencies.
 
-    How often an argument with an effect is evaluated can be seen, so its
-    dependencies must not depend on the optimizations. `effects-only` handles
-    these arguments alone, before any optimization: a variable that no function
-    called by the argument names is watched where the argument itself reads it.
+    How often an argument with an effect is evaluated can be seen. A monitor with
+    such an argument keeps its dependencies, so that the optimizations do not
+    change that.
   }];
-  let options = [Option<"effectsOnly", "effects-only", "bool", "false",
-                        "Handle only the arguments that have an effect">];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
@@ -555,10 +552,13 @@ def TalosSimFindTimeDependentArgumentsPass
     its value.
 
     An observer whose evaluation has an effect, such as a function that reads a
-    file, is marked `simulation.observer_has_effects`. The monitor evaluates it
-    for a comparison only when something that it reads ends the time step with
-    another value.
+    file, is marked `simulation.observer_has_effects`. The arguments are then
+    evaluated for a comparison only when something that they read ends the time
+    step with another value, and the display uses the values of that evaluation.
+    A monitor without such an argument evaluates its arguments again for the
+    display, so its observers keep no values.
   }];
+  let dependentDialects = ["mlir::arith::ArithDialect"];
 }
 
 def TalosSimFindReadOnlyConditionsPass

@@ -120,11 +120,6 @@ private:
   struct LoweredOutputList {
     ::mlir::SmallVector<::mlir::Value> items;
     ::mlir::SmallVector<int32_t> flags;
-    /// The value produced directly from each semantic output operand. String
-    /// literals and omitted operands have no entry value.
-    ::mlir::SmallVector<::mlir::Value> sourceValues;
-    /// Monitor arguments and selectors that reported managed reads.
-    ::llvm::SmallPtrSet<::mlir::Operation *, 4> managedArguments;
   };
 
   struct MonitorObservation {
@@ -1404,15 +1399,29 @@ private:
   /// Whether the observer of `expression` tells that its value differs from a
   /// given one, instead of its value.
   static bool observesDifference(::mlir::Operation *expression);
-  /// Storage for arguments that need more than the sample word (21.2.3).
+  /// Evaluates the arguments of a monitor that have an observer, each once, for
+  /// the display and for the comparison with later values (IEEE 1800-2023
+  /// 21.2.3). `managed` gets those that reported managed reads.
+  ::mlir::LogicalResult evaluateMonitorArguments(
+      ::mlir::ArrayRef<::mlir::Operation *> arguments,
+      ::llvm::SmallPtrSetImpl<::mlir::Operation *> &managed);
+  /// Allocates the variable in which a monitor keeps the value of `expression`,
+  /// of type `type`, for the display.
+  ::mlir::LogicalResult allocateMonitorValue(::mlir::Operation *expression,
+                                             ::mlir::Type type);
+  void keepMonitorValue(::mlir::Operation *expression, ::mlir::Value value);
+  ::mlir::Value lowerMonitorValue(::mlir::Operation *expression);
+  /// Goes on where the kept values are not those of the last evaluation.
+  /// Returns the block for the other case, which the caller makes current
+  /// later.
+  ::mlir::Block *branchIfSampled(::mlir::Location location);
+  /// Adds the variables that the observer of `argument` captures.
+  void addKeptValues(::mlir::Operation *argument,
+                     ::llvm::StringMap<::mlir::Value> &captures);
+  /// These variables, by argument, or by selector for the strength of a select.
   ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> keptValues;
-  /// Reads the value that the observer of `expression` kept in this time step,
-  /// or evaluates the argument if the observer did not run in it: another
-  /// argument changed, or $monitoron displays.
-  ::mlir::FailureOr<::mlir::Value> lowerKeptValue(::mlir::Operation *expression,
-                                                  unsigned index);
-  void addKeptValue(::mlir::Operation *expression,
-                    ::llvm::StringMap<::mlir::Value> &overrides);
+  /// The values of the arguments of a monitor that keeps none.
+  ::llvm::DenseMap<::mlir::Operation *, ::mlir::Value> monitorValues;
   /// Whether the observer of `expression`, a $monitor argument, compares the
   /// text that %v prints for it.
   bool showsStrength(::mlir::Operation *expression);

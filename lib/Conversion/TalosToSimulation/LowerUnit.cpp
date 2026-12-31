@@ -3812,7 +3812,6 @@ FailureOr<Value> UnitLowering::bindObserver(
   if (*parsedResult == ObserverResult::Truth ||
       *parsedResult == ObserverResult::Event ||
       *parsedResult == ObserverResult::Differs ||
-      *parsedResult == ObserverResult::MonitorIndex ||
       *parsedResult == ObserverResult::Flips) {
     resultType = builder.getI1Type();
   } else if (auto coerced =
@@ -3844,78 +3843,134 @@ FailureOr<Value> UnitLowering::bindObserver(
   return binding.getResult();
 }
 
-void UnitLowering::addKeptValue(Operation *expression,
-                                llvm::StringMap<Value> &overrides) {
-  if (Value cell = keptValues.lookup(expression))
-    overrides[latestValuePath] = cell;
-  if (showsStrength(expression))
-    for (auto [ordinal, index] :
-         llvm::enumerate(getObserverReads(expression).indices))
-      overrides[getClockingIndexPath(ordinal)] = keptValues.lookup(index);
-}
-
 bool UnitLowering::observesDifference(Operation *expression) {
   auto kind = sim::get<sim::metadata::ObserverResult>(expression);
   std::optional<ObserverResult> result = parseObserverResult(kind);
   return result == ObserverResult::Differs || result == ObserverResult::Flips;
 }
 
-FailureOr<Value> UnitLowering::lowerKeptValue(Operation *expression,
-                                              unsigned index) {
-  Location location = getSemanticLocation(expression);
-  FailureOr<Type> type = getNormalizedSemanticType(expression);
-  if (showsStrength(expression))
-    type = sim::StringType::get(function.getContext());
-  if (failed(type))
-    return failure();
-  // A comparison stops on the first difference. Read its samples, then
-  // evaluate only the remaining arguments. At installation and $monitoron
-  // there are no samples (IEEE 1800-2023 21.2.3).
-  auto sample = sim::SimMonitorSampleOp::create(
-      builder, location, builder.getI1Type(), builder.getI64Type(), index);
-  Block *take = addBlock(), *evaluate = addBlock(), *result = addBlock();
-  result->addArgument(*type, location);
-  cf::CondBranchOp::create(builder, location, sample.getReady(), take,
-                           evaluate);
-  setCurrent(take);
-  Value latest = sample.getWord();
-  const bool selector =
-      parseObserverResult(sim::get<sim::metadata::ObserverResult>(
-          expression)) == ObserverResult::MonitorIndex;
-  if (selector || !usesMonitorWord(*type)) {
-    // The cell outlives every wait of the monitor. Its type keeps managed
-    // values reachable until the display has used them.
-    OpBuilder entry = OpBuilder::atBlockBegin(&function.getBody().front());
-    Value initial = createDefaultValue(entry, location, *type);
-    if (!initial)
-      return emitError(location) << "$monitor doesn't support an argument of this type",
-             failure();
-    Value cell = sim::SimRefAllocOp::create(
-        entry, location, sim::RefType::get(builder.getContext(), *type),
-        initial);
-    keptValues[expression] = cell;
-    latest = sim::SimRefLoadOp::create(builder, location, *type, cell);
-  } else {
-    unsigned width = type->getIntOrFloatBitWidth();
-    if (width < 64)
-      latest = arith::TruncIOp::create(builder, location,
-                                       builder.getIntegerType(width), latest);
-    if (isa<FloatType>(*type))
-      latest = arith::BitcastOp::create(builder, location, *type, latest);
+LogicalResult UnitLowering::evaluateMonitorArguments(
+    ArrayRef<Operation *> arguments,
+    llvm::SmallPtrSetImpl<Operation *> &managed) {
+  auto observed = llvm::make_filter_range(arguments, [](Operation *argument) {
+    return sim::has<sim::metadata::Observer>(argument);
+  });
+  if (observed.empty())
+    return success();
+  Location location = getSemanticLocation(*observed.begin());
+  Block *display = nullptr;
+  if (sim::has<sim::metadata::ObserverKeepsValue>(*observed.begin())) {
+    for (Operation *argument : observed) {
+      FailureOr<Type> type = getNormalizedSemanticType(argument);
+      if (showsStrength(argument)) {
+        type = sim::StringType::get(function.getContext());
+        // The strength can change alone (21.2.1.4), and nothing announces that.
+        // The end of each step looks for it without evaluating the selectors.
+        for (Operation *selector : getEffectfulSelectors(argument)) {
+          FailureOr<Type> selectorType = getNormalizedSemanticType(selector);
+          if (failed(selectorType) ||
+              failed(allocateMonitorValue(selector, *selectorType)))
+            return failure();
+        }
+      }
+      if (failed(type) || failed(allocateMonitorValue(argument, *type)))
+        return failure();
+    }
+    // The first display and that of $monitoron evaluate the arguments here. Any
+    // other one follows a comparison, which did.
+    display = branchIfSampled(location);
   }
-  cf::BranchOp::create(builder, location, result, ValueRange{latest});
+  for (Operation *argument : observed) {
+    // Start a separate group of managed reads for each argument that needs one.
+    Location argumentLocation = getSemanticLocation(argument);
+    auto begin = sim::SimObserverReadsBeginOp::create(builder, argumentLocation,
+                                                      function.getArgument(0));
+    llvm::SetVector<Value> reads;
+    FailureOr<Value> value;
+    {
+      llvm::SaveAndRestore recording(observedDependencies, &reads);
+      value = showsStrength(argument) ? lowerStrengthText(argument)
+                                      : lowerExpression(argument);
+    }
+    if (failed(value))
+      return failure();
+    bool reports = callsReportingSubroutine(argument);
+    for (Value read : reads)
+      if (read.getDefiningOp<sim::SimManagedWatchOp>()) {
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointAfterValue(read);
+        sim::SimObserverManagedReadOp::create(builder, read.getLoc(),
+                                              function.getArgument(0), read);
+        reports = true;
+      }
+    if (reports)
+      managed.insert(argument);
+    else
+      begin.erase();
+    if (display)
+      keepMonitorValue(argument, *value);
+    else
+      monitorValues[argument] = *value;
+  }
+  if (display) {
+    cf::BranchOp::create(builder, location, display);
+    setCurrent(display);
+  }
+  for (Operation *argument : observed)
+    expressionCaptures[argument] = lowerMonitorValue(argument);
+  return success();
+}
+
+LogicalResult UnitLowering::allocateMonitorValue(Operation *expression,
+                                                 Type type) {
+  // The variable outlives every wait of the monitor. Its type keeps managed
+  // values reachable until the display has used them.
+  Location location = getSemanticLocation(expression);
+  OpBuilder entry = OpBuilder::atBlockBegin(&function.getBody().front());
+  Value initial = createDefaultValue(entry, location, type);
+  if (!initial)
+    return emitError(location)
+               << "$monitor doesn't support an argument of this type",
+           failure();
+  keptValues[expression] = sim::SimRefAllocOp::create(
+      entry, location, sim::RefType::get(entry.getContext(), type), initial);
+  return success();
+}
+
+void UnitLowering::keepMonitorValue(Operation *expression, Value value) {
+  Location location = getSemanticLocation(expression);
+  Value copy = cloneSequentialValue(value, location);
+  sim::SimRefStoreOp::create(builder, location, copy,
+                             keptValues.lookup(expression));
+}
+
+Block *UnitLowering::branchIfSampled(Location location) {
+  Value sampled =
+      sim::SimMonitorSampledOp::create(builder, location, builder.getI1Type());
+  Block *evaluate = addBlock(), *other = addBlock();
+  cf::CondBranchOp::create(builder, location, sampled, other, evaluate);
   setCurrent(evaluate);
-  FailureOr<Value> evaluated = showsStrength(expression)
-                                   ? lowerStrengthText(expression)
-                                   : lowerExpression(expression);
-  if (failed(evaluated))
-    return failure();
-  if (selector)
-    sim::SimRefStoreOp::create(builder, location, *evaluated,
-                               keptValues.lookup(expression));
-  cf::BranchOp::create(builder, location, result, ValueRange{*evaluated});
-  setCurrent(result);
-  return Value(result->getArgument(0));
+  return other;
+}
+
+void UnitLowering::addKeptValues(Operation *argument,
+                                 llvm::StringMap<Value> &captures) {
+  Value cell = keptValues.lookup(argument);
+  if (!cell)
+    return;
+  captures[latestValuePath] = cell;
+  if (showsStrength(argument))
+    for (auto [ordinal, selector] :
+         llvm::enumerate(getEffectfulSelectors(argument)))
+      captures[getKeptSelectorPath(ordinal)] = keptValues.lookup(selector);
+}
+
+Value UnitLowering::lowerMonitorValue(Operation *argument) {
+  if (Value cell = keptValues.lookup(argument))
+    return sim::SimRefLoadOp::create(
+        builder, getSemanticLocation(argument),
+        cast<sim::RefType>(cell.getType()).getElementType(), cell);
+  return monitorValues.lookup(argument);
 }
 
 bool UnitLowering::showsStrength(Operation *expression) {
@@ -3971,7 +4026,7 @@ UnitLowering::bindDifferenceObserver(Operation *expression, Value current,
   } else {
     compared[displayedValuePath] = cloneSequentialValue(current, location);
   }
-  addKeptValue(expression, compared);
+  addKeptValues(expression, compared);
   return bindObserver(expression, dynamicDependencies,
                       /*includeStaticDependencies=*/true, &compared);
 }
@@ -9118,6 +9173,11 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       }
       expressionCaptures[index] = value;
     }
+    if (sim::has<sim::metadata::ObserverKeepsValue>(roots.front()) &&
+        showsStrength(roots.front()))
+      for (auto [ordinal, selector] :
+           llvm::enumerate(getEffectfulSelectors(roots.front())))
+        keptValues[selector] = values.lookup(getKeptSelectorPath(ordinal));
     // IEEE 1800-2023 9.4.2: an event expression or wait condition depends on
     // the managed values it reads now. Record them as the waiting process
     // does, and report each one the evaluation reads, so the wait watches the
@@ -9145,8 +9205,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
           builder, read.getLoc(), function.getBody().front().getArgument(0),
           read);
     }
-    if (sim::has<sim::metadata::ObserverKeepsValue>(roots.front()) &&
-        !usesMonitorWord((*result).getType())) {
+    if (sim::has<sim::metadata::ObserverKeepsValue>(roots.front())) {
       Value latest = values.lookup(latestValuePath);
       if (!latest) {
         function.emitError("observer has no variable to keep its value in");
@@ -9168,12 +9227,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
                            << resultKind.getValue().getZExtValue();
       return failure();
     }
-    if (*parsedResult == ObserverResult::MonitorIndex) {
-      sim::SimRefStoreOp::create(builder, function.getLoc(), *result,
-                                 values.lookup(latestValuePath));
-      result = arith::ConstantIntOp::create(builder, function.getLoc(), 0, 1)
-                   .getResult();
-    } else if (*parsedResult == ObserverResult::Event) {
+    if (*parsedResult == ObserverResult::Event) {
       if (!isa<sim::EventType>((*result).getType())) {
         function.emitError("named-event observer did not produce an event");
         return failure();

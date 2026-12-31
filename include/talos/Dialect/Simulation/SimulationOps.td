@@ -5607,19 +5607,22 @@ def SimMonitorEnabledOp : SimOp<"monitor.enabled", [
   let assemblyFormat = "prop-dict attr-dict";
 }
 
-def SimMonitorSampleOp : SimOp<"monitor.sample", [
+def SimMonitorSampledOp : SimOp<"monitor.sampled", [
     MemoryEffects<[MemRead<SimSchedulerResource>]>
   ]> {
-  let summary = "read the low value word compared for a monitor argument";
+  let summary = "test whether the arguments of this monitor were evaluated";
   let description = [{
-    The index selects a primary of this monitor's observer wait. If the
-    Postponed comparison evaluated that argument in this time step, return
-    true and the low word of its value plane. Otherwise return false and zero.
-    The monitor then evaluates the argument itself (IEEE 1800-2023 21.2.3).
+    True if the end of this time step evaluated the arguments of the executing
+    monitor and found one that differs. The observers have kept the values
+    then, and the display takes these. Otherwise the monitor evaluates its
+    arguments itself (IEEE 1800-2023 21.2.3).
+
+    In the observer of a `%v` argument: true if the evaluation compares only the
+    strength, which can change alone (21.2.1.4), and so uses the selectors of the
+    last evaluation.
   }];
-  let arguments = (ins I32Attr:$index);
-  let results = (outs I1:$ready, I64:$word);
-  let assemblyFormat = "$index attr-dict";
+  let results = (outs I1:$sampled);
+  let assemblyFormat = "prop-dict attr-dict";
 }
 
 def SimDisableChildrenOp : SimOp<"children.disable", [

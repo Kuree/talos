@@ -67,6 +67,8 @@ public:
   /// Whether the source calls a method named suspend, so that a process may be
   /// suspended (IEEE 1800-2023 9.7) while it waits.
   bool suspendsProcesses = false;
+  /// Whether the source calls $monitoroff (21.2.3).
+  bool turnsMonitorOff = false;
   struct Callable {
     mlir::FunctionType type;
     bool voidFunction;

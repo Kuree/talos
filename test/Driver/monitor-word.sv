@@ -2,9 +2,9 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// The first argument can trigger a display before the comparison reaches
-// the call. Otherwise the monitor takes the call's result from its second
-// sample word, even when the call returns zero (IEEE 1800-2023 21.2.3).
+// IEEE 1800-2023 21.2.3: the comparison evaluates the whole list once, and the
+// display takes these values, whichever argument differs and also if the call
+// returns zero.
 module top;
   bit a;
   int n;
@@ -21,7 +21,7 @@ module top;
   end
 endmodule
 
-// IR: simulation.monitor.sample 1
+// IR: simulation.monitor.sampled
 // CHECK: read 0
 // CHECK-NEXT: 0 0
 // CHECK-NEXT: read -1

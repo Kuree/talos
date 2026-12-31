@@ -224,7 +224,9 @@ static SmallVector<Type> filterTypes(TypeRange types,
   return filtered;
 }
 
-static void updateBindings(sim::SimFuncOp function,
+} // namespace
+
+void eraseArgumentBindings(sim::SimFuncOp function,
                            const llvm::BitVector &erase) {
   auto bindings = sim::get<sim::metadata::Bindings>(function);
   if (!bindings)
@@ -262,6 +264,8 @@ static void updateBindings(sim::SimFuncOp function,
   sim::set<sim::metadata::Bindings>(
       function, ArrayAttr::get(function.getContext(), updated));
 }
+
+namespace {
 
 /// Return whether an operation is allowed inside a discardable zero-time
 /// function. Calls are handled by the interprocedural purity fixed point.
@@ -1046,7 +1050,7 @@ void BoundaryEliminator::mutate() {
       dpi::set<dpi::ElidedInputs>(
           info.function,
           DenseI64ArrayAttr::get(design.getContext(), elidedDPIInputs));
-    updateBindings(info.function, info.eraseArguments);
+    eraseArgumentBindings(info.function, info.eraseArguments);
     if (failed(info.function.eraseArguments(info.eraseArguments)) ||
         failed(info.function.eraseResults(info.eraseResults)))
       llvm_unreachable("function boundary erasure was preflighted");

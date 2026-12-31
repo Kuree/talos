@@ -823,7 +823,6 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
                                    std::optional<unsigned> designatedFormat,
                                    ArrayRef<char> initialConversions) {
   LoweredOutputList output;
-  output.sourceValues.resize(operations.size());
   Type stringType = sim::StringType::get(function.getContext());
   // Track which source operand a statically known format conversion consumes.
   // This lets ordinary/default aggregate output keep its old single pattern
@@ -833,7 +832,6 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
   // Marks an argument whose text a deferred report has already.
   constexpr char formatted = '-';
   unsigned pendingConversion = 0;
-  unsigned monitorIndex = 0;
   bool dynamicFormatOwnsRemainder = false;
   // Whether the format is a constant that is no literal: the frontend checks
   // the types of the arguments only against a literal.
@@ -932,66 +930,24 @@ UnitLowering::lowerOutputListItems(ArrayRef<Operation *> operations,
       continue;
     }
 
-    // Start a separate group of managed reads for each monitor argument
-    // that needs one. A write to one object must not evaluate the arguments
-    // that read other objects (21.2.3).
-    const bool monitor =
-        initialConversions.empty() &&
-        sim::has<sim::metadata::Observer>(child) &&
-        sim::has<sim::metadata::MonitorCallback>(child->getParentOp());
-    bool captured = expressionCaptures.contains(child);
     SmallVector<Operation *> capturedOperands;
     llvm::scope_exit releaseOperands([&] {
       for (Operation *operand : capturedOperands)
         expressionCaptures.erase(operand);
     });
-    auto evaluate = [&](Operation *operand, bool keep) -> FailureOr<Value> {
-      sim::SimObserverReadsBeginOp begin;
-      llvm::SetVector<Value> reads;
-      llvm::SaveAndRestore recording(observedDependencies,
-                                     monitor ? &reads : observedDependencies);
-      if (monitor)
-        begin = sim::SimObserverReadsBeginOp::create(
-            builder, getSemanticLocation(operand), function.getArgument(0));
-      // %v uses the selection twice, for the value and for the net.
-      if (!captured &&
-          (consumingSpecifier == 'v' || consumingSpecifier == '?') &&
-          failed(captureSelectOperands(operand, capturedOperands)))
-        return failure();
-      FailureOr<Value> value = keep ? lowerKeptValue(operand, monitorIndex)
-                                    : lowerExpression(operand);
-      if (!monitor || failed(value))
-        return value;
-      ++monitorIndex;
-      bool managed = callsReportingSubroutine(operand);
-      for (Value read : reads)
-        if (read.getDefiningOp<sim::SimManagedWatchOp>()) {
-          OpBuilder::InsertionGuard guard(builder);
-          builder.setInsertionPointAfterValue(read);
-          sim::SimObserverManagedReadOp::create(builder, read.getLoc(),
-                                                function.getArgument(0), read);
-          managed = true;
-        }
-      if (managed)
-        output.managedArguments.insert(operand);
-      else
-        begin.erase();
-      return value;
-    };
-    if (monitor && showsStrength(child))
-      for (Operation *selector : getObserverReads(child).indices) {
-        auto selected = evaluate(selector, true);
-        if (failed(selected))
-          return failure();
-        expressionCaptures[selector] = *selected;
-        capturedOperands.push_back(selector);
-      }
-    auto value =
-        evaluate(child, monitor && !captured &&
-                            sim::has<sim::metadata::ObserverKeepsValue>(child));
+    // The value of a monitor argument is known already, but %v can select its
+    // net again unless that has an effect.
+    const bool captured =
+        expressionCaptures.contains(child) &&
+        !(sim::has<sim::metadata::Observer>(child) && !mayHaveEffect(child));
+    // %v uses the selection twice, for the value and for the net.
+    if (!expressionCaptures.contains(child) &&
+        (consumingSpecifier == 'v' || consumingSpecifier == '?') &&
+        failed(captureSelectOperands(child, capturedOperands)))
+      return failure();
+    FailureOr<Value> value = lowerExpression(child);
     if (failed(value))
       return failure();
-    output.sourceValues[index] = *value;
     if (isFormat) {
       Value format = *value;
       if (!isa<sim::StringType>(format.getType())) {
@@ -1927,42 +1883,23 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
     // properties that its arguments, or functions they call, read. Which
     // objects those are is known when it evaluates them.
     const bool monitor = sim::has<sim::metadata::MonitorCallback>(op);
-    FailureOr<LoweredOutputList> output =
-        lowerOutputListItems(ArrayRef(children).drop_front(firstItem), true);
+    ArrayRef<Operation *> arguments = ArrayRef(children).drop_front(firstItem);
+    llvm::SmallPtrSet<Operation *, 4> managedArguments;
+    if (monitor &&
+        failed(evaluateMonitorArguments(arguments, managedArguments)))
+      return failure();
+    FailureOr<LoweredOutputList> output = lowerOutputListItems(arguments, true);
     if (failed(output))
       return failure();
     if (monitor) {
-      ArrayRef<Operation *> monitored =
-          ArrayRef(children).drop_front(firstItem);
-      for (auto [index, child] : llvm::enumerate(monitored)) {
+      for (Operation *child : arguments) {
         if (!sim::has<sim::metadata::Observer>(child))
           continue;
-        Value initial = output->sourceValues[index];
-        if (!initial) {
-          emitError(getSemanticLocation(child))
-              << "$monitor doesn't support this argument";
-          return failure();
-        }
-        auto dependencies = [&](Operation *operand) {
-          SmallVector<Value> managed;
-          if (output->managedArguments.contains(operand))
-            managed.push_back(
-                sim::SimManagedWatchNullOp::create(builder, location));
-          return managed;
-        };
-        if (showsStrength(child))
-          for (Operation *selector : getObserverReads(child).indices) {
-            llvm::StringMap<Value> kept;
-            addKeptValue(selector, kept);
-            auto observer =
-                bindObserver(selector, dependencies(selector),
-                             /*includeStaticDependencies=*/true, &kept);
-            if (failed(observer))
-              return failure();
-            Value same = arith::ConstantIntOp::create(builder, location, 0, 1);
-            monitorObservations.push_back({*observer, same});
-          }
-        auto managedDependencies = dependencies(child);
+        Value initial = lowerMonitorValue(child);
+        SmallVector<Value> managedDependencies;
+        if (managedArguments.contains(child))
+          managedDependencies.push_back(
+              sim::SimManagedWatchNullOp::create(builder, location));
         // A value that is no scalar is compared with a copy of the
         // displayed one.
         if (observesDifference(child)) {
@@ -1977,7 +1914,7 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
           continue;
         }
         llvm::StringMap<Value> kept;
-        addKeptValue(child, kept);
+        addKeptValues(child, kept);
         FailureOr<Value> observer =
             bindObserver(child, managedDependencies,
                          /*includeStaticDependencies=*/true, &kept);
@@ -1996,7 +1933,8 @@ UnitLowering::lowerDisplaySystemCall(semantic::SVCallExpressionOp op) {
           // Nothing writes a variable in the Postponed region (4.4.2.9). A
           // second read keeps a wide value out of the code that formats each
           // member.
-          if (bits && !keepsMonitorValue(child)) {
+          if (bits && !keptValues.contains(child)) {
+            expressionCaptures.erase(child);
             FailureOr<Value> read = lowerExpression(child);
             if (failed(read))
               return failure();

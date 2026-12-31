@@ -209,7 +209,7 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
 bool evaluateObserver(talos_rt_context *context, uint64_t taskID,
                       uint32_t observerIndex, std::vector<uint64_t> &value,
                       std::vector<uint64_t> &unknown, bool *outKilled = nullptr,
-                      MonitorWaiter::Sample *sample = nullptr) {
+                      std::vector<uint64_t> *managedReads = nullptr) {
   ScheduledDesignTask *task = findDesignTask(context, taskID);
   talos_rt_computed_wait_record_v1 *wait =
       task ? currentComputedWait(*task) : nullptr;
@@ -238,16 +238,16 @@ bool evaluateObserver(talos_rt_context *context, uint64_t taskID,
       static_cast<uint32_t>((uint64_t{descriptor->result_width} + 63) / 64);
   value.assign(limbs, 0);
   unknown.assign(limbs, 0);
-  // A monitor keeps the reads with the value it will display. Even
-  // an empty list matters when it stopped reading an object.
+  // A caller that asks for the reads may have stopped reading an object, so an
+  // empty list matters.
   std::vector<uint64_t> localReads;
-  auto &reads = sample ? sample->reads : localReads;
+  auto &reads = managedReads ? *managedReads : localReads;
   if (!evaluateBoundObserver(context, taskID, binding.code_unit_id,
                              captures + binding.capture_begin,
                              binding.capture_count, value.data(),
                              unknown.data(), limbs, outKilled, &reads))
     return false;
-  if (reads.empty() && !sample && !hasArgumentRefCaptures(*descriptor))
+  if (reads.empty() && !managedReads && !hasArgumentRefCaptures(*descriptor))
     return true;
   // The evaluation may have ended the waiter or moved it out of this wait.
   ScheduledDesignTask *waiter = findDesignTask(context, taskID);
@@ -257,7 +257,7 @@ bool evaluateObserver(talos_rt_context *context, uint64_t taskID,
                               captures + binding.capture_begin,
                               binding.capture_count, reads))
     return false;
-  if (reads.empty() && !sample)
+  if (reads.empty() && !managedReads)
     return true;
   return rearmManagedObserverDependencies(context, *wait, observerIndex, reads,
                                           waiter->computedExtraReads, nullptr);
@@ -552,11 +552,10 @@ talos_rt_status talos_rt_retest_design_computed_wait_unlocked(
   return context->schedulerStatus;
 }
 
-static bool evaluateDesignComputedWaiters(talos_rt_context *context,
-                                          uint32_t dependencyKind,
-                                          uint64_t publishedHandle,
-                                          uint64_t publishedWidth,
-                                          const std::vector<uint64_t> *due) {
+bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
+                                                 uint32_t dependencyKind,
+                                                 uint64_t publishedHandle,
+                                                 uint64_t publishedWidth) {
   if (!context || context->schedulerStatus != TALOS_RT_OK)
     return context != nullptr;
   if (!context->execution)
@@ -567,33 +566,26 @@ static bool evaluateDesignComputedWaiters(talos_rt_context *context,
       context->pendingDesignComputedWaiters.empty())
     return true;
 
-  const bool postponed = dependencyKind == kPostponedEvaluation;
   std::vector<uint64_t> taskIDs;
   if (dependencyKind == TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL)
     taskIDs.swap(context->pendingDesignComputedWaiters);
-  else if (!postponed) {
+  else {
     for (ScheduledDesignTask &task : context->scheduledDesignTasks) {
       if (task.terminated || !task.started ||
-          task.suspendKind != TALOS_RT_SUSPEND_OBSERVER ||
-          (task.signalTriggered && !stillObserves(context, task)))
+          task.suspendKind != TALOS_RT_SUSPEND_OBSERVER)
         continue;
-      // Mark a waiting monitor in place. Only a waiter that can run
-      // during this publication needs a stable ID in the work list.
-      if (task.postponedObserverWait &&
-          context->evaluatingComputedWaits.empty()) {
-        auto *wait = currentComputedWait(task);
-        if (wait && (dependencyKind != TALOS_RT_OBSERVER_DEPENDENCY_MANAGED ||
-                     !ignoresOwnUpdate(*context, *wait, task.id)))
-          markDueArguments(context, task, wait, dependencyKind,
-                           publishedHandle);
-      } else {
+      // IEEE 1800-2023 4.4.2.9, 21.2.3: the end of the time slot evaluates the
+      // arguments of a monitor.
+      if (task.postponedObserverWait)
+        noteMonitorChange(context, task, currentComputedWait(task),
+                          dependencyKind, publishedHandle);
+      else if (!task.signalTriggered || stillObserves(context, task))
         taskIDs.push_back(task.id);
-      }
     }
   }
   bool valueChangesPending = false;
   const bool deferring = context->waitersEvaluateObservers;
-  for (uint64_t taskID : postponed ? *due : taskIDs) {
+  for (uint64_t taskID : taskIDs) {
     // Zero is an observer-fence marker, never a design task. VPI captures
     // during the subscription walk; clients run only after every native and
     // design expression observer has sampled this publication.
@@ -623,8 +615,6 @@ static bool evaluateDesignComputedWaiters(talos_rt_context *context,
         wait, wait->clauses_offset, wait->clause_count);
     if (!observers || !dependencies || !clauses)
       return false;
-    auto *sample =
-        postponed ? talos_rt_monitor_waiter_unlocked(context, taskID) : nullptr;
     auto primaryAffected = [&](uint32_t observerIndex) {
       const talos_rt_computed_observer_v1 &primary = observers[observerIndex];
       // Also what the subroutines its expression calls read (9.4.2).
@@ -632,8 +622,6 @@ static bool evaluateDesignComputedWaiters(talos_rt_context *context,
           watchesExtraRead(task->computedExtraReads, observerIndex,
                            publishedHandle))
         return true;
-      if (postponed)
-        return sample && sample->dueArguments.test(observerIndex);
       for (uint32_t dependencyIndex = 0;
            dependencyIndex != primary.dependency_count; ++dependencyIndex) {
         const talos_rt_computed_dependency_v1 &dependency =
@@ -697,21 +685,6 @@ static bool evaluateDesignComputedWaiters(talos_rt_context *context,
         }
       continue;
     }
-    // IEEE 1800-2023 4.4.2.9, 21.2.3: the end of the time slot evaluates the
-    // arguments of a monitor that read what changed (MonitorWaits.cpp).
-    if (!postponed && task->postponedObserverWait) {
-      SignalWaitLatch *latch = task->signalLatch.get();
-      for (uint32_t index = 0;
-           latch && latch->dueArguments && index != wait->clause_count; ++index)
-        if (primaryAffected(clauses[index].primary_observer)) {
-          const uint32_t argument = clauses[index].primary_observer;
-          latch->dueArguments->set(argument);
-          if (dependencyKind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL)
-            latch->dueArguments->objects.set(argument);
-          context->slotWatches.pending |= kMonitorPendingDue;
-        }
-      continue;
-    }
     const uint64_t staleMarks = context->computedStaleMarks;
     bool resumed = false;
     bool owes = false;
@@ -755,15 +728,9 @@ static bool evaluateDesignComputedWaiters(talos_rt_context *context,
       ObserverScratch scratch(context);
       auto &value = scratch.value;
       auto &unknown = scratch.unknown;
-      auto *argument =
-          sample ? &sample->samples[clause.primary_observer] : nullptr;
       EvaluatingComputedClause mark(context, taskID, clauseIndex);
-      if (!mark ||
-          !evaluateObserver(
-              context, taskID, clause.primary_observer, value, unknown, nullptr,
-              argument && watchesManagedValues(primary, dependencies)
-                  ? argument
-                  : nullptr))
+      if (!mark || !evaluateObserver(context, taskID, clause.primary_observer,
+                                     value, unknown))
         return false;
       if (stopped())
         break;
@@ -771,13 +738,9 @@ static bool evaluateDesignComputedWaiters(talos_rt_context *context,
           findObserverDescriptor(context->execution, primary.code_unit_id);
       if (!descriptor)
         return false;
-      if (argument) {
-        argument->word = value.front();
-        argument->ready = true;
-      }
       bool occurrence =
           computedClauseOccurs(*descriptor, *wait, primary, clause, value,
-                               unknown, eventTriggered, postponed);
+                               unknown, eventTriggered, /*postponed=*/false);
       // It holds a value read after the writes that made it stale.
       if (context->computedStaleMarks != staleMarks)
         computedWaitClauses(*wait)[clauseIndex].flags &= ~kComputedClauseStale;
@@ -829,16 +792,10 @@ static bool evaluateDesignComputedWaiters(talos_rt_context *context,
   return context->schedulerStatus == TALOS_RT_OK;
 }
 
-bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
-                                                 uint32_t dependencyKind,
-                                                 uint64_t publishedHandle,
-                                                 uint64_t publishedWidth) {
-  return evaluateDesignComputedWaiters(context, dependencyKind, publishedHandle,
-                                       publishedWidth, nullptr);
-}
-
-bool talos_rt_evaluate_postponed_design_tasks_unlocked(
-    talos_rt_context *context, const std::vector<uint64_t> &tokens) {
-  return evaluateDesignComputedWaiters(context, kPostponedEvaluation, 0, 0,
-                                       &tokens);
+bool talos_rt_evaluate_monitor_argument_unlocked(
+    talos_rt_context *context, const ScheduledDesignTask &process,
+    uint32_t index, std::vector<uint64_t> &value,
+    std::vector<uint64_t> &unknown, std::vector<uint64_t> *reads) {
+  return evaluateObserver(context, process.id, index, value, unknown,
+                          /*outKilled=*/nullptr, reads);
 }

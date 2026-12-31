@@ -472,7 +472,6 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
     ArrayRef<Operation *> sourceUnits,
     const llvm::StringMap<Operation *> &semanticSymbols,
     const PreparedScopeDeclarations &scopes, OpBuilder &builder,
-    llvm::function_ref<bool(Operation *)> namesNet,
     llvm::function_ref<bool(Operation *)> valueDeterminesStrength) {
   MLIRContext *context = builder.getContext();
   bool invalid = false;
@@ -1349,6 +1348,11 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           // observers compare with the value that was displayed.
           SmallVector<Operation *> differingArguments;
           SmallVector<Operation *> strengthArguments;
+          // IEEE 1800-2023 21.2.3: the end of a time step evaluates all the
+          // arguments once, and the display shows these values. Without a call
+          // or an assignment among them, it can read the variables again.
+          bool keepsValues = llvm::any_of(
+              ArrayRef(arguments).drop_front(fileMonitor), mayHaveEffect);
           auto refuse = [&](Operation *argument) {
             emitError(getSemanticLocation(argument))
                 << "'" << name << "' does not support an argument of this type";
@@ -1403,19 +1407,8 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
             }
             // The strength of a net can change while its value stays (IEEE
             // 1800-2023 21.2.1.4), so the text of %v is what is compared.
-            if (specifier == 'v' && !valueDeterminesStrength(argument)) {
-              auto reads = getStrengthReads(argument);
-              // A virtual interface names the net of no one instance.
-              auto name =
-                  reads.root->getAttrOfType<SymbolRefAttr>("referenced_symbol");
-              if (namesNet(reads.root) ||
-                  (name &&
-                   isa_and_nonnull<semantic::SVNetSymbolOp>(
-                       semanticSymbols.lookup(name.getLeafReference()))))
-                for (Operation *index : reads.indices)
-                  observerCandidates.push_back(
-                      {index, ObserverResult::MonitorIndex, "monitor", unit.id,
-                       unit.hierarchy});
+            if (specifier == 'v' &&
+                (keepsValues || !valueDeterminesStrength(argument))) {
               strengthArguments.push_back(argument);
               differingArguments.push_back(argument);
               continue;
@@ -1439,6 +1432,7 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
             }
             observedArguments.push_back(argument);
           }
+          keepsValues |= !strengthArguments.empty();
           for (Operation *argument : classArguments)
             sim::set<sim::metadata::ObserverCoercedType>(
                 argument,
@@ -1453,6 +1447,10 @@ FailureOr<PreparedUnits> materializeCodeUnitDeclarations(
           for (Operation *argument : differingArguments)
             observerCandidates.push_back({argument, ObserverResult::Differs,
                                           "monitor", unit.id, unit.hierarchy});
+          if (keepsValues)
+            for (Operation *argument : llvm::concat<Operation *>(
+                     observedArguments, differingArguments))
+              sim::mark<sim::metadata::ObserverKeepsValue>(argument);
         }
         if (isSampledFn(name)) {
           SmallVector<Operation *> args = getChildren(call);

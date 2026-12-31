@@ -20,7 +20,7 @@ endmodule
 
 // IR: simulation.monitor.current
 // IR-NOT: simulation.string.output_format
-// IR-NOT: simulation.monitor.sample
+// IR-NOT: simulation.monitor.sampled
 // IR: simulation.observer.bind
 // CHECK: 0 Pu0
 // CHECK-NEXT: 2 We1

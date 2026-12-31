@@ -1583,7 +1583,7 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
 
   Block &entry = callback.getBody().front();
   // What keeps the value of an argument stays from one wait to the next
-  // (lowerKeptValue).
+  // (evaluateMonitorArguments).
   Block::iterator first = entry.begin();
   for (const MonitorObservation &observation : observations)
     if (auto binding =
@@ -1605,7 +1605,7 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
   auto postponed = sim::EventRegionAttr::get(function.getContext(),
                                              sim::EventRegion::Postponed);
   OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
-  if (epoch) {
+  if (epoch || !loweringInputs.turnsMonitorOff) {
     cf::BranchOp::create(entryBuilder, callback.getLoc(), dispatch);
   } else {
     // A $monitor that is registered while $monitoroff holds the display off

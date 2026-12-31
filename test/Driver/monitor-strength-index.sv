@@ -4,6 +4,7 @@
 
 // The strength can change without the selector changing, and the selector
 // can change without the strength changing (IEEE 1800-2023 21.2.1.4, 21.2.3).
+// Each time step that changes one of them evaluates the list once.
 module top;
   bit i, enable, other;
   wire [1:0] w;
@@ -27,8 +28,11 @@ endmodule
 // CHECK: pick 0
 // CHECK-NEXT: 0 0 We1
 // CHECK-NEXT: pick 1
+// CHECK-NEXT: pick 1
 // CHECK-NEXT: 3 0 St1
+// CHECK-NEXT: pick 1
 // CHECK-NEXT: 4 1 St1
+// CHECK-NEXT: pick 1
 // CHECK-NEXT: 5 1 We1
 // CHECK-NOT: pick
 
@@ -36,7 +40,10 @@ endmodule
 // TWO-NEXT: 0 0 We1
 // TWO-NEXT: pick 1
 // TWO-NEXT: 2 0 St0
+// TWO-NEXT: pick 1
 // TWO-NEXT: 3 0 St1
+// TWO-NEXT: pick 1
 // TWO-NEXT: 4 1 St1
+// TWO-NEXT: pick 1
 // TWO-NEXT: 5 1 St0
 // TWO-NOT: pick

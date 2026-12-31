@@ -1,8 +1,8 @@
 // RUN: talos -O3 %s -o %t && %t | FileCheck %s
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 
-// Each argument waits for its own queue, including on the first wait.
-// Neither change affects the value to display (IEEE 1800-2023 21.2.3).
+// IEEE 1800-2023 21.2.3: a change of either queue evaluates the whole list
+// once, including on the first wait. Neither changes a displayed value.
 module top;
   int q[$] = '{1}, r[$] = '{10};
   function automatic bit trace(int x);
@@ -20,6 +20,8 @@ endmodule
 // CHECK: read 1
 // CHECK-NEXT: read 10
 // CHECK-NEXT: value 1 0
+// CHECK-NEXT: read 3
+// CHECK-NEXT: read 10
 // CHECK-NEXT: read 3
 // CHECK-NEXT: read 12
 // CHECK-NEXT: done

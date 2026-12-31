@@ -47,9 +47,6 @@ inline constexpr uint32_t kComputedClauseOwed = kComputedClauseOwesPrimary |
 // clause again as its previous value before it waits on, unless it evaluates
 // the clause anyway.
 inline constexpr uint32_t kComputedClauseStale = UINT32_C(1) << 28;
-// The dependency kind of the end-of-slot evaluation of the monitors that are
-// due (MonitorWaits.cpp). It reaches MonitorWaiter::dueArguments.
-inline constexpr uint32_t kPostponedEvaluation = UINT32_MAX;
 inline constexpr uint32_t kComputedClauseRuntimeState =
     kComputedClauseOwed | kComputedClauseStale;
 
@@ -597,39 +594,35 @@ inline bool watchesExtraRead(const ComputedWaitExtraReads &extras,
                             extras[observerIndex].end(), token);
 }
 
-// The event or managed object `handle` changed, which `process`, a waiting
-// monitor, depends on. The end of the time slot evaluates the arguments that
-// read it.
+// The event or managed object `handle` changed. If the wait of the monitor
+// `process` watches it, the end of the time slot evaluates the arguments
+// (MonitorWaits.cpp).
 template <typename Process>
-inline void markDueArguments(talos_rt_context *context, Process &process,
-                             const talos_rt_computed_wait_record_v1 *wait,
-                             uint32_t kind, uint64_t handle) {
+inline void noteMonitorChange(talos_rt_context *context, Process &process,
+                              const talos_rt_computed_wait_record_v1 *wait,
+                              uint32_t kind, uint64_t handle) {
   SignalWaitLatch *latch = process.signalLatch.get();
-  if (!latch || !latch->dueArguments || !wait)
-    return;
-  const auto *observers =
-      talos::process::computedWaitSpan<talos_rt_computed_observer_v1>(
-          wait, wait->observers_offset, wait->observer_count);
   const auto *dependencies =
-      talos::process::computedWaitSpan<talos_rt_computed_dependency_v1>(
-          wait, wait->dependencies_offset, wait->dependency_count);
-  if (!observers || !dependencies)
+      wait ? talos::process::computedWaitSpan<talos_rt_computed_dependency_v1>(
+                 wait, wait->dependencies_offset, wait->dependency_count)
+           : nullptr;
+  if (!latch || !dependencies ||
+      latch->monitorChange == MonitorChange::Unused ||
+      latch->monitorChange == MonitorChange::Object)
     return;
-  for (uint32_t index = 0; index != wait->observer_count; ++index) {
-    const auto *first = dependencies + observers[index].dependency_begin;
-    if ((kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
-         watchesExtraRead(process.computedExtraReads, index, handle)) ||
-        std::any_of(first, first + observers[index].dependency_count,
-                    [&](const talos_rt_computed_dependency_v1 &dependency) {
-                      return dependency.kind == kind &&
-                             dependency.stable_id == handle;
-                    })) {
-      latch->dueArguments->set(index);
-      latch->dueArguments->objects.set(index);
-    }
-  }
-  if (latch->dueArguments->any())
-    context->slotWatches.pending |= kMonitorPendingDue;
+  const auto &extras = process.computedExtraReads;
+  bool watched = std::any_of(
+      dependencies, dependencies + wait->dependency_count,
+      [&](const talos_rt_computed_dependency_v1 &dependency) {
+        return dependency.kind == kind && dependency.stable_id == handle;
+      });
+  if (kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED)
+    for (uint32_t index = 0; !watched && index != extras.size(); ++index)
+      watched = watchesExtraRead(extras, index, handle);
+  if (!watched)
+    return;
+  latch->monitorChange = MonitorChange::Object;
+  context->slotWatches.pending |= kMonitorPendingDue;
 }
 
 // `scheduled` begins the computed wait `wait` in a time step in which the

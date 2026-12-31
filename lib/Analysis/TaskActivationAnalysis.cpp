@@ -183,6 +183,17 @@ bool isOwnStorage(Value reference) {
   return false;
 }
 
+/// Whether `store` has the observer of a monitor argument keep the value for
+/// the display, in a variable of the monitor (IEEE 1800-2023 21.2.3).
+bool keepsMonitorValue(sim::SimRefStoreOp store) {
+  auto variable = dyn_cast<BlockArgument>(store.getReference());
+  auto observer = store->getParentOfType<sim::SimFuncOp>();
+  return variable && observer &&
+         sim::has<sim::metadata::ObserverKeepsValue>(observer) &&
+         variable.getOwner() == &observer.getBody().front() &&
+         !sim::getCapturedDescriptor(observer, variable.getArgNumber());
+}
+
 /// Whether `operation` itself may write what outlives the activation. Calls
 /// pass on what their callees do.
 bool mayWrite(Operation *operation) {
@@ -193,7 +204,7 @@ bool mayWrite(Operation *operation) {
           operation))
     return false;
   if (auto store = dyn_cast<sim::SimRefStoreOp>(operation))
-    return !isOwnStorage(store.getReference());
+    return !isOwnStorage(store.getReference()) && !keepsMonitorValue(store);
   // An evaluation that ends the simulation with an error message, as the use of
   // a null virtual interface does, is not made again.
   if (isa<sim::SimFatalOp, sim::SimDisplayOp>(operation))
@@ -264,6 +275,10 @@ bool mayFollowTime(Operation *operation) {
           sim::SimClassVirtualCallOp, sim::SimClassDispatchTargetsOp,
           sim::SimCallOp, sim::SimDPICallOp, sim::SimTaskCallOp,
           sim::SimSpawnOp>(operation))
+    return false;
+  // The event is a dependency: a monitor looks again in the time step after a
+  // trigger, when the state has ended (15.5.3).
+  if (isa<sim::SimEventTriggeredOp>(operation))
     return false;
   auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
   if (!effects)

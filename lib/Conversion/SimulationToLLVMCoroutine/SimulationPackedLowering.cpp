@@ -1875,7 +1875,7 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimAssertionKillEpochOp, sim::SimSampledReadOp,
         sim::SimSampledHistoryOp, sim::SimClockedSampleUpdateOp,
         sim::SimClockedSampleReadOp, sim::SimMonitorRegisterOp,
-        sim::SimMonitorControlOp, sim::SimMonitorSampleOp,
+        sim::SimMonitorControlOp, sim::SimMonitorSampledOp,
         sim::SimMonitorCurrentOp, sim::SimMonitorEnabledOp, sim::SimFileEpochOp,
         sim::SimFileBoundChannelsOp, sim::SimBitsDynExtractOp,
         sim::SimBitsDynInsertOp, sim::SimClassNullOp,

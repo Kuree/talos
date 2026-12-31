@@ -1479,9 +1479,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimMonitorControlOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorControl, {}, {},
                          op.getEnabled() ? 1 : 0);
-  if (auto op = dyn_cast<sim::SimMonitorSampleOp>(operation))
-    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLE, {},
-                         {op.getReady(), op.getWord()}, op.getIndex());
+  if (auto op = dyn_cast<sim::SimMonitorSampledOp>(operation))
+    return emitIntrinsic(plan, TALOS_RT_INTRINSIC_V1_MONITOR_SAMPLED, {},
+                         {op.getSampled()});
   if (auto op = dyn_cast<sim::SimMonitorCurrentOp>(operation))
     return emitIntrinsic(plan, kIntrinsicMonitorCurrent, {}, {op.getCurrent()});
   if (auto op = dyn_cast<sim::SimMonitorEnabledOp>(operation))
