@@ -650,13 +650,19 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
 
     Value nextEdges =
         entryAlloca(builder, location, i64, periodicClocks.size(), 8);
-    // The loop reads the fields of the runtime's structure by number.
+    // The loop reads the fields of the runtime's structure by number: two
+    // pointers, a 64-bit time and three pointers. Pointers have four bytes in
+    // the compiler for the browser.
     using Control = talos_rt_native_periodic_control_v1;
-    static_assert(offsetof(Control, next_runtime_deadline) == 2 * 8 &&
-                  offsetof(Control, postponed_slot_hooks) == 3 * 8 &&
-                  offsetof(Control, slot_watches) == 4 * 8 &&
-                  offsetof(Control, time_step_published) == 5 * 8 &&
-                  sizeof(Control) == 6 * 8);
+    constexpr size_t pointerSize = sizeof(void *);
+    static_assert(
+        offsetof(Control, scheduler_time) == 0 &&
+        offsetof(Control, termination_requested) == pointerSize &&
+        offsetof(Control, next_runtime_deadline) == 2 * pointerSize &&
+        offsetof(Control, postponed_slot_hooks) == 2 * pointerSize + 8 &&
+        offsetof(Control, slot_watches) == 3 * pointerSize + 8 &&
+        offsetof(Control, time_step_published) == 4 * pointerSize + 8 &&
+        sizeof(Control) == llvm::alignTo<8>(5 * pointerSize + 8));
     Type controlType = LLVM::LLVMStructType::getLiteral(
         context, {pointer, pointer, i64, pointer, pointer, pointer});
     Value control = entryAlloca(builder, location, controlType, 1, 8);
