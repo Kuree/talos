@@ -878,15 +878,10 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
                       .getResult();
         value = insertValue(initializerBuilder, location, value, handOver,
                             NativeSchedulePlanField::NBAHandOver);
-        bool compactCaptures =
-            !schedule::has<schedule::Field::EvalRuntimeCalendar>(module) &&
-            llvm::any_of(scalarRootsByWord, [&](const auto &roots) {
-              return llvm::any_of(roots, [&](uint32_t root) {
-                return staticNBAPlan.generatedCompactStages[root];
-              });
-            });
+        bool completeCaptures = needsNativeNBAMetadataExport(
+            module, staticNBAPlan, scalarRootsByWord);
         Value complete =
-            compactCaptures
+            completeCaptures
                 ? LLVM::AddressOfOp::create(
                       initializerBuilder, location, pointer,
                       "__talos_eval_export_nba_metadata_v1")
@@ -958,7 +953,8 @@ LogicalResult NativeEvalPlanBuilder::emitSchedulePlan() {
     declareNativeRuntimes(
         module, {NativeRuntimeEntry::StaticNbaCommitOrderedChecked,
                  NativeRuntimeEntry::StaticNbaCommitWideOrderedChecked});
-  materializeNativeNBAMetadataExport(module, staticNBAPlan, scalarRootsByWord);
+  materializeNativeNBAMetadataExport(module, staticNBAPlan, scalarRootsByWord,
+                                     directOwnerHandoffBlock);
   return success();
 }
 

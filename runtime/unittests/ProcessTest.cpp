@@ -2533,6 +2533,190 @@ TEST(RuntimeInternals, NestedWaitTakesOnlyItsOwnManagedReads) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, ManagedReadFrameReusesStorageAcrossActivations) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  auto report = [&](uint64_t token) {
+    talos_rt_v1_observer_managed_read(context, token);
+  };
+  auto takeVector = [&](ManagedReadFrame &frame) {
+    auto taken = frame.take();
+    return std::vector<uint64_t>(taken.begin(), taken.end());
+  };
+
+  // Warm the context-owned stacks with nested collections and tokens.
+  {
+    ManagedReadFrame warm(context);
+    for (int i = 0; i != 4; ++i) {
+      report(TALOS_RT_OBSERVER_READS_BEGIN);
+      report(100 + i);
+      report(200 + i);
+    }
+  }
+  ASSERT_TRUE(context->pendingReadCollections.empty());
+  ASSERT_TRUE(context->pendingReadTokens.empty());
+
+  // Steady-state activations must neither allocate nor leak reads across
+  // normal discard, disable unwind, priming take, or interrupted nested frames.
+  allocationsBeforeFailure = 0;
+  for (int i = 0; i != 8; ++i) {
+    ManagedReadFrame frame(context);
+    report(TALOS_RT_OBSERVER_READS_BEGIN);
+    report(42);
+    report(TALOS_RT_OBSERVER_READS_DISCARD);
+  }
+  uint64_t takenPrimed = 0;
+  uint64_t takenOuter = 0;
+  bool middleStoleGrandparent = false;
+  {
+    ManagedReadFrame outer(context);
+    report(TALOS_RT_OBSERVER_READS_BEGIN);
+    report(11);
+    report(TALOS_RT_OBSERVER_READS_BEGIN);
+    report(22);
+    // An empty nested frame cannot discard or unwind its caller's collections.
+    {
+      ManagedReadFrame middle(context);
+      report(TALOS_RT_OBSERVER_READS_DISCARD);
+      middle.unwind(0);
+      {
+        ManagedReadFrame grandChild(context, nullptr, /*priming=*/true);
+        auto stolen = grandChild.take();
+        middleStoleGrandparent = !stolen.empty();
+      }
+    }
+    // A priming activation takes only the caller's top collection, and any
+    // unfinished collection it starts afterward is dropped on exit.
+    {
+      ManagedReadFrame priming(context, nullptr, /*priming=*/true);
+      auto first = priming.take();
+      if (first.size() == 1)
+        takenPrimed = *first.begin();
+      report(TALOS_RT_OBSERVER_READS_BEGIN);
+      report(99);
+    }
+    auto second = outer.take();
+    if (second.size() == 1)
+      takenOuter = *second.begin();
+  }
+  allocationsBeforeFailure = -1;
+
+  EXPECT_EQ(context->schedulerStatus, TALOS_RT_OK);
+  EXPECT_FALSE(middleStoleGrandparent);
+  EXPECT_EQ(takenPrimed, 22u);
+  EXPECT_EQ(takenOuter, 11u);
+  EXPECT_EQ(context->readFrame, nullptr);
+  EXPECT_TRUE(context->pendingReadCollections.empty());
+  EXPECT_TRUE(context->pendingReadTokens.empty());
+
+  // Verify nested observer isolation with disable and kill after priming.
+  std::vector<uint64_t> observer;
+  {
+    ManagedReadFrame caller(context, &observer);
+    report(5);
+    report(TALOS_RT_OBSERVER_READS_BEGIN);
+    report(6);
+    {
+      ManagedReadFrame nested(context);
+      report(TALOS_RT_OBSERVER_READS_BEGIN);
+      report(7);
+      context->activeControls.push_back(1);
+      report(TALOS_RT_OBSERVER_READS_BEGIN);
+      report(8);
+      context->activeControls.clear();
+      nested.unwind(0);
+      EXPECT_EQ(takeVector(nested), (std::vector<uint64_t>{7}));
+      report(TALOS_RT_OBSERVER_READS_BEGIN);
+      report(9);
+    }
+    EXPECT_EQ(takeVector(caller), (std::vector<uint64_t>{6}));
+    report(10);
+  }
+  EXPECT_EQ(observer, (std::vector<uint64_t>{5, 10}));
+  EXPECT_TRUE(context->pendingReadCollections.empty());
+  EXPECT_TRUE(context->pendingReadTokens.empty());
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, OverrideOwnerMapCoalescesSplitsAndMatchesRanges) {
+  talos_rt_context::OverrideOwnerMap map;
+  std::vector<uint64_t> retired;
+  map.claim(0, 8, 1, retired);
+  map.claim(8, 8, 1, retired);
+  EXPECT_EQ(map.size(), 1u);
+  EXPECT_TRUE(map.ownsRange(0, 16, 1));
+  EXPECT_TRUE(retired.empty());
+
+  // Split with a second owner, then restore and re-coalesce across neighbors.
+  map.claim(4, 6, 2, retired);
+  EXPECT_EQ(map.size(), 3u);
+  EXPECT_EQ(retired, (std::vector<uint64_t>{1}));
+  EXPECT_FALSE(map.ownsRange(0, 16, 1));
+  EXPECT_TRUE(map.ownsRange(4, 6, 2));
+  EXPECT_EQ(map.ownerAt(3), 1u);
+  EXPECT_EQ(map.ownerAt(4), 2u);
+  EXPECT_EQ(map.ownerAt(9), 2u);
+  EXPECT_EQ(map.ownerAt(10), 1u);
+
+  retired.clear();
+  map.claim(4, 6, 1, retired);
+  EXPECT_EQ(map.size(), 1u);
+  EXPECT_EQ(retired, (std::vector<uint64_t>{2}));
+  EXPECT_TRUE(map.ownsRange(0, 16, 1));
+  EXPECT_FALSE(map.hasOwner(2));
+
+  // Release a middle slice, leaving two disjoint intervals.
+  retired.clear();
+  map.claim(6, 4, 0, retired);
+  EXPECT_EQ(map.size(), 2u);
+  EXPECT_EQ(retired, (std::vector<uint64_t>{1}));
+  EXPECT_TRUE(map.ownsRange(0, 6, 1));
+  EXPECT_FALSE(map.ownsRange(0, 7, 1));
+  EXPECT_EQ(map.ownerAt(6), 0u);
+  EXPECT_EQ(map.ownerAt(9), 0u);
+  EXPECT_TRUE(map.ownsRange(10, 6, 1));
+
+  // Exercise the single-limb native override path with unaligned offset,
+  // overlapping force mask, and partial ownership fallback.
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 64;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 64),
+            TALOS_RT_OK);
+  uint64_t base = talos_rt_v1_native_state_static_handle(1);
+  uint64_t slice = talos_rt_v1_native_handle_offset(base, 5);
+  uint64_t forcedSlice = talos_rt_v1_native_handle_offset(base, 8);
+  uint8_t value[8] = {}, unknown[8] = {};
+  uint8_t assignBits[2] = {0xff, 0x03}; // 10 bits at offset 5..14
+  uint8_t forceBits[1] = {0x00};        // 4 bits at offset 8..11
+  ASSERT_EQ(talos_rt_v1_native_dynamic_override(
+                context, value, unknown, 64, slice, 10,
+                TALOS_RT_DESCRIPTOR_STORAGE, /*assign=*/1, /*owner=*/7,
+                /*claim=*/true, assignBits, nullptr),
+            TALOS_RT_OK);
+  // Force bits 8..11 to 0, then update assign on 5..14 to 0x2aa: forced bits
+  // stay 0 while unforced bits 5..7 and 12..14 update.
+  ASSERT_EQ(talos_rt_v1_native_override(
+                context, value, unknown, 64, forcedSlice, 4,
+                TALOS_RT_DESCRIPTOR_STORAGE, /*assign=*/0, forceBits, nullptr),
+            TALOS_RT_OK);
+  uint8_t updated[2] = {0xaa, 0x02};
+  ASSERT_EQ(talos_rt_v1_native_dynamic_override(
+                context, value, unknown, 64, slice, 10,
+                TALOS_RT_DESCRIPTOR_STORAGE, /*assign=*/1, /*owner=*/7,
+                /*claim=*/false, updated, nullptr),
+            TALOS_RT_OK);
+  uint64_t observed = 0;
+  std::memcpy(&observed, value, sizeof(observed));
+  // Expected: bits 5..7 = 0b010 (from 0x2aa & 7), bits 8..11 = 0 (forced),
+  // bits 12..14 = (0x2aa >> 7) = 0b101.
+  EXPECT_EQ((observed >> 5) & 0x3ffu, (0x2aau & ~0x78u));
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(RuntimeInternals, SignalSubscriptionsAreRangeIndexedStableAndBounded) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
@@ -10363,8 +10547,9 @@ TEST(Scheduler, NativeReleaseKeepsBitsThatAreEvaluatedAgain) {
   ASSERT_EQ(override(ones, 1), TALOS_RT_OK);
   ASSERT_EQ(override(zeros, 0), TALOS_RT_OK);
   constexpr uint64_t evaluator = 7;
-  for (uint64_t bit = 0; bit != 8; ++bit)
-    context->dynamicAssignOwners[bit] = evaluator;
+  std::vector<uint64_t> retiredOwners;
+  talos_rt_claim_override_range_unlocked(context, 0, 8, /*assign=*/true,
+                                         evaluator, retiredOwners);
 
   ASSERT_EQ(release(TALOS_RT_DB_OVERRIDE_REEVALUATED), TALOS_RT_OK);
   EXPECT_EQ(context->forceBitCount, 8u);
@@ -30570,6 +30755,43 @@ TEST(Process, ComputedWaitDirectSignalDependenciesSkipEvaluator) {
   EXPECT_EQ(resumeCount, 2u);
   EXPECT_EQ(evalCalls, 0u);
 
+  talos_rt_v1_context_destroy(context);
+}
+
+TEST(RuntimeInternals, NativeNBABarrierQuerySelfCleansEmptySummaryLeaf) {
+  AOTTestState state{};
+  uint64_t dirtyRoots[2] = {0, 1};
+  uint64_t dirtySummary = 0b11;
+  const talos_rt_static_nba_root roots[65]{};
+  auto plan = makeAOTPlan(state, 1);
+  plan.flags = TALOS_RT_NATIVE_SCHEDULE_FULLY_STATIC;
+  plan.nba_roots = roots;
+  plan.nba_root_count = 65;
+  plan.nba_dirty_roots = dirtyRoots;
+  plan.nba_dirty_word_count = 2;
+  plan.nba_dirty_summary = &dirtySummary;
+  plan.nba_dirty_summary_word_count = 1;
+
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 64;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  context->nativeSchedulePlan = &plan;
+
+  // Leaf 0 is empty while leaf 1 still has a dirty bit set; querying cleans
+  // only leaf 0's stale summary bit and preserves leaf 1's bit.
+  EXPECT_EQ(nextDueNativeNBABarrierRegionUnlocked(context, false), UINT32_MAX);
+  EXPECT_EQ(dirtySummary, uint64_t{0b10});
+
+  // Once leaf 1 is also drained, the next query clears the remaining summary
+  // bit so later calls take the zero-summary shortcut.
+  dirtyRoots[1] = 0;
+  EXPECT_EQ(nextDueNativeNBABarrierRegionUnlocked(context, true), UINT32_MAX);
+  EXPECT_EQ(dirtySummary, uint64_t{0});
+
+  context->nativeSchedulePlan = nullptr;
   talos_rt_v1_context_destroy(context);
 }
 

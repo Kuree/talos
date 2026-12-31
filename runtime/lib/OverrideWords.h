@@ -47,7 +47,9 @@ struct OverrideWord {
   Change drive(talos_rt_context *context, bool assign, uint64_t owner,
                uint64_t value, uint64_t unknown) const {
     uint64_t selected = mask();
-    if (owner)
+    if (owner &&
+        !(assign ? context->dynamicAssignOwners : context->dynamicForceOwners)
+             .ownsRange(start, width, owner))
       for (uint64_t i = 0; i != width; ++i)
         if (!talos_rt_override_owner_matches_unlocked(context, start + i,
                                                       assign, owner))

@@ -1,5 +1,7 @@
 //===- SimulationNBACommit.cpp - Table-driven scalar NBA commits ----------===//
 
+#include "NativeEvalPlanBuilder.h"
+#include "NativeRuntimeCalls.h"
 #include "NativeStateAccess.h"
 #include "SimulationAOTPlanning.h"
 #include "SimulationToLLVMCoroutinePrivate.h"
@@ -16,29 +18,62 @@ using namespace mlir;
 
 namespace talos::detail {
 
+static bool rootDefersNBASummary(const NativeStaticNBAPlan &plan,
+                                 uint32_t root) {
+  return (root < plan.generatedCompactStages.size() &&
+          plan.generatedCompactStages[root]) ||
+         (root < plan.mergeSafeRoots.size() && plan.mergeSafeRoots[root]);
+}
+
+bool needsNativeNBAMetadataExport(ModuleOp module,
+                                  const NativeStaticNBAPlan &plan,
+                                  ArrayRef<SmallVector<uint32_t>> rootsByWord) {
+  if (schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
+    return false;
+  return llvm::any_of(rootsByWord, [&](ArrayRef<uint32_t> roots) {
+    return llvm::any_of(
+        roots, [&](uint32_t root) { return rootDefersNBASummary(plan, root); });
+  });
+}
+
 void materializeNativeNBAMetadataExport(
     ModuleOp module, const NativeStaticNBAPlan &plan,
-    ArrayRef<SmallVector<uint32_t>> rootsByWord) {
+    ArrayRef<SmallVector<uint32_t>> rootsByWord,
+    Block *directOwnerHandoffBlock) {
   if (schedule::has<schedule::Field::EvalRuntimeCalendar>(module))
     return;
-  SmallVector<std::pair<uint32_t, SmallVector<uint32_t>>> words;
+  SmallVector<std::pair<uint32_t, SmallVector<uint32_t>>> compactWords;
+  SmallVector<std::pair<uint32_t, uint64_t>> extraSummaryWords;
   for (auto [word, roots] : llvm::enumerate(rootsByWord)) {
     SmallVector<uint32_t> compact;
-    for (uint32_t root : roots)
-      if (plan.generatedCompactStages[root])
+    uint64_t compactMask = 0;
+    uint64_t summaryMask = 0;
+    for (uint32_t root : roots) {
+      uint64_t bit = uint64_t{1} << (root % 64);
+      if (root < plan.generatedCompactStages.size() &&
+          plan.generatedCompactStages[root]) {
         compact.push_back(root);
+        compactMask |= bit;
+        summaryMask |= bit;
+      } else if (root < plan.mergeSafeRoots.size() &&
+                 plan.mergeSafeRoots[root]) {
+        summaryMask |= bit;
+      }
+    }
     if (!compact.empty())
-      words.push_back({static_cast<uint32_t>(word), std::move(compact)});
+      compactWords.push_back({static_cast<uint32_t>(word), std::move(compact)});
+    if (uint64_t extra = summaryMask & ~compactMask)
+      extraSummaryWords.push_back({static_cast<uint32_t>(word), extra});
   }
-  if (words.empty())
+  if (compactWords.empty() && extraSummaryWords.empty())
     return;
   // IEEE 1800-2023 4.5 and 10.4.2: switching barrier executors must carry
   // every captured NBA, including siblings of an exceptional four-state
-  // owner. Only the dirty index is authoritative for compact captures. Export
-  // its derived fields at the boundary, without applying or resampling data.
-  // The runtime reads those fields for pending work, barrier regions and
-  // handoffs, so stale exported validity must be cleared as well. Visit only
-  // words with a compact dirty bit or a previously exported root.
+  // owner. Only the dirty index is authoritative for compact captures, and
+  // generated eval bodies defer dirty-summary maintenance for scalar roots.
+  // Export those derived fields at every runtime boundary without applying or
+  // resampling data. The runtime reads them for pending work, barrier regions
+  // and handoffs, so stale exported compact validity must be cleared as well.
   OpBuilder b(module.getContext());
   auto loc = module.getLoc();
   auto ptr = LLVM::LLVMPointerType::get(module.getContext());
@@ -46,148 +81,315 @@ void materializeNativeNBAMetadataExport(
   constexpr StringLiteral name = "__talos_eval_export_nba_metadata_v1";
   constexpr StringLiteral exportedName = "__talos_eval_nba_exported_roots_v1";
   constexpr StringLiteral liveName = "__talos_eval_nba_exported_live_v1";
-  b.setInsertionPointToStart(module.getBody());
-  LLVM::GlobalOp::create(b, loc, LLVM::LLVMArrayType::get(i64, words.size()),
-                         false, LLVM::Linkage::Internal, exportedName,
-                         b.getZeroAttr(RankedTensorType::get(
-                             {static_cast<int64_t>(words.size())}, i64)),
-                         8);
-  LLVM::GlobalOp::create(b, loc, i8, false, LLVM::Linkage::Internal, liveName,
-                         b.getI8IntegerAttr(0), 1);
+  const bool hasCompact = !compactWords.empty();
+  if (hasCompact) {
+    b.setInsertionPointToStart(module.getBody());
+    LLVM::GlobalOp::create(
+        b, loc, LLVM::LLVMArrayType::get(i64, compactWords.size()), false,
+        LLVM::Linkage::Internal, exportedName,
+        b.getZeroAttr(RankedTensorType::get(
+            {static_cast<int64_t>(compactWords.size())}, i64)),
+        8);
+    LLVM::GlobalOp::create(b, loc, i8, false, LLVM::Linkage::Internal, liveName,
+                           b.getI8IntegerAttr(0), 1);
+  }
   b.setInsertionPointToEnd(module.getBody());
   auto function = LLVM::LLVMFuncOp::create(
       b, loc, name,
       LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(module.getContext()),
                                   {}, false));
   function.setLinkage(LLVM::Linkage::Internal);
+  function->setAttr("passthrough", b.getArrayAttr({b.getStringAttr("noinline"),
+                                                   b.getStringAttr("cold")}));
   Block *current = function.addEntryBlock(b);
   b.setInsertionPointToStart(current);
-  Value exported = LLVM::AddressOfOp::create(b, loc, ptr, exportedName);
-  Value live = llvmConstant(b, loc, i64, 0);
-  for (auto [slot, entry] : llvm::enumerate(words)) {
-    auto &[word, roots] = entry;
-    uint64_t compactMask = 0;
-    for (uint32_t root : roots)
-      compactMask |= uint64_t{1} << (root % 64);
-    // Hoist operands that build IR: argument evaluation order is
-    // unspecified (MSVC goes right to left) and tests pin the emitted order.
-    Value dirtyWord =
-        loadNBAIndex(b, loc, schedule::NBAIndex::DirtyRoots, word);
-    Value compact = llvmConstant(b, loc, i64, compactMask);
-    Value bits = arith::AndIOp::create(b, loc, dirtyWord, compact);
-    Value shadowAddress = byteGEP(b, loc, exported, uint64_t{slot} * 8);
-    Value previous = LLVM::LoadOp::create(b, loc, i64, shadowAddress, 8);
-    Block *visit = new Block, *next = new Block;
-    next->addArgument(i64, loc);
-    function.getBody().push_back(visit);
-    function.getBody().push_back(next);
-    Value changed = arith::OrIOp::create(b, loc, bits, previous);
-    Value zero = llvmConstant(b, loc, i64, 0);
-    cf::CondBranchOp::create(
-        b, loc,
-        arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, changed, zero),
-        visit, ValueRange{}, next, ValueRange{live});
-    b.setInsertionPointToStart(visit);
-    for (uint32_t root : roots) {
-      Value selected = arith::AndIOp::create(
-          b, loc, bits, llvmConstant(b, loc, i64, uint64_t{1} << (root % 64)));
-      Value present =
-          arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, selected,
-                                llvmConstant(b, loc, i64, 0));
-      Value accumulator = schedule::NativeNBAAccumulatorAddressOp::create(
-          b, loc, plan.generatedAccumulators[root]);
-      Value mask =
-          plan.generatedFixedWriteMasks[root]
-              ? llvmConstant(b, loc, i64, plan.generatedFixedWriteMasks[root])
-              : schedule::NativeNBAAccumulatorLoadOp::create(
-                    b, loc, i64, accumulator, NBAField::WriteMask, 0, 8)
-                    .getResult();
-      schedule::NativeNBAAccumulatorStoreOp::create(
-          b, loc,
-          arith::SelectOp::create(b, loc, present, mask,
-                                  llvmConstant(b, loc, i64, 0)),
-          accumulator, NBAField::WriteMask, 0, 8);
-      Value valid = arith::ExtUIOp::create(b, loc, i32, present);
-      schedule::NativeNBAAccumulatorStoreOp::create(b, loc, valid, accumulator,
-                                                    NBAField::Valid, 0, 4);
-      Value region =
-          llvmConstant(b, loc, i32, plan.generatedCommitRegions[root]);
-      schedule::NativeNBAAccumulatorStoreOp::create(b, loc, region, accumulator,
-                                                    NBAField::ExecRegion, 0, 4);
-      Value old =
-          loadNBAIndex(b, loc, schedule::NBAIndex::DirtySummary, root / 4096);
-      Value pageBit =
-          llvmConstant(b, loc, i64, uint64_t{1} << ((root / 64) % 64));
-      Value noPageBit = llvmConstant(b, loc, i64, 0);
-      Value added =
-          arith::SelectOp::create(b, loc, present, pageBit, noPageBit);
-      storeNBAIndex(b, loc, arith::OrIOp::create(b, loc, old, added),
-                    schedule::NBAIndex::DirtySummary, root / 4096);
+  if (hasCompact) {
+    Value exported = LLVM::AddressOfOp::create(b, loc, ptr, exportedName);
+    Value live = llvmConstant(b, loc, i64, 0);
+    for (auto [slot, entry] : llvm::enumerate(compactWords)) {
+      auto &[word, roots] = entry;
+      uint64_t compactMask = 0;
+      for (uint32_t root : roots)
+        compactMask |= uint64_t{1} << (root % 64);
+      // Hoist operands that build IR: argument evaluation order is
+      // unspecified (MSVC goes right to left) and tests pin the emitted order.
+      Value dirtyWord =
+          loadNBAIndex(b, loc, schedule::NBAIndex::DirtyRoots, word);
+      Value compact = llvmConstant(b, loc, i64, compactMask);
+      Value bits = arith::AndIOp::create(b, loc, dirtyWord, compact);
+      Value shadowAddress = byteGEP(b, loc, exported, uint64_t{slot} * 8);
+      Value previous = LLVM::LoadOp::create(b, loc, i64, shadowAddress, 8);
+      Block *visit = new Block, *next = new Block;
+      next->addArgument(i64, loc);
+      function.getBody().push_back(visit);
+      function.getBody().push_back(next);
+      Value changed = arith::OrIOp::create(b, loc, bits, previous);
+      Value zero = llvmConstant(b, loc, i64, 0);
+      Value hasChanged = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne,
+                                               changed, zero);
+      cf::CondBranchOp::create(b, loc, hasChanged, visit, ValueRange{}, next,
+                               ValueRange{live});
+      b.setInsertionPointToStart(visit);
+      for (uint32_t root : roots) {
+        Value rootMask = llvmConstant(b, loc, i64, uint64_t{1} << (root % 64));
+        Value selected = arith::AndIOp::create(b, loc, bits, rootMask);
+        Value zeroBit = llvmConstant(b, loc, i64, 0);
+        Value present = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne,
+                                              selected, zeroBit);
+        Value accumulator = schedule::NativeNBAAccumulatorAddressOp::create(
+            b, loc, plan.generatedAccumulators[root]);
+        Value mask =
+            plan.generatedFixedWriteMasks[root]
+                ? llvmConstant(b, loc, i64, plan.generatedFixedWriteMasks[root])
+                : schedule::NativeNBAAccumulatorLoadOp::create(
+                      b, loc, i64, accumulator, NBAField::WriteMask, 0, 8)
+                      .getResult();
+        Value zeroMask = llvmConstant(b, loc, i64, 0);
+        Value writeMask =
+            arith::SelectOp::create(b, loc, present, mask, zeroMask);
+        schedule::NativeNBAAccumulatorStoreOp::create(
+            b, loc, writeMask, accumulator, NBAField::WriteMask, 0, 8);
+        Value valid = arith::ExtUIOp::create(b, loc, i32, present);
+        schedule::NativeNBAAccumulatorStoreOp::create(
+            b, loc, valid, accumulator, NBAField::Valid, 0, 4);
+        Value region =
+            llvmConstant(b, loc, i32, plan.generatedCommitRegions[root]);
+        schedule::NativeNBAAccumulatorStoreOp::create(
+            b, loc, region, accumulator, NBAField::ExecRegion, 0, 4);
+        Value old =
+            loadNBAIndex(b, loc, schedule::NBAIndex::DirtySummary, root / 4096);
+        Value pageBit =
+            llvmConstant(b, loc, i64, uint64_t{1} << ((root / 64) % 64));
+        Value noPageBit = llvmConstant(b, loc, i64, 0);
+        Value added =
+            arith::SelectOp::create(b, loc, present, pageBit, noPageBit);
+        Value updatedSummary = arith::OrIOp::create(b, loc, old, added);
+        storeNBAIndex(b, loc, updatedSummary, schedule::NBAIndex::DirtySummary,
+                      root / 4096);
+      }
+      LLVM::StoreOp::create(b, loc, bits, shadowAddress, 8);
+      Value nextLive = arith::OrIOp::create(b, loc, live, bits);
+      cf::BranchOp::create(b, loc, next, ValueRange{nextLive});
+      b.setInsertionPointToStart(next);
+      live = next->getArgument(0);
     }
-    LLVM::StoreOp::create(b, loc, bits, shadowAddress, 8);
-    cf::BranchOp::create(b, loc, next,
-                         ValueRange{arith::OrIOp::create(b, loc, live, bits)});
-    b.setInsertionPointToStart(next);
-    live = next->getArgument(0);
+    Value noneLive = llvmConstant(b, loc, i64, 0);
+    Value liveNonZero =
+        arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, live, noneLive);
+    Value anyLive = arith::ExtUIOp::create(b, loc, i8, liveNonZero);
+    Value liveAddress = LLVM::AddressOfOp::create(b, loc, ptr, liveName);
+    LLVM::StoreOp::create(b, loc, anyLive, liveAddress, 1);
   }
-  Value noneLive = llvmConstant(b, loc, i64, 0);
-  Value anyLive = arith::ExtUIOp::create(
-      b, loc, i8,
-      arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, live, noneLive));
-  LLVM::StoreOp::create(b, loc, anyLive,
-                        LLVM::AddressOfOp::create(b, loc, ptr, liveName), 1);
+  for (size_t index = 0; index < extraSummaryWords.size();) {
+    uint32_t page = extraSummaryWords[index].first / 64;
+    Value pageBits = llvmConstant(b, loc, i64, 0);
+    Value zero = llvmConstant(b, loc, i64, 0);
+    while (index < extraSummaryWords.size() &&
+           extraSummaryWords[index].first / 64 == page) {
+      auto [word, extraMask] = extraSummaryWords[index++];
+      Value dirtyWord =
+          loadNBAIndex(b, loc, schedule::NBAIndex::DirtyRoots, word);
+      Value maskVal = llvmConstant(b, loc, i64, extraMask);
+      Value masked = arith::AndIOp::create(b, loc, dirtyWord, maskVal);
+      Value nonEmpty =
+          arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, masked, zero);
+      Value pageBit = llvmConstant(b, loc, i64, uint64_t{1} << (word % 64));
+      Value added = arith::SelectOp::create(b, loc, nonEmpty, pageBit, zero);
+      pageBits = arith::OrIOp::create(b, loc, pageBits, added);
+    }
+    Value hasPageBits =
+        arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne, pageBits, zero);
+    Block *markPage = new Block, *nextPage = new Block;
+    function.getBody().push_back(markPage);
+    function.getBody().push_back(nextPage);
+    cf::CondBranchOp::create(b, loc, hasPageBits, markPage, ValueRange{},
+                             nextPage, ValueRange{});
+    b.setInsertionPointToStart(markPage);
+    Value oldSummary =
+        loadNBAIndex(b, loc, schedule::NBAIndex::DirtySummary, page);
+    Value updatedSummary = arith::OrIOp::create(b, loc, oldSummary, pageBits);
+    storeNBAIndex(b, loc, updatedSummary, schedule::NBAIndex::DirtySummary,
+                  page);
+    cf::BranchOp::create(b, loc, nextPage);
+    b.setInsertionPointToStart(nextPage);
+  }
   LLVM::ReturnOp::create(b, loc, ValueRange{});
-  // Export while eval still owns its captures: on return, or immediately
-  // before its exceptional canonical barrier. The runtime callback also
-  // drains runtime-owned accumulators, whose dirty bits do not prove a live
-  // generated capture. Exporting there would resurrect a consumed shadow.
+  // Export while eval still owns its captures: on return, on periodic handoff,
+  // or immediately before its exceptional canonical barrier. The runtime
+  // callback also drains runtime-owned accumulators, whose dirty bits do not
+  // prove a live generated capture. Exporting there would resurrect a consumed
+  // shadow.
   //
-  // A coordinator that returns without yielding has committed its staging
+  // A coordinator that returns OK without yielding has committed its staging
   // (talos_rt_native_schedule_plan.runtime_yield), so its return only needs
-  // to clear fields an earlier export left live. A yield keeps staging
-  // intact for the runtime to inspect and must export it.
+  // to clear compact fields an earlier export left live. Without compact
+  // captures, summary-only export runs directly on the cold yield/abnormal
+  // paths and adds zero cost to normal coordinator returns.
   constexpr StringLiteral guardedName =
       "__talos_eval_export_nba_metadata_on_return_v1";
-  b.setInsertionPointToEnd(module.getBody());
-  auto guarded = LLVM::LLVMFuncOp::create(
-      b, loc, guardedName,
-      LLVM::LLVMFunctionType::get(LLVM::LLVMVoidType::get(module.getContext()),
-                                  {}, false));
-  guarded.setLinkage(LLVM::Linkage::Internal);
-  Block *guardEntry = guarded.addEntryBlock(b);
-  Block *exportBlock = new Block, *done = new Block;
-  guarded.getBody().push_back(exportBlock);
-  guarded.getBody().push_back(done);
-  b.setInsertionPointToStart(guardEntry);
-  Value needed = arith::CmpIOp::create(
-      b, loc, arith::CmpIPredicate::ne,
-      LLVM::LoadOp::create(b, loc, i8,
-                           LLVM::AddressOfOp::create(b, loc, ptr, liveName), 1),
-      llvmConstant(b, loc, i8, 0));
-  if (module.lookupSymbol(evalRuntimeYieldName)) {
-    Value word = LLVM::LoadOp::create(
-        b, loc, i32, LLVM::AddressOfOp::create(b, loc, ptr, evalRuntimeYieldName),
-        alignof(uint32_t));
-    for (uint32_t yielded :
-         {uint32_t{TALOS_RT_RUNTIME_YIELD_STAGED},
-          uint32_t{TALOS_RT_RUNTIME_YIELD_DEFERRED}})
-      needed = arith::OrIOp::create(
-          b, loc, needed,
-          arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq, word,
-                                llvmConstant(b, loc, i32, yielded)));
+  const bool hasYield = module.lookupSymbol(evalRuntimeYieldName) != nullptr;
+  const bool hasGuarded = hasCompact;
+  if (hasGuarded) {
+    b.setInsertionPointToEnd(module.getBody());
+    auto guarded = LLVM::LLVMFuncOp::create(
+        b, loc, guardedName,
+        LLVM::LLVMFunctionType::get(
+            LLVM::LLVMVoidType::get(module.getContext()), {}, false));
+    guarded.setLinkage(LLVM::Linkage::Internal);
+    Block *guardEntry = guarded.addEntryBlock(b);
+    Block *exportBlock = new Block, *done = new Block;
+    guarded.getBody().push_back(exportBlock);
+    guarded.getBody().push_back(done);
+    b.setInsertionPointToStart(guardEntry);
+    Value liveAddress = LLVM::AddressOfOp::create(b, loc, ptr, liveName);
+    Value liveVal = LLVM::LoadOp::create(b, loc, i8, liveAddress, 1);
+    Value zeroByte = llvmConstant(b, loc, i8, 0);
+    Value needed = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne,
+                                         liveVal, zeroByte);
+    if (hasYield) {
+      Value yieldAddress =
+          LLVM::AddressOfOp::create(b, loc, ptr, evalRuntimeYieldName);
+      Value word =
+          LLVM::LoadOp::create(b, loc, i32, yieldAddress, alignof(uint32_t));
+      for (uint32_t yielded : {uint32_t{TALOS_RT_RUNTIME_YIELD_STAGED},
+                               uint32_t{TALOS_RT_RUNTIME_YIELD_DEFERRED}}) {
+        Value yieldedConst = llvmConstant(b, loc, i32, yielded);
+        Value matched = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::eq,
+                                              word, yieldedConst);
+        needed = arith::OrIOp::create(b, loc, needed, matched);
+      }
+    }
+    cf::CondBranchOp::create(b, loc, needed, exportBlock, ValueRange{}, done,
+                             ValueRange{});
+    b.setInsertionPointToStart(exportBlock);
+    LLVM::CallOp::create(b, loc, TypeRange{}, name, ValueRange{});
+    cf::BranchOp::create(b, loc, done);
+    b.setInsertionPointToStart(done);
+    LLVM::ReturnOp::create(b, loc, ValueRange{});
   }
-  cf::CondBranchOp::create(b, loc, needed, exportBlock, ValueRange{}, done,
-                           ValueRange{});
-  b.setInsertionPointToStart(exportBlock);
-  LLVM::CallOp::create(b, loc, TypeRange{}, name, ValueRange{});
-  cf::BranchOp::create(b, loc, done);
-  b.setInsertionPointToStart(done);
-  LLVM::ReturnOp::create(b, loc, ValueRange{});
-  if (auto dispatch = module.lookupSymbol<LLVM::LLVMFuncOp>(evalDispatchName))
-    dispatch.walk([&](LLVM::ReturnOp ret) {
-      b.setInsertionPoint(ret);
-      LLVM::CallOp::create(b, loc, TypeRange{}, guardedName, ValueRange{});
-    });
+  if (auto dispatch = module.lookupSymbol<LLVM::LLVMFuncOp>(evalDispatchName)) {
+    if (!hasCompact && hasYield) {
+      // Without compact shadows to clear on normal completion, export summary
+      // bits directly on the cold yield stores instead of polling
+      // eval_runtime_yield on every normal coordinator return.
+      SmallVector<LLVM::StoreOp> yieldStores;
+      dispatch.walk([&](LLVM::StoreOp store) {
+        auto addr = store.getAddr().getDefiningOp<LLVM::AddressOfOp>();
+        if (!addr || addr.getGlobalName() != evalRuntimeYieldName)
+          return;
+        auto val = constantU64(store.getValue());
+        if (val && (*val == TALOS_RT_RUNTIME_YIELD_STAGED ||
+                    *val == TALOS_RT_RUNTIME_YIELD_DEFERRED))
+          yieldStores.push_back(store);
+      });
+      for (LLVM::StoreOp store : yieldStores) {
+        b.setInsertionPointAfter(store);
+        LLVM::CallOp::create(b, loc, TypeRange{}, name, ValueRange{});
+      }
+    }
+    auto isKnownZeroAt = [](Value v, Block *at) {
+      if (auto cst = constantU64(v))
+        return *cst == 0;
+      Block *cur = at;
+      while (cur) {
+        Block *parent = cur->getSinglePredecessor();
+        if (!parent)
+          break;
+        if (auto br = dyn_cast<cf::CondBranchOp>(parent->getTerminator());
+            br && br.getTrueDest() == cur) {
+          if (auto cmp = br.getCondition().getDefiningOp<arith::CmpIOp>();
+              cmp && cmp.getPredicate() == arith::CmpIPredicate::eq) {
+            if ((cmp.getLhs() == v && constantU64(cmp.getRhs()) == 0) ||
+                (cmp.getRhs() == v && constantU64(cmp.getLhs()) == 0))
+              return true;
+          }
+        }
+        cur = parent;
+      }
+      return false;
+    };
+    SmallVector<LLVM::ReturnOp> returns;
+    dispatch.walk([&](LLVM::ReturnOp ret) { returns.push_back(ret); });
+    for (LLVM::ReturnOp ret : returns) {
+      bool alwaysZero = false;
+      bool alwaysNonZero = false;
+      if (ret.getNumOperands() == 1) {
+        Value value = ret.getOperand(0);
+        if (auto cst = constantU64(value)) {
+          alwaysZero = (*cst == 0);
+          alwaysNonZero = (*cst != 0);
+        } else if (auto arg = dyn_cast<BlockArgument>(value);
+                   arg && arg.getOwner() == ret->getBlock()) {
+          Block *block = ret->getBlock();
+          bool sawPred = false;
+          bool allZero = true;
+          bool anyZero = false;
+          for (Block *pred : block->getPredecessors()) {
+            auto branch = dyn_cast<BranchOpInterface>(pred->getTerminator());
+            if (!branch) {
+              allZero = false;
+              anyZero = true;
+              continue;
+            }
+            for (unsigned succ = 0; succ != pred->getNumSuccessors(); ++succ) {
+              if (pred->getSuccessor(succ) != block)
+                continue;
+              sawPred = true;
+              Value incoming =
+                  branch.getSuccessorOperands(succ)[arg.getArgNumber()];
+              if (isKnownZeroAt(incoming, pred))
+                anyZero = true;
+              else
+                allZero = false;
+            }
+          }
+          if (sawPred) {
+            alwaysZero = allZero;
+            alwaysNonZero = !anyZero;
+          }
+        }
+      }
+      if (alwaysZero) {
+        if (hasGuarded) {
+          b.setInsertionPoint(ret);
+          LLVM::CallOp::create(b, loc, TypeRange{}, guardedName, ValueRange{});
+        }
+      } else if (alwaysNonZero || ret.getNumOperands() == 0) {
+        b.setInsertionPoint(ret);
+        LLVM::CallOp::create(b, loc, TypeRange{}, name, ValueRange{});
+      } else {
+        Block *before = ret->getBlock();
+        Block *after = before->splitBlock(ret);
+        Block *abnormal = new Block;
+        dispatch.getBody().getBlocks().insert(Region::iterator(after),
+                                              abnormal);
+        Block *normal = after;
+        if (hasGuarded) {
+          normal = new Block;
+          dispatch.getBody().getBlocks().insert(Region::iterator(after),
+                                                normal);
+        }
+        b.setInsertionPointToEnd(before);
+        Value zero = llvmConstant(b, loc, ret.getOperand(0).getType(), 0);
+        Value nonZero = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::ne,
+                                              ret.getOperand(0), zero);
+        cf::CondBranchOp::create(b, loc, nonZero, abnormal, ValueRange{},
+                                 normal, ValueRange{});
+        b.setInsertionPointToStart(abnormal);
+        LLVM::CallOp::create(b, loc, TypeRange{}, name, ValueRange{});
+        cf::BranchOp::create(b, loc, after);
+        if (hasGuarded) {
+          b.setInsertionPointToStart(normal);
+          LLVM::CallOp::create(b, loc, TypeRange{}, guardedName, ValueRange{});
+          cf::BranchOp::create(b, loc, after);
+        }
+      }
+    }
+  }
+  if (directOwnerHandoffBlock) {
+    b.setInsertionPointToStart(directOwnerHandoffBlock);
+    LLVM::CallOp::create(b, loc, TypeRange{}, name, ValueRange{});
+  }
   module.walk([&](LLVM::CallOp call) {
     if (call.getCallee() != "__talos_aot_runtime_nba_commit_v1")
       return;
@@ -434,22 +636,8 @@ void emitScalarNBACommitLoop(OpBuilder &b, ModuleOp module,
   cf::CondBranchOp::create(b, loc, eq(remaining, c(0)), advanceWord,
                            ValueRange{}, rootLoad, ValueRange{});
   b.setInsertionPointToStart(advanceWord);
-  if (native::has<native::TwoState>(module)) {
-    Value remaining =
-        schedule::NativeNBAIndexLoadOp::create(b, loc, dirtyRoots, word, 0);
-    Value page = arith::ShRUIOp::create(b, loc, word, c(6));
-    Value pageBit =
-        arith::ShLIOp::create(b, loc, c(1), band(word, c(63)));
-    Value clearMask =
-        select(eq(remaining, c(0)), inv(pageBit), c(UINT64_MAX));
-    constexpr auto dirtySummary = schedule::NBAIndex::DirtySummary;
-    Value summary =
-        schedule::NativeNBAIndexLoadOp::create(b, loc, dirtySummary, page, 0);
-    schedule::NativeNBAIndexStoreOp::create(b, loc, band(summary, clearMask),
-                                            dirtySummary, page, 0);
-  }
-  cf::BranchOp::create(b, loc, wordHead,
-                       ValueRange{arith::AddIOp::create(b, loc, word, c(1))});
+  Value nextWord = arith::AddIOp::create(b, loc, word, c(1));
+  cf::BranchOp::create(b, loc, wordHead, ValueRange{nextWord});
   b.setInsertionPointToStart(rootLoad);
   Value bit = LLVM::CountTrailingZerosOp::create(b, loc, i64, remaining, true);
   Value index = arith::AddIOp::create(

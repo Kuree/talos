@@ -1797,6 +1797,33 @@ template <bool Four> inline Cursor execute(Cursor p, uint8_t *data) {
 }
 } // namespace array_index
 
+inline Cursor observerManagedRead(Cursor p, uint8_t *data, Loop *loop) {
+  auto *context = loop->context;
+  auto *frame = context ? context->readFrame : nullptr;
+  if (!frame)
+    return p + 1;
+  uint64_t token = fastLoad(data, p->words.lhs);
+  if (token == TALOS_RT_OBSERVER_READS_DISCARD) {
+    frame->discard();
+    return p + 1;
+  }
+  if (token == TALOS_RT_OBSERVER_READS_BEGIN) {
+    if (context->pendingReadCollections.size() ==
+        context->pendingReadCollections.capacity())
+      return nullptr;
+    frame->begin();
+    return p + 1;
+  }
+  if (frame->hasPendingCollection()) {
+    if (context->pendingReadTokens.size() ==
+        context->pendingReadTokens.capacity())
+      return nullptr;
+    frame->report(token);
+    return p + 1;
+  }
+  return frame->hasObserver() ? nullptr : p + 1;
+}
+
 template <bool Limited>
 static Cursor runSwitch(Cursor p, uint8_t *data, Loop *loop,
                         StepBudget &budget) {
@@ -2209,6 +2236,23 @@ FastOp decodeFastOp(const Image &image, const Function &function,
                   : (rightFour ? Kind::StoreWide4 : Kind::StoreWide2);
     }
     break;
+  case TALOS_RT_DB_INTRINSIC: {
+    if (i.immediate >= image.siteCount)
+      break;
+    IntrinsicSite site = siteAt(image, static_cast<uint32_t>(i.immediate));
+    IntrinsicSignature sig = intrinsicAt(image, site.intrinsic);
+    if (sig.id == TALOS_RT_INTRINSIC_V1_OBSERVER_MANAGED_READ &&
+        site.inputCount == 1 && site.outputCount == 0) {
+      uint32_t reg = operandAt(image, site.firstOperand).second;
+      Layout in = layout(reg);
+      if (in.kind == TALOS_RT_DBREG_BITS && in.width == 64 && in.size == 8 &&
+          in.offset <= UINT32_MAX - 8) {
+        op.kind = Kind::ObserverManagedRead;
+        op.words = {static_cast<uint32_t>(in.offset), 0, 0};
+      }
+    }
+    break;
+  }
   }
 #undef PLANES
   return op;

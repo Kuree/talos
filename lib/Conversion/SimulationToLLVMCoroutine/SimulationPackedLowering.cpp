@@ -1763,7 +1763,8 @@ LogicalResult lowerPackedSimulationOperations(
     populateNBAToLLVMConversionPatterns(
         patterns, c, stateLayout.bitCount, staticNBAPlan, &selectedLayout,
         staticNBAPlan != nullptr, vpiAllowsWrite && !cleanEval,
-        experimentalTwoState, completePackedSliceNBAs, holdConditions);
+        experimentalTwoState, completePackedSliceNBAs, holdConditions,
+        enableDirectStaticState);
   };
   // Each conversion collects the unknown planes it proved zero; see below.
   SmallVector<Value> moduleZeroUnknownPlanes;

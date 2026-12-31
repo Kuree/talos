@@ -2484,6 +2484,10 @@ private:
         context->sampledObjects.erase(metadata.identity);
       if (metadata.hasManagedWatch.load(std::memory_order_relaxed) &
           ObjectMetadata::kManagedWatchDirect) {
+        if (context->lastManagedWatchIdentity == metadata.identity) {
+          context->lastManagedWatchIdentity = 0;
+          context->lastManagedWatchToken = 0;
+        }
         auto it = context->managedWatchTokens.find(metadata.identity);
         if (it != context->managedWatchTokens.end()) {
           uint64_t removed = it->second.count(UINT64_MAX) +
@@ -5126,9 +5130,17 @@ uint64_t registerManagedWatchToken(ObjectMetadata *metadata, uint64_t key) {
   if (!context || metadata->identity == 0)
     return 0;
   std::lock_guard<TalosContextMutex> lock(context->mutex);
+  if (context->lastManagedWatchIdentity == metadata->identity &&
+      context->lastManagedWatchKey == key &&
+      context->lastManagedWatchToken != 0)
+    return context->lastManagedWatchToken;
   auto &token = context->managedWatchTokens[metadata->identity][key];
-  if (token != 0)
+  if (token != 0) {
+    context->lastManagedWatchIdentity = metadata->identity;
+    context->lastManagedWatchKey = key;
+    context->lastManagedWatchToken = token;
     return token;
+  }
   if (context->nextManagedWatchToken == 0 ||
       context->nextManagedWatchToken >= kClassWatchGroupBit)
     return 0;
@@ -5141,6 +5153,9 @@ uint64_t registerManagedWatchToken(ObjectMetadata *metadata, uint64_t key) {
   metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedWatchDirect,
                                      std::memory_order_release);
   slotPrefix(metadata->object)->writeHooks = 1;
+  context->lastManagedWatchIdentity = metadata->identity;
+  context->lastManagedWatchKey = key;
+  context->lastManagedWatchToken = token;
   return token;
 }
 
@@ -5175,12 +5190,21 @@ void talos_rt_transfer_managed_ref_watch(talos_rt_object_v1 *from,
   if (refWatch == fromWatches->second.end() || refWatch->second == 0)
     return;
   uint64_t token = refWatch->second;
-  if (move)
+  if (move) {
+    if (context->lastManagedWatchIdentity == fromMeta->identity &&
+        context->lastManagedWatchKey == kContainerRefSelector) {
+      context->lastManagedWatchIdentity = 0;
+      context->lastManagedWatchToken = 0;
+    }
     fromWatches->second.erase(refWatch);
+  }
   auto &toToken =
       context->managedWatchTokens[toMeta->identity][kContainerRefSelector];
   bool toExisted = toToken != 0;
   toToken = token;
+  if (context->lastManagedWatchIdentity == toMeta->identity &&
+      context->lastManagedWatchKey == kContainerRefSelector)
+    context->lastManagedWatchToken = token;
   if (!move && !toExisted)
     context->containerWatchCount.fetch_add(1, std::memory_order_release);
   else if (move && toExisted)
@@ -5394,9 +5418,6 @@ static void notifyManagedWatch(talos_rt_object_v1 *object,
       state->notifyRange(state, context, metadata->identity,
                          offset + unknownDistance, size);
   }
-  auto objectWatch = context->managedWatchTokens.find(metadata->identity);
-  if (objectWatch == context->managedWatchTokens.end())
-    return;
   auto notifyToken = [&](uint64_t token) {
     if (token != 0 &&
         (!talos_rt_notify_managed_waiters_unlocked(context, token,
@@ -5405,6 +5426,16 @@ static void notifyManagedWatch(talos_rt_object_v1 *object,
         context->schedulerStatus == TALOS_RT_OK)
       context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
   };
+  if (kind != TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE &&
+      context->lastManagedWatchIdentity == metadata->identity &&
+      context->lastManagedWatchKey == *key &&
+      context->lastManagedWatchToken != 0) {
+    notifyToken(context->lastManagedWatchToken);
+    return;
+  }
+  auto objectWatch = context->managedWatchTokens.find(metadata->identity);
+  if (objectWatch == context->managedWatchTokens.end())
+    return;
   if (kind == TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE) {
     uint64_t sizeToken = 0;
     uint64_t refToken = 0;

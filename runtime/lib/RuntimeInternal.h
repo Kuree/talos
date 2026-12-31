@@ -4438,8 +4438,128 @@ struct talos_rt_context {
   // force/procedural-assign bit. Sparse ownership keeps ordinary designs free
   // of per-bit allocation and lets partially overlapping overrides retire an
   // evaluator exactly when its final bit is superseded or released.
-  std::unordered_map<uint64_t, uint64_t> dynamicForceOwners;
-  std::unordered_map<uint64_t, uint64_t> dynamicAssignOwners;
+  /// Disjoint half-open bit intervals `[begin, end)` with a nonzero owner id,
+  /// sorted by `begin`. Adjacent intervals with the same owner are coalesced.
+  class OverrideOwnerMap {
+  public:
+    struct Range {
+      uint64_t begin;
+      uint64_t end;
+      uint64_t owner;
+    };
+
+    bool empty() const { return ranges.empty(); }
+    size_t size() const { return ranges.size(); }
+
+    uint64_t ownerAt(uint64_t bit) const {
+      if (ranges.empty())
+        return 0;
+      if (ranges.size() == 1) {
+        const Range &r = ranges[0];
+        return (bit >= r.begin && bit < r.end) ? r.owner : 0;
+      }
+      auto it = std::upper_bound(
+          ranges.begin(), ranges.end(), bit,
+          [](uint64_t value, const Range &r) { return value < r.begin; });
+      if (it == ranges.begin())
+        return 0;
+      --it;
+      return bit < it->end ? it->owner : 0;
+    }
+
+    size_t count(uint64_t bit) const { return ownerAt(bit) != 0 ? 1 : 0; }
+
+    /// True iff every bit in `[begin, begin + width)` is owned by `owner`.
+    bool ownsRange(uint64_t begin, uint64_t width, uint64_t owner) const {
+      if (width == 0 || owner == 0 || ranges.empty())
+        return false;
+      uint64_t end = begin + width;
+      if (ranges.size() == 1) {
+        const Range &r = ranges[0];
+        return r.owner == owner && r.begin <= begin && end <= r.end;
+      }
+      auto it = std::upper_bound(
+          ranges.begin(), ranges.end(), begin,
+          [](uint64_t value, const Range &r) { return value < r.begin; });
+      if (it == ranges.begin())
+        return false;
+      --it;
+      return it->owner == owner && it->begin <= begin && end <= it->end;
+    }
+
+    bool hasOwner(uint64_t owner) const {
+      for (const Range &r : ranges)
+        if (r.owner == owner)
+          return true;
+      return false;
+    }
+
+    void claim(uint64_t begin, uint64_t width, uint64_t owner,
+               std::vector<uint64_t> &retiredOwners) {
+      if (width == 0)
+        return;
+      uint64_t end = begin + width;
+      auto first = std::lower_bound(
+          ranges.begin(), ranges.end(), begin,
+          [](const Range &r, uint64_t value) { return r.end <= value; });
+      auto last = first;
+      while (last != ranges.end() && last->begin < end)
+        ++last;
+      Range pieces[3];
+      size_t pieceCount = 0;
+      for (auto it = first; it != last; ++it)
+        if (it->owner != owner)
+          retiredOwners.push_back(it->owner);
+      if (first != last && first->begin < begin)
+        pieces[pieceCount++] = {first->begin, begin, first->owner};
+      if (owner != 0)
+        pieces[pieceCount++] = {begin, end, owner};
+      if (first != last) {
+        const Range &tail = *(last - 1);
+        if (tail.end > end)
+          pieces[pieceCount++] = {end, tail.end, tail.owner};
+      }
+      if (first != ranges.begin() && pieceCount != 0 &&
+          (first - 1)->end == pieces[0].begin &&
+          (first - 1)->owner == pieces[0].owner) {
+        pieces[0].begin = (first - 1)->begin;
+        --first;
+      }
+      if (last != ranges.end() && pieceCount != 0 &&
+          pieces[pieceCount - 1].end == last->begin &&
+          pieces[pieceCount - 1].owner == last->owner) {
+        pieces[pieceCount - 1].end = last->end;
+        ++last;
+      }
+      size_t compacted = 0;
+      for (size_t i = 0; i != pieceCount; ++i) {
+        if (compacted != 0 && pieces[compacted - 1].end == pieces[i].begin &&
+            pieces[compacted - 1].owner == pieces[i].owner)
+          pieces[compacted - 1].end = pieces[i].end;
+        else
+          pieces[compacted++] = pieces[i];
+      }
+      size_t oldCount = static_cast<size_t>(last - first);
+      if (compacted == oldCount) {
+        for (size_t i = 0; i != compacted; ++i)
+          *(first + i) = pieces[i];
+      } else if (compacted < oldCount) {
+        for (size_t i = 0; i != compacted; ++i)
+          *(first + i) = pieces[i];
+        ranges.erase(first + compacted, last);
+      } else {
+        size_t index = static_cast<size_t>(first - ranges.begin());
+        ranges.insert(first, compacted - oldCount, Range{0, 0, 0});
+        for (size_t i = 0; i != compacted; ++i)
+          ranges[index + i] = pieces[i];
+      }
+    }
+
+  private:
+    std::vector<Range> ranges;
+  };
+  OverrideOwnerMap dynamicForceOwners;
+  OverrideOwnerMap dynamicAssignOwners;
   struct ManagedOverrideState {
     uint64_t planeSize = 0;
     bool fourState = false;
@@ -4557,8 +4677,11 @@ struct talos_rt_context {
   // Object identities are monotonic for the lifetime of a managed heap.
   // Each observed field/size selector therefore receives one stable scheduler
   // token without retaining the object itself.
-  std::unordered_map<uint64_t, std::unordered_map<uint64_t, uint64_t>>
+  std::unordered_map<uint64_t, talos::runtime::FlatU64Map<uint64_t>>
       managedWatchTokens;
+  uint64_t lastManagedWatchIdentity = 0;
+  uint64_t lastManagedWatchKey = 0;
+  uint64_t lastManagedWatchToken = 0;
   // An object whose properties a sampled value function reads (IEEE 1800-2023
   // 16.5.1). `before` holds its properties as they were before the first write
   // in the time step `changedAt`, and `current` a copy of its present bytes,
@@ -4891,7 +5014,13 @@ struct talos_rt_context {
                      InertialDriverSiteHash>
       continuousAssignments;
   // Borrowed for the duration of a process activation or observer call.
+  struct PendingManagedReadCollection {
+    size_t controlDepth;
+    size_t tokenBegin;
+  };
   struct ManagedReadFrame *readFrame = nullptr;
+  std::vector<PendingManagedReadCollection> pendingReadCollections;
+  std::vector<uint64_t> pendingReadTokens;
 
   // IEEE 1800-2023 21.3.2: the active $fmonitor processes, by logical
   // process. Each reports on its own to the channels its descriptor named at
@@ -4964,62 +5093,151 @@ struct talos_rt_context {
 // 9.4.2). Returning from the activation drops every unfinished collection,
 // including on kill, disable, $finish or a failed read. An observer invoked
 // during evaluation has its own frame, even when it runs for the same process.
+// Frames share context-owned stacks sliced by [baseCollection, ...) so normal
+// activations incur no heap allocation or destruction.
 struct ManagedReadFrame {
   using Reads = std::vector<uint64_t>;
+
+  // A view of one popped collection's tokens. Callers must not push nested
+  // frames or new collections while iterating it.
+  class TakenReads {
+  public:
+    TakenReads() = default;
+    TakenReads(talos_rt_context *context, ManagedReadFrame *ownerFrame,
+               ManagedReadFrame *syncBase, size_t collectionIndex,
+               size_t tokenBegin, size_t tokenEnd)
+        : context(context), ownerFrame(ownerFrame), syncBase(syncBase),
+          collectionIndex(collectionIndex), tokenBegin(tokenBegin),
+          tokenEnd(tokenEnd) {}
+    TakenReads(const TakenReads &) = delete;
+    TakenReads &operator=(const TakenReads &) = delete;
+    TakenReads(TakenReads &&other) noexcept
+        : context(std::exchange(other.context, nullptr)),
+          ownerFrame(other.ownerFrame), syncBase(other.syncBase),
+          collectionIndex(other.collectionIndex), tokenBegin(other.tokenBegin),
+          tokenEnd(other.tokenEnd) {}
+    TakenReads &operator=(TakenReads &&) = delete;
+    ~TakenReads() { finish(); }
+
+    const uint64_t *begin() const {
+      return tokenEnd > tokenBegin
+                 ? context->pendingReadTokens.data() + tokenBegin
+                 : nullptr;
+    }
+    const uint64_t *end() const {
+      return tokenEnd > tokenBegin
+                 ? context->pendingReadTokens.data() + tokenEnd
+                 : nullptr;
+    }
+    bool empty() const { return tokenBegin == tokenEnd; }
+    size_t size() const { return tokenEnd - tokenBegin; }
+
+  private:
+    void finish() {
+      if (!context)
+        return;
+      context->pendingReadCollections.resize(collectionIndex);
+      context->pendingReadTokens.resize(tokenBegin);
+      --ownerFrame->depth;
+      if (syncBase) {
+        syncBase->baseCollection = collectionIndex;
+        syncBase->baseToken = tokenBegin;
+      }
+      context = nullptr;
+    }
+
+    talos_rt_context *context = nullptr;
+    ManagedReadFrame *ownerFrame = nullptr;
+    ManagedReadFrame *syncBase = nullptr;
+    size_t collectionIndex = 0;
+    size_t tokenBegin = 0;
+    size_t tokenEnd = 0;
+  };
 
   explicit ManagedReadFrame(talos_rt_context *context,
                             Reads *observer = nullptr, bool priming = false)
       : context(context), previous(context->readFrame), observer(observer),
-        priming(priming) {
+        baseCollection(context->pendingReadCollections.size()),
+        baseToken(context->pendingReadTokens.size()), priming(priming) {
     context->readFrame = this;
   }
   ManagedReadFrame(const ManagedReadFrame &) = delete;
   ManagedReadFrame &operator=(const ManagedReadFrame &) = delete;
-  ~ManagedReadFrame() { context->readFrame = previous; }
+  ~ManagedReadFrame() {
+    if (depth != 0) [[unlikely]] {
+      context->pendingReadCollections.resize(baseCollection);
+      context->pendingReadTokens.resize(baseToken);
+    }
+    context->readFrame = previous;
+  }
 
-  void begin() { pending.push_back({context->activeControls.size(), {}}); }
+  bool hasPendingCollection() const { return depth != 0; }
+  bool hasObserver() const { return observer != nullptr; }
+
+  void begin() {
+    context->pendingReadCollections.push_back(
+        {context->activeControls.size(), context->pendingReadTokens.size()});
+    ++depth;
+  }
 
   // A disable can skip the wait and continue in this same activation.
   // A block entered inside the function leaves the caller's reads alone.
-  void unwind(size_t depth) {
-    while (!pending.empty() && pending.back().depth > depth)
-      pending.pop_back();
+  void unwind(size_t controlDepth) {
+    auto &collections = context->pendingReadCollections;
+    while (depth != 0 && collections.back().controlDepth > controlDepth) {
+      context->pendingReadTokens.resize(collections.back().tokenBegin);
+      collections.pop_back();
+      --depth;
+    }
   }
 
   void report(uint64_t token) {
-    if (!pending.empty())
-      pending.back().reads.push_back(token);
+    if (depth != 0)
+      context->pendingReadTokens.push_back(token);
     else if (observer)
       observer->push_back(token);
   }
 
-  Reads pop() {
-    if (pending.empty())
-      return {};
-    Reads result = std::move(pending.back().reads);
-    pending.pop_back();
-    return result;
+  void discard() {
+    if (depth == 0)
+      return;
+    auto &collections = context->pendingReadCollections;
+    context->pendingReadTokens.resize(collections.back().tokenBegin);
+    collections.pop_back();
+    --depth;
   }
+
+  TakenReads pop() { return popFrom(*this, nullptr); }
 
   // The first wait of an assign or force runs synchronously inside the
   // statement that evaluated its source (10.6). Only that wait can take
   // the caller's collection. Later evaluations begin in this process.
-  Reads take() {
-    if (priming && pending.empty() && previous)
-      return previous->pop();
+  TakenReads take() {
+    if (priming && depth == 0 && previous)
+      return popFrom(*previous, this);
     return pop();
   }
 
 private:
+  static TakenReads popFrom(ManagedReadFrame &owner,
+                            ManagedReadFrame *syncBase) {
+    if (owner.depth == 0)
+      return {};
+    auto &collections = owner.context->pendingReadCollections;
+    size_t index = collections.size() - 1;
+    size_t tokenBegin = collections[index].tokenBegin;
+    size_t tokenEnd = owner.context->pendingReadTokens.size();
+    return TakenReads(owner.context, &owner, syncBase, index, tokenBegin,
+                      tokenEnd);
+  }
+
   talos_rt_context *context;
   ManagedReadFrame *previous;
   Reads *observer;
+  size_t baseCollection;
+  size_t baseToken;
+  size_t depth = 0;
   bool priming;
-  struct Collection {
-    size_t depth;
-    Reads reads;
-  };
-  std::vector<Collection> pending;
 };
 
 /// Whether the runtime holds the activation running now: a process

@@ -1331,18 +1331,7 @@ void talos_rt_claim_override_range_unlocked(
     uint64_t owner, std::vector<uint64_t> &retiredOwners) {
   auto &owners =
       assign ? context->dynamicAssignOwners : context->dynamicForceOwners;
-  if (!owner && owners.empty())
-    return;
-  for (uint64_t offset = 0; offset != width; ++offset) {
-    uint64_t bit = begin + offset;
-    auto previous = owners.find(bit);
-    if (previous != owners.end() && previous->second != owner)
-      retiredOwners.push_back(previous->second);
-    if (owner != 0)
-      owners[bit] = owner;
-    else if (previous != owners.end())
-      owners.erase(previous);
-  }
+  owners.claim(begin, width, owner, retiredOwners);
 }
 
 void talos_rt_release_override_range_unlocked(
@@ -1375,8 +1364,7 @@ bool talos_rt_override_owner_matches_unlocked(const talos_rt_context *context,
                                               uint64_t owner) {
   const auto &owners =
       assign ? context->dynamicAssignOwners : context->dynamicForceOwners;
-  auto found = owners.find(bit);
-  return found != owners.end() && found->second == owner;
+  return owner != 0 && owners.ownerAt(bit) == owner;
 }
 
 talos_rt_status
@@ -1390,13 +1378,8 @@ talos_rt_retire_override_owners(talos_rt_context *context,
       continue;
     {
       ContextMutexLock lock(context);
-      auto stillOwned = [&](const auto &owners) {
-        return std::any_of(
-            owners.begin(), owners.end(),
-            [&](const auto &entry) { return entry.second == owner; });
-      };
-      if (stillOwned(context->dynamicForceOwners) ||
-          stillOwned(context->dynamicAssignOwners))
+      if (context->dynamicForceOwners.hasOwner(owner) ||
+          context->dynamicAssignOwners.hasOwner(owner))
         continue;
       bool managedOwned = false;
       for (const auto &[identity, fields] : context->managedOverrides) {

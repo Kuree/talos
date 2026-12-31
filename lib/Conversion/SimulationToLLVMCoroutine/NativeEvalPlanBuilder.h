@@ -501,6 +501,7 @@ private:
   // clocks share the runtime calendar.
   mlir::LLVM::LLVMFuncOp run;
   bool generatedEvalPlan;
+  mlir::Block *directOwnerHandoffBlock = nullptr;
   bool sharedPeriodic;
 
   // Whether the NBA commit has fixed dynamic slots.

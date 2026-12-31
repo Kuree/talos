@@ -1298,11 +1298,13 @@ public:
                          const NativeStaticNBAPlan *staticPlan,
                          const NativeStateLayout *stateLayout,
                          bool staticSitesEnabled, bool guardedClaims,
-                         const NativeNBAHoldConditions &holdConditions)
+                         const NativeNBAHoldConditions &holdConditions,
+                         bool directStateEnabled)
       : OpConversionPattern(converter, context), stateBitCount(stateBitCount),
         staticPlan(staticPlan), stateLayout(stateLayout),
         staticSitesEnabled(staticSitesEnabled), guardedClaims(guardedClaims),
-        holdConditions(holdConditions) {}
+        holdConditions(holdConditions), directStateEnabled(directStateEnabled) {
+  }
 
   LogicalResult
   matchAndRewrite(sim::SimNBAEnqueueOp op, OneToNOpAdaptor adaptor,
@@ -1341,12 +1343,22 @@ public:
     // to retain NBA execution order (IEEE 1800-2023 4.6(b), 10.4.2).
     // IEEE 1800-2023 4.4.2.4, 4.5: a shared runtime NBA barrier must see
     // validity, masks and region even when all payload bits are known.
-    bool compactEvalMetadata =
+    ModuleOp module = op->getParentOfType<ModuleOp>();
+    bool noRuntimeCalendar =
         !::talos::schedule::has<::talos::schedule::Field::EvalRuntimeCalendar>(
-            op->getParentOfType<ModuleOp>()) &&
+            module);
+    bool evalBody =
+        function && function.getEntryKind() != sim::EntryKind::Observer &&
+        (isGeneratedEvalBody(function) ||
+         ::talos::schedule::has<
+             ::talos::schedule::Field::EvalInductiveTwoState>(function));
+    bool compactEvalMetadata =
+        noRuntimeCalendar &&
         (inductiveTwoStateAccess ||
          ::talos::schedule::has<schedule::metadata::evalCompactNBAMetadata>(
-             op));
+             op) ||
+         (native::has<native::TwoState>(module) && directStateEnabled &&
+          evalBody));
 
     schedule::NBASiteAttr site = op.getSiteAttr();
     auto staticRoot =
@@ -1445,6 +1457,27 @@ public:
           (commitRegion != UINT32_MAX ||
            schedule::has<schedule::Field::InheritHome>(function)) &&
           (directPartialScalarStage || directLaneStage);
+      uint64_t planeBytes = (stateBitCount + 7) / 8 + sizeof(uint64_t);
+      uint64_t rootOffset =
+          staticRoot->second < staticPlan->generatedOffsets.size()
+              ? staticPlan->generatedOffsets[staticRoot->second]
+              : UINT64_MAX;
+      uint64_t firstByte = rootOffset / 8;
+      uint64_t shift = rootOffset % 8;
+      bool crossesWord = rootWidth > 64 - shift;
+      bool scalarAddressable = directPartialScalarStage && rootWidth != 0 &&
+                               rootOffset != UINT64_MAX &&
+                               firstByte + 8 <= planeBytes &&
+                               (!crossesWord || firstByte + 9 <= planeBytes);
+      // Outside EvalRuntimeCalendar, generated eval bodies only run under the
+      // generated coordinator/run loop; export metadata publishes summary bits
+      // for every scalar root before any runtime reader can observe them
+      // (IEEE 1800-2023 4.5, 10.4.2).
+      bool deferEvalSummary =
+          compactEvalMetadata ||
+          (noRuntimeCalendar && directStateEnabled && evalBody &&
+           scalarAddressable && commitRegion == TALOS_RT_REGION_NBA &&
+           staticPlan->mergeSafeRoots[staticRoot->second]);
       // The certified target of this capture: root, static state, width,
       // mask, commit region and source site.
       auto captureSpec = [&] {
@@ -1681,7 +1714,7 @@ public:
                       schedule::NBAIndex::DirtyRoots, dirtyWordIndex,
                       staticRoot->second)
             .setCaptureAttr(captureSpec());
-        if (!compactEvalMetadata) {
+        if (!deferEvalSummary) {
           // This is a producer's canonical RMW, not a query of every root in
           // the summary page: it keeps the root's role so private pending
           // scopes remain local (LRM 4.9.4/10.4.2).
@@ -2061,6 +2094,7 @@ private:
   bool staticSitesEnabled;
   bool guardedClaims;
   const NativeNBAHoldConditions &holdConditions;
+  bool directStateEnabled;
 };
 
 } // namespace
@@ -2114,7 +2148,7 @@ void populateNBAToLLVMConversionPatterns(
     const NativeStateLayout *stateLayout, bool staticSitesEnabled,
     bool guardedClaims, bool evalCeiling,
     const DenseSet<Operation *> &completePackedSliceNBAs,
-    const NativeNBAHoldConditions &holdConditions) {
+    const NativeNBAHoldConditions &holdConditions, bool directStateEnabled) {
   patterns.add<PowerCancelNBAConversion>(converter, patterns.getContext());
   patterns.add<PowerNBAConversion>(converter, patterns.getContext(),
                                    stateBitCount);
@@ -2133,7 +2167,7 @@ void populateNBAToLLVMConversionPatterns(
       staticSitesEnabled, guardedClaims, completePackedSliceNBAs);
   patterns.add<ImmediateNBAConversion>(
       converter, patterns.getContext(), stateBitCount, staticPlan, stateLayout,
-      staticSitesEnabled, guardedClaims, holdConditions);
+      staticSitesEnabled, guardedClaims, holdConditions, directStateEnabled);
 }
 
 } // namespace talos::detail

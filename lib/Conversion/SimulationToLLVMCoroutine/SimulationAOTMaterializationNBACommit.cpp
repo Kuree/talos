@@ -1377,7 +1377,6 @@ void NativeEvalPlanBuilder::prepareScalarNBACommit() {
 }
 
 void NativeEvalPlanBuilder::emitScalarNBACommitWords() {
-  const bool clearTwoStateSummary = native::has<native::TwoState>(module);
   for (uint32_t word = 0; word != nbaDirtyWordCount; ++word) {
     if (!wordBlocks[word])
       continue;
@@ -1388,19 +1387,13 @@ void NativeEvalPlanBuilder::emitScalarNBACommitWords() {
         arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                               dirty, llvmConstant(builder, location, i64, 0));
     Block *next = nextWordAfter(word);
-    Block *afterWord = next;
-    if (clearTwoStateSummary) {
-      afterWord = new Block;
-      nbaCommit.getBody().getBlocks().insert(Region::iterator(next), afterWord);
-    }
     Block *firstRoot = new Block;
-    nbaCommit.getBody().getBlocks().insert(Region::iterator(afterWord),
-                                           firstRoot);
+    nbaCommit.getBody().getBlocks().insert(Region::iterator(next), firstRoot);
     cf::CondBranchOp::create(builder, location, wordEmpty, next, ValueRange{},
                              firstRoot, ValueRange{});
 
     Block *rootBlock = firstRoot;
-    Block *afterGroup = afterWord;
+    Block *afterGroup = next;
     // Keep dense roots in source order, but skip clean clusters with one
     // mask test instead of visiting every root in a nonempty 64-bit word.
     constexpr unsigned rootsPerGroup = 8;
@@ -1412,9 +1405,9 @@ void NativeEvalPlanBuilder::emitScalarNBACommitWords() {
         size_t groupEnd =
             std::min(position + rootsPerGroup, scalarRootsByWord[word].size());
         afterGroup =
-            groupEnd == scalarRootsByWord[word].size() ? afterWord : new Block;
-        if (afterGroup != afterWord)
-          nbaCommit.getBody().getBlocks().insert(Region::iterator(afterWord),
+            groupEnd == scalarRootsByWord[word].size() ? next : new Block;
+        if (afterGroup != next)
+          nbaCommit.getBody().getBlocks().insert(Region::iterator(next),
                                                  afterGroup);
         Block *firstInGroup = new Block;
         nbaCommit.getBody().getBlocks().insert(Region::iterator(afterGroup),
@@ -1825,27 +1818,6 @@ void NativeEvalPlanBuilder::emitScalarNBACommitWords() {
       }
       cf::BranchOp::create(builder, location, afterRoot);
       rootBlock = afterRoot;
-    }
-    if (clearTwoStateSummary) {
-      // In --two-state builds, NBA staging sets DirtySummary because the body
-      // is shared with runtime execution; clear the page bit once all roots in
-      // this word have been committed so the scheduler keeps its zero-summary
-      // fast path.
-      builder.setInsertionPointToStart(afterWord);
-      Value remaining =
-          loadNBAIndex(builder, location, schedule::NBAIndex::DirtyRoots, word);
-      Value clearMask = arith::SelectOp::create(
-          builder, location,
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
-                                remaining, llvmConstant(builder, location, i64, 0)),
-          llvmConstant(builder, location, i64, ~(uint64_t{1} << (word % 64))),
-          llvmConstant(builder, location, i64, UINT64_MAX));
-      Value summary = loadNBAIndex(
-          builder, location, schedule::NBAIndex::DirtySummary, word / 64);
-      storeNBAIndex(builder, location,
-                    arith::AndIOp::create(builder, location, summary, clearMask),
-                    schedule::NBAIndex::DirtySummary, word / 64);
-      cf::BranchOp::create(builder, location, next);
     }
   }
 }

@@ -4,6 +4,7 @@
 #include "talos/Analysis/SimulationAnalysis.h"
 #include "talos/Analysis/SimulationVPIAnalysis.h"
 #include "talos/Analysis/SymbolUses.h"
+#include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Schedule/ScheduleEnums.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
@@ -25,6 +26,7 @@
 #include "llvm/ADT/StringMap.h"
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <optional>
 #include <set>
@@ -223,19 +225,18 @@ static void addBoundarySeeds(ArrayRef<FunctionInfo> functions,
 
 static LogicalResult
 analyzeFunction(ArrayRef<FunctionInfo> functions, unsigned functionIndex,
-                const analysis::HandleDataflowAnalysis &provenanceAnalysis,
+                const analysis::HandleFacts *provenance,
                 const DenseMap<uint64_t, BoundaryFact> &netFacts,
-                FunctionObservation &observation) {
+                bool collectDrives, FunctionObservation &observation) {
   const FunctionInfo &info = functions[functionIndex];
   sim::SimFuncOp function = info.function;
   if (function.isExternal())
     return success();
 
   DenseMap<Value, BoundaryFact> seeds;
-  analysis::HandleFacts provenance = provenanceAnalysis.derive(function);
   addBoundarySeeds(functions, functionIndex, seeds);
-  if (info.canUseNetFacts)
-    addNetSeeds(function, provenance, netFacts, seeds);
+  if (info.canUseNetFacts && provenance && !netFacts.empty())
+    addNetSeeds(function, *provenance, netFacts, seeds);
 
   DataFlowConfig config;
   config.setInterprocedural(false);
@@ -264,28 +265,31 @@ analyzeFunction(ArrayRef<FunctionInfo> functions, unsigned functionIndex,
     }
   }
 
-  function.walk([&](Operation *operation) {
-    if (!isa<sim::SimDriverDriveOp, sim::SimDriverDriveChangedOp>(operation) ||
-        !isExecutable(*solver, operation))
-      return;
-    Value driver;
-    Value value;
-    if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation)) {
-      driver = drive.getDriver();
-      value = drive.getValue();
-    } else {
-      auto changedDrive = cast<sim::SimDriverDriveChangedOp>(operation);
-      driver = changedDrive.getDriver();
-      value = changedDrive.getValue();
-    }
-    auto found = provenance.find(driver);
-    if (found == provenance.end() || !found->second.descriptor ||
-        found->second.dynamic || found->second.low != 0 ||
-        found->second.width != found->second.rootWidth)
-      return;
-    observation.drives.push_back(
-        {*found->second.descriptor, getFact(*solver, value)});
-  });
+  if (collectDrives && provenance) {
+    function.walk([&](Operation *operation) {
+      if (!isa<sim::SimDriverDriveOp, sim::SimDriverDriveChangedOp>(
+              operation) ||
+          !isExecutable(*solver, operation))
+        return;
+      Value driver;
+      Value value;
+      if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation)) {
+        driver = drive.getDriver();
+        value = drive.getValue();
+      } else {
+        auto changedDrive = cast<sim::SimDriverDriveChangedOp>(operation);
+        driver = changedDrive.getDriver();
+        value = changedDrive.getValue();
+      }
+      auto found = provenance->find(driver);
+      if (found == provenance->end() || !found->second.descriptor ||
+          found->second.dynamic || found->second.low != 0 ||
+          found->second.width != found->second.rootWidth)
+        return;
+      observation.drives.push_back(
+          {*found->second.descriptor, getFact(*solver, value)});
+    });
+  }
   // Keep the rewrite facts, not the complete solver. Thousands of live
   // solvers retain thousands of storage-uniquer thread-local caches; creating
   // another solver then scans those caches to remove expired entries. This
@@ -385,9 +389,6 @@ public:
 
 void TalosSimSCCPPass::runOnOperation() {
   sim::SimDesignOp design = getOperation();
-  // Driver declarations remain fixed across all solver waves. Share only
-  // their immutable index; each worker derives its own current value facts.
-  analysis::HandleDataflowAnalysis provenance(design);
   analysis::ClassDispatchAnalysis classDispatch(design);
   SmallVector<FunctionInfo, 0> functions;
   llvm::StringMap<unsigned> symbolToFunction;
@@ -576,8 +577,10 @@ void TalosSimSCCPPass::runOnOperation() {
               design.getContext(), wave, [&](unsigned functionIndex) {
                 auto observation = std::make_unique<FunctionObservation>();
                 static const DenseMap<uint64_t, BoundaryFact> noNetFacts;
-                if (failed(analyzeFunction(functions, functionIndex, provenance,
-                                           noNetFacts, *observation)))
+                if (failed(analyzeFunction(functions, functionIndex,
+                                           /*provenance=*/nullptr, noNetFacts,
+                                           /*collectDrives=*/false,
+                                           *observation)))
                   return failure();
                 observations[functionIndex] = std::move(observation);
                 return success();
@@ -684,6 +687,7 @@ void TalosSimSCCPPass::runOnOperation() {
   // tri1 a pull, and 28.16.2 lets a trireg resolve retained charge, none of
   // which the component's one `driver.decl` accounts for.
   DenseMap<uint64_t, BoundaryFact> netFacts;
+  std::atomic<uint64_t> derivedProvenance{0};
   std::optional<schedule::ComputeVPIMode> vpiMode =
       schedule::symbolizeComputeVPIMode(vpi);
   if (!vpiMode) {
@@ -706,38 +710,6 @@ void TalosSimSCCPPass::runOnOperation() {
     DenseMap<uint64_t, unsigned> driverCounts;
     DenseMap<uint64_t, bool> hasFullDriver;
     DenseSet<uint64_t> invalid;
-    bool hasUnmodeledNetWrite = false;
-    DenseSet<uint64_t> initializedNets;
-    sim::SimFuncOp root;
-    unsigned roots = 0;
-    for (FunctionInfo &info : functions)
-      if (info.function.getEntryKind() == sim::EntryKind::RootInitializer) {
-        ++roots;
-        if (info.callers.empty())
-          root = info.function;
-      }
-    if (roots == 1 && root && root.getBody().hasOneBlock()) {
-      auto rootProvenance = provenance.derive(root);
-      for (Operation &operation : root.getBody().front()) {
-        Value driver;
-        if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation))
-          driver = drive.getDriver();
-        else if (auto drive = dyn_cast<sim::SimDriverDriveChangedOp>(operation))
-          driver = drive.getDriver();
-        else if ((isMemoryEffectFree(&operation) &&
-                  operation.getNumRegions() == 0) ||
-                 isa<sim::SimRefStoreOp, sim::SimRefLoadOp, sim::SimNetReadOp>(
-                     operation))
-          continue;
-        else
-          break;
-        auto span = rootProvenance.find(driver);
-        if (span != rootProvenance.end() && span->second.descriptor &&
-            !span->second.dynamic && span->second.low == 0 &&
-            span->second.width == span->second.rootWidth)
-          initializedNets.insert(*span->second.descriptor);
-      }
-    }
 
     for (Operation &operation : design.getBody().front()) {
       if (auto net = dyn_cast<sim::SimNetDeclOp>(operation)) {
@@ -814,57 +786,132 @@ void TalosSimSCCPPass::runOnOperation() {
         invalid.insert(rhs);
       }
     }
-    design.walk([&](Operation *operation) {
-      hasUnmodeledNetWrite |= isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
-                                  sim::SimReleaseOverrideOp>(operation);
-    });
-    // Every writer must participate in the proof, including partial, delayed,
-    // and indirect drives that the constant-drive observations cannot model.
-    for (FunctionInfo &info : functions) {
-      if (info.function.isExternal())
-        continue;
-      auto spans = provenance.derive(info.function);
-      info.function.walk([&](Operation *operation) {
-        auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
-        if (!effects)
-          return;
-        SmallVector<MemoryEffects::EffectInstance> instances;
-        effects.getEffects(instances);
-        if (!llvm::any_of(instances, [](const auto &effect) {
-              return isa<MemoryEffects::Write>(effect.getEffect()) &&
-                     isa<sim::NetResource>(effect.getResource());
-            }))
-          return;
-        if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
-          auto callee = symbolTables.lookupSymbolIn<sim::SimFuncOp>(
-              design, call.getCalleeAttr().getAttr());
-          hasUnmodeledNetWrite |= !callee || callee.isExternal();
-          return;
+
+    bool hasUnmodeledNetWrite = nets.empty();
+    if (!hasUnmodeledNetWrite) {
+      design.walk([&](Operation *operation) {
+        if (isa<sim::SimOverrideOp, sim::SimDynamicOverrideOp,
+                sim::SimReleaseOverrideOp>(operation)) {
+          hasUnmodeledNetWrite = true;
+          return WalkResult::interrupt();
         }
-        if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
-          auto callee = symbolTables.lookupSymbolIn<sim::SimFuncOp>(
-              design, call.getCalleeAttr().getAttr());
-          hasUnmodeledNetWrite |= !callee || callee.isExternal();
-          return;
-        }
-        bool foundTarget = false;
-        for (Value operand : operation->getOperands()) {
-          if (!isa<sim::NetType, sim::DriverType>(operand.getType()))
-            continue;
-          foundTarget = true;
-          auto span = spans.find(operand);
-          if (span == spans.end() || !span->second.descriptor) {
-            hasUnmodeledNetWrite = true;
-            continue;
-          }
-          if (!isa<sim::SimDriverDriveOp, sim::SimDriverDriveChangedOp>(
-                  operation) ||
-              span->second.dynamic || span->second.low != 0 ||
-              span->second.width != span->second.rootWidth)
-            invalid.insert(*span->second.descriptor);
-        }
-        hasUnmodeledNetWrite |= !foundTarget;
+        return WalkResult::advance();
       });
+    }
+
+    // Derive handle provenance only for functions that participate in net
+    // reads or net writes, and cache each function's facts across waves since
+    // SCCP does not mutate IR until the final rewrite.
+    std::optional<analysis::HandleDataflowAnalysis> provenance;
+    std::vector<std::optional<analysis::HandleFacts>> cachedProvenance(
+        functions.size());
+    auto getProvenance = [&](unsigned index) -> const analysis::HandleFacts & {
+      if (!cachedProvenance[index]) {
+        cachedProvenance[index] = provenance->derive(functions[index].function);
+        derivedProvenance.fetch_add(1, std::memory_order_relaxed);
+      }
+      return *cachedProvenance[index];
+    };
+
+    DenseSet<uint64_t> initializedNets;
+    if (!hasUnmodeledNetWrite) {
+      provenance.emplace(design);
+      // Every writer must participate in the proof, including partial,
+      // delayed, and indirect drives that the constant-drive observations
+      // cannot model.
+      for (unsigned index = 0; index != functions.size(); ++index) {
+        if (hasUnmodeledNetWrite)
+          break;
+        FunctionInfo &info = functions[index];
+        if (info.function.isExternal())
+          continue;
+        info.function.walk([&](Operation *operation) {
+          if (hasUnmodeledNetWrite)
+            return WalkResult::interrupt();
+          auto effects = dyn_cast<MemoryEffectOpInterface>(operation);
+          if (!effects)
+            return WalkResult::advance();
+          SmallVector<MemoryEffects::EffectInstance> instances;
+          effects.getEffects(instances);
+          if (!llvm::any_of(instances, [](const auto &effect) {
+                return isa<MemoryEffects::Write>(effect.getEffect()) &&
+                       isa<sim::NetResource>(effect.getResource());
+              }))
+            return WalkResult::advance();
+          if (auto call = dyn_cast<sim::SimCallOp>(operation)) {
+            auto callee = symbolTables.lookupSymbolIn<sim::SimFuncOp>(
+                design, call.getCalleeAttr().getAttr());
+            hasUnmodeledNetWrite |= !callee || callee.isExternal();
+            return hasUnmodeledNetWrite ? WalkResult::interrupt()
+                                        : WalkResult::advance();
+          }
+          if (auto call = dyn_cast<sim::SimTaskCallOp>(operation)) {
+            auto callee = symbolTables.lookupSymbolIn<sim::SimFuncOp>(
+                design, call.getCalleeAttr().getAttr());
+            hasUnmodeledNetWrite |= !callee || callee.isExternal();
+            return hasUnmodeledNetWrite ? WalkResult::interrupt()
+                                        : WalkResult::advance();
+          }
+          bool foundTarget = false;
+          for (Value operand : operation->getOperands()) {
+            if (!isa<sim::NetType, sim::DriverType>(operand.getType()))
+              continue;
+            foundTarget = true;
+            const analysis::HandleFacts &spans = getProvenance(index);
+            auto span = spans.find(operand);
+            if (span == spans.end() || !span->second.descriptor) {
+              hasUnmodeledNetWrite = true;
+              continue;
+            }
+            if (!isa<sim::SimDriverDriveOp, sim::SimDriverDriveChangedOp>(
+                    operation) ||
+                span->second.dynamic || span->second.low != 0 ||
+                span->second.width != span->second.rootWidth)
+              invalid.insert(*span->second.descriptor);
+          }
+          hasUnmodeledNetWrite |= !foundTarget;
+          return hasUnmodeledNetWrite ? WalkResult::interrupt()
+                                      : WalkResult::advance();
+        });
+      }
+    }
+
+    if (!hasUnmodeledNetWrite) {
+      std::optional<unsigned> rootIndex;
+      unsigned roots = 0;
+      for (unsigned index = 0; index != functions.size(); ++index)
+        if (functions[index].function.getEntryKind() ==
+            sim::EntryKind::RootInitializer) {
+          ++roots;
+          if (functions[index].callers.empty())
+            rootIndex = index;
+        }
+      if (roots == 1 && rootIndex &&
+          functions[*rootIndex].function.getBody().hasOneBlock()) {
+        for (Operation &operation :
+             functions[*rootIndex].function.getBody().front()) {
+          Value driver;
+          if (auto drive = dyn_cast<sim::SimDriverDriveOp>(operation))
+            driver = drive.getDriver();
+          else if (auto drive =
+                       dyn_cast<sim::SimDriverDriveChangedOp>(operation))
+            driver = drive.getDriver();
+          else if ((isMemoryEffectFree(&operation) &&
+                    operation.getNumRegions() == 0) ||
+                   isa<sim::SimRefStoreOp, sim::SimRefLoadOp,
+                       sim::SimNetReadOp>(operation))
+            continue;
+          else
+            break;
+          const analysis::HandleFacts &rootProvenance =
+              getProvenance(*rootIndex);
+          auto span = rootProvenance.find(driver);
+          if (span != rootProvenance.end() && span->second.descriptor &&
+              !span->second.dynamic && span->second.low == 0 &&
+              span->second.width == span->second.rootWidth)
+            initializedNets.insert(*span->second.descriptor);
+        }
+      }
     }
 
     DenseMap<uint64_t, SmallVector<uint64_t>> components;
@@ -903,6 +950,26 @@ void TalosSimSCCPPass::runOnOperation() {
       }
     }
 
+    SmallVector<char> functionHasNetRead(functions.size(), 0);
+    SmallVector<char> functionHasDriverDrive(functions.size(), 0);
+    if (!components.empty()) {
+      for (unsigned index = 0; index != functions.size(); ++index) {
+        FunctionInfo &info = functions[index];
+        if (info.function.isExternal())
+          continue;
+        info.function.walk([&](Operation *operation) {
+          if (isa<sim::SimNetReadOp>(operation))
+            functionHasNetRead[index] = 1;
+          else if (isa<sim::SimDriverDriveOp, sim::SimDriverDriveChangedOp>(
+                       operation))
+            functionHasDriverDrive[index] = 1;
+          return (functionHasNetRead[index] && functionHasDriverDrive[index])
+                     ? WalkResult::interrupt()
+                     : WalkResult::advance();
+        });
+      }
+    }
+
     // Exact constants can expose another exact constant one net downstream.
     // Grow the facts monotonically until a wave discovers nothing new.
     while (!components.empty()) {
@@ -910,9 +977,18 @@ void TalosSimSCCPPass::runOnOperation() {
           functions.size());
       if (failed(failableParallelForEach(
               design.getContext(), deterministicOrder, [&](unsigned index) {
+                bool needsNetReads = functions[index].canUseNetFacts &&
+                                     !netFacts.empty() &&
+                                     functionHasNetRead[index];
+                bool needsDrives = functionHasDriverDrive[index];
+                if (!needsNetReads && !needsDrives)
+                  return success();
                 auto observation = std::make_unique<FunctionObservation>();
-                if (failed(analyzeFunction(functions, index, provenance,
-                                           netFacts, *observation)))
+                const analysis::HandleFacts &functionProvenance =
+                    getProvenance(index);
+                if (failed(analyzeFunction(functions, index,
+                                           &functionProvenance, netFacts,
+                                           needsDrives, *observation)))
                   return failure();
                 observations[index] = std::move(observation);
                 return success();
@@ -955,6 +1031,9 @@ void TalosSimSCCPPass::runOnOperation() {
         break;
     }
   }
+  if (native::has<native::DebugTiming>(design->getParentOfType<ModuleOp>()))
+    llvm::errs() << "talos sim sccp: provenance="
+                 << derivedProvenance.load(std::memory_order_relaxed) << '\n';
 
   if (failed(failableParallelForEach(
           design.getContext(), deterministicOrder, [&](unsigned index) {

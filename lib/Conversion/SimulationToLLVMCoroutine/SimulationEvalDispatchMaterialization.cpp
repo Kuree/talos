@@ -1117,7 +1117,7 @@ materializeNativeEvalDispatch(ModuleOp module,
     Block *proceed = new Block;
     fastCoordinator.getBody().push_back(proceed);
     cf::CondBranchOp::create(builder, location, ok, proceed, ValueRange{},
-                             complete, ValueRange{status});
+                             failed, ValueRange{status});
     builder.setInsertionPointToStart(proceed);
   }
   Block *scanReady = new Block;
@@ -1133,7 +1133,7 @@ materializeNativeEvalDispatch(ModuleOp module,
     Value mustHandoff = arith::CmpIOp::create(
         builder, location, arith::CmpIPredicate::ne, prioritySignalPending,
         llvmConstant(builder, location, i32, 0));
-    cf::CondBranchOp::create(builder, location, mustHandoff, complete,
+    cf::CondBranchOp::create(builder, location, mustHandoff, failed,
                              ValueRange{llvmConstant(builder, location, i32,
                                                      TALOS_RT_AOT_CHECKPOINT)},
                              scanReady, ValueRange{});

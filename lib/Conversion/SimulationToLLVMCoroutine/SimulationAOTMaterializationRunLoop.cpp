@@ -831,6 +831,22 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
     Value preparedTerminationAddress = LLVM::LoadOp::create(
         builder, location, pointer,
         fieldGEP(builder, location, control, controlType, 1), 0);
+    // Exit from a direct clock-edge owner before __talos_eval_dispatch_v1 runs:
+    // keep a dedicated cold block so NBA metadata/summary export runs only on
+    // mid-step direct-owner exits, never on normal slot-boundary handoffs.
+    auto directHandoff = [&]() -> Block * {
+      if (!directOwnerHandoffBlock) {
+        directOwnerHandoffBlock = new Block;
+        directOwnerHandoffBlock->addArgument(i32, location);
+        run.getBody().push_back(directOwnerHandoffBlock);
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToStart(directOwnerHandoffBlock);
+        cf::BranchOp::create(
+            builder, location, afterStep,
+            ValueRange{directOwnerHandoffBlock->getArgument(0)});
+      }
+      return directOwnerHandoffBlock;
+    };
     // Continue at `next` after a direct owner that returned `status`. A
     // generated $finish or $fatal only requests termination and returns OK
     // (IEEE 1800-2023 20.2, 20.10), so after an owner that may terminate the
@@ -841,15 +857,16 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
       Value ok = arith::CmpIOp::create(
           builder, location, arith::CmpIPredicate::eq, status,
           llvmConstant(builder, location, i32, TALOS_RT_OK));
+      Block *exitBlock = directHandoff();
       if (!pollTermination) {
         cf::CondBranchOp::create(builder, location, ok, next, ValueRange{},
-                                 afterStep, ValueRange{status});
+                                 exitBlock, ValueRange{status});
         return;
       }
       Block *poll = new Block;
       run.getBody().push_back(poll);
       cf::CondBranchOp::create(builder, location, ok, poll, ValueRange{},
-                               afterStep, ValueRange{status});
+                               exitBlock, ValueRange{status});
       builder.setInsertionPointToStart(poll);
       Value requested = LLVM::LoadOp::create(builder, location, i32,
                                              preparedTerminationAddress, 4);
@@ -857,7 +874,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
           builder, location, arith::CmpIPredicate::eq, requested,
           llvmConstant(builder, location, i32, 0));
       cf::CondBranchOp::create(
-          builder, location, running, next, ValueRange{}, afterStep,
+          builder, location, running, next, ValueRange{}, exitBlock,
           ValueRange{
               llvmConstant(builder, location, i32, TALOS_RT_TIER_UNAVAILABLE)});
     };
@@ -1897,7 +1914,7 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
           builder, location, arith::CmpIPredicate::ne, prioritySignalPending,
           llvmConstant(builder, location, i32, 0));
       cf::CondBranchOp::create(
-          builder, location, mustHandoff, afterStep,
+          builder, location, mustHandoff, directHandoff(),
           ValueRange{
               llvmConstant(builder, location, i32, TALOS_RT_AOT_CHECKPOINT)},
           executeOwner, ValueRange{});

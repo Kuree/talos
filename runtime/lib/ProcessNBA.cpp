@@ -230,6 +230,12 @@ uint32_t nextDueNativeNBABarrierRegionUnlocked(const talos_rt_context *context,
         if (leaf >= plan->nba_dirty_word_count)
           break;
         uint64_t roots = plan->nba_dirty_roots[leaf];
+        if (roots == 0) {
+          // Self-clean a stale page bit once its leaf is empty so subsequent
+          // runtime checks recover the zero-summary fast path.
+          plan->nba_dirty_summary[page] &= ~(uint64_t{1} << bit);
+          continue;
+        }
         while (roots != 0) {
           uint32_t rootBit = static_cast<uint32_t>(__builtin_ctzll(roots));
           roots &= roots - 1;

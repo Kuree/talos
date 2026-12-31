@@ -995,7 +995,6 @@ extern "C" void talos_rt_v1_observer_managed_read(talos_rt_context *context,
                                                   uint64_t token) {
   if (!context)
     return;
-  ContextMutexLock lock(context);
   auto *frame = context->readFrame;
   if (!frame)
     return;
@@ -1003,11 +1002,12 @@ extern "C" void talos_rt_v1_observer_managed_read(talos_rt_context *context,
     if (token == TALOS_RT_OBSERVER_READS_BEGIN)
       frame->begin();
     else if (token == TALOS_RT_OBSERVER_READS_DISCARD)
-      frame->pop();
+      frame->discard();
     else
       frame->report(token);
   }
   TALOS_RT_CATCH(const std::bad_alloc &) {
+    ContextMutexLock lock(context);
     context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
   }
 }

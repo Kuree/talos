@@ -163,5 +163,6 @@ BOUND(true, 4)
 
 OP(ArrayIndex2, array_index::execute<false>(p, data))
 OP(ArrayIndex4, array_index::execute<true>(p, data))
+OP(ObserverManagedRead, observerManagedRead(p, data, loop))
 
 // clang-format on

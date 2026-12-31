@@ -4089,6 +4089,9 @@ LogicalResult materializeEvalFunctionRoutes(ModuleOp module) {
         LLVM::SelectOp::create(builder, location, resumeOK, syncStatus,
                                returnResumeStatus->getArgument(0)));
     builder.setInsertionPointToStart(returnBodyStatus);
+    if (auto exportMeta = inputSymbols.lookup<LLVM::LLVMFuncOp>(
+            "__talos_eval_export_nba_metadata_v1"))
+      LLVM::CallOp::create(builder, location, exportMeta, ValueRange{});
     (void)syncCheckpointState();
     LLVM::ReturnOp::create(builder, location, returnBodyStatus->getArgument(0));
     // The body may publish held NBA wakes; the runtime resumes after this.
