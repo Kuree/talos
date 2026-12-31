@@ -2817,6 +2817,10 @@ LogicalResult NativePipelineAnalysis::planSchedule() {
         break;
       }
     }
+    // An exclusive loop also ends at each trigger of an event whose triggered
+    // state a process follows. The runtime then runs the rest of the time step,
+    // which can be every clock edge (IEEE 1800-2023 15.5.3).
+    staticFanoutPlan.runtimeAtEdges |= hasEventWatch && !runtimeCalendar;
     if (detailedTiming)
       llvm::errs() << "talos eval runtime-calendar eligibility: island="
                    << staticEvalIsland << " exact=" << staticFanoutPlan.exact
