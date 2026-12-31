@@ -406,17 +406,6 @@ bool appendManagedSubscriptionUnlocked(
     context->schedulerStatus = TALOS_RT_INVALID_HANDLE;
     return false;
   }
-  // A loop over an array of event handles reports each token before
-  // suspending (10.3, 15.5.3). Rebind all of them with this wait.
-  if (context->armingManaged) {
-    context->armingManaged = false;
-    for (uint64_t member : context->armingManagedReads)
-      if (member != token && !appendManagedSubscriptionUnlocked(
-                                 context, member, target, waiterToken,
-                                 suppressActiveSelf, latch, subscriptions))
-        return false;
-    context->armingManagedReads.clear();
-  }
   // A null managed object has no mutation identity. Preserve the positional
   // slot so resuspension can compare the wait identically without rebuilding
   // unchanged subscriptions.
@@ -2030,15 +2019,29 @@ bool talos_rt_register_signal_wait_unlocked(
   const uint32_t events = conditional ? 1 : wait->count;
   TALOS_RT_TRY {
     subscriptions.reserve(wait->count);
+    // Consume one collection per wait, even when several entries or the
+    // members of a watch group need subscriptions (4.9.2, 15.5.3).
+    bool takeReads = context->armingManaged;
     for (uint32_t index = 0; index != events; ++index) {
       if (entries[index].reserved == TALOS_RT_WAIT_WIDTH_MANAGED) {
-        if (entries[index].edge != TALOS_RT_WAIT_EDGE_CHANGE ||
-            !appendManagedSubscriptionUnlocked(
-                context, entries[index].stable_id,
-                designWaiter ? SignalSubscription::DesignManagedWait
-                             : SignalSubscription::NativeManagedWait,
-                waiterToken, suppressActiveSelf, latch.get(), subscriptions,
-                observesRealBits)) {
+        auto append = [&](uint64_t token) {
+          return appendManagedSubscriptionUnlocked(
+              context, token,
+              designWaiter ? SignalSubscription::DesignManagedWait
+                           : SignalSubscription::NativeManagedWait,
+              waiterToken, suppressActiveSelf, latch.get(), subscriptions,
+              observesRealBits);
+        };
+        uint64_t token = entries[index].stable_id;
+        bool ok = entries[index].edge == TALOS_RT_WAIT_EDGE_CHANGE;
+        if (takeReads) {
+          for (uint64_t member : context->armingManagedReads)
+            if (member != token && ok)
+              ok = append(member);
+          context->endManagedReads();
+          takeReads = false;
+        }
+        if (!ok || !append(token)) {
           talos_rt_unregister_signal_wait_unlocked(context, subscriptions,
                                                    waiterToken, designWaiter);
           return false;

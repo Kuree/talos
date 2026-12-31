@@ -249,11 +249,9 @@ FailureOr<LLVM::LLVMFuncOp> makeProcessSpawnHelper(
       ::talos::schedule::has<::talos::schedule::Field::PrimeOnSpawn>(function);
   if (primeOnSpawn &&
       (!function->hasAttr("internal") ||
-       !::talos::schedule::has<::talos::schedule::Field::DetachedControls>(
-           function) ||
        entryKind != sim::EntryKind::Fork))
     return function.emitError(
-               "prime-on-spawn is reserved for internal detached waiters"),
+               "only an internal fork may wait immediately on creation"),
            failure();
   bool startup =
       sim::isUrgentStartupActor(entryKind, function.getHomeRegion());

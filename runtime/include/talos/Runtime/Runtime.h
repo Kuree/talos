@@ -3226,11 +3226,10 @@ uint64_t talos_rt_v1_element_watch(talos_rt_context *context, uint64_t signal,
                                    uint32_t four_state);
 // Report that the observer being evaluated for a computed wait read the
 // managed value `token` names; the wait then watches it (IEEE 1800-2023
-// 9.4.2). Outside such an evaluation, a process evaluating the expressions of
-// the computed wait it is about to make reports what the subroutines they
-// call read: TALOS_RT_OBSERVER_READS_BEGIN starts those reports, and the next
-// computed wait watches them.
+// 9.4.2). BEGIN starts a nested collection for a direct or computed wait.
+// Arming that wait or discarding the reads restores the enclosing evaluation.
 #define TALOS_RT_OBSERVER_READS_BEGIN UINT64_MAX
+#define TALOS_RT_OBSERVER_READS_DISCARD (UINT64_MAX - 1)
 void talos_rt_v1_observer_managed_read(talos_rt_context *context,
                                        uint64_t token);
 

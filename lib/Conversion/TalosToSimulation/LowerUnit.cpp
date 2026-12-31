@@ -8551,7 +8551,12 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       if (!isa<sim::ManagedWatchType>(dependency.getType()))
         continue;
       if (!reportsManagedReads) {
-        dynamicDependencies.push_back(dependency);
+        // Rebuild container watches from storage in the wait. Keep other
+        // dependencies, such as coverage, that need no variable at all.
+        auto watch = dependency.getDefiningOp<sim::SimManagedWatchOp>();
+        if (!watch || watch.getKind() != sim::ManagedWatchKind::ContainerSize ||
+            !sim::getContainerElement(watch.getInput().getType()))
+          dynamicDependencies.push_back(dependency);
         continue;
       }
       OpBuilder::InsertionGuard guard(builder);
@@ -8568,11 +8573,12 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       return failure();
     // A subroutine can read sampled values, which are no dependencies here:
     // materializeSampledWakeups adds them to the wait of the evaluator.
-    bool hasCall = false, callsSubroutine = false;
-    rhs->walk([&](semantic::SVCallExpressionOp call) {
-      hasCall = true;
-      callsSubroutine |= !call.getIsSystemCall();
-    });
+    bool callsSubroutine = rhs->walk([](semantic::SVCallExpressionOp call) {
+                                return call.getIsSystemCall()
+                                           ? WalkResult::advance()
+                                           : WalkResult::interrupt();
+                              })
+                               .wasInterrupted();
     if (reportsManagedReads || !binding.getDependencies().empty() ||
         callsSubroutine || !releaseEpochs.empty()) {
       auto nodeID = override->getAttrOfType<IntegerAttr>("node_id");
@@ -8597,21 +8603,6 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
           declarationBuilder.getStringAttr("dynamic override evaluator"),
           declarationBuilder.getUnitAttr());
       OpBuilder outlineBuilder = getOutlineBuilder(/*after=*/true);
-      // For packed and real inputs, a call can start its evaluator with a
-      // comparison against the values left by the call (4.9.2, 10.6).
-      // A handle can stay the same when the value behind it changes.
-      const bool prime =
-          reportsManagedReads ||
-          llvm::any_of(binding.getDependencies(), [](Value value) {
-            Type type;
-            if (auto ref = dyn_cast<sim::RefType>(value.getType()))
-              type = ref.getElementType();
-            else if (auto net = dyn_cast<sim::NetType>(value.getType()))
-              type = net.getElementType();
-            return !type ||
-                   (!sim::getPackedWidth(type) && !isa<FloatType>(type));
-          });
-      const bool compare = !prime && hasCall;
       // The expression and its wait usually use the same references (10.6).
       // Keep one copy of each in the process frame.
       SmallVector<Value> spawnOperands{processContext};
@@ -8621,17 +8612,6 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       for (Value operand : binding.getValues())
         if (arguments.try_emplace(operand, spawnOperands.size()).second)
           spawnOperands.push_back(operand);
-      if (compare) {
-        SmallVector<Value> watched(binding.getDependencies());
-        for (int64_t epoch : releaseEpochs)
-          watched.push_back(getContextStorage(epoch, builder.getI64Type()));
-        for (Value reference : watched) {
-          FailureOr<Value> earlier = loadReference(reference, location);
-          if (failed(earlier))
-            return failure();
-          spawnOperands.push_back(*earlier);
-        }
-      }
       SmallVector<Type> inputs(ValueRange(spawnOperands).getTypes());
       SmallVector<DictionaryAttr> argumentAttrs{
           captureMetadata(outlineBuilder, sim::CaptureKind::Context)};
@@ -8655,20 +8635,17 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       inheritProceduralRegion(evaluator);
       SymbolTable::setSymbolVisibility(evaluator,
                                        SymbolTable::Visibility::Private);
-      if (prime) {
-        // The statement has already evaluated its right-hand side (4.9.2,
-        // 10.6). Arm the wait before the caller continues. This excludes the
-        // function's own writes but catches even a change in the next
-        // statement.
-        schedule::set<schedule::Field::DetachedControls>(evaluator,
-                                                         builder.getUnitAttr());
-        schedule::set<schedule::Field::PrimeOnSpawn>(evaluator,
-                                                     builder.getUnitAttr());
-      }
+      // The statement already evaluated the source. Wait before the next
+      // statement can change it, even for a pulse (4.9.2). Keep the parent
+      // and active blocks for disable and kill. A normal return leaves the
+      // assignment active (9.6.2, 9.6.3, 9.7, 10.6).
+      schedule::set<schedule::Field::PrimeOnSpawn>(evaluator,
+                                                   builder.getUnitAttr());
       Block &entry = evaluator.getBody().front();
       Block *update = new Block();
       evaluator.getBody().push_back(update);
-      Block *wait = update;
+      Block *wait = new Block();
+      evaluator.getBody().push_back(wait);
       OpBuilder entryBuilder = OpBuilder::atBlockEnd(&entry);
       SmallVector<Value> watchedEpochs;
       for (int64_t epoch : releaseEpochs)
@@ -8677,37 +8654,16 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
             sim::RefType::get(context, builder.getI64Type()),
             entry.getArgument(0), epoch));
       SmallVector<Value> localDependencies;
-      for (Value dependency : binding.getDependencies())
+      for (Value dependency : binding.getDependencies()) {
+        // The .triggered read reports the event when this arm runs
+        // (11.4.11, 15.5.3). Keep storage that can rebind the event.
+        if (reportsManagedReads && isa<sim::EventType>(dependency.getType()))
+          continue;
         localDependencies.push_back(
             entry.getArgument(arguments.lookup(dependency)));
+      }
       llvm::append_range(localDependencies, watchedEpochs);
-      if (compare || prime) {
-        wait = new Block();
-        evaluator.getBody().push_back(wait);
-      }
-      if (compare) {
-        OpBuilder::InsertionGuard guard(builder);
-        llvm::SaveAndRestore change(comparesForChange, true);
-        builder.setInsertionPointToEnd(&entry);
-        Value unchanged = arith::ConstantIntOp::create(builder, location, 1, 1);
-        for (auto [reference, earlier] : llvm::zip_equal(
-                 localDependencies,
-                 entry.getArguments().take_back(localDependencies.size()))) {
-          FailureOr<Value> now = loadReference(reference, location);
-          if (failed(now))
-            return failure();
-          FailureOr<Value> same =
-              conditionalEqual(earlier, *now, now->getType(), location,
-                               /*caseEquality=*/true);
-          if (failed(same))
-            return failure();
-          unchanged =
-              arith::AndIOp::create(builder, location, unchanged, *same);
-        }
-        cf::CondBranchOp::create(builder, location, unchanged, wait, update);
-      } else {
-        cf::BranchOp::create(entryBuilder, location, wait);
-      }
+      cf::BranchOp::create(entryBuilder, location, wait);
 
       OpBuilder updateBuilder = OpBuilder::atBlockEnd(update);
       SmallVector<Value> callOperands{entry.getArgument(0)};
@@ -8741,9 +8697,24 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
             updateBuilder, location, entry.getArgument(index + 1), part, owner,
             updateBuilder.getBoolAttr(isAssign),
             updateBuilder.getBoolAttr(false));
-      if (wait != update) {
-        cf::BranchOp::create(updateBuilder, location, wait);
-        updateBuilder.setInsertionPointToEnd(wait);
+      cf::BranchOp::create(updateBuilder, location, wait);
+      updateBuilder.setInsertionPointToEnd(wait);
+      // A container can change in place or be replaced. For an
+      // unconditional read through fixed storage, watch the container the
+      // variable holds each time we wait (4.9.2).
+      if (!reportsManagedReads) {
+        SmallVector<Value> watches;
+        for (Value dependency : localDependencies) {
+          auto ref = dyn_cast<sim::RefType>(dependency.getType());
+          if (!ref || !sim::getContainerElement(ref.getElementType()))
+            continue;
+          Value container = sim::SimRefLoadOp::create(
+              updateBuilder, location, ref.getElementType(), dependency);
+          watches.push_back(sim::SimManagedWatchOp::create(
+              updateBuilder, location, sim::ManagedWatchType::get(context),
+              container, sim::ManagedWatchKind::ContainerSize));
+        }
+        llvm::append_range(localDependencies, watches);
       }
       for (Value &local : localDependencies)
         if (isa<sim::EventType>(local.getType()))

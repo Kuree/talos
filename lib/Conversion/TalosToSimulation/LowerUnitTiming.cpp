@@ -3293,8 +3293,18 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
       unsupported(op) << " (computed wait condition requires an observer)";
       return failure();
     }
-    cf::CondBranchOp::create(builder, location, *condition, bodyBlock,
-                             ValueRange{}, suspendBlock, ValueRange{});
+    // A true condition continues without arming a wait (9.4.3). Only
+    // this path still owns the reports when it reaches the body.
+    Block *ready = bodyBlock;
+    if (reportedWhereMade || callsReportingSubroutine(children[0])) {
+      ready = addBlock();
+      OpBuilder done = OpBuilder::atBlockEnd(ready);
+      sim::SimObserverReadsDiscardOp::create(done, location,
+                                             function.getArgument(0));
+      cf::BranchOp::create(done, location, bodyBlock);
+    }
+    cf::CondBranchOp::create(builder, location, *condition, ready, ValueRange{},
+                             suspendBlock, ValueRange{});
     setCurrent(suspendBlock);
     SmallVector<Value> managedDependencies;
     for (Value dependency : stableDependencies)

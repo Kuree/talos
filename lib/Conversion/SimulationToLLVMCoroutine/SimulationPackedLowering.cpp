@@ -1887,6 +1887,7 @@ LogicalResult lowerPackedSimulationOperations(
         sim::SimClassIdOp, sim::SimClassCastOp, sim::SimClassBuiltinUpcastOp,
         sim::SimClassFieldRefOp, sim::SimManagedWatchOp,
         sim::SimObserverManagedReadOp, sim::SimObserverReadsBeginOp,
+        sim::SimObserverReadsDiscardOp,
         sim::SimClassRootBindOp, sim::SimManagedLoadOp, sim::SimBoxPackOp,
         sim::SimBoxCastOp, sim::SimBoxIsTypeOp, sim::SimBoxBindTypeOp,
         sim::SimVPIFrameBindOp, sim::SimVPIFrameEnterForeignOp,

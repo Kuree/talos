@@ -4979,11 +4979,41 @@ struct talos_rt_context {
   // computed wait reads (talos_rt_v1_observer_managed_read); null outside
   // such an evaluation.
   std::vector<uint64_t> *observerManagedReads = nullptr;
-  // The managed values the subroutines read that a process calls while it
-  // evaluates the expressions of the computed wait it is about to make
-  // (TALOS_RT_OBSERVER_READS_BEGIN); that wait starts watching them.
+  // A function can execute assign or force while another expression is
+  // collecting reads (4.9.2). Keep each suspended collection with the
+  // observer, if any, that was evaluating at its start.
+  struct SavedManagedReads {
+    std::vector<uint64_t> reads;
+    std::vector<uint64_t> *observer;
+    bool arming;
+  };
+  std::vector<SavedManagedReads> savedManagedReads;
   std::vector<uint64_t> armingManagedReads;
   bool armingManaged = false;
+
+  void beginManagedReads() {
+    if (armingManaged || observerManagedReads) {
+      auto &saved = savedManagedReads.emplace_back();
+      saved.reads.swap(armingManagedReads);
+      saved.observer = observerManagedReads;
+      saved.arming = armingManaged;
+      observerManagedReads = nullptr;
+    }
+    armingManaged = true;
+  }
+
+  void endManagedReads() {
+    armingManagedReads.clear();
+    armingManaged = false;
+    if (!savedManagedReads.empty()) {
+      auto &saved = savedManagedReads.back();
+      armingManagedReads.swap(saved.reads);
+      observerManagedReads = saved.observer;
+      armingManaged = saved.arming;
+      savedManagedReads.pop_back();
+    }
+  }
+
   // IEEE 1800-2023 21.3.2: the active $fmonitor processes, by logical
   // process. Each reports on its own to the channels its descriptor named at
   // the call (`epoch`); closing the last of them cancels it (21.3.1).

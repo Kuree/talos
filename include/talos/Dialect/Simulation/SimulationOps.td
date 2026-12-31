@@ -3591,9 +3591,18 @@ def SimObserverReadsBeginOp : SimOp<"observer.reads_begin", [
     A process evaluates the expressions of a computed wait before it makes the
     wait. The subroutines they call report the managed values they read
     (`observer.managed_read`) from here on, and the computed wait the process
-    makes next watches them (IEEE 1800-2023 9.4.2). Within an observer
-    evaluation it has no effect.
+    makes next watches them (IEEE 1800-2023 9.4.2). A nested evaluation
+    gets its own reports until it waits or discards them (4.9.2).
   }];
+  let arguments = (ins SimContextType:$execution_context);
+  let assemblyFormat = "$execution_context attr-dict";
+}
+
+def SimObserverReadsDiscardOp : SimOp<"observer.reads_discard", [
+    MemoryEffects<[MemRead<SimSchedulerResource>,
+                   MemWrite<SimProcessResource>]>
+  ]> {
+  let summary = "discard the reads of an evaluation that did not wait";
   let arguments = (ins SimContextType:$execution_context);
   let assemblyFormat = "$execution_context attr-dict";
 }

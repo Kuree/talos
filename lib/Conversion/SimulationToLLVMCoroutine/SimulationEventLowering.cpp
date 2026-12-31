@@ -414,22 +414,24 @@ public:
   }
 };
 
-class ObserverReadsBeginConversion final
-    : public OpConversionPattern<sim::SimObserverReadsBeginOp> {
+template <typename Op>
+class ObserverReadsConversion final : public OpConversionPattern<Op> {
 public:
-  using OpConversionPattern::OpConversionPattern;
+  using OpConversionPattern<Op>::OpConversionPattern;
   LogicalResult
-  matchAndRewrite(sim::SimObserverReadsBeginOp op, OneToNOpAdaptor adaptor,
+  matchAndRewrite(Op op, typename OpConversionPattern<Op>::OneToNOpAdaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    Value begin = LLVM::ConstantOp::create(
+    uint64_t token = TALOS_RT_OBSERVER_READS_DISCARD;
+    if constexpr (std::is_same_v<Op, sim::SimObserverReadsBeginOp>)
+      token = TALOS_RT_OBSERVER_READS_BEGIN;
+    Value marker = LLVM::ConstantOp::create(
         rewriter, op.getLoc(), rewriter.getI64Type(),
-        rewriter.getI64IntegerAttr(
-            static_cast<int64_t>(TALOS_RT_OBSERVER_READS_BEGIN)));
+        rewriter.getI64IntegerAttr(static_cast<int64_t>(token)));
     LLVM::CallOp::create(
         rewriter, op.getLoc(), TypeRange{},
         getNativeRuntimeCallee(rewriter.getContext(),
                                NativeRuntimeEntry::ObserverManagedRead),
-        ValueRange{loadCurrentRuntimeContext(rewriter, op.getLoc()), begin});
+        ValueRange{loadCurrentRuntimeContext(rewriter, op.getLoc()), marker});
     rewriter.eraseOp(op);
     return success();
   }
@@ -489,7 +491,9 @@ void populateEventToLLVMConversionPatterns(RewritePatternSet &patterns,
            ClockingOutputCurrentConversion, ClockingBlockEventPendingConversion,
            ClockingBlockEventOccurredConversion, WaitOrderFailedConversion,
            ClockOccurrenceConsumeConversion, IdentityWatchConversion,
-           ObserverManagedReadConversion, ObserverReadsBeginConversion,
+           ObserverManagedReadConversion,
+           ObserverReadsConversion<sim::SimObserverReadsBeginOp>,
+           ObserverReadsConversion<sim::SimObserverReadsDiscardOp>,
            NoChangeUpdateConversion, EventEqualConversion>(
           converter, patterns.getContext());
 }

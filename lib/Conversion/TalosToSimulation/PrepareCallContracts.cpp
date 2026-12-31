@@ -33,6 +33,70 @@ using namespace mlir;
 
 namespace talos::simlowering {
 
+// Storage reports changes to every part of a fixed value (4.9.2). A
+// fixed array of handles can also change behind one of its handles.
+static bool storageReportsChanges(Type type) {
+  if (!type)
+    return false;
+  if (auto array = dyn_cast<sim::UnpackedArrayType>(type))
+    return storageReportsChanges(array.getElementType());
+  if (isa<sim::UnpackedStructType, sim::UnpackedUnionType>(type)) {
+    for (unsigned i = 0, n = sim::getAggregateNumElements(type); i < n; ++i)
+      if (!storageReportsChanges(sim::getAggregateElementType(type, i)))
+        return false;
+    return true;
+  }
+  return sim::getPackedWidth(type) || isa<FloatType, sim::StringType>(type);
+}
+
+// A container at a known address needs just one watch if it is always
+// read. Follow eager operands (11.3.5) and direct returns of functions.
+// Leave other calls and conditional reads to the reporting evaluator.
+static bool readsEveryTime(
+    Operation *expression, StringRef path,
+    function_ref<Operation *(semantic::SVCallExpressionOp)> resolve) {
+  if (isa<semantic::SVNamedValueExpressionOp,
+          semantic::SVHierarchicalValueExpressionOp>(expression)) {
+    auto ref = getBindingReference(expression);
+    return ref && ref->path == path;
+  }
+  if (auto binary = dyn_cast<semantic::SVBinaryExpressionOp>(expression)) {
+    using Op = semantic::SVBinaryOperator;
+    auto kind = binary.getOperatorKind();
+    if (kind == Op::LogicalAnd || kind == Op::LogicalOr ||
+        kind == Op::LogicalImplication)
+      return false;
+  } else if (auto call = dyn_cast<semantic::SVCallExpressionOp>(expression)) {
+    if (!call.getIsSystemCall()) {
+      if (!resolve || call.getHasThisClass())
+        return false;
+      auto *callee = resolve(call);
+      if (!callee)
+        return false;
+      auto body = getChildren(callee);
+      llvm::erase_if(body, [](Operation *op) {
+        auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
+        return variable && variable.getIsCompilerGenerated() &&
+               getChildren(op).empty();
+      });
+      return body.size() == 1 && isa<semantic::SVReturnStatementOp>(body[0]) &&
+             readsEveryTime(body[0], path, nullptr);
+    }
+    if (!call.getIsBuiltinMethod())
+      return false;
+    auto operands = getChildren(call);
+    return !operands.empty() && readsEveryTime(operands[0], path, resolve);
+  } else if (!isa<semantic::SVConversionExpressionOp,
+                  semantic::SVElementSelectExpressionOp,
+                  semantic::SVRangeSelectExpressionOp,
+                  semantic::SVUnaryExpressionOp, semantic::SVReturnStatementOp>(
+                 expression))
+    return false;
+  return llvm::any_of(getChildren(expression), [&](Operation *child) {
+    return readsEveryTime(child, path, resolve);
+  });
+}
+
 void DesignPreparation::freezeFinalCaptures() {
   // The capture sets are final from here on.
   llvm::DenseMap<Attribute, Operation *> observed;
@@ -54,21 +118,27 @@ void DesignPreparation::freezeFinalCaptures() {
     }
     for (const PreparedLocal &value : observerValueCaptures[unit.source])
       captures.push_back(builder.getStringAttr(value.path));
-    // An assign or force must also follow changes behind a handle (10.6).
-    // Use the same read reports as a wait, including in nested calls. Numbers
-    // and strings change only through their storage.
     if (schedule::has<schedule::Field::OverrideEvaluator>(unit.source)) {
-      auto needsReports = [](Type type) {
-        return !type || (!sim::getPackedWidth(type) &&
-                         !isa<FloatType, sim::StringType>(type));
+      auto needsReports = [&](const auto &capture) {
+        Type type = capture.second.type;
+        if (storageReportsChanges(type) ||
+            !unitReadCaptures[unit.source].contains(capture.first))
+          return false;
+        // A nested assignment must take its own reports at its first wait,
+        // even when the calling expression is still collecting reads.
+        if (!type || !storageReportsChanges(sim::getContainerElement(type)) ||
+            unit.source->getParentOfType<semantic::SVSubroutineSymbolOp>())
+          return true;
+        return !readsEveryTime(unit.source, capture.first,
+                               [&](semantic::SVCallExpressionOp call) {
+                                 return resolveDirectCallee(call);
+                               });
       };
-      if (llvm::any_of(unitCaptures[unit.source],
-                       [&](const auto &capture) {
-                         return needsReports(capture.second.type);
-                       }) ||
+      if (llvm::any_of(unitCaptures[unit.source], needsReports) ||
           llvm::any_of(observerLocalCaptures[unit.source],
-                       [&](const PreparedLocal &local) {
-                         return needsReports(local.type);
+                       [](const PreparedLocal &local) {
+                         return local.argumentRef ||
+                                !storageReportsChanges(local.type);
                        }) ||
           !observerValueCaptures[unit.source].empty())
         sim::mark<sim::metadata::ReportsManagedReads>(unit.source);

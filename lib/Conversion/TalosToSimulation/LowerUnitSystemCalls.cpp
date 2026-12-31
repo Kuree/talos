@@ -4674,7 +4674,10 @@ UnitLowering::lowerSystemCallBody(semantic::SVCallExpressionOp op) {
       if (failed(recordNamedEvents(children.front(), *event)))
         return failure();
     } else if (observedDependencies &&
-               (observesImplicitSensitivity() || !direct)) {
+               (observesImplicitSensitivity() || !direct ||
+                schedule::has<schedule::Field::OverrideEvaluator>(function) ||
+                op->getParentOfType<
+                    semantic::SVProceduralAssignStatementOp>())) {
       recordSensitivity(sim::SimManagedWatchOp::create(
           builder, location, sim::ManagedWatchType::get(function.getContext()),
           *event, sim::ManagedWatchKind::Event));

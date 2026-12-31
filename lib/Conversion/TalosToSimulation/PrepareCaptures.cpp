@@ -1259,8 +1259,19 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
   llvm::DenseSet<Operation *> forkedCode;
   llvm::DenseSet<Operation *> forkingUnits;
   for (const PreparedUnit &unit : analysisUnits.units)
-    unit.source->walk([&](semantic::SVBlockStatementOp fork) {
-      if (fork.getBlockKind() != semantic::SVStatementBlockKind::JoinNone)
+    unit.source->walk([&](Operation *statement) {
+      // The expression of an assign or force also has its own process
+      // (4.9.2). Its captures are needed to start it, but a change to them
+      // alone does not evaluate the calling expression again.
+      if (unit.entryKind == sim::EntryKind::Function &&
+          isa<semantic::SVProceduralAssignStatementOp>(statement)) {
+        forkingUnits.insert(unit.source);
+        forkedCode.insert(statement);
+        return;
+      }
+      auto fork = dyn_cast<semantic::SVBlockStatementOp>(statement);
+      if (!fork ||
+          fork.getBlockKind() != semantic::SVStatementBlockKind::JoinNone)
         return;
       forkingUnits.insert(unit.source);
       SmallVector<Operation *> branches = getChildren(fork);
@@ -3936,7 +3947,8 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       result.exportOnlyCode.insert(source);
   // The operands of an event expression or a condition are what its evaluation
   // reads (IEEE 1800-2023 9.4.2), not what the processes read that it starts
-  // with fork ... join_none in a function. Remove what only these read.
+  // with fork ... join_none, assign or force in a function (4.9.2). Remove
+  // what only these read.
   llvm::SetVector<Operation *> observing;
   for (const PreparedUnit &unit : analysisUnits.units)
     if (!forkingUnits.empty() && unit.entryKind == sim::EntryKind::Observer)

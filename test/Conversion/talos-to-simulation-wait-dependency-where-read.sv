@@ -20,3 +20,6 @@ endmodule
 // CHECK: %[[WATCH:[0-9]+]] = simulation.managed.watch event %{{[0-9]+}} : !simulation.event
 // CHECK-NEXT: simulation.observer.managed_read %arg0, %[[WATCH]]
 // CHECK-NEXT: simulation.event.triggered
+
+// A true condition continues without installing the wait (9.4.3).
+// CHECK: simulation.observer.reads_discard %arg0

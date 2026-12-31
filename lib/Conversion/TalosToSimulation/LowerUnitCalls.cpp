@@ -5,6 +5,7 @@
 #include "talos/Dialect/ClassPath.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
+#include "talos/Dialect/Schedule/ScheduleFields.h"
 
 #include "talos/Runtime/Runtime.h"
 #include "talos/Solver/ConstraintSolver.h"
@@ -500,6 +501,13 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       failed(recordUnevaluatedReads(op)))
     return failure();
   const bool reportingCall = reportsCalleeReads(op);
+  // The binding already watches the storage. Leave the contents of a
+  // container to the load in the reporting copy, so a branch that never
+  // runs adds no watch (4.9.2, 11.3.5).
+  const bool reportsOverrideReads =
+      reportingCall &&
+      (schedule::has<schedule::Field::OverrideEvaluator>(function) ||
+       op->getParentOfType<semantic::SVProceduralAssignStatementOp>());
   auto retainCallSite = [&](auto lowered) {
     if (auto site = sim::get<sim::metadata::VpiCallSite>(op))
       sim::set<sim::metadata::VpiCallSite>(lowered, site);
@@ -2521,7 +2529,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       if (!reportingCall)
         recordObjectPropertyReads(*receiver, location);
       if (auto containers =
-              sim::get<sim::metadata::CalleeContainerReadCaptures>(op))
+              sim::get<sim::metadata::CalleeContainerReadCaptures>(op);
+          containers && !reportsOverrideReads)
         for (Attribute pathAttr : containers) {
           StringRef path = cast<StringAttr>(pathAttr).getValue();
           Value capture = values.lookup(path);
@@ -2531,7 +2540,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
                                                  /*windows=*/{}, location)))
             return failure();
         }
-      if (failed(recordCalleeVirtualInterfaceReads(op, location)))
+      if (!reportsOverrideReads &&
+          failed(recordCalleeVirtualInterfaceReads(op, location)))
         return failure();
     }
     struct ClassCopyOut {
@@ -3322,7 +3332,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
 
   bool includeCalleeReadSensitivity = calleeBodyReadsAreSensitive(
       sim::has<sim::metadata::IsTask>(op) || dpi::has<dpi::Task>(op));
-  if (!virtualCallees && failed(recordCalleeReads(op, location)))
+  if (!virtualCallees && !reportsOverrideReads &&
+      failed(recordCalleeReads(op, location)))
     return failure();
   if (!virtualCallees)
     if (auto captures = sim::get<sim::metadata::CalleeCaptures>(op))
@@ -3367,7 +3378,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
   // What the function reaches through a virtual interface handle is read and
   // written as a variable it captures is.
   if (includeCalleeReadSensitivity) {
-    if (function.getEntryKind() != sim::EntryKind::AlwaysComb &&
+    if (!reportsOverrideReads &&
+        function.getEntryKind() != sim::EntryKind::AlwaysComb &&
         function.getEntryKind() != sim::EntryKind::AlwaysLatch &&
         failed(recordCalleeVirtualInterfaceReads(op, location)))
       return failure();

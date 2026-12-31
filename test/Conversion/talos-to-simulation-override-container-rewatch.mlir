@@ -16,17 +16,17 @@
 // CHECK-NOT: simulation.call
 // CHECK: cf.br ^[[WAIT:bb[0-9]+]]
 // CHECK: ^[[UPDATE:bb[0-9]+]]:
-// CHECK-NEXT: simulation.observer.reads_begin
+// CHECK-NOT: simulation.observer.reads_begin
 // CHECK-NEXT: %[[VALUE:[0-9]+]] = simulation.call @[[EVAL:observer_[0-9_]+]](
 // CHECK: simulation.dynamic_override %arg1 = %[[VALUE]]
 // CHECK-NEXT: cf.br ^[[WAIT]]
 // CHECK: ^[[WAIT]]:
-// CHECK: %[[READS:[0-9]+]] = simulation.managed.watch.null
-// CHECK-NEXT: simulation.suspend.any %arg2, %[[READS]] edges [0, 0] to ^[[UPDATE]]
-// CHECK: simulation.func private @[[EVAL]](
-// CHECK: %[[LOAD:[0-9]+]] = simulation.ref.load %arg1 :
+// CHECK-NEXT: %[[LOAD:[0-9]+]] = simulation.ref.load %arg2
 // CHECK-NEXT: %[[WATCH:[0-9]+]] = simulation.managed.watch container_size %[[LOAD]]
-// CHECK-NEXT: simulation.observer.managed_read %arg0, %[[WATCH]]
+// CHECK-NEXT: simulation.suspend.any %arg2, %[[WATCH]] edges [0, 0] to ^[[UPDATE]]
+// CHECK: simulation.func private @[[EVAL]](
+// CHECK-NOT: simulation.observer.managed_read
+// CHECK: simulation.return
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !long = !talos.integral<64, true, false, 63 : 0, longint>

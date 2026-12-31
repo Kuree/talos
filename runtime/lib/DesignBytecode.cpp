@@ -5231,15 +5231,18 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               setBit(oldReal.value, bitIndex, oldValue);
             if (isOverride) {
               uint64_t limb = storageBit / 64;
+              // Reevaluation updates the value, but usually leaves the same
+              // bits assigned or forced (10.6.1, 10.6.2).
               if (isAssignOverride) {
-                context->setAssignBits(limb, forceMask);
+                if (!assigned)
+                  context->setAssignBits(limb, forceMask);
                 setBit(context->assignValue, storageBit, newValue);
                 setBit(context->assignUnknown, storageBit, newUnknown);
                 if (forced) {
                   newValue = oldValue;
                   newUnknown = oldUnknown;
                 }
-              } else {
+              } else if (!forced) {
                 context->setForceBits(limb, forceMask);
               }
             }
@@ -5256,8 +5259,10 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
               setBit(localValue.value, storageBit, newValue);
               setBit(localValue.unknown, storageBit, newUnknown);
             } else {
-              setBit(context->stateValue, storageBit, newValue);
-              setBit(context->stateUnknown, storageBit, newUnknown);
+              if (oldValue != newValue)
+                setBit(context->stateValue, storageBit, newValue);
+              if (oldUnknown != newUnknown)
+                setBit(context->stateUnknown, storageBit, newUnknown);
               mirroredBegin = std::min(mirroredBegin, storageBit);
               mirroredEnd = std::max(mirroredEnd, storageBit + 1);
             }

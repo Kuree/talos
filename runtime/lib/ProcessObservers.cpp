@@ -664,9 +664,9 @@ bool talos::runtime::armComputedWaitReads(
   extras.clear();
   if (!context->armingManaged)
     return true;
-  context->armingManaged = false;
   std::vector<uint64_t> armed;
   armed.swap(context->armingManagedReads);
+  context->endManagedReads();
   if (armed.empty())
     return true;
   auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
@@ -990,22 +990,20 @@ extern "C" void talos_rt_v1_observer_managed_read(talos_rt_context *context,
   if (!context)
     return;
   ContextMutexLock lock(context);
-  std::vector<uint64_t> *reads = context->observerManagedReads;
-  if (!reads) {
-    // The process evaluates the expressions of a computed wait before it
-    // makes it; that wait watches what their subroutines read.
+  TALOS_RT_TRY {
     if (token == TALOS_RT_OBSERVER_READS_BEGIN) {
-      context->armingManagedReads.clear();
-      context->armingManaged = true;
+      context->beginManagedReads();
       return;
     }
-    if (!context->armingManaged)
+    if (token == TALOS_RT_OBSERVER_READS_DISCARD) {
+      context->endManagedReads();
       return;
-    reads = &context->armingManagedReads;
-  } else if (token == TALOS_RT_OBSERVER_READS_BEGIN) {
-    return;
+    }
+    if (context->observerManagedReads)
+      context->observerManagedReads->push_back(token);
+    else if (context->armingManaged)
+      context->armingManagedReads.push_back(token);
   }
-  TALOS_RT_TRY { reads->push_back(token); }
   TALOS_RT_CATCH(const std::bad_alloc &) {
     context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;
   }

@@ -5590,8 +5590,9 @@ void SimDriverDynExtractOp::getCanonicalizationPatterns(
 LogicalResult
 SimObserverManagedReadOp::canonicalize(SimObserverManagedReadOp op,
                                        PatternRewriter &rewriter) {
-  // An earlier report of the same value in this block runs whenever this one
-  // does, unless the reports of a waiting process start again in between.
+  // Reports of the same value are redundant only within one evaluation.
+  // A spawn can arm a nested assignment's wait and restore the caller's
+  // collection (4.9.2).
   for (Operation *user : op.getWatch().getUsers()) {
     auto earlier = dyn_cast<SimObserverManagedReadOp>(user);
     if (!earlier || earlier == op || earlier->getBlock() != op->getBlock() ||
@@ -5601,7 +5602,8 @@ SimObserverManagedReadOp::canonicalize(SimObserverManagedReadOp op,
     bool restarted = false;
     for (Operation *between = earlier->getNextNode(); between != op;
          between = between->getNextNode())
-      if (isa<SimObserverReadsBeginOp>(between)) {
+      if (isa<SimObserverReadsBeginOp, SimObserverReadsDiscardOp, SimSpawnOp>(
+              between)) {
         restarted = true;
         break;
       }

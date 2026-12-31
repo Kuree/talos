@@ -210,7 +210,8 @@ bool mayWriteState(Operation *operation) {
           sim::SimTerminationRequestedOp, sim::SimControlEnterOp,
           sim::SimControlBoundaryOp, sim::SimControlLeaveOp,
           sim::SimControlEscapePendingOp, sim::SimObserverReadsBeginOp,
-          sim::SimObserverManagedReadOp>(operation) ||
+          sim::SimObserverReadsDiscardOp, sim::SimObserverManagedReadOp>(
+          operation) ||
       sim::isInlineStringOperation(operation))
     return false;
   // Nested operations are visited on their own.

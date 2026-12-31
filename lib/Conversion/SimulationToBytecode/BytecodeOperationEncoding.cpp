@@ -310,11 +310,9 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
             callee.function);
     if (primeOnSpawn &&
         (!callee.function->hasAttr("internal") ||
-         !::talos::schedule::has<::talos::schedule::Field::DetachedControls>(
-             callee.function) ||
          entryKind != sim::EntryKind::Fork))
       return op.emitOpError(
-          "prime-on-spawn is reserved for internal detached waiters");
+          "only an internal fork may wait immediately on creation");
     bool startup =
         sim::isUrgentStartupActor(entryKind, callee.function.getHomeRegion());
     bool prioritySignalResume =

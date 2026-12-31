@@ -2469,6 +2469,46 @@ TEST(RuntimeInternals, StaticSignalBucketIndexReachesExactlyTheMapBuckets) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, NestedWaitTakesOnlyItsOwnManagedReads) {
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  struct {
+    talos_rt_wait_record_v1 wait;
+    std::array<talos_rt_wait_entry_v1, 2> entries;
+  } record{{TALOS_RT_VERSION, TALOS_RT_SUSPEND_CHANGE, 0, 2, 0, 0},
+           {{{4, TALOS_RT_WAIT_EDGE_CHANGE, TALOS_RT_WAIT_WIDTH_MANAGED},
+             {5, TALOS_RT_WAIT_EDGE_CHANGE, TALOS_RT_WAIT_WIDTH_MANAGED}}}};
+  std::vector<std::unique_ptr<SignalSubscription>> subscriptions;
+  std::unique_ptr<SignalWaitLatch> latch;
+  auto report = [&](uint64_t token) {
+    talos_rt_v1_observer_managed_read(context, token);
+  };
+  auto arm = [&] {
+    ASSERT_TRUE(talos_rt_register_signal_wait_unlocked(
+        context, &record.wait, subscriptions, latch, 7, false));
+  };
+  std::vector<uint64_t> observer;
+  context->observerManagedReads = &observer;
+  report(10);
+  report(TALOS_RT_OBSERVER_READS_BEGIN);
+  report(1);
+  report(TALOS_RT_OBSERVER_READS_BEGIN);
+  report(2);
+  arm();
+  EXPECT_EQ(context->managedWatchWaiters.count(2), 1u);
+  EXPECT_EQ(context->managedWatchWaiters.count(1), 0u);
+  report(3);
+  arm();
+  EXPECT_EQ(context->managedWatchWaiters.count(2), 0u);
+  EXPECT_EQ(context->managedWatchWaiters.count(1), 1u);
+  EXPECT_EQ(context->managedWatchWaiters.count(3), 1u);
+  report(11);
+  EXPECT_EQ(observer, (std::vector<uint64_t>{10, 11}));
+  context->observerManagedReads = nullptr;
+  talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 7);
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(RuntimeInternals, SignalSubscriptionsAreRangeIndexedStableAndBounded) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
@@ -10137,6 +10177,34 @@ TEST(Scheduler, NativeOverrideWakesWaitersOnTheForcedValue) {
   ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
   EXPECT_EQ(schedulerResumeCount, 1u);
 
+  talos_rt_v1_context_destroy(context);
+}
+
+// Repeated updates to a word need no allocation for the old and new values.
+TEST(Scheduler, NativeWordOverrideReusesOwnerWithoutAllocation) {
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 32;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 32),
+            TALOS_RT_OK);
+  uint64_t root = talos_rt_v1_native_state_static_handle(1);
+  uint8_t value[4] = {}, unknown[4] = {};
+  uint8_t rhs[4] = {1};
+  auto update = [&](bool claim) {
+    return talos_rt_v1_native_dynamic_override(
+        context, value, unknown, 32, root, 32, TALOS_RT_DESCRIPTOR_STORAGE,
+        /*assign=*/1, /*ownerProcess=*/7, claim, rhs, nullptr);
+  };
+  ASSERT_EQ(update(true), TALOS_RT_OK);
+  rhs[0] = 42;
+  allocationsBeforeFailure = 0;
+  talos_rt_status status = update(false);
+  allocationsBeforeFailure = -1;
+  EXPECT_EQ(status, TALOS_RT_OK);
+  EXPECT_EQ(value[0], 42u);
   talos_rt_v1_context_destroy(context);
 }
 
