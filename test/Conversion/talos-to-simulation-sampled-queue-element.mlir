@@ -57,11 +57,16 @@ module attributes {coverage.language_version = 2023 : i32} {
 // CHECK-LABEL: simulation.func @__talos_root(
 // CHECK: simulation.spawn @unit_0.$sampled_value.[[SITE:[0-9]+]](
 // CHECK: simulation.func private @unit_0.$sampled_value.[[SITE]](
-// CHECK: simulation.call @[[EVALUATOR:observer_[0-9_]+]](
+// CHECK: simulation.observer.reads_begin
+// CHECK-NEXT: simulation.call @[[EVALUATOR:observer_[0-9_]+]](
 // CHECK-NEXT: simulation.assert.clocked_sample_update %arg0 from {{.*}} id [[SITE]] depth 1
-// CHECK: simulation.observer.bind @[[EVALUATOR]]
+// CHECK-NOT: simulation.call @[[EVALUATOR]]
+// CHECK: simulation.observer.bind @{{.*}}.$sampled_reads.[[SITE]] values({{.*}}!simulation.ref<!simulation.queue<i32, 0>>, !simulation.managed_watch) captures 0 direct converted 0
 // CHECK: simulation.suspend.observe {{.*}}resume_region = 16 : i32
+// CHECK: simulation.observer.reads_begin
+// CHECK-NEXT: simulation.call @[[EVALUATOR]]
 // CHECK: simulation.assert.clocked_sample_update %arg0 from {{.*}} id [[SITE]] depth 1
+// CHECK-NOT: simulation.call @[[EVALUATOR]]
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: simulation.assert.clocked_sample_read %arg0 id [[SITE]] depth 1 age 0
 // CHECK-NOT: simulation.container.read

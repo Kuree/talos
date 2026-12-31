@@ -455,17 +455,9 @@ bool initialSampledFollows(talos_rt_context *context, const StatePlanes &planes,
         auto found = context->clockedSampleHistories.find(read.handle);
         if (found != context->clockedSampleHistories.end()) {
           const SampledHistoryState &h = found->second;
-          if (h.count >= 2 && h.depth >= 2 &&
-              h.updateTime == context->schedulerTime) {
-            const size_t bytes = static_cast<size_t>((h.bitWidth + 7) / 8);
-            const uint64_t a = (h.next + h.depth - 1) % h.depth;
-            const uint64_t b = (h.next + h.depth - 2) % h.depth;
-            follow |= std::memcmp(h.value.data() + a * bytes,
-                                  h.value.data() + b * bytes, bytes) != 0 ||
-                      (!h.unknown.empty() &&
-                       std::memcmp(h.unknown.data() + a * bytes,
-                                   h.unknown.data() + b * bytes, bytes) != 0);
-          }
+          // Only updates after the two seeds report a live operand
+          // change. Equal results still owe the next step (16.5.1, 21.2.3).
+          follow |= h.count > h.depth && h.updateTime == context->schedulerTime;
         }
       }
       continue;

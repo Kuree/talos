@@ -3728,12 +3728,38 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
     }
   }
 
+  constexpr size_t groupThreshold = 16;
+  // Save and compare a group of words as a single value (21.2.3).
+  // Array case equality compares both planes, including X and Z, and
+  // avoids loading and storing a subelement for each word.
+  if (items.size() > groupThreshold) {
+    for (Type word : {Type(builder.getI64Type()),
+                      Type(sim::LogicType::get(builder.getContext(), 64))}) {
+      SmallVector<Value> words;
+      for (const ComparedItem &item : items)
+        if (item.value.getType() == word)
+          words.push_back(item.value);
+      if (words.size() < 2 ||
+          words.size() > std::numeric_limits<int32_t>::max() / 64)
+        continue;
+      auto array = sim::UnpackedArrayType::get(builder.getContext(), word, 0,
+                                               words.size() - 1);
+      Location loc = words.front().getLoc();
+      Value group =
+          sim::SimAggregateConstructOp::create(builder, loc, array, words);
+      llvm::erase_if(items, [&](const ComparedItem &item) {
+        return item.value.getType() == word;
+      });
+      items.push_back({group, loc});
+    }
+  }
+
   // Group saved values on longer lists into unpacked-array allocations (for
   // repeated types) and chunked unpacked-struct allocations (for distinct
   // types) so mem2reg does not turn each element into a loop-carried block
   // argument across the monitor wait.
   DenseMap<Type, unsigned> typeCounts;
-  if (items.size() > 16)
+  if (items.size() > groupThreshold)
     for (const ComparedItem &item : items)
       ++typeCounts[item.value.getType()];
 
@@ -3781,7 +3807,7 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
   };
   SmallVector<StructChunk> structChunks;
   SmallVector<std::pair<int, int64_t>> itemStructSlot(items.size(), {-1, -1});
-  if (items.size() > 16) {
+  if (items.size() > groupThreshold) {
     uint64_t currentBits = 0;
     for (auto [index, item] : llvm::enumerate(items)) {
       Type type = item.value.getType();

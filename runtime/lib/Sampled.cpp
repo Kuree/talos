@@ -694,33 +694,15 @@ extern "C" talos_rt_status talos_rt_v1_clocked_sample_update(
     if (fourState)
       std::memcpy(history.unknown.data() + slot * bytes, currentUnknown, bytes);
     history.next = (slot + 1) % capacity;
-    if (history.count < capacity)
+    // A dynamic sampler seeds both slots at time zero (16.5.1). Keep
+    // one further count to distinguish a source change at time zero from
+    // those seeds, including when a monitor starts later in the same slot.
+    if (history.count <= capacity)
       ++history.count;
     history.updateTime = context->schedulerTime;
-    if (!context->monitorWaiters.empty() && history.count >= 2 &&
-        capacity >= 2) {
-      const uint64_t prior = (slot + capacity - 1) % capacity;
-      auto differsPlane = [&](const std::vector<uint8_t> &plane) {
-        const uint8_t *a = plane.data() + slot * bytes;
-        const uint8_t *b = plane.data() + prior * bytes;
-        if (bytes == 4) {
-          uint32_t va, vb;
-          std::memcpy(&va, a, 4);
-          std::memcpy(&vb, b, 4);
-          return va != vb;
-        }
-        if (bytes == 8) {
-          uint64_t va, vb;
-          std::memcpy(&va, a, 8);
-          std::memcpy(&vb, b, 8);
-          return va != vb;
-        }
-        return std::memcmp(a, b, bytes) != 0;
-      };
-      if (differsPlane(history.value) ||
-          (!history.unknown.empty() && differsPlane(history.unknown)))
-        talos_rt_notify_clocked_sample_monitors_unlocked(context, siteID);
-    }
+    if (depth == 1 && history.count > capacity &&
+        !context->monitorWaiters.empty())
+      talos_rt_notify_clocked_sample_monitors_unlocked(context, siteID);
     return TALOS_RT_OK;
   }
   TALOS_RT_CATCH(const std::bad_alloc &) { return TALOS_RT_OUT_OF_MEMORY; }
@@ -761,7 +743,7 @@ talos_rt_v1_clocked_sample_read(talos_rt_context *context, uint64_t siteID,
     if (strictlyPrior && history.count != 0 &&
         history.updateTime == context->schedulerTime)
       ++age;
-    if (age >= history.count) {
+    if (age >= capacity || age >= history.count) {
       fillMissing();
       return TALOS_RT_OK;
     }

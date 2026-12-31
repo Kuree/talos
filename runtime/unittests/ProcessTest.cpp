@@ -2074,8 +2074,8 @@ TEST(RuntimeInternals, ConsecutiveSampledChangesKeepBothCurrentAndNextStepDue) {
   EXPECT_FALSE(waiter->dueNow);
   EXPECT_EQ(waiter->dueAfter, UINT64_MAX);
 
-  // Time 2 changes sample to 2: both step 2 (dueNow) and step 3 (dueAfter=2).
-  pushSample(2, 2);
+  // The index changes at time 2 but both elements are 1. Steps 2 and 3 are due.
+  pushSample(2, 1);
   EXPECT_TRUE(waiter->dueNow);
   EXPECT_EQ(waiter->dueAfter, 2u);
   bool triggered = false;

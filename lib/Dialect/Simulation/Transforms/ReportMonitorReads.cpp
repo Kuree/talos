@@ -11,6 +11,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/DenseSet.h"
@@ -129,12 +130,51 @@ void emitLiveContainerWatches(OpBuilder &builder, Location location,
   }
 }
 
+/// A checked interface access (25.9) reads the member on the matching
+/// edge, or passes its value along that edge. Keep the receiver of that
+/// access. Two handles of the same type may select different members.
+using Selection = std::pair<Signal, uint64_t>;
+std::optional<Selection> sampledSelection(sim::SimSampledReadOp read,
+                                          const HandleDataflowResult &handles) {
+  Block *block = read->getBlock();
+  auto branch = dyn_cast<cf::CondBranchOp>(block->getTerminator());
+  if (!branch ||
+      !llvm::is_contained(branch.getTrueDestOperands(), read.getResult())) {
+    Block *prev = block->getSinglePredecessor();
+    if (!prev)
+      return std::nullopt;
+    branch = dyn_cast<cf::CondBranchOp>(prev->getTerminator());
+    if (!branch || branch.getTrueDest() != block)
+      return std::nullopt;
+  }
+  auto cmp = branch.getCondition().getDefiningOp<arith::CmpIOp>();
+  if (!cmp || cmp.getPredicate() != arith::CmpIPredicate::eq)
+    return std::nullopt;
+  for (unsigned i : {0u, 1u}) {
+    auto scope =
+        cmp->getOperand(i).getDefiningOp<sim::SimVirtualInterfaceScopeOp>();
+    APInt id;
+    if (!scope || !matchPattern(cmp->getOperand(1 - i), m_ConstantInt(&id)))
+      continue;
+    auto receiver = scope.getInput().getDefiningOp<sim::SimSampledReadOp>();
+    if (!receiver)
+      continue;
+    auto signals = getSignals(handles, receiver.getSource());
+    if (signals.size() == 1)
+      return Selection{signals.front(), id.getZExtValue()};
+  }
+  return std::nullopt;
+}
+
+using Selections = DenseMap<Signal, SmallVector<std::optional<Selection>, 1>>;
+
 /// What one function reads, across all branches and callees.
 struct Reads {
   llvm::SetVector<Signal> signals;
   llvm::SetVector<Signal> sampledSignals;
   llvm::SetVector<Signal> sampledContainerSignals;
   llvm::SetVector<int64_t> sampledDynamicSites;
+  Selections selections;
   SmallVector<Operation *> callees;
   bool managed = false;
   bool sampledManaged = false;
@@ -151,6 +191,48 @@ Value materializeSignal(OpBuilder &builder, Location location, Value context,
                                           signal.second);
   return sim::SimContextStorageOp::create(builder, location, type, context,
                                           signal.second);
+}
+
+/// The wait subscribes to every possible instance. Report the targets of
+/// the live handles even when their branch did not run (16.5.1, 21.2.3).
+void reportSelectedSamples(
+    OpBuilder &builder, sim::SimMonitorChangedOp compares, Value context,
+    const llvm::MapVector<Selection, llvm::SetVector<Signal>> &targets,
+    const llvm::SetVector<Signal> &sampledContainerSignals,
+    const DenseMap<Signal, Type> &types) {
+  Location loc = compares.getLoc();
+  DenseMap<Signal, Value> selectors;
+  for (const auto &[selection, members] : targets) {
+    const auto &[handle, scope] = selection;
+    Value &selector = selectors[handle];
+    if (!selector) {
+      auto ref = cast<sim::RefType>(types.lookup(handle));
+      Value source = materializeSignal(builder, loc, context, handle, ref);
+      Value live =
+          sim::SimRefLoadOp::create(builder, loc, ref.getElementType(), source);
+      selector = sim::SimVirtualInterfaceScopeOp::create(
+          builder, loc, builder.getI64Type(), live);
+    }
+    Value id = arith::ConstantIntOp::create(builder, loc, scope, 64);
+    Value match = arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::eq,
+                                        selector, id);
+    Block *before = compares->getBlock();
+    Block *next = before->splitBlock(compares);
+    Block *report = builder.createBlock(next);
+    builder.setInsertionPointToEnd(before);
+    cf::CondBranchOp::create(builder, loc, match, report, next);
+    builder.setInsertionPointToEnd(report);
+    for (const Signal &signal : members) {
+      Value source = materializeSignal(builder, loc, context, signal,
+                                       types.lookup(signal));
+      sim::SimMonitorReadOp::create(builder, loc, sim::MonitorReadKind::Sampled,
+                                    source);
+      if (sampledContainerSignals.contains(signal))
+        emitLiveContainerWatches(builder, loc, context, source);
+    }
+    cf::BranchOp::create(builder, loc, next);
+    builder.setInsertionPoint(compares);
+  }
 }
 
 class TalosSimReportMonitorReadsPass final
@@ -210,6 +292,7 @@ public:
       llvm::SetVector<Signal> allSignals;
       llvm::SetVector<Signal> sampledSignals;
       llvm::SetVector<Signal> sampledContainerSignals;
+      Selections selections;
       llvm::SetVector<int64_t> dynamicSites;
       bool managed = false;
       bool sampledManaged = false;
@@ -218,6 +301,8 @@ public:
         const Reads &own = getReads(cast<sim::SimFuncOp>(funcOp));
         allSignals.insert_range(own.signals);
         sampledContainerSignals.insert_range(own.sampledContainerSignals);
+        for (const auto &[member, choices] : own.selections)
+          llvm::append_range(selections[member], choices);
         dynamicSites.insert_range(own.sampledDynamicSites);
         managed |= own.managed;
         sampledManaged |= own.sampledManaged;
@@ -227,6 +312,19 @@ public:
       }
 
       const HandleDataflowResult monitorHandles = handles.analyze(monitor);
+      if (managed)
+        ensureObserverReadsBegin(monitor, compares);
+      DenseSet<Signal> monitorSelected;
+      monitor.walk([&](sim::SimSuspendObserveOp wait) {
+        if (managed)
+          sim::mark<sim::metadata::ReportsManagedReads>(wait);
+        nameReads(wait, monitorHandles, types, allSignals, managed,
+                  monitorSelected);
+      });
+      if (!monitorSelected.empty())
+        for (Operation *funcOp : reached)
+          selectedForFunction[funcOp].insert_range(monitorSelected);
+
       // Sampled reads in the monitor that execute on every evaluation report
       // their narrower source directly; reads in conditional blocks or callees
       // report their live signal unconditionally before `compares` (16.5.1).
@@ -247,25 +345,16 @@ public:
               break;
           }
           if (!sigs.empty() && !isDynamicView &&
+              llvm::none_of(sigs,
+                            [&](const Signal &signal) {
+                              return monitorSelected.contains(signal);
+                            }) &&
               dominance.dominates(sampled->getBlock(), compares->getBlock()))
             directSampledReads.insert(sampled);
           else
             sampledSignals.insert_range(sigs);
         });
       }
-
-      if (managed)
-        ensureObserverReadsBegin(monitor, compares);
-      DenseSet<Signal> monitorSelected;
-      monitor.walk([&](sim::SimSuspendObserveOp wait) {
-        if (managed)
-          sim::mark<sim::metadata::ReportsManagedReads>(wait);
-        nameReads(wait, monitorHandles, types, allSignals, managed,
-                  monitorSelected);
-      });
-      if (!monitorSelected.empty())
-        for (Operation *funcOp : reached)
-          selectedForFunction[funcOp].insert_range(monitorSelected);
 
       if (compares) {
         OpBuilder builder(compares);
@@ -274,9 +363,27 @@ public:
         if (activations.has(monitor, Analysis::FollowsTime))
           sim::SimMonitorReadOp::create(builder, loc,
                                         sim::MonitorReadKind::Time, Value{});
+        llvm::MapVector<Selection, llvm::SetVector<Signal>> targets;
+        DenseSet<Signal> guarded;
         for (const Signal &signal : sampledSignals) {
-          if (monitorSelected.contains(signal))
-            continue;
+          // An unresolved receiver or an unguarded access requires the
+          // whole signal. Never drop a source for lack of a selector.
+          if (monitorSelected.contains(signal)) {
+            const auto &choices = selections[signal];
+            if (!choices.empty() && llvm::all_of(choices, [&](auto choice) {
+                  if (!choice)
+                    return false;
+                  auto ref = dyn_cast_or_null<sim::RefType>(
+                      types.lookup(choice->first));
+                  return ref &&
+                         isa<sim::VirtualInterfaceType>(ref.getElementType());
+                })) {
+              for (auto choice : choices)
+                targets[*choice].insert(signal);
+              guarded.insert(signal);
+              continue;
+            }
+          }
           Type type = types.lookup(signal);
           if (!type)
             continue;
@@ -284,8 +391,11 @@ public:
           sim::SimMonitorReadOp::create(builder, loc,
                                         sim::MonitorReadKind::Sampled, source);
         }
+        if (!targets.empty())
+          reportSelectedSamples(builder, compares, context, targets,
+                                sampledContainerSignals, types);
         for (const Signal &signal : sampledContainerSignals) {
-          if (monitorSelected.contains(signal))
+          if (guarded.contains(signal))
             continue;
           Type type = types.lookup(signal);
           if (!type)
@@ -351,11 +461,10 @@ public:
         } else if (auto sampled = dyn_cast<sim::SimSampledReadOp>(read)) {
           Value source = sampled.getSource();
           SmallVector<Signal, 1> signals = getSignals(handle, source);
-          bool dynamicOrSelected = signals.empty() || isSelected(source);
-          if (directSampledReads.contains(read) || dynamicOrSelected)
+          bool dynamic = signals.empty();
+          if (directSampledReads.contains(read) || dynamic)
             report(sim::MonitorReadKind::Sampled, source);
-          if (dynamicOrSelected &&
-              holdsContainer(sampled.getResult().getType())) {
+          if (dynamic && holdsContainer(sampled.getResult().getType())) {
             OpBuilder builder(read);
             emitLiveContainerWatches(builder, read->getLoc(),
                                      sampled.getExecutionContext(), source);
@@ -445,6 +554,9 @@ private:
         SmallVector<Signal, 1> sigs = getSignals(handles, sampled.getSource());
         reads.signals.insert_range(sigs);
         reads.sampledSignals.insert_range(sigs);
+        for (const Signal &signal : sigs)
+          reads.selections[signal].push_back(
+              sampledSelection(sampled, handles));
         if (holdsContainer(sampled.getResult().getType())) {
           reads.managed = true;
           reads.sampledManaged = true;

@@ -2926,6 +2926,10 @@ FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
       Value gate = arith::ConstantOp::create(updateBuilder, location,
                                              updateBuilder.getI1Type(),
                                              updateBuilder.getBoolAttr(true));
+      // The evaluation that fills the history also names the live objects
+      // for the following wait. No design code runs between the two.
+      sim::SimObserverReadsBeginOp::create(updateBuilder, location,
+                                           entry.getArgument(0));
       Value value = evaluate(updateBuilder);
       SmallVector<unsigned> path;
       // The ring has two slots. At time zero a strictly-prior read skips
@@ -2942,19 +2946,21 @@ FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
     if (failed(update(entryBuilder, /*initialize=*/true)))
       return failure();
     cf::BranchOp::create(entryBuilder, location, wait);
-    // The computed wait record is sized from the binding at the suspension.
-    // The evaluator reports the dynamic arrays it reads, as a wait condition
-    // does, so the wait watches the elements of those it reads now and the
-    // runtime watches them again at each evaluation (16.5.1, 9.4.2).
+    // A change to any operand matters to a monitor, even if the selected
+    // values compare equal (16.5.1, 21.2.3). The evaluator reports live
+    // managed reads. Wait on those and the static dependencies themselves.
     OpBuilder waitBuilder = OpBuilder::atBlockEnd(wait);
-    sim::SimObserverReadsBeginOp::create(waitBuilder, location,
-                                         entry.getArgument(0));
-    Value current = evaluate(waitBuilder);
-    SmallVector<Value> observed(entry.getArguments().drop_front());
+    SmallVector<Value> observed(entry.getArguments().drop_front(
+        1 + captureCount.getValue().getZExtValue()));
     observed.push_back(sim::SimManagedWatchNullOp::create(waitBuilder, location));
-    Value localObserver = sim::SimObserverBindOp::create(
-        waitBuilder, location, observerType, evaluator, observed,
-        captureCount);
+    Value localObserver;
+    {
+      OpBuilder::InsertionGuard guard(builder);
+      builder.setInsertionPointToEnd(wait);
+      localObserver = bindReads((".$sampled_reads." + Twine(siteID)).str(),
+                                observed, {}, /*directSignals=*/true);
+    }
+    Value current = arith::ConstantIntOp::create(waitBuilder, location, 0, 1);
     auto suspend = sim::SimSuspendObserveOp::create(
         waitBuilder, location, ValueRange{localObserver, current}, 0,
         ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Change)},
