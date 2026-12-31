@@ -297,12 +297,14 @@ bool mayFollowTime(Operation *operation,
     return false;
   // The event is a dependency: a monitor looks again in the time step after a
   // trigger, when the state has ended (15.5.3). It follows sampled values,
-  // strengths, and process status changes on its own (simulation.monitor.read,
-  // managed process_state watches; IEEE 1800-2023 9.7, 21.2.3).
+  // strengths, random states, and process status changes on its own
+  // (simulation.monitor.read, managed process_state watches; IEEE 1800-2023
+  // 9.7, 18.13.4, 21.2.3).
   if (isa<sim::SimEventTriggeredOp, sim::SimSampledReadOp,
-          sim::SimProcessStatusOp, sim::SimStringOutputFormatOp,
-          sim::SimObserverBindOp, sim::SimMonitorCurrentOp,
-          sim::SimMonitorEnabledOp, sim::SimMonitorChangedOp>(operation))
+          sim::SimProcessStatusOp, sim::SimProcessRandomStateOp,
+          sim::SimStringOutputFormatOp, sim::SimObserverBindOp,
+          sim::SimMonitorCurrentOp, sim::SimMonitorEnabledOp,
+          sim::SimMonitorChangedOp>(operation))
     return false;
   if (auto read = dyn_cast<sim::SimClockedSampleReadOp>(operation);
       read && read.getStrictlyPrior() && read.getDepth() == 1 &&

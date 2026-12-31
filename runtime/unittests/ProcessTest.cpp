@@ -1903,6 +1903,65 @@ TEST(RuntimeInternals, AMonitorThatWaitsAgainKeepsTheListOfItsWords) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(RuntimeInternals, AMonitorComparesTheRandomStatesThatItReads) {
+  // IEEE 1800-2023 18.13.4, 21.2.3: a monitor that reads the random state of a
+  // process looks at it in each time step, but evaluates its list only if the
+  // state differs from that after the last evaluation. A terminated process
+  // keeps its state.
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.state_bit_count = 64;
+  context->execution = &execution;
+  alignas(8) uint64_t value = 0, unknown = 0;
+  context->stateValue.bind(reinterpret_cast<uint8_t *>(&value), 1);
+  context->stateUnknown.bind(reinterpret_cast<uint8_t *>(&unknown), 1);
+  for (uint64_t id : {7, 21}) {
+    ScheduledDesignTask task;
+    task.id = id;
+    task.started = true;
+    task.random.state = 100 * id;
+    task.random.increment = 1;
+    context->scheduledDesignTasks.push_back(std::move(task));
+  }
+  auto &random = context->scheduledDesignTasks.front().random;
+  ASSERT_EQ(talos_rt_v1_file_monitor_register_logical(context, 21, 1, 0),
+            TALOS_RT_OK);
+  talos_rt_computed_wait_record_v1 wait{};
+  wait.total_size = sizeof(wait);
+  auto evaluate = [&] {
+    context->activeLogicalProcessToken = 21;
+    talos_rt_v1_monitor_read(context, TALOS_RT_MONITOR_READ_RANDOM, 7, 0);
+    context->activeLogicalProcessToken = 0;
+    return talos_rt_begin_monitor_wait_unlocked(context, wait, 21, {});
+  };
+  auto isDue = [&] {
+    ++context->schedulerTime;
+    EXPECT_TRUE(talos_rt_monitor_due_unlocked(context));
+    bool triggered = false;
+    EXPECT_TRUE(
+        talos_rt_evaluate_postponed_observers_unlocked(context, triggered));
+    return triggered;
+  };
+  ASSERT_EQ(evaluate(), MonitorWaitKind::Watched);
+  EXPECT_FALSE(isDue());
+  random.state = 5;
+  EXPECT_TRUE(isDue());
+  ASSERT_EQ(evaluate(), MonitorWaitKind::Watched);
+  EXPECT_FALSE(isDue());
+  random.increment = 3;
+  EXPECT_TRUE(isDue());
+  // The state is the same again at the end of the time step.
+  ASSERT_EQ(evaluate(), MonitorWaitKind::Watched);
+  random.state = 6;
+  random.state = 5;
+  EXPECT_FALSE(isDue());
+  context->monitorWaiters.clear();
+  context->scheduledDesignTasks.clear();
+  context->execution = nullptr;
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST(RuntimeInternals, MonitorKeepsEachPlaneAcrossEvaluations) {
   talos_rt_context *context = nullptr;
   ASSERT_EQ(talos_rt_v1_context_create(&context), TALOS_RT_OK);

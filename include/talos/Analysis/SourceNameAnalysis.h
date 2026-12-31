@@ -54,6 +54,7 @@ VariableRead selectVariableRead(const VariableRead &base,
 
 /// PossibleWrite is a write whose address is not proved. It excludes no read.
 enum class NameUse : uint8_t { Read, Write, PossibleWrite };
+/// The path is empty for a member of an object that no name shows.
 struct SourceName {
   mlir::Operation *symbol, *source;
   mlir::StringAttr path;
@@ -101,6 +102,7 @@ struct NameSummary {
     sim::WaitSampleContext sampleContext = sim::WaitSampleContext::Live;
     mlir::Operation *history = nullptr;
     /// An interface call reads the instance selected by this handle (25.9).
+    mlir::Operation *interfaceBody = nullptr;
     mlir::StringAttr interfaceKey = {};
     std::unique_ptr<SourceName> interfaceHandle = {};
   };

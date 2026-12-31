@@ -629,7 +629,8 @@ bool SlangASTImporter::addPropagationDelay(
 
 bool SlangASTImporter::addStaticPropagationDelay(
     NamedAttrList &attrs, const slang::ast::TimingControl *control,
-    const slang::ast::Symbol &contextSymbol, bool reflectPrimitive) {
+    const slang::ast::Symbol &contextSymbol, bool reflectPrimitive,
+    std::optional<unsigned> corner) {
   if (!control && !reflectPrimitive)
     return true;
   SmallVector<const slang::ast::Expression *, 3> expressions;
@@ -725,11 +726,16 @@ bool SlangASTImporter::addStaticPropagationDelay(
     return delayMode == 4 && delay ? static_cast<int64_t>(precisionFs) : delay;
   };
   SmallVector<int64_t, 3> delays;
+  const bool other = corner && *corner != minTypMaxPhase();
   for (const auto *expression : expressions) {
-    auto annotated =
-        annotatedDelay(*expression, contextSymbol, minTypMaxPhase());
-    auto delay = freeze(annotated ? *annotated : expression->eval(evalContext));
-    if (!delay && annotated) {
+    auto annotated = annotatedDelay(*expression, contextSymbol,
+                                    corner.value_or(minTypMaxPhase()));
+    auto delay =
+        freeze(annotated ? *annotated
+               : other   ? evaluateTiming(*expression, contextSymbol, *corner,
+                                          /*selfDetermined=*/true)
+                         : expression->eval(evalContext));
+    if (!delay && annotated && !other) {
       emitError(sourceLocation(contextSymbol.location))
           << "this delay has no known value after SDF LABEL annotation";
       sawInvalidNode = true;

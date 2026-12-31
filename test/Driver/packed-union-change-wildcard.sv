@@ -2,9 +2,10 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
 // RUN: talos -O3 --native-scheduler=generic %s -o %t.rt && %t.rt | FileCheck %s
 
-// Only the two returns to zero can raise p and q. The same storage also
-// has a raw reader which sees all eight changes (6.11.2, 7.3.1, 9.4.2.2).
-// CHECK: 4 2 2 8
+// The bit member has four changes and the raw one eight (6.11.2, 7.3.1). @*
+// waits for all of u and n, so it runs at each of the eight, and six of them
+// leave bit 65 of the bit member at zero (9.4.2.2).
+// CHECK: 4 6 6 8
 module top;
   typedef union packed { bit [70:0] b; logic [70:0] l; } U;
   U u;

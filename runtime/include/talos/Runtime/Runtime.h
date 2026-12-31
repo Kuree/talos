@@ -5001,11 +5001,13 @@ uint32_t talos_rt_v1_monitor_same(uint64_t *values, uint64_t offset,
 // What an evaluation of its arguments tells the monitor beyond the variables
 // and nets that its wait names: the signal that a virtual interface selects, a
 // net whose strength it shows (21.2.1.4), a signal whose sampled value it reads
-// (16.5.1), or that a value may differ in each time step.
+// (16.5.1), that a value may differ in each time step, or a process whose
+// random state it reads (18.13.4).
 #define TALOS_RT_MONITOR_READ_SIGNAL UINT32_C(0)
 #define TALOS_RT_MONITOR_READ_STRENGTH UINT32_C(1)
 #define TALOS_RT_MONITOR_READ_SAMPLED UINT32_C(2)
 #define TALOS_RT_MONITOR_READ_TIME UINT32_C(3)
+#define TALOS_RT_MONITOR_READ_RANDOM UINT32_C(4)
 // Has no effect in a process that is no monitor. An invalid selection has the
 // handle UINT64_MAX and names nothing.
 void talos_rt_v1_monitor_read(talos_rt_context *context, uint32_t kind,

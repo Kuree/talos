@@ -480,6 +480,8 @@ public:
             emitLiveContainerWatches(builder, read->getLoc(),
                                      sampled.getExecutionContext(), source);
           }
+        } else if (auto random = dyn_cast<sim::SimProcessRandomStateOp>(read)) {
+          report(sim::MonitorReadKind::Random, random.getProcess());
         } else if (isa<sim::SimRefLoadOp, sim::SimRefCopyOp, sim::SimNetReadOp,
                        sim::SimNetCountDriversOp, sim::SimArgumentRefFromRefOp>(
                        read)) {

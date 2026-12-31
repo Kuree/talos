@@ -3,9 +3,8 @@
 
 // Invalid constant selections read nothing for always_comb, but in @* the
 // identifier still counts with its whole variable (9.2.2.2.1, 9.4.2.2).
-// In @*, a packed union with any ordinary read widens to the whole variable;
-// only a union read solely through converting members keeps its converted
-// comparison (7.3.1, 9.4.2.2).
+// The same holds for a packed union, whether or not the member that is read
+// converts the bits (7.3.1, 9.4.2.2).
 
 !bit = !talos.integral<1, false, false, 0 : 0, bit>
 !logic = !talos.integral<1, false, true, 0 : 0, logic>
@@ -21,7 +20,7 @@
 // NAMES: @* {top.q, top.v, top.w}
 // NAMES-NEXT: always_comb {}
 // NAMES-NEXT: @* {top.u}
-// NAMES-NEXT: @* {top.u bits<7+1>}
+// NAMES-NEXT: @* {top.u}
 // NAMES-NEXT: always_comb {top.u bits<7+1>, top.u<4+1>}
 
 // @* with invalid slices/negative queue index waits on whole v, w, q.
@@ -34,10 +33,9 @@
 // @* with mixed converting + raw union read watches whole union directly.
 // CHECK-LABEL: simulation.func private @unit_2(
 // CHECK: simulation.suspend.change %arg1 to
-// @* with converting-only union read watches only the converted bit.
+// @* with converting-only union read watches the whole union as well.
 // CHECK-LABEL: simulation.func private @unit_3(
-// CHECK: %[[BIT:.*]] = simulation.ref.extract %arg1 from 7
-// CHECK: simulation.suspend.any %[[BIT]] edges [4]
+// CHECK: simulation.suspend.change %arg1 to
 // always_comb keeps both raw and converted spans.
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-DAG: simulation.ref.extract %arg1 from 4

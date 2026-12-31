@@ -4258,6 +4258,11 @@ LogicalResult SimMonitorReadOp::verify() {
   Value source = getSource();
   if ((getKind() == MonitorReadKind::Time) != !source)
     return emitOpError("reads either a signal or the time");
+  if (getKind() == MonitorReadKind::Random) {
+    if (!isa<ProcessType>(source.getType()))
+      return emitOpError("only a process has a random state");
+    return success();
+  }
   if (source &&
       !(isa<RefType, NetType>(source.getType()) ||
         (getKind() == MonitorReadKind::Sampled &&

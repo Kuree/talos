@@ -201,6 +201,13 @@ struct MonitorWord {
   uint64_t unknown;
 };
 
+// A process whose random state the arguments of a monitor read, and the state
+// after their last evaluation (IEEE 1800-2023 18.13.4).
+struct MonitorRandomState {
+  uint64_t logical;
+  talos_rt_random_state_v1 state;
+};
+
 // A report of talos_rt_v1_monitor_read.
 struct MonitorRead {
   uint32_t kind;
@@ -253,6 +260,7 @@ struct MonitorWaiter {
   std::vector<uint64_t> strengthBits;
   std::vector<uint16_t> strengths;
   std::vector<MonitorWord> strengthWords;
+  std::vector<MonitorRandomState> randomStates;
   // The observers and dependencies of the wait and the reports of the
   // evaluation that all of these come from.
   std::vector<talos_rt_computed_observer_v1> observers;
@@ -265,7 +273,8 @@ struct MonitorWaiter {
 // subscribed monitor reads changed, a value follows a step later, or a force
 // can have changed a strength.
 inline constexpr uint32_t kMonitorPendingDue = 1;
-// An argument may have another value in each time step.
+// An argument may have another value in each time step, or reads the random
+// state of a process.
 inline constexpr uint32_t kMonitorPendingStep = 2;
 // No one image holds the state, so the runtime reads the words.
 inline constexpr uint32_t kMonitorPendingRead = 4;

@@ -670,10 +670,12 @@ private:
                            const slang::ast::Symbol &symbol,
                            bool reflectPrimitive = false);
 
+  /// The delay at `corner` of min:typ:max, or at the selected one.
   bool addStaticPropagationDelay(mlir::NamedAttrList &attrs,
                                  const slang::ast::TimingControl *control,
                                  const slang::ast::Symbol &contextSymbol,
-                                 bool reflectPrimitive = false);
+                                 bool reflectPrimitive = false,
+                                 std::optional<unsigned> corner = {});
 
   // IEEE 1800-2023 7.3, 7.3.2: dynamic types shall not be used in untagged
   // unions. Slang rejects the chandle and dynamically sized array members but

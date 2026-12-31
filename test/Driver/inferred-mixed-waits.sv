@@ -5,7 +5,8 @@
 // One wait for a constant element of a queue, for a 2-state member of a packed
 // union and for a variable (IEEE 1800-2023 9.2.2.2.1, 11.5.3). The member
 // counts as changed only if its value after the conversion to 2-state does
-// (6.11.2, 7.3.1). A string element needs a computed comparison as well.
+// (6.11.2, 7.3.1), except for @*, which waits for all of q and u (9.4.2.2). A
+// string element needs a computed comparison as well.
 module top;
   typedef union packed {bit b; logic l;} U;
   int q[$]='{1,2}, x, y[4], runs[4], old[4];
@@ -38,7 +39,7 @@ endmodule
 // CHECK: start: 1 1 0 1
 // CHECK-NEXT: q[1]: 0 0 1 0
 // CHECK-NEXT: q[0]: 1 1 1 1
-// CHECK-NEXT: x to 0: 0 0 0 0
+// CHECK-NEXT: x to 0: 0 0 1 0
 // CHECK-NEXT: 0 to 1: 1 1 1 1
 // CHECK-NEXT: 1 to z: 1 1 1 1
 // CHECK-NEXT: x: 1 1 1 1

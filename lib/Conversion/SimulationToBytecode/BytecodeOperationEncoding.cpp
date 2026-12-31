@@ -1315,7 +1315,8 @@ LogicalResult Encoder::encodeOperation(FunctionPlan &plan,
   if (auto op = dyn_cast<sim::SimMonitorReadOp>(operation)) {
     SmallVector<uint32_t> inputs;
     if (Value source = op.getSource()) {
-      if (source.getType().isSignlessInteger(64)) {
+      if (source.getType().isSignlessInteger(64) ||
+          isa<sim::ProcessType>(source.getType())) {
         inputs = {reg(plan, source)};
       } else {
         auto reference = dyn_cast<sim::RefType>(source.getType());

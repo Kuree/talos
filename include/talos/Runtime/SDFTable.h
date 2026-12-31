@@ -117,10 +117,23 @@ struct Table {
   /// A load name, either a net in its owning module or a select of a
   /// port. A net names load ports. A select names their timing rows.
   struct Net {
+    /// The packed range that a select indexes. The bounds are 32-bit signed.
+    struct Range {
+      uint32_t left = 0, right = 0;
+      /// The bits of an element.
+      uint32_t stride = 1;
+      template <typename Visit> void fields(Visit &visit) {
+        visit(left, right, stride);
+      }
+    };
     uint32_t instance, port;
     std::string name;
+    /// The first `bits` bits of the port are those of the net at the same
+    /// distance from the least significant one, or copies of its sign.
+    Range net, load;
+    uint32_t bits = 0;
     template <typename Visit> void fields(Visit &visit) {
-      visit(instance, port, name);
+      visit(instance, port, name, net, load, bits);
     }
   };
   struct Selection {
@@ -312,7 +325,8 @@ private:
           (!gate.corners.empty() && gate.corners.size() != 9))
         return false;
     for (const Net &net : nets)
-      if (!known(net.instance) || net.port >= ports.size())
+      if (!known(net.instance) || net.port >= ports.size() || !net.net.stride ||
+          !net.load.stride)
         return false;
     for (const Selection &range : selections)
       if (range.port >= ports.size() || range.first > range.last ||

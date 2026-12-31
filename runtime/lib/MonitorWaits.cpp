@@ -19,8 +19,9 @@
 // The rest depends on the evaluation, which reports it
 // (talos_rt_v1_monitor_read): the signal that a virtual interface selects, the
 // nets whose strength is shown, which can change alone (21.2.1.4), sampled
-// values, which follow a variable a step later (16.5.1), and values that may
-// differ in each time step, such as `x + $time`.
+// values, which follow a variable a step later (16.5.1), values that may differ
+// in each time step, such as `x + $time`, and the random states of processes,
+// which each time step compares (18.13.4).
 //
 //===----------------------------------------------------------------------===//
 
@@ -200,6 +201,27 @@ void refreshWordList(talos_rt_context *context, const StatePlanes &planes,
   }
 }
 
+// The random state of the thread `logical`. A process that no handle names any
+// more has none (IEEE 1800-2023 18.13.4, 35.5.1.5).
+talos_rt_random_state_v1 readRandomState(talos_rt_context *context,
+                                         uint64_t logical) {
+  const talos_rt_random_state_v1 *state =
+      talos_rt_process_random_state_unlocked(
+          context, talos_rt_dpi_host_thread(context, logical));
+  return state ? *state : talos_rt_random_state_v1{};
+}
+
+bool randomStatesDiffer(talos_rt_context *context,
+                        const MonitorWaiter &waiter) {
+  return std::any_of(waiter.randomStates.begin(), waiter.randomStates.end(),
+                     [&](const MonitorRandomState &random) {
+                       const auto now =
+                           readRandomState(context, random.logical);
+                       return now.state != random.state.state ||
+                              now.increment != random.state.increment;
+                     });
+}
+
 void refreshWords(talos_rt_context *context, const StatePlanes &planes,
                   MonitorWaiter &waiter) {
   size_t next = waiter.firstEntry;
@@ -228,7 +250,8 @@ void updateSlotWatches(talos_rt_context *context) {
     waiter.compared = false;
     if (suspended(context, waiter))
       continue;
-    if (waiter.readsTime || waiter.comparesStrengths)
+    if (waiter.readsTime || waiter.comparesStrengths ||
+        !waiter.randomStates.empty())
       slot.pending |= kMonitorPendingStep;
     const SignalWaitLatch *latch =
         waiter.subscribed ? latchOf(context, waiter.logical) : nullptr;
@@ -385,6 +408,7 @@ void collectWords(talos_rt_context *context, MonitorWaiter &waiter) {
   waiter.sampledWords.clear();
   waiter.strengthWords.clear();
   waiter.strengthBits.clear();
+  waiter.randomStates.clear();
   waiter.readsTime = waiter.comparesStrengths = waiter.hasSampledObject = false;
   bool known = true;
   auto collectInto = [&](std::vector<MonitorWord> &target, uint64_t handle,
@@ -417,6 +441,8 @@ void collectWords(talos_rt_context *context, MonitorWaiter &waiter) {
       if (talos_rt_status status = collectStrength(context, waiter, read);
           status != TALOS_RT_OK)
         context->schedulerStatus = status;
+    if (read.kind == TALOS_RT_MONITOR_READ_RANDOM)
+      waiter.randomStates.push_back({read.handle, {}});
     waiter.readsTime |= read.kind == TALOS_RT_MONITOR_READ_TIME;
   }
   mergeWords(waiter.words);
@@ -709,6 +735,8 @@ MonitorWaitKind talos_rt_begin_monitor_wait_unlocked(
     context->monitorReads.clear();
     // What the evaluation itself wrote is no change.
     refreshWords(context, planes, *waiter);
+    for (MonitorRandomState &random : waiter->randomStates)
+      random.state = readRandomState(context, random.logical);
     if (!waiter->strengthBits.empty())
       waiter->strengths = readStrengths(context, *waiter);
     else if (!same)
@@ -881,6 +909,7 @@ bool talos_rt_evaluate_postponed_observers_unlocked(talos_rt_context *context,
         if (!changed)
           refreshWords(context, planes, waiter);
       }
+      changed |= !changed && randomStatesDiffer(context, waiter);
       // A change of a sampled source makes both this step and the next time
       // step due (16.5.1, 21.2.3). Because `changed` is true, an evaluation
       // already owed for this step still runs now.

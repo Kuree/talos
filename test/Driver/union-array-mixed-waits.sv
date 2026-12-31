@@ -5,7 +5,8 @@
 
 // Each bit member changes only at 4, 5, 6 and 7, even when the two reads
 // cover the entire array (6.11.2, 7.3.1, 9.4.2). An event or a queue
-// element beside the reads must not make X and Z visible.
+// element beside the reads must not make X and Z visible. Only @* also runs for
+// the X at 3 and the Z at 8, since it waits for all of the union (9.4.2.2).
 module top;
   typedef union packed { bit [7:0] b; logic [7:0] raw; } U;
   U pair[2], single[1];
@@ -34,8 +35,8 @@ module top;
     #1 pair[1].raw = 0; single[0].raw = 'z;
     #1 $display("%0d %0d %0d", comb, latch, star);
   end
-  // CHECK: 0 0 0
+  // CHECK: 0 0 3
   // CHECK-NEXT: 104 104 104
   // CHECK-NEXT: 5 5 5
-  // CHECK-NEXT: 7 7 7
+  // CHECK-NEXT: 7 7 8
 endmodule

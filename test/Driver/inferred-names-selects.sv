@@ -43,7 +43,7 @@ module top;
   // TWO-NEXT: @* {top.u}
   // CHECK-NEXT: @* {top.u}
   // CHECK-NEXT: always_comb {top.u bits<5+1>, top.u<0+1>}
-  // CHECK-NEXT: @* {top.u bits<5+1>}
+  // CHECK-NEXT: @* {top.u}
   always @* $display(u.b[5]+u.raw[0]);
   always_comb $display(u.b[5]+u.raw[0]);
   always @* $display(u.b[5]);

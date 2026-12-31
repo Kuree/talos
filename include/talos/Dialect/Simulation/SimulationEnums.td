@@ -288,10 +288,11 @@ def SimMonitorReadSignal : I32EnumAttrCase<"Signal", 0, "signal">;
 def SimMonitorReadStrength : I32EnumAttrCase<"Strength", 1, "strength">;
 def SimMonitorReadSampled : I32EnumAttrCase<"Sampled", 2, "sampled">;
 def SimMonitorReadTime : I32EnumAttrCase<"Time", 3, "time">;
+def SimMonitorReadRandom : I32EnumAttrCase<"Random", 4, "random">;
 def SimMonitorReadKind
     : I32EnumAttr<"MonitorReadKind", "what a $monitor argument reads", [
         SimMonitorReadSignal, SimMonitorReadStrength, SimMonitorReadSampled,
-        SimMonitorReadTime
+        SimMonitorReadTime, SimMonitorReadRandom
       ]> {
   let cppNamespace = "::talos::sim";
 }

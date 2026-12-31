@@ -632,9 +632,29 @@ void SlangASTImporter::buildSDFTable() {
                            ->asSymbol()
                            .as_if<InstanceBodySymbol>();
           if (body && body->parentInstance)
-            if (auto source = design.rowOf(*body->parentInstance))
-              table.nets.push_back({*source, design.rows.lookup(symbol),
-                                    std::string(ref->symbol.name)});
+            if (auto source = design.rowOf(*body->parentInstance)) {
+              auto &net = table.nets.emplace_back();
+              net.instance = *source;
+              net.port = design.rows.lookup(symbol);
+              net.name = ref->symbol.name;
+              auto rangeOf = [](const slang::ast::Type &type,
+                                sdf::Table::Net::Range &to) {
+                const auto range = type.getFixedRange();
+                to = {
+                    static_cast<uint32_t>(range.left),
+                    static_cast<uint32_t>(range.right),
+                    static_cast<uint32_t>(type.getBitWidth() / range.width())};
+              };
+              // A wider port repeats the sign of the net or adds zeros (10.7).
+              const uint32_t width = port->getType().getBitWidth();
+              if (ref->type->isIntegral())
+                rangeOf(*ref->type, net.net);
+              rangeOf(port->getType(), net.load);
+              net.bits =
+                  ref->type->isSigned()
+                      ? width
+                      : std::min<uint32_t>(width, ref->type->getBitWidth());
+            }
         }
       }
     }
@@ -776,7 +796,9 @@ bool SlangASTImporter::annotateSDF(const SDFResourceLimits &limits) {
     gateTiming(uint32_t row) override {
       const auto &gate = *importer.sdfDesign->gates[row];
       NamedAttrList attrs;
-      if (!importer.addStaticPropagationDelay(attrs, gate.getDelay(), gate))
+      if (!importer.addStaticPropagationDelay(attrs, gate.getDelay(), gate,
+                                              /*reflectPrimitive=*/false,
+                                              corner))
         return std::nullopt;
       sdf::AnnotatedTiming::Bank result{};
       if (auto delay =
@@ -787,6 +809,43 @@ bool SlangASTImporter::annotateSDF(const SDFResourceLimits &limits) {
             delay.size() < 3 ? std::min(result[0], result[1]) : delay[2];
       }
       return result;
+    }
+    bool updateGate(uint32_t row, const std::set<uint32_t> &changed,
+                    sdf::AnnotatedTiming::Bank &times) override {
+      auto isChanged = [&](const Expression &delay) {
+        bool found = false;
+        forEachSpecparam(delay, [&](const SpecparamSymbol &specparam) {
+          auto parameter = importer.sdfDesign->rowOf(specparam);
+          found |= parameter && changed.count(*parameter);
+        });
+        return found;
+      };
+      const TimingControl *control = importer.sdfDesign->gates[row]->getDelay();
+      std::array<const Expression *, 3> delays{};
+      if (auto *delay = control ? control->as_if<DelayControl>() : nullptr)
+        delays = {&delay->expr};
+      else if (auto *delay =
+                   control ? control->as_if<Delay3Control>() : nullptr)
+        delays = {&delay->expr1, delay->expr2, delay->expr3};
+      std::optional<sdf::AnnotatedTiming::Bank> present;
+      for (size_t i = 0; i != delays.size(); ++i) {
+        // One value holds for all transitions, and the lower of two for a
+        // change to z (28.16).
+        const Expression *delay = delays[i] ? delays[i] : delays[0];
+        if (!delays[i] && delays[1]) {
+          if (present)
+            times[i] = std::min(times[0], times[1]);
+          continue;
+        }
+        if (!delay || !isChanged(*delay))
+          continue;
+        if (!present && !(present = gateTiming(row))) {
+          times.fill(sdf::AnnotatedTiming::unknown);
+          return false;
+        }
+        times[i] = (*present)[i];
+      }
+      return true;
     }
     sdf::AnnotatedCheck checkTimes(uint32_t row) override {
       const SystemTimingCheckSymbol &check = *importer.sdfDesign->checks[row];

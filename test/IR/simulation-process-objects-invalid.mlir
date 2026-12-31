@@ -43,6 +43,22 @@ module {
 // -----
 
 module {
+  %site = arith.constant 1 : i64
+  // expected-error @below {{'simulation.monitor.read' op only a process has a random state}}
+  simulation.monitor.read random %site : i64
+}
+
+// -----
+
+module {
+  %null = simulation.process.null
+  // expected-error @below {{'simulation.monitor.read' op source must be a variable, net, or sampled site ID}}
+  simulation.monitor.read sampled %null : !simulation.process
+}
+
+// -----
+
+module {
   simulation.design @observer_control {
     simulation.scope.decl 0
     simulation.code_unit.decl 1 in 0 observer hierarchy "top.observer"

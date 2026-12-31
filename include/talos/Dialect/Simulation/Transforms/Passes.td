@@ -566,8 +566,9 @@ def TalosSimReportMonitorReadsPass
     calls reads, and has the evaluation report the rest, with
     `simulation.monitor.read`: the signal of the instance that a virtual
     interface selects, a net whose strength is shown and does not follow from its
-    value (21.2.1.4), a variable whose sampled value is read, and that a value
-    may differ in each time step, as that of `x + $time` or `$past(x)`.
+    value (21.2.1.4), a variable whose sampled value is read, a process whose
+    random state is read (18.13.4), and that a value may differ in each time
+    step, as that of `x + $time` or `$past(x)`.
   }];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }

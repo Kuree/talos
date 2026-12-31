@@ -958,10 +958,10 @@ public:
     ValueRange source = adaptor.getSource();
     std::optional<uint64_t> width = 0;
     if (Value reported = operation.getSource()) {
-      if (reported.getType().isSignlessInteger(64)) {
+      if (reported.getType().isSignlessInteger(64) ||
+          isa<sim::ProcessType>(reported.getType())) {
         if (source.size() != 1)
-          return rewriter.notifyMatchFailure(operation,
-                                             "sampled site ID must be scalar");
+          return rewriter.notifyMatchFailure(operation, "ID must be scalar");
       } else {
         auto reference = dyn_cast<sim::RefType>(reported.getType());
         width = nativeStateWidth(

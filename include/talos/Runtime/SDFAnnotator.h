@@ -17,6 +17,8 @@
 #include "talos/Runtime/SDFTable.h"
 
 #include <algorithm>
+#include <charconv>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
@@ -105,7 +107,7 @@ struct AnnotationIndex {
     if (!table.gates.empty())
       list(table.gates, gatesOf);
     for (const auto &net : table.nets)
-      nets[{net.instance, net.name}].push_back(net.port);
+      nets[{net.instance, net.name}].push_back(&net);
     for (const auto &part : table.selections)
       ranges[{part.port, part.select}] = &part;
   }
@@ -149,7 +151,7 @@ struct AnnotationIndex {
       gatesOf;
   std::vector<Users> users;
   using Key = std::pair<uint32_t, std::string_view>;
-  std::map<Key, std::vector<uint32_t>> nets;
+  std::map<Key, std::vector<const Table::Net *>> nets;
   std::map<Key, const Table::Selection *> ranges;
 };
 
@@ -245,6 +247,12 @@ public:
     virtual AnnotatedCheck checkTimes(uint32_t row) = 0;
     virtual std::optional<AnnotatedTiming::Bank> gateTiming(uint32_t) {
       return std::nullopt;
+    }
+    /// Evaluates the delays of a primitive that name one of these specparams
+    /// again. False if one has no known value.
+    virtual bool updateGate(uint32_t, const std::set<uint32_t> &,
+                            AnnotatedTiming::Bank &) {
+      return true;
     }
   };
 
@@ -659,6 +667,12 @@ private:
         matched = true;
         if (!chargeUpdate(record.at))
           return false;
+        // A record without a value changes nothing (32.3).
+        if (std::none_of(values.values.begin(), values.values.end(),
+                         [](const auto &value) { return value.has_value(); })) {
+          log(record, table.instances[instance].path + "." + gate.output, {});
+          continue;
+        }
         auto found = state.gates.find(row);
         if (found == state.gates.end()) {
           auto original = host.gateTiming(row);
@@ -863,6 +877,12 @@ private:
     return std::nullopt;
   }
 
+  bool skipLoad(const Record &record, const std::string &message) {
+    logSkipped(record.at, record.name, spell(record.output));
+    warn(record.at, message);
+    return false;
+  }
+
   bool applyLoad(const Record &record, const Values &values,
                  uint32_t instance) {
     auto row = findPort(instance, *record.output);
@@ -871,26 +891,83 @@ private:
       if (name) {
         auto loads = index.nets.find({instance, *name});
         if (loads != index.nets.end()) {
-          for (uint32_t port : loads->second) {
+          bool reached = false;
+          for (const Table::Net *net : loads->second) {
             if (failed || !charge(record.at))
               return false;
-            applyPort(record, values, instance, port);
+            auto select = loadSelect(record, *net, record.output->select);
+            if (!select)
+              continue;
+            reached = true;
+            applyPort(record, values, instance, net->port, *select);
           }
+          if (!reached && !failed)
+            return skipLoad(record, "SDF NETDELAY cannot apply port select '" +
+                                        spell(record.output) + "'");
           return !failed;
         }
       }
     }
-    return applyPort(record, values, instance, row);
+    return applyPort(record, values, instance, row, record.output->select);
+  }
+
+  /// The select of a load port that names the bits which `select` names in the
+  /// net on it. None if it names none of them.
+  std::optional<std::string> loadSelect(const Record &record,
+                                        const Table::Net &net,
+                                        const std::string &select) {
+    if (select.empty())
+      return select;
+    using Range = Table::Net::Range;
+    auto width = [](const Range &range) {
+      return (std::abs(int64_t(int32_t(range.left)) - int32_t(range.right)) +
+              1) *
+             range.stride;
+    };
+    const int64_t left = int32_t(net.net.left), right = int32_t(net.net.right);
+    int64_t first = 0, last = 0;
+    const char *end = select.data() + select.size() - 1;
+    auto parsed = std::from_chars(select.data() + 1, end, first);
+    last = first;
+    if (parsed.ptr != end)
+      std::from_chars(parsed.ptr + 1, end, last);
+    int64_t low =
+                (left >= right ? last - right : right - last) * net.net.stride,
+            high = (left >= right ? first - right : right - first) *
+                       net.net.stride +
+                   net.net.stride;
+    if (low < 0 || low >= high || high > width(net.net))
+      return std::nullopt;
+    // Only copies of the sign can follow the bits of the net.
+    if (high == width(net.net) || high > net.bits)
+      high = net.bits;
+    if (low >= high)
+      return std::nullopt;
+    if (low == 0 && high == width(net.load))
+      return std::string();
+    const int64_t stride = net.load.stride;
+    if (low % stride || high % stride) {
+      invalid(record.at, "SDF NETDELAY can't delay only the bits '" +
+                             spell(record.output) + "' of port '" +
+                             table.ports[net.port].name + "'");
+      return std::nullopt;
+    }
+    auto index = [&](int64_t offset) {
+      const int64_t base = int32_t(net.load.right);
+      return std::to_string(int32_t(net.load.left) >= base ? base + offset
+                                                           : base - offset);
+    };
+    low = low / stride;
+    high = high / stride - 1;
+    return "[" + index(high) + (low == high ? "" : ":" + index(low)) + "]";
   }
 
   bool applyPort(const Record &record, const Values &values, uint32_t instance,
-                 std::optional<uint32_t> row) {
+                 std::optional<uint32_t> row, const std::string &select) {
     if (failed)
       return false;
     auto skip = [&](const std::string &message) {
-      logSkipped(record.at, record.name, spell(record.output));
-      warn(record.at, message);
-      return false;
+      return skipLoad(record, message);
     };
     if (!row || table.ports[*row].direction == Table::Port::Output)
       return skip("SDF " + record.name + " names no input port '" +
@@ -903,7 +980,6 @@ private:
     if (!port.supported)
       return invalid(record.at, "an SDF interconnect delay needs an input port "
                                 "of an integral type");
-    const std::string &select = record.output->select;
     auto range = index.ranges.find({*row, select});
     uint32_t first = *row, last = *row;
     if (range != index.ranges.end()) {
@@ -1184,6 +1260,12 @@ private:
     for (uint32_t check : checks)
       if (!charge(record.at) ||
           (!updateCheck(check, changed) && !noValue("a timing check limit")))
+        return false;
+    // The expression of a primitive delay replaces the value of an earlier
+    // DEVICE, too (32.4.3, 32.5).
+    for (auto &[row, times] : state.gates)
+      if (!charge(record.at) || (!host.updateGate(row, changed, times) &&
+                                 !noValue("a primitive delay")))
         return false;
     return true;
   }

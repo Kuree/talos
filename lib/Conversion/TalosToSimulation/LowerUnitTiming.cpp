@@ -2843,9 +2843,29 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
     }
     return loadReference(ref, loc);
   };
+  // A receiver that is not known can select any instance (25.9). The evaluator
+  // reports the members of class objects.
+  llvm::SmallDenseSet<std::pair<Attribute, unsigned>> everywhere;
+  auto bindEvery = [&](auto &&bind, ArrayRef<Attribute> steps,
+                       bool trigger) -> LogicalResult {
+    steps = steps.drop_while([](Attribute s) { return !isa<StringAttr>(s); });
+    if (steps.empty() ||
+        !everywhere.insert({ArrayAttr::get(context, steps), trigger}).second)
+      return success();
+    SmallVector<Value> members;
+    forEachVirtualInterfaceInstanceMember(
+        steps.front(), loc, [&](Value member) { members.push_back(member); });
+    for (Value member : members) {
+      waited.push_back(member);
+      if (failed(bind(bind, member, {}, steps.drop_front(), trigger)))
+        return failure();
+    }
+    return success();
+  };
   auto bind = [&](auto &&self, Value ref, VariableRead part,
                   ArrayRef<Attribute> steps, bool trigger) -> LogicalResult {
     while (!steps.empty()) {
+      ArrayRef<Attribute> rest = steps;
       Attribute step = steps.front();
       steps = steps.drop_front();
       if (auto select = dyn_cast<sim::VariableReadAttr>(step)) {
@@ -2869,15 +2889,17 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
       if (isa<UnitAttr>(step)) {
         // A changed formal or an effectful subscript cannot be replayed.
         // Keep the possible receivers in the array and the rest of each
-        // path. The evaluator reports reads through dynamic containers.
-        if (auto array = dyn_cast<sim::UnpackedArrayType>(receiver.getType()))
-          for (unsigned i = 0, n = sim::getAggregateNumElements(array); i < n;
-               ++i) {
-            Value element = sim::SimAggregateExtractOp::create(
-                builder, loc, array.getElementType(), receiver, i);
-            if (failed(self(self, element, {}, steps, trigger)))
-              return failure();
-          }
+        // path. A dynamic container can hold every instance.
+        auto array = dyn_cast<sim::UnpackedArrayType>(receiver.getType());
+        if (!array)
+          return bindEvery(self, steps, trigger);
+        for (unsigned i = 0, n = sim::getAggregateNumElements(array); i < n;
+             ++i) {
+          Value element = sim::SimAggregateExtractOp::create(
+              builder, loc, array.getElementType(), receiver, i);
+          if (failed(self(self, element, {}, steps, trigger)))
+            return failure();
+        }
         return success();
       }
       if (auto index = dyn_cast<ArrayAttr>(step)) {
@@ -2942,7 +2964,7 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
                             : virtualInterfaceNetMembers;
         const auto &instances = members.find(key.getValue())->second;
         if (!isa<sim::VirtualInterfaceType>(receiver.getType()))
-          return success();
+          return bindEvery(self, rest, trigger);
         Value scope = sim::SimVirtualInterfaceScopeOp::create(
             builder, loc, builder.getI64Type(), receiver);
         Type type = candidates.front().getType();
@@ -2963,7 +2985,7 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
         auto field =
             lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(function, symbol);
         if (!field || !isa<sim::ClassHandleType>(receiver.getType()))
-          return success();
+          return bindEvery(self, rest, trigger);
         auto owner = field.getOwnerAttr();
         auto type = sim::ClassHandleType::get(context, owner);
         if (receiver.getType() != type)
@@ -3011,8 +3033,11 @@ LogicalResult UnitLowering::bindMemberReads(ArrayAttr paths,
       // directly. The scope names its members without a handle variable.
       auto scope = snapshot.scopes.find(name.getRoot());
       if (scope == snapshot.scopes.end() || steps.empty() ||
-          !isa<StringAttr>(steps.front()))
+          !isa<StringAttr>(steps.front())) {
+        if (failed(bindEvery(bind, steps, trigger)))
+          return failure();
         continue;
+      }
       auto key = cast<StringAttr>(steps.front());
       unsigned ordinal = 0;
       forEachVirtualInterfaceInstanceMember(key, loc, [&](Value candidate) {

@@ -29,6 +29,7 @@ module attributes {
       // Process identity and its two RNG words survive FINISHED as tombstone
       // metadata, so the same typed operations remain valid after await.
       %state, %increment = simulation.process.random_state %child
+      simulation.monitor.read random %child : !simulation.process
       simulation.process.set_random_state %child, %state, %increment
       simulation.return
     }
@@ -54,6 +55,8 @@ module attributes {
 // NATIVE-NEXT: ^[[READ]]:
 // NATIVE: %[[STATE:.*]] = llvm.load {{.*}} : !llvm.ptr -> i64
 // NATIVE: %[[INCREMENT:.*]] = llvm.load {{.*}} : !llvm.ptr -> i64
+// NATIVE: %[[RANDOM:.*]] = llvm.mlir.constant(4 : i32)
+// NATIVE: llvm.call @talos_rt_v1_monitor_read({{.*}}, %[[RANDOM]], %[[PROCESS]], {{.*}})
 // NATIVE: llvm.store %[[STATE]], {{.*}} : i64, !llvm.ptr
 // NATIVE: llvm.store %[[INCREMENT]], {{.*}} : i64, !llvm.ptr
 // NATIVE: %[[SET_STATUS:.*]] = llvm.call @talos_rt_v1_process_random_set({{.*}}, %[[PROCESS]], {{.*}}) : (!llvm.ptr, i64, !llvm.ptr) -> i32
@@ -66,4 +69,7 @@ module attributes {
 // get(process)->(state,increment) and set(process,state,increment).
 // BYTECODE: runtime.bytecode_image = array<i8:
 // BYTECODE-SAME: 46, 2, 1, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0
+// A monitor reports the process whose state it reads (21.2.3): one input, and
+// the kind 4 as the flags.
+// BYTECODE-SAME: 109, 2, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0
 // BYTECODE-SAME: 47, 2, 1, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0

@@ -136,10 +136,18 @@ struct WaitNames {
   std::optional<SourceName> withIndices(Operation *op, Operation *prefix,
                                         SourceName result);
   Operation *returnedName(Operation *expr);
+  SourceName anyObject(Operation *op) const {
+    return {plan->source,
+            op,
+            StringAttr::get(op->getContext(), ""),
+            {},
+            NameUse::Read};
+  }
+  SourceName receiver(Operation *op, bool &fixed);
   bool reloadable(Operation *expr,
                   SmallVectorImpl<Attribute> *locals = nullptr);
   void record(SourceName value, Role role, bool fixed = true);
-  void copy(Operation *target, Operation *value);
+  void copy(Operation *target, Operation *value = nullptr);
   void bindSources(Operation *formal, Operation *expr, bool fixedPrefix,
                    SmallVectorImpl<NameSummary::Binding> &out);
   ArrayAttr finish(Plan &control, PreparedCaptures &captures);
@@ -236,7 +244,12 @@ bool WaitNames::reloadable(Operation *expr,
     llvm::append_values(*locals, path, path);
     return true;
   };
-  return !expr->walk([](SVCallExpressionOp) { return WalkResult::interrupt(); })
+  // The value of $ depends on the queue that it indexes (7.10.1).
+  return !expr->walk([](Operation *op) {
+                return isa<SVCallExpressionOp, SVUnboundedLiteralOp>(op)
+                           ? WalkResult::interrupt()
+                           : WalkResult::advance();
+              })
               .wasInterrupted() &&
          purity.isPureExpression(expr, captured);
 }
@@ -267,9 +280,29 @@ WaitNames::withIndices(Operation *op, Operation *prefix, SourceName result) {
   return result;
 }
 
+// No name shows some handles, such as the result of a function with several
+// returns. A member behind one can be that of any instance of the interface
+// (4.9.2, 25.9).
+SourceName WaitNames::receiver(Operation *op, bool &fixed) {
+  if (auto known = name(op, fixed); known && (fixed || known->members))
+    return *known;
+  plan->complete = false;
+  fixed = true;
+  return anyObject(op);
+}
+
 // Resolve an identifier before considering a receiver. A static class
 // property and a field of the executing object each have a name of their own.
 std::optional<SourceName> WaitNames::name(Operation *op, bool &fixed) {
+  // In the expression of a modport port an empty argument stands for the
+  // virtual interface that the access selects from (25.5.4).
+  if (procedural && isa<SVEmptyArgumentExpressionOp>(op) && handle(op))
+    for (auto *access = op->getParentOp(); access;
+         access = access->getParentOp())
+      if (isModportAccess(access)) {
+        op = getChildren(access).front();
+        break;
+      }
   Operation *base = op;
   while (isSelect(base) &&
          !sim::has<sim::metadata::StaticClassProperty>(base)) {
@@ -312,36 +345,47 @@ std::optional<SourceName> WaitNames::name(Operation *op, bool &fixed) {
     if (field && sim::has<sim::metadata::StaticClassProperty>(base))
       field = {};
     std::optional<std::string> key;
-    if (member && !field) {
+    if (member && !field && !isModportAccess(base)) {
       key = getVirtualInterfaceClockingSampleKey(base);
       if (!key)
         if (auto id = base->getAttrOfType<StringAttr>("member_name"))
           key = getVirtualInterfaceKey(member, id.getValue());
     }
-    if (field || key) {
-      auto *receiver = member ? getChildren(member).front() : nullptr;
+    std::optional<SourceName> port;
+    if (isModportAccess(base)) {
+      port = name(getChildren(base).back(), fixed);
+      if (!port || !port->members)
+        return {};
+    }
+    if (field || key || port) {
+      auto *holder = member ? getChildren(member).front() : nullptr;
       SourceName root{nullptr,
                       base,
                       StringAttr::get(op->getContext(), "this"),
                       {},
                       NameUse::Read};
       fixed = true;
-      if (receiver && !namesOwnObject(receiver)) {
-        auto owner = name(receiver, fixed);
-        if (!owner || (!fixed && !owner->members))
-          return {};
-        root = *owner;
-      }
+      if (port)
+        root = *port;
+      else if (sim::has<sim::metadata::VirtualInterfaceReceiverMembers>(base))
+        root = anyObject(base); // An interface inside of the selected one.
+      else if (holder && !namesOwnObject(holder))
+        root = receiver(holder, fixed);
       SmallVector<Attribute> steps;
       if (root.members)
         llvm::append_range(steps, root.members);
       if (field)
         steps.push_back(field);
-      else
+      else if (key)
         steps.push_back(StringAttr::get(op->getContext(), *key));
       Operation *prefix = op;
       if (op != base) {
         auto part = nameVariableRead(op, base, &prefix);
+        if (auto outer = dyn_cast<sim::VariableReadAttr>(steps.back()))
+          part =
+              selectVariableRead(decodeVariableRead(cast<sim::VariableReadAttr>(
+                                     steps.pop_back_val())),
+                                 part);
         if (!part.isWhole())
           steps.push_back(encodeVariableRead(op->getContext(), part));
       }
@@ -498,7 +542,9 @@ void WaitNames::select(Operation *op, Role role) {
     if (handle(children.front())) {
       if (procedural) {
         bool fixed;
-        if (auto value = name(op, fixed))
+        if (isModportAccess(base))
+          visit(children.back(), role);
+        else if (auto value = name(op, fixed))
           record(*value, role);
         else
           plan->complete = false;
@@ -638,12 +684,15 @@ void WaitNames::bindSources(Operation *formal, Operation *expr,
   bool fixed = false;
   if (auto actual = name(expr, fixed))
     out.push_back({formal, *actual, fixedPrefix && fixed, /*byRef=*/false});
+  else if (procedural && !isa<SVNullLiteralOp>(expr))
+    out.push_back({formal, receiver(expr, fixed), true, /*byRef=*/false});
   else
     plan->complete = false;
 }
 
+// Without a value, no name shows which handle the target gets.
 void WaitNames::copy(Operation *target, Operation *value) {
-  if (!target || !value || !containsHandle(typeOf(value), procedural))
+  if (!target || !containsHandle(typeOf(value ? value : target), procedural))
     return;
   Operation *base = target;
   while (isSelect(base) &&
@@ -656,9 +705,15 @@ void WaitNames::copy(Operation *target, Operation *value) {
   Operation *symbol = resolve(base);
   if (auto formal = getMergedFormalVariable(symbol))
     symbol = formal;
-  if (!handle(value) || plan->locals.contains(symbol) ||
-      isa_and_nonnull<SVFormalArgumentSymbolOp>(symbol))
+  bool local = plan->locals.contains(symbol) ||
+               isa_and_nonnull<SVFormalArgumentSymbolOp>(symbol);
+  if (value && (local || !handle(value)))
     bindSources(symbol, value, base == target, plan->copies);
+  else if (!value && local) {
+    plan->complete = false;
+    plan->copies.push_back(
+        {symbol, anyObject(target), /*fixed=*/true, /*byRef=*/false});
+  }
 }
 
 void WaitNames::call(SVCallExpressionOp op) {
@@ -768,11 +823,8 @@ void WaitNames::call(SVCallExpressionOp op) {
   SmallVector<NameSummary::Binding, 1> bindings;
   if (procedural && instance && receiver) {
     bool fixed;
-    if (auto actual = name(receiver, fixed);
-        actual && (fixed || actual->members))
-      bindings.push_back({nullptr, *actual, fixed, true});
-    else
-      plan->complete = false;
+    auto actual = this->receiver(receiver, fixed);
+    bindings.push_back({nullptr, std::move(actual), fixed, true});
   }
   llvm::erase(args, receiver);
   auto order = op->getAttrOfType<DenseI64ArrayAttr>("argument_source_order");
@@ -782,9 +834,12 @@ void WaitNames::call(SVCallExpressionOp op) {
     auto formal = n < formals.size() ? formals[n] : SVFormalArgumentSymbolOp{};
     auto dir = formal ? formal.getDirection() : Direction::In;
     bool out = dir == Direction::Out || dir == Direction::InOut;
+    bool assigned = false;
     if ((out || !formal) && isa<SVAssignmentExpressionOp>(arg)) {
       auto operands = getChildren(arg);
-      if (operands.size() == 2 && isa<SVEmptyArgumentExpressionOp>(operands[1]))
+      assigned =
+          operands.size() == 2 && isa<SVEmptyArgumentExpressionOp>(operands[1]);
+      if (assigned)
         arg = operands.front();
     }
     bool ref = dir == Direction::Ref;
@@ -801,7 +856,7 @@ void WaitNames::call(SVCallExpressionOp op) {
           mapped = true;
         }
       } else if (indirect)
-        plan->complete = false;
+        bindings.push_back({formal, this->receiver(arg, fixed), true, true});
       else if (procedural && formal && !ref && typeOf(arg) == typeOf(formal) &&
                reloadable(arg)) {
         // An unnamed actual can still supply an index. Its node id, not
@@ -814,6 +869,10 @@ void WaitNames::call(SVCallExpressionOp op) {
         mutated && arg != mutated && containsEventHandle(typeOf(mutated)) &&
         containsEventHandle(typeOf(arg)))
       copy(mutated, arg);
+    // The callee or the method chooses the handles that this variable holds.
+    if (procedural && (out || ref || assigned || (!fn && !argumentsOnly) ||
+                       arg == getMutatedReceiver(op)))
+      copy(arg);
     Role role = Role::Read;
     if (!plan->star) {
       if (out)
@@ -829,18 +888,23 @@ void WaitNames::call(SVCallExpressionOp op) {
   if (!follow)
     return;
   auto &dispatch = plan->calls.emplace_back();
-  auto add = [&](Operation *callee, StringRef receiverPath = {}) {
+  auto add = [&](Operation *callee, Operation *body = nullptr) {
     auto &call = dispatch.emplace_back();
     call.callee = get(callee);
     call.method = instance && !procedural;
-    call.receiver = receiverPath;
-    if (procedural && receiver && !receiverPath.empty()) {
+    if (body)
+      call.receiver = getHierarchyName(body);
+    if (procedural && receiver && body) {
       bool fixed;
       auto owner = name(receiver, fixed);
       auto interface = dyn_cast_or_null<VirtualInterfaceType>(typeOf(receiver));
-      if (owner && interface) {
+      // Read the variables of every instance for a method of an interface
+      // inside of the selected one.
+      if (owner && (fixed || owner->members) && interface &&
+          !sim::has<sim::metadata::VirtualInterfaceReceiverMembers>(op)) {
         std::string key;
         llvm::raw_string_ostream(key) << interface.getInterfaceName() << "\n";
+        call.interfaceBody = body;
         call.interfaceKey = StringAttr::get(op.getContext(), key);
         call.interfaceHandle = std::make_unique<SourceName>(*owner);
       } else
@@ -883,10 +947,8 @@ void WaitNames::call(SVCallExpressionOp op) {
               }))
             add(edge.first);
   } else
-    for (const auto *target : targets) {
-      auto owner = getInterfaceMemberOwner(target->dispatchSource);
-      add(target->source, owner ? getHierarchyName(owner) : StringRef());
-    }
+    for (const auto *target : targets)
+      add(target->source, getInterfaceMemberOwner(target->dispatchSource));
   if (!procedural && !instance && !silent)
     plan->omissions.push_back(direct);
 }
@@ -1093,6 +1155,15 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
       }
       if (!read.members)
         continue;
+      if (read.path.empty()) {
+        // The evaluator reports what it reads up to the first interface.
+        read.source = control.source;
+        auto steps = read.members.getValue().drop_while(
+            [](Attribute step) { return !isa<StringAttr>(step); });
+        if (steps.empty())
+          continue;
+        read.members = b.getArrayAttr(steps);
+      }
       if (isa<FlatSymbolRefAttr>(read.members.getValue().back()) &&
           llvm::any_of(read.members, llvm::IsaPred<ArrayAttr>)) {
         if (!eager)
@@ -1129,7 +1200,8 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
       sim::set<sim::metadata::CalleeReadCaptures>(
           control.source->getParentOp(), b.getArrayAttr(paths.getArrayRef()));
     llvm::erase_if(control.names, [&](const auto &n) {
-      return n.members || n.sample || n.mayWrite() || !n.symbol;
+      return n.members || n.sample || n.mayWrite() || !n.symbol ||
+             n.path.empty();
     });
     // A single subscription suffices for several parts of one variable.
     // Keep trigger paths separate, since they also name the event itself.
@@ -1141,17 +1213,11 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
       if (!n.isTrigger() && multiple.contains(n.path))
         n.part = {};
   }
-  // A star names whole variables (9.4.2.2). Only a variable read solely
-  // through converting union members keeps its converted comparison (7.3.1).
-  if (control.star) {
-    llvm::SmallDenseSet<StringAttr> raw;
+  // A star names whole variables, also when a member of a union converts the
+  // bits that it reads (7.3.1, 9.4.2.2).
+  if (control.star)
     for (auto &name : control.names)
-      if (!name.part.parts.back().toBits)
-        raw.insert(name.path);
-    for (auto &name : control.names)
-      if (raw.contains(name.path))
-        name.part = {};
-  }
+      name.part = {};
   // Expand each read through the wait-read table so coalescing, write
   // exclusion, and serialization share one definition of wait kinds
   // (15.5.3, 16.5.1, 16.9.3).

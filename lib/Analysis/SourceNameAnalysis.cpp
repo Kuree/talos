@@ -52,24 +52,18 @@ SourceName substitute(NameSummary &caller, const NameSummary::Binding &binding,
   if (binding.fixed && !result.members)
     result.part = selectVariableRead(result.part, name.part);
   if (name.members) {
-    if (!binding.fixed && !result.members) {
-      caller.complete = false;
-      result.part.nothing = true;
-      return result;
-    }
-    if (binding.fixed && result.members && !name.part.isWhole()) {
-      // A select through a copied field is relative to that field.
-      caller.complete = false;
-      result.part.nothing = true;
-      return result;
-    }
     result.through = name.through;
-    if (result.members) {
-      if (llvm::is_contained(result.through, result.source)) {
-        caller.complete = false;
-        result.part.nothing = true;
-        return result;
-      }
+    // A select through a copied field is relative to that field. Without a
+    // path to the receiver, the name keeps an empty root and its members.
+    if (result.members ? (binding.fixed && !name.part.isWhole()) ||
+                             llvm::is_contained(name.through, result.source)
+                       : !binding.fixed) {
+      caller.complete = false;
+      result.symbol = caller.source;
+      result.path = StringAttr::get(name.path.getContext(), "");
+      result.part = {};
+      result.members = name.members;
+    } else if (result.members) {
       result.through.push_back(result.source);
       SmallVector<Attribute> steps(result.members.getValue());
       llvm::append_range(steps, name.members);
@@ -233,6 +227,18 @@ bool transfer(NameSummary &caller) {
                 .starts_with(".")) {
           if (!call.interfaceHandle)
             continue;
+          // The handle does not name a variable of an interface inside of the
+          // selected one. The callee is that of one instance.
+          auto isBody = [&](Operation *op) {
+            return op->getName() == call.interfaceBody->getName();
+          };
+          Operation *body = name.symbol;
+          while (body && !isBody(body))
+            body = body->getParentOp();
+          if (body != call.interfaceBody) {
+            emit(std::move(name));
+            continue;
+          }
           auto receiver = *call.interfaceHandle;
           SmallVector<Attribute> steps;
           if (receiver.members)

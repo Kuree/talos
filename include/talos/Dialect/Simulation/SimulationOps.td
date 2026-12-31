@@ -5728,6 +5728,7 @@ def SimMonitorReadOp : SimOp<"monitor.read", [
     - `sampled`: a variable or net whose sampled value is read. It follows the
       variable one time step later (16.5.1).
     - `time`: a value that may differ in each time step.
+    - `random`: a process whose random state is read (18.13.4).
 
     In a process that is no monitor it has no effect.
   }];

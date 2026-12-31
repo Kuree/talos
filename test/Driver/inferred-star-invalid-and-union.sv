@@ -5,9 +5,8 @@
 
 // In @*, invalid constant selections still name their whole variable, while
 // always_comb reads nothing (IEEE 1800-2023 7.4.5, 7.10.1, 9.2.2.2.1, 9.4.2.2).
-// A @* block waits for the whole union as soon as any read is ordinary, and
-// keeps the converted comparison only when all reads of the union convert
-// (7.3.1, 9.4.2.2).
+// A @* block waits for the whole union, also when every member that it reads
+// converts the bits (7.3.1, 9.4.2.2).
 module top;
   bit [3:0] v;
   logic [129:0] w;
@@ -48,7 +47,7 @@ module top;
 endmodule
 // CHECK: inv 1 1 1 1 1 1
 // CHECK-NEXT: mix 3
-// CHECK-NEXT: conv 1
+// CHECK-NEXT: conv 4
 // TWO: inv 1 1 1 1 1 1
 // TWO-NEXT: mix 3
 // TWO-NEXT: conv 2
