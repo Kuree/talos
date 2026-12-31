@@ -1776,6 +1776,10 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   bindReferenceArgument(::mlir::Value actual, ::mlir::Type formalType,
                         ::mlir::Location location, bool reportingCall = false);
+  /// Loads the array that a reference to one of its elements selects in.
+  /// Creates the associative array entry that holds it where there is none.
+  ::mlir::FailureOr<::mlir::Value>
+  loadOwningContainer(::mlir::Value reference, ::mlir::Location location);
   /// Allocates the nonexistent associative array entry that the actual of a
   /// ref formal names or selects from (IEEE 1800-2023 7.8.7).
   ::mlir::LogicalResult allocateReferencedEntry(::mlir::Value actual,

@@ -1714,26 +1714,66 @@ FailureOr<Value> UnitLowering::bindReferenceArgument(Value actual,
   return toArgumentReference(actual, formalType, location);
 }
 
-LogicalResult UnitLowering::allocateReferencedEntry(Value actual,
-                                                    Location location) {
-  // Look through the members selected from the entry.
-  sim::SimReferencePathAssocOp entry;
-  while (Operation *definition = actual.getDefiningOp()) {
-    if ((entry = dyn_cast<sim::SimReferencePathAssocOp>(definition)))
-      break;
+/// The associative array entry that `reference` names or selects a member of.
+static sim::SimReferencePathAssocOp getReferencedEntry(Value reference) {
+  while (Operation *definition = reference.getDefiningOp()) {
+    if (auto entry = dyn_cast<sim::SimReferencePathAssocOp>(definition))
+      return entry;
     if (auto element =
             dyn_cast<sim::SimReferencePathAggregateElementOp>(definition))
-      actual = element.getOwnerReference();
+      reference = element.getOwnerReference();
     else if (auto slice =
                  dyn_cast<sim::SimReferencePathAggregateSliceOp>(definition))
-      actual = slice.getOwnerReference();
+      reference = slice.getOwnerReference();
     else if (auto view = dyn_cast<sim::SimArgumentRefFromPathOp>(definition))
-      actual = view.getInput();
+      reference = view.getInput();
     else if (auto view = dyn_cast<sim::SimArgumentRefRetypeOp>(definition))
-      actual = view.getInput();
+      reference = view.getInput();
     else
       break;
   }
+  return {};
+}
+
+FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
+                                                   Location location) {
+  FailureOr<Value> loaded = loadReference(reference, location);
+  sim::SimReferencePathAssocOp entry = getReferencedEntry(reference);
+  if (failed(loaded) || !entry)
+    return loaded;
+  // A missing entry reads as the array's own default, whose containers the
+  // new entry must not share (7.9.11), or else as one without containers.
+  // Where neither holds, the entry exists and needs no lookup.
+  Value incomplete = sim::SimAssocHasDefaultOp::create(
+      builder, location, builder.getI1Type(), entry.getArray());
+  Type entryType = getReferenceElementType(entry.getResult());
+  if (holdsEvent(entryType) || holdsContainerDefault(entryType)) {
+    Value isNull = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), *loaded);
+    incomplete = arith::OrIOp::create(builder, location, incomplete, isNull);
+  }
+  Block *allocate = addBlock();
+  Block *resume = addBlock();
+  resume->addArgument(loaded->getType(), location);
+  cf::CondBranchOp::create(builder, location, incomplete, allocate,
+                           ValueRange{}, resume, ValueRange{*loaded});
+  setCurrent(allocate);
+  llvm::SaveAndRestore recorded(sensitivityExcluded, true);
+  if (failed(allocateReferencedEntry(reference, location)))
+    return failure();
+  FailureOr<Value> allocated = loadReference(reference, location);
+  if (failed(allocated))
+    return failure();
+  cf::BranchOp::create(builder, location, resume, ValueRange{*allocated});
+  setCurrent(resume);
+  Value container = resume->getArgument(0);
+  recordContainerSource(container, *loaded);
+  return container;
+}
+
+LogicalResult UnitLowering::allocateReferencedEntry(Value actual,
+                                                    Location location) {
+  sim::SimReferencePathAssocOp entry = getReferencedEntry(actual);
   if (!entry)
     return success();
   Block *resume = addBlock();

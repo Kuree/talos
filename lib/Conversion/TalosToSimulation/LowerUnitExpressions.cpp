@@ -6980,7 +6980,11 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType,
               sim::ReferencePathType>(container.getType());
       if (isReference) {
-        FailureOr<Value> loaded = loadReference(container, location);
+        // Selecting inside a missing entry for a reference creates the entry
+        // with its defaults (IEEE 1800-2023 7.8.7, 7.9.11, 13.5.2).
+        FailureOr<Value> loaded = lvalue
+                                      ? loadOwningContainer(container, location)
+                                      : loadReference(container, location);
         if (failed(loaded))
           return failure();
         container = *loaded;
@@ -7066,7 +7070,10 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType,
             sim::ReferencePathType>(container.getType());
     if (isReference) {
-      FailureOr<Value> loaded = loadReference(container, location);
+      // As above. `$` in the index is the last element of the new entry's.
+      FailureOr<Value> loaded = lvalue
+                                    ? loadOwningContainer(container, location)
+                                    : loadReference(container, location);
       if (failed(loaded))
         return failure();
       container = *loaded;

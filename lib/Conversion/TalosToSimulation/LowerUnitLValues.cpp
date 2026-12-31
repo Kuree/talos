@@ -1773,28 +1773,34 @@ FailureOr<Value> UnitLowering::loadAssocEntry(Value array, Value key, Type type,
     return failure();
   cf::BranchOp::create(builder, location, resume, ValueRange{defaultValue});
   setCurrent(present);
-  // IEEE 1800-2023 6.17, 7.8.7: each event of an entry that a write allocates
-  // is a new one, unless the array has a user-specified default (7.9.11). A
-  // read of the nonexistent entry would give null events.
-  if (holdsEvent(type)) {
-    Value exists;
-    if (!knownMissing)
-      exists = sim::SimAssocExistsOp::create(builder, location,
-                                             builder.getI1Type(), array, key);
-    Value readable = sim::SimAssocHasDefaultOp::create(
-        builder, location, builder.getI1Type(), array);
-    if (exists)
-      readable = arith::OrIOp::create(builder, location, exists, readable);
-    Block *stored = addBlock();
-    cf::CondBranchOp::create(builder, location, readable, stored, ValueRange{},
-                             missing, ValueRange{});
-    setCurrent(stored);
+  // IEEE 1800-2023 6.17, 7.8.6, 7.8.7, 7.9.11, 13.5.2: the write or
+  // pass-by-ref allocates the entry, so it is not a read of a nonexistent one
+  // (quiet). A nonexistent entry gets new events and declared member container
+  // defaults unless the array has a user-specified default.
+  if (holdsEvent(type) || holdsContainerDefault(type)) {
+    if (knownMissing) {
+      Value hasDefault = sim::SimAssocHasDefaultOp::create(
+          builder, location, builder.getI1Type(), array);
+      Block *readDefault = addBlock();
+      cf::CondBranchOp::create(builder, location, hasDefault, readDefault,
+                               ValueRange{}, missing, ValueRange{});
+      setCurrent(readDefault);
+      Value value = sim::SimAssocReadOp::create(builder, location, type, array,
+                                                key, /*quiet=*/true);
+      cf::BranchOp::create(builder, location, resume, ValueRange{value});
+    } else {
+      auto read = sim::SimAssocTryReadOp::create(
+          builder, location, type, builder.getI1Type(), array, key,
+          /*quiet=*/true);
+      cf::CondBranchOp::create(builder, location, read.getPresent(), resume,
+                               ValueRange{read.getValue()}, missing,
+                               ValueRange{});
+    }
+  } else {
+    Value value = sim::SimAssocReadOp::create(builder, location, type, array,
+                                              key, /*quiet=*/true);
+    cf::BranchOp::create(builder, location, resume, ValueRange{value});
   }
-  // The write allocates the entry, so that it is not a read of a nonexistent
-  // one (7.8.6). One lookup finds the entry or the default.
-  Value value = sim::SimAssocReadOp::create(builder, location, type, array, key,
-                                            /*quiet=*/true);
-  cf::BranchOp::create(builder, location, resume, ValueRange{value});
   setCurrent(resume);
   return Value(resume->getArgument(0));
 }

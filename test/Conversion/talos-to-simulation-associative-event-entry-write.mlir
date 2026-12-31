@@ -18,13 +18,8 @@
 // CHECK-NEXT: %[[NEW:.*]] = simulation.aggregate.create_events %[[DEFAULT]]
 // CHECK: cf.br ^[[WRITE:bb[0-9]+]](%[[NEW]] :
 // CHECK: ^[[LOOKUP]]:
-// CHECK: %[[EXISTS:.*]] = simulation.assoc.exists %[[ITEMS]]
-// CHECK: %[[SPECIFIED:.*]] = simulation.assoc.has_default %[[ITEMS]]
-// CHECK: %[[READABLE:.*]] = arith.ori %[[EXISTS]], %[[SPECIFIED]] : i1
-// CHECK: cf.cond_br %[[READABLE]], ^[[READ:bb[0-9]+]], ^[[ALLOCATE]]
-// CHECK: ^[[READ]]:
-// CHECK: %[[STORED:.*]] = simulation.assoc.read %[[ITEMS]]
-// CHECK: cf.br ^[[WRITE]](%[[STORED]] :
+// CHECK: %[[STORED:.*]], %[[PRESENT:.*]] = simulation.assoc.try_read %[[ITEMS]], %{{.*}} <{quiet}>
+// CHECK: cf.cond_br %[[PRESENT]], ^[[WRITE]](%[[STORED]] : {{.*}}), ^[[ALLOCATE]]
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !item_t = !talos.source_aggregate<"top", false, false, false, false, false, false, 0, 33, 32, 0, [{name = "k", ordinal = 0 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !int}, {name = "e", ordinal = 1 : i32, packed_offset = 0 : i64, rand_mode = 0 : i32, type = !talos.event}]>
