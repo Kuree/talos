@@ -5912,7 +5912,11 @@ static bool canInsertExchangeFilter(sim::SimFuncOp function, Operation *wait) {
   return handles && entry->getNumArguments() != 0 &&
          wait->getBlock() != entry &&
          isa<sim::ContextType>(entry->getArgument(0).getType()) &&
-         llvm::all_of(*handles, watchedPackedScalar) &&
+         llvm::all_of(*handles,
+                      [](Value handle) {
+                        return watchedPackedScalar(handle) ||
+                               watchedArrayType(handle);
+                      }) &&
          llvm::all_of(wait->getOperands(), [&](Value operand) {
            return canRebuildHandle(entry, operand);
          });
@@ -6021,10 +6025,12 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
         countdown, declarations.getI64IntegerAttr(repeated.getId()));
   SmallVector<sim::SimStorageDeclOp> snapshots;
   for (auto [index, handle] : llvm::enumerate(*handles)) {
-    Type scalar = watchedPackedScalar(handle);
-    if (changeComparison(wait, index) == sim::changeToBits)
-      scalar = builder.getIntegerType(*sim::getPackedWidth(scalar));
-    snapshots.push_back(declare(scalar));
+    Type type = watchedPackedScalar(handle);
+    if (!type)
+      type = watchedArrayType(handle);
+    else if (changeComparison(wait, index) == sim::changeToBits)
+      type = builder.getIntegerType(*sim::getPackedWidth(type));
+    snapshots.push_back(declare(type));
   }
 
   auto newBlock = [&] {
@@ -6077,16 +6083,26 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
   Value hasSnapshot =
       arith::CmpIOp::create(builder, loc, arith::CmpIPredicate::ne, runs, zero);
   Value equal = hasSnapshot;
+  // A block that takes a snapshot loads an array again: nothing runs between
+  // the two loads, and no copy of it has to live in between.
+  auto loadInput = [&](size_t index) -> Value {
+    Value input = rebuildHandle(builder, entry, (*handles)[index]);
+    if (Type array = watchedArrayType(input))
+      return sim::SimRefLoadOp::create(builder, loc, array, input);
+    return loadWatched(builder, loc, input, changeComparison(wait, index));
+  };
   SmallVector<Value> values;
-  for (auto [index, handle] : llvm::enumerate(*handles)) {
-    Value input = rebuildHandle(builder, entry, handle);
-    values.push_back(
-        loadWatched(builder, loc, input, changeComparison(wait, index)));
-  }
+  for (size_t index = 0; index != handles->size(); ++index)
+    values.push_back(loadInput(index));
   for (auto [value, snapshot] : llvm::zip_equal(values, snapshots)) {
     Value old = load(snapshot);
-    Value unchanged = createPackedCaseComparison(
-        builder, loc, sim::CompareKind::CaseEq, value, old);
+    Value unchanged =
+        sim::getArrayCompareLayout(value.getType())
+            ? Value(sim::SimArrayCompareOp::create(
+                  builder, loc, builder.getI1Type(), sim::CompareKind::CaseEq,
+                  value, old))
+            : createPackedCaseComparison(builder, loc, sim::CompareKind::CaseEq,
+                                         value, old);
     equal = arith::AndIOp::create(builder, loc, equal, unchanged);
   }
   cf::CondBranchOp::create(builder, loc, equal, same, ValueRange{}, fresh,
@@ -6132,8 +6148,10 @@ static bool insertExchangeFilter(sim::SimDesignOp design,
   // Take new values, and look at the next activation if the last one that was
   // compared had been one of a row.
   builder.setInsertionPointToEnd(fresh);
-  for (auto [value, snapshot] : llvm::zip_equal(values, snapshots))
-    store(snapshot, value);
+  for (auto [index, snapshot] : llvm::enumerate(snapshots))
+    store(snapshot, sim::getArrayCompareLayout(snapshot.getType())
+                        ? loadInput(index)
+                        : values[index]);
   Value later = constant(period);
   one = constant(1);
   Value next = arith::SelectOp::create(builder, loc, hasSnapshot, later, one);
@@ -6515,9 +6533,14 @@ void materializeRearmInterleavings(sim::SimDesignOp design, bool allowBodyCuts,
       // enough if each cycle has a process with a filter.
       SmallVector<unsigned, 8> order =
           llvm::to_vector<8>(llvm::seq<unsigned>(0, cohort.size()));
+      // Prefer few values to compare, and least of all a whole array.
+      auto effort = [&](unsigned n) {
+        auto watched = watchedHandles(cohort[n]->getSuspension());
+        return std::pair(watched && llvm::any_of(*watched, watchedArrayType),
+                         cohort[n]->getWatchedRanges()->size());
+      };
       llvm::stable_sort(order, [&](unsigned lhs, unsigned rhs) {
-        return cohort[lhs]->getWatchedRanges()->size() <
-               cohort[rhs]->getWatchedRanges()->size();
+        return effort(lhs) < effort(rhs);
       });
       SmallVector<std::pair<const analysis::ActivationRegionAnalysis *,
                             const analysis::ActivationRegionAnalysis *>>

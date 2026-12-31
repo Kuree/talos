@@ -2,15 +2,17 @@
 
 // Two processes write a default and then the final value into one element of a
 // fixed array and wait for the whole array of the other, so they can wake each
-// other for ever (IEEE 1800-2023 4.7, 9.4.2). The first one waits late: it
-// runs again only if its array is not as before the pause.
+// other for ever (IEEE 1800-2023 4.7, 9.4.2). The first one gets a filter: it
+// passes over a wake-up if its array is as at the last ones.
 
 // CHECK-LABEL: simulation.design @two_state
+// CHECK: simulation.storage.decl [[#COPY:]] in 0 : !simulation.unpacked_array<0 : 3 x i8> {{.*}}schedule.exchange_state
 // CHECK: simulation.func @first
-// CHECK: %[[BEFORE:.*]] = simulation.ref.load {{.*}} -> !simulation.unpacked_array<0 : 3 x i8>
-// CHECK-NEXT: simulation.suspend.delay
 // CHECK: %[[NOW:.*]] = simulation.ref.load {{.*}} -> !simulation.unpacked_array<0 : 3 x i8>
-// CHECK-NEXT: simulation.array.compare case_eq %[[NOW]], %[[BEFORE]]
+// CHECK: %[[REF:.*]] = simulation.context.storage %{{.*}}[[[#COPY]]]
+// CHECK: %[[BEFORE:.*]] = simulation.ref.load %[[REF]]
+// CHECK: simulation.array.compare case_eq %[[NOW]], %[[BEFORE]]
+// CHECK: simulation.scheduler.cohort
 // CHECK: simulation.func @second
 // CHECK-NOT: simulation.suspend.delay
 !arr = !simulation.unpacked_array<0 : 3 x i8>
@@ -64,10 +66,13 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
 
 // -----
 
+// Here each process also reads the array that it writes, which a filter does
+// not allow. The first one waits late: it runs again only if its arrays are not
+// as before the pause.
 // CHECK-LABEL: simulation.design @four_state
 // CHECK: simulation.func @first
 // CHECK: %[[BEFORE:.*]] = simulation.ref.load {{.*}} -> !simulation.unpacked_array<0 : 1 x !simulation.unpacked_array<0 : 1 x !simulation.logic<70>>>
-// CHECK-NEXT: simulation.suspend.delay
+// CHECK: simulation.suspend.delay
 // CHECK: %[[NOW:.*]] = simulation.ref.load {{.*}} -> !simulation.unpacked_array<0 : 1 x !simulation.unpacked_array<0 : 1 x !simulation.logic<70>>>
 // CHECK-NEXT: simulation.array.compare case_eq %[[NOW]], %[[BEFORE]]
 // CHECK: simulation.func @second
@@ -96,7 +101,7 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
       %none = simulation.logic.constant 0 : i70, 0 : i70 : !simulation.logic<70>
       cf.br ^wait
     ^wait:
-      simulation.suspend.any %in edges [0] to ^body {schedule.top_level_wildcard_wait} : !aref
+      simulation.suspend.any %in, %out edges [0, 0] to ^body {schedule.top_level_wildcard_wait} : !aref, !aref
     ^body:
       simulation.ref.store %none to %to : !elem, !ref
       %value = simulation.ref.load %from : !ref -> !elem
@@ -111,7 +116,7 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
       %none = simulation.logic.constant 0 : i70, 0 : i70 : !simulation.logic<70>
       cf.br ^wait
     ^wait:
-      simulation.suspend.any %in edges [0] to ^body {schedule.top_level_wildcard_wait} : !aref
+      simulation.suspend.any %in, %out edges [0, 0] to ^body {schedule.top_level_wildcard_wait} : !aref, !aref
     ^body:
       simulation.ref.store %none to %to : !elem, !ref
       %value = simulation.ref.load %from : !ref -> !elem
@@ -123,9 +128,12 @@ module attributes {native.closed_executable, schedule.native_scheduler = 3 : i32
 
 // -----
 
-// Both wait for a large array that neither writes: it is not copied in every
-// run for an exchange that may never happen.
+// Both wait for a large array that neither writes. A late wait would copy it in
+// every run for an exchange that may never happen. A filter compares it only
+// once in a while.
 // CHECK-LABEL: simulation.design @large_input
+// CHECK-NOT: simulation.suspend.delay
+// CHECK: simulation.scheduler.cohort
 // CHECK-NOT: simulation.suspend.delay
 !aref = !simulation.ref<!simulation.unpacked_array<0 : 64 x i8>>
 !ref = !simulation.ref<i8>

@@ -2443,6 +2443,13 @@ materializeNativeEvalDispatch(ModuleOp module,
     Value fallback = slot(i1), steps = slot(i64);
     LLVM::StoreOp::create(builder, location,
                           llvmConstant(builder, location, i1, 0), fallback, 1);
+    // A loop compares the inner part of a wide range, such as that of an array.
+    // The copy is not on the stack, and the cycles share it one after another.
+    constexpr uint64_t strideBytes = 64, wideBits = 4096;
+    auto stride = VectorType::get({strideBytes / 8}, i64);
+    std::string copiesName = (Twine(settleName) + "_copies").str();
+    uint64_t copyBytes = 0;
+    LLVM::GlobalOp copies;
     for (const NativeExchangeCycle &cycle : plan.exchangeCycles) {
       // The comparisons of each filter: slots for a copy of its state, and the
       // number of comparisons in a row that found it unchanged.
@@ -2452,7 +2459,13 @@ materializeNativeEvalDispatch(ModuleOp module,
         unsigned bits;
         Value copy;
       };
+      struct WidePiece {
+        schedule::StatePlane plane;
+        uint64_t byte, strides, copyByte;
+      };
       DenseMap<unsigned, std::pair<SmallVector<Piece>, Value>> filters;
+      DenseMap<unsigned, SmallVector<WidePiece, 0>> wide;
+      uint64_t usedBytes = 0;
       OpBuilder::InsertPoint at = builder.saveInsertionPoint();
       builder.setInsertionPointAfterValue(steps);
       for (const NativeExchangeCycle::Filter &filter : cycle.filters) {
@@ -2465,6 +2478,14 @@ materializeNativeEvalDispatch(ModuleOp module,
               continue;
             uint64_t low = range.bitOffset, end = low + range.bitWidth;
             while (low < end) {
+              if (low % 8 == 0 && end - low >= wideBits) {
+                uint64_t strides = (end - low) / (strideBytes * 8);
+                wide[filter.owner].push_back(
+                    {plane, low / 8, strides, usedBytes});
+                usedBytes += strides * strideBytes;
+                low += strides * strideBytes * 8;
+                continue;
+              }
               uint64_t byte = low / 8, left = (end - byte * 8 + 7) / 8;
               unsigned bits = 8 * llvm::bit_floor(std::min<uint64_t>(left, 8));
               uint64_t from = low - byte * 8,
@@ -2477,6 +2498,15 @@ materializeNativeEvalDispatch(ModuleOp module,
           }
       }
       builder.restoreInsertionPoint(at);
+      if (usedBytes && !copies) {
+        OpBuilder::InsertionGuard guard(builder);
+        builder.setInsertionPointToStart(module.getBody());
+        copies = LLVM::GlobalOp::create(
+            builder, location, LLVM::LLVMArrayType::get(builder.getI8Type(), 1),
+            /*isConstant=*/false, LLVM::Linkage::Internal, copiesName,
+            Attribute{}, strideBytes);
+      }
+      copyBytes = std::max(copyBytes, usedBytes);
       LLVM::StoreOp::create(builder, location,
                             constant(16 * cycle.owners.size() + 256), steps, 8);
       for (const NativeExchangeCycle::Filter &filter : cycle.filters)
@@ -2579,6 +2609,43 @@ materializeNativeEvalDispatch(ModuleOp module,
             changed =
                 arith::OrIOp::create(builder, location, changed, difference);
           }
+          for (const WidePiece &piece : wide.lookup(owner)) {
+            Block *next = newBlock(), *done = newBlock();
+            next->addArguments({i64, stride}, {location, location});
+            Value none = LLVM::ZeroOp::create(builder, location, stride);
+            Value base = LLVM::AddressOfOp::create(builder, location, pointer,
+                                                   copiesName);
+            cf::BranchOp::create(builder, location, next,
+                                 ValueRange{constant(0), none});
+            builder.setInsertionPointToStart(next);
+            Value offset = next->getArgument(0);
+            Value value = schedule::NativeStateLoadOp::create(
+                builder, location, stride, piece.plane, offset, piece.byte, 1);
+            Value slot = LLVM::GEPOp::create(builder, location, pointer,
+                                             builder.getI8Type(), base,
+                                             ArrayRef<LLVM::GEPArg>{offset});
+            slot = LLVM::GEPOp::create(
+                builder, location, pointer, builder.getI8Type(), slot,
+                ArrayRef<LLVM::GEPArg>{static_cast<int32_t>(piece.copyByte)});
+            Value old =
+                LLVM::LoadOp::create(builder, location, stride, slot, 8);
+            LLVM::StoreOp::create(builder, location, value, slot, 8);
+            Value difference =
+                arith::XOrIOp::create(builder, location, value, old);
+            difference = arith::OrIOp::create(builder, location,
+                                              next->getArgument(1), difference);
+            offset = arith::AddIOp::create(builder, location, offset,
+                                           constant(strideBytes));
+            Value more = isNot(offset, constant(piece.strides * strideBytes));
+            cf::CondBranchOp::create(builder, location, more, next,
+                                     ValueRange{offset, difference}, done,
+                                     ValueRange{});
+            builder.setInsertionPointToStart(done);
+            difference = LLVM::vector_reduce_or::create(builder, location, i64,
+                                                        difference);
+            changed =
+                arith::OrIOp::create(builder, location, changed, difference);
+          }
           // The first comparison has no copy to compare with: it counts as a
           // change and stores one, from which on the count is not zero.
           Value count =
@@ -2613,6 +2680,14 @@ materializeNativeEvalDispatch(ModuleOp module,
           SmallVector<ValueRange>(cases.size(), ValueRange{}),
           ArrayRef<int32_t>{});
       builder.setInsertionPointToStart(settled);
+    }
+    if (copies) {
+      auto type = LLVM::LLVMArrayType::get(builder.getI8Type(), copyBytes);
+      copies.setGlobalType(type);
+      OpBuilder::InsertionGuard guard(builder);
+      builder.createBlock(&copies.getInitializerRegion());
+      Value zero = LLVM::ZeroOp::create(builder, location, type);
+      LLVM::ReturnOp::create(builder, location, zero);
     }
     cf::BranchOp::create(
         builder, location, leave,
