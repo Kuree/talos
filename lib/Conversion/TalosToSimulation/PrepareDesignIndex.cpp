@@ -42,8 +42,9 @@ bool isSourceUnit(Operation *op, bool nestedInCodeUnit) {
       property.getLifetime() == semantic::SVVariableLifetime::Static &&
       !getChildren(property).empty();
   auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
+  bool mergedFormal = variable && getMergedFormalVariable(variable);
   bool initializedStaticLocal =
-      variable &&
+      variable && !mergedFormal &&
       variable.getLifetime() == semantic::SVVariableLifetime::Static &&
       nestedInCodeUnit && !getChildren(variable).empty();
   bool designInitializer = variable && !nestedInCodeUnit &&

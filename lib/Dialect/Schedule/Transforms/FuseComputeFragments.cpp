@@ -125,8 +125,9 @@ FusionLevels splitSwitchLoads(ArrayRef<int64_t> chunk, ArrayAttr nodes,
   return levels;
 }
 
-bool isStraightLineContinuous(sim::SimFuncOp function, bool eligible,
-                              bool primitiveDriverOps) {
+bool isStraightLineContinuous(
+    sim::SimFuncOp function, bool eligible, bool primitiveDriverOps,
+    const analysis::HandleDataflowAnalysis &provenance) {
   if (!function || function.getEntryKind() != sim::EntryKind::Continuous ||
       function.getBody().getBlocks().size() != 2 || !eligible)
     return false;
@@ -139,6 +140,12 @@ bool isStraightLineContinuous(sim::SimFuncOp function, bool eligible,
   if (!primitiveDriverOps &&
       (!branch.getDestOperands().empty() || body.getNumArguments() != 0))
     return false;
+  // A stateless straight-line kernel re-executes every member on any wake in
+  // its union wait; each member must therefore depend solely on its own waits
+  // and have no time or repeatable side-effect operations.
+  if (branch.getDestOperands().empty())
+    return isRepeatableStraightLineContinuous(function, provenance,
+                                              primitiveDriverOps);
   auto hasCompatibleState = [&](Operation *suspend) {
     auto branch = cast<BranchOpInterface>(suspend);
     OperandRange forwarded =
@@ -476,7 +483,7 @@ void TalosSimFuseComputeFragmentsPass::runOnOperation() {
           (!combinationalBody &&
            !isStraightLineContinuous(function,
                                      isBodyEligible(function, primitiveOnly),
-                                     primitiveOnly)) ||
+                                     primitiveOnly, provenance)) ||
           (primitiveOnly &&
            (!::talos::schedule::has<::talos::schedule::Field::PrimitiveName>(
                 function) ||

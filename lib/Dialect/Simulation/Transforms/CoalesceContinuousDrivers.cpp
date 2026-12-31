@@ -2218,6 +2218,126 @@ TalosSimCoalesceContinuousDriversPass::match(sim::SimFuncOp function,
   }
   for (Value v : watched)
     member.waits.push_back({v, sliceOf(facts, v)});
+  // Re-evaluating every member on any member's wake is legal only when every
+  // bit a member consumes from a read is covered by that member's own change
+  // waits (IEEE 1800-2023 4.3, 10.3.2); an inlined helper reading an unwaited
+  // variable would otherwise observe later writes to it.
+  auto collectReadSubranges =
+      [](Value loadedValue, uint64_t baseLow,
+         uint64_t fullWidth) -> SmallVector<std::pair<uint64_t, uint64_t>> {
+    auto packedWidthOf = [](Type type) -> std::optional<uint64_t> {
+      if (auto w = sim::getPackedWidth(type))
+        return *w;
+      return sim::getProvenanceSpan(type);
+    };
+    DenseMap<Value, SmallVector<std::pair<uint64_t, uint64_t>>> memo;
+    DenseSet<Value> active;
+    std::function<SmallVector<std::pair<uint64_t, uint64_t>>(Value, uint64_t)>
+        collect =
+            [&](Value value,
+                uint64_t width) -> SmallVector<std::pair<uint64_t, uint64_t>> {
+      if (width == 0)
+        return {};
+      if (auto it = memo.find(value); it != memo.end())
+        return it->second;
+      if (!active.insert(value).second)
+        return {{0, width}};
+      SmallVector<std::pair<uint64_t, uint64_t>> result;
+      auto addClamped = [&](uint64_t low, uint64_t span) {
+        if (span == 0 || low >= width)
+          return;
+        result.emplace_back(low, std::min(span, width - low));
+      };
+      for (Operation *user : value.getUsers()) {
+        if (isa<sim::SimLogicToBitsOp, sim::SimPackedFlattenOp,
+                sim::SimPackedUnflattenOp>(user)) {
+          for (auto [low, span] : collect(user->getResult(0), width))
+            addClamped(low, span);
+        } else if (auto extract = dyn_cast<sim::SimLogicExtractOp>(user)) {
+          auto subW = packedWidthOf(extract.getType());
+          int64_t lowBit = extract.getLowBit();
+          if (!subW || lowBit < 0 || static_cast<uint64_t>(lowBit) >= width) {
+            addClamped(0, width);
+            continue;
+          }
+          for (auto [low, span] : collect(extract.getResult(), *subW))
+            if (low <= width - static_cast<uint64_t>(lowBit))
+              addClamped(static_cast<uint64_t>(lowBit) + low, span);
+        } else if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(user)) {
+          auto elem = sim::getAggregateProvenanceSubelement(
+              extract.getInput().getType(), unsigned(extract.getIndex()));
+          auto subW = packedWidthOf(extract.getType());
+          if (!elem || !subW || elem->first >= width) {
+            addClamped(0, width);
+            continue;
+          }
+          for (auto [low, span] : collect(extract.getResult(), *subW))
+            if (low <= width - elem->first)
+              addClamped(elem->first + low, span);
+        } else if (auto trunc = dyn_cast<arith::TruncIOp>(user)) {
+          uint64_t subW = trunc.getType().getIntOrFloatBitWidth();
+          for (auto [low, span] :
+               collect(trunc.getResult(), std::min(subW, width)))
+            addClamped(low, span);
+        } else if (auto shrui = dyn_cast<arith::ShRUIOp>(user)) {
+          APInt shiftAmt;
+          if (shrui.getLhs() == value &&
+              matchPattern(shrui.getRhs(), m_ConstantInt(&shiftAmt)) &&
+              shiftAmt.ult(width)) {
+            uint64_t shift = shiftAmt.getZExtValue();
+            for (auto [low, span] : collect(shrui.getResult(), width))
+              if (low <= width - shift)
+                addClamped(shift + low, span);
+          } else {
+            addClamped(0, width);
+          }
+        } else {
+          addClamped(0, width);
+        }
+      }
+      active.erase(value);
+      memo[value] = result;
+      return result;
+    };
+    SmallVector<std::pair<uint64_t, uint64_t>> shifted;
+    for (auto [low, span] : collect(loadedValue, fullWidth))
+      shifted.emplace_back(baseLow + low, span);
+    return shifted;
+  };
+  for (const auto &[op, slice] : member.readSlices) {
+    SmallVector<std::pair<uint64_t, uint64_t>> consumed;
+    if (member.dynamicReads.contains(op)) {
+      auto fact = facts.find(op->getOperand(0));
+      if (fact == facts.end() || !fact->second.rootWidth) {
+        why = "unwatched read";
+        return std::nullopt;
+      }
+      consumed.emplace_back(0, fact->second.rootWidth);
+    } else {
+      consumed = collectReadSubranges(op->getResult(0), slice.low, slice.width);
+    }
+    SmallVector<std::pair<uint64_t, uint64_t>> intervals;
+    for (const auto &[watchedVal, watchedSlice] : member.waits) {
+      (void)watchedVal;
+      if (watchedSlice && watchedSlice->net == slice.net &&
+          watchedSlice->id == slice.id)
+        intervals.emplace_back(watchedSlice->low,
+                               watchedSlice->low + watchedSlice->width);
+    }
+    llvm::sort(intervals);
+    for (auto [readLow, readWidth] : consumed) {
+      uint64_t covered = readLow;
+      for (auto [low, high] : intervals) {
+        if (low > covered)
+          break;
+        covered = std::max(covered, high);
+      }
+      if (covered < readLow + readWidth) {
+        why = "unwatched read";
+        return std::nullopt;
+      }
+    }
+  }
   // Spawned once, unconditionally, by a root initializer.
   auto users = usersOf.find(function.getSymName());
   if (users == usersOf.end() || users->second.size() != 1) {

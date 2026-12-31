@@ -3857,6 +3857,17 @@ FailureOr<sim::SimFuncOp> materializeStraightLineKernel(
     return !candidate.initialState.empty();
   });
   if (!carriesState) {
+    // Re-evaluating a member on another member's wake is legal only when the
+    // member's result depends solely on its own watched inputs and has no time
+    // or repeatable side effects (IEEE 1800-2023 4.3, 4.9.1, 10.3.2, 20.3.1).
+    for (const Candidate &candidate : candidates) {
+      bool primitive =
+          ::talos::schedule::has<::talos::schedule::Field::PrimitiveName>(
+              candidate.function);
+      if (!isRepeatableStraightLineContinuous(candidate.function, provenance,
+                                              primitive))
+        return bail("region: non-repeatable continuous member");
+    }
     // Initial entry and every union wake execute the identical body: each
     // member in order, against the current state, with no loop state carried
     // across the wait. The eval plan's direct activation copies this entry

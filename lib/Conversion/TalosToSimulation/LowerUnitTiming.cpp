@@ -2543,60 +2543,12 @@ FailureOr<Value> UnitLowering::readElementAt(Value container, int64_t index,
 
 LogicalResult UnitLowering::emitMixedReadsWait(
     ArrayRef<Value> raw, ArrayRef<Value> converted, Block *continuation,
-    Location location, SmallVectorImpl<Value> &observers,
-    SmallVectorImpl<Value> &initials, bool reports) {
-  auto observe = [&](Value read, bool toBits) {
-    auto observed = observeArgument(read, location, nullptr, toBits);
-    if (failed(observed))
-      return failure();
-    observers.push_back(observed->first);
-    initials.push_back(observed->second);
-    return success();
-  };
-  // A change wait can compare a whole span of converted bits directly. An
-  // observer needs a packed value for each conversion (6.11.2, 7.3.1). Even
-  // one read can cover an entire unpacked array, as in a[0].b for U a[1].
-  auto observeBits = [&](auto &self, Value read, Type type) -> LogicalResult {
-    if (sim::getPackedWidth(type))
-      return observe(read, true);
-    for (unsigned i = 0, n = sim::getAggregateNumElements(type); i < n; ++i) {
-      Type child = sim::getAggregateElementType(type, i);
-      sim::StorageView view{{i}, child, 0, *sim::getProvenanceSpan(child)};
-      Value part = sim::createStorageView(builder, location, read, view);
-      if (failed(self(self, part, child)))
-        return failure();
-    }
-    return success();
-  };
-  auto netRoot = [](Value read) {
-    while (auto extract = read.getDefiningOp<sim::SimNetExtractOp>())
-      read = extract.getInput();
-    return read;
-  };
-  llvm::SmallDenseSet<Value, 4> nets;
-  for (Value read : converted) {
-    auto net = dyn_cast<sim::NetType>(read.getType());
-    if (net)
-      nets.insert(netRoot(read));
-    Type type = net ? net.getElementType() : getReferenceElementType(read);
-    if (failed(observeBits(observeBits, read, type)))
-      return failure();
-  }
-  // A net update can publish both selects together. Compare the raw
-  // select too, so a change in the converted part alone cannot count
-  // as a change of the raw part (9.4.2).
-  SmallVector<Value> dependencies;
-  for (Value read : raw) {
-    if (read.getDefiningOp<sim::SimNetExtractOp>() &&
-        nets.contains(netRoot(read))) {
-      if (failed(observe(read, false)))
-        return failure();
-    } else {
-      dependencies.push_back(read);
-    }
-  }
-  emitReportedReadsWait(dependencies, continuation, reports, observers,
-                        initials);
+    SmallVectorImpl<Value> &observers, SmallVectorImpl<Value> &initials,
+    bool reports) {
+  // Watch raw and converted spans directly on the computed wait alongside any
+  // reported event/managed reads and value observers (6.11.2, 7.3.1, 9.4.2).
+  emitReportedReadsWait(raw, continuation, reports, observers, initials,
+                        converted);
   return success();
 }
 
@@ -2900,9 +2852,8 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
           auto watch = value.getDefiningOp<sim::SimManagedWatchOp>();
           return watch && watch.getKind() == sim::ManagedWatchKind::Event;
         })) {
-      if (failed(emitMixedReadsWait(waited, converted, continuation, location,
-                                    observers, initials,
-                                    !eventHolders.empty())))
+      if (failed(emitMixedReadsWait(waited, converted, continuation, observers,
+                                    initials, !eventHolders.empty())))
         return failure();
       setCurrent(statementEnd);
       return success();

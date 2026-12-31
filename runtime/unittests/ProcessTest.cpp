@@ -30357,4 +30357,169 @@ TEST(PeriodicHandoff, TestedSlotHookBitsAreContiguousAndDistinct) {
   talos_rt_v1_context_destroy(context);
 }
 
+TEST(Process, ComputedWaitDirectSignalDependenciesSkipEvaluator) {
+  static unsigned evalCalls = 0;
+  static unsigned resumeCount = 0;
+  evalCalls = 0;
+  resumeCount = 0;
+
+  constexpr uint64_t kObserverID = 0x7e41;
+  struct DirectComputedWait {
+    talos_rt_computed_wait_record_v1 wait{};
+    talos_rt_computed_observer_v1 observer{};
+    talos_rt_computed_dependency_v1 dependencies[2]{};
+    talos_rt_computed_clause_v1 clause{};
+    uint64_t previousValue = 0;
+    uint64_t previousUnknown = 0;
+  };
+
+  auto evaluator = [](talos_rt_context *ctx, const uint64_t *,
+                      uint32_t captureCount, uint64_t *value, uint64_t *unknown,
+                      uint32_t limbCount) -> talos_rt_status {
+    if (!ctx || captureCount != 0 || !value || !unknown || limbCount != 1)
+      return TALOS_RT_INVALID_ARGUMENT;
+    ++evalCalls;
+    value[0] = 1;
+    unknown[0] = 0;
+    return TALOS_RT_OK;
+  };
+
+  static uint64_t convertedHandle = 0;
+  static uint64_t rawHandle = 0;
+  auto execute = [](talos_rt_process_instance_v1 *instance) -> talos_rt_status {
+    if (!instance || !instance->action || !instance->frame ||
+        instance->frame_size < sizeof(DirectComputedWait))
+      return TALOS_RT_INVALID_ARGUMENT;
+    instance->native_handle = instance;
+    if (instance->continuation != 0)
+      ++resumeCount;
+    auto &record = *static_cast<DirectComputedWait *>(instance->frame);
+    record = {};
+    record.wait = {TALOS_RT_VERSION,
+                   TALOS_RT_SUSPEND_OBSERVER,
+                   TALOS_RT_COMPUTED_WAIT_INTERLEAVED,
+                   1,
+                   1,
+                   0,
+                   2,
+                   1,
+                   offsetof(DirectComputedWait, observer),
+                   offsetof(DirectComputedWait, dependencies),
+                   offsetof(DirectComputedWait, dependencies),
+                   offsetof(DirectComputedWait, clause),
+                   offsetof(DirectComputedWait, previousValue),
+                   0,
+                   sizeof(DirectComputedWait),
+                   0};
+    record.observer = {
+        kObserverID,
+        0,
+        0,
+        0,
+        2,
+        static_cast<uint32_t>(offsetof(DirectComputedWait, previousValue)),
+        0};
+    record.dependencies[0] = {
+        convertedHandle, TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL_TO_BITS,
+        64};
+    record.dependencies[1] = {rawHandle,
+                              TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL, 8};
+    record.clause = {0, TALOS_RT_OBSERVER_CONDITION_NONE,
+                     TALOS_RT_WAIT_EDGE_CHANGE, 0};
+    *instance->action = {TALOS_RT_FRAGMENT_SUSPEND,
+                         TALOS_RT_SUSPEND_OBSERVER,
+                         1,
+                         TALOS_RT_ACTION_FRAME_WAIT_RECORD,
+                         0,
+                         sizeof(DirectComputedWait)};
+    return TALOS_RT_OK;
+  };
+
+  talos_rt_observer_descriptor_v1 observerDesc{
+      kObserverID, nullptr, 0, 1, 0, TALOS_RT_OBSERVER_NO_BYTECODE,
+      evaluator,   0};
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 128;
+  execution.observer_count = 1;
+  execution.observers = &observerDesc;
+
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  convertedHandle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 0);
+  rawHandle =
+      talos_rt_stable_handle_encode(TALOS_RT_STABLE_HANDLE_GLOBAL, 0, 64);
+
+  std::array<talos_rt_frame_field_v1, 1> fields{{
+      {TALOS_RT_FRAME_WAIT, TALOS_RT_FRAME_FIELD_FLAGS_NONE, 0,
+       sizeof(DirectComputedWait), alignof(DirectComputedWait), 0},
+  }};
+  std::array<uint32_t, 2> continuations{{0, 1}};
+  talos_rt_frame_layout_v1 layout{TALOS_RT_VERSION,
+                                  0,
+                                  sizeof(DirectComputedWait),
+                                  alignof(DirectComputedWait),
+                                  fields.data(),
+                                  static_cast<uint32_t>(fields.size()),
+                                  static_cast<uint32_t>(continuations.size()),
+                                  continuations.data(),
+                                  0};
+  layout.checksum = checksum(layout);
+  talos_rt_process_descriptor_v1 descriptor{};
+  descriptor.handle = {TALOS_RT_DESCRIPTOR_PROCESS, 0, 0x7e40};
+  descriptor.version = TALOS_RT_VERSION;
+  descriptor.available_tiers = TALOS_RT_TIER_MASK_NATIVE;
+  descriptor.frame_layout = &layout;
+  descriptor.native_requirements = schedulerRequirements;
+  descriptor.native_execute = execute;
+  descriptor.native_destroy = schedulerDestroy;
+  descriptor.execution = &execution;
+
+  talos_rt_process_instance_v1 *instance = nullptr;
+  ASSERT_EQ(talos_rt_v1_process_instance_create(&descriptor, &instance),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_add(context, instance, 0), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(resumeCount, 0u);
+  EXPECT_EQ(evalCalls, 0u);
+
+  // X and Z transitions on the 64-bit converted span do not change known ones.
+  uint64_t oldV = 0, oldU = 0, newV = 0, newU = UINT64_C(1) << 40;
+  talos_rt_v1_scheduler_signal_transition(
+      context, convertedHandle, 64, reinterpret_cast<const uint8_t *>(&oldV),
+      reinterpret_cast<const uint8_t *>(&oldU),
+      reinterpret_cast<const uint8_t *>(&newV),
+      reinterpret_cast<const uint8_t *>(&newU));
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(resumeCount, 0u);
+  EXPECT_EQ(evalCalls, 0u);
+
+  // Writing a known one wakes the waiter directly without calling the
+  // evaluator.
+  oldU = newU;
+  newV = UINT64_C(1) << 40;
+  newU = 0;
+  talos_rt_v1_scheduler_signal_transition(
+      context, convertedHandle, 64, reinterpret_cast<const uint8_t *>(&oldV),
+      reinterpret_cast<const uint8_t *>(&oldU),
+      reinterpret_cast<const uint8_t *>(&newV),
+      reinterpret_cast<const uint8_t *>(&newU));
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(resumeCount, 1u);
+  EXPECT_EQ(evalCalls, 0u);
+
+  // A 0 -> X change on the raw slice wakes directly without calling the
+  // evaluator.
+  uint8_t rOldV = 0, rOldU = 0, rNewV = 0, rNewU = 1;
+  talos_rt_v1_scheduler_signal_transition(context, rawHandle, 8, &rOldV, &rOldU,
+                                          &rNewV, &rNewU);
+  ASSERT_EQ(talos_rt_v1_scheduler_run(context), TALOS_RT_OK);
+  EXPECT_EQ(resumeCount, 2u);
+  EXPECT_EQ(evalCalls, 0u);
+
+  talos_rt_v1_context_destroy(context);
+}
+
 } // namespace

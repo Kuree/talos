@@ -176,8 +176,9 @@ public:
     // duplicate these pure representation casts, never loads or computations
     // that sample state before the event. Bound the chain to keep cloning
     // cheap.
-    // A static projection of a captured driver is equally stable: every
-    // resume supplies the same root, and the indices are attributes.
+    // A static projection of a captured reference, net, or driver is equally
+    // stable: every resume supplies the same root, and the offsets or indices
+    // are constant attributes.
     auto collectChain = [&](Operation *op,
                             SmallVectorImpl<Operation *> &chain) {
       while (op && chain.size() < 16) {
@@ -258,6 +259,68 @@ public:
     });
     if (suspensions.empty())
       return;
+
+    // A static view of a captured reference or net (entry argument) never
+    // changes across a suspension. Rematerialize cross-block uses when doing
+    // so eliminates all non-entry values live across suspensions (leaving no
+    // continuation lanes for table-process admission) without disturbing
+    // intra-activation SSA sharing or stateful multi-wait procedures.
+    {
+      auto collectHandleChain = [&](Operation *op,
+                                    SmallVectorImpl<Operation *> &chain) {
+        while (op && chain.size() < 16) {
+          if (op->getNumResults() != 1 ||
+              !isa<sim::SimRefExtractOp, sim::SimRefSubelementOp,
+                   sim::SimNetExtractOp>(op))
+            return false;
+          chain.push_back(op);
+          if (auto root = dyn_cast<BlockArgument>(op->getOperand(0)))
+            return root.getOwner() == &function.getBody().front();
+          op = op->getOperand(0).getDefiningOp();
+        }
+        return false;
+      };
+      Liveness preLiveness(function);
+      DenseSet<Value> liveAcrossSuspension;
+      for (Operation *suspension : suspensions)
+        for (Value live : preLiveness.getLiveOut(suspension->getBlock())) {
+          if (auto arg = dyn_cast<BlockArgument>(live);
+              arg && arg.getOwner() == &function.getBody().front())
+            continue;
+          liveAcrossSuspension.insert(live);
+        }
+      SmallVector<OpResult> handleViews;
+      bool allStaticViews = !liveAcrossSuspension.empty();
+      for (Value live : liveAcrossSuspension) {
+        auto result = dyn_cast<OpResult>(live);
+        SmallVector<Operation *, 4> chain;
+        if (result && collectHandleChain(result.getOwner(), chain)) {
+          handleViews.push_back(result);
+        } else {
+          allStaticViews = false;
+          break;
+        }
+      }
+      if (allStaticViews) {
+        for (OpResult value : handleViews) {
+          Operation *definition = value.getOwner();
+          SmallVector<Operation *, 4> chain;
+          collectHandleChain(definition, chain);
+          for (OpOperand &use : llvm::make_early_inc_range(value.getUses())) {
+            Operation *consumer = use.getOwner();
+            if (consumer->getBlock() == definition->getBlock())
+              continue;
+            OpBuilder builder(consumer);
+            IRMapping mapping;
+            for (Operation *part : llvm::reverse(chain)) {
+              Operation *clone = builder.clone(*part, mapping);
+              sim::mark<sim::metadata::Rematerialized>(clone);
+            }
+            use.set(mapping.lookup(value));
+          }
+        }
+      }
+    }
 
     // A dynamic part-select is clipped to the value it selects from (IEEE
     // 1800-2023 11.5.1), which only its defining operation names: the handle

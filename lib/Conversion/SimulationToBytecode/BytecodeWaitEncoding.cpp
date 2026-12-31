@@ -139,7 +139,10 @@ LogicalResult Encoder::encodeObserverWait(FunctionPlan &plan,
                 : UINT32_MAX);
     uint32_t bindingCaptureBegin = captureCursor;
     captureCursor += binding.getCaptures().size();
-    for (Value dependency : binding.getDependencies()) {
+    std::optional<uint32_t> directConverted =
+        binding.getDirectSignalConvertedCount();
+    for (auto [depIndex, dependency] :
+         llvm::enumerate(binding.getDependencies())) {
       uint64_t entryOffset =
           dependenciesOffset +
           uint64_t{dependencyCursor} * sizeof(talos_rt_computed_dependency_v1);
@@ -177,7 +180,12 @@ LogicalResult Encoder::encodeObserverWait(FunctionPlan &plan,
         if (!width)
           return operation.emitOpError(
               "observer dependency has no simulation storage width");
-        write32(bytes, entryOffset + 8, TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL);
+        uint32_t kind = TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL;
+        if (directConverted)
+          kind = depIndex < *directConverted
+                     ? TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL_TO_BITS
+                     : TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL;
+        write32(bytes, entryOffset + 8, kind);
         write32(bytes, entryOffset + 12, *width);
       }
       ++dependencyCursor;

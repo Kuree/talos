@@ -1671,6 +1671,15 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       subscription->lastExaminedSequence = sequence;
       if (context->signalDiagnosticsEnabled)
         ++context->signalDiagnostics.subscribersExamined;
+      // Another subscription on the same wait latch has already triggered it;
+      // skip overlap and edge matching for direct waits and direct change
+      // dependencies whose remaining path would discard the wake anyway.
+      if (subscription->latch && subscription->latch->triggered &&
+          (subscription->target == SignalSubscription::NativeDirectWait ||
+           subscription->target == SignalSubscription::DesignDirectWait ||
+           (talos_rt_is_change_wait(subscription->edge) &&
+            subscription->latch->monitorChange == MonitorChange::Unused)))
+        continue;
       // Most scalar waits name the very handle being published. Both
       // ranges have positive width, so the shared start proves overlap.
       bool overlaps = subscription->stableID == stableID;
@@ -1809,6 +1818,19 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
           change != MonitorChange::Unused) {
         change = std::max(change, MonitorChange::Signal);
         context->slotWatches.pending |= kMonitorPendingDue;
+        continue;
+      }
+      if (talos_rt_is_change_wait(subscription->edge)) {
+        if (subscription->latch->triggered)
+          continue;
+        bool woken =
+            subscription->target == SignalSubscription::NativeComputedWait
+                ? talos_rt_wake_direct_native_computed_waiter_unlocked(
+                      context, subscription->waiterToken, *subscription->latch)
+                : talos_rt_wake_direct_design_computed_waiter_unlocked(
+                      context, subscription->waiterToken, *subscription->latch);
+        if (!woken)
+          return false;
         continue;
       }
       if (subscription->latch->affected)
@@ -2845,7 +2867,10 @@ static bool publishSignalTransitionBatchImpl(
       [&](const SignalSubscription &subscription) {
         bool direct =
             subscription.target == SignalSubscription::NativeDirectWait ||
-            subscription.target == SignalSubscription::DesignDirectWait;
+            subscription.target == SignalSubscription::DesignDirectWait ||
+            ((subscription.target == SignalSubscription::NativeComputedWait ||
+              subscription.target == SignalSubscription::DesignComputedWait) &&
+             talos_rt_is_change_wait(subscription.edge));
         return signalTransitionBatchMatches(
             subscription, stableID, bitWidth, changed, posedge, negedge,
             edgeBitOffset, direct, bitsChanged, oldValue, oldUnknown, newValue,
@@ -2935,7 +2960,10 @@ bool talos_rt_publish_signal_occurrence_unlocked(talos_rt_context *context,
       [&](const SignalSubscription &subscription) {
         bool direct =
             subscription.target == SignalSubscription::NativeDirectWait ||
-            subscription.target == SignalSubscription::DesignDirectWait;
+            subscription.target == SignalSubscription::DesignDirectWait ||
+            ((subscription.target == SignalSubscription::NativeComputedWait ||
+              subscription.target == SignalSubscription::DesignComputedWait) &&
+             talos_rt_is_change_wait(subscription.edge));
         return !direct || signalEdgeMatches(subscription.edge, edges);
       },
       [&](ClockOccurrenceSubscription &subscription) {

@@ -1005,7 +1005,22 @@ LogicalResult SimObserverBindOp::verify() {
       return emitOpError(
           "dependencies must be storage, argument-ref, net, named-event, or "
           "managed-watch handles");
+  if (auto converted = getDirectSignalConvertedCountAttr()) {
+    if (converted.getValue().isNegative() ||
+        converted.getValue().getZExtValue() > getDependencies().size())
+      return emitOpError(
+          "direct converted signal count exceeds the dependency inventory");
+    for (Value dependency :
+         getDependencies().take_front(converted.getValue().getZExtValue()))
+      if (!isa<RefType, NetType>(dependency.getType()))
+        return emitOpError(
+            "direct converted signal dependencies must be storage or net "
+            "handles");
+  }
   if (::talos::schedule::has<::talos::schedule::Field::EventPrimary>((*this))) {
+    if (getDirectSignalConvertedCountAttr())
+      return emitOpError(
+          "event-primary bindings cannot carry direct signal dependencies");
     auto observer = cast<ObserverType>(getResult().getType());
     auto integer = dyn_cast<IntegerType>(observer.getResultType());
     if (!integer || integer.getWidth() != 1 ||

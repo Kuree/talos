@@ -1649,21 +1649,28 @@ private:
     ::llvm::SaveAndRestore<bool> shares;
     ::llvm::SaveAndRestore<decltype(selectedValues)> values;
   };
-  /// Bind an observer for a wait on a change of any of `watched`.
+  /// Bind an observer for a wait on a change of any of `watched`. When
+  /// `directSignals` is true, signal dependencies wake the waiter directly
+  /// without calling the trivial evaluator; `converted` lists signal spans
+  /// watched under ChangeToBits semantics.
   ::mlir::Value bindReads(::llvm::StringRef name,
-                          ::llvm::ArrayRef<::mlir::Value> watched);
+                          ::llvm::ArrayRef<::mlir::Value> watched,
+                          ::llvm::ArrayRef<::mlir::Value> converted = {},
+                          bool directSignals = false);
   /// Collect the storage of every instance that a virtual interface in
   /// `expression` can select.
   ::mlir::LogicalResult
   collectVirtualInterfaceReads(::mlir::Operation *expression,
                                ::mlir::Location location,
                                ::llvm::SetVector<::mlir::Value> &reads);
-  /// Wait for a change of any of `dependencies` or of what the process has
-  /// reported to read (reportManagedWatchWhereMade).
+  /// Wait for a change of any of `dependencies`, any converted span in
+  /// `converted`, or of what the process has reported to read
+  /// (reportManagedWatchWhereMade).
   void emitReportedReadsWait(::mlir::ValueRange dependencies,
                              ::mlir::Block *continuation, bool reports,
                              ::llvm::ArrayRef<::mlir::Value> observers = {},
-                             ::llvm::ArrayRef<::mlir::Value> initials = {});
+                             ::llvm::ArrayRef<::mlir::Value> initials = {},
+                             ::llvm::ArrayRef<::mlir::Value> converted = {});
   bool isReferenceFormal(::mlir::Value reference);
   void recordArgumentRead(::mlir::Value reference);
   // Constant subscripts are part of the static prefix (11.5.3), and so is what
@@ -1694,13 +1701,11 @@ private:
   observeArgument(::mlir::Value reference, ::mlir::Location location,
                   const ContainerElement *element = nullptr,
                   bool toBits = false);
-  ::mlir::LogicalResult
-  emitMixedReadsWait(::llvm::ArrayRef<::mlir::Value> raw,
-                     ::llvm::ArrayRef<::mlir::Value> converted,
-                     ::mlir::Block *continuation, ::mlir::Location location,
-                     ::llvm::SmallVectorImpl<::mlir::Value> &observers,
-                     ::llvm::SmallVectorImpl<::mlir::Value> &initials,
-                     bool reports);
+  ::mlir::LogicalResult emitMixedReadsWait(
+      ::llvm::ArrayRef<::mlir::Value> raw,
+      ::llvm::ArrayRef<::mlir::Value> converted, ::mlir::Block *continuation,
+      ::llvm::SmallVectorImpl<::mlir::Value> &observers,
+      ::llvm::SmallVectorImpl<::mlir::Value> &initials, bool reports);
   /// Whether `value` is available in the block being lowered.
   bool dominatesCurrent(::mlir::Value value);
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);

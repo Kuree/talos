@@ -277,6 +277,17 @@ bool isPrimitiveComputeBodyFusionEligible(
     const analysis::HandleDataflowAnalysis &provenance,
     const mlir::SymbolTable *symbols = nullptr);
 
+/// Return true when a stateless two-block continuous process can be re-run
+/// inside a union-wait kernel on an unrelated wake without changing its
+/// published value or producing repeatable side effects (IEEE 1800-2023 4.3,
+/// 4.9.1, 10.3.2): no clock/time/output/assertion/coverage/call effects and
+/// every state read is covered by the process's own change waits (with a
+/// ChangeToBits watch only covering reads used exclusively after two-state
+/// conversion).
+bool isRepeatableStraightLineContinuous(
+    sim::SimFuncOp function, const analysis::HandleDataflowAnalysis &provenance,
+    bool primitiveDriverOps = false);
+
 /// Storage descriptors classified by who can observe their intermediate
 /// nonblocking updates in one NBA region. IEEE 1800-2023 4.6(b) requires NBAs
 /// to be performed in execution order, and 9.4.2 detects an event on each

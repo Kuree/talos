@@ -851,32 +851,19 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
     uint64_t publishedMaskBits =
         entry.width == 64 ? UINT64_MAX : (uint64_t{1} << entry.width) - 1;
     auto invertPublished = [&](Value value) {
-      return arith::XOrIOp::create(
-          builder, location, value,
-          llvmConstant(builder, location, i64, UINT64_MAX));
+      Value allOnes = llvmConstant(builder, location, i64, UINT64_MAX);
+      return arith::XOrIOp::create(builder, location, value, allOnes)
+          .getResult();
     };
     Value widthMask = llvmConstant(builder, location, i64, publishedMaskBits);
-    Value oldKnown = arith::AndIOp::create(
-        builder, location, invertPublished(oldPublishedUnknown), widthMask);
-    Value newKnown = arith::AndIOp::create(
-        builder, location, invertPublished(newPublishedUnknown), widthMask);
-    Value oldZero = arith::AndIOp::create(builder, location, oldKnown,
-                                          invertPublished(oldPublishedValue));
-    Value oldOne =
-        arith::AndIOp::create(builder, location, oldKnown, oldPublishedValue);
-    Value newZero = arith::AndIOp::create(builder, location, newKnown,
-                                          invertPublished(newPublishedValue));
-    Value newOne =
-        arith::AndIOp::create(builder, location, newKnown, newPublishedValue);
     Value valueChanged = arith::XOrIOp::create(
         builder, location, oldPublishedValue, newPublishedValue);
-    Value changed = arith::AndIOp::create(
-        builder, location,
-        arith::OrIOp::create(builder, location, valueChanged,
-                             arith::XOrIOp::create(builder, location,
-                                                   oldPublishedUnknown,
-                                                   newPublishedUnknown)),
-        widthMask);
+    Value unknownChanged = arith::XOrIOp::create(
+        builder, location, oldPublishedUnknown, newPublishedUnknown);
+    Value rawChanged =
+        arith::OrIOp::create(builder, location, valueChanged, unknownChanged);
+    Value changed =
+        arith::AndIOp::create(builder, location, rawChanged, widthMask);
     const talos_rt_static_nba_root &dynamicRoot = nbaRoots[entry.rootIndex];
     auto dynamicFanout = fanoutIndicesOf(dynamicRoot.static_state);
     if (entry.queued && !dynamicFanout.empty() &&
@@ -887,31 +874,55 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
       // every wake collected by earlier records in the same NBA barrier.
       Block *publish = new Block;
       insertBlock(publish);
-      cf::CondBranchOp::create(
-          builder, location,
-          arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
-                                changed, zero64),
-          publish, ValueRange{}, nextDynamic, ValueRange{});
+      Value anyChanged = arith::CmpIOp::create(
+          builder, location, arith::CmpIPredicate::ne, changed, zero64);
+      cf::CondBranchOp::create(builder, location, anyChanged, publish,
+                               ValueRange{}, nextDynamic, ValueRange{});
       builder.setInsertionPointToStart(publish);
     }
-    Value fromZero = arith::AndIOp::create(builder, location, oldZero,
-                                           invertPublished(newZero));
-    Value posedge = arith::AndIOp::create(
-        builder, location,
-        arith::OrIOp::create(builder, location, fromZero,
-                             arith::AndIOp::create(builder, location,
-                                                   oldPublishedUnknown,
-                                                   newOne)),
-        widthMask);
-    Value fromOne = arith::AndIOp::create(builder, location, oldOne,
-                                          invertPublished(newOne));
-    Value negedge = arith::AndIOp::create(
-        builder, location,
-        arith::OrIOp::create(builder, location, fromOne,
-                             arith::AndIOp::create(builder, location,
-                                                   oldPublishedUnknown,
-                                                   newZero)),
-        widthMask);
+    struct FourStateEdges {
+      Value oldOne, newOne, posedge, negedge;
+    };
+    auto computeFourState = [&](bool needEdges) -> FourStateEdges {
+      FourStateEdges result;
+      Value invOldUnknown = invertPublished(oldPublishedUnknown);
+      Value oldKnown =
+          arith::AndIOp::create(builder, location, invOldUnknown, widthMask);
+      Value invNewUnknown = invertPublished(newPublishedUnknown);
+      Value newKnown =
+          arith::AndIOp::create(builder, location, invNewUnknown, widthMask);
+      result.oldOne =
+          arith::AndIOp::create(builder, location, oldKnown, oldPublishedValue);
+      result.newOne =
+          arith::AndIOp::create(builder, location, newKnown, newPublishedValue);
+      if (needEdges) {
+        Value invOldValue = invertPublished(oldPublishedValue);
+        Value oldZero =
+            arith::AndIOp::create(builder, location, oldKnown, invOldValue);
+        Value invNewValue = invertPublished(newPublishedValue);
+        Value newZero =
+            arith::AndIOp::create(builder, location, newKnown, invNewValue);
+        Value invNewZero = invertPublished(newZero);
+        Value fromZero =
+            arith::AndIOp::create(builder, location, oldZero, invNewZero);
+        Value fromUnknownToOne = arith::AndIOp::create(
+            builder, location, oldPublishedUnknown, result.newOne);
+        Value posedgeRaw =
+            arith::OrIOp::create(builder, location, fromZero, fromUnknownToOne);
+        result.posedge =
+            arith::AndIOp::create(builder, location, posedgeRaw, widthMask);
+        Value invNewOne = invertPublished(result.newOne);
+        Value fromOne =
+            arith::AndIOp::create(builder, location, result.oldOne, invNewOne);
+        Value fromUnknownToZero = arith::AndIOp::create(
+            builder, location, oldPublishedUnknown, newZero);
+        Value negedgeRaw =
+            arith::OrIOp::create(builder, location, fromOne, fromUnknownToZero);
+        result.negedge =
+            arith::AndIOp::create(builder, location, negedgeRaw, widthMask);
+      }
+      return result;
+    };
     // A fixed NBA record and its wait ranges have compile-time coordinates.
     // Combine all destinations with the same predicate and bitmap word. This
     // keeps FIFO replay and the per-record old/new edge, without generating
@@ -921,6 +932,8 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
     if (fixedFanout) {
       using WakeKey = std::tuple<uint32_t, uint64_t, unsigned, uint32_t>;
       llvm::MapVector<WakeKey, uint64_t> wakes;
+      bool needsToBits = false;
+      bool needsEdges = false;
       for (unsigned fanoutIndex : dynamicFanout) {
         const auto &fanout = fanoutEntries[fanoutIndex];
         uint64_t low = std::max<uint64_t>(*offset, fanout.low_bit);
@@ -937,46 +950,157 @@ LogicalResult NativeEvalPlanBuilder::emitDynamicNBASlotCommits() {
             !(direct ? directNodes : nodes))
           return module.emitError(
               "fixed NBA fanout has no generated activation target");
+        if (fanout.edge == TALOS_RT_WAIT_CHANGE_TO_BITS)
+          needsToBits = true;
+        else if (fanout.edge == TALOS_RT_WAIT_EDGE_POSEDGE ||
+                 fanout.edge == TALOS_RT_WAIT_EDGE_NEGEDGE ||
+                 fanout.edge == TALOS_RT_WAIT_EDGE_BOTH)
+          needsEdges = true;
         wakes[{fanout.edge, mask, direct, bit / 64}] |= uint64_t{1}
                                                         << (bit % 64);
       }
-      llvm::MapVector<std::pair<unsigned, uint32_t>, Value> additions;
-      for (const auto &wake : wakes) {
-        auto [edge, mask, direct, word] = wake.first;
-        Value bits = changed;
-        if (edge == TALOS_RT_WAIT_CHANGE_TO_BITS)
-          bits = arith::XOrIOp::create(builder, location, oldOne, newOne);
-        else if (edge == TALOS_RT_WAIT_EDGE_POSEDGE)
-          bits = posedge;
-        else if (edge == TALOS_RT_WAIT_EDGE_NEGEDGE)
-          bits = negedge;
-        else if (edge == TALOS_RT_WAIT_EDGE_BOTH)
-          bits = arith::OrIOp::create(builder, location, posedge, negedge);
-        Value tested =
-            arith::AndIOp::create(builder, location, bits,
-                                  llvmConstant(builder, location, i64, mask));
-        Value triggered = arith::CmpIOp::create(
-            builder, location, arith::CmpIPredicate::ne, tested, zero64);
-        Value add = arith::SelectOp::create(
-            builder, location, triggered,
-            llvmConstant(builder, location, i64, wake.second), zero64);
-        auto &pending = additions[{direct, word}];
-        pending =
-            pending
-                ? Value(arith::OrIOp::create(builder, location, pending, add))
-                : add;
-      }
-      for (auto &addition : additions) {
-        auto [direct, word] = addition.first;
-        Value address = byteGEP(builder, location, direct ? directNodes : nodes,
-                                uint64_t{word} * sizeof(uint64_t));
-        Value prior = LLVM::LoadOp::create(builder, location, i64, address, 8);
-        LLVM::StoreOp::create(
-            builder, location,
-            arith::OrIOp::create(builder, location, prior, addition.second),
-            address, 8);
+      auto storeAdditions =
+          [&](const llvm::MapVector<std::pair<unsigned, uint32_t>, Value>
+                  &additions) {
+            for (const auto &addition : additions) {
+              auto [direct, word] = addition.first;
+              Value address =
+                  byteGEP(builder, location, direct ? directNodes : nodes,
+                          uint64_t{word} * sizeof(uint64_t));
+              Value prior =
+                  LLVM::LoadOp::create(builder, location, i64, address, 8);
+              Value updated = arith::OrIOp::create(builder, location, prior,
+                                                   addition.second);
+              LLVM::StoreOp::create(builder, location, updated, address, 8);
+            }
+          };
+      // When every watched bit is known two-state before and after commit,
+      // CHANGE_TO_BITS agrees with CHANGE and both collapse to one value mask.
+      if (needsToBits && !needsEdges) {
+        Block *fastBlock = new Block;
+        Block *slowBlock = new Block;
+        Block *doneBlock = new Block;
+        insertBlock(fastBlock);
+        insertBlock(slowBlock);
+        insertBlock(doneBlock);
+        Value anyUnknownRaw = arith::OrIOp::create(
+            builder, location, oldPublishedUnknown, newPublishedUnknown);
+        Value anyUnknown =
+            arith::AndIOp::create(builder, location, anyUnknownRaw, widthMask);
+        Value knownTwoState = arith::CmpIOp::create(
+            builder, location, arith::CmpIPredicate::eq, anyUnknown, zero64);
+        cf::CondBranchOp::create(builder, location, knownTwoState, fastBlock,
+                                 ValueRange{}, slowBlock, ValueRange{});
+
+        builder.setInsertionPointToStart(fastBlock);
+        llvm::MapVector<std::tuple<unsigned, uint32_t, uint64_t>, uint64_t>
+            mergedMasks;
+        for (const auto &wake : wakes) {
+          auto [edge, mask, direct, word] = wake.first;
+          (void)edge;
+          mergedMasks[{direct, word, wake.second}] |= mask;
+        }
+        llvm::MapVector<std::pair<unsigned, uint32_t>, Value> fastAdditions;
+        for (const auto &entryMask : mergedMasks) {
+          auto [direct, word, wakeBits] = entryMask.first;
+          Value maskVal =
+              llvmConstant(builder, location, i64, entryMask.second);
+          Value tested =
+              arith::AndIOp::create(builder, location, valueChanged, maskVal);
+          Value triggered = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::ne, tested, zero64);
+          Value wakeVal = llvmConstant(builder, location, i64, wakeBits);
+          Value add = arith::SelectOp::create(builder, location, triggered,
+                                              wakeVal, zero64);
+          auto &pending = fastAdditions[{direct, word}];
+          pending =
+              pending
+                  ? Value(arith::OrIOp::create(builder, location, pending, add))
+                  : add;
+        }
+        storeAdditions(fastAdditions);
+        cf::BranchOp::create(builder, location, doneBlock);
+
+        builder.setInsertionPointToStart(slowBlock);
+        FourStateEdges fs = computeFourState(/*needEdges=*/false);
+        Value toBitsChanged =
+            arith::XOrIOp::create(builder, location, fs.oldOne, fs.newOne);
+        llvm::MapVector<std::tuple<unsigned, uint32_t, uint64_t>, Value>
+            slowTests;
+        for (const auto &wake : wakes) {
+          auto [edge, mask, direct, word] = wake.first;
+          Value bits =
+              edge == TALOS_RT_WAIT_CHANGE_TO_BITS ? toBitsChanged : changed;
+          Value maskVal = llvmConstant(builder, location, i64, mask);
+          Value tested =
+              arith::AndIOp::create(builder, location, bits, maskVal);
+          auto &combined = slowTests[{direct, word, wake.second}];
+          combined = combined ? Value(arith::OrIOp::create(builder, location,
+                                                           combined, tested))
+                              : tested;
+        }
+        llvm::MapVector<std::pair<unsigned, uint32_t>, Value> slowAdditions;
+        for (const auto &entryTest : slowTests) {
+          auto [direct, word, wakeBits] = entryTest.first;
+          Value triggered =
+              arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ne,
+                                    entryTest.second, zero64);
+          Value wakeVal = llvmConstant(builder, location, i64, wakeBits);
+          Value add = arith::SelectOp::create(builder, location, triggered,
+                                              wakeVal, zero64);
+          auto &pending = slowAdditions[{direct, word}];
+          pending =
+              pending
+                  ? Value(arith::OrIOp::create(builder, location, pending, add))
+                  : add;
+        }
+        storeAdditions(slowAdditions);
+        cf::BranchOp::create(builder, location, doneBlock);
+
+        builder.setInsertionPointToStart(doneBlock);
+      } else {
+        FourStateEdges fs;
+        if (needsToBits || needsEdges)
+          fs = computeFourState(needsEdges);
+        Value toBitsChanged;
+        if (needsToBits)
+          toBitsChanged =
+              arith::XOrIOp::create(builder, location, fs.oldOne, fs.newOne);
+        llvm::MapVector<std::pair<unsigned, uint32_t>, Value> additions;
+        for (const auto &wake : wakes) {
+          auto [edge, mask, direct, word] = wake.first;
+          Value bits = changed;
+          if (edge == TALOS_RT_WAIT_CHANGE_TO_BITS)
+            bits = toBitsChanged;
+          else if (edge == TALOS_RT_WAIT_EDGE_POSEDGE)
+            bits = fs.posedge;
+          else if (edge == TALOS_RT_WAIT_EDGE_NEGEDGE)
+            bits = fs.negedge;
+          else if (edge == TALOS_RT_WAIT_EDGE_BOTH)
+            bits =
+                arith::OrIOp::create(builder, location, fs.posedge, fs.negedge);
+          Value maskVal = llvmConstant(builder, location, i64, mask);
+          Value tested =
+              arith::AndIOp::create(builder, location, bits, maskVal);
+          Value triggered = arith::CmpIOp::create(
+              builder, location, arith::CmpIPredicate::ne, tested, zero64);
+          Value wakeVal = llvmConstant(builder, location, i64, wake.second);
+          Value add = arith::SelectOp::create(builder, location, triggered,
+                                              wakeVal, zero64);
+          auto &pending = additions[{direct, word}];
+          pending =
+              pending
+                  ? Value(arith::OrIOp::create(builder, location, pending, add))
+                  : add;
+        }
+        storeAdditions(additions);
       }
     } else {
+      FourStateEdges fs = computeFourState(/*needEdges=*/true);
+      Value oldOne = fs.oldOne;
+      Value newOne = fs.newOne;
+      Value posedge = fs.posedge;
+      Value negedge = fs.negedge;
       Value publishedStart =
           arith::AddIOp::create(builder, location, safeDynamicBit, highClip);
       Value publishedWidth = arith::SubIOp::create(
@@ -1498,101 +1622,204 @@ void NativeEvalPlanBuilder::emitScalarNBACommitWords() {
                                                    << (entry.compute_node % 64);
       }
       if (!groups.empty()) {
+        bool hasChangeToBits =
+            llvm::any_of(groups, [](const TriggerGroup &group) {
+              return group.edge == TALOS_RT_WAIT_CHANGE_TO_BITS;
+            });
+        bool needsEdges = !hasChangeToBits ||
+                          llvm::any_of(groups, [](const TriggerGroup &group) {
+                            return group.edge == TALOS_RT_WAIT_EDGE_POSEDGE ||
+                                   group.edge == TALOS_RT_WAIT_EDGE_NEGEDGE ||
+                                   group.edge == TALOS_RT_WAIT_EDGE_BOTH;
+                          });
         Value widthMask =
             llvmConstant(builder, location, i64, scalarMask(root.bit_width));
         auto invert = [&](Value value) {
-          return arith::XOrIOp::create(
-                     builder, location, value,
-                     llvmConstant(builder, location, i64, UINT64_MAX))
+          Value allOnes = llvmConstant(builder, location, i64, UINT64_MAX);
+          return arith::XOrIOp::create(builder, location, value, allOnes)
               .getResult();
         };
-        Value oldKnown = arith::AndIOp::create(builder, location,
-                                               invert(oldUnknown), widthMask);
-        Value newKnown = arith::AndIOp::create(builder, location,
-                                               invert(newUnknown), widthMask);
-        Value oldZero = arith::AndIOp::create(builder, location, oldKnown,
-                                              invert(oldValue));
+        Value oldKnownMask = invert(oldUnknown);
+        Value oldKnown =
+            arith::AndIOp::create(builder, location, oldKnownMask, widthMask);
+        Value newKnownMask = invert(newUnknown);
+        Value newKnown =
+            arith::AndIOp::create(builder, location, newKnownMask, widthMask);
         Value oldOne =
             arith::AndIOp::create(builder, location, oldKnown, oldValue);
-        Value newZero = arith::AndIOp::create(builder, location, newKnown,
-                                              invert(newValue));
         Value newOne =
             arith::AndIOp::create(builder, location, newKnown, newValue);
-        Value posedge = arith::AndIOp::create(
-            builder, location,
-            arith::OrIOp::create(
-                builder, location,
-                arith::AndIOp::create(builder, location, oldZero,
-                                      invert(newZero)),
-                arith::AndIOp::create(builder, location, oldUnknown, newOne)),
-            widthMask);
-        Value negedge = arith::AndIOp::create(
-            builder, location,
-            arith::OrIOp::create(
-                builder, location,
-                arith::AndIOp::create(builder, location, oldOne,
-                                      invert(newOne)),
-                arith::AndIOp::create(builder, location, oldUnknown, newZero)),
-            widthMask);
-        for (const TriggerGroup &group : groups) {
-          Value observed = changed;
-          switch (group.edge) {
-          case TALOS_RT_WAIT_CHANGE_TO_BITS:
-            observed = arith::XOrIOp::create(builder, location, oldOne, newOne);
-            break;
-          case TALOS_RT_WAIT_EDGE_POSEDGE:
-            observed = posedge;
-            break;
-          case TALOS_RT_WAIT_EDGE_NEGEDGE:
-            observed = negedge;
-            break;
-          case TALOS_RT_WAIT_EDGE_BOTH:
-            observed =
-                arith::OrIOp::create(builder, location, posedge, negedge);
-            break;
-          default:
-            break;
+        Value posedge, negedge;
+        if (needsEdges) {
+          Value notOldValue = invert(oldValue);
+          Value oldZero =
+              arith::AndIOp::create(builder, location, oldKnown, notOldValue);
+          Value notNewValue = invert(newValue);
+          Value newZero =
+              arith::AndIOp::create(builder, location, newKnown, notNewValue);
+          Value notNewZero = invert(newZero);
+          Value fromZero =
+              arith::AndIOp::create(builder, location, oldZero, notNewZero);
+          Value fromUnknownToOne =
+              arith::AndIOp::create(builder, location, oldUnknown, newOne);
+          Value posedgeRaw = arith::OrIOp::create(builder, location, fromZero,
+                                                  fromUnknownToOne);
+          posedge =
+              arith::AndIOp::create(builder, location, posedgeRaw, widthMask);
+          Value notNewOne = invert(newOne);
+          Value fromOne =
+              arith::AndIOp::create(builder, location, oldOne, notNewOne);
+          Value fromUnknownToZero =
+              arith::AndIOp::create(builder, location, oldUnknown, newZero);
+          Value negedgeRaw = arith::OrIOp::create(builder, location, fromOne,
+                                                  fromUnknownToZero);
+          negedge =
+              arith::AndIOp::create(builder, location, negedgeRaw, widthMask);
+        }
+        if (hasChangeToBits) {
+          Value zero64 = llvmConstant(builder, location, i64, 0);
+          SmallVector<Value> nodeAdditions(activationWordCount);
+          SmallVector<Value> directAdditions(directActivationWordCount);
+          for (const TriggerGroup &group : groups) {
+            Value observed = changed;
+            switch (group.edge) {
+            case TALOS_RT_WAIT_CHANGE_TO_BITS:
+              observed =
+                  arith::XOrIOp::create(builder, location, oldOne, newOne);
+              break;
+            case TALOS_RT_WAIT_EDGE_POSEDGE:
+              observed = posedge;
+              break;
+            case TALOS_RT_WAIT_EDGE_NEGEDGE:
+              observed = negedge;
+              break;
+            case TALOS_RT_WAIT_EDGE_BOTH:
+              observed =
+                  arith::OrIOp::create(builder, location, posedge, negedge);
+              break;
+            default:
+              break;
+            }
+            Value maskConstant =
+                llvmConstant(builder, location, i64, group.mask);
+            Value masked = arith::AndIOp::create(builder, location, observed,
+                                                 maskConstant);
+            Value triggered = arith::CmpIOp::create(
+                builder, location, arith::CmpIPredicate::ne, masked, zero64);
+            for (auto [activationWord, nodeMask] :
+                 llvm::enumerate(group.nodes)) {
+              if (nodeMask == 0)
+                continue;
+              Value maskVal = llvmConstant(builder, location, i64, nodeMask);
+              Value selected = arith::SelectOp::create(
+                  builder, location, triggered, maskVal, zero64);
+              nodeAdditions[activationWord] =
+                  nodeAdditions[activationWord]
+                      ? Value(arith::OrIOp::create(
+                            builder, location, nodeAdditions[activationWord],
+                            selected))
+                      : selected;
+            }
+            for (auto [activationWord, directMask] :
+                 llvm::enumerate(group.direct)) {
+              if (directMask == 0)
+                continue;
+              Value maskVal = llvmConstant(builder, location, i64, directMask);
+              Value selected = arith::SelectOp::create(
+                  builder, location, triggered, maskVal, zero64);
+              directAdditions[activationWord] =
+                  directAdditions[activationWord]
+                      ? Value(arith::OrIOp::create(
+                            builder, location, directAdditions[activationWord],
+                            selected))
+                      : selected;
+            }
           }
-          Value triggered = arith::CmpIOp::create(
-              builder, location, arith::CmpIPredicate::ne,
-              arith::AndIOp::create(
-                  builder, location, observed,
-                  llvmConstant(builder, location, i64, group.mask)),
-              llvmConstant(builder, location, i64, 0));
-          for (auto [activationWord, nodeMask] : llvm::enumerate(group.nodes)) {
-            if (nodeMask == 0)
+          for (auto [activationWord, addition] :
+               llvm::enumerate(nodeAdditions)) {
+            if (!addition)
               continue;
             Value address =
                 byteGEP(builder, location, activatedNodes,
                         uint64_t{activationWord} * sizeof(uint64_t));
             Value active =
                 LLVM::LoadOp::create(builder, location, i64, address, 8);
-            Value selected = arith::SelectOp::create(
-                builder, location, triggered,
-                llvmConstant(builder, location, i64, nodeMask),
-                llvmConstant(builder, location, i64, 0));
-            LLVM::StoreOp::create(
-                builder, location,
-                arith::OrIOp::create(builder, location, active, selected),
-                address, 8);
+            Value updated =
+                arith::OrIOp::create(builder, location, active, addition);
+            LLVM::StoreOp::create(builder, location, updated, address, 8);
           }
-          for (auto [activationWord, directMask] :
-               llvm::enumerate(group.direct)) {
-            if (directMask == 0)
+          for (auto [activationWord, addition] :
+               llvm::enumerate(directAdditions)) {
+            if (!addition)
               continue;
             Value address =
                 byteGEP(builder, location, activatedDirect,
                         uint64_t{activationWord} * sizeof(uint64_t));
             Value active =
                 LLVM::LoadOp::create(builder, location, i64, address, 8);
-            Value selected = arith::SelectOp::create(
-                builder, location, triggered,
-                llvmConstant(builder, location, i64, directMask),
-                llvmConstant(builder, location, i64, 0));
-            LLVM::StoreOp::create(
-                builder, location,
-                arith::OrIOp::create(builder, location, active, selected),
-                address, 8);
+            Value updated =
+                arith::OrIOp::create(builder, location, active, addition);
+            LLVM::StoreOp::create(builder, location, updated, address, 8);
+          }
+        } else {
+          for (const TriggerGroup &group : groups) {
+            Value observed = changed;
+            switch (group.edge) {
+            case TALOS_RT_WAIT_EDGE_POSEDGE:
+              observed = posedge;
+              break;
+            case TALOS_RT_WAIT_EDGE_NEGEDGE:
+              observed = negedge;
+              break;
+            case TALOS_RT_WAIT_EDGE_BOTH:
+              observed =
+                  arith::OrIOp::create(builder, location, posedge, negedge);
+              break;
+            default:
+              break;
+            }
+            Value maskConstant =
+                llvmConstant(builder, location, i64, group.mask);
+            Value masked = arith::AndIOp::create(builder, location, observed,
+                                                 maskConstant);
+            Value zeroCompare = llvmConstant(builder, location, i64, 0);
+            Value triggered = arith::CmpIOp::create(builder, location,
+                                                    arith::CmpIPredicate::ne,
+                                                    masked, zeroCompare);
+            for (auto [activationWord, nodeMask] :
+                 llvm::enumerate(group.nodes)) {
+              if (nodeMask == 0)
+                continue;
+              Value address =
+                  byteGEP(builder, location, activatedNodes,
+                          uint64_t{activationWord} * sizeof(uint64_t));
+              Value active =
+                  LLVM::LoadOp::create(builder, location, i64, address, 8);
+              Value maskVal = llvmConstant(builder, location, i64, nodeMask);
+              Value zeroSelect = llvmConstant(builder, location, i64, 0);
+              Value selected = arith::SelectOp::create(
+                  builder, location, triggered, maskVal, zeroSelect);
+              Value updated =
+                  arith::OrIOp::create(builder, location, active, selected);
+              LLVM::StoreOp::create(builder, location, updated, address, 8);
+            }
+            for (auto [activationWord, directMask] :
+                 llvm::enumerate(group.direct)) {
+              if (directMask == 0)
+                continue;
+              Value address =
+                  byteGEP(builder, location, activatedDirect,
+                          uint64_t{activationWord} * sizeof(uint64_t));
+              Value active =
+                  LLVM::LoadOp::create(builder, location, i64, address, 8);
+              Value maskVal = llvmConstant(builder, location, i64, directMask);
+              Value zeroSelect = llvmConstant(builder, location, i64, 0);
+              Value selected = arith::SelectOp::create(
+                  builder, location, triggered, maskVal, zeroSelect);
+              Value updated =
+                  arith::OrIOp::create(builder, location, active, selected);
+              LLVM::StoreOp::create(builder, location, updated, address, 8);
+            }
           }
         }
       }

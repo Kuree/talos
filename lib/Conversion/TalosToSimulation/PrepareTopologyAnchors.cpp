@@ -278,6 +278,8 @@ void DesignDescriptorMaterializer::collectArrayShapes() {
   });
   module.walk([&](Operation *operation) {
     auto variable = dyn_cast<semantic::SVVariableSymbolOp>(operation);
+    if (variable && getMergedFormalVariable(variable))
+      return;
     if (!variable && !isStaticFormal(operation))
       return;
     // An automatic event or event array belongs to the frame of each

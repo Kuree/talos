@@ -292,6 +292,12 @@ class PrepareNativeTransferKernelsPass final
       for (const auto &wait : (*frame)->getSuspensions()) {
         native::set<native::TableWait>(wait.operation,
                                        builder.getI32IntegerAttr(0));
+        if (offsets[kernel.getSource()] < 0 ||
+            uint64_t(offsets[kernel.getSource()]) > UINT32_MAX) {
+          kernel.emitError(
+              "selected transfer kernel capture offset exceeds table ABI");
+          return signalPassFailure();
+        }
         table.waits.push_back(
             {wait.continuationID,
              0,
@@ -299,7 +305,8 @@ class PrepareNativeTransferKernelsPass final
              wait.waitSize,
              TALOS_RT_SUSPEND_CHANGE,
              0,
-             {{uint64_t(offsets[kernel.getSource()]), TALOS_RT_WAIT_EDGE_CHANGE,
+             {{uint32_t(offsets[kernel.getSource()]), 0u,
+               TALOS_RT_WAIT_EDGE_CHANGE,
                uint32_t(*analysis::getSimulationStorageBitWidth(element))}}});
         schedule::set<schedule::Field::NativeContinuation>(
             wait.operation, builder.getI32IntegerAttr(wait.continuationID));

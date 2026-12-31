@@ -787,3 +787,22 @@ bool talos_rt_evaluate_design_observers_unlocked(talos_rt_context *context,
   }
   return context->schedulerStatus == TALOS_RT_OK;
 }
+
+bool talos_rt_wake_direct_design_computed_waiter_unlocked(
+    talos_rt_context *context, uint64_t taskID, SignalWaitLatch &latch) {
+  ScheduledDesignTask *task = findDesignTask(context, taskID);
+  if (!task || task->terminated || !task->started ||
+      task->suspendKind != TALOS_RT_SUSPEND_OBSERVER ||
+      task->explicitlySuspended || context->activeDesignTaskID == task->id)
+    return true;
+  if (!context->evaluatingComputedWaits.empty() &&
+      isEvaluatingComputedWait(context, task->id))
+    return true;
+  talos_rt_computed_wait_record_v1 *wait = currentComputedWait(*task);
+  if (!wait || isWokenToResume(*task, *wait))
+    return true;
+  latch.triggered = true;
+  resumeFromWait(context, *task, *wait);
+  wakeWaiter(context, *task);
+  return context->schedulerStatus == TALOS_RT_OK;
+}

@@ -1423,3 +1423,24 @@ bool talos_rt_notify_observer_managed_unlocked(talos_rt_context *context,
          talos_rt_evaluate_covergroup_managed_clock_events_unlocked(context,
                                                                     token);
 }
+
+bool talos_rt_wake_direct_native_computed_waiter_unlocked(
+    talos_rt_context *context, uint64_t processToken, SignalWaitLatch &latch) {
+  ScheduledProcess *process = findScheduledProcess(context, processToken);
+  if (!process || !process->instance || !process->started ||
+      process->suspendKind != TALOS_RT_SUSPEND_OBSERVER ||
+      process->instance->lifecycle == TALOS_RT_PROCESS_EXECUTING ||
+      process->explicitlySuspended)
+    return true;
+  const uint64_t logical = TALOS_RT_NATIVE_LOGICAL_PROCESS_TAG | process->token;
+  if (!context->evaluatingComputedWaits.empty() &&
+      isEvaluatingComputedWait(context, logical))
+    return true;
+  talos_rt_computed_wait_record_v1 *wait = computedWait(*process);
+  if (!wait || isWokenToResume(*process, *wait))
+    return true;
+  latch.triggered = true;
+  resumeFromWait(context, *process, *wait);
+  wakeWaiter(context, *process);
+  return context->schedulerStatus == TALOS_RT_OK;
+}

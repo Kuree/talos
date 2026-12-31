@@ -7357,11 +7357,25 @@ def SimObserverBindOp : SimOp<"observer.bind", [
   }];
   let arguments = (ins FlatSymbolRefAttr:$evaluator,
                        Variadic<AnyType>:$values,
-                       I32Attr:$capture_count);
+                       I32Attr:$capture_count,
+                       OptionalAttr<I32Attr>:$direct_signal_converted_count);
   let results = (outs SimObserverType:$result);
+  let builders = [
+    OpBuilder<(ins "::mlir::Type":$result, "::mlir::FlatSymbolRefAttr":$evaluator,
+                   "::mlir::ValueRange":$values, "::mlir::IntegerAttr":$captureCount), [{
+      build($_builder, $_state, result, evaluator, values, captureCount,
+            ::mlir::IntegerAttr{});
+    }]>,
+    OpBuilder<(ins "::mlir::Type":$result, "::llvm::StringRef":$evaluator,
+                   "::mlir::ValueRange":$values, "uint32_t":$captureCount), [{
+      build($_builder, $_state, result, evaluator, values, captureCount,
+            ::mlir::IntegerAttr{});
+    }]>
+  ];
   let assemblyFormat = [{
     $evaluator `values` `(` ($values^ `:` type($values))? `)`
     `captures` $capture_count
+    (`direct` `converted` $direct_signal_converted_count^)?
     attr-dict `:` qualified(type($result))
   }];
   let extraClassDeclaration = [{

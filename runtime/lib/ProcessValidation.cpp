@@ -846,8 +846,11 @@ bool talos_rt_validate_computed_wait_record(
          ++dependency) {
       const talos_rt_computed_dependency_v1 &entry =
           dependencies[observer.dependency_begin + dependency];
-      if ((entry.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL &&
-           entry.kind != TALOS_RT_OBSERVER_DEPENDENCY_EVENT &&
+      bool isSignal =
+          entry.kind == TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL ||
+          entry.kind == TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL ||
+          entry.kind == TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL_TO_BITS;
+      if ((!isSignal && entry.kind != TALOS_RT_OBSERVER_DEPENDENCY_EVENT &&
            entry.kind != TALOS_RT_OBSERVER_DEPENDENCY_MANAGED &&
            entry.kind != TALOS_RT_OBSERVER_DEPENDENCY_ARGUMENT_REF) ||
           entry.width == 0 ||
@@ -855,7 +858,7 @@ bool talos_rt_validate_computed_wait_record(
             entry.kind == TALOS_RT_OBSERVER_DEPENDENCY_MANAGED) &&
            entry.width != 1))
         return false;
-      if (entry.kind == TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL) {
+      if (isSignal) {
         if (entry.stable_id == UINT64_MAX) {
           absentSignal = true;
           continue;

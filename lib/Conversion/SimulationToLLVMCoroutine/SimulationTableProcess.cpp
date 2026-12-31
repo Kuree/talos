@@ -29,11 +29,13 @@ analyzeTableProcess(sim::SimFuncOp function,
     return std::nullopt;
   for (BlockArgument argument : function.getBody().front().getArguments()) {
     Type type = argument.getType();
-    if (isa<sim::RefType>(type)) {
+    if (isa<sim::RefType, sim::NetType>(type)) {
       auto kind = function.getArgAttrOfType<IntegerAttr>(
           argument.getArgNumber(), sim::metadata::CaptureKind::getNameStr());
-      if (!kind ||
-          kind.getInt() != static_cast<int32_t>(sim::CaptureKind::Storage))
+      int32_t expected = static_cast<int32_t>(isa<sim::NetType>(type)
+                                                  ? sim::CaptureKind::Net
+                                                  : sim::CaptureKind::Storage);
+      if (!kind || kind.getInt() != expected)
         return std::nullopt;
     } else if (!isa<sim::ContextType, IntegerType, FloatType, sim::LogicType,
                     sim::TimeType, sim::PackedArrayType, sim::PackedStructType,
@@ -110,31 +112,84 @@ analyzeTableProcess(sim::SimFuncOp function,
     if (schedule::has<schedule::Field::ConditionWait>(op))
       wait.flags |= TALOS_RT_WAIT_CONDITION;
     for (auto [value, edge] : llvm::zip_equal(watched, edges)) {
-      auto argument = dyn_cast<BlockArgument>(value);
-      auto reference = dyn_cast<sim::RefType>(value.getType());
+      if (edge > TALOS_RT_WAIT_CHANGE_TO_BITS ||
+          (wait.kind == TALOS_RT_SUSPEND_CHANGE &&
+           edge != TALOS_RT_WAIT_EDGE_CHANGE))
+        return std::nullopt;
+      Type elementType;
+      if (auto reference = dyn_cast<sim::RefType>(value.getType()))
+        elementType = reference.getElementType();
+      else if (auto net = dyn_cast<sim::NetType>(value.getType()))
+        elementType = net.getElementType();
+      else
+        return std::nullopt;
+      if (!isa<IntegerType, sim::LogicType, sim::PackedArrayType,
+               sim::PackedStructType, sim::PackedUnionType>(elementType))
+        return std::nullopt;
+      uint64_t bitOffset = 0;
+      Value root = value;
+      while (Operation *def = root.getDefiningOp()) {
+        if (auto extract = dyn_cast<sim::SimRefExtractOp>(def)) {
+          if (extract.getLowBit() < 0 ||
+              static_cast<uint64_t>(extract.getLowBit()) >
+                  static_cast<uint64_t>(INT32_MAX) - bitOffset)
+            return std::nullopt;
+          bitOffset += static_cast<uint64_t>(extract.getLowBit());
+          root = extract.getInput();
+        } else if (auto extract = dyn_cast<sim::SimNetExtractOp>(def)) {
+          if (extract.getLowBit() < 0 ||
+              static_cast<uint64_t>(extract.getLowBit()) >
+                  static_cast<uint64_t>(INT32_MAX) - bitOffset)
+            return std::nullopt;
+          bitOffset += static_cast<uint64_t>(extract.getLowBit());
+          root = extract.getInput();
+        } else if (auto subelement = dyn_cast<sim::SimRefSubelementOp>(def)) {
+          Type current = subelement.getInput().getType().getElementType();
+          uint64_t subOffset = 0;
+          for (int64_t rawIndex : subelement.getIndices()) {
+            if (rawIndex < 0 || static_cast<uint64_t>(rawIndex) >=
+                                    sim::getAggregateNumElements(current))
+              return std::nullopt;
+            unsigned index = static_cast<unsigned>(rawIndex);
+            auto element =
+                sim::getAggregateProvenanceSubelement(current, index);
+            if (!element ||
+                element->first > static_cast<uint64_t>(INT32_MAX) - subOffset)
+              return std::nullopt;
+            subOffset += element->first;
+            current = sim::getAggregateElementType(current, index);
+          }
+          if (subOffset > static_cast<uint64_t>(INT32_MAX) - bitOffset)
+            return std::nullopt;
+          bitOffset += subOffset;
+          root = subelement.getInput();
+        } else {
+          return std::nullopt;
+        }
+      }
+      auto argument = dyn_cast<BlockArgument>(root);
       if (!argument || argument.getOwner() != &function.getBody().front() ||
-          !reference ||
-          !isa<IntegerType, sim::LogicType, sim::PackedArrayType,
-               sim::PackedStructType, sim::PackedUnionType>(
-              reference.getElementType()))
+          !isa<sim::RefType, sim::NetType>(root.getType()))
         return std::nullopt;
       auto kind = function.getArgAttrOfType<IntegerAttr>(
           argument.getArgNumber(), sim::metadata::CaptureKind::getNameStr());
-      if (!kind ||
-          kind.getInt() != static_cast<int32_t>(sim::CaptureKind::Storage))
+      int32_t expected = static_cast<int32_t>(isa<sim::NetType>(root.getType())
+                                                  ? sim::CaptureKind::Net
+                                                  : sim::CaptureKind::Storage);
+      if (!kind || kind.getInt() != expected)
         return std::nullopt;
-      auto width =
-          analysis::getSimulationStorageBitWidth(reference.getElementType());
+      auto width = analysis::getSimulationStorageBitWidth(elementType);
       const auto &slot =
           analysis.getEntryCaptureLayout()[argument.getArgNumber()];
       if (!width || *width == 0 || *width > UINT32_MAX ||
           !slot.hasValueStorage() || slot.storageSize != 8 ||
-          slot.hasSecondaryStorage())
+          slot.hasSecondaryStorage() || slot.valueOffset > UINT32_MAX)
         return std::nullopt;
       // IEEE 1800-2023 9.4.2: edge events observe only the least significant
       // bit.
       wait.watches.push_back(
-          {slot.valueOffset, edge,
+          {static_cast<uint32_t>(slot.valueOffset),
+           static_cast<uint32_t>(bitOffset), edge,
            talos_rt_is_change_wait(edge) ? uint32_t(*width) : 1u});
     }
     if (watched.empty())
@@ -155,7 +210,8 @@ void materializeTableProcess(PreparedSuspendableProcess &process) {
   OpBuilder builder(context);
   Type i32 = builder.getI32Type(), i64 = builder.getI64Type();
   Type pointer = LLVM::LLVMPointerType::get(context);
-  auto watchType = LLVM::LLVMStructType::getLiteral(context, {i64, i32, i32});
+  auto watchType =
+      LLVM::LLVMStructType::getLiteral(context, {i32, i32, i32, i32});
   auto recordType =
       LLVM::LLVMStructType::getLiteral(context, {i32, i32, i32, i32, i64, i64});
   auto waitType = LLVM::LLVMStructType::getLiteral(
@@ -173,13 +229,16 @@ void materializeTableProcess(PreparedSuspendableProcess &process) {
             Value item = LLVM::ZeroOp::create(builder, location, watchType);
             item = insertValue(
                 builder, location, item,
-                llvmConstant(builder, location, i64, watch.capture_offset), 0);
-            item = insertValue(builder, location, item,
-                               llvmConstant(builder, location, i32, watch.edge),
-                               1);
+                llvmConstant(builder, location, i32, watch.capture_offset), 0);
             item = insertValue(
                 builder, location, item,
-                llvmConstant(builder, location, i32, watch.width), 2);
+                llvmConstant(builder, location, i32, watch.bit_offset), 1);
+            item = insertValue(builder, location, item,
+                               llvmConstant(builder, location, i32, watch.edge),
+                               2);
+            item = insertValue(
+                builder, location, item,
+                llvmConstant(builder, location, i32, watch.width), 3);
             array =
                 LLVM::InsertValueOp::create(builder, location, array, item,
                                             ArrayRef<int64_t>{int64_t(index)});

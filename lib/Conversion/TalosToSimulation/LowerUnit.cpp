@@ -2621,10 +2621,13 @@ static Value getSelectedVariable(Value reference) {
   return reference;
 }
 
-Value UnitLowering::bindReads(StringRef name, ArrayRef<Value> watched) {
-  // The runtime evaluates the observer when something it depends on changes,
-  // and each such change resumes the process. A ref argument is found through a
-  // capture.
+Value UnitLowering::bindReads(StringRef name, ArrayRef<Value> watched,
+                              ArrayRef<Value> converted, bool directSignals) {
+  // When `directSignals` is set, direct signal dependencies wake the waiter on
+  // their exact bit range without running the evaluator; converted spans
+  // compare known-one bits (IEEE 1800-2023 6.11.2, 7.3.1, 9.4.2). Monitors and
+  // non-signal dependencies (managed, event, ref arguments) keep ordinary
+  // observer dependencies.
   Location location = function.getLoc();
   SmallVector<Value> operands = llvm::filter_to_vector(watched, [](Value read) {
     return isa<sim::ArgumentRefType>(read.getType());
@@ -2639,20 +2642,27 @@ Value UnitLowering::bindReads(StringRef name, ArrayRef<Value> watched) {
   Value resumes = arith::ConstantIntOp::create(body, location, 1, 1);
   sim::SimReturnOp::create(body, location, ValueRange{resumes});
   sim::mark<sim::metadata::Lowered>(evaluator);
+  llvm::append_range(operands, converted);
   llvm::append_range(operands, watched);
+  IntegerAttr directConvertedAttr =
+      directSignals
+          ? builder.getI32IntegerAttr(static_cast<int32_t>(converted.size()))
+          : IntegerAttr{};
   return sim::SimObserverBindOp::create(
       builder, location, sim::ObserverType::get(function.getContext(), changed),
-      evaluator.getSymName(), operands, captures);
+      evaluator.getSymName(), operands, captures, directConvertedAttr);
 }
 
 void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
                                          Block *continuation, bool reports,
                                          ArrayRef<Value> observers,
-                                         ArrayRef<Value> initials) {
+                                         ArrayRef<Value> initials,
+                                         ArrayRef<Value> converted) {
   Location location = function.getLoc();
   SmallVector<Value> watched(dependencies);
   watched.push_back(sim::SimManagedWatchNullOp::create(builder, location));
-  SmallVector<Value> waited{bindReads(".$reported_reads", watched)};
+  SmallVector<Value> waited{bindReads(".$reported_reads", watched, converted,
+                                      /*directSignals=*/true)};
   llvm::append_range(waited, observers);
   waited.push_back(arith::ConstantIntOp::create(builder, location, 0, 1));
   llvm::append_range(waited, initials);
@@ -8980,7 +8990,7 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         builder.setInsertionPointToEnd(updateBuilder.getInsertionBlock());
         SmallVector<Value> observers, initials;
         if (failed(emitMixedReadsWait(localDependencies, convertedDependencies,
-                                      update, location, observers, initials,
+                                      update, observers, initials,
                                       reportsManagedReads)))
           return failure();
       } else {
@@ -10524,8 +10534,8 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     if (failed(reportEventsAtWait(eventHolders, reports)))
       return failure();
     return emitMixedReadsWait(sensitivity.getArrayRef(), convertedReads,
-                              loopHeader, function.getLoc(), observers,
-                              initials, reports || !eventHolders.empty());
+                              loopHeader, observers, initials,
+                              reports || !eventHolders.empty());
   }
   if (sensitivity.empty() && convertedReads.empty()) {
     if (entryKind == sim::EntryKind::Continuous ||

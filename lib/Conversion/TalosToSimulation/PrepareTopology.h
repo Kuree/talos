@@ -119,6 +119,12 @@ bool isStatefulSystemCall(llvm::StringRef name);
 /// Whether a formal belongs to a subroutine with static default lifetime.
 bool isStaticFormal(mlir::Operation *operation);
 
+/// A non-ANSI subroutine port and the separate data declaration that gives it
+/// a type declare one object (IEEE 1800-2023 13.3). Return the formal argument
+/// whose `merged_variable_symbol` names `operation`, or null.
+ir::SVFormalArgumentSymbolOp
+getMergedFormalVariable(mlir::Operation *operation);
+
 /// Whether `op` is the compiler-generated return variable of a static
 /// subroutine.
 bool isStaticReturnVariable(mlir::Operation *op);

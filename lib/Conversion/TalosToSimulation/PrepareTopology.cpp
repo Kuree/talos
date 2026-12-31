@@ -1464,6 +1464,8 @@ analyzePortAliases(semantic::SVRootSymbolOp semanticRoot,
 bool isAutomaticLocalSymbol(Operation *op) {
   if (isa<semantic::SVPatternVarSymbolOp>(op))
     return true;
+  if (getMergedFormalVariable(op))
+    return false;
   auto statementBlock =
       op->getParentOfType<semantic::SVStatementBlockSymbolOp>();
   auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
@@ -1510,6 +1512,27 @@ bool isStaticFormal(Operation *op) {
   auto subroutine = op->getParentOfType<semantic::SVSubroutineSymbolOp>();
   return subroutine && subroutine.getDefaultLifetime() ==
                            semantic::SVVariableLifetime::Static;
+}
+
+semantic::SVFormalArgumentSymbolOp
+getMergedFormalVariable(Operation *operation) {
+  auto variable = dyn_cast_or_null<semantic::SVVariableSymbolOp>(operation);
+  if (!variable)
+    return {};
+  auto subroutine = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
+      operation->getParentOp());
+  if (!subroutine)
+    return {};
+  StringAttr name = variable.getSymNameAttr();
+  for (Operation *sibling : getChildren(subroutine)) {
+    auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(sibling);
+    if (!formal)
+      continue;
+    if (SymbolRefAttr merged = formal.getMergedVariableSymbolAttr();
+        merged && merged.getLeafReference() == name)
+      return formal;
+  }
+  return {};
 }
 
 bool isNestedInCodeUnit(Operation *op) {

@@ -974,6 +974,22 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function,
           rematerializedConstants.try_emplace(original, replacement);
         return rematerializedConstants.lookup(value);
       };
+      auto isContinuationOperand = [&](Operation *op, OpOperand &operand) {
+        auto branch = dyn_cast<BranchOpInterface>(op);
+        if (!branch)
+          return true;
+        for (unsigned index = 0, end = op->getNumSuccessors(); index != end;
+             ++index) {
+          OperandRange forwarded =
+              branch.getSuccessorOperands(index).getForwardedOperands();
+          if (!forwarded.empty() &&
+              operand.getOperandNumber() >= forwarded.getBeginOperandIndex() &&
+              operand.getOperandNumber() <
+                  forwarded.getBeginOperandIndex() + forwarded.size())
+            return true;
+        }
+        return false;
+      };
       for (Operation &operation : block)
         for (OpOperand &operand : operation.getOpOperands()) {
           Value value = operand.get();
@@ -982,12 +998,37 @@ LogicalResult threadProcessStateThroughCFG(sim::SimFuncOp function,
           if (auto argument = dyn_cast<BlockArgument>(value);
               argument && argument.getOwner() == entry)
             continue;
-          // Suspension operands keep their lanes: watch and continuation
-          // inputs are part of the wait fragment's frame contract.
+          // Continuation inputs, non-signal waits, and context-derived views
+          // keep their lanes as part of the wait fragment's frame contract.
+          // Constant-offset projections of entry ref/net captures are
+          // rematerialized in the wait block so they do not turn into extra
+          // block arguments ahead of table-process admission.
+          auto isEntryHandleProjection = [&](Value candidate) {
+            bool sawProjection = false;
+            for (unsigned depth = 0; depth != 16; ++depth) {
+              Operation *def = candidate.getDefiningOp();
+              if (!def || def->getNumResults() != 1 ||
+                  !isa<sim::SimRefExtractOp, sim::SimRefSubelementOp,
+                       sim::SimNetExtractOp>(def))
+                return false;
+              sawProjection = true;
+              candidate = def->getOperand(0);
+              if (auto arg = dyn_cast<BlockArgument>(candidate))
+                return sawProjection && arg.getOwner() == entry;
+            }
+            return false;
+          };
+          bool keepSuspensionLane =
+              sim::isSuspensionOp(&operation) &&
+              (!isa<sim::SimSuspendChangeOp, sim::SimSuspendEdgeOp,
+                    sim::SimSuspendEdgeIffOp, sim::SimSuspendAnyOp,
+                    sim::SimSuspendClockSetOp>(&operation) ||
+               isContinuationOperand(&operation, operand) ||
+               !isEntryHandleProjection(value));
           rematerializingView =
               isa<sim::RefType, sim::NetType, sim::DriverType>(
                   value.getType()) &&
-              !sim::isSuspensionOp(&operation);
+              !keepSuspensionLane;
           if (Value replacement = rematerializeConstantExpression(value)) {
             operand.set(replacement);
             continue;

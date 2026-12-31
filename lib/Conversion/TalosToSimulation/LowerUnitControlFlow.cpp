@@ -982,6 +982,12 @@ UnitLowering::lowerVariableDeclaration(semantic::SVVariableDeclStatementOp op) {
   if (children.empty() && bound && isa<sim::EventType>(bound.getType()))
     return success();
   Value destination = lvalues.lookup(path);
+  // A non-ANSI ref / const ref / ref static formal has a separate data-type
+  // declaration statement whose formal argument is already bound as an
+  // ArgumentRefType (IEEE 1800-2023 13.3, 13.5.2).
+  if (children.empty() && destination &&
+      isa<sim::ArgumentRefType>(destination.getType()))
+    return success();
   if (!destination || !isa<sim::RefType>(destination.getType())) {
     emitError(location) << "variable declaration has no reference binding";
     return failure();

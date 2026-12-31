@@ -590,6 +590,11 @@ void DesignDescriptorMaterializer::resolveSemanticReferences() {
     if (isCompileTimeOnlyInstanceMember(op))
       return;
     auto variable = dyn_cast<semantic::SVVariableSymbolOp>(op);
+    // A non-ANSI formal port and its separate type declaration are one formal
+    // (IEEE 1800-2023 13.3); the sibling SVFormalArgumentSymbolOp governs
+    // whether static storage is created via isStaticFormal.
+    if (variable && getMergedFormalVariable(variable))
+      return;
     auto classProperty = dyn_cast<semantic::SVClassPropertySymbolOp>(op);
     bool staticVariable =
         variable &&

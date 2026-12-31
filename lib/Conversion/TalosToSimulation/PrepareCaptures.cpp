@@ -917,31 +917,6 @@ static bool isRandSequenceFormal(Operation *operation) {
          operation->getParentOfType<semantic::SVRandSeqProductionSymbolOp>();
 }
 
-/// A non-ANSI subroutine port and the separate data declaration that gives it
-/// a type declare a single object (IEEE 1800-2017 13.3). The declaration keeps
-/// its own symbol, which the port names as its merged variable, so a reference
-/// through it is a reference to the formal.
-static semantic::SVFormalArgumentSymbolOp
-getMergedFormalVariable(Operation *operation) {
-  auto variable = dyn_cast_or_null<semantic::SVVariableSymbolOp>(operation);
-  if (!variable)
-    return {};
-  auto subroutine = dyn_cast_or_null<semantic::SVSubroutineSymbolOp>(
-      operation->getParentOp());
-  if (!subroutine)
-    return {};
-  StringAttr name = variable.getSymNameAttr();
-  for (Operation *sibling : getChildren(subroutine)) {
-    auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(sibling);
-    if (!formal)
-      continue;
-    if (SymbolRefAttr merged = formal.getMergedVariableSymbolAttr();
-        merged && merged.getLeafReference() == name)
-      return formal;
-  }
-  return {};
-}
-
 static SmallVector<semantic::SVFormalArgumentSymbolOp>
 getFormals(Operation *subroutine) {
   SmallVector<semantic::SVFormalArgumentSymbolOp> formals;
@@ -2138,6 +2113,12 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
         result.constants[unit.source].push_back({path.str(), *value});
         return;
       }
+      // Non-ANSI formal variables merged with an SVFormalArgumentSymbolOp are
+      // already bound through the subroutine's formal argument ABI (or static
+      // formal descriptor above), not as separate activation locals.
+      if (functionFormal && !isRandSequenceFormal(referencedSymbol) &&
+          unit.entryKind != sim::EntryKind::Observer)
+        return;
       bool observerNet = unit.entryKind == sim::EntryKind::Observer &&
                          isa<semantic::SVNetSymbolOp>(referencedSymbol);
       if (!isa<semantic::SVVariableSymbolOp, semantic::SVPatternVarSymbolOp>(

@@ -2599,7 +2599,12 @@ enum {
   TALOS_RT_OBSERVER_DEPENDENCY_EVENT = 2,
   TALOS_RT_OBSERVER_DEPENDENCY_MANAGED = 3,
   // stable_id is the absolute capture-table index of an ArgumentRef capture.
-  TALOS_RT_OBSERVER_DEPENDENCY_ARGUMENT_REF = 4
+  TALOS_RT_OBSERVER_DEPENDENCY_ARGUMENT_REF = 4,
+  // Direct signal change watches carried by a computed wait: a matching change
+  // on the bit range resumes the waiter without calling an observer evaluator
+  // (IEEE 1800-2023 6.11.2, 7.3.1, 9.4.2).
+  TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL = 5,
+  TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL_TO_BITS = 6
 };
 
 typedef struct talos_rt_computed_dependency_v1 {
@@ -2704,7 +2709,8 @@ typedef struct talos_rt_process_descriptor_v1 {
 typedef uint32_t (*talos_rt_table_process_entry_v1)(
     talos_rt_process_instance_v1 *instance, uint32_t entry);
 typedef struct talos_rt_table_watch_v1 {
-  uint64_t capture_offset;
+  uint32_t capture_offset;
+  uint32_t bit_offset;
   uint32_t edge;
   uint32_t width;
 } talos_rt_table_watch_v1;

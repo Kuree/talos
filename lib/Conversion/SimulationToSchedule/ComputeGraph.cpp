@@ -1422,11 +1422,15 @@ collectDirectEffects(const FunctionInfo &info, const DesignBindings &bindings,
               appendUnknown(effects);
               continue;
             }
-            for (Value dependency : binding.getDependencies())
+            auto converted = binding.getDirectSignalConvertedCount();
+            for (auto [index, dependency] :
+                 llvm::enumerate(binding.getDependencies()))
               appendEffect(info, schedule::ComputeEffectKind::Watch, dependency,
                            effects,
                            isa<sim::EventType>(dependency.getType())
                                ? schedule::ComputeTriggerKind::Event
+                           : (converted && index < *converted)
+                               ? schedule::ComputeTriggerKind::ChangeToBits
                                : schedule::ComputeTriggerKind::Change);
           }
           for (Value observerValue : op.getConditions()) {

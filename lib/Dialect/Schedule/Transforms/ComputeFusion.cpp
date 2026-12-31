@@ -16,8 +16,10 @@
 #include "talos/Dialect/Simulation/SimulationDesignOps.h"
 #include "talos/Dialect/Simulation/SimulationMetadata.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #include "llvm/ADT/DenseMap.h"
@@ -651,6 +653,115 @@ bool activationRangeCovered(ArrayRef<ActivationRange> ranges,
   }
   return covered >= range.low + range.width;
 }
+
+struct ConsumedBitRange {
+  uint64_t low;
+  uint64_t width;
+  bool twoStateOnly;
+};
+
+/// Return the bit sub-intervals of `loadedValue` (spanning `[baseLow,
+/// baseLow + fullWidth)` in its root storage/net) actually consumed by its
+/// users, together with whether each sub-interval is used only after two-state
+/// conversion (so X/Z transitions that leave converted bits unchanged cannot
+/// alter any consumer).
+SmallVector<ConsumedBitRange> collectConsumedBitRanges(Value loadedValue,
+                                                       uint64_t baseLow,
+                                                       uint64_t fullWidth) {
+  auto isTwoStateType = [](Type type) {
+    Type scalar = sim::getPackedScalarType(type);
+    return scalar && !isa<sim::LogicType>(scalar);
+  };
+  auto packedWidthOf = [](Type type) -> std::optional<uint64_t> {
+    if (auto w = sim::getPackedWidth(type))
+      return *w;
+    return sim::getProvenanceSpan(type);
+  };
+  DenseMap<Value, SmallVector<ConsumedBitRange>> memo;
+  llvm::SmallDenseSet<Value, 16> active;
+  std::function<SmallVector<ConsumedBitRange>(Value, uint64_t)> collect =
+      [&](Value value, uint64_t width) -> SmallVector<ConsumedBitRange> {
+    if (width == 0)
+      return {};
+    if (auto it = memo.find(value); it != memo.end())
+      return it->second;
+    bool twoState = isTwoStateType(value.getType());
+    if (!active.insert(value).second)
+      return {{0, width, twoState}};
+    SmallVector<ConsumedBitRange> result;
+    auto addClamped = [&](uint64_t low, uint64_t span, bool isTwoState) {
+      if (span == 0 || low >= width)
+        return;
+      uint64_t clamped = std::min(span, width - low);
+      result.push_back({low, clamped, isTwoState || twoState});
+    };
+    for (Operation *user : value.getUsers()) {
+      if (auto toBits = dyn_cast<sim::SimLogicToBitsOp>(user)) {
+        auto sub = collect(toBits.getResult(), width);
+        for (const ConsumedBitRange &u : sub)
+          addClamped(u.low, u.width, /*isTwoState=*/true);
+      } else if (isa<sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp>(
+                     user)) {
+        auto sub = collect(user->getResult(0), width);
+        for (const ConsumedBitRange &u : sub)
+          addClamped(u.low, u.width, u.twoStateOnly);
+      } else if (auto extract = dyn_cast<sim::SimLogicExtractOp>(user)) {
+        auto subW = packedWidthOf(extract.getType());
+        int64_t lowBit = extract.getLowBit();
+        if (!subW || lowBit < 0 || static_cast<uint64_t>(lowBit) >= width) {
+          addClamped(0, width, false);
+          continue;
+        }
+        auto sub = collect(extract.getResult(), *subW);
+        for (const ConsumedBitRange &u : sub)
+          if (u.low <= width - static_cast<uint64_t>(lowBit))
+            addClamped(static_cast<uint64_t>(lowBit) + u.low, u.width,
+                       u.twoStateOnly);
+      } else if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(user)) {
+        auto elem = sim::getAggregateProvenanceSubelement(
+            extract.getInput().getType(), unsigned(extract.getIndex()));
+        auto subW = packedWidthOf(extract.getType());
+        if (!elem || !subW || elem->first >= width) {
+          addClamped(0, width, false);
+          continue;
+        }
+        auto sub = collect(extract.getResult(), *subW);
+        for (const ConsumedBitRange &u : sub)
+          if (u.low <= width - elem->first)
+            addClamped(elem->first + u.low, u.width, u.twoStateOnly);
+      } else if (auto trunc = dyn_cast<arith::TruncIOp>(user)) {
+        uint64_t subW = trunc.getType().getIntOrFloatBitWidth();
+        auto sub = collect(trunc.getResult(), std::min(subW, width));
+        for (const ConsumedBitRange &u : sub)
+          addClamped(u.low, u.width, /*isTwoState=*/true);
+      } else if (auto shrui = dyn_cast<arith::ShRUIOp>(user)) {
+        APInt shiftAmt;
+        if (shrui.getLhs() == value &&
+            matchPattern(shrui.getRhs(), m_ConstantInt(&shiftAmt)) &&
+            shiftAmt.ult(width)) {
+          uint64_t shift = shiftAmt.getZExtValue();
+          auto sub = collect(shrui.getResult(), width);
+          for (const ConsumedBitRange &u : sub)
+            if (u.low <= width - shift)
+              addClamped(shift + u.low, u.width, /*isTwoState=*/true);
+        } else {
+          addClamped(0, width, false);
+        }
+      } else {
+        addClamped(0, width, false);
+      }
+    }
+    active.erase(value);
+    memo[value] = result;
+    return result;
+  };
+  auto relative = collect(loadedValue, fullWidth);
+  SmallVector<ConsumedBitRange> shifted;
+  shifted.reserve(relative.size());
+  for (const ConsumedBitRange &u : relative)
+    shifted.push_back({baseLow + u.low, u.width, u.twoStateOnly});
+  return shifted;
+}
 } // namespace
 
 std::string CombinationalFusionFailure::getMessage() const {
@@ -861,22 +972,25 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
         return reject({Reason::IncompleteWrites});
     }
     Operation *suspend = activation->getSuspension();
-    SmallVector<Value> watched;
+    SmallVector<std::pair<Value, bool>> watched;
     sim::EventRegionAttr region;
     if (auto change = dyn_cast<sim::SimSuspendChangeOp>(suspend)) {
-      watched.push_back(change.getWatched());
+      watched.push_back({change.getWatched(), false});
       region = change.getResumeRegionAttr();
     } else {
       auto any = cast<sim::SimSuspendAnyOp>(suspend);
-      llvm::append_range(watched, any.getWatched());
+      for (auto [value, edge] :
+           llvm::zip_equal(any.getWatched(), any.getEdges()))
+        watched.push_back({value, edge == sim::changeToBits});
       region = any.getResumeRegionAttr();
     }
     if (watched.empty() ||
         (region && region.getValue() != sim::EventRegion::Active))
       return reject({Reason::SensitivityRegion});
     auto facts = analysis.derive(function);
-    ActivationRanges watches;
-    for (Value watch : watched) {
+    ActivationRanges watches, rawWatches;
+    bool hasChangeToBitsWatch = false;
+    for (auto [watch, toBits] : watched) {
       auto found = facts.find(watch);
       auto span = sim::getProvenanceSpan(watch.getType());
       if (found == facts.end() || !found->second.descriptor ||
@@ -887,7 +1001,12 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
                                                               *fact.descriptor);
       if (!root)
         return reject({Reason::ImpreciseSensitivity});
-      watches.push_back({*root, fact.low, fact.width});
+      ActivationRange range{*root, fact.low, fact.width};
+      watches.push_back(range);
+      if (toBits)
+        hasChangeToBitsWatch = true;
+      else
+        rawWatches.push_back(range);
     }
     auto inputs = memory.hasValueDependencies() ? memory.getValueInputs()
                                                 : memory.getLiveIns();
@@ -931,6 +1050,56 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
           }))
         return reject({Reason::IncomingOutputState});
     }
+    // A ChangeToBits watch suppresses X/Z transitions that leave converted
+    // two-state bits unchanged (9.4.2). A live-in raw four-state read is not
+    // covered by such a watch alone.
+    if (hasChangeToBitsWatch && !retainedState) {
+      std::optional<uint64_t> uncoveredRawRoot;
+      function.walk([&](Operation *op) {
+        if (uncoveredRawRoot)
+          return;
+        if (!isa<sim::SimRefLoadOp, sim::SimNetReadOp>(op))
+          return;
+        auto found = facts.find(op->getOperand(0));
+        if (found == facts.end() ||
+            found->second.resource == schedule::ComputeResourceKind::Local)
+          return;
+        if (!found->second.descriptor || found->second.dynamic ||
+            !found->second.width) {
+          auto consumed = collectConsumedBitRanges(op->getResult(0), 0, 1);
+          if (llvm::any_of(consumed, [](const ConsumedBitRange &u) {
+                return !u.twoStateOnly;
+              }))
+            uncoveredRawRoot = 0;
+          return;
+        }
+        auto root = analysis::ActivationMemoryAnalysis::getRoot(
+            found->second.resource, *found->second.descriptor);
+        if (!root) {
+          uncoveredRawRoot = 0;
+          return;
+        }
+        auto consumed = collectConsumedBitRanges(
+            op->getResult(0), found->second.low, found->second.width);
+        for (const ConsumedBitRange &use : consumed) {
+          if (use.twoStateOnly)
+            continue;
+          ActivationRange readRange{*root, use.low, use.width};
+          if (llvm::any_of(inputs,
+                           [&](const ActivationRange &input) {
+                             return activationRangesOverlap(input, readRange);
+                           }) &&
+              !activationRangeCovered(rawWatches, readRange)) {
+            uncoveredRawRoot = *root;
+            return;
+          }
+        }
+      });
+      if (uncoveredRawRoot)
+        return reject({Reason::UnwatchedLiveIn,
+                       analysis::ActivationRegionAnalysis::FailureReason::None,
+                       *uncoveredRawRoot});
+    }
     for (const auto &write : memory.getMayWrites()) {
       auto writers = storageWriters.find(write.root);
       if (writers == storageWriters.end())
@@ -960,7 +1129,8 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
     if (!isMemoryEffectFree(&op) || !isSpeculatable(&op))
       return std::nullopt;
   CombinationalFusionBody result{start.getDest(), nullptr, {}, {}};
-  SmallVector<Value> reads, watches;
+  SmallVector<std::pair<Value, Value>> reads;
+  SmallVector<std::pair<Value, bool>> watches;
   SmallVector<Operation *> stores;
   auto handles = analysis.analyze(function);
   const auto &provenance = handles.facts;
@@ -971,16 +1141,18 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
     if (auto change = dyn_cast<sim::SimSuspendChangeOp>(op)) {
       valid &= !result.suspend;
       result.suspend = op;
-      watches.push_back(change.getWatched());
+      watches.push_back({change.getWatched(), false});
     } else if (auto any = dyn_cast<sim::SimSuspendAnyOp>(op)) {
       valid &=
           !result.suspend && llvm::all_of(any.getEdges(), sim::isChangeWait);
       result.suspend = op;
-      watches.append(any.getWatched().begin(), any.getWatched().end());
+      for (auto [watched, edge] :
+           llvm::zip_equal(any.getWatched(), any.getEdges()))
+        watches.push_back({watched, edge == sim::changeToBits});
     } else if (auto load = dyn_cast<sim::SimRefLoadOp>(op)) {
-      reads.push_back(load.getReference());
+      reads.push_back({load.getReference(), load.getResult()});
     } else if (auto load = dyn_cast<sim::SimNetReadOp>(op)) {
-      reads.push_back(load.getNet());
+      reads.push_back({load.getNet(), load.getResult()});
     } else if (auto store = dyn_cast<sim::SimRefStoreOp>(op)) {
       result.outputs.push_back(store.getReference());
       stores.push_back(op);
@@ -1031,15 +1203,22 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
     return a.resource == b.resource && a.descriptor == b.descriptor &&
            a.low < b.low + b.width && b.low < a.low + a.width;
   };
-  for (Value read : reads) {
+  for (auto [read, readValue] : reads) {
     const auto *r = precise(read);
-    if (!r || !llvm::any_of(watches, [&](Value watch) {
-          const auto *w = precise(watch);
-          return w && r->resource == w->resource &&
-                 r->descriptor == w->descriptor && w->low <= r->low &&
-                 r->low + r->width <= w->low + w->width;
-        }))
+    if (!r)
       return std::nullopt;
+    auto consumed = collectConsumedBitRanges(readValue, r->low, r->width);
+    for (const ConsumedBitRange &use : consumed) {
+      if (!llvm::any_of(watches, [&](std::pair<Value, bool> entry) {
+            if (entry.second && !use.twoStateOnly)
+              return false;
+            const auto *w = precise(entry.first);
+            return w && r->resource == w->resource &&
+                   r->descriptor == w->descriptor && w->low <= use.low &&
+                   use.low + use.width <= w->low + w->width;
+          }))
+        return std::nullopt;
+    }
   }
   for (auto [index, output] : llvm::enumerate(result.outputs)) {
     const auto *w = precise(output);
@@ -1052,7 +1231,7 @@ std::optional<CombinationalFusionBody> CombinationalFusionAnalysis::analyzeImpl(
     // complete coverage of the enclosed range for that removal.
     if (interleaved && (!span || w->width != *span))
       return std::nullopt;
-    for (Value read : reads)
+    for (auto [read, _] : reads)
       if (overlap(*w, *precise(read)))
         return std::nullopt;
     for (Value previous : ArrayRef(result.outputs).take_front(index)) {
@@ -1685,6 +1864,148 @@ bool isPrimitiveComputeBodyFusionEligible(
   llvm::SmallPtrSet<Operation *, 8> active;
   return isComputeBodyFusionEligibleImpl(function, provenance, cache, active,
                                          true, false, symbols);
+}
+
+bool isRepeatableStraightLineContinuous(
+    sim::SimFuncOp function,
+    const analysis::HandleDataflowAnalysis &provenanceAnalysis,
+    bool primitiveDriverOps) {
+  if (!function || function.isExternal() ||
+      function.getEntryKind() != sim::EntryKind::Continuous ||
+      function.getBody().getBlocks().size() != 2 ||
+      !llvm::all_of(function.getFunctionType().getInputs(),
+                    isStaticDigitalType))
+    return false;
+  Block &entry = function.getBody().front();
+  Block &body = function.getBody().back();
+  auto branch = dyn_cast<cf::BranchOp>(entry.getTerminator());
+  if (!branch || branch.getDest() != &body ||
+      !branch.getDestOperands().empty() || body.getNumArguments() != 0)
+    return false;
+
+  Operation *terminator = body.getTerminator();
+  SmallVector<std::pair<Value, bool>> watched;
+  if (auto change = dyn_cast<sim::SimSuspendChangeOp>(terminator)) {
+    if (change.getContinuation() != &body ||
+        !change.getContinuationOperands().empty())
+      return false;
+    watched.push_back({change.getWatched(), false});
+  } else if (auto any = dyn_cast<sim::SimSuspendAnyOp>(terminator)) {
+    if (any.getContinuation() != &body ||
+        !any.getContinuationOperands().empty() ||
+        !llvm::all_of(any.getEdges(), sim::isChangeWait))
+      return false;
+    for (auto [value, edge] : llvm::zip_equal(any.getWatched(), any.getEdges()))
+      watched.push_back({value, edge == sim::changeToBits});
+  } else {
+    return false;
+  }
+  if (watched.empty())
+    return false;
+
+  auto handles = provenanceAnalysis.analyze(function);
+  const auto &provenance = handles.facts;
+  ActivationRanges allWatches, rawWatches;
+  for (auto [watch, toBits] : watched) {
+    auto found = provenance.find(watch);
+    if (found == provenance.end() || !found->second.descriptor ||
+        found->second.dynamic || !found->second.width ||
+        found->second.low > UINT64_MAX - found->second.width)
+      return false;
+    auto root = analysis::ActivationMemoryAnalysis::getRoot(
+        found->second.resource, *found->second.descriptor);
+    if (!root)
+      return false;
+    ActivationRange range{*root, found->second.low, found->second.width};
+    allWatches.push_back(range);
+    if (!toBits)
+      rawWatches.push_back(range);
+  }
+
+  llvm::SmallDenseSet<uint64_t, 4> delayCells;
+  if (primitiveDriverOps)
+    if (auto cells = sim::get<sim::metadata::VpiDelayCells>(function))
+      for (int64_t cell : cells.asArrayRef())
+        delayCells.insert(static_cast<uint64_t>(cell));
+
+  auto checkBlock = [&](Block &block) {
+    for (Operation &operation : block.without_terminator()) {
+      if (operation.getNumRegions() != 0)
+        return false;
+      if (auto alloc = dyn_cast<sim::SimRefAllocOp>(operation)) {
+        if (!analysis::isPlainValueType(alloc.getType().getElementType()) ||
+            !hasOnlyStaticDigitalValues(&operation) ||
+            !hasConcreteHandleValues(&operation, provenance))
+          return false;
+        continue;
+      }
+      if (isa<sim::SimDriverDriveOp, sim::SimDriverDriveChangedOp>(operation)) {
+        if (!hasOnlyStaticDigitalValues(&operation) ||
+            !hasConcreteHandleValues(&operation, provenance))
+          return false;
+        continue;
+      }
+      if (primitiveDriverOps &&
+          isa<sim::SimTimeConstantOp, sim::SimTimeScaleOp>(operation)) {
+        if (!hasOnlyStaticDigitalOrTimeValues(&operation))
+          return false;
+        continue;
+      }
+      if (primitiveDriverOps && isa<sim::SimDriverDriveInertialOp>(operation)) {
+        if (!hasOnlyStaticDigitalOrTimeValues(&operation) ||
+            !hasConcreteHandleValues(&operation, provenance))
+          return false;
+        continue;
+      }
+      if (isa<sim::SimRefLoadOp, sim::SimNetReadOp>(operation)) {
+        if (!hasOnlyStaticDigitalValues(&operation) ||
+            !hasConcreteHandleValues(&operation, provenance))
+          return false;
+        Value handle = operation.getOperand(0);
+        auto found = provenance.find(handle);
+        if (found == provenance.end())
+          return false;
+        if (found->second.resource == schedule::ComputeResourceKind::Local)
+          continue;
+        if (!found->second.descriptor || found->second.dynamic ||
+            !found->second.width ||
+            found->second.low > UINT64_MAX - found->second.width)
+          return false;
+        if (primitiveDriverOps &&
+            found->second.resource == schedule::ComputeResourceKind::Storage &&
+            delayCells.contains(*found->second.descriptor) &&
+            llvm::all_of(
+                operation.getResult(0).getUsers(),
+                [](Operation *user) { return isa<sim::SimTimeScaleOp>(user); }))
+          continue;
+        auto root = analysis::ActivationMemoryAnalysis::getRoot(
+            found->second.resource, *found->second.descriptor);
+        if (!root)
+          return false;
+        auto consumed = collectConsumedBitRanges(
+            operation.getResult(0), found->second.low, found->second.width);
+        for (const ConsumedBitRange &use : consumed) {
+          ActivationRange range{*root, use.low, use.width};
+          const ActivationRanges &covering =
+              use.twoStateOnly ? allWatches : rawWatches;
+          if (!activationRangeCovered(covering, range))
+            return false;
+        }
+        continue;
+      }
+      // Every remaining operation must be strictly pure within the static
+      // digital value universe: time queries ($time), assertions, outputs,
+      // coverage hits, and calls cannot be re-executed on unrelated wakes.
+      bool valuesOk = primitiveDriverOps
+                          ? hasOnlyStaticDigitalOrTimeValues(&operation)
+                          : hasOnlyStaticDigitalValues(&operation);
+      if (!isMemoryEffectFree(&operation) || !valuesOk ||
+          !hasConcreteHandleValues(&operation, provenance))
+        return false;
+    }
+    return true;
+  };
+  return checkBlock(entry) && checkBlock(body);
 }
 
 SmallVector<uint32_t>

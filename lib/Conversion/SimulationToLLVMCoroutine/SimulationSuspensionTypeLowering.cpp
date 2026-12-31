@@ -143,7 +143,10 @@ public:
     SmallVector<int32_t> dependencyKinds;
     SmallVector<int32_t> dependencyWidths;
     SmallVector<int32_t> dependencyCaptureIndices;
-    for (Value dependency : operation.getDependencies()) {
+    std::optional<uint32_t> directConverted =
+        operation.getDirectSignalConvertedCount();
+    for (auto [depIndex, dependency] :
+         llvm::enumerate(operation.getDependencies())) {
       if (isa<sim::ManagedWatchType>(dependency.getType())) {
         dependencyKinds.push_back(TALOS_RT_OBSERVER_DEPENDENCY_MANAGED);
         dependencyWidths.push_back(1);
@@ -185,7 +188,12 @@ public:
         return operation.emitOpError(
             "observer signal dependency must have a simulation storage "
             "width");
-      dependencyKinds.push_back(TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL);
+      int32_t kind = TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL;
+      if (directConverted)
+        kind = depIndex < *directConverted
+                   ? TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL_TO_BITS
+                   : TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL;
+      dependencyKinds.push_back(kind);
       dependencyWidths.push_back(static_cast<int32_t>(*width));
       dependencyCaptureIndices.push_back(-1);
     }

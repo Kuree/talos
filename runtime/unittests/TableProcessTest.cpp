@@ -2,8 +2,10 @@
 #include "../lib/ProcessValidation.h"
 #include "../lib/RuntimeInternal.h"
 #include "talos/Runtime/Runtime.h"
+#include "talos/Runtime/StableHandle.h"
 #include "gtest/gtest.h"
 #include <array>
+#include <climits>
 #include <cstring>
 
 namespace {
@@ -22,7 +24,7 @@ struct TableFixture {
   std::array<uint32_t, 3> continuations{{0, 9, 42}};
   talos_rt_frame_layout_v1 layout{
       TALOS_RT_VERSION, 0, 56, 8, fields.data(), 2, 3, continuations.data(), 0};
-  talos_rt_table_watch_v1 watch{0, TALOS_RT_WAIT_EDGE_POSEDGE, 65};
+  talos_rt_table_watch_v1 watch{0, 0, TALOS_RT_WAIT_EDGE_POSEDGE, 65};
   talos_rt_table_wait_v1 wait{
       9,
       TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_REACTIVE),
@@ -97,7 +99,7 @@ TEST(TableProcess, DispatchesSparseContinuationsAndPublishesCanonicalWait) {
 }
 
 TEST(TableProcess, RejectsMalformedPlansBeforeAllocatingOrExecuting) {
-  for (unsigned fault = 0; fault != 10; ++fault) {
+  for (unsigned fault = 0; fault != 11; ++fault) {
     TableFixture fixture;
     switch (fault) {
     case 0:
@@ -130,6 +132,9 @@ TEST(TableProcess, RejectsMalformedPlansBeforeAllocatingOrExecuting) {
     case 9:
       fixture.wait.action_flags =
           TALOS_RT_ACTION_RESUME_REGION(TALOS_RT_REGION_NBA);
+      break;
+    case 10:
+      fixture.watch.bit_offset = static_cast<uint32_t>(INT32_MAX) + 1u;
       break;
     }
     talos_rt_process_instance_v1 *instance = nullptr;
@@ -209,7 +214,7 @@ TEST(TableProcess, ResumedWaitStatementTestsItsCondition) {
   for (bool changed : {false, true}) {
     SCOPED_TRACE(changed);
     TableFixture fixture;
-    fixture.watch = {0, TALOS_RT_WAIT_EDGE_CHANGE, 1};
+    fixture.watch = {0, 0, TALOS_RT_WAIT_EDGE_CHANGE, 1};
     fixture.wait.action_flags = 0;
     fixture.wait.record.kind = TALOS_RT_SUSPEND_CHANGE;
     fixture.wait.record.flags |= TALOS_RT_WAIT_CONDITION;
@@ -251,7 +256,7 @@ TEST(TableProcess, FailedTestOfAWaitStatementKeepsPendingReports) {
   for (bool condition : {false, true}) {
     SCOPED_TRACE(condition);
     TableFixture fixture;
-    fixture.watch = {0, TALOS_RT_WAIT_EDGE_CHANGE, 1};
+    fixture.watch = {0, 0, TALOS_RT_WAIT_EDGE_CHANGE, 1};
     fixture.wait.action_flags = 0;
     fixture.wait.record.kind = TALOS_RT_SUSPEND_CHANGE;
     if (condition)
@@ -329,5 +334,40 @@ TEST(TableProcess, ExternalSuspendResumeAndKillRetainLogicalIdentity) {
   ASSERT_EQ(talos_rt_v1_process_status(context, token, &state), TALOS_RT_OK);
   EXPECT_EQ(state, TALOS_RT_PROCESS_KILLED);
   talos_rt_v1_context_destroy(context);
+}
+
+TEST(TableProcess, OffsetsRootHandleAndPublishesChangeToBitsWatch) {
+  TableFixture fixture;
+  fixture.fields[1].size = 64;
+  fixture.layout.frame_size = 72;
+  fixture.layout.checksum = talos::process::layoutChecksum(fixture.layout);
+  std::array<talos_rt_table_watch_v1, 2> watches{
+      {{0, 0, TALOS_RT_WAIT_EDGE_CHANGE, 1},
+       {0, 1, TALOS_RT_WAIT_CHANGE_TO_BITS, 15}}};
+  fixture.wait.frame_size = 64;
+  fixture.wait.record.count = 2;
+  fixture.wait.watches = watches.data();
+  talos_rt_process_instance_v1 *instance = nullptr;
+  ASSERT_EQ(
+      talos_rt_v1_process_instance_create(&fixture.descriptor.base, &instance),
+      TALOS_RT_OK);
+  uint64_t root = talos_rt_v1_native_state_static_handle(7);
+  std::memcpy(instance->frame, &root, sizeof(root));
+  talos_rt_fragment_action_v1 action{};
+  ASSERT_EQ(talos_rt_v1_process_instance_execute(instance, nullptr,
+                                                 TALOS_RT_TIER_NATIVE, &action),
+            TALOS_RT_OK);
+  const auto *record = reinterpret_cast<const talos_rt_wait_record_v1 *>(
+      static_cast<const uint8_t *>(instance->frame) + 8);
+  ASSERT_EQ(record->count, 2u);
+  const auto *entries =
+      reinterpret_cast<const talos_rt_wait_entry_v1 *>(record + 1);
+  EXPECT_EQ(entries[0].stable_id, root);
+  EXPECT_EQ(entries[0].edge, TALOS_RT_WAIT_EDGE_CHANGE);
+  EXPECT_EQ(entries[0].reserved, 1u);
+  EXPECT_EQ(entries[1].stable_id, talos_rt_stable_handle_offset(root, 1));
+  EXPECT_EQ(entries[1].edge, TALOS_RT_WAIT_CHANGE_TO_BITS);
+  EXPECT_EQ(entries[1].reserved, 15u);
+  EXPECT_EQ(talos_rt_v1_process_instance_destroy(instance), TALOS_RT_OK);
 }
 } // namespace

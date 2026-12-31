@@ -103,6 +103,10 @@ struct Copy {
   Root sink;
   uint64_t sinkLow = 0, width = 0;
   SmallVector<SourceRead> reads;
+  /// Reads not covered by the copy's own change waits (or raw reads behind a
+  /// ChangeToBits watch). Forwarding is only valid if none of these bits can
+  /// be written.
+  SmallVector<SourceRead> unwatchedReads;
   // Relocation: sink bits == source bits [sourceLow, +width) of reads[0].
   bool relocation = false;
   uint64_t sourceLow = 0;
@@ -141,6 +145,115 @@ std::optional<Root> rootOf(const analysis::HandleFacts &facts, Value v,
   width = fact->second.width;
   return Root{fact->second.resource == schedule::ComputeResourceKind::Net,
               *fact->second.descriptor};
+}
+
+struct ConsumedBitRange {
+  uint64_t low;
+  uint64_t width;
+  bool twoStateOnly;
+};
+
+/// Return the bit sub-intervals of `loadedValue` (spanning `[baseLow,
+/// baseLow + fullWidth)` in its root storage/net) actually consumed by its
+/// users, together with whether each sub-interval is used only after two-state
+/// conversion (so X/Z transitions that leave converted bits unchanged cannot
+/// alter any consumer).
+SmallVector<ConsumedBitRange> collectConsumedBitRanges(Value loadedValue,
+                                                       uint64_t baseLow,
+                                                       uint64_t fullWidth) {
+  auto isTwoStateType = [](Type type) {
+    Type scalar = sim::getPackedScalarType(type);
+    return scalar && !isa<sim::LogicType>(scalar);
+  };
+  auto packedWidthOf = [](Type type) -> std::optional<uint64_t> {
+    if (auto w = sim::getPackedWidth(type))
+      return *w;
+    return sim::getProvenanceSpan(type);
+  };
+  DenseMap<Value, SmallVector<ConsumedBitRange>> memo;
+  DenseSet<Value> active;
+  std::function<SmallVector<ConsumedBitRange>(Value, uint64_t)> collect =
+      [&](Value value, uint64_t width) -> SmallVector<ConsumedBitRange> {
+    if (width == 0)
+      return {};
+    if (auto it = memo.find(value); it != memo.end())
+      return it->second;
+    bool twoState = isTwoStateType(value.getType());
+    if (!active.insert(value).second)
+      return {{0, width, twoState}};
+    SmallVector<ConsumedBitRange> result;
+    auto addClamped = [&](uint64_t low, uint64_t span, bool isTwoState) {
+      if (span == 0 || low >= width)
+        return;
+      uint64_t clamped = std::min(span, width - low);
+      result.push_back({low, clamped, isTwoState || twoState});
+    };
+    for (Operation *user : value.getUsers()) {
+      if (auto toBits = dyn_cast<sim::SimLogicToBitsOp>(user)) {
+        auto sub = collect(toBits.getResult(), width);
+        for (const ConsumedBitRange &u : sub)
+          addClamped(u.low, u.width, /*isTwoState=*/true);
+      } else if (isa<sim::SimPackedFlattenOp, sim::SimPackedUnflattenOp>(
+                     user)) {
+        auto sub = collect(user->getResult(0), width);
+        for (const ConsumedBitRange &u : sub)
+          addClamped(u.low, u.width, u.twoStateOnly);
+      } else if (auto extract = dyn_cast<sim::SimLogicExtractOp>(user)) {
+        auto subW = packedWidthOf(extract.getType());
+        int64_t lowBit = extract.getLowBit();
+        if (!subW || lowBit < 0 || static_cast<uint64_t>(lowBit) >= width) {
+          addClamped(0, width, false);
+          continue;
+        }
+        auto sub = collect(extract.getResult(), *subW);
+        for (const ConsumedBitRange &u : sub)
+          if (u.low <= width - static_cast<uint64_t>(lowBit))
+            addClamped(static_cast<uint64_t>(lowBit) + u.low, u.width,
+                       u.twoStateOnly);
+      } else if (auto extract = dyn_cast<sim::SimAggregateExtractOp>(user)) {
+        auto elem = sim::getAggregateProvenanceSubelement(
+            extract.getInput().getType(), unsigned(extract.getIndex()));
+        auto subW = packedWidthOf(extract.getType());
+        if (!elem || !subW || elem->first >= width) {
+          addClamped(0, width, false);
+          continue;
+        }
+        auto sub = collect(extract.getResult(), *subW);
+        for (const ConsumedBitRange &u : sub)
+          if (u.low <= width - elem->first)
+            addClamped(elem->first + u.low, u.width, u.twoStateOnly);
+      } else if (auto trunc = dyn_cast<arith::TruncIOp>(user)) {
+        uint64_t subW = trunc.getType().getIntOrFloatBitWidth();
+        auto sub = collect(trunc.getResult(), std::min(subW, width));
+        for (const ConsumedBitRange &u : sub)
+          addClamped(u.low, u.width, /*isTwoState=*/true);
+      } else if (auto shrui = dyn_cast<arith::ShRUIOp>(user)) {
+        APInt shiftAmt;
+        if (shrui.getLhs() == value &&
+            matchPattern(shrui.getRhs(), m_ConstantInt(&shiftAmt)) &&
+            shiftAmt.ult(width)) {
+          uint64_t shift = shiftAmt.getZExtValue();
+          auto sub = collect(shrui.getResult(), width);
+          for (const ConsumedBitRange &u : sub)
+            if (u.low <= width - shift)
+              addClamped(shift + u.low, u.width, /*isTwoState=*/true);
+        } else {
+          addClamped(0, width, false);
+        }
+      } else {
+        addClamped(0, width, false);
+      }
+    }
+    active.erase(value);
+    memo[value] = result;
+    return result;
+  };
+  auto relative = collect(loadedValue, fullWidth);
+  SmallVector<ConsumedBitRange> shifted;
+  shifted.reserve(relative.size());
+  for (const ConsumedBitRange &u : relative)
+    shifted.push_back({baseLow + u.low, u.width, u.twoStateOnly});
+  return shifted;
 }
 
 /// `cf.br ^b; ^b: views, reads, pure ops, one write; suspend.change/any`.
@@ -184,12 +297,19 @@ std::optional<Copy> matchCopy(sim::SimFuncOp function,
     }
   Operation *terminator = body.getTerminator();
   bool waitOK = false;
-  if (auto wait = dyn_cast<sim::SimSuspendChangeOp>(terminator))
+  SmallVector<std::pair<Value, int32_t>> watchedInputs;
+  if (auto wait = dyn_cast<sim::SimSuspendChangeOp>(terminator)) {
     waitOK = wait.getContinuation() == &body &&
              wait.getContinuationOperands().empty();
-  else if (auto wait = dyn_cast<sim::SimSuspendAnyOp>(terminator))
+    watchedInputs.push_back(
+        {wait.getWatched(), int32_t(sim::EdgeKind::Change)});
+  } else if (auto wait = dyn_cast<sim::SimSuspendAnyOp>(terminator)) {
     waitOK = wait.getContinuation() == &body &&
-             wait.getContinuationOperands().empty();
+             wait.getContinuationOperands().empty() &&
+             llvm::all_of(wait.getEdges(), sim::isChangeWait);
+    for (auto [w, edge] : llvm::zip_equal(wait.getWatched(), wait.getEdges()))
+      watchedInputs.push_back({w, edge});
+  }
   if (!waitOK) {
     why = "wait";
     return std::nullopt;
@@ -267,6 +387,41 @@ std::optional<Copy> matchCopy(sim::SimFuncOp function,
       return std::nullopt;
     }
     copy.reads.push_back(source);
+  }
+  // Forwarding re-evaluates the RHS at reader sites; every bit read by the
+  // continuous assignment must therefore be covered by its own change waits
+  // (IEEE 1800-2023 10.3.2), with ChangeToBits only covering two-state uses.
+  struct WatchedSlice {
+    Root root;
+    uint64_t low, high;
+    int32_t edge;
+  };
+  SmallVector<WatchedSlice> copyWaits;
+  for (auto [w, edge] : watchedInputs) {
+    uint64_t low = 0, width = 0;
+    if (auto root = rootOf(facts, w, low, width))
+      copyWaits.push_back({*root, low, low + width, edge});
+  }
+  for (const SourceRead &source : copy.reads) {
+    auto consumed = collectConsumedBitRanges(source.read->getResult(0),
+                                             source.low, source.width);
+    for (const ConsumedBitRange &use : consumed) {
+      SmallVector<std::pair<uint64_t, uint64_t>> intervals;
+      for (const WatchedSlice &w : copyWaits)
+        if (w.root == source.root &&
+            (w.edge == int32_t(sim::EdgeKind::Change) || use.twoStateOnly))
+          intervals.emplace_back(w.low, w.high);
+      llvm::sort(intervals);
+      uint64_t covered = use.low;
+      for (auto [low, high] : intervals) {
+        if (low > covered)
+          break;
+        covered = std::max(covered, high);
+      }
+      if (covered < use.low + use.width)
+        copy.unwatchedReads.push_back(
+            {source.read, source.root, use.low, use.width});
+    }
   }
   Value value = copyValue(copy.write);
   auto width = sim::getPackedWidth(value.getType());
@@ -2348,6 +2503,24 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
   // Every copy must actually start. Its spawns must be plain (unused
   // result) and the only uses; an unstarted copy never publishes its RHS.
   for (const Copy *copy : copies) {
+    if (!copy->unwatchedReads.empty()) {
+      Sink &sink = sinks[copy->sink];
+      for (const SourceRead &read : copy->unwatchedReads) {
+        if (state.observed.contains(keyOf(read.root)) ||
+            (!read.root.net && !state.permanent.contains(keyOf(read.root)))) {
+          sink.block("unwatched read");
+          break;
+        }
+        auto writers = writersOf.find(keyOf(read.root));
+        if (writers != writersOf.end() &&
+            llvm::any_of(writers->second, [&](const Writer &writer) {
+              return overlaps(writer.low, writer.width, read.low, read.width);
+            })) {
+          sink.block("unwatched read");
+          break;
+        }
+      }
+    }
     sim::SimFuncOp copyFunction = copy->function;
     const auto users = usersOf.lookup(copyFunction.getSymName());
     bool plain = state.usesKnown && !users.empty();
@@ -2555,7 +2728,6 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
     for (const Access &read : summary.reads) {
       if (!ok)
         break;
-      SmallVector<Interval> rest{{read.low, read.low + read.width}};
       SmallVector<Interval> own;
       for (const Write &write : summary.writes)
         if (write.root == read.root &&
@@ -2563,8 +2735,7 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
           own.push_back(
               {std::max(write.low, read.low),
                std::min(write.low + write.width, read.low + read.width)});
-      for (Interval interval : own)
-        subtract(rest, interval);
+      SmallVector<Interval> ownCovered = own;
       if (!own.empty()) {
         if (read.root.net) {
           ok = false;
@@ -2585,10 +2756,18 @@ unsigned TalosSimForwardCopyProcessesPass::round(sim::SimDesignOp design,
             subtract(own, {write.low, write.low + write.width});
         ok = own.empty();
       }
-      for (const Wait &wait : summary.waits)
-        if (wait.root == read.root)
-          subtract(rest, {wait.low, wait.low + wait.width});
-      ok &= rest.empty();
+      auto consumed =
+          collectConsumedBitRanges(read.op->getResult(0), read.low, read.width);
+      for (const ConsumedBitRange &use : consumed) {
+        SmallVector<Interval> subRest{{use.low, use.low + use.width}};
+        for (Interval interval : ownCovered)
+          subtract(subRest, interval);
+        for (const Wait &wait : summary.waits)
+          if (wait.root == read.root &&
+              (wait.edge == int32_t(sim::EdgeKind::Change) || use.twoStateOnly))
+            subtract(subRest, {wait.low, wait.low + wait.width});
+        ok &= subRest.empty();
+      }
     }
     summary.evaluatesOnInputs = ok;
     return ok;

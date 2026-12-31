@@ -2327,15 +2327,25 @@ bool talos_rt_register_computed_signal_wait_unlocked(
       if (dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_EVENT &&
           dependency.stable_id == TALOS_RT_STABLE_HANDLE_PREPONED_EVENT)
         context->preponedSlotHooks |= kPreponedObserverSlotHook;
-      if (dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL ||
+      const bool isDirectSignal =
+          dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL ||
+          dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL_TO_BITS;
+      if ((dependency.kind != TALOS_RT_OBSERVER_DEPENDENCY_SIGNAL &&
+           !isDirectSignal) ||
           dependency.stable_id == UINT64_MAX)
         continue;
       if (waitMayMissGeneratedNBA(context)) [[unlikely]]
         talos_rt_await_nba_root_unlocked(context, dependency.stable_id,
                                          dependency.width);
+      uint32_t edge =
+          dependency.kind == TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL
+              ? TALOS_RT_WAIT_EDGE_CHANGE
+          : dependency.kind ==
+                  TALOS_RT_OBSERVER_DEPENDENCY_DIRECT_SIGNAL_TO_BITS
+              ? TALOS_RT_WAIT_CHANGE_TO_BITS
+              : TALOS_RT_WAIT_EDGE_NONE;
       if (!appendSignalSubscriptionUnlocked(
-              context, dependency.stable_id, dependency.width,
-              TALOS_RT_WAIT_EDGE_NONE,
+              context, dependency.stable_id, dependency.width, edge,
               designWaiter ? SignalSubscription::DesignComputedWait
                            : SignalSubscription::NativeComputedWait,
               waiterToken, false, latch.get(), subscriptions)) {

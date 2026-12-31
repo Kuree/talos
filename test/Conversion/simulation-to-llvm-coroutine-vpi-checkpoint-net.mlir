@@ -117,7 +117,7 @@ module attributes {
 // The activation keeps its canonical body, but its fixed net read addresses
 // the generated canonical planes directly; no runtime state helper is in the
 // hot activation. The display leaf stays inline.
-// CHECK-LABEL: llvm.func @guarded.__talos_coro_ramp
+// CHECK-LABEL: llvm.func @guarded.__talos_table_body
 // CHECK-NOT: llvm.call @talos_rt_v1_native_state_load_plane
 // CHECK: llvm.mlir.addressof @__talos_state_value
 // CHECK: llvm.load

@@ -166,13 +166,15 @@ bool visitPackedBits(const talos_rt_context *context, uint64_t handle,
   return true;
 }
 
-/// The bits a wait entry watches; none for an entry without a packed signal.
-std::vector<WatchedBit> readEntry(talos_rt_context *context,
-                                  const talos_rt_wait_entry_v1 &entry) {
-  std::vector<WatchedBit> bits;
+/// Fill `bits` with the bits a wait entry watches; empty for an entry without
+/// a packed signal. Reuses `bits`'s capacity across steady-state sleeps.
+void readEntryInto(talos_rt_context *context,
+                   const talos_rt_wait_entry_v1 &entry,
+                   std::vector<WatchedBit> &bits) {
+  bits.clear();
   if (entry.stable_id == UINT64_MAX ||
       entry.reserved == TALOS_RT_WAIT_WIDTH_MANAGED)
-    return bits;
+    return;
   // An edge of a vector is an edge of its least significant bit (9.4.2).
   uint32_t width = talos_rt_is_change_wait(entry.edge) ? entry.reserved : 1;
   bits.resize(width);
@@ -183,8 +185,10 @@ std::vector<WatchedBit> readEntry(talos_rt_context *context,
                          return true;
                        })) {
     for (uint32_t bit = 0; bit != width; ++bit) {
-      if (!readBit(context, entry.stable_id, bit, bits[bit]))
-        return {};
+      if (!readBit(context, entry.stable_id, bit, bits[bit])) {
+        bits.clear();
+        return;
+      }
       if (toBits && bits[bit].second)
         bits[bit] = {false, false};
     }
@@ -193,6 +197,13 @@ std::vector<WatchedBit> readEntry(talos_rt_context *context,
       std::none_of(bits.begin(), bits.end(),
                    [](const WatchedBit &bit) { return bit.second; }))
     normalizeValue(context, bits);
+}
+
+/// The bits a wait entry watches; none for an entry without a packed signal.
+std::vector<WatchedBit> readEntry(talos_rt_context *context,
+                                  const talos_rt_wait_entry_v1 &entry) {
+  std::vector<WatchedBit> bits;
+  readEntryInto(context, entry, bits);
   return bits;
 }
 
@@ -347,10 +358,10 @@ void talos_rt_note_sleep_unlocked(talos_rt_context *context, uint64_t logical,
     asleep.erase(logical);
     return;
   }
-  std::vector<std::vector<WatchedBit>> values;
+  auto &values = asleep[logical];
+  values.resize(wait->count);
   for (uint32_t index = 0; index != wait->count; ++index)
-    values.push_back(readEntry(context, waitEntries(wait)[index]));
-  asleep[logical] = std::move(values);
+    readEntryInto(context, waitEntries(wait)[index], values[index]);
 }
 
 /// Reports a design task whose wait generated code does not serve.

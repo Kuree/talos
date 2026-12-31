@@ -41,5 +41,9 @@ bool talos_rt_evaluate_native_bound_observer_unlocked(
     talos_rt_context *context, uint64_t processToken, uint64_t codeUnitID,
     const talos_rt_computed_capture_v1 *captures, uint32_t captureCount,
     uint64_t *value, uint64_t *unknown, uint32_t limbCapacity);
+bool talos_rt_wake_direct_native_computed_waiter_unlocked(
+    talos_rt_context *context, uint64_t processToken, SignalWaitLatch &latch);
+bool talos_rt_wake_direct_design_computed_waiter_unlocked(
+    talos_rt_context *context, uint64_t taskID, SignalWaitLatch &latch);
 
 #endif // TALOS_RUNTIME_LIB_PROCESSOBSERVERS_H

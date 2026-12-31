@@ -497,8 +497,9 @@ void DesignPreparation::markRepeatableCalls() {
                                 binding->symbol.getLeafReference().getValue())
                           : nullptr;
     // The storage of a forwarded ref is accounted for at its callers.
-    return decl && (isa<semantic::SVFormalArgumentSymbolOp>(decl) ||
-                    isAutomaticLocalSymbol(decl));
+    return decl &&
+           (isa<semantic::SVFormalArgumentSymbolOp>(decl) ||
+            getMergedFormalVariable(decl) || isAutomaticLocalSymbol(decl));
   };
   for (auto call : outputs) {
     if (call.getIsSystemCall() || call.getIsBuiltinMethod()) {

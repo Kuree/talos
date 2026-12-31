@@ -2,7 +2,9 @@
 
 #include "ProcessValidation.h"
 #include "RuntimeInternal.h"
+#include "talos/Runtime/StableHandle.h"
 #include <algorithm>
+#include <climits>
 #include <cstring>
 
 namespace talos::process {
@@ -46,7 +48,8 @@ validateTableProcess(const talos_rt_process_descriptor_v1 &descriptor) {
       return TALOS_RT_LAYOUT_MISMATCH;
     for (uint32_t j = 0; j < record.count; ++j) {
       const auto &watch = wait.watches[j];
-      if (!watch.width || watch.edge > TALOS_RT_WAIT_CHANGE_TO_BITS ||
+      if (!watch.width || watch.bit_offset > static_cast<uint32_t>(INT32_MAX) ||
+          watch.edge > TALOS_RT_WAIT_CHANGE_TO_BITS ||
           (record.kind == TALOS_RT_SUSPEND_CHANGE &&
            watch.edge != TALOS_RT_WAIT_EDGE_CHANGE))
         return TALOS_RT_LAYOUT_MISMATCH;
@@ -99,9 +102,11 @@ talos_rt_v1_table_process_execute(talos_rt_process_instance_v1 *instance) {
   std::memcpy(record, &wait.record, sizeof(wait.record));
   for (uint32_t i = 0; i < wait.record.count; ++i) {
     const auto &watch = wait.watches[i];
-    talos_rt_wait_entry_v1 value{0, watch.edge, watch.width};
-    std::memcpy(&value.stable_id, frame + watch.capture_offset,
-                sizeof(value.stable_id));
+    uint64_t stableID = 0;
+    std::memcpy(&stableID, frame + watch.capture_offset, sizeof(stableID));
+    if (watch.bit_offset)
+      stableID = talos_rt_stable_handle_offset(stableID, watch.bit_offset);
+    talos_rt_wait_entry_v1 value{stableID, watch.edge, watch.width};
     std::memcpy(record + sizeof(wait.record) + i * sizeof(value), &value,
                 sizeof(value));
   }
