@@ -149,7 +149,6 @@ module {
     simulation.func private @send(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %box: !box {simulation.capture_kind = 1 : i32})
         <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
       %one = arith.constant 1 : i32
-      // expected-note @below {{it happens here}}
       %sent = simulation.mailbox.try_put %box, %one : (!box, i32) -> i1
       simulation.return
     }
@@ -157,7 +156,8 @@ module {
         <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
       %slot = simulation.context.storage %ctx[2] : !simulation.ref<!box>
       %box = simulation.ref.load %slot : !simulation.ref<!box> -> !box
-      // expected-error @below {{this changes a mailbox, which is not allowed in the Postponed region}}
+      // The function can also get a mailbox that the evaluation made, so the
+      // runtime decides.
       simulation.call @send(%ctx, %box) : (!ctx, !box) -> ()
       simulation.return
     }
@@ -203,6 +203,40 @@ module {
       simulation.container.delete %value : (!queue) -> ()
       %keys = simulation.semaphore.create %one : (i32) -> !keys
       simulation.call @take(%ctx, %keys) : (!ctx, !keys) -> ()
+      simulation.return
+    }
+  }
+}
+
+// -----
+
+// Each write gets an error, but only one, however many calls lead to it.
+
+!ctx = !simulation.context
+module {
+  simulation.design @several_writes {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : i32 design hierarchy "top.x"
+    simulation.storage.decl 1 in 0 : i32 design hierarchy "top.y"
+    simulation.code_unit.decl 1 in 0 function hierarchy "top.set"
+    simulation.code_unit.decl 2 in 0 initial hierarchy "top.strobe"
+    simulation.func private @set(%ctx: !ctx {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+      %one = arith.constant 1 : i32
+      %x = simulation.context.storage %ctx[0] : !simulation.ref<i32>
+      %y = simulation.context.storage %ctx[1] : !simulation.ref<i32>
+      // expected-note @below {{it happens here}}
+      simulation.ref.store %one to %x : i32, !simulation.ref<i32>
+      // expected-note @below {{it happens here}}
+      simulation.ref.store %one to %y : i32, !simulation.ref<i32>
+      simulation.return
+    }
+    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
+        <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      // expected-error @below {{this changes 'top.x', which is not allowed in the Postponed region}}
+      // expected-error @below {{this changes 'top.y', which is not allowed in the Postponed region}}
+      simulation.call @set(%ctx) : (!ctx) -> ()
+      simulation.call @set(%ctx) : (!ctx) -> ()
       simulation.return
     }
   }

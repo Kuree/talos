@@ -5733,6 +5733,9 @@ extern "C" talos_rt_status talos_rt_v1_weak_create(
       talos_rt_managed_word_from_object(referent);
   status = talos_rt_v1_object_write(*outWeak, sizeof(talos_rt_managed_word_v1),
                                     &referentWord, sizeof(referentWord));
+  if (talos_rt_context *context = lane->heap->ownerContext();
+      status == TALOS_RT_OK && talos_rt_runs_postponed(context))
+    talos_rt_note_postponed_object(context, *outWeak);
   talos_rt_status popStatus = lane->heap->popRoot(lane, &referentRoot);
   return status == TALOS_RT_OK ? popStatus : status;
 }
@@ -5761,6 +5764,12 @@ extern "C" talos_rt_status talos_rt_v1_weak_clear(talos_rt_object_v1 *weak) {
   const talos_rt_class_descriptor_v1 *descriptor = descriptorFor(weak);
   if (!descriptor || (descriptor->flags & TALOS_RT_CLASS_WEAK_WRAPPER) == 0)
     return weak ? TALOS_RT_INVALID_HANDLE : TALOS_RT_NULL_HANDLE;
+  if (talos_rt_context *context = talos_rt_managed_object_context(weak);
+      talos_rt_runs_postponed(context))
+    if (talos_rt_status refused = talos_rt_check_postponed_object(
+            context, weak, "changes a weak reference of the design");
+        refused != TALOS_RT_OK)
+      return refused;
   talos_rt_managed_word_v1 word = 0;
   return talos_rt_v1_object_write(weak, sizeof(talos_rt_managed_word_v1), &word,
                                   sizeof(word));

@@ -210,6 +210,7 @@ native_members = [
     "DPIAggregate.o",
     "StaticSpecializationGuard.o",
     "OwnerRevocation.o",
+    "PostponedChanges.o",
     "SlotConvergence.o",
     "WakeupCheck.o",
     "MonitorWaits.o",

@@ -2040,10 +2040,8 @@ static talos_rt_status nativeStateStorePlane(
     // IEEE 1800-2023 4.4.2.9: the Postponed region writes no net or variable.
     // The activation of a display that runs in it still has variables of its
     // own.
-    if (!automatic && context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
-      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
-      return context->schedulerStatus;
-    }
+    if (!automatic && talos_rt_runs_postponed(context))
+      return talos_rt_refuse_postponed(context, "changes a variable or net");
     if (automatic) {
       auto found = context->nativeAutomaticStates.find(id);
       if (found == context->nativeAutomaticStates.end()) {

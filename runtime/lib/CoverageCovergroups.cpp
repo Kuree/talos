@@ -926,6 +926,7 @@ static talos_rt_status applyCovergroupCreate(
     instance.typeID = typeID;
     instance.configuration = type->configuration;
     instance.strobe = type->strobe;
+    instance.madePostponed = talos_rt_runs_postponed(context);
     instance.instanceGoal = type->instanceGoal;
     instance.instanceWeight = type->instanceWeight;
     instance.itemGoals = type->itemGoals;
@@ -1094,6 +1095,16 @@ talos_rt_v1_covergroup_set_enabled(talos_rt_context *context,
   }
 }
 
+/// Refuses to set an option of a covergroup in the Postponed region unless the
+/// running evaluation made it (IEEE 1800-2023 4.4.2.9, 19.7).
+static talos_rt_status checkPostponedOption(talos_rt_context *context,
+                                            bool madePostponed) {
+  return talos_rt_runs_postponed(context) && !madePostponed
+             ? talos_rt_refuse_postponed(
+                   context, "changes a covergroup option of the design")
+             : TALOS_RT_OK;
+}
+
 extern "C" talos_rt_status
 talos_rt_v1_covergroup_set_name(talos_rt_context *context,
                                 talos_rt_covergroup_v1 handle,
@@ -1119,6 +1130,10 @@ talos_rt_v1_covergroup_set_name(talos_rt_context *context,
     auto found = coverage->instances.find(handle);
     if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
+    if (talos_rt_status refused =
+            checkPostponedOption(context, found->second.madePostponed);
+        refused != TALOS_RT_OK)
+      return refused;
     found->second.name = std::move(copied);
     found->second.generatedName = false;
     return TALOS_RT_OK;
@@ -1199,6 +1214,10 @@ static talos_rt_status applyCovergroupSetIntegerOption(
     auto found = coverage->instances.find(handle);
     if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
+    if (talos_rt_status refused =
+            checkPostponedOption(context, found->second.madePostponed);
+        refused != TALOS_RT_OK)
+      return refused;
     FunctionalCoverageInstanceState &instance = found->second;
     auto type = coverage->types.find({instance.typeID, instance.configuration});
     if (type == coverage->types.end() || !type->second.queryMetadata)
@@ -1430,6 +1449,10 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_set_string_option(
     auto found = coverage->instances.find(handle);
     if (found == coverage->instances.end())
       return TALOS_RT_INVALID_HANDLE;
+    if (talos_rt_status refused =
+            checkPostponedOption(context, found->second.madePostponed);
+        refused != TALOS_RT_OK)
+      return refused;
     if (itemID) {
       const talos::coverage::ResolvedFunctionalItem *resolved =
           findResolvedFunctionalItem(*coverage, found->second.typeID,
@@ -1514,6 +1537,9 @@ static talos_rt_status applyCovergroupSetTypeIntegerOption(
         validateFunctionalTypeOptionOwner(*coverage, typeID, itemID);
     if (status != TALOS_RT_OK)
       return status;
+    if (talos_rt_status refused = checkPostponedOption(context, false);
+        refused != TALOS_RT_OK)
+      return refused;
 
     FunctionalCoverageTypeOptions &overrides = coverage->typeOptions[typeID];
     if (option == TALOS_RT_COVERGROUP_OPTION_DISTRIBUTE_FIRST) {
@@ -1605,6 +1631,9 @@ extern "C" talos_rt_status talos_rt_v1_covergroup_set_type_string_option(
     status = validateFunctionalTypeOptionOwner(*coverage, typeID, itemID);
     if (status != TALOS_RT_OK)
       return status;
+    if (talos_rt_status refused = checkPostponedOption(context, false);
+        refused != TALOS_RT_OK)
+      return refused;
     coverage->typeOptions[typeID].comments[itemID] = std::move(copied);
     return TALOS_RT_OK;
   }

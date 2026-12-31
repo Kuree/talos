@@ -2,6 +2,7 @@
 
 #include "BitRange.h"
 #include "ContainerStorageInternal.h"
+#include "ProcessPacking.h"
 #include "RealTransitions.h"
 #include "RuntimeInternal.h"
 #include "talos/Runtime/StableHash.h"
@@ -62,6 +63,22 @@ struct SemaphoreHeader {
 
 // Guard the private semaphore storage against an unnoticed field being added.
 static_assert(sizeof(SemaphoreHeader) == 16);
+
+constexpr const char *kChangesMailbox = "changes a mailbox of the design";
+
+/// Refuses `effect`, a change of `object`, in the Postponed region unless the
+/// running evaluation made the object (IEEE 1800-2023 4.4.2.9).
+talos_rt_status checkPostponedChange(talos_rt_object_v1 *object,
+                                     const char *effect) {
+  // While the scheduler runs a process, the object belongs to its context.
+  SchedulerRunHold *run = armedManagedRunHold();
+  talos_rt_context *context = run && run->lane
+                                  ? talos_rt_managed_lane_context(run->lane)
+                                  : talos_rt_managed_object_context(object);
+  return talos_rt_runs_postponed(context)
+             ? talos_rt_check_postponed_object(context, object, effect)
+             : TALOS_RT_OK;
+}
 
 bool isSemaphore(talos_rt_object_v1 *object) {
   bool semaphore = false;
@@ -6999,8 +7016,12 @@ extern "C" talos_rt_status talos_rt_v1_mailbox_create_typed(
     std::unique_lock<TalosContextMutex> lock(context->mutex);
     context->mailboxGrant.mailbox = nullptr;
   }
-  return initializeContainer(lane, TALOS_RT_CONTAINER_QUEUE, element, 0,
-                             queueBound, outMailbox, true);
+  status = initializeContainer(lane, TALOS_RT_CONTAINER_QUEUE, element, 0,
+                               queueBound, outMailbox, true);
+  if (talos_rt_context *context = talos_rt_managed_lane_context(lane);
+      status == TALOS_RT_OK && talos_rt_runs_postponed(context))
+    talos_rt_note_postponed_object(context, *outMailbox);
+  return status;
 }
 
 extern "C" talos_rt_status
@@ -7029,8 +7050,12 @@ talos_rt_v1_semaphore_create(talos_rt_gc_lane_v1 *lane, int32_t keys,
         return TALOS_RT_OK;
       },
       &initialize);
-  if (status == TALOS_RT_OK)
+  if (status == TALOS_RT_OK) {
     *outSemaphore = semaphore;
+    if (talos_rt_context *context = talos_rt_managed_lane_context(lane);
+        talos_rt_runs_postponed(context))
+      talos_rt_note_postponed_object(context, semaphore);
+  }
   return status;
 }
 
@@ -7043,6 +7068,10 @@ talos_rt_v1_semaphore_put(talos_rt_object_v1 *semaphore, int32_t keys) {
 
   if (!semaphore || keys < 0)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (talos_rt_status refused =
+          checkPostponedChange(semaphore, "changes a semaphore of the design");
+      refused != TALOS_RT_OK)
+    return refused;
   struct Put {
     int64_t keys;
   } put{keys};
@@ -7082,6 +7111,10 @@ talos_rt_status talos_rt_semaphore_try_get_raw(talos_rt_object_v1 *semaphore,
 
   if (keys < 0)
     return TALOS_RT_INVALID_ARGUMENT;
+  if (talos_rt_status refused =
+          checkPostponedChange(semaphore, "changes a semaphore of the design");
+      refused != TALOS_RT_OK)
+    return refused;
   struct Get {
     int64_t keys;
     uint32_t *success;
@@ -8404,6 +8437,9 @@ talos_rt_v1_mailbox_try_put(talos_rt_gc_lane_v1 *lane,
       mailbox, BuiltinClassKind::Mailbox, &payload);
   if (payloadStatus != TALOS_RT_OK)
     return payloadStatus;
+  if (talos_rt_status refused = checkPostponedChange(payload, kChangesMailbox);
+      refused != TALOS_RT_OK)
+    return refused;
 
   return queuePushImpl(
       lane, payload, 0, value, unknown, outSuccess,
@@ -8694,6 +8730,9 @@ talos_rt_v1_mailbox_try_get(talos_rt_object_v1 *mailbox, void *outValue,
       mailbox, BuiltinClassKind::Mailbox, &payload);
   if (payloadStatus != TALOS_RT_OK)
     return payloadStatus;
+  if (talos_rt_status refused = checkPostponedChange(payload, kChangesMailbox);
+      refused != TALOS_RT_OK)
+    return refused;
   if (view.position == 0 && !view.peekPending)
     return talos_rt_v1_queue_pop(payload, 1, outValue, outUnknown, outPresent);
 
@@ -13099,6 +13138,32 @@ talos_rt_status talos::runtime_detail::storeReferencePath(
     const void *unknown, const talos_rt_real_span_v1 *spans, uint32_t count) {
   return referencePathStoreImpl(lane, path, value, unknown, /*owned=*/false,
                                 spans, count);
+}
+
+bool talos_rt_refers_to_design(talos_rt_object_v1 *owner, uint64_t payload,
+                               uint32_t managed) {
+  // A path to an element leads to the variable or property that holds the
+  // array.
+  while (managed == 2) {
+    ReferencePathHeader path;
+    if (snapshotReferencePath(owner, path) != TALOS_RT_OK)
+      return false;
+    // No other code sees a change of an element that left its array (13.5.2).
+    if (path.detached)
+      return false;
+    if (isCovergroupReference(path.selector))
+      return true;
+    // A path need not name the variable that holds the array.
+    if (!path.watchOwner && path.ownerManaged == 0 &&
+        path.ownerPayload == UINT64_MAX)
+      return false;
+    owner = path.watchOwner;
+    payload = path.ownerPayload;
+    managed = path.ownerManaged;
+  }
+  uint32_t id = 0;
+  int64_t offset = 0;
+  return managed == 1 || !decodeNativeAutomatic(payload, id, offset);
 }
 
 talos_rt_status talos_rt_reference_path_store_owned(talos_rt_gc_lane_v1 *lane,

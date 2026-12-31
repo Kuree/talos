@@ -28,9 +28,11 @@
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/StringMap.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/ADT/bit.h"
 
@@ -338,24 +340,16 @@ std::optional<uint64_t> getNamedDescriptor(Value reference) {
   return getCapturedDescriptor(function, argument.getArgNumber());
 }
 
-static bool isLocalPostponedReference(Value reference,
-                                      const llvm::BitVector &localArgs) {
+/// The allocation, argument of a function or design variable that `reference`
+/// refers to, as a whole or in part.
+static Value getReferenceRoot(Value reference) {
   while (Operation *source = reference.getDefiningOp()) {
-    if (isa<SimRefAllocOp>(source))
-      return true;
-    if (auto fromRef = dyn_cast<SimArgumentRefFromRefOp>(source)) {
-      reference = fromRef.getInput();
-      continue;
-    }
-    if (auto retype = dyn_cast<SimArgumentRefRetypeOp>(source)) {
-      reference = retype.getInput();
+    if (isa<SimArgumentRefFromRefOp, SimArgumentRefRetypeOp,
+            SimArgumentRefFromPathOp>(source)) {
+      reference = source->getOperand(0);
       continue;
     }
     // An element belongs to the array that the owner reference names.
-    if (auto path = dyn_cast<SimArgumentRefFromPathOp>(source)) {
-      reference = path.getInput();
-      continue;
-    }
     Value owner =
         llvm::TypeSwitch<Operation *, Value>(source)
             .Case<SimReferencePathIndexOp, SimReferencePathAssocOp,
@@ -370,168 +364,270 @@ static bool isLocalPostponedReference(Value reference,
     }
     if (!isPure(source) || source->getNumOperands() == 0 ||
         !isa<RefType, ArgumentRefType>(source->getOperand(0).getType()))
-      return false;
+      break;
     reference = source->getOperand(0);
   }
-  auto argument = cast<BlockArgument>(reference);
-  return argument.getOwner()->isEntryBlock() &&
-         argument.getArgNumber() < localArgs.size() &&
-         localArgs.test(argument.getArgNumber());
-}
-
-static bool writesLocalPostponedReference(Operation *operation,
-                                          const llvm::BitVector &localArgs) {
-  Value target;
-  if (auto store = dyn_cast<SimRefStoreOp>(operation))
-    target = store.getReference();
-  else if (auto copy = dyn_cast<SimRefCopyOp>(operation))
-    target = copy.getDestination();
-  else if (auto store = dyn_cast<SimArgumentRefStoreOp>(operation))
-    target = store.getReference();
-  return target && isLocalPostponedReference(target, localArgs);
-}
-
-/// The array, mailbox, semaphore or weak reference that `operation` changes in
-/// place, or null.
-static Value getChangedObject(Operation *operation) {
-  return llvm::TypeSwitch<Operation *, Value>(operation)
-      .Case<SimContainerSwapOp, SimContainerDeleteOp, SimContainerWriteOp,
-            SimContainerImportFixedOp, SimQueuePopOp, SimQueuePushBackOp>(
-          [](auto op) { return op.getContainer(); })
-      .Case<SimQueueDeleteOp, SimQueueInsertOp>(
-          [](auto op) { return op.getQueue(); })
-      .Case<SimAssocWriteOp, SimAssocDeleteOp, SimAssocSetDefaultOp>(
-          [](auto op) { return op.getArray(); })
-      .Case<SimMailboxTryPutOp, SimMailboxTryGetOp>(
-          [](auto op) { return op.getMailbox(); })
-      .Case<SimSemaphorePutOp, SimSemaphoreTryGetOp>(
-          [](auto op) { return op.getSemaphore(); })
-      .Case([](SimWeakClearOp op) { return op.getWeak(); })
-      .Default([](Operation *) { return Value{}; });
-}
-
-/// Whether `object` can be an object of the design, not one that the Postponed
-/// evaluation made. `holder` becomes the reference to the variable that holds
-/// it, where that is known.
-static bool isDesignObject(Value object, const llvm::BitVector &localArgs,
-                           Value &holder) {
-  SmallVector<Value> pending{object};
-  llvm::SmallPtrSet<Value, 8> seen;
-  // The storage of a local variable holds its own copy of an array. Of other
-  // objects it holds a handle.
-  auto isArray = [](Value value) {
-    return isa<DynamicArrayType, QueueType, AssocArrayType>(value.getType());
-  };
-  while (!pending.empty()) {
-    Value value = pending.pop_back_val();
-    if (!seen.insert(value).second)
-      continue;
-    if (auto argument = dyn_cast<BlockArgument>(value)) {
-      if (argument.getOwner()->isEntryBlock()) {
-        // A caller passes a copy of an array.
-        if (!isArray(object) && !localArgs.test(argument.getArgNumber()))
-          return true;
-        continue;
-      }
-      for (Block *block : argument.getOwner()->getPredecessors())
-        if (auto branch = dyn_cast<BranchOpInterface>(block->getTerminator()))
-          for (auto [index, successor] :
-               llvm::enumerate(block->getSuccessors()))
-            if (successor == argument.getOwner())
-              if (Value incoming = branch.getSuccessorOperands(
-                      index)[argument.getArgNumber()])
-                pending.push_back(incoming);
-      continue;
-    }
-    Operation *source = value.getDefiningOp();
-    if (isa<SimRefLoadOp, SimArgumentRefLoadOp>(source)) {
-      Value reference = source->getOperand(0);
-      if (!isLocalPostponedReference(reference, localArgs)) {
-        holder = reference;
-        return true;
-      }
-      if (isArray(object))
-        continue;
-      if (!reference.getDefiningOp<SimRefAllocOp>())
-        return true;
-      for (Operation *user : reference.getUsers())
-        if (auto store = dyn_cast<SimRefStoreOp>(user);
-            store && store.getReference() == reference)
-          pending.push_back(store.getValue());
-    } else if (isa<SimManagedLoadOp, SimManagedElementLoadOp>(source)) {
-      holder = source->getOperand(0);
-      return true;
-    } else if (isa<SimContainerReadOp, SimAssocReadOp, SimAssocTryReadOp,
-                   SimAggregateExtractOp, SimArrayDynExtractOp,
-                   SimUnionExtractOp>(source)) {
-      pending.push_back(source->getOperand(0));
-    } else if (auto select = dyn_cast<arith::SelectOp>(source)) {
-      pending.push_back(select.getTrueValue());
-      pending.push_back(select.getFalseValue());
-    } else if (!isArray(object) &&
-               !isa<SimMailboxCreateOp, SimSemaphoreCreateOp, SimWeakCreateOp,
-                    SimManagedNullOp, SimClassNullOp>(source)) {
-      return true;
-    }
-  }
-  return false;
+  return reference;
 }
 
 namespace {
 
-/// A function that a Postponed evaluation reaches.
+/// A subroutine that a Postponed evaluation reaches.
 struct PostponedCallee {
-  /// The parameters that refer to storage or objects of the evaluation at all
-  /// calls.
-  llvm::BitVector localArgs;
-  /// The call that led here first, null for the evaluation itself.
-  Operation *call = nullptr;
+  explicit PostponedCallee(SimFuncOp function, Operation *call = nullptr)
+      : privateArgs(function.getNumArguments(), call != nullptr), call(call),
+        designCalls(function.getNumArguments()) {}
 
-  /// What `call` passes for the parameter `index`.
-  Value getActual(unsigned index) const {
-    auto at = [&](ValueRange arguments, unsigned first) {
-      return index >= first && index - first < arguments.size()
-                 ? arguments[index - first]
-                 : Value{};
-    };
-    // The arguments of a method follow the context and the object.
-    return llvm::TypeSwitch<Operation *, Value>(call)
-        .Case([&](SimCallOp op) { return at(op.getOperands(), 0); })
-        .Case([&](SimTaskCallOp op) { return at(op.getArguments(), 0); })
-        .Case<SimClassDirectCallOp, SimClassVirtualCallOp,
-              SimClassVirtualTaskCallOp>(
-            [&](auto op) { return at(op.getArguments(), 2); })
-        .Default([](Operation *) { return Value{}; });
-  }
+  /// The parameters that refer to storage of the evaluation at all calls.
+  llvm::BitVector privateArgs;
+  /// The call that led here first, null for the evaluation itself.
+  Operation *call;
+  /// For each parameter the calls that pass a reference to other storage.
+  SmallVector<SmallVector<Operation *, 1>> designCalls;
 };
 
-using PostponedCallees = llvm::DenseMap<Operation *, PostponedCallee>;
+/// What the evaluation of a function in the Postponed region changes in the
+/// design (IEEE 1800-2023 4.4.2.9): each variable and net, and each object that
+/// a variable of the design surely holds. The runtime checks the others, since
+/// only it knows whether the evaluation made them.
+class PostponedChanges {
+public:
+  explicit PostponedChanges(SimFuncOp root) : root(root) {}
 
-} // namespace
+  /// Reports each change. Fails if there is one.
+  LogicalResult report() {
+    findCallees();
+    for (auto &[function, callee] : callees)
+      cast<SimFuncOp>(function).getBody().walk([&](Operation *operation) {
+        if (isa<SimFuncOp>(operation))
+          return WalkResult::skip();
+        check(operation);
+        return WalkResult::advance();
+      });
+    return failure(changed);
+  }
 
-/// The source name of the variable that `reference` refers to, or of the one
-/// that holds the element or the object's property. Empty if it has none.
-static std::string getReferencedName(Value reference,
-                                     const PostponedCallees &callees) {
-  auto nameOf = [](auto declaration) -> std::string {
-    std::optional<StringRef> name = declaration.getHierarchicalName();
-    if (!name)
-      name = declaration.getDebugName();
-    return name ? name->str() : std::string();
+private:
+  /// A variable of the design, and the operation of the evaluation itself that
+  /// leads to its change.
+  struct Target {
+    Value reference;
+    Operation *site;
   };
-  auto isReference = [](Type type) {
-    return isa<RefType, ManagedRefType, ArgumentRefType, ReferencePathType,
-               DriverType>(type);
-  };
-  auto design = reference.getParentRegion()->getParentOfType<SimDesignOp>();
-  std::optional<uint64_t> id = isa<RefType>(reference.getType())
-                                   ? getNamedDescriptor(reference)
-                                   : std::nullopt;
-  if (id && design)
-    for (auto storage : design.getOps<SimStorageDeclOp>())
-      if (storage.getId() == *id)
-        return nameOf(storage);
-  if (Operation *source = reference.getDefiningOp()) {
+
+  SimClassDeclOp getClass(SymbolRefAttr name) {
+    return SymbolTable::lookupNearestSymbolFrom<SimClassDeclOp>(root, name);
+  }
+
+  bool extends(SymbolRefAttr derived, SymbolRefAttr base) {
+    llvm::SmallPtrSet<Attribute, 8> seen;
+    while (derived && seen.insert(derived).second) {
+      if (derived == base)
+        return true;
+      SimClassDeclOp declaration = getClass(derived);
+      derived = declaration ? SymbolRefAttr(declaration.getBaseAttr())
+                            : SymbolRefAttr{};
+    }
+    return false;
+  }
+
+  /// The arguments of `call` and the parameter that takes the first of them.
+  /// Those of a method follow the context and the object.
+  static std::pair<ValueRange, unsigned> getActuals(Operation *call) {
+    return llvm::TypeSwitch<Operation *, std::pair<ValueRange, unsigned>>(call)
+        .Case([](SimCallOp op) {
+          return std::pair<ValueRange, unsigned>(op.getOperands(), 0);
+        })
+        .Case([](SimTaskCallOp op) {
+          return std::pair<ValueRange, unsigned>(op.getArguments(), 0);
+        })
+        .Case<SimClassDirectCallOp, SimClassVirtualCallOp,
+              SimClassVirtualTaskCallOp>([](auto op) {
+          return std::pair<ValueRange, unsigned>(op.getArguments(), 2);
+        });
+  }
+
+  /// Calls `visit` for each subroutine that `operation` can call. Returns false
+  /// if it can call one that has no body here.
+  bool forEachCallee(Operation *operation,
+                     llvm::function_ref<void(SimFuncOp)> visit) {
+    if (isa<SimCallOp, SimTaskCallOp, SimClassDirectCallOp>(operation)) {
+      auto callee = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
+          operation, operation->getAttrOfType<FlatSymbolRefAttr>("callee"));
+      if (!callee || callee.isExternal())
+        return false;
+      visit(callee);
+      return true;
+    }
+    auto visitMethods = [&](auto call) {
+      // A provably null receiver always fails before invoking any method body
+      // (IEEE 1800-2023 8.4).
+      if (call.getReceiver().template getDefiningOp<SimClassNullOp>())
+        return true;
+      // The methods a virtual call may select have its signature.
+      if (!families) {
+        families.emplace();
+        if (auto design = root->getParentOfType<SimDesignOp>())
+          for (auto method :
+               design.getBody().front().getOps<SimClassMethodDeclOp>())
+            if (method.getSignatureId() && method.getImplementationAttr())
+              (*families)[*method.getSignatureId()].push_back(method);
+      }
+      // Unrelated classes may share a signature. An object that a class handle
+      // holds runs a method of that class, a base or an extension. One that an
+      // interface class handle holds may inherit its method from a class that
+      // does not implement the interface.
+      SymbolRefAttr handle = call.getReceiver().getType().getClassName();
+      SimClassDeclOp handleClass = getClass(handle);
+      bool known = true;
+      for (SimClassMethodDeclOp method :
+           families->lookup(call.getSignatureId())) {
+        if (handleClass && !handleClass.getIsInterface() &&
+            !extends(handle, method.getOwnerAttr()) &&
+            !extends(method.getOwnerAttr(), handle))
+          continue;
+        auto callee = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
+            method, method.getImplementationAttr());
+        if (callee && !callee.isExternal())
+          visit(callee);
+        else
+          known = false;
+      }
+      return known;
+    };
+    return llvm::TypeSwitch<Operation *, bool>(operation)
+        .Case<SimClassVirtualCallOp, SimClassVirtualTaskCallOp>(visitMethods)
+        .Default([](Operation *) { return true; });
+  }
+
+  /// Whether `reference` refers to storage of the evaluation at every call.
+  bool isPrivate(Value reference) {
+    Value storage = getReferenceRoot(reference);
+    if (Operation *source = storage.getDefiningOp())
+      return isa<SimRefAllocOp>(source);
+    auto argument = cast<BlockArgument>(storage);
+    auto callee = callees.find(argument.getOwner()->getParentOp());
+    return argument.getOwner()->isEntryBlock() && callee != callees.end() &&
+           callee->second.privateArgs.test(argument.getArgNumber());
+  }
+
+  /// Calls `visit` for each parameter of a callee of `call` that gets a
+  /// reference to storage outside the evaluation.
+  void
+  forEachDesignArgument(Operation *call,
+                        llvm::function_ref<void(SimFuncOp, unsigned)> visit) {
+    forEachCallee(call, [&](SimFuncOp callee) {
+      auto [actuals, first] = getActuals(call);
+      for (auto [index, actual] : llvm::enumerate(actuals))
+        if (isa<RefType, ArgumentRefType>(actual.getType()) &&
+            first + index < callee.getNumArguments() && !isPrivate(actual))
+          visit(callee, first + index);
+    });
+  }
+
+  /// Finds what the evaluation can call, and which parameters refer only to its
+  /// own storage.
+  void findCallees() {
+    callees.try_emplace(root.getOperation(), PostponedCallee(root));
+    SmallVector<Operation *> calls;
+    auto addCalls = [&](SimFuncOp function) {
+      function.getBody().walk([&](Operation *operation) {
+        if (isa<SimFuncOp>(operation))
+          return WalkResult::skip();
+        if (isa<SimCallOp, SimTaskCallOp, SimClassDirectCallOp,
+                SimClassVirtualCallOp, SimClassVirtualTaskCallOp>(operation))
+          calls.push_back(operation);
+        return WalkResult::advance();
+      });
+    };
+    addCalls(root);
+    for (size_t index = 0; index != calls.size(); ++index)
+      forEachCallee(calls[index], [&](SimFuncOp callee) {
+        if (callees
+                .try_emplace(callee.getOperation(),
+                             PostponedCallee(callee, calls[index]))
+                .second)
+          addCalls(callee);
+      });
+    for (bool again = true; again;) {
+      again = false;
+      for (Operation *call : calls)
+        forEachDesignArgument(call, [&](SimFuncOp callee, unsigned index) {
+          llvm::BitVector &privateArgs =
+              callees.find(callee.getOperation())->second.privateArgs;
+          again |= privateArgs.test(index);
+          privateArgs.reset(index);
+        });
+    }
+    for (Operation *call : calls)
+      forEachDesignArgument(call, [&](SimFuncOp callee, unsigned index) {
+        callees.find(callee.getOperation())
+            ->second.designCalls[index]
+            .push_back(call);
+      });
+  }
+
+  /// The operation of the evaluation itself that leads to `operation`.
+  Operation *getSite(Operation *operation) {
+    while (Operation *call =
+               callees
+                   .find(operation->getParentOfType<SimFuncOp>().getOperation())
+                   ->second.call)
+      operation = call;
+    return operation;
+  }
+
+  /// Adds the variables of the design that `reference`, which `user` uses, can
+  /// refer to.
+  void addTargets(Value reference, Operation *user,
+                  SmallVectorImpl<Target> &targets,
+                  llvm::SmallPtrSetImpl<Operation *> &seen) {
+    if (isPrivate(reference))
+      return;
+    if (auto argument = dyn_cast<BlockArgument>(getReferenceRoot(reference));
+        argument && argument.getOwner()->isEntryBlock()) {
+      ArrayRef<Operation *> calls =
+          callees.find(argument.getOwner()->getParentOp())
+              ->second.designCalls[argument.getArgNumber()];
+      for (Operation *call : calls)
+        if (seen.insert(call).second) {
+          auto [actuals, first] = getActuals(call);
+          addTargets(actuals[argument.getArgNumber() - first], call, targets,
+                     seen);
+        }
+      if (!calls.empty())
+        return;
+    }
+    targets.push_back({reference, getSite(user)});
+  }
+
+  SmallVector<Target> getTargets(Value reference, Operation *user) {
+    SmallVector<Target> targets;
+    llvm::SmallPtrSet<Operation *, 8> seen;
+    addTargets(reference, user, targets, seen);
+    return targets;
+  }
+
+  /// The source name of the variable that `reference` refers to, or of the one
+  /// that holds the element or the object's property. Empty if it has none.
+  static std::string getName(Value reference) {
+    auto nameOf = [](auto declaration) -> std::string {
+      std::optional<StringRef> name = declaration.getHierarchicalName();
+      if (!name)
+        name = declaration.getDebugName();
+      return name ? name->str() : std::string();
+    };
+    auto design = reference.getParentRegion()->getParentOfType<SimDesignOp>();
+    std::optional<uint64_t> id = isa<RefType>(reference.getType())
+                                     ? getNamedDescriptor(reference)
+                                     : std::nullopt;
+    if (id && design)
+      for (auto storage : design.getOps<SimStorageDeclOp>())
+        if (storage.getId() == *id)
+          return nameOf(storage);
+    Operation *source = reference.getDefiningOp();
+    if (!source)
+      return {};
     if (auto field = dyn_cast<SimClassFieldRefOp>(source)) {
       auto declaration =
           SymbolTable::lookupNearestSymbolFrom<SimClassFieldDeclOp>(
@@ -546,256 +642,257 @@ static std::string getReferencedName(Value reference,
           return nameOf(declaration);
     for (Value operand : source->getOperands())
       if (isReference(operand.getType()))
-        return getReferencedName(operand, callees);
+        return getName(operand);
     return {};
   }
-  auto argument = cast<BlockArgument>(reference);
-  auto callee = callees.find(argument.getOwner()->getParentOp());
-  if (!argument.getOwner()->isEntryBlock() || callee == callees.end() ||
-      !callee->second.call)
-    return {};
-  Value actual = callee->second.getActual(argument.getArgNumber());
-  return actual && isReference(actual.getType())
-             ? getReferencedName(actual, callees)
-             : std::string();
-}
 
-/// What `operation` does that the Postponed region does not allow.
-static std::string describePostponedEffect(Operation *operation,
-                                           const PostponedCallees &callees) {
-  if (isa<SimEventTriggerOp>(operation))
-    return "triggers an event";
-  if (isa<SimSpawnOp>(operation))
-    return "starts a process";
-  if (isa<SimProcessControlOp>(operation))
-    return "controls a process";
-  if (isTypedSuspensionOp(operation) || isa<SimSuspendDelayOp>(operation))
-    return "waits";
-  Value target;
-  if (auto store = dyn_cast<SimRefStoreOp>(operation))
-    target = store.getReference();
-  else if (auto copy = dyn_cast<SimRefCopyOp>(operation))
-    target = copy.getDestination();
-  else
-    for (Value operand : operation->getOperands())
-      if (isa<RefType, ManagedRefType, ArgumentRefType, ReferencePathType,
-              DriverType>(operand.getType()))
-        target = operand;
-  std::string name = target ? getReferencedName(target, callees) : "";
-  // The generator of an object is a hidden property (18.14).
-  if (isa<SimProcessSetRandomStateOp, SimRandomSetStateOp>(operation) ||
-      StringRef(name).starts_with("__talos_rng"))
-    return "changes the state of a random number generator";
-  if (has<metadata::MakesReferencedElement>(operation))
-    return "may make an element of " +
-           (name.empty() ? "an array" : "'" + name + "'");
-  if (!name.empty())
-    return "changes '" + name + "'";
-  return target && isa<ManagedRefType>(target.getType())
-             ? "changes a property of an object"
-             : "changes a variable or net";
-}
+  static bool isReference(Type type) {
+    return isa<RefType, ManagedRefType, ArgumentRefType, ReferencePathType,
+               DriverType>(type);
+  }
 
-LogicalResult verifyPostponedReadOnly(SimFuncOp root) {
-  SmallVector<SimFuncOp> pending{root};
-  // Track, per reachable function, which entry arguments are guaranteed to
-  // refer only to activation-local storage across all call sites reached from
-  // `root` (IEEE 1800-2023 4.4.2.9).
-  PostponedCallees analyzed;
-  analyzed.try_emplace(
-      root.getOperation(),
-      PostponedCallee{llvm::BitVector(root.getNumArguments(), false)});
-  // The methods a virtual call may select have its signature.
-  std::optional<llvm::DenseMap<uint64_t, SmallVector<SimClassMethodDeclOp>>>
-      families;
-  auto getClass = [&](SymbolRefAttr name) {
-    return SymbolTable::lookupNearestSymbolFrom<SimClassDeclOp>(root, name);
-  };
-  auto extends = [&](SymbolRefAttr derived, SymbolRefAttr base) {
-    llvm::SmallPtrSet<Attribute, 8> seen;
-    while (derived && seen.insert(derived).second) {
-      if (derived == base)
-        return true;
-      SimClassDeclOp declaration = getClass(derived);
-      derived = declaration ? SymbolRefAttr(declaration.getBaseAttr())
-                            : SymbolRefAttr{};
-    }
-    return false;
-  };
-  auto enqueueCallee = [&](SimFuncOp callee, Operation *call,
-                           llvm::BitVector incomingLocal) {
-    auto [it, inserted] = analyzed.try_emplace(
-        callee.getOperation(), PostponedCallee{incomingLocal, call});
-    if (inserted) {
-      pending.push_back(callee);
+  /// Reports at the operation of the evaluation itself. The note tells where
+  /// the change is.
+  void refuse(Operation *operation, Operation *site, const Twine &effect) {
+    changed = true;
+    // An inlined call stands at the call site.
+    Location outer = site->getLoc(), inner = operation->getLoc();
+    while (auto call = dyn_cast<CallSiteLoc>(outer))
+      outer = call.getCaller();
+    while (auto call = dyn_cast<CallSiteLoc>(inner))
+      inner = call.getCallee();
+    // One write in the source can take several operations.
+    auto text = StringAttr::get(operation->getContext(), effect);
+    if (!reported.insert({LocationAttr(outer), LocationAttr(inner), text})
+             .second)
       return;
+    InFlightDiagnostic error = emitError(outer)
+                               << "this " << text.getValue()
+                               << ", which is not allowed in the Postponed "
+                                  "region";
+    if (outer != inner)
+      error.attachNote(inner) << "it happens here";
+  }
+
+  void refuse(Operation *operation, const Twine &effect) {
+    refuse(operation, getSite(operation), effect);
+  }
+
+  /// Reports that `operation` changes what `reference` refers to, once for each
+  /// variable.
+  void refuseWrite(Operation *operation, Value reference, StringRef part = "") {
+    llvm::StringSet<> names;
+    for (Target target : getTargets(reference, operation)) {
+      std::string name = getName(target.reference);
+      if (!names.insert(name).second)
+        continue;
+      // The generator of an object is a hidden property (18.14).
+      if (StringRef(name).starts_with("__talos_rng"))
+        refuse(operation, target.site,
+               "changes the state of a random number generator");
+      else if (!name.empty())
+        refuse(operation, target.site, "changes " + part + "'" + name + "'");
+      else
+        refuse(operation, target.site,
+               isa<ManagedRefType>(target.reference.getType())
+                   ? "changes a property of an object"
+                   : "changes a variable or net");
     }
-    incomingLocal &= it->second.localArgs;
-    if (incomingLocal != it->second.localArgs) {
-      it->second.localArgs = std::move(incomingLocal);
-      pending.push_back(callee);
+  }
+
+  /// A reference to the variable or property that holds `array`, or null if it
+  /// is one of the evaluation. A variable holds its own copy of an array, and
+  /// a caller passes a copy.
+  Value getArrayHolder(Value array) {
+    SmallVector<Value> pending{array};
+    llvm::SmallPtrSet<Value, 8> seen;
+    while (!pending.empty()) {
+      Value value = pending.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      if (auto argument = dyn_cast<BlockArgument>(value)) {
+        if (argument.getOwner()->isEntryBlock())
+          continue;
+        for (Block *block : argument.getOwner()->getPredecessors())
+          if (auto branch = dyn_cast<BranchOpInterface>(block->getTerminator()))
+            for (auto [index, successor] :
+                 llvm::enumerate(block->getSuccessors()))
+              if (successor == argument.getOwner())
+                if (Value incoming = branch.getSuccessorOperands(
+                        index)[argument.getArgNumber()])
+                  pending.push_back(incoming);
+        continue;
+      }
+      Operation *source = value.getDefiningOp();
+      if (isa<SimRefLoadOp, SimArgumentRefLoadOp>(source)) {
+        if (!isPrivate(source->getOperand(0)))
+          return source->getOperand(0);
+      } else if (isa<SimManagedLoadOp, SimManagedElementLoadOp>(source)) {
+        return source->getOperand(0);
+      } else if (isSelection(source)) {
+        pending.push_back(source->getOperand(0));
+      } else if (auto select = dyn_cast<arith::SelectOp>(source)) {
+        pending.push_back(select.getTrueValue());
+        pending.push_back(select.getFalseValue());
+      }
     }
-  };
-  while (!pending.empty()) {
-    SimFuncOp function = pending.pop_back_val();
-    llvm::BitVector localArgs =
-        analyzed.lookup(function.getOperation()).localArgs;
-    // Reports at the call that the evaluation itself makes (4.4.2.9).
-    auto refuse = [&](Operation *operation, const Twine &effect) {
-      Operation *source = operation;
-      while (Operation *call =
-                 analyzed.lookup(source->getParentOfType<SimFuncOp>()).call)
-        source = call;
-      // An inlined call stands at the call site.
-      Location outer = source->getLoc(), inner = operation->getLoc();
-      while (auto site = dyn_cast<CallSiteLoc>(outer))
-        outer = site.getCaller();
-      while (auto site = dyn_cast<CallSiteLoc>(inner))
-        inner = site.getCallee();
-      InFlightDiagnostic error =
-          emitError(outer) << "this " << effect
-                           << ", which is not allowed in the Postponed region";
-      if (outer != inner)
-        error.attachNote(inner) << "it happens here";
-      return WalkResult::interrupt();
-    };
-    WalkResult readOnly = function.getBody().walk([&](Operation *operation) {
-      if (isa<SimFuncOp>(operation))
-        return WalkResult::skip();
-      // A final deferred assertion may call a task (IEEE 1800-2023 16.4).
-      // Its callees must finish without suspending (4.4.2.9). The root
-      // itself may be a monitor waiting for the next change (21.2.3).
-      if ((function != root && isTypedSuspensionOp(operation)) ||
-          isa<SimManagedStoreOp, SimManagedElementStoreOp,
+    return {};
+  }
+
+  /// Whether `source` reads an element or member of its first operand.
+  static bool isSelection(Operation *source) {
+    return isa<SimContainerReadOp, SimAssocReadOp, SimAssocTryReadOp,
+               SimAggregateExtractOp, SimArrayDynExtractOp, SimUnionExtractOp>(
+        source);
+  }
+
+  /// A reference to the variable of the design that the handle `object` comes
+  /// from directly, or null.
+  Value getHandleHolder(Value object) {
+    while (Operation *source = object.getDefiningOp()) {
+      if (isa<SimRefLoadOp, SimArgumentRefLoadOp>(source))
+        return isPrivate(source->getOperand(0)) ? Value{}
+                                                : source->getOperand(0);
+      if (!isSelection(source) &&
+          !isa<SimClassCastOp, SimCovergroupCastOp>(source))
+        break;
+      object = source->getOperand(0);
+    }
+    return {};
+  }
+
+  /// Reports a change of the object behind `object` if a variable of the design
+  /// surely holds it.
+  void checkObject(Operation *operation, Value object, StringRef part = "") {
+    if (Value holder = getHandleHolder(object))
+      refuseWrite(operation, holder, part);
+  }
+
+  /// Reports a change of the process behind `process` if it is surely one.
+  void checkProcess(Operation *operation, Value process, StringRef effect) {
+    if (process.getDefiningOp<SimProcessCurrentOp>())
+      return refuse(operation, effect);
+    checkObject(operation, process, "the process in ");
+  }
+
+  void checkArray(Operation *operation, Value array) {
+    if (Value holder = getArrayHolder(array))
+      refuseWrite(operation, holder);
+  }
+
+  void check(Operation *operation) {
+    // The empty array that a reference to an element needs changes no value,
+    // and the runtime refuses to make a missing entry of an array of the design
+    // (7.8.7). What writes through the reference is an error of its own.
+    if (has<metadata::MakesReferencedElement>(operation))
+      return;
+    // A final deferred assertion may call a task (IEEE 1800-2023 16.4).
+    // Its callees must finish without suspending (4.4.2.9). The root
+    // itself may be a monitor waiting for the next change (21.2.3).
+    if (isa<SimSuspendDelayOp>(operation) ||
+        (operation->getParentOfType<SimFuncOp>() != root &&
+         isTypedSuspensionOp(operation)))
+      return refuse(operation, "waits");
+    if (!forEachCallee(operation, [](SimFuncOp) {}))
+      return refuse(
+          operation,
+          isa<SimClassVirtualCallOp, SimClassVirtualTaskCallOp>(operation)
+              ? "calls a method that may change variables"
+              : "calls a subroutine that may change variables");
+    llvm::TypeSwitch<Operation *>(operation)
+        .Case([&](SimRefStoreOp store) {
+          // A monitor keeps the values of its last line in private storage
+          // (4.4.2.9, 21.2.3).
+          if (operation->getParentOfType<SimFuncOp>() == root &&
+              has<metadata::PersistentMonitor>(root) &&
+              isLocalAllocation(store.getReference()))
+            return;
+          refuseWrite(operation, store.getReference());
+        })
+        .Case([&](SimRefCopyOp copy) {
+          refuseWrite(operation, copy.getDestination());
+        })
+        .Case([&](SimArgumentRefStoreOp store) {
+          refuseWrite(operation, store.getReference());
+        })
+        .Case<SimManagedStoreOp, SimManagedElementStoreOp,
               SimManagedBitsDynStoreOp, SimManagedNBAEnqueueOp,
               SimManagedNBAEnqueueMaskedOp, SimReferencePathNBAEnqueueOp,
-              SimArgumentRefStoreOp, SimContainerNotifyOwnerOp, SimRefStoreOp,
-              SimRefCopyOp, SimContinuousUpdateOp, SimDriverDriveOp,
-              SimDriverDriveInertialOp, SimRefStoreProceduralPathOp,
-              SimProceduralPathRegisterOp, SimDriverDriveInertialStrengthPairOp,
+              SimContainerNotifyOwnerOp, SimContinuousUpdateOp,
+              SimDriverDriveOp, SimDriverDriveInertialOp,
+              SimRefStoreProceduralPathOp, SimProceduralPathRegisterOp,
+              SimDriverDriveInertialStrengthPairOp,
               SimDriverDriveDelayedNetOp, SimDriverDriveChangedOp,
-              SimMosDriveDelayedOp, SimNBAEnqueueOp, SimSpawnOp,
-              SimEventTriggerOp, SimSuspendDelayOp, SimProcessControlOp,
-              SimProcessSetRandomStateOp, SimRandomSetStateOp, SimNetWriteOp,
+              SimMosDriveDelayedOp, SimNBAEnqueueOp, SimNetWriteOp,
               SimOverrideOp, SimDynamicOverrideOp, SimReleaseOverrideOp>(
-              operation)) {
-        // Stores to activation-local storage (including per-evaluation private
-        // copies of static subroutine variables) do not modify design state.
-        if (writesLocalPostponedReference(operation, localArgs))
-          return WalkResult::advance();
-        // A monitor keeps the values of its last line in private storage
-        // (4.4.2.9, 21.2.3).
-        if (auto store = dyn_cast<SimRefStoreOp>(operation);
-            store && function == root &&
-            has<metadata::PersistentMonitor>(root) &&
-            isLocalAllocation(store.getReference()))
-          return WalkResult::advance();
-        return refuse(operation, describePostponedEffect(operation, analyzed));
-      }
-      // Methods change arrays, mailboxes and semaphores in place.
-      Value holder;
-      if (Value object = getChangedObject(operation);
-          object && isDesignObject(object, localArgs, holder)) {
-        std::string name =
-            holder ? getReferencedName(holder, analyzed) : std::string();
-        if (!name.empty())
-          name = "'" + name + "'";
-        else if (isa<MailboxType>(object.getType()))
-          name = "a mailbox";
-        else if (isa<SemaphoreType>(object.getType()))
-          name = "a semaphore";
-        else
-          name = "an object";
-        return refuse(operation, "changes " + name);
-      }
-      // The parameters of `callee` that refer to storage or objects of the
-      // evaluation.
-      auto bindLocal = [&](SimFuncOp callee, ValueRange arguments,
-                           unsigned first) {
-        llvm::BitVector incoming(callee.getNumArguments(), false);
-        for (auto [index, operand] : llvm::enumerate(arguments)) {
-          Value holder;
-          bool local =
-              isa<RefType, ArgumentRefType>(operand.getType())
-                  ? isLocalPostponedReference(operand, localArgs)
-                  : isa<MailboxType, SemaphoreType>(operand.getType()) &&
-                        !isDesignObject(operand, localArgs, holder);
-          if (local && first + index < incoming.size())
-            incoming.set(first + index);
-        }
-        return incoming;
-      };
-      auto checkCall = [&](auto call) {
-        auto callee = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
-            call, call.getCalleeAttr());
-        if (!callee || callee.isExternal())
-          return refuse(call, "calls a subroutine that may change variables");
-        if constexpr (std::is_same_v<decltype(call), SimCallOp>)
-          enqueueCallee(callee, call, bindLocal(callee, call.getOperands(), 0));
-        else
-          // The arguments of a method follow the context and the object.
-          enqueueCallee(
-              callee, call,
-              bindLocal(callee, call.getArguments(),
-                        std::is_same_v<decltype(call), SimClassDirectCallOp>
-                            ? 2
-                            : 0));
-        return WalkResult::advance();
-      };
-      auto checkVirtual = [&](auto call) {
-        // A provably null receiver always fails before invoking any method body
-        // (IEEE 1800-2023 8.4).
-        if (call.getReceiver().template getDefiningOp<SimClassNullOp>())
-          return WalkResult::advance();
-        if (!families) {
-          families.emplace();
-          if (auto design = root->getParentOfType<SimDesignOp>())
-            for (auto method :
-                 design.getBody().front().getOps<SimClassMethodDeclOp>())
-              if (method.getSignatureId() && method.getImplementationAttr())
-                (*families)[*method.getSignatureId()].push_back(method);
-        }
-        // Unrelated classes may share a signature. An object that a class
-        // handle holds runs a method of that class, a base or an extension. One
-        // that an interface class handle holds may inherit its method from a
-        // class that does not implement the interface.
-        SymbolRefAttr handle = call.getReceiver().getType().getClassName();
-        SimClassDeclOp handleClass = getClass(handle);
-        for (SimClassMethodDeclOp method :
-             families->lookup(call.getSignatureId())) {
-          if (handleClass && !handleClass.getIsInterface() &&
-              !extends(handle, method.getOwnerAttr()) &&
-              !extends(method.getOwnerAttr(), handle))
-            continue;
-          auto callee = SymbolTable::lookupNearestSymbolFrom<SimFuncOp>(
-              method, method.getImplementationAttr());
-          if (!callee || callee.isExternal())
-            return refuse(call, "calls a method that may change variables");
-          enqueueCallee(callee, call,
-                        bindLocal(callee, call.getArguments(), 2));
-        }
-        return WalkResult::advance();
-      };
-      if (auto call = dyn_cast<SimCallOp>(operation))
-        return checkCall(call);
-      if (auto call = dyn_cast<SimTaskCallOp>(operation))
-        return checkCall(call);
-      if (auto call = dyn_cast<SimClassDirectCallOp>(operation))
-        return checkCall(call);
-      if (auto call = dyn_cast<SimClassVirtualCallOp>(operation))
-        return checkVirtual(call);
-      if (auto call = dyn_cast<SimClassVirtualTaskCallOp>(operation))
-        return checkVirtual(call);
-      if (auto call = dyn_cast<SimDPICallOp>(operation);
-          call && !call.getIsPure())
-        return refuse(call, "calls '" + call.getCIdentifier() +
-                                "', an import that is not pure");
-      return WalkResult::advance();
-    });
-    if (readOnly.wasInterrupted())
-      return failure();
+            [&](Operation *) { checkScheduled(operation); })
+        .Case(
+            [&](SimEventTriggerOp) { refuse(operation, "triggers an event"); })
+        .Case([&](SimSpawnOp) { refuse(operation, "starts a process"); })
+        .Case([&](SimRandomSetStateOp) {
+          refuse(operation, "changes the state of a random number generator");
+        })
+        // An evaluation starts no process, so each belongs to the design.
+        .Case([&](SimProcessControlOp control) {
+          checkProcess(control, control.getProcess(), "controls a process");
+        })
+        .Case([&](SimProcessSetRandomStateOp set) {
+          checkProcess(set, set.getProcess(),
+                       "changes the state of a random number generator");
+        })
+        // Methods change arrays, mailboxes and semaphores in place.
+        .Case<SimContainerSwapOp, SimContainerDeleteOp, SimContainerWriteOp,
+              SimContainerImportFixedOp, SimQueuePopOp, SimQueuePushBackOp>(
+            [&](auto op) { checkArray(operation, op.getContainer()); })
+        .Case<SimQueueDeleteOp, SimQueueInsertOp>(
+            [&](auto op) { checkArray(operation, op.getQueue()); })
+        .Case<SimAssocWriteOp, SimAssocDeleteOp, SimAssocSetDefaultOp>(
+            [&](auto op) { checkArray(operation, op.getArray()); })
+        .Case<SimMailboxTryPutOp, SimMailboxTryGetOp>(
+            [&](auto op) { checkObject(operation, op.getMailbox()); })
+        .Case<SimSemaphorePutOp, SimSemaphoreTryGetOp>(
+            [&](auto op) { checkObject(operation, op.getSemaphore()); })
+        .Case([&](SimWeakClearOp op) { checkObject(operation, op.getWeak()); })
+        .Case<SimCovergroupSetNameOp, SimCovergroupSetIntegerOptionOp,
+              SimCovergroupSetStringOptionOp>([&](auto op) {
+          checkObject(operation, op.getHandle(), "an option of ");
+        })
+        .Case([&](SimDPICallOp call) {
+          if (!call.getIsPure())
+            refuse(operation, "calls '" + call.getCIdentifier() +
+                                  "', an import that is not pure");
+        })
+        .Default([](Operation *) {});
   }
-  return success();
+
+  /// Reports a write that no local variable can have.
+  void checkScheduled(Operation *operation) {
+    for (Value operand : llvm::reverse(operation->getOperands()))
+      if (isReference(operand.getType()) && !isPrivate(operand))
+        return refuseWrite(operation, operand);
+    refuse(operation, "changes a variable or net");
+  }
+
+  SimFuncOp root;
+  llvm::MapVector<Operation *, PostponedCallee> callees;
+  std::optional<llvm::DenseMap<uint64_t, SmallVector<SimClassMethodDeclOp>>>
+      families;
+  /// The places and the text of each error.
+  llvm::DenseSet<std::tuple<Attribute, Attribute, Attribute>> reported;
+  bool changed = false;
+};
+
+} // namespace
+
+LogicalResult verifyPostponedChanges(SimDesignOp design) {
+  if (has<metadata::PostponedChecked>(design))
+    return success();
+  bool changed = false;
+  for (auto function : design.getOps<SimFuncOp>())
+    if (function.getHomeRegion() == EventRegion::Postponed ||
+        has<metadata::CovergroupStrobeSampleEvaluator>(function))
+      changed |= failed(PostponedChanges(function).report());
+  return failure(changed);
 }
 
 InlineLegality getInlineCalleeLegality(SimFuncOp callee, bool calleeIsRecursive,
@@ -1323,7 +1420,8 @@ static const llvm::StringMap<discardable::PayloadCheck> &declarations() {
       metadata::ClockingIndex, metadata::Observer, metadata::ObserverCaptures,
       metadata::ObserverCoercedType, metadata::ObserverDependencies,
       metadata::ObserverReadsOnly, metadata::ObserverResult,
-      metadata::Placeholder, metadata::PreparedInitializer,
+      metadata::Placeholder, metadata::PostponedChecked,
+      metadata::PreparedInitializer,
       metadata::ResumableControlTarget, metadata::ExternalControlTarget,
       metadata::OutermostScopeDisable, metadata::ReturnVariablePath,
       metadata::ReportsManagedReads, metadata::ReportsCalleeReads,
@@ -1409,6 +1507,8 @@ static LogicalResult verifyDeclaredAttribute(Operation *operation,
     return error() << "belongs on a storage declaration";
   if (name == StaticArguments::getNameStr() && !isa<SimFuncOp>(operation))
     return error() << "belongs on a function";
+  if (name == PostponedChecked::getNameStr() && !isa<SimDesignOp>(operation))
+    return error() << "belongs on a simulation design";
   if (name == DisplayPaths::getNameStr()) {
     if (!isa<SimDesignOp>(operation))
       return error() << "belongs on a simulation design";

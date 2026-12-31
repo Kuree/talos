@@ -1195,6 +1195,9 @@ public:
     }
     if (failed(verifyFunctionalCoverageSchemaBeforeBackend(module)))
       return signalPassFailure();
+    // Simulation IR can enter the compiler here (IEEE 1800-2023 4.4.2.9).
+    if (failed(sim::verifyPostponedChanges(designs.front())))
+      return signalPassFailure();
     SimulationBytecodeOptions options;
     options.vpi = vpi;
     options.requireBytecode = requireBytecode;

@@ -3443,6 +3443,67 @@ TEST_F(ManagedValueTest, PostponedStoreReachesAnElementOfALocalArray) {
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
 }
 
+TEST(PostponedChangeTest, PathStoreLeavesAStaticArray) {
+  // The array belongs to a variable of the design, so $strobe can't change an
+  // element of it (IEEE 1800-2023 4.4.2.9).
+  talos_rt_execution_descriptor_v1 execution{};
+  execution.version = TALOS_RT_VERSION;
+  execution.state_bit_count = 64;
+  talos_rt_context *context = nullptr;
+  ASSERT_EQ(talos_rt_v1_context_create_for_design(&execution, &context),
+            TALOS_RT_OK);
+  {
+    ManagedExecutionScope scope(context);
+    talos_rt_gc_lane_v1 *lane = scope.getLane();
+    ASSERT_NE(lane, nullptr);
+    const talos_rt_element_type_v1 byte{
+        TALOS_RT_VERSION, TALOS_RT_ELEMENT_BITS, 4, 0, 0, 1, 1, 8, nullptr,
+        nullptr};
+    talos_rt_object_v1 *array = nullptr, *element = nullptr;
+    ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &byte, 1, &array),
+              TALOS_RT_OK);
+    talos_rt_gc_root_v1 arrayRoot{}, elementRoot{};
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &arrayRoot, &array), TALOS_RT_OK);
+    uint8_t value[8]{}, unknown[8]{};
+    const talos_rt_managed_word_v1 held =
+        talos_rt_managed_word_from_object(array);
+    std::memcpy(value, &held, sizeof(held));
+    ASSERT_EQ(talos_rt_v1_native_state_register_static(context, 1, 0, 64),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_native_state_sync(context, value, unknown, 64),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                  lane, array, 0, nullptr,
+                  talos_rt_v1_native_state_static_handle(1), 0, value, unknown,
+                  64, &element),
+              TALOS_RT_OK);
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &elementRoot, &element),
+              TALOS_RT_OK);
+    const uint32_t region = context->activeExecRegion;
+    context->activeExecRegion = TALOS_RT_REGION_POSTPONED;
+    uint8_t bits = 37;
+    EXPECT_EQ(talos_rt_v1_argument_ref_store(
+                  context, nullptr, nullptr, 0, element, 0, 2, 8, 1, 0,
+                  TALOS_RT_ARGUMENT_VALUE_BITS, &bits, nullptr),
+              TALOS_RT_INVALID_LIFECYCLE);
+    talos_rt_buffer_v1 message{};
+    ASSERT_EQ(talos_rt_v1_last_error(context, &message), TALOS_RT_OK);
+    EXPECT_EQ(
+        std::string(reinterpret_cast<const char *>(message.data), message.size),
+        "this changes an array of the design, which is not allowed in "
+        "the Postponed region");
+    talos_rt_v1_buffer_release(&message);
+    context->schedulerStatus = TALOS_RT_OK;
+    context->activeExecRegion = region;
+    ASSERT_EQ(talos_rt_v1_container_read(array, 0, &bits, nullptr),
+              TALOS_RT_OK);
+    EXPECT_EQ(bits, 0u);
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &elementRoot), TALOS_RT_OK);
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &arrayRoot), TALOS_RT_OK);
+  }
+  talos_rt_v1_context_destroy(context);
+}
+
 TEST_F(ManagedValueTest, AggregateWindowsPreservePlanesAndDetachedAliases) {
   const talos_rt_element_type_v1 recordElement{TALOS_RT_VERSION,
                                                TALOS_RT_ELEMENT_AGGREGATE,

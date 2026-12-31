@@ -871,19 +871,14 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
       (valueKind != TALOS_RT_ARGUMENT_VALUE_BITS && fourState) ||
       (!managed && (!stateValue || (fourState && !stateUnknown))))
     return TALOS_RT_INVALID_ARGUMENT;
-  uint32_t autoID = 0;
-  int64_t autoOffset = 0;
   // Nothing changes a variable of the design in the Postponed region
-  // (IEEE 1800-2023 4.4.2.9). A path to an element can lead to an array of the
-  // activation that runs, which only the compiler can tell: it refuses others.
-  if (managed == 1 ||
-      (managed == 0 && !decodeNativeAutomatic(payload, autoID, autoOffset))) {
-    ContextMutexLock lock(context);
-    if (context->activeExecRegion == TALOS_RT_REGION_POSTPONED) {
-      context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
-      return TALOS_RT_INVALID_LIFECYCLE;
-    }
-  }
+  // (IEEE 1800-2023 4.4.2.9). The compiler refuses each write; what is left is
+  // the entry that a reference to an element of an array makes (7.8.7).
+  if (talos_rt_runs_postponed(context) &&
+      talos_rt_refers_to_design(owner, payload, managed))
+    return talos_rt_refuse_postponed(
+        context, managed == 2 ? "changes an array of the design"
+                              : "changes a variable or net");
   if (managed == 2) {
     talos_rt_status shape = talos_rt_reference_path_shape(
         owner, planeSize, bitWidth, fourState,

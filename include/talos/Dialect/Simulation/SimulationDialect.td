@@ -623,6 +623,9 @@ def TalosSimulationDialect : Dialect {
     // container of a variable that has none yet, or the missing entry of an
     // associative array (7.8.7).
     "::mlir::UnitAttr":$makes_referenced_element,
+    // On a design in which nothing that the compiler can tell changes a
+    // variable, net or object in the Postponed region (4.4.2.9).
+    "::mlir::UnitAttr":$postponed_checked,
     "::mlir::IntegerAttr":$nba_event_code_unit_id,
     "::mlir::UnitAttr":$nba_event_action,
     // A process that samples a clocking input at the edge that its skew names.

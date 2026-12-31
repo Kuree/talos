@@ -2662,6 +2662,25 @@ static bool readsTwoStateBits(Type type) {
   return false;
 }
 
+/// Whether the member `indices` of a value of `type` shares its storage with
+/// four-state members of an untagged unpacked union. The innermost union
+/// decides; nothing for a member that is in no such union, tagged or not.
+static std::optional<bool> sharesFourStateUnion(Type type,
+                                                ArrayRef<int64_t> indices) {
+  std::optional<bool> shared;
+  for (int64_t index : indices) {
+    auto choice = dyn_cast<UnpackedUnionType>(type);
+    type = getAggregateElementType(type, index);
+    if (!type)
+      return false;
+    if (choice && (choice.getIsTagged() || containsFourStateLeaf(choice)))
+      shared = !choice.getIsTagged();
+    if (holdsUnionTag(type))
+      shared = false;
+  }
+  return shared;
+}
+
 /// Whether `reference` selects storage of an untagged unpacked union that also
 /// has four-state members. The bits of a member that holds a tagged unpacked
 /// union do not count: such a value has no four-state view, so all accesses
@@ -2671,18 +2690,10 @@ static bool selectsFourStateUnionStorage(Value reference) {
     return false;
   while (auto view = reference.getDefiningOp<ViewLikeOpInterface>()) {
     if (auto member = dyn_cast<SimRefSubelementOp>(view.getOperation())) {
-      Type type = member.getInput().getType().getElementType();
-      // The innermost union decides, and the views run from it outward.
-      std::optional<bool> shared;
-      for (int64_t index : member.getIndices()) {
-        auto choice = dyn_cast<UnpackedUnionType>(type);
-        type = getAggregateElementType(type, index);
-        if (choice && (choice.getIsTagged() || containsFourStateLeaf(choice)))
-          shared = !choice.getIsTagged();
-        if (holdsUnionTag(type))
-          shared = false;
-      }
-      if (shared)
+      // The views run from the innermost union outward.
+      if (std::optional<bool> shared =
+              sharesFourStateUnion(member.getInput().getType().getElementType(),
+                                   member.getIndices()))
         return *shared;
     } else if (!isa<SimRefArrayElementOp, SimRefExtractOp, SimRefDynExtractOp>(
                    view.getOperation())) {
@@ -2694,7 +2705,8 @@ static bool selectsFourStateUnionStorage(Value reference) {
             cast<RefType>(reference.getType()).getElementType()))
       return false;
   }
-  return false;
+  auto argument = dyn_cast<BlockArgument>(reference);
+  return argument && namesFourStateUnionPart(argument);
 }
 
 /// The view of two-state storage of `type` that also reaches its X and Z bits:
@@ -5270,6 +5282,19 @@ struct ReinterpretPackedUnionMember final
 };
 
 } // namespace
+
+bool namesFourStateUnionPart(BlockArgument reference) {
+  auto function = dyn_cast<SimFuncOp>(reference.getOwner()->getParentOp());
+  if (!function || !reference.getOwner()->isEntryBlock())
+    return false;
+  auto root = function.getArgAttrOfType<TypeAttr>(
+      reference.getArgNumber(), metadata::DescriptorRootType::getNameStr());
+  auto indices = function.getArgAttrOfType<DenseI64ArrayAttr>(
+      reference.getArgNumber(), metadata::DescriptorIndices::getNameStr());
+  return root && indices &&
+         sharesFourStateUnion(root.getValue(), indices.asArrayRef())
+             .value_or(false);
+}
 
 void SimPackedFlattenOp::getCanonicalizationPatterns(RewritePatternSet &results,
                                                      MLIRContext *context) {

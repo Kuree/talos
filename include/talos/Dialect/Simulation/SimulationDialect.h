@@ -703,6 +703,7 @@ using IsTask = TalosSimulationDialect::IsTaskAttrHelper;
 using Lowered = TalosSimulationDialect::LoweredAttrHelper;
 using MakesReferencedElement =
     TalosSimulationDialect::MakesReferencedElementAttrHelper;
+using PostponedChecked = TalosSimulationDialect::PostponedCheckedAttrHelper;
 using NbaEventCodeUnitId = TalosSimulationDialect::NbaEventCodeUnitIdAttrHelper;
 using NbaEventAction = TalosSimulationDialect::NbaEventActionAttrHelper;
 using ClockingEdgeSampler =

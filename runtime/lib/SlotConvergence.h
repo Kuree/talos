@@ -69,6 +69,11 @@ inline talos_rt_status noteProcessRunUnlocked(talos_rt_context *context,
              : TALOS_RT_OK;
 }
 
+// The kind, position and scope of the running process, or nothing if it is not
+// known.
+std::string
+talos_rt_describe_running_process_unlocked(const talos_rt_context *context);
+
 // Print what kept the slot from ending, after TALOS_RT_NOT_CONVERGED.
 void talos_rt_report_not_converged_unlocked(talos_rt_context *context);
 

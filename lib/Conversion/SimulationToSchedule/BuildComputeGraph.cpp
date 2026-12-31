@@ -374,6 +374,9 @@ void TalosSimBuildComputeGraphPass::runOnOperation() {
     return signalPassFailure();
   }
   options.vpi = *vpiMode;
+  // Simulation IR can enter the compiler here (IEEE 1800-2023 4.4.2.9).
+  if (failed(sim::verifyPostponedChanges(design)))
+    return signalPassFailure();
   // Earlier passes may have removed a root's last stores (write-only state,
   // IEEE 1800-2023 4.3) and left processes that only read and wait. They are
   // no actors and no observers; erase them before describing the design, and

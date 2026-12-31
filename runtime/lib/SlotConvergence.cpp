@@ -343,6 +343,25 @@ extern "C" talos_rt_status talos_rt_v1_context_set_process_sources(
   return TALOS_RT_OK;
 }
 
+std::string
+talos_rt_describe_running_process_unlocked(const talos_rt_context *context) {
+  uint64_t id = 0;
+  if (const talos_rt_process_instance_v1 *process =
+          context->activeNativeProcess) {
+    id = process->descriptor->handle.id;
+  } else if (const ScheduledDesignTask *task = context->activeDesignTask) {
+    id = talos::designbytecode::functionAt(context->designBytecodeImage,
+                                           task->callers.empty()
+                                               ? task->function
+                                               : task->callers.front().function)
+             .id;
+  }
+  const uint64_t *end = context->processSourceIDs + context->processSourceCount;
+  if (!id || std::find(context->processSourceIDs, end, id) == end)
+    return {};
+  return ProcessNames(context)(id);
+}
+
 void talos_rt_report_not_converged_unlocked(talos_rt_context *context) {
   ProcessNames describe(context);
   // Far fewer runs than the limit are no part of the loop: such a process only

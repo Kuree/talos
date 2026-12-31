@@ -593,6 +593,11 @@ talos_rt_v1_process_random_set(talos_rt_context *context,
     return TALOS_RT_INVALID_ARGUMENT;
   if (logicalProcess == 0)
     return TALOS_RT_NULL_HANDLE;
+  // An evaluation in the Postponed region makes no process, so this one was
+  // there before (IEEE 1800-2023 4.4.2.9).
+  if (talos_rt_runs_postponed(context))
+    return talos_rt_refuse_postponed(
+        context, "changes the state of a random number generator");
   TALOS_RT_TRY {
     std::lock_guard<TalosContextMutex> lock(context->mutex);
     talos_rt_random_state_v1 *target =

@@ -1,6 +1,5 @@
 //===- PrivateArgumentCopies.cpp - Calls that must not write --------------===//
 
-#include "../SimulationVerifiers.h"
 #include "talos/Analysis/ClassDispatchAnalysis.h"
 #include "talos/Analysis/ReferenceWriteAnalysis.h"
 #include "talos/Dialect/DPI/DPIDialect.h"
@@ -735,12 +734,10 @@ class TalosSimPrivateArgumentCopiesPass final
   /// has all its writes and already has its private copies: optimizations
   /// remove a write to what nothing reads.
   LogicalResult refuseWrites() {
-    bool refused = false;
-    for (auto function : getOperation().getOps<sim::SimFuncOp>())
-      if (function.getHomeRegion() == sim::EventRegion::Postponed ||
-          sim::has<sim::metadata::CovergroupStrobeSampleEvaluator>(function))
-        refused |= failed(sim::verifyPostponedReadOnly(function));
-    return failure(refused);
+    if (failed(sim::verifyPostponedChanges(getOperation())))
+      return failure();
+    sim::mark<sim::metadata::PostponedChecked>(getOperation());
+    return success();
   }
 
   /// The functions that must not write: what runs in the Postponed region,

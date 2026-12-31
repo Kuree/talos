@@ -2180,7 +2180,8 @@ FailureOr<Value> UnitLowering::createAggregateElementPath(Value reference,
 }
 
 // The storage of the outermost untagged union with 4-state members that holds
-// the 2-state storage `reference` names, or null.
+// the 2-state storage `reference` names, or the argument that names a part of
+// such a union, or null.
 static Value findFourStateUnionStorage(Value reference) {
   auto type = dyn_cast<sim::RefType>(reference.getType());
   if (!type || !hasTwoStateBits(type.getElementType()))
@@ -2202,6 +2203,9 @@ static Value findFourStateUnionStorage(Value reference) {
       }
     }
   }
+  if (auto argument = dyn_cast<BlockArgument>(reference);
+      argument && sim::namesFourStateUnionPart(argument))
+    return reference;
   return storage;
 }
 

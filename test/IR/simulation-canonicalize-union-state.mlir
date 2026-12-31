@@ -68,3 +68,30 @@ func.func @two_state(%r: !simulation.ref<!known>, %k: !simulation.ref<!record>, 
   simulation.ref.store %v to %count : i32, !simulation.ref<i32>
   return %old : i32
 }
+
+// An argument that names a member through a modport port says so (25.5.4). One
+// that names a member of a union without four-state members keeps its accesses.
+module {
+  simulation.design @port {
+    simulation.scope.decl 0
+    simulation.storage.decl 0 in 0 : !mixed design hierarchy "top.u"
+    simulation.storage.decl 1 in 0 : !known design hierarchy "top.k"
+    simulation.code_unit.decl 1 in 0 initial hierarchy "top.write"
+    // CHECK-LABEL: simulation.func @write
+    // CHECK-SAME: %[[P:[a-z0-9]+]]: !simulation.ref<i32>
+    // CHECK-SAME: %[[K:[a-z0-9]+]]: !simulation.ref<i32>
+    simulation.func @write(
+        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
+        %p: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64, simulation.descriptor_root_type = !mixed, simulation.descriptor_low = 0 : i64, simulation.descriptor_indices = array<i64: 1, 0>, simulation.descriptor_aggregate_type = i32},
+        %k: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64, simulation.descriptor_root_type = !known, simulation.descriptor_low = 0 : i64, simulation.descriptor_indices = array<i64: 1, 0>, simulation.descriptor_aggregate_type = i32})
+        <{code_unit_id = 1 : i64, entry_kind = 1 : i32}> {
+      // CHECK: %[[VIEW:.*]] = simulation.ref.extract %[[P]] from 0 : !simulation.ref<i32> -> !simulation.ref<!simulation.logic<32>>
+      // CHECK: simulation.ref.store %{{.*}} to %[[VIEW]]
+      // CHECK: simulation.ref.store %{{.*}} to %[[K]] : i32
+      %one = arith.constant 1 : i32
+      simulation.ref.store %one to %p : i32, !simulation.ref<i32>
+      simulation.ref.store %one to %k : i32, !simulation.ref<i32>
+      simulation.return
+    }
+  }
+}

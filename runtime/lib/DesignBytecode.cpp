@@ -4454,7 +4454,8 @@ executeFunction(const Image &image, Frame &frame, talos_rt_context *context,
         if (target.kind == TALOS_RT_DBREG_HANDLE)
           std::memcpy(&targetKind, frame.data + target.offset, 4);
         if (!(targetKind & (kLocalHandleKind | kAutomaticHandleKind)))
-          return TALOS_RT_INVALID_LIFECYCLE;
+          return talos_rt_refuse_postponed(context,
+                                           "changes a variable or net");
       }
       bool gateSite =
           !isLoad && !isOverride &&
@@ -7307,6 +7308,10 @@ extern "C" talos_rt_status talos_rt_v1_process_control(
   if (logicalProcess == 0)
     return TALOS_RT_NULL_HANDLE;
   *outDisposition = TALOS_RT_PROCESS_CONTROL_CONTINUE;
+  // An evaluation in the Postponed region makes no process, so this one was
+  // there before (IEEE 1800-2023 4.4.2.9).
+  if (talos_rt_runs_postponed(context))
+    return talos_rt_refuse_postponed(context, "controls a process");
   ContextTransaction transaction(context);
   TALOS_RT_TRY {
     uint64_t activeProcess = 0;

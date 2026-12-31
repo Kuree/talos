@@ -179,6 +179,17 @@ std::optional<uint64_t> getCapturedDescriptor(SimFuncOp function,
 /// none if this is not known.
 std::optional<uint64_t> getNamedDescriptor(::mlir::Value reference);
 
+/// Whether the function argument `reference` names a part of an untagged union
+/// with 4-state members, as a modport port can (IEEE 1800-2023 7.3, 25.5.4).
+/// The storage of its 2-state bits can hold X and Z bits.
+bool namesFourStateUnionPart(::mlir::BlockArgument reference);
+
+/// Reports what the functions of `design` that run in the Postponed region, or
+/// the subroutines that they call, change in the design (IEEE 1800-2023
+/// 4.4.2.9). Does nothing where talos-sim-private-argument-copies did it
+/// before: optimizations can remove a write or hide that it is private.
+::mlir::LogicalResult verifyPostponedChanges(SimDesignOp design);
+
 /// Reserved priority wakeups: detached internal assertion or power observers.
 bool isPrioritySignalResumeActor(SimFuncOp function);
 
