@@ -21,6 +21,7 @@
 #include "talos/Analysis/RedundantWakeupAnalysis.h"
 #include "talos/Analysis/StorageAccessInventory.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
+#include "talos/Analysis/WaitCoverage.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
@@ -102,7 +103,6 @@ struct TalosSimRefineContinuousSensitivityPass
       sim::SimDriverDriveOp drive;
       SmallVector<sim::SimRefStoreOp> stores;
       SmallVector<sim::SimRefLoadOp> loads;
-      SmallVector<Operation *> waits;
       bool safe = true;
       function.walk([&](Operation *op) {
         if (op == function)
@@ -114,16 +114,16 @@ struct TalosSimRefineContinuousSensitivityPass
           drive = update;
         } else if (auto load = dyn_cast<sim::SimRefLoadOp>(op))
           loads.push_back(load);
-        else if (isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(op))
-          waits.push_back(op);
-        else if (!isMemoryEffectFree(op) && !isa<cf::BranchOp>(op))
+        else if (!isMemoryEffectFree(op) && !sim::isSuspensionOp(op) &&
+                 !isa<cf::BranchOp>(op))
           safe = false;
       });
       // One unconditional RHS evaluation per activation. General procedural
       // bodies need a separate idempotence and source-sensitivity proof.
-      if (!safe || waits.size() != 1)
+      auto changeWait = analysis::getChangeWait(function);
+      if (!safe || !changeWait)
         continue;
-      Operation *wait = waits.front();
+      Operation *wait = changeWait->op;
       if (drive) {
         // Folding a quiet event can leave a constant contribution with
         // no inputs. Drive it once at startup (10.3.2, 15.5.3).
@@ -132,7 +132,7 @@ struct TalosSimRefineContinuousSensitivityPass
             !arg.hasOneUse() || !stores.empty() || !loads.empty() ||
             drive->getBlock() != wait->getBlock() ||
             wait->getSuccessor(0) != drive->getBlock() ||
-            wait->getSuccessor(0)->getNumArguments() != 0 ||
+            analysis::carriesState(*changeWait) ||
             !matchPattern(drive.getValue(), m_Constant()))
           continue;
         auto handle = instance.getOperand(arg.getArgNumber())
@@ -151,7 +151,7 @@ struct TalosSimRefineContinuousSensitivityPass
       auto store = stores.front();
       if (store->getBlock() != wait->getBlock() ||
           wait->getSuccessor(0) != store->getBlock() ||
-          wait->getSuccessor(0)->getNumArguments() != 0)
+          analysis::carriesState(*changeWait))
         continue;
       auto output = derived.find(store.getReference());
       if (output == derived.end() || !output->second.descriptor ||
@@ -174,35 +174,27 @@ struct TalosSimRefineContinuousSensitivityPass
         continue;
       analysis::Ranges reads;
       for (auto load : loads) {
-        auto found = derived.find(load.getReference());
-        if (found == derived.end() || !found->second.descriptor ||
-            !found->second.width || overlaps(output->second, found->second)) {
+        // Sparse handle provenance retains the static parent of a dynamic
+        // selection. Never watch just its currently selected element.
+        auto range = analysis::getHandleRange(derived, load.getReference());
+        if (!range || overlaps(output->second,
+                               derived.find(load.getReference())->second)) {
           safe = false;
           break;
         }
-        // Sparse handle provenance retains the static parent of a dynamic
-        // selection. Never watch just its currently selected element.
-        auto root = analysis::ActivationMemoryAnalysis::getRoot(
-            found->second.resource, *found->second.descriptor);
-        safe &= root.has_value();
-        if (root)
-          reads.push_back({*root, found->second.low, found->second.width});
+        reads.push_back(*range);
       }
-      SmallVector<Value> watched;
-      if (auto change = dyn_cast<sim::SimSuspendChangeOp>(wait))
-        watched.push_back(change.getWatched());
-      else {
-        auto any = cast<sim::SimSuspendAnyOp>(wait);
-        llvm::append_range(watched, any.getWatched());
-        safe &= llvm::all_of(any.getEdges(), [](int32_t edge) {
-          return edge == static_cast<int32_t>(sim::EdgeKind::Change);
-        });
-      }
-      safe &= llvm::all_of(watched, [](Value value) {
+      safe &= llvm::all_of(changeWait->watched, [](Value value) {
         return isa<sim::RefType>(value.getType());
       });
       analysis::normalize(reads);
-      if (!safe || !narrowWait(derived, wait, watched, reads))
+      if (!safe)
+        continue;
+      // Lowering may have left out bits that a load has but nothing uses.
+      auto used = analysis::getDemandedReads(function, derived);
+      if (!used ||
+          !analysis::coversReads(derived, changeWait->watched, *used) ||
+          !narrowWait(inventory, derived, *changeWait, reads))
         continue;
       ++refined;
     }
@@ -213,22 +205,18 @@ struct TalosSimRefineContinuousSensitivityPass
   /// unpacked aggregate. None if they are not known.
   static analysis::Ranges getWatchedBits(const analysis::HandleFacts &facts,
                                          Value watched) {
-    auto fact = facts.find(watched);
-    if (fact == facts.end() || !fact->second.descriptor || fact->second.dynamic)
-      return {};
-    auto root = analysis::ActivationMemoryAnalysis::getRoot(
-        fact->second.resource, *fact->second.descriptor);
-    if (!root)
+    auto range = analysis::getHandleRange(facts, watched);
+    if (!range || facts.find(watched)->second.dynamic)
       return {};
     Type type = getElementType(watched);
     if (!sim::getPackedWidth(type))
       if (auto runs = analysis::getLogicalStorageRuns(type, maxRuns)) {
         analysis::Ranges bits;
         for (auto [low, width] : *runs)
-          bits.push_back({*root, fact->second.low + low, width});
+          bits.push_back({range->root, range->low + low, width});
         return bits;
       }
-    return {{*root, fact->second.low, fact->second.width}};
+    return {*range};
   }
 
   static Type getElementType(Value handle) {
@@ -244,8 +232,7 @@ struct TalosSimRefineContinuousSensitivityPass
                             const analysis::StorageAccessInventory &inventory) {
     struct Candidate {
       sim::SimFuncOp function;
-      Operation *wait;
-      SmallVector<Value> watched;
+      analysis::ChangeWait wait;
     };
     SmallVector<sim::SimFuncOp> processes;
     for (auto function : design.getBody().front().getOps<sim::SimFuncOp>())
@@ -259,37 +246,23 @@ struct TalosSimRefineContinuousSensitivityPass
     analysis::parallelForChunked(
         &getContext(), processes.size(), [&](size_t index) {
           sim::SimFuncOp function = processes[index];
-          Candidate candidate{function, nullptr, {}};
-          bool single = true;
-          function.walk([&](Operation *op) {
-            if (sim::isSuspensionOp(op)) {
-              single &= !candidate.wait;
-              candidate.wait = op;
-            }
-          });
-          if (auto change =
-                  dyn_cast_or_null<sim::SimSuspendChangeOp>(candidate.wait))
-            candidate.watched.push_back(change.getWatched());
-          else if (auto any =
-                       dyn_cast_or_null<sim::SimSuspendAnyOp>(candidate.wait))
-            llvm::append_range(candidate.watched, any.getWatched());
-          if (!single || candidate.watched.empty() ||
-              !llvm::all_of(candidate.watched, [](Value watched) {
+          auto wait = analysis::getChangeWait(function);
+          if (!wait || !llvm::all_of(wait->watched, [](Value watched) {
                 return isa<sim::RefType, sim::NetType>(watched.getType());
               }))
             return;
           // refineSingleAssignments has a simpler proof for one assignment.
           if (function.getEntryKind() == sim::EntryKind::Continuous &&
-              candidate.wait->getSuccessor(0) == candidate.wait->getBlock())
+              wait->op->getSuccessor(0) == wait->op->getBlock())
             return;
           const analysis::HandleFacts &facts = inventory.getFacts(function);
           auto reads = analysis::getDemandedReads(function, facts);
-          if (!reads || llvm::any_of(candidate.watched, [&](Value watched) {
+          if (!reads || llvm::any_of(wait->watched, [&](Value watched) {
                 return !analysis::subtract(getWatchedBits(facts, watched),
                                            *reads)
                             .empty();
               }))
-            found[index] = std::move(candidate);
+            found[index] = Candidate{function, std::move(*wait)};
         });
     SmallVector<Candidate> candidates;
     SmallVector<sim::SimFuncOp> functions;
@@ -307,66 +280,115 @@ struct TalosSimRefineContinuousSensitivityPass
     for (Candidate &candidate : candidates)
       if (const analysis::Ranges *inputs =
               wakeups.getInputs(candidate.function))
-        narrowed += narrowWait(inventory.getFacts(candidate.function),
-                               candidate.wait, candidate.watched, *inputs);
+        narrowed +=
+            narrowWait(inventory, inventory.getFacts(candidate.function),
+                       candidate.wait, *inputs);
     return narrowed;
   }
 
-  /// Lets the wait watch only the smallest view of each object that has all of
+  /// The views of `watched`, a handle with the given bits, that have all of the
+  /// needed bits. None if the whole object is best.
+  static SmallVector<sim::StorageView>
+  planViews(const analysis::StorageAccessInventory &inventory,
+            const analysis::HandleFacts &facts, Value watched,
+            const analysis::Ranges &bits, const analysis::Ranges &needed) {
+    if (analysis::subtract(bits, needed).empty())
+      return {};
+    const HandleFact &fact = facts.find(watched)->second;
+    Type type = getElementType(watched);
+    auto getView = [&](uint64_t low, uint64_t end) {
+      return sim::getCoveringView(type, low - fact.low, end - low);
+    };
+    // A view for each needed part would cost a subscription and a wakeup for
+    // each part when the whole object changes, while a change between two parts
+    // costs one run that nothing can see. So there is one view, except where
+    // the design writes the parts, and what is between them, separately.
+    SmallVector<sim::StorageView> views;
+    uint64_t low = needed.front().low, end = low;
+    for (const analysis::Range &part : needed) {
+      if (part.low > end &&
+          fact.resource == schedule::ComputeResourceKind::Storage &&
+          inventory.isWrittenApart(*fact.descriptor, end, part.low - end)) {
+        auto view = getView(low, end);
+        // The view of parts of several members can have the gap too.
+        if (view && view->width == end - low) {
+          views.push_back(std::move(*view));
+          low = part.low;
+        }
+      }
+      end = part.low + part.width;
+    }
+    auto last = getView(low, end);
+    if (last && (views.empty() || last->width == end - low)) {
+      views.push_back(std::move(*last));
+    } else if (!views.empty()) {
+      auto all = getView(needed.front().low, end);
+      views.clear();
+      if (all)
+        views.push_back(std::move(*all));
+    }
+    if (views.size() == 1 && views.front().path.empty() &&
+        views.front().width == sim::getProvenanceSpan(type))
+      views.clear();
+    return views;
+  }
+
+  /// Lets the wait watch only the parts of each object that have all of
   /// `inputs`. Returns whether the wait changed.
-  static bool narrowWait(const analysis::HandleFacts &facts, Operation *wait,
-                         ArrayRef<Value> watched,
+  static bool narrowWait(const analysis::StorageAccessInventory &inventory,
+                         const analysis::HandleFacts &facts,
+                         const analysis::ChangeWait &wait,
                          const analysis::Ranges &inputs) {
     struct Part {
       Value watched;
-      std::optional<sim::StorageView> view;
+      SmallVector<sim::StorageView> views;
     };
     SmallVector<Part> parts;
     bool changed = false;
-    for (Value value : watched) {
+    for (Value value : wait.watched) {
       analysis::Ranges bits = getWatchedBits(facts, value);
       analysis::Ranges needed = analysis::intersect(bits, inputs);
       if (needed.empty() && !bits.empty()) {
         changed = true;
         continue;
       }
-      Part part{value, {}};
-      if (!analysis::subtract(bits, needed).empty()) {
-        // A view for each needed part would cost a subscription and a wakeup
-        // for each part when the whole object changes, while a change between
-        // two parts costs one run that nothing can see. So the wait never has
-        // more views than before.
-        uint64_t base = facts.find(value)->second.low;
-        uint64_t low = needed.front().low - base;
-        uint64_t end = needed.back().low + needed.back().width - base;
-        Type type = getElementType(value);
-        part.view = sim::getCoveringView(type, low, end - low);
-        if (part.view && part.view->path.empty() &&
-            part.view->width == sim::getProvenanceSpan(type))
-          part.view.reset();
-        changed |= part.view.has_value();
-      }
-      parts.push_back(std::move(part));
+      parts.push_back(
+          {value, planViews(inventory, facts, value, bits, needed)});
+      changed |= !parts.back().views.empty();
     }
     // A process without inputs keeps its wait: it must not end.
     if (!changed || parts.empty())
       return false;
-    OpBuilder builder(wait);
+    OpBuilder builder(wait.op);
+    Location loc = wait.op->getLoc();
     SmallVector<Value> values;
-    for (Part &part : parts)
-      values.push_back(part.view
-                           ? sim::createStorageView(builder, wait->getLoc(),
-                                                    part.watched, *part.view)
-                           : part.watched);
-    if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait)) {
-      unsigned count = values.size();
+    for (Part &part : parts) {
+      if (part.views.empty())
+        values.push_back(part.watched);
+      for (const sim::StorageView &view : part.views)
+        values.push_back(
+            sim::createStorageView(builder, loc, part.watched, view));
+    }
+    SmallVector<int32_t> edges(values.size(),
+                               static_cast<int32_t>(sim::EdgeKind::Change));
+    if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait.op)) {
       llvm::append_range(values, any.getContinuationOperands());
       any.getValuesMutable().assign(values);
-      any.setEdgesAttr(
-          builder.getDenseI32ArrayAttr(SmallVector<int32_t>(count, 0)));
-    } else
-      cast<sim::SimSuspendChangeOp>(wait).getWatchedMutable().assign(
-          values.front());
+      any.setEdgesAttr(builder.getDenseI32ArrayAttr(edges));
+      return true;
+    }
+    auto change = cast<sim::SimSuspendChangeOp>(wait.op);
+    if (values.size() == 1) {
+      change.getWatchedMutable().assign(values.front());
+      return true;
+    }
+    llvm::append_range(values, change.getContinuationOperands());
+    auto any = sim::SimSuspendAnyOp::create(
+        builder, loc, values, builder.getDenseI32ArrayAttr(edges),
+        change.getSiteAttr(), change.getResumeRegionAttr(),
+        change.getContinuation());
+    any->setDiscardableAttrs(change->getDiscardableAttrDictionary());
+    change.erase();
     return true;
   }
 };

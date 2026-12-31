@@ -6126,10 +6126,25 @@ UnitLowering::loadPropagationDelayCells(DenseI64ArrayAttr cells,
   return delays;
 }
 
+/// Whether another look at the table of a sequential UDP can change its state
+/// although no input has changed. A row with an edge needs a change. A row for
+/// levels gives the same output again, unless it is for another state only: the
+/// row `1 : 0 : 1` moves on from the state 0.
+static bool advancesWithoutChange(sim::UdpAttr udp) {
+  return llvm::any_of(
+      udp.getRows().getAsRange<sim::UdpRowAttr>(), [](sim::UdpRowAttr row) {
+        StringAttr state = row.getState();
+        return !row.getEdge() && state && !state.empty() &&
+               state.getValue() != "?" && row.getOutput().getValue() != "-" &&
+               row.getOutput() != state;
+      });
+}
+
 LogicalResult
 UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
                              Value previousUdpInputs, Value *nextUdpInputs,
-                             Value previousUdpState, Value *nextUdpState) {
+                             Value previousUdpState, Value *nextUdpState,
+                             Value firstUdpRun) {
   Location location = function.getLoc();
   if (auto ids = sim::get<sim::metadata::MosTopologyIds>(function)) {
     bool complementary = name == "cmos" || name == "rcmos";
@@ -6571,8 +6586,9 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
       currentWord = sim::SimLogicConcatOp::create(
           builder, location, stateType, ValueRange{normalized, currentState});
     }
+    Value inputChanged;
     if (isSequential) {
-      Value inputChanged = sim::SimLogicCompareOp::create(
+      inputChanged = sim::SimLogicCompareOp::create(
           builder, location, builder.getI1Type(), sim::CompareKind::CaseNe,
           previousUdpInputs, normalized);
       result = arith::SelectOp::create(builder, location, inputChanged, outputX,
@@ -6771,6 +6787,18 @@ UnitLowering::lowerPrimitive(StringRef name, ArrayRef<Operation *> operations,
         if (row.edge == edge)
           result = arith::SelectOp::create(builder, location, row.matches,
                                            row.output, result);
+    // IEEE 1800-2023 29.3.4, 29.5: a change of an input gives the next state.
+    // The process can also run after a change of a bit that no terminal reads,
+    // for example another element of `v[i]`. The first run applies the inputs
+    // that the simulation starts with.
+    if (firstUdpRun) {
+      Value evaluates =
+          arith::OrIOp::create(builder, location, firstUdpRun, inputChanged);
+      result = arith::SelectOp::create(builder, location, evaluates, result,
+                                       currentState);
+    }
+    if (isSequential)
+      sim::mark<sim::metadata::StateFollowsInputs>(function);
     if (nextUdpState)
       *nextUdpState = result;
     // This compile-time inventory is deliberately absent from the finalized
@@ -8955,7 +8983,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   }
 
   Block *loopHeader = nullptr;
-  Value previousUdpInputs, previousUdpState;
+  Value previousUdpInputs, previousUdpState, firstUdpRun;
   if (loopsForever) {
     loopHeader = addBlock();
     auto udp = sim::get<sim::metadata::UdpMetadata>(function);
@@ -9005,6 +9033,12 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
         previousUdpState =
             loopHeader->addArgument(stateType, function.getLoc());
       }
+      if (advancesWithoutChange(udp)) {
+        initialValues.push_back(arith::ConstantOp::create(
+            builder, function.getLoc(), builder.getBoolAttr(true)));
+        firstUdpRun =
+            loopHeader->addArgument(builder.getI1Type(), function.getLoc());
+      }
       cf::BranchOp::create(builder, function.getLoc(), loopHeader,
                            initialValues);
     } else {
@@ -9049,10 +9083,10 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   LogicalResult lowered = success();
   Value nextUdpInputs, nextUdpState;
   if (primitive) {
-    lowered = lowerPrimitive(primitive.getValue(), roots, previousUdpInputs,
-                             previousUdpInputs ? &nextUdpInputs : nullptr,
-                             previousUdpState,
-                             previousUdpState ? &nextUdpState : nullptr);
+    lowered = lowerPrimitive(
+        primitive.getValue(), roots, previousUdpInputs,
+        previousUdpInputs ? &nextUdpInputs : nullptr, previousUdpState,
+        previousUdpState ? &nextUdpState : nullptr, firstUdpRun);
   } else if (blockEventTargetID) {
     SmallVector<Operation *> body(roots);
     if (body.size() == 1 && isa<semantic::SVStatementListOp>(body.front()))
@@ -9282,6 +9316,9 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     nextValues.push_back(nextUdpInputs);
   if (nextUdpState)
     nextValues.push_back(nextUdpState);
+  if (firstUdpRun)
+    nextValues.push_back(arith::ConstantOp::create(builder, function.getLoc(),
+                                                   builder.getBoolAttr(false)));
   if (sensitivity.size() == 1 && convertedReads.empty()) {
     sim::SimSuspendChangeOp::create(
         builder, function.getLoc(), sensitivity.front(), nextValues,

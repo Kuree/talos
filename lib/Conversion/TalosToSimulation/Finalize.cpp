@@ -991,7 +991,7 @@ static void buildTalosToSimulationPipelineImpl(
     uint32_t optLevel, StringRef staticSpecialization, bool earlySymbolDCE,
     StringRef clockedKernels, bool instrumentVPIFrames, StringRef forwardCopies,
     bool enableUPF, bool pruneVPIInventory, bool closedModel,
-    bool observedKernels, bool evalHandoffs, bool bytecode) {
+    bool observedKernels, bool evalHandoffs, bool bytecode, bool evalSchedule) {
   // talos-sim-prepare: the inventory pass, then the design pass.
   TalosSimPrepareInventoryPassOptions inventoryOptions;
   inventoryOptions.pruneUnusedCoverage = earlySymbolDCE && vpiMode == "off";
@@ -1286,6 +1286,7 @@ static void buildTalosToSimulationPipelineImpl(
     functions.addPass(createTalosSimMarkBoundedLoopsPass());
     TalosSimThreadSuspensionPassOptions threadingOptions;
     threadingOptions.specializeHandleTails = optLevel >= 3;
+    threadingOptions.evalSchedule = evalSchedule;
     functions.addPass(createTalosSimThreadSuspensionPass(threadingOptions));
   }
 
@@ -1456,11 +1457,11 @@ void buildTalosToSimulationPipeline(
     uint32_t optLevel, StringRef staticSpecialization, bool earlySymbolDCE,
     StringRef clockedKernels, StringRef forwardCopies, bool enableUPF,
     bool pruneVPIInventory, bool closedModel, bool observedKernels,
-    bool evalHandoffs, bool bytecode) {
+    bool evalHandoffs, bool bytecode, bool evalSchedule) {
   buildTalosToSimulationPipelineImpl(
       manager, workers, vpiMode, optLevel, staticSpecialization, earlySymbolDCE,
       clockedKernels, false, forwardCopies, enableUPF, pruneVPIInventory,
-      closedModel, observedKernels, evalHandoffs, bytecode);
+      closedModel, observedKernels, evalHandoffs, bytecode, evalSchedule);
 }
 
 void buildTalosToSimulationPipeline(OpPassManager &manager) {
@@ -1494,7 +1495,7 @@ void registerTalosToSimulationPipeline() {
             options.forwardCopies.getValue(), options.upf.getValue(),
             /*pruneVPIInventory=*/false, /*closedModel=*/false,
             options.observedKernels.getValue(), options.evalHandoffs.getValue(),
-            /*bytecode=*/false);
+            /*bytecode=*/false, /*evalSchedule=*/false);
       });
 }
 

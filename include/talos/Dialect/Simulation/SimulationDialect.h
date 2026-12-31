@@ -565,6 +565,7 @@ using DelayedNet = TalosSimulationDialect::DelayedNetAttrHelper;
 using InitiallyUndriven = TalosSimulationDialect::InitiallyUndrivenAttrHelper;
 using InitialValue = TalosSimulationDialect::InitialValueAttrHelper;
 using InitialDriverX = TalosSimulationDialect::InitialDriverXAttrHelper;
+using StateFollowsInputs = TalosSimulationDialect::StateFollowsInputsAttrHelper;
 using InterconnectLeafPath =
     TalosSimulationDialect::InterconnectLeafPathAttrHelper;
 using InterconnectLeaves = TalosSimulationDialect::InterconnectLeavesAttrHelper;

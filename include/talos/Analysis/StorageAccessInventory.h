@@ -50,6 +50,11 @@ public:
   /// after the processes have started.
   bool hasOtherWriter(uint64_t descriptor, uint64_t low, uint64_t width,
                       llvm::function_ref<bool(mlir::Operation *)> own) const;
+  /// Whether a write can change only bits in the given range, and no write
+  /// changes bits on both sides of it. The two sides then never change in one
+  /// write, so a wait for each costs no more than one wait for both, and a
+  /// change between them wakes neither.
+  bool isWrittenApart(uint64_t descriptor, uint64_t low, uint64_t width) const;
   /// The waits for a change of the variable, by processes.
   llvm::ArrayRef<Access> getChangeWaits(uint64_t descriptor) const {
     auto found = changeWaits.find(descriptor);

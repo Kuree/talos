@@ -509,6 +509,10 @@ def TalosSimulationDialect : Dialect {
     "::mlir::StringAttr":$resolution_function_path,
     "::mlir::SymbolRefAttr":$resolution_function_symbol,
     "::mlir::UnitAttr":$skew_deadline_helper,
+    // The state of a sequential UDP's process changes only when an input has
+    // another value than at the last run (IEEE 1800-2023 29.3.4, 29.5). A run
+    // that finds the same inputs does nothing.
+    "::mlir::UnitAttr":$state_follows_inputs,
     "::mlir::IntegerAttr":$strength_bank,
     "::mlir::IntegerAttr":$strength_driver_bank,
     "::mlir::IntegerAttr":$strength_group,

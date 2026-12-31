@@ -102,7 +102,9 @@ void buildTalosToSimulationPipeline(mlir::OpPassManager &manager,
 /// talos-sim-fuse-observed-processes). `evalHandoffs` gives processes with
 /// compiler-selected Active handoffs eval bodies with VPI off (see
 /// talos-sim-materialize-compute-fusion); otherwise the runtime runs them.
-/// `bytecode` favors direct stores for repeated part writes.
+/// `bytecode` favors direct stores for repeated part writes. `evalSchedule`
+/// says that the design is expected to get the eval schedule, which only
+/// decides what is fast.
 void buildTalosToSimulationPipeline(
     mlir::OpPassManager &manager, uint32_t workers, llvm::StringRef vpiMode,
     uint32_t optLevel, llvm::StringRef staticSpecialization,
@@ -110,7 +112,7 @@ void buildTalosToSimulationPipeline(
     llvm::StringRef forwardCopies = "on", bool enableUPF = false,
     bool pruneVPIInventory = false, bool closedModel = false,
     bool observedKernels = true, bool evalHandoffs = true,
-    bool bytecode = false);
+    bool bytecode = false, bool evalSchedule = false);
 
 /// Register the aggregate serial/parallel/serial lowering pipeline.
 void registerTalosToSimulationPipeline();

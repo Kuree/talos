@@ -40,10 +40,6 @@ StorageAccessInventory::StorageAccessInventory(
     if (it.hasCycle())
       return;
   DominanceInfo dominance(root);
-  NoBarrierAnalysis initialization(root, [](Operation *op) {
-    return sim::isSuspensionOp(op) ||
-           isa<sim::SimCallOp, sim::SimTaskCallOp>(op);
-  });
   SmallVector<Operation *> exits;
   for (Block &block : root.getBody())
     if (!block.getNumSuccessors())
@@ -61,6 +57,36 @@ StorageAccessInventory::StorageAccessInventory(
               use.getUser()))
         openBindings.insert(target);
     }
+  // A process can run only when the root waits, or in a function that is not
+  // part of the design. The initial value of a variable can be stored by a
+  // function that the root calls (10.5).
+  DenseSet<Operation *> initializers;
+  root.walk([&](sim::SimCallOp call) {
+    auto function = symbols.lookup<sim::SimFuncOp>(call.getCallee());
+    if (function && !function.isExternal() && function.isPrivate() &&
+        uses.lookup(function) == 1 && !openBindings.contains(function) &&
+        !function
+             .walk([](Operation *op) {
+               return sim::isSuspensionOp(op) || isa<CallOpInterface>(op)
+                          ? WalkResult::interrupt()
+                          : WalkResult::advance();
+             })
+             .wasInterrupted())
+      initializers.insert(function);
+  });
+  auto isInitializer = [&](sim::SimCallOp call) {
+    return initializers.contains(symbols.lookup(call.getCallee()));
+  };
+  NoBarrierAnalysis initialization(root, [&](Operation *op) {
+    auto call = dyn_cast<sim::SimCallOp>(op);
+    return sim::isSuspensionOp(op) || isa<sim::SimTaskCallOp>(op) ||
+           (call && !isInitializer(call));
+  });
+  DenseSet<Operation *> beforeProcesses;
+  root.walk([&](sim::SimCallOp call) {
+    if (isInitializer(call) && initialization.isSafeBefore(call))
+      beforeProcesses.insert(symbols.lookup(call.getCallee()));
+  });
   root.walk([&](sim::SimSpawnOp spawn) {
     auto function = symbols.lookup<sim::SimFuncOp>(spawn.getCallee());
     if (function && function.isPrivate() && uses.lookup(function) == 1 &&
@@ -195,8 +221,9 @@ StorageAccessInventory::StorageAccessInventory(
           }
         }
         // The variable has this value before a process runs.
-        if (function == root && isa<sim::SimRefStoreOp>(op) &&
-            initialization.isSafeBefore(op))
+        if (isa<sim::SimRefStoreOp>(op) &&
+            (beforeProcesses.contains(function) ||
+             (function == root && initialization.isSafeBefore(op))))
           continue;
         writers[*found->second.descriptor].add(found->second.low,
                                                found->second.width, op);
@@ -230,6 +257,24 @@ bool StorageAccessInventory::hasOtherWriter(
   auto found = writers.find(descriptor);
   return found != writers.end() &&
          found->second.any(low, width,
-                           [&](Operation *writer) { return !own(writer); });
+                           [&](uint64_t, uint64_t, Operation *writer) {
+                             return !own(writer);
+                           });
+}
+
+bool StorageAccessInventory::isWrittenApart(uint64_t descriptor, uint64_t low,
+                                            uint64_t width) const {
+  auto found = writers.find(descriptor);
+  if (found == writers.end())
+    return false;
+  bool inside = false;
+  bool across = found->second.any(
+      low, width, [&](uint64_t first, uint64_t count, Operation *) {
+        bool before = first < low;
+        bool after = first + count > low + width;
+        inside |= !before && !after;
+        return before && after;
+      });
+  return inside && !across;
 }
 } // namespace talos::analysis

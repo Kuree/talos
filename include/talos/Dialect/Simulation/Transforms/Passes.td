@@ -153,10 +153,12 @@ def TalosSimRefineContinuousSensitivityPass
     remaining body cannot read. The same holds for a continuous assignment with
     branches.
 
-    The wait keeps at most one watch for each watch that it had: the smallest
-    view, one packed range or one aggregate, that has all needed bits. A change
-    between them runs the process once more, which nothing can see. A watch for
-    each part would instead cost a wakeup for each part when all change.
+    A wait changes only if it covers all that the process reads. It keeps one
+    watch for each watch that it had: the smallest view, one packed range or one
+    aggregate, that has all needed bits. A change between them runs the process
+    once more, which nothing can see. A watch for each part would instead cost a
+    wakeup for each part when all change. Only where the design writes two parts
+    and what is between them separately does each part get its own watch.
     Requires VPI off and closed, unambiguous storage bindings. Run before
     compute-graph construction, after executable simplification.
   }];
@@ -176,7 +178,9 @@ def TalosSimThreadSuspensionPass
     Option<"specializeHandleTails", "specialize-handle-tails", "bool", "false",
            "Expose edge-specific static references before graph construction">,
     Option<"activePreemptionsOnly", "active-preemptions-only", "bool", "false",
-           "Only thread processes with an implementation Active preemption">
+           "Only thread processes with an implementation Active preemption">,
+    Option<"evalSchedule", "eval-schedule", "bool", "false",
+           "Gates without delays are expected to run in the eval schedule">
   ];
   let dependentDialects = [
     "talos::sim::TalosSimulationDialect",

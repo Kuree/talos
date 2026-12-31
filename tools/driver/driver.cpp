@@ -1653,6 +1653,7 @@ static int executeCompilation(const InputArgList &args,
   if (!globalCancelledPulses.empty())
     talos::sim::set<talos::sim::metadata::PulseShowCancelled>(
         (*module), BoolAttr::get(&context, globalCancelledPulses == "show"));
+  bool recordsTransitions = args.hasArg(OPT_saif_EQ), evalSchedule = false;
   if (const Arg *coverage = args.getLastArg(OPT_coverage, OPT_coverage_EQ)) {
     SmallVector<Attribute> metrics;
     if (coverage->getOption().matches(OPT_coverage)) {
@@ -1665,6 +1666,12 @@ static int executeCompilation(const InputArgList &args,
       for (StringRef metric : selected)
         metrics.push_back(StringAttr::get(&context, metric));
     }
+    // Toggle and FSM coverage record each transition, which the eval schedule
+    // does not publish.
+    recordsTransitions |= llvm::any_of(metrics, [](Attribute metric) {
+      StringRef name = cast<StringAttr>(metric).getValue();
+      return name == "toggle" || name == "fsm";
+    });
     talos::cov::set<talos::cov::Metrics>((*module),
                                          ArrayAttr::get(&context, metrics));
   }
@@ -1697,6 +1704,9 @@ static int executeCompilation(const InputArgList &args,
                               ? talos::schedule::NativeSchedulerMode::Generic
                               : talos::schedule::NativeSchedulerMode::Eval;
     }
+    evalSchedule =
+        !recordsTransitions &&
+        pipelineScheduler == talos::schedule::NativeSchedulerMode::Eval;
     if (nbaQueue == "generic")
       ::talos::schedule::set<::talos::schedule::Field::ForceGenericNBA>(
           *module, UnitAttr::get(&context));
@@ -1768,7 +1778,8 @@ static int executeCompilation(const InputArgList &args,
               !emitLLVM && optLevel > 0,
           /*observedKernels=*/observedKernels == "on",
           /*evalHandoffs=*/activeHandoffs == "eval",
-          /*bytecode=*/executionTier == "bytecode");
+          /*bytecode=*/executionTier == "bytecode",
+          /*evalSchedule=*/evalSchedule);
     if (failed(passManager.run(*module)) || failed(verify(*module))) {
       reportSilentFailure();
       return 1;

@@ -1682,6 +1682,14 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
       subscription->lastExaminedSequence = sequence;
       if (context->signalDiagnosticsEnabled)
         ++context->signalDiagnostics.subscribersExamined;
+      // Most waits in a bucket are for other bits, so compare the ranges first.
+      if (subscription->stableID != stableID) {
+        int64_t delta = offset(subscription->stableID) - start;
+        if (delta >= 0
+                ? static_cast<uint64_t>(delta) >= bitWidth
+                : static_cast<uint64_t>(-delta) >= subscription->bitWidth)
+          continue;
+      }
       // A wait that has woken needs no other change (9.4.2), so its other
       // parts, and later writes to the same one, need no comparison. A monitor
       // counts each change.
@@ -1691,13 +1699,6 @@ publishSignalOccurrenceUnlocked(talos_rt_context *context, uint64_t stableID,
            (talos_rt_is_change_wait(subscription->edge) &&
             subscription->latch->monitorChange == MonitorChange::Unused)))
         continue;
-      if (subscription->stableID != stableID) {
-        int64_t delta = offset(subscription->stableID) - start;
-        if (delta >= 0
-                ? static_cast<uint64_t>(delta) >= bitWidth
-                : static_cast<uint64_t>(-delta) >= subscription->bitWidth)
-          continue;
-      }
       if (subscription->suppressActiveSelf && subscription->waiterToken != 0) {
         uint64_t logicalToken =
             subscription->target == SignalSubscription::NativeDirectWait

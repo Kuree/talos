@@ -9,7 +9,7 @@
 #include "talos/Analysis/OverlapIndex.h"
 #include "talos/Analysis/ParallelWalk.h"
 #include "talos/Analysis/SimulationEffectAnalysis.h"
-#include "talos/Dialect/Schedule/ScheduleFields.h"
+#include "talos/Analysis/WaitCoverage.h"
 
 using namespace mlir;
 namespace talos::analysis {
@@ -26,35 +26,6 @@ bool isCombinational(sim::EntryKind kind) {
          kind == sim::EntryKind::Continuous ||
          kind == sim::EntryKind::PortInput ||
          kind == sim::EntryKind::PortOutput;
-}
-
-/// The references that the only wait of a process watches for any change. None
-/// if it has another wait or watches for something else.
-SmallVector<Value> getChangeWatches(sim::SimFuncOp function) {
-  Operation *wait = nullptr;
-  bool single = true;
-  function.walk([&](Operation *op) {
-    if (!sim::isSuspensionOp(op))
-      return;
-    single &= !wait;
-    wait = op;
-  });
-  if (!wait || !single || schedule::has<schedule::Field::ConditionWait>(wait))
-    return {};
-  auto inActive = [](sim::EventRegionAttr region) {
-    return !region || region.getValue() == sim::EventRegion::Active;
-  };
-  if (auto change = dyn_cast<sim::SimSuspendChangeOp>(wait)) {
-    if (inActive(change.getResumeRegionAttr()))
-      return {change.getWatched()};
-  } else if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait)) {
-    if (inActive(any.getResumeRegionAttr()) &&
-        llvm::all_of(any.getEdges(), [](int32_t edge) {
-          return edge == static_cast<int32_t>(sim::EdgeKind::Change);
-        }))
-      return SmallVector<Value>(any.getWatched());
-  }
-  return {};
 }
 } // namespace
 
@@ -184,24 +155,16 @@ void RedundantWakeupAnalysis::prove(sim::SimFuncOp function,
   if (!instance || !instance.getProcess().use_empty() ||
       !inventory.hasMatchingBindings(function))
     return fail("not started exactly once");
-  SmallVector<Value> watched = getChangeWatches(function);
-  if (watched.empty())
+  std::optional<ChangeWait> wait = getChangeWait(function);
+  if (!wait)
     return fail("not a single wait for changes");
   const HandleFacts &facts = inventory.getFacts(function);
-  Ranges watches;
-  for (Value watch : watched) {
-    auto found = facts.find(watch);
-    auto span = sim::getProvenanceSpan(watch.getType());
-    if (found == facts.end() || !found->second.descriptor ||
-        found->second.dynamic || !span || found->second.width != *span)
+  for (Value watch : wait->watched) {
+    auto range = getHandleRange(facts, watch);
+    if (!range || facts.find(watch)->second.dynamic ||
+        range->width != sim::getProvenanceSpan(watch.getType()))
       return fail("waits for an unknown object");
-    auto root =
-        Memory::getRoot(found->second.resource, *found->second.descriptor);
-    if (!root)
-      return fail("waits for an unknown object");
-    watches.push_back({*root, found->second.low, found->second.width});
   }
-  normalize(watches);
   // The view has the operations of one run. There is none if the first run
   // differs from the later ones: a process that waits first would run for the
   // first time after a change of any bit that it waits for.
@@ -220,7 +183,7 @@ void RedundantWakeupAnalysis::prove(sim::SimFuncOp function,
   ArrayRef<Range> writes = memory.getMayWrites();
   if (!intersect(inputs, writes).empty())
     return fail("reads what it writes");
-  if (!subtract(inputs, watches).empty())
+  if (!coversReads(facts, wait->watched, inputs))
     return fail("reads what it does not wait for");
   bool readsConnected = false, drives = false, drivesConnected = false;
   for (const Range &input : inputs) {

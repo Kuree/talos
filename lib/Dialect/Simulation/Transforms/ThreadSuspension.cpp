@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "talos/Analysis/ActivationControlFlow.h"
+#include "talos/Analysis/WaitCoverage.h"
 #include "talos/Conversion/SimulationToSchedule/Utils.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Simulation/SimulationVPI.h"
@@ -43,79 +44,96 @@ namespace {
 
 using namespace talos::simlowering;
 
-/// Return a watch that covers every visit to this read, or null if no
-/// existing watch covers it. A view made in a branch may not reach the wait.
-Value getPrimitiveInput(Value handle, OperandRange watched, Operation *wait,
-                        DominanceInfo &dominance,
-                        llvm::SmallDenseSet<Value> &narrowed) {
-  Value input = dominance.dominates(handle, wait) ? handle : Value{};
-  bool covered = false;
-  while (true) {
-    if (llvm::is_contained(watched, handle)) {
-      narrowed.insert(handle);
-      covered = true;
-      if (!input)
-        input = handle;
-    }
-    Operation *view = handle.getDefiningOp();
-    if (!view)
-      break;
-    if (!isa<sim::SimRefExtractOp, sim::SimRefDynExtractOp,
-             sim::SimRefSubelementOp, sim::SimRefArrayElementOp,
-             sim::SimNetExtractOp>(view))
-      return {};
-    // IEEE 1800-2023 11.5.1-3. A loop can select a different location on
-    // each visit. Only the last index reaches the wait, so look for a watch
-    // above the selection, even for a fixed member of the selected element.
-    if (isa<sim::SimRefDynExtractOp, sim::SimRefArrayElementOp>(view) &&
-        !matchPattern(view->getOperand(1), m_Constant())) {
-      input = {};
-      covered = false;
-    }
-    handle = view->getOperand(0);
+/// The blocks that a process runs between two waits.
+struct Visit {
+  Operation *wait;
+  llvm::SetVector<Block *> blocks;
+
+  /// Whether the block can run more than once before the process waits again.
+  bool repeats(Block *block) const {
+    llvm::SetVector<Block *> after;
+    auto addSuccessors = [&](Block *from) {
+      if (from != wait->getBlock())
+        after.insert(from->succ_begin(), from->succ_end());
+    };
+    addSuccessors(block);
+    for (size_t next = 0; next != after.size(); ++next)
+      addSuccessors(after[next]);
+    return after.contains(block);
   }
-  if (!covered || cast<BlockArgument>(handle).getOwner() !=
-                      &wait->getParentRegion()->front())
-    return {};
-  return input;
+};
+
+/// Whether each visit can schedule an update for a later time.
+bool hasDelayedDrive(sim::SimFuncOp function) {
+  return function
+      .walk([](Operation *op) {
+        return isa<sim::SimDriverDriveInertialOp,
+                   sim::SimDriverDriveInertialStrengthPairOp,
+                   sim::SimDriverDriveDelayedNetOp,
+                   sim::SimPassSwitchControlDelayedOp>(op)
+                   ? WalkResult::interrupt()
+                   : WalkResult::advance();
+      })
+      .wasInterrupted();
 }
 
-/// IEEE 1800-2023 4.9.1, 4.9.6. Replace a primitive's wait only with a
-/// complete list of its inputs. If any read cannot be accounted for, keep
-/// the original wait. In particular, never add a trigger for private history.
-void narrowPrimitiveWait(sim::SimFuncOp function,
-                         ArrayRef<BlockArgument> delayCells) {
-  // Only a single, repeating change wait describes the primitive's inputs.
-  // An event control can depend on a different bit or edge (9.4.2).
-  Operation *wait = nullptr;
-  for (Block &block : function.getBody()) {
-    Operation *terminator = block.getTerminator();
-    if (!sim::isSuspensionOp(terminator))
-      continue;
-    if (wait || !isa<sim::SimSuspendChangeOp, sim::SimSuspendAnyOp>(terminator))
-      return;
-    wait = terminator;
+/// Whether the wait can watch just what `handle` refers to. IEEE 1800-2023
+/// 11.5.1-3: an index can select another element on each visit. The element
+/// that the last visit has selected is enough if each visit selects exactly
+/// one, because a change of the index is a reason for a visit too. A loop can
+/// read several elements, and a handle made in a branch may not exist at the
+/// wait. Without `followIndex` a selection by an index is never enough.
+bool isWatchableRead(Value handle, const analysis::HandleFacts &facts,
+                     const Visit &visit, DominanceInfo &dominance,
+                     bool followIndex) {
+  if (!dominance.dominates(handle, visit.wait))
+    return false;
+  // Above the last selection by an index, the handle is always the same.
+  while (facts.find(handle)->second.dynamic) {
+    Operation *view = handle.getDefiningOp();
+    if (!view)
+      return false;
+    bool fixed =
+        llvm::all_of(view->getOperands().drop_front(), [](Value index) {
+          return matchPattern(index, m_Constant());
+        });
+    if (!fixed && (!followIndex || !visit.blocks.contains(view->getBlock()) ||
+                   visit.repeats(view->getBlock())))
+      return false;
+    handle = view->getOperand(0);
+    if (!facts.contains(handle))
+      return false;
   }
+  return true;
+}
+
+/// IEEE 1800-2023 4.9.1, 4.9.6. Lets the wait of a primitive watch only what
+/// its inputs read. The wait stays as it is unless it covers each read and a
+/// visit without a change of an input does nothing. Reads of private timing
+/// history are not covered, so they never become a reason for a visit.
+void narrowPrimitiveWait(sim::SimFuncOp function,
+                         ArrayRef<BlockArgument> delayCells,
+                         bool evalSchedule) {
+  // An event control can depend on a different bit or edge (9.4.2).
+  std::optional<analysis::ChangeWait> wait = analysis::getChangeWait(function);
   if (!wait)
     return;
-  auto any = dyn_cast<sim::SimSuspendAnyOp>(wait);
-  constexpr int32_t change = static_cast<int32_t>(sim::EdgeKind::Change);
-  if (any &&
-      llvm::any_of(any.getEdges(), [](int32_t edge) { return edge != change; }))
+  // The state of a sequential UDP follows the changes of its inputs (29.5).
+  // Any other process with a state can count its visits.
+  bool holdsState = sim::has<sim::metadata::StateFollowsInputs>(function);
+  if (analysis::carriesState(*wait) && !holdsState)
     return;
 
-  DominanceInfo dominance(function);
-  auto watched =
-      wait->getOperands().take_front(any ? any.getWatched().size() : 1);
-  llvm::SmallDenseSet<Value> narrowed;
-  llvm::SetVector<Value> inputs;
+  llvm::SetVector<Value> handles;
   auto collect = [&](Operation *op) {
     // Driving an output consumes the values already computed for it.
-    if (op == wait ||
+    if (op == wait->op ||
         isa<sim::SimDriverDriveOp, sim::SimDriverDriveInertialOp,
             sim::SimDriverDriveInertialStrengthPairOp,
-            sim::SimDriverDriveDelayedNetOp, sim::SimPassSwitchControlOp,
-            sim::SimPassSwitchControlDelayedOp>(op))
+            sim::SimDriverDriveDelayedNetOp, sim::SimDriverDriveChangedOp,
+            sim::SimPassSwitchControlOp, sim::SimPassSwitchControlDelayedOp>(
+            op) ||
+        (holdsState && isa<sim::SimDriverReadOp>(op)))
       return WalkResult::advance();
     Value handle;
     if (auto load = dyn_cast<sim::SimRefLoadOp>(op))
@@ -133,38 +151,76 @@ void narrowPrimitiveWait(sim::SimFuncOp function,
                   : op->hasTrait<OpTrait::HasRecursiveMemoryEffects>();
       return noOwnEffects ? WalkResult::advance() : WalkResult::interrupt();
     }
-    if (llvm::is_contained(delayCells, handle))
-      return WalkResult::advance();
-    Value input = getPrimitiveInput(handle, watched, wait, dominance, narrowed);
-    if (!input)
-      return WalkResult::interrupt();
-    inputs.insert(input);
+    if (!llvm::is_contained(delayCells, handle))
+      handles.insert(handle);
     return WalkResult::advance();
   };
 
-  llvm::SetVector<Block *> evaluation;
-  evaluation.insert(wait->getSuccessor(0));
-  for (size_t next = 0; next != evaluation.size(); ++next) {
-    Block *block = evaluation[next];
+  Visit visit{wait->op, {}};
+  visit.blocks.insert(wait->op->getSuccessor(0));
+  for (size_t next = 0; next != visit.blocks.size(); ++next) {
+    Block *block = visit.blocks[next];
     if (block->getNumSuccessors() == 0 || block->walk(collect).wasInterrupted())
       return;
-    evaluation.insert(block->succ_begin(), block->succ_end());
+    visit.blocks.insert(block->succ_begin(), block->succ_end());
   }
-  if (!evaluation.contains(wait->getBlock()) || inputs.empty())
+  if (!visit.blocks.contains(wait->op->getBlock()) || handles.empty())
     return;
-  // Nothing shows which part of the other watched values matters.
-  for (Value value : watched)
-    if (!narrowed.contains(value) && !llvm::is_contained(delayCells, value))
-      inputs.insert(value);
 
-  if (any) {
-    SmallVector<int32_t> edges(inputs.size(), change);
+  // The drivers of the design say nothing about inputs. To index them for each
+  // primitive would take quadratic time, and read functions that other workers
+  // change.
+  analysis::HandleFacts facts =
+      analysis::HandleDataflowAnalysis(sim::SimDesignOp()).derive(function);
+  analysis::Ranges reads;
+  for (Value handle : handles) {
+    auto range = analysis::getHandleRange(facts, handle);
+    if (!range)
+      return;
+    reads.push_back(*range);
+  }
+  if (!analysis::coversReads(facts, wait->watched, reads))
+    return;
+
+  // Watch each read itself where that is possible, or else all of the old
+  // watches that have a part of it.
+  DominanceInfo dominance(function);
+  // The eval schedule runs gates without delays itself, many in one step, and
+  // leaves a wait that follows an index to the runtime, which costs more than
+  // the visits.
+  const bool followIndex = !evalSchedule || hasDelayedDrive(function);
+  llvm::SetVector<Value> inputs;
+  auto shares = [&](Value watched, const analysis::Range &read) {
+    auto range = analysis::getHandleRange(facts, watched);
+    return range && !analysis::intersect({*range}, {read}).empty();
+  };
+  for (auto [handle, read] : llvm::zip_equal(handles, reads)) {
+    if (isWatchableRead(handle, facts, visit, dominance, followIndex)) {
+      inputs.insert(handle);
+      continue;
+    }
+    for (Value watched : wait->watched)
+      if (shares(watched, read))
+        inputs.insert(watched);
+  }
+  // Nothing shows which part of the other watched values matters.
+  for (Value watched : wait->watched)
+    if (!llvm::is_contained(delayCells, watched) &&
+        llvm::none_of(reads, [&](const analysis::Range &read) {
+          return shares(watched, read);
+        }))
+      inputs.insert(watched);
+
+  if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait->op)) {
+    SmallVector<int32_t> edges(inputs.size(),
+                               static_cast<int32_t>(sim::EdgeKind::Change));
     auto values = inputs.takeVector();
     llvm::append_range(values, any.getContinuationOperands());
     any.getValuesMutable().assign(values);
-    any.setEdgesAttr(DenseI32ArrayAttr::get(wait->getContext(), edges));
+    any.setEdgesAttr(DenseI32ArrayAttr::get(function.getContext(), edges));
   } else if (inputs.size() == 1) {
-    cast<sim::SimSuspendChangeOp>(wait).getWatchedMutable().set(inputs.front());
+    cast<sim::SimSuspendChangeOp>(wait->op).getWatchedMutable().set(
+        inputs.front());
   }
 }
 
@@ -216,7 +272,7 @@ public:
         return signalPassFailure();
       }
 
-      narrowPrimitiveWait(function, *delayCells);
+      narrowPrimitiveWait(function, *delayCells, evalSchedule);
     }
 
     // Constants need not occupy canonical-frame slots. In particular, byte

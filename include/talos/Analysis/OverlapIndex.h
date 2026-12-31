@@ -39,13 +39,16 @@ public:
     for (size_t node = leaves; --node;)
       ends[node] = std::max(ends[2 * node], ends[2 * node + 1]);
   }
-  /// Whether `matches` holds for the value of a range that shares a bit with
-  /// the given one.
+  /// Whether `matches` holds for a range that shares a bit with the given one,
+  /// and for its value. A range that goes on after the last number ends there.
   bool any(uint64_t low, uint64_t width,
-           llvm::function_ref<bool(const T &)> matches) const {
+           llvm::function_ref<bool(uint64_t low, uint64_t width, const T &)>
+               matches) const {
     return width &&
-           visit(1, 0, leaves, low, getEnd(low, width),
-                 [&](size_t index) { return matches(entries[index].value); });
+           visit(1, 0, leaves, low, getEnd(low, width), [&](size_t index) {
+             const Entry &entry = entries[index];
+             return matches(entry.low, entry.end - entry.low, entry.value);
+           });
   }
   /// Removes the ranges that share a bit with the given one, and hands over
   /// each with its value. A client that needs each value once so never meets

@@ -5,6 +5,7 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <random>
 #include <vector>
 
@@ -52,12 +53,18 @@ TEST(OverlapIndex, MatchesList) {
         found[at] = true;
       };
       if (pick(3)) {
-        EXPECT_FALSE(index.any(wanted.low, wanted.width, [&](size_t at) {
-          note(at);
-          return false;
-        }));
+        EXPECT_FALSE(index.any(wanted.low, wanted.width,
+                               [&](uint64_t low, uint64_t width, size_t at) {
+                                 note(at);
+                                 EXPECT_EQ(low, model[at].low);
+                                 EXPECT_EQ(width, std::min(model[at].width,
+                                                           UINT64_MAX - low));
+                                 return false;
+                               }));
         EXPECT_EQ(index.any(wanted.low, wanted.width,
-                            [](size_t at) { return at % 2 == 0; }),
+                            [](uint64_t, uint64_t, size_t at) {
+                              return at % 2 == 0;
+                            }),
                   [&] {
                     for (size_t at = 0; at < expected.size(); at += 2)
                       if (expected[at])
