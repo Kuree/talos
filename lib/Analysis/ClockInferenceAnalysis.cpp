@@ -828,8 +828,12 @@ getPhysicalBit(sim::SimFuncOp function, Value reference,
   }
   if (!descriptor)
     return std::nullopt;
-  auto rootOffset = layout.storageOffsets.find(*descriptor);
-  if (rootOffset == layout.storageOffsets.end() ||
+  // Nets and variables have descriptors of their own.
+  const auto &offsets = isa<sim::NetType>(physicalReference.getType())
+                            ? layout.netOffsets
+                            : layout.storageOffsets;
+  auto rootOffset = offsets.find(*descriptor);
+  if (rootOffset == offsets.end() ||
       localBitOffset > UINT64_MAX - rootOffset->second)
     return std::nullopt;
   uint64_t bitOffset = rootOffset->second + localBitOffset;
