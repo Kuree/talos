@@ -145,8 +145,14 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
     };
     if (subroutine) {
       for (Operation *child : getChildren(unit.source))
-        if (isa<semantic::SVFormalArgumentSymbolOp>(child))
-          add(child, {});
+        if (auto formal = dyn_cast<semantic::SVFormalArgumentSymbolOp>(child)) {
+          add(formal, {});
+          // A port and the separate declaration of its data type are one
+          // variable (IEEE 1800-2023 13.3).
+          if (auto merged = formal.getMergedVariableSymbolAttr();
+              merged && seen.contains(formal))
+            seen.insert(sourceSymbols.lookupSymbolIn(module, merged));
+        }
       auto routine = cast<semantic::SVSubroutineSymbolOp>(unit.source);
       if (auto reference = routine.getReturnVariableSymbolAttr()) {
         auto variable = dyn_cast_or_null<semantic::SVVariableSymbolOp>(
