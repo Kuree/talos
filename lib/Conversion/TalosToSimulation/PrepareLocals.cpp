@@ -265,7 +265,12 @@ materializeProceduralLocals(sim::SimDesignOp design, const PreparedUnits &units,
       }
       uint64_t scope =
           candidate.scope ? candidate.scope.getValue().getZExtValue() : 0;
-      auto persistent = descriptors.find(getHierarchyName(candidate.source));
+      // A foreach variable is automatic (IEEE 1800-2023 12.7.3). Storage with
+      // the same name belongs to another variable of an unnamed block.
+      auto persistent =
+          isa<semantic::SVIteratorSymbolOp>(candidate.source)
+              ? descriptors.end()
+              : descriptors.find(getHierarchyName(candidate.source));
       if (persistent != descriptors.end()) {
         auto variable =
             dyn_cast<semantic::SVVariableSymbolOp>(candidate.source);
