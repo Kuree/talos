@@ -398,7 +398,7 @@ private:
   ::mlir::FailureOr<::mlir::Value>
   lowerTaggedUnion(semantic::SVTaggedUnionExpressionOp op);
   ::mlir::FailureOr<::mlir::Value>
-  lowerAssignmentPattern(::mlir::Operation *op);
+  lowerAssignmentPattern(::mlir::Operation *op, bool lvalue);
   /// An element or default `node` of an assignment pattern, converted to
   /// `target`. The pattern does not convert a `default: null` setter, so
   /// `null` takes the target's type here.

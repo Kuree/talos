@@ -6158,7 +6158,7 @@ FailureOr<Value> UnitLowering::lowerExpression(Operation *op, bool lvalue) {
   if (isa<semantic::SVSimpleAssignmentPatternExpressionOp,
           semantic::SVStructuredAssignmentPatternExpressionOp,
           semantic::SVReplicatedAssignmentPatternExpressionOp>(op))
-    return lowerAssignmentPattern(op);
+    return lowerAssignmentPattern(op, lvalue);
   if (isa<semantic::SVNewArrayExpressionOp>(op))
     return lowerNewArray(op);
   if (isa<semantic::SVRangeSelectExpressionOp,
@@ -7867,6 +7867,12 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       FailureOr<Value> lowered = lowerOverrideTarget(node);
       if (failed(lowered))
         return failure();
+      if (selected && !isa<sim::NetType>((*lowered).getType())) {
+        emitError(getSemanticLocation(node))
+            << "force cannot name a part of a variable or of a modport "
+               "expression";
+        return failure();
+      }
       auto referenceType = dyn_cast<sim::RefType>((*lowered).getType());
       auto managedType = dyn_cast<sim::ManagedRefType>((*lowered).getType());
       auto netType = dyn_cast<sim::NetType>((*lowered).getType());
@@ -7876,12 +7882,6 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         emitError(getSemanticLocation(node))
             << "force and procedural assign require statically allocated "
                "storage; object properties use managed storage";
-        return failure();
-      }
-      if (selected && (!netType || isAssign)) {
-        emitError(getSemanticLocation(node))
-            << "only constant built-in net bit and part selects are supported "
-               "for force";
         return failure();
       }
       if (isAssign && netType) {
@@ -8341,6 +8341,12 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       FailureOr<Value> target = lowerOverrideTarget(node);
       if (failed(target))
         return failure();
+      if (selected && !isa<sim::NetType>((*target).getType())) {
+        emitError(getSemanticLocation(node))
+            << "release cannot name a part of a variable or of a modport "
+               "expression";
+        return failure();
+      }
       auto referenceType = dyn_cast<sim::RefType>((*target).getType());
       auto managedType = dyn_cast<sim::ManagedRefType>((*target).getType());
       auto netType = dyn_cast<sim::NetType>((*target).getType());
@@ -8350,12 +8356,6 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         emitError(getSemanticLocation(node))
             << "release and deassign require statically allocated storage; "
                "object properties use managed storage";
-        return failure();
-      }
-      if (selected && (!netType || isAssign)) {
-        emitError(getSemanticLocation(node))
-            << "only constant built-in net bit and part selects are supported "
-               "for release";
         return failure();
       }
       if (isAssign && netType) {

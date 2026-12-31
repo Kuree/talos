@@ -707,9 +707,24 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             return captured;
           }
         }
-        FailureOr<Value> base = Value{};
-        if (!selectsOperands)
-          base = lowerExpression(selection.front(), true);
+        // An operand of a modport expression that a variable index names is no
+        // one reference: read that string, and write it back (25.5.4).
+        if (selectsOperands) {
+          FailureOr<CapturedLValue> string =
+              captureLValue(selection.front(), location);
+          FailureOr<Value> index = lowerExpression(selection[1]);
+          if (failed(string) || failed(index))
+            return failure();
+          FailureOr<Value> position =
+              toIntegerArgumentIndex(*index, selection[1], location);
+          if (failed(position))
+            return failure();
+          captured.kind = CapturedLValue::Kind::StringValueCharacter;
+          captured.index = *position;
+          captured.children.push_back(std::move(*string));
+          return captured;
+        }
+        FailureOr<Value> base = lowerExpression(selection.front(), true);
         FailureOr<Value> index = lowerExpression(selection[1]);
         if (failed(base) || failed(index))
           return failure();
@@ -3144,6 +3159,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     return storeCapturedCovergroupOption(destination, value, sourceSigned,
                                          location);
   case CapturedLValue::Kind::StringValueCharacter: {
+    if (nonblocking && destination.children.front().kind !=
+                           CapturedLValue::Kind::CovergroupOption)
+      return emitError(location)
+                 << "a character of this string cannot be written in place; "
+                    "assign the whole string instead",
+             failure();
     if (nonblocking) {
       auto character =
           convert(value, builder.getI8Type(), sourceSigned, location);
@@ -5192,6 +5213,11 @@ bool UnitLowering::hasReference(Operation *destination) {
   }
   // A reference argument names no storage that has a view of some bits.
   if (selectsBits && isBorrowedAggregate(node))
+    return false;
+  // The bits or the element of a modport expression belong to its operands
+  // (25.5.4).
+  if (isa<semantic::SVConcatenationExpressionOp,
+          semantic::SVSimpleAssignmentPatternExpressionOp>(node))
     return false;
   // A method names a property without its object.
   return !selectsBits || !sim::get<sim::metadata::ClassField>(node);

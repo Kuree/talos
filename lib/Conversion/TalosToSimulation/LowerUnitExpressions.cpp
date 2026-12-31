@@ -5707,10 +5707,11 @@ FailureOr<Value> UnitLowering::lowerPatternElement(Operation *node,
   return convert(*value, target, isSignedNode(node), location);
 }
 
-FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
+FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op,
+                                                       bool lvalue) {
   Location location = getSemanticLocation(op);
-  // A target that no assignment writes, such as an argument of a task.
-  if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(op) &&
+  // A target that no assignment writes, such as a ref argument.
+  if (lvalue && isa<semantic::SVSimpleAssignmentPatternExpressionOp>(op) &&
       llvm::any_of(getChildren(op), [&](Operation *element) {
         return getCopyOutActual(element) != element;
       }))
@@ -5718,6 +5719,13 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
                << "this element of a modport expression can only be written by "
                   "an assignment, because its index is not constant",
            failure();
+  // An inout argument reads the operands that it also writes.
+  auto getElements = [&] {
+    SmallVector<Operation *> elements = getChildren(op);
+    for (Operation *&element : elements)
+      element = getCopyOutActual(element);
+    return elements;
+  };
   FailureOr<Type> resultType = getNormalizedSemanticType(op);
   if (failed(resultType))
     return failure();
@@ -5735,7 +5743,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
           << "associative assignment pattern contains a non-index setter";
       return failure();
     }
-    SmallVector<Operation *> children = getChildren(op);
+    SmallVector<Operation *> children = getElements();
     uint64_t indexCount = structured.getIndexSetterCount();
     uint64_t expected =
         indexCount * 2 + (structured.getHasDefaultSetter() ? 1 : 0);
@@ -5778,7 +5786,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
         isa<sim::DynamicArrayType>(*resultType)
             ? cast<sim::DynamicArrayType>(*resultType).getElementType()
             : cast<sim::QueueType>(*resultType).getElementType();
-    SmallVector<Operation *> children = getChildren(op);
+    SmallVector<Operation *> children = getElements();
     SmallVector<Value> elementValues;
     uint64_t compactRepetitions = 0;
     SmallVector<Value> compactItems;
@@ -6060,7 +6068,7 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op) {
     unsupported(op) << " (non-aggregate assignment pattern)";
     return failure();
   }
-  SmallVector<Operation *> children = getChildren(op);
+  SmallVector<Operation *> children = getElements();
   if (isa<sim::PackedUnionType, sim::UnpackedUnionType>(*resultType)) {
     if (children.size() != 1) {
       unsupported(op) << " (union assignment pattern arity)";
