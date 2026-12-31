@@ -1658,7 +1658,15 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
     SmallVector<Store> stores;
     RangeSet repeated;
     repeated.unite(memory.getRepeatedWrites());
-    for (const auto &[op, ranges] : memory.getWrites()) {
+    // The table of the writes has no order. What the limits below cut off
+    // must not change from run to run, so follow the order of the program.
+    SmallVector<Operation *> writes;
+    activation->getActivationFunction().walk([&](Operation *op) {
+      if (memory.getWrites().contains(op))
+        writes.push_back(op);
+    });
+    for (Operation *op : writes) {
+      const Ranges &ranges = memory.getWrites().find(op)->second;
       Ranges repeatedHere = repeated.intersectWith(ranges);
       if (repeatedHere.empty() || watched.intersectWith(repeatedHere).empty())
         continue;
@@ -1714,7 +1722,7 @@ classifyPulseCycle(ArrayRef<const ActivationRegionAnalysis *> activations,
       else
         unite(unmodeledPulses[owner], repeatedHere);
     }
-    llvm::sort(stores, [](const auto &a, const auto &b) {
+    llvm::stable_sort(stores, [](const auto &a, const auto &b) {
       return std::tie(a.range.root, a.range.low, a.range.width) <
              std::tie(b.range.root, b.range.low, b.range.width);
     });

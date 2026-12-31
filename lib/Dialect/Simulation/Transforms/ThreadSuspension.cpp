@@ -402,21 +402,22 @@ public:
             continue;
           liveAcrossSuspension.insert(live);
         }
-      SmallVector<OpResult> handleViews;
-      bool allStaticViews = !liveAcrossSuspension.empty();
-      for (Value live : liveAcrossSuspension) {
-        auto result = dyn_cast<OpResult>(live);
-        SmallVector<Operation *, 4> chain;
-        if (result && collectHandleChain(result.getOwner(), chain)) {
-          handleViews.push_back(result);
-        } else {
-          allStaticViews = false;
-          break;
-        }
-      }
+      bool allStaticViews =
+          !liveAcrossSuspension.empty() &&
+          llvm::all_of(liveAcrossSuspension, [&](Value live) {
+            SmallVector<Operation *, 4> chain;
+            return collectHandleChain(live.getDefiningOp(), chain);
+          });
       if (allStaticViews) {
-        for (OpResult value : handleViews) {
-          Operation *definition = value.getOwner();
+        // The set has no order. The copies follow the order of the program.
+        SmallVector<Operation *> handleViews;
+        function.walk([&](Operation *op) {
+          if (op->getNumResults() == 1 &&
+              liveAcrossSuspension.contains(op->getResult(0)))
+            handleViews.push_back(op);
+        });
+        for (Operation *definition : handleViews) {
+          Value value = definition->getResult(0);
           SmallVector<Operation *, 4> chain;
           collectHandleChain(definition, chain);
           for (OpOperand &use : llvm::make_early_inc_range(value.getUses())) {

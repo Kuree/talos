@@ -5,6 +5,7 @@
 #include "talos/Analysis/IntegerRangeIPO.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Solver/BitVectorProof.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/LoopInfo.h"
@@ -47,7 +48,9 @@ struct ScalarEvolutionAnalysis::Impl {
   // Lifetime order matters: SCEV references all the objects above it.
   llvm::LLVMContext context;
   llvm::Module module{"integer_proofs", context};
-  llvm::DenseMap<Value, llvm::Value *> values;
+  // The facts for the solver follow this order, and its resource limit makes
+  // the answer depend on theirs.
+  llvm::MapVector<Value, llvm::Value *> values;
   llvm::DenseMap<llvm::Value *, llvm::Value *> replacements;
   llvm::DenseSet<Value> known;
   llvm::SmallVector<std::unique_ptr<llvm::DominatorTree>> dominators;

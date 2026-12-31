@@ -1,6 +1,7 @@
 #ifndef TALOS_UPF_RETENTIONSELECTION_H
 #define TALOS_UPF_RETENTIONSELECTION_H
 #include "Retention.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/StringSet.h"
 
 namespace talos {
@@ -42,7 +43,7 @@ private:
   llvm::DenseMap<uint64_t, uint64_t> owners;
   llvm::DenseMap<uint64_t, unsigned> depths;
   llvm::DenseMap<uint64_t, llvm::SmallVector<uint64_t>> children;
-  llvm::DenseMap<mlir::Attribute, upf::UPFDesignAttributesOp> annotations;
+  llvm::MapVector<mlir::Attribute, upf::UPFDesignAttributesOp> annotations;
   llvm::DenseMap<mlir::Attribute, unsigned> groupIDs;
   llvm::SmallVector<upf::UPFDomainOp> domains;
   llvm::SmallVector<Group, 0> groups;
