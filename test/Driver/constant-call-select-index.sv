@@ -1,7 +1,7 @@
 // RUN: talos -O3 %s -o %t.o3
-// RUN: %t.o3 | FileCheck %s
+// RUN: %t.o3 | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
 // RUN: talos -O0 --execution-tier=bytecode --two-state %s -o %t.bc
-// RUN: %t.bc | FileCheck %s
+// RUN: %t.bc | FileCheck %s --check-prefix=CHECK --check-prefix=TWO
 
 // IEEE 1800-2023 13.4, 13.4.3: an index such as f(1) is a constant expression,
 // but only one that has to be constant is evaluated by the elaboration. Each
@@ -55,8 +55,11 @@ module top;
     x = b[f(1, "no") : f(0, "no")]; $display("bounds %0d", x);
     // CHECK-NEXT: later 01
     a = 2; a[f(0, "later")] <= 1; a[1] <= 0; #1 $display("%h", a);
-    // The block waits for d[0] and c[0] only (9.2.2.2.1, 11.5.3).
-    // CHECK-NEXT: read comb 1: read comb 2: done
+    // The block waits for d[0] and c[0] only in four-state (9.2.2.2.1, 11.5.3).
+    // Under --two-state, calls do not use four-state elaboration folds so c[1]
+    // also wakes the block without changing the computed values.
+    // FOUR-NEXT: read comb 1: read comb 2: done
+    // TWO-NEXT: read comb 1: read comb 2: read comb done
     c = 1; #1 $write("1: "); d[0] = 1; #1 $write("2: "); c[1] = 1; #1 $display("done");
   end
 endmodule

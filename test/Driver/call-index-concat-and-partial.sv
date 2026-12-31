@@ -1,9 +1,9 @@
-// RUN: talos -O0 %s -o %t.o0 && %t.o0 | FileCheck %s
-// RUN: talos -O3 %s -o %t.o3 && %t.o3 | FileCheck %s
-// RUN: talos -O3 --two-state %s -o %t.two && %t.two | FileCheck %s
-// RUN: talos -O3 --vpi=full %s -o %t.full && %t.full | FileCheck %s
-// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
-// RUN: talos -O3 --debug-check-wakeups %s -o %t.dbg && %t.dbg | FileCheck %s
+// RUN: talos -O0 %s -o %t.o0 && %t.o0 | FileCheck %s --check-prefix=FOUR
+// RUN: talos -O3 %s -o %t.o3 && %t.o3 | FileCheck %s --check-prefix=FOUR
+// RUN: talos -O3 --two-state %s -o %t.two && %t.two | FileCheck %s --check-prefix=TWO
+// RUN: talos -O3 --vpi=full %s -o %t.full && %t.full | FileCheck %s --check-prefix=FOUR
+// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s --check-prefix=FOUR
+// RUN: talos -O3 --debug-check-wakeups %s -o %t.dbg && %t.dbg | FileCheck %s --check-prefix=FOUR
 
 // Discarded concatenation operands still contribute the sensitivity of calls
 // inside them, expression operands keep precise sensitivity, partial constant
@@ -66,8 +66,13 @@ module top;
     lo1 = 1; lo2 = 1; lo3 = 1; vp[3] = 1; vd[0] = 0;
     #1 $display(" end %b%b %b%b %b %h %b%0d",
                 seen1, y1, seen2, y2, y3, yp, vd[2], hits_d);
-    // CHECK: {{^}}FF init 00 00 1 0 01
-    // CHECK-NEXT: {{^}} mid 10 10 1 0 12
-    // CHECK-NEXT: {{^}}FF end 11 11 0 1 03
+    // FOUR: {{^}}FF init 00 00 1 0 01
+    // FOUR-NEXT: {{^}} mid 10 10 1 0 12
+    // FOUR-NEXT: {{^}}FF end 11 11 0 1 03
+    // Under --two-state, index calls evaluate at run time without four-state
+    // elaboration folds; values and non-self-triggering writes stay exact.
+    // TWO: {{^}}FF init 00 00 1 0 01
+    // TWO-NEXT: {{^}}FF mid 10 10 1 0 12
+    // TWO-NEXT: {{^}}FF end 11 11 0 1 03
   end
 endmodule

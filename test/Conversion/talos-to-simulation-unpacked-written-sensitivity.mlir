@@ -126,9 +126,11 @@ module {
       simulation.return
     }
 
-    // m[i] = m[0]: the prefix written is m, which covers the read of m[0].
+    // m[i] = m[0]: the write address is dynamic, so it excludes nothing and
+    // suppresses active self-wakeup while watching i and m[0].
     // CHECK-LABEL: simulation.func @dynamic_write(
-    // CHECK: simulation.suspend.change %arg2 to
+    // CHECK: %[[M0:.*]] = simulation.ref.subelement %arg1{{\[}}[0]]
+    // CHECK: simulation.suspend.any %arg2, %[[M0]] edges [0, 0] to {{.*}}schedule.procedural_event_wait
     simulation.func @dynamic_write(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %m: !arr_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %i: !idx_ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 4 : i32, code_unit_id = 4 : i64}> attributes {simulation.bindings = [#simulation.argument_binding<path = "top.m", argument = 1, kind = direct, copyOut = false>, #simulation.argument_binding<path = "top.i", argument = 2, kind = direct, copyOut = false>]} {
       talos.sv.statement.expression_statement <{node_id = 35 : i64}> {
         talos.sv.expression.assignment <{node_id = 36 : i64, assignment_kind = 0 : i32, semantic_type = !record}> attributes {is_signed = false} {

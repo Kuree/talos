@@ -3851,18 +3851,6 @@ talos_rt_status normalizeAssocKey(talos_rt_context *context,
   if (key->kind == TALOS_RT_ASSOC_KEY_ELEMENT) {
     if (key->string != 0 || !key->value_data)
       return TALOS_RT_INVALID_ARGUMENT;
-    // The elaborated key may have unknown elements even when the stored
-    // type is two-state (7.8.5). The compiler passes an all-X plane for
-    // that case. No managed member of such a key can be inspected.
-    if (key->unknown_data &&
-        !(header.associativeKey.element->flags & TALOS_RT_ELEMENT_FOUR_STATE)) {
-      auto *unknown = static_cast<const uint8_t *>(key->unknown_data);
-      if (std::all_of(unknown, unknown + key->width / 8,
-                      [](uint8_t byte) { return byte == 0xff; })) {
-        normalized.ignored = true;
-        return TALOS_RT_OK;
-      }
-    }
     AssocKeySerializer serializer(context, header.associativeKey.plan,
                                   normalized.wideIntegral);
     talos_rt_status status = serializer.serialize(

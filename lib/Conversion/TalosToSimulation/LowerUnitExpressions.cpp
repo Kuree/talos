@@ -4984,19 +4984,18 @@ FailureOr<Value> UnitLowering::lowerSelectIndex(Operation *index,
   }
   if (fixedView)
     return Value{};
-  // Keep the unknown plane until the address is checked, including when
-  // --two-state has projected the data and the key type to integers.
-  if (index->hasAttr(invalidIndexAttrName))
+  // Under --two-state, an index whose X or Z bits come from a literal written
+  // in the index itself stays invalid (6.3.1, 6.11.2, 7.4.5, 11.5.1).
+  if (hasLiteralInvalidIndex(index))
     return createDefaultValue(builder, getSemanticLocation(index),
                               sim::LogicType::get(index->getContext(), 1));
   Operation *parent = index->getParentOp();
   if (isa<semantic::SVRangeSelectExpressionOp>(parent) &&
-      index->getPrevNode() && getSelectIndex(parent) != index)
+      !isQueueSlice(parent) && index->getPrevNode() &&
+      getSelectIndex(parent) != index)
     if (auto spelling = getElaboratedConstantSpelling(index))
       return lowerLiteral(index, spelling);
-  if (index->hasAttr(foldedConstantAttrName) &&
-      (getSelectIndex(parent) == index ||
-       isa<semantic::SVCallExpressionOp>(parent)))
+  if (index->hasAttr(foldedConstantAttrName) && getSelectIndex(parent) == index)
     return lowerLiteral(index);
   return lowerExpression(index);
 }
@@ -8111,12 +8110,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
       if (failed(input))
         return failure();
     }
-    FailureOr<Value> index = lowerSelectIndex(children[1]);
-    if (failed(index))
-      return failure();
     // A string index is the int argument of getc (6.16.3).
-    FailureOr<Value> index64 =
-        toIntegerArgumentIndex(*index, children[1], location);
+    FailureOr<Value> index64 = lowerIntegerArgumentIndex(children[1], location);
     if (failed(index64))
       return failure();
     Value byte = sim::SimStringGetcOp::create(

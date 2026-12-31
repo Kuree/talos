@@ -1796,13 +1796,12 @@ private:
                                                     bool sourceSigned,
                                                     ::mlir::Location location,
                                                     bool saturate = true);
-  /// Convert an index that is an integer argument: a queue method's `input
-  /// integer` index (7.10.2.2, 7.10.2.3) or a string character's int index
-  /// (6.16.2, 6.16.3). The actual becomes a 32-bit integer as it is passed
-  /// (10.8); x or z bits in those 32 bits make the index invalid.
+  /// Lower an index passed to a queue method (`input integer`, 7.10.2.2,
+  /// 7.10.2.3) or a string index/method (`int`, 6.16.2, 6.16.3, 6.16.8,
+  /// 11.5.1). Any x or z bit before implicit conversion to `int` yields -1.
   ::mlir::FailureOr<::mlir::Value>
-  toIntegerArgumentIndex(::mlir::Value value, ::mlir::Operation *actual,
-                         ::mlir::Location location);
+  lowerIntegerArgumentIndex(::mlir::Operation *actual,
+                            ::mlir::Location location);
   /// Convert the two-state bits of an index to i64, saturating a wider value
   /// so that one past the int64 range stays out of range.
   ::mlir::FailureOr<::mlir::Value> convertIndexToI64(::mlir::Value bits,

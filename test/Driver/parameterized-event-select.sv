@@ -6,14 +6,14 @@
 
 // IEEE 1800-2023 9.4.2 and 11.5.1. Changing a runtime index can change
 // the primary even when neither stored bit is written at that time. A fixed
-// index uses its elaborated value in either execution domain (11.2.1).
+// index can use a direct event, but its value follows the execution domain.
 // IR: %[[HIGH:[a-zA-Z0-9_]+]] = simulation.ref.subelement %{{[a-zA-Z0-9_]+}}{{\[\[0\]\]}}
 // IR: simulation.suspend.change %[[HIGH]] to
-// IR: %[[LOW:[a-zA-Z0-9_]+]] = simulation.ref.subelement %{{[a-zA-Z0-9_]+}}{{\[\[6\]\]}}
-// IR: simulation.suspend.change %[[LOW]] to
+// IR: %[[ONE:[a-zA-Z0-9_]+]] = simulation.ref.subelement %{{[a-zA-Z0-9_]+}}{{\[\[5\]\]}}
+// IR: simulation.suspend.change %[[ONE]] to
 // IR: simulation.suspend.observe
 // FOUR: counts 2 2 4
-// TWO: counts 2 2 4
+// TWO: counts 2 0 4
 module top #(parameter int Width = 7);
   logic [Width-1:0] bus = '0;
   int fixedCount, domainCount, dynamicCount;

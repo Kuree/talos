@@ -858,11 +858,9 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     if (!queue)
       return emitError(location) << "insert requires a queue receiver",
              failure();
-    FailureOr<Value> index = lowerExpression(children[1]);
-    FailureOr<Value> value = lowerExpression(children[2]);
     FailureOr<Value> convertedIndex =
-        succeeded(index) ? toIntegerArgumentIndex(*index, children[1], location)
-                         : FailureOr<Value>(failure());
+        lowerIntegerArgumentIndex(children[1], location);
+    FailureOr<Value> value = lowerExpression(children[2]);
     FailureOr<Value> convertedValue =
         succeeded(value)
             ? convert(*value, elementType, isSignedNode(children[2]), location)
@@ -925,11 +923,8 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
         return emitError(location)
                    << "indexed delete requires a queue receiver",
                failure();
-      FailureOr<Value> index = lowerExpression(children[1]);
       FailureOr<Value> converted =
-          succeeded(index)
-              ? toIntegerArgumentIndex(*index, children[1], location)
-              : FailureOr<Value>(failure());
+          lowerIntegerArgumentIndex(children[1], location);
       if (failed(converted))
         return failure();
       sim::SimQueueDeleteOp::create(builder, location, *receiver, *converted);
@@ -2028,13 +2023,18 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
   if (method == ArrayMethod::Exists) {
     if (children.size() != 2)
       return emitError(location) << "exists takes one key argument", failure();
-    FailureOr<Value> receiver =
-        keyAlwaysValid ? lowerExpression(children.front()) : receiverValue();
+    FailureOr<Value> receiver = lowerExpression(children.front());
     FailureOr<Value> key = lowerKey(children[1]);
     if (failed(receiver) || failed(key))
       return failure();
+    bool alwaysValid = keyAlwaysValid && !isa<sim::LogicType>(key->getType());
+    if (!alwaysValid) {
+      receiver = ensureAssocArray(*receiver, location);
+      if (failed(receiver))
+        return failure();
+    }
     recordContainerSizeRead(*receiver, location);
-    if (!keyAlwaysValid)
+    if (!alwaysValid)
       return result(sim::SimAssocExistsOp::create(
           builder, location, builder.getI1Type(), *receiver, *key));
     Value isNull = sim::SimManagedIsNullOp::create(

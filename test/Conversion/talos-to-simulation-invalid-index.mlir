@@ -3,7 +3,7 @@
 // 7.8.4. The conversion to a two-state key and the truncation to a
 // four-state key both have a known fold. Neither names a valid key.
 // CHECK: simulation.assoc.read {{.*}}!simulation.assoc_array<i32, i32, true, false>, !simulation.logic<32>
-// CHECK: simulation.logic.constant 0 : i65, 1 : i65
+// CHECK: simulation.logic.constant 0 : i65, -1 : i65
 // CHECK: simulation.assoc.write {{.*}}!simulation.assoc_array<!simulation.logic<65>, i32, false, false>, !simulation.logic<65>
 
 !int = !talos.integral<32, true, false, 31 : 0, int>

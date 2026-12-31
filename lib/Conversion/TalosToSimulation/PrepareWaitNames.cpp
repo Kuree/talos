@@ -117,7 +117,7 @@ struct WaitNames {
   void select(Operation *op, Role role);
   std::optional<SourceName> name(Operation *op, bool &fixed);
   std::optional<SourceName> withIndex(Operation *op, SourceName result);
-  void record(SourceName value, Role role);
+  void record(SourceName value, Role role, bool fixed = true);
   void copy(Operation *target, Operation *value);
   ArrayAttr finish(Plan &control, PreparedCaptures &captures);
 };
@@ -297,7 +297,7 @@ std::optional<SourceName> WaitNames::name(Operation *op, bool &fixed) {
   return result;
 }
 
-void WaitNames::record(SourceName value, Role role) {
+void WaitNames::record(SourceName value, Role role, bool fixed) {
   if (procedural && value.members &&
       isa<ArrayAttr, UnitAttr>(value.members.getValue().back())) {
     auto steps = value.members.getValue().drop_back();
@@ -316,7 +316,9 @@ void WaitNames::record(SourceName value, Role role) {
   }
   if (!procedural && !plan->star &&
       (role == Role::Target || role == Role::Update)) {
-    value.use = nba ? NameUse::Nonblocking : NameUse::Write;
+    value.use = !fixed ? NameUse::PossibleWrite
+                : nba  ? NameUse::Nonblocking
+                       : NameUse::Write;
     plan->add(std::move(value));
   }
 }
@@ -366,7 +368,7 @@ void WaitNames::select(Operation *op, Role role) {
     omit(base);
   bool fixed;
   if (auto value = name(op, fixed)) {
-    record(std::move(*value), role);
+    record(std::move(*value), role, fixed);
     return;
   }
   if (op == base || isSelect(base))
@@ -395,7 +397,7 @@ void WaitNames::select(Operation *op, Role role) {
           bits.parts.front() = {piece.low, piece.width, piece.toBits};
           if (fixed)
             value->part = selectVariableRead(value->part, bits);
-          record(std::move(*value), role);
+          record(std::move(*value), role, fixed);
         } else
           visit(piece.operand, role);
       }
@@ -714,7 +716,8 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
     // member with its own root, including through ref and value arguments.
     llvm::SetVector<Attribute> paths;
     for (auto &read : control.names) {
-      if (control.locals.contains(read.symbol) || read.writes() || read.sample)
+      if (control.locals.contains(read.symbol) || read.mayWrite() ||
+          read.sample)
         continue;
       if (!read.symbol) {
         auto method = control.source->getParentOfType<SVSubroutineSymbolOp>();
@@ -750,7 +753,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
       sim::set<sim::metadata::CalleeReadCaptures>(
           control.source->getParentOp(), b.getArrayAttr(paths.getArrayRef()));
     llvm::erase_if(control.names, [&](const auto &n) {
-      return n.members || n.sample || n.writes() || !n.symbol;
+      return n.members || n.sample || n.mayWrite() || !n.symbol;
     });
     // A single subscription suffices for several parts of one variable.
     // Keep trigger paths separate, since they also name the event itself.
@@ -777,7 +780,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
   // Coalesce adjacent packed ranges, preserving gaps and conversions.
   // A whole read also covers every narrower read of the same kind.
   for (auto &a : control.names) {
-    if (a.writes() || a.part.nothing || !a.part.keys.empty())
+    if (a.mayWrite() || a.part.nothing || !a.part.keys.empty())
       continue;
     auto &x = a.part.parts.front();
     for (auto &z : control.names) {
@@ -796,7 +799,7 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
   SmallVector<Attribute> result;
   auto &roots = captures.descriptors[control.owner];
   for (auto &read : control.names) {
-    if (read.writes() || read.part.nothing ||
+    if (read.mayWrite() || read.part.nothing ||
         control.locals.contains(read.symbol))
       continue;
     StringRef path = read.path.getValue();
@@ -898,6 +901,50 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
         roots.emplace_back(path.str(), storage->second);
     }
   }
+  // A write whose address was not proved excluded nothing. Suppress the
+  // process's own stores if that write may overlap any watched input
+  // (9.2.2.2.1, 11.5.3).
+  auto overlapsWatch = [&](const SourceName &write, sim::WaitNameAttr read) {
+    if (read.getSite())
+      return false;
+    uint64_t a = 0, z = 0;
+    if (write.path != read.getRoot()) {
+      auto lhs = descriptors.find(read.getRoot().getValue());
+      auto rhs = descriptors.find(write.path.getValue());
+      if (lhs == descriptors.end() || rhs == descriptors.end() ||
+          lhs->second.kind != rhs->second.kind ||
+          lhs->second.id != rhs->second.id ||
+          lhs->second.rootType != rhs->second.rootType)
+        return false;
+      a = lhs->second.viewOffset;
+      z = rhs->second.viewOffset;
+    }
+    auto rpart = decodeVariableRead(read.getPart());
+    auto &wpart = write.part;
+    unsigned depth = std::min(rpart.keys.size(), wpart.keys.size());
+    for (unsigned i = 0; i < depth; ++i) {
+      if (rpart.keys[i] != wpart.keys[i] ||
+          a + rpart.parts[i].offset != z + wpart.parts[i].offset)
+        return false;
+      a = z = 0;
+    }
+    auto x = rpart.parts[depth], y = wpart.parts[depth];
+    auto end = [](uint64_t base, analysis::SensitivityRead s) {
+      uint64_t low = base + s.offset;
+      return low + std::min(s.width, UINT64_MAX - low);
+    };
+    return std::max(a + x.offset, z + y.offset) <
+           std::min(end(a, x), end(z, y));
+  };
+  if (!control.star &&
+      llvm::any_of(control.names, [&](const SourceName &write) {
+        return write.use == NameUse::PossibleWrite &&
+               !control.locals.contains(write.symbol) &&
+               llvm::any_of(result, [&](Attribute attr) {
+                 return overlapsWatch(write, cast<sim::WaitNameAttr>(attr));
+               });
+      }))
+    captures.passesWritableReference.insert(control.owner);
   return b.getArrayAttr(result);
 }
 
@@ -1063,6 +1110,9 @@ ArrayAttr analyzeIsolatedWait(sim::SimFuncOp function) {
   WaitNames names{units, descriptors, symbols, fields, {}, hooks, {}};
   names.plan = names.get(function, function);
   names.visit(function);
-  return names.finish(*names.plan, captures);
+  ArrayAttr result = names.finish(*names.plan, captures);
+  if (captures.passesWritableReference.contains(function))
+    sim::mark<sim::metadata::PassesWritableReference>(function);
+  return result;
 }
 } // namespace talos::simlowering

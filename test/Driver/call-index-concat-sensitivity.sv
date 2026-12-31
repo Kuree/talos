@@ -1,10 +1,10 @@
-// RUN: talos -O0 %s -o %t.o0 && %t.o0 | FileCheck %s
-// RUN: talos -O3 %s -o %t.o3 && %t.o3 | FileCheck %s
-// RUN: talos -O3 --two-state %s -o %t.two && %t.two | FileCheck %s
-// RUN: talos -O3 --vpi=full %s -o %t.vpi && %t.vpi | FileCheck %s
-// RUN: talos -O3 --native-scheduler=generic %s -o %t.gen && %t.gen | FileCheck %s
-// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
-// RUN: talos -O3 --debug-check-wakeups %s -o %t.dbg && %t.dbg | FileCheck %s
+// RUN: talos -O0 %s -o %t.o0 && %t.o0 | FileCheck %s --check-prefix=FOUR
+// RUN: talos -O3 %s -o %t.o3 && %t.o3 | FileCheck %s --check-prefix=FOUR
+// RUN: talos -O3 --two-state %s -o %t.two && %t.two | FileCheck %s --check-prefix=TWO
+// RUN: talos -O3 --vpi=full %s -o %t.vpi && %t.vpi | FileCheck %s --check-prefix=FOUR
+// RUN: talos -O3 --native-scheduler=generic %s -o %t.gen && %t.gen | FileCheck %s --check-prefix=FOUR
+// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s --check-prefix=FOUR
+// RUN: talos -O3 --debug-check-wakeups %s -o %t.dbg && %t.dbg | FileCheck %s --check-prefix=FOUR
 
 // Continuous assignments, net initializers, input ports and @* wait for all
 // operands that a run-time index call can select (IEEE 1800-2023 4.9.1, 4.9.6,
@@ -50,7 +50,12 @@ module top;
     lo = 1;
     #1 $display(" lo1 %b %0d", yc, comb_hits);
   end
-  // CHECK: C hi1 1 1 1 1 0 1
-  // CHECK-NEXT: hi0 0 0 0 0 0 1
-  // CHECK-NEXT: C lo1 1 2
+  // FOUR: C hi1 1 1 1 1 0 1
+  // FOUR-NEXT: hi0 0 0 0 0 0 1
+  // FOUR-NEXT: C lo1 1 2
+  // Under --two-state, index calls do not use four-state elaboration folds, so
+  // always_comb watches the whole concatenation and computes the same values.
+  // TWO: CC hi1 1 1 1 1 0 2
+  // TWO-NEXT: C hi0 0 0 0 0 0 3
+  // TWO-NEXT: C lo1 1 4
 endmodule

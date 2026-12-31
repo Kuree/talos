@@ -2303,10 +2303,6 @@ void SlangASTImporter::addSpecificAttributes(const Node &node,
       index = node.eval(context);
       folded = &index;
     }
-    // A composite key has no integer spelling. Preserve whether any
-    // element is unknown before two-state projection (7.8.5).
-    if (twoState && folded && !folded->isInteger() && folded->hasUnknown())
-      attrs.set("unknown_elements", builder.getUnitAttr());
     if (folded && folded->isInteger())
       // Slang evaluated this using the source four-state semantics. When the
       // two-state value can differ, keep it for elaboration-only bounds/counts,

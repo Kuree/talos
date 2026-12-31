@@ -70,8 +70,6 @@ inline constexpr ::mlir::StringLiteral foldedConstantAttrName =
 /// The two-state importer writes it, so the spelling is fixed there as well.
 inline constexpr ::mlir::StringLiteral elaboratedConstantAttrName =
     "elaborated_constant";
-/// A constant subscript with X or Z before implicit key conversion (7.8.4).
-inline constexpr ::mlir::StringLiteral invalidIndexAttrName = "invalid_index";
 /// Mark on a constant select index whose call can be observed at run time.
 /// Lowering uses its folded constant for the selected bit or element and still
 /// evaluates the index expression in place for its effects and sensitivity
@@ -485,6 +483,22 @@ bool writesHandleStorage(::mlir::Operation *target);
 /// prepare pass after their defining symbol is no longer in scope.
 std::optional<::mlir::StringRef>
 getConstantSpelling(::mlir::Operation *operation);
+
+/// Strip implicit conversions inserted around an index or key operand.
+::mlir::Operation *stripImplicitConversions(::mlir::Operation *operation);
+
+/// Whether `range` is a queue slice Q[a:b], whose bounds are ordinary
+/// run-time expressions rather than constant expressions (7.10.1).
+bool isQueueSlice(::mlir::Operation *range);
+
+/// Whether `op` is the index, key, or slice-bound operand of a select or
+/// built-in container or string method (7.4.5, 7.8.4, 7.10.1, 11.5.1).
+bool isIndexOperand(::mlir::Operation *op);
+
+/// Under --two-state, only an index whose X or Z bits come from a literal (or
+/// constant symbol) written in the index itself stays invalid; calls and
+/// variables carry two-state values (6.3.1, 6.11.2, 7.4.5, 11.5.1).
+bool hasLiteralInvalidIndex(::mlir::Operation *index);
 
 /// Source-language constant needed for elaboration-only counts and bounds.
 /// In two-state mode this may differ from evaluating the expression at runtime.

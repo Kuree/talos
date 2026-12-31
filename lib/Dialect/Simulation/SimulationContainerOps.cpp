@@ -2195,23 +2195,12 @@ LogicalResult verifyAssocKey(Operation *op, AssocArrayType array, Type key) {
 // is invalid (IEEE 1800-2023 7.8.4, 7.8.6), which the runtime handles as it
 // does for a four-state key type.
 LogicalResult verifyAssocLookupKey(Operation *op, AssocArrayType array,
-                                   Value key) {
-  if (auto logic = dyn_cast<LogicType>(key.getType())) {
-    auto integral = dyn_cast<IntegerType>(array.getKeyType());
-    if (integral && logic.getWidth() == integral.getWidth())
-      return success();
-    // An invalid composite key has the element's storage width. Accept
-    // only the all-X constant, never an arbitrary bit pattern for a key
-    // that may contain handles (7.8.5).
-    if (auto x = key.getDefiningOp<SimLogicConstantOp>();
-        x && x.getValue().isZero() && x.getUnknown().isAllOnes()) {
-      auto layout = getAssocKeyLayout(array);
-      if (layout && layout->kind == AssocKeyKind::Element &&
-          layout->width == logic.getWidth())
-        return success();
-    }
-  }
-  return verifyAssocKey(op, array, key.getType());
+                                   Type key) {
+  auto integral = dyn_cast<IntegerType>(array.getKeyType());
+  auto logic = dyn_cast<LogicType>(key);
+  if (integral && logic && logic.getWidth() == integral.getWidth())
+    return success();
+  return verifyAssocKey(op, array, key);
 }
 
 LogicalResult SimAssocCreateOp::verify() {
@@ -2240,7 +2229,7 @@ LogicalResult SimAssocCreateOp::verify() {
 
 LogicalResult SimAssocReadOp::verify() {
   AssocArrayType array = getArray().getType();
-  if (failed(verifyAssocLookupKey(getOperation(), array, getKey())))
+  if (failed(verifyAssocLookupKey(getOperation(), array, getKey().getType())))
     return failure();
   if (getResult().getType() != array.getElementType())
     return emitOpError("result type must match the associative element");
@@ -2249,7 +2238,7 @@ LogicalResult SimAssocReadOp::verify() {
 
 LogicalResult SimAssocTryReadOp::verify() {
   AssocArrayType array = getArray().getType();
-  if (failed(verifyAssocLookupKey(getOperation(), array, getKey())))
+  if (failed(verifyAssocLookupKey(getOperation(), array, getKey().getType())))
     return failure();
   if (getValue().getType() != array.getElementType())
     return emitOpError("result type must match the associative element");
@@ -2260,7 +2249,7 @@ LogicalResult SimAssocTryReadOp::verify() {
 
 LogicalResult SimAssocWriteOp::verify() {
   AssocArrayType array = getArray().getType();
-  if (failed(verifyAssocLookupKey(getOperation(), array, getKey())))
+  if (failed(verifyAssocLookupKey(getOperation(), array, getKey().getType())))
     return failure();
   if (getValue().getType() != array.getElementType())
     return emitOpError("value type must match the associative element");
@@ -2268,11 +2257,13 @@ LogicalResult SimAssocWriteOp::verify() {
 }
 
 LogicalResult SimAssocExistsOp::verify() {
-  return verifyAssocLookupKey(getOperation(), getArray().getType(), getKey());
+  return verifyAssocLookupKey(getOperation(), getArray().getType(),
+                              getKey().getType());
 }
 
 LogicalResult SimAssocDeleteOp::verify() {
-  return verifyAssocLookupKey(getOperation(), getArray().getType(), getKey());
+  return verifyAssocLookupKey(getOperation(), getArray().getType(),
+                              getKey().getType());
 }
 
 LogicalResult SimAssocSetDefaultOp::verify() {

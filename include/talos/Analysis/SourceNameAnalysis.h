@@ -50,7 +50,14 @@ struct VariableRead {
 VariableRead selectVariableRead(const VariableRead &base,
                                 const VariableRead &read);
 
-enum class NameUse { Value, Trigger, Sample, Write, Nonblocking };
+enum class NameUse {
+  Value,
+  Trigger,
+  Sample,
+  Write,
+  Nonblocking,
+  PossibleWrite
+};
 struct SourceName {
   mlir::Operation *symbol, *source;
   mlir::StringAttr path;
@@ -66,6 +73,7 @@ struct SourceName {
   bool writes() const {
     return use == NameUse::Write || use == NameUse::Nonblocking;
   }
+  bool mayWrite() const { return writes() || use == NameUse::PossibleWrite; }
   bool operator==(const SourceName &other) const {
     return symbol == other.symbol && path == other.path && part == other.part &&
            use == other.use && sample == other.sample &&

@@ -3896,33 +3896,6 @@ struct StructKey {
   }
 };
 
-TEST_F(ManagedValueTest, InvalidConstantElementKey) {
-  auto plan =
-      keyPlanBytes({keyPlanRecord(TALOS_RT_ASSOC_KEY_PLAN_BITS, 0, 32, 0)});
-  talos_rt_object_v1 *array = nullptr;
-  ASSERT_EQ(talos_rt_v1_assoc_create_element_keyed(
-                lane, wordElement.type_id, wordElement.kind, wordElement.flags,
-                wordElement.value_size, wordElement.alignment,
-                wordElement.bit_width, nullptr, 0, 9010,
-                TALOS_RT_ELEMENT_AGGREGATE, 0, 4, 1, 32, nullptr, 0,
-                plan.data(), plan.size(), &array),
-            TALOS_RT_OK);
-  uint32_t zero = 0, invalid = UINT32_MAX;
-  talos_rt_assoc_key_v1 key{};
-  key.kind = TALOS_RT_ASSOC_KEY_ELEMENT;
-  key.width = 32;
-  key.value_data = &zero;
-  key.unknown_data = &invalid;
-  uint64_t value = 7;
-  testing::internal::CaptureStderr();
-  auto status = talos_rt_v1_container_write_element(lane, array, 0, &key,
-                                                    &value, nullptr, 0, 0);
-  EXPECT_NE(testing::internal::GetCapturedStderr().find("X or Z"),
-            std::string::npos);
-  EXPECT_EQ(status, TALOS_RT_OK);
-  EXPECT_EQ(talos_rt_v1_container_size(array), 0u);
-}
-
 TEST_F(ManagedValueTest, AssociativeElementKeysCompareThroughTheirPlan) {
   ASSERT_EQ(talos_rt_v1_gc_set_threshold(context, 1), TALOS_RT_OK);
   talos_rt_object_v1 *array = nullptr;

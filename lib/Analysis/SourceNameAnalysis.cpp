@@ -49,7 +49,8 @@ SourceName substitute(NameSummary &caller, const NameSummary::Binding &binding,
     } else
       result.members = name.members;
   }
-  result.use = name.use;
+  result.use =
+      name.writes() && !binding.fixed ? NameUse::PossibleWrite : name.use;
   result.sample = name.sample;
   return result;
 }
@@ -99,7 +100,7 @@ bool transfer(NameSummary &caller) {
       caller.reports |= target.reports;
       for (size_t i = 0, end = target.names.size(); i != end; ++i) {
         SourceName name = target.names[i];
-        if (call.method && !name.writes())
+        if (call.method && !name.mayWrite())
           continue;
         auto arg = llvm::find_if(call.bindings, [&](const auto &binding) {
           return binding.formal == name.symbol;
@@ -153,7 +154,9 @@ bool transfer(NameSummary &caller) {
             }
           name.members = ArrayAttr::get(name.path.getContext(), steps);
         }
-        if (!name.writes()) {
+        if (name.use == NameUse::PossibleWrite) {
+          caller.add(std::move(name));
+        } else if (!name.writes()) {
           // The same helper can also have a live call in this procedure.
           // Attach the site after binding its ref arguments (16.9.3).
           if (call.history) {

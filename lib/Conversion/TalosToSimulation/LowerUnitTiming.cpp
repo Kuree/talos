@@ -3341,9 +3341,7 @@ LogicalResult UnitLowering::emitInferredWait(Operation *control,
       Operation *suspend = current->getTerminator();
       if (reports || !events.empty())
         sim::mark<sim::metadata::ReportsManagedReads>(suspend);
-      if (!star && !procedural &&
-          (managed ||
-           sim::has<sim::metadata::PassesWritableReference>(function)))
+      if (!star && !procedural && managed)
         ::talos::schedule::set<schedule::metadata::ownUpdatesIgnoredWait>(
             suspend, builder.getUnitAttr());
       if (star || callsSubroutine ||

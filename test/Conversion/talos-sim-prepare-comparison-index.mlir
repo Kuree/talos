@@ -1,8 +1,11 @@
 // RUN: talos-opt %s --talos-sim-prepare-inventory | FileCheck %s
 
-// 11.2.1. The elaborated comparison is false even though both executable
-// operands are zero.
-// CHECK: talos.sv.expression.binary_op {{.*}}folded_constant = "1'b0"
+// Under --two-state, Slang's four-state elaborated_constant is not promoted to
+// folded_constant because the running design evaluates the comparison in two
+// states (6.3.1, 6.11.2).
+// CHECK: talos.sv.expression.binary_op
+// CHECK-NOT: folded_constant
+// CHECK-SAME: elaborated_constant = "1'b0"
 
 !bit = !talos.integral<1, false, false, 0 : 0, bit>
 !pair = !talos.ranged_packed_array<1 : 0 x !bit>

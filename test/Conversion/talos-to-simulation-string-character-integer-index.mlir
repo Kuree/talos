@@ -70,7 +70,9 @@ module {
 // CHECK-LABEL: simulation.func private @unit_0(
 // CHECK: %[[WRITE:.*]] = simulation.logic.extract %{{.*}} from 0 : !simulation.logic<40> -> !simulation.logic<32>
 // CHECK: %[[WRITE_BITS:.*]] = simulation.logic.to_bits %[[WRITE]] : !simulation.logic<32> -> i32
-// CHECK: %[[WRITE_INDEX:.*]] = arith.extsi %[[WRITE_BITS]] : i32 to i64
+// CHECK: %[[WRITE_KNOWN:.*]] = simulation.logic.compare case_eq %[[WRITE]]
+// CHECK: %[[WRITE_WIDE:.*]] = arith.extsi %[[WRITE_BITS]] : i32 to i64
+// CHECK: %[[WRITE_INDEX:.*]] = arith.select %[[WRITE_KNOWN]], %[[WRITE_WIDE]], %{{.*}} : i64
 // CHECK: simulation.string.putc %{{.*}}, %[[WRITE_INDEX]], %{{.*}}
 // CHECK: %[[READ:.*]] = simulation.logic.extract %{{.*}} from 0 : !simulation.logic<40> -> !simulation.logic<32>
 // CHECK: %[[READ_BITS:.*]] = simulation.logic.to_bits %[[READ]] : !simulation.logic<32> -> i32

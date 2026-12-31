@@ -4490,7 +4490,7 @@ LogicalResult SimReferencePathIndexOp::verify() {
 
 LogicalResult SimReferencePathAssocOp::verify() {
   AssocArrayType array = getArray().getType();
-  if (failed(verifyAssocLookupKey(getOperation(), array, getKey())))
+  if (failed(verifyAssocLookupKey(getOperation(), array, getKey().getType())))
     return failure();
   if (array.getElementType() != getResult().getType().getElementType())
     return emitOpError("result element must match the associative element");

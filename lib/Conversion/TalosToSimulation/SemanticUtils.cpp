@@ -620,9 +620,80 @@ bool storageDecidesTruth(Operation *expression) {
   return succeeded(type) && bool(sim::getPackedScalarType(*type));
 }
 
+Operation *stripImplicitConversions(Operation *operation) {
+  while (auto conversion =
+             dyn_cast_or_null<semantic::SVConversionExpressionOp>(operation)) {
+    auto implicit = conversion->getAttrOfType<BoolAttr>("is_implicit");
+    if (!implicit || !implicit.getValue())
+      break;
+    SmallVector<Operation *> children = getChildren(conversion);
+    if (children.size() != 1)
+      break;
+    operation = children.front();
+  }
+  return operation;
+}
+
+bool isQueueSlice(Operation *range) {
+  auto select = dyn_cast_or_null<semantic::SVRangeSelectExpressionOp>(range);
+  if (!select ||
+      select.getSelectionKind() != semantic::SVRangeSelectionKind::Simple)
+    return false;
+  SmallVector<Operation *> children = getChildren(range);
+  Operation *base = children.empty() ? nullptr : children.front();
+  auto type =
+      base ? base->getAttrOfType<TypeAttr>("semantic_type") : TypeAttr{};
+  return type && isa<semantic::QueueType>(type.getValue());
+}
+
+bool isIndexOperand(Operation *op) {
+  if (!op)
+    return false;
+  Operation *parent = op->getParentOp();
+  if (!parent)
+    return false;
+  if (getSelectIndex(parent) == op ||
+      (isQueueSlice(parent) && op->getPrevNode()))
+    return true;
+  auto call = dyn_cast_or_null<semantic::SVCallExpressionOp>(parent);
+  if (!call || !call.getIsSystemCall())
+    return false;
+  SmallVector<Operation *> children = getChildren(call);
+  if (children.size() < 2)
+    return false;
+  auto type = children.front()->getAttrOfType<TypeAttr>("semantic_type");
+  if (!type)
+    return false;
+  StringRef name = call.getCalleeName();
+  if (isa<semantic::AssocArrayType>(type.getValue()))
+    return op == children[1] && (name == "exists" || name == "delete");
+  if (isa<semantic::QueueType>(type.getValue()))
+    return op == children[1] && (name == "delete" || name == "insert");
+  if (isa<semantic::StringType>(type.getValue())) {
+    if (name == "getc" || name == "putc")
+      return op == children[1];
+    if (name == "substr")
+      return op == children[1] || (children.size() > 2 && op == children[2]);
+  }
+  return false;
+}
+
+bool hasLiteralInvalidIndex(Operation *index) {
+  Operation *written = stripImplicitConversions(index);
+  return written && written->hasAttr("two_state_pattern") &&
+         !sim::has<sim::metadata::RandomFunctionExpression>(written);
+}
+
 std::optional<StringRef> getConstantSpelling(Operation *operation) {
-  if (operation->hasAttr(invalidIndexAttrName))
-    return "1'bx";
+  if (isIndexOperand(operation)) {
+    if (hasLiteralInvalidIndex(operation))
+      return "1'bx";
+    Operation *written = stripImplicitConversions(operation);
+    if (written && written != operation)
+      if (auto spelling = getConstantSpelling(written))
+        if (spelling->find_first_of("xXzZ?") != StringRef::npos)
+          return "1'bx";
+  }
   if (auto literal = dyn_cast<semantic::SVIntegerLiteralOp>(operation))
     return literal.getConstantValue();
   if (auto literal = dyn_cast<semantic::SVRealLiteralOp>(operation))
@@ -892,6 +963,8 @@ bool hasObservableIndexCall(Operation *expr) {
 }
 
 Operation *getSelectIndex(Operation *select) {
+  if (!select)
+    return nullptr;
   auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(select);
   if (range ? range.getSelectionKind() == semantic::SVRangeSelectionKind::Simple
             : !isa<semantic::SVElementSelectExpressionOp>(select))

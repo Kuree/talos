@@ -706,11 +706,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             return failure();
           if (*coverage) {
             // The int argument of putc (6.16.2).
-            auto index = lowerSelectIndex(selection[1]);
-            auto normalized =
-                succeeded(index)
-                    ? toIntegerArgumentIndex(*index, selection[1], location)
-                    : FailureOr<Value>(failure());
+            auto normalized = lowerIntegerArgumentIndex(selection[1], location);
             if (failed(normalized))
               return failure();
             captured.kind = CapturedLValue::Kind::StringValueCharacter;
@@ -726,11 +722,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
               captureLValue(selection.front(), location);
           if (failed(string))
             return failure();
-          FailureOr<Value> index = lowerSelectIndex(selection[1]);
-          if (failed(index))
-            return failure();
           FailureOr<Value> position =
-              toIntegerArgumentIndex(*index, selection[1], location);
+              lowerIntegerArgumentIndex(selection[1], location);
           if (failed(position))
             return failure();
           captured.kind = CapturedLValue::Kind::StringValueCharacter;
@@ -741,9 +734,6 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
         FailureOr<Value> base = lowerExpression(selection.front(), true);
         if (failed(base))
           return failure();
-        FailureOr<Value> index = lowerSelectIndex(selection[1]);
-        if (failed(index))
-          return failure();
         if (!*base ||
             !isa_and_nonnull<sim::StringType>(getReferenceElementType(*base)))
           return emitError(location)
@@ -751,13 +741,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
                         "place; assign the whole string instead",
                  failure();
         // str[j] = x is str.putc(j, x), whose index is an int (6.16.2).
-        FailureOr<Value> index32 = convert(
-            *index, builder.getI32Type(), isSignedNode(selection[1]), location);
         FailureOr<Value> index64 =
-            succeeded(index32)
-                ? convert(*index32, builder.getI64Type(), /*sourceSigned=*/true,
-                          location)
-                : FailureOr<Value>(failure());
+            lowerIntegerArgumentIndex(selection[1], location);
         if (failed(index64))
           return failure();
         captured.kind = CapturedLValue::Kind::StringCharacter;

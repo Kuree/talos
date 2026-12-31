@@ -1,9 +1,9 @@
-// RUN: talos -O0 %s -o %t.o0 && %t.o0 | FileCheck %s
-// RUN: talos -O3 %s -o %t.o3 && %t.o3 | FileCheck %s
-// RUN: talos -O3 --two-state %s -o %t.two && %t.two | FileCheck %s
-// RUN: talos -O3 --vpi=full %s -o %t.full && %t.full | FileCheck %s
-// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s
-// RUN: talos -O3 --debug-check-wakeups %s -o %t.dbg && %t.dbg | FileCheck %s
+// RUN: talos -O0 %s -o %t.o0 && %t.o0 | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 %s -o %t.o3 && %t.o3 | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 --two-state %s -o %t.two && %t.two | FileCheck %s --check-prefix=CHECK --check-prefix=TWO
+// RUN: talos -O3 --vpi=full %s -o %t.full && %t.full | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 --execution-tier=bytecode %s -o %t.bc && %t.bc | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
+// RUN: talos -O3 --debug-check-wakeups %s -o %t.dbg && %t.dbg | FileCheck %s --check-prefix=CHECK --check-prefix=FOUR
 
 // A recursive static function overwrites its shared formal argument, so an
 // index calling it is dynamic while an indexed part-select width remains an
@@ -57,7 +57,9 @@ module top;
     d[2] = 1;
     #1 $display("auto %b %0d", y, hits);
     // CHECK-NEXT: auto 0 1
-    // CHECK-NEXT: auto 0 1
-    // CHECK-NEXT: auto 1 2
+    // FOUR-NEXT: auto 0 1
+    // FOUR-NEXT: auto 1 2
+    // TWO-NEXT: auto 0 2
+    // TWO-NEXT: auto 1 3
   end
 endmodule

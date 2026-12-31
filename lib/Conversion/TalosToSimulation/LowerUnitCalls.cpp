@@ -2163,6 +2163,12 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
         return convert(*value, type, isSignedNode(children[index]), location);
       };
 
+      auto stringIndex = [&](unsigned index) -> FailureOr<Value> {
+        if (index >= children.size())
+          return failure();
+        return lowerIntegerArgumentIndex(children[index], location);
+      };
+
       if (name == "len" && children.size() == 1) {
         FailureOr<Value> input = receiver();
         if (failed(input))
@@ -2172,7 +2178,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       }
       if (name == "getc" && children.size() == 2) {
         FailureOr<Value> input = receiver();
-        FailureOr<Value> index = integerArgument(1, builder.getI64Type());
+        FailureOr<Value> index = stringIndex(1);
         if (failed(input) || failed(index))
           return failure();
         return result(sim::SimStringGetcOp::create(
@@ -2202,8 +2208,8 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       }
       if (name == "substr" && children.size() == 3) {
         FailureOr<Value> input = receiver();
-        FailureOr<Value> left = integerArgument(1, builder.getI64Type());
-        FailureOr<Value> right = integerArgument(2, builder.getI64Type());
+        FailureOr<Value> left = stringIndex(1);
+        FailureOr<Value> right = stringIndex(2);
         if (failed(input) || failed(left) || failed(right))
           return failure();
         return result(sim::SimStringSubstrOp::create(
@@ -2280,7 +2286,7 @@ FailureOr<Value> UnitLowering::lowerCall(semantic::SVCallExpressionOp op) {
       }
       if (name == "putc" && children.size() == 3) {
         FailureOr<Value> destination = lowerExpression(children.front(), true);
-        FailureOr<Value> index = integerArgument(1, builder.getI64Type());
+        FailureOr<Value> index = stringIndex(1);
         FailureOr<Value> character = integerArgument(2, builder.getI8Type());
         if (failed(destination) || failed(index) || failed(character))
           return failure();

@@ -1034,34 +1034,22 @@ FailureOr<Value> UnitLowering::lowerAssocKey(Operation *node,
   else if (auto logic = dyn_cast<sim::LogicType>(keyType))
     keyWidth = logic.getWidth();
   // An index with an X or Z bit is invalid even when the cast to the index
-  // type would drop it (7.8.4), so look through the implicit cast.
+  // type would drop it (7.8.4), so look through implicit casts.
   Operation *written = node;
-  auto conversion = dyn_cast<semantic::SVConversionExpressionOp>(node);
-  auto implicit = node->getAttrOfType<BoolAttr>("is_implicit");
-  if (keyWidth && conversion && implicit && implicit.getValue() &&
-      !node->hasAttr(foldedConstantAttrName) &&
-      !node->hasAttr(invalidIndexAttrName)) {
-    SmallVector<Operation *> children = getChildren(conversion);
-    FailureOr<Type> source = children.size() == 1
-                                 ? getNormalizedSemanticType(children.front())
-                                 : FailureOr<Type>(failure());
-    if (succeeded(source) &&
-        isa_and_nonnull<sim::LogicType>(sim::getPackedScalarType(*source)))
-      written = children.front();
+  Operation *inner = stripImplicitConversions(node);
+  if (inner && inner != node) {
+    if (hasLiteralInvalidIndex(inner)) {
+      written = inner;
+    } else if (keyWidth) {
+      FailureOr<Type> source = getNormalizedSemanticType(inner);
+      if (succeeded(source) &&
+          isa_and_nonnull<sim::LogicType>(sim::getPackedScalarType(*source)))
+        written = inner;
+    }
   }
   FailureOr<Value> key = lowerSelectIndex(written);
   if (failed(key))
     return failure();
-  // Composite keys travel as the two storage planes of an element. The
-  // invalid key has no payload and an all-X plane, even when the element
-  // type was projected to two states (7.8.5).
-  if (!keyWidth && node->hasAttr(invalidIndexAttrName)) {
-    auto layout = sim::getAssocKeyLayout(array);
-    if (layout && layout->kind == sim::AssocKeyKind::Element)
-      return createDefaultValue(
-          builder, location,
-          sim::LogicType::get(node->getContext(), layout->width));
-  }
   auto logic = dyn_cast_or_null<sim::LogicType>(
       sim::getPackedScalarType(key->getType()));
   if (!keyWidth || !logic)
@@ -5092,18 +5080,31 @@ FailureOr<Value> UnitLowering::toContainerIndex(Value value, bool sourceSigned,
       .getResult();
 }
 
-FailureOr<Value> UnitLowering::toIntegerArgumentIndex(Value value,
-                                                      Operation *actual,
-                                                      Location location) {
-  FailureOr<Value> scalar = toPackedScalar(value, location);
+FailureOr<Value> UnitLowering::lowerIntegerArgumentIndex(Operation *actual,
+                                                         Location location) {
+  Operation *written = actual;
+  if (Operation *inner = stripImplicitConversions(actual);
+      inner && inner != actual) {
+    if (hasLiteralInvalidIndex(inner)) {
+      written = inner;
+    } else {
+      FailureOr<Type> source = getNormalizedSemanticType(inner);
+      if (succeeded(source) &&
+          isa_and_nonnull<sim::LogicType>(sim::getPackedScalarType(*source)))
+        written = inner;
+    }
+  }
+  FailureOr<Value> value = lowerSelectIndex(written);
+  if (failed(value))
+    return failure();
+  FailureOr<Value> scalar = toPackedScalar(*value, location);
   if (failed(scalar))
     return failure();
-  Type integer =
-      isa<sim::LogicType>((*scalar).getType())
-          ? Type(sim::LogicType::get(function.getContext(), 32))
-          : Type(builder.getI32Type());
+  Type integer = isa<sim::LogicType>((*scalar).getType())
+                     ? Type(sim::LogicType::get(function.getContext(), 32))
+                     : Type(builder.getI32Type());
   FailureOr<Value> converted =
-      convert(*scalar, integer, isSignedNode(actual), location);
+      convert(*scalar, integer, isSignedNode(written), location);
   if (failed(converted))
     return failure();
   return toContainerIndex(*converted, /*sourceSigned=*/true, location);

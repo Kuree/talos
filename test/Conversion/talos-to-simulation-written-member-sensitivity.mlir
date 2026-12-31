@@ -2,16 +2,17 @@
 // RUN: talos-opt %s --talos-sim-prepare --test-talos-inferred-waits -o /dev/null | FileCheck %s --check-prefix=NAMES
 // NAMES: always_comb {top.s<64+32>}
 // NAMES-NEXT: always_comb {top.u<32+32>}
-// NAMES-NEXT: always_comb {top.i}
+// NAMES-NEXT: always_comb {top.i, top.w<64+32>}
 
-// IEEE 1800-2023 9.2.2.2.1, 11.5.3: always_comb leaves out what it writes,
-// compared by longest static prefix.
+// IEEE 1800-2023 9.2.2.2.1, 11.5.3: always_comb leaves out only what it
+// surely writes at a proved address.
 //
 // Replacing the queue member s.a stores the whole struct back, but writes only
 // s.a: the first block still waits on s.k. u.a covers the low half of u.b
 // (7.3), so the second block waits on the high half that it reads, and its
-// nonblocking write cannot wake it. Under the dynamic index i, w[i].a names
-// any element of w, not w[0].a: the third block waits only on i.
+// nonblocking write cannot wake it. Under the dynamic index i, w[i].a has no
+// proved address, so it excludes nothing: the third block still waits on i and
+// w[0].k and suppresses its own stores.
 //
 //   module top;
 //     typedef union { int a; longint b; } U;
@@ -185,7 +186,7 @@ module {
 // CHECK-NEXT: arith.extsi
 // CHECK-NEXT: simulation.ref.array_element %[[W]][
 // CHECK: simulation.ref.store %{{[0-9]+}} to %{{[0-9]+}}
-// CHECK-NEXT: simulation.ref.subelement %[[W]]{{\[\[}}0, 1{{\]\]}}
+// CHECK-NEXT: %[[WK:[0-9]+]] = simulation.ref.subelement %[[W]]{{\[\[}}0, 1{{\]\]}}
 // CHECK-NEXT: simulation.ref.load
 // CHECK-NEXT: simulation.ref.store %{{[0-9]+}} to %{{arg[0-9]+}}
-// CHECK-NEXT: simulation.suspend.change %[[I]] to
+// CHECK-NEXT: simulation.suspend.any %[[I]], %[[WK]] edges [0, 0] to {{.*}}schedule.procedural_event_wait

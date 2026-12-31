@@ -512,6 +512,15 @@ RandomizeLowering::safeConstraintValue(Operation *expression) {
               semantic::SVRangeSelectExpressionOp>(expression) &&
           isa<sim::QueueType>(safeValues.front().value.getType()) &&
           (isUnboundedEndpoint(input) || containsUnboundedLiteral(input));
+      if (isIndexOperand(input) && hasLiteralInvalidIndex(input)) {
+        Value invalid = createDefaultValue(
+            builder, location, sim::LogicType::get(builder.getContext(), 1));
+        Value empty = constantAssignment64(0);
+        Value known = guardConstant(true);
+        safeValues.push_back(
+            {invalid, known, guardConstant(false), empty, empty, known});
+        continue;
+      }
       if (isa<semantic::SVNullLiteralOp>(input)) {
         // An arm of a conditional has the type of its result.
         Value null = createDefaultValue(builder, location, *resultType);
