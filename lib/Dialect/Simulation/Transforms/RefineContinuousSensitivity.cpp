@@ -1,30 +1,31 @@
-//===- RefineContinuousSensitivity.cpp - Exact RHS wakeup ranges --------===//
+//===- RefineContinuousSensitivity.cpp - Exact wakeup ranges ------------===//
 //
 // IEEE 1800-2023 10.3.2 updates a continuous assignment when its RHS changes.
 // Sparse handle provenance bounds every load, including dynamic selections.
 // A pure, stateless activation with one unconditional, exclusively owned store
-// cannot publish a change when none of those ranges changed. Procedural source
-// sensitivity (9.2.2.2.1, 11.5.3) is deliberately a separate proof obligation.
+// cannot publish a change when none of those ranges changed. An always_comb or
+// always_latch procedure (9.2.2.2.1, 11.5.3) and a continuous assignment with
+// branches need the proof of RedundantWakeupAnalysis instead.
 // Analysis and view planning finish before any executable IR is rewritten.
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/IR/BuiltinOps.h"
-#include "mlir/IR/Dominance.h"
 #include "mlir/IR/Matchers.h"
-#include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "talos/Analysis/ActivationMemoryAnalysis.h"
 #include "talos/Analysis/DPIEffectAnalysis.h"
 #include "talos/Analysis/HandleDataflowAnalysis.h"
+#include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Analysis/ParallelWalk.h"
+#include "talos/Analysis/RedundantWakeupAnalysis.h"
+#include "talos/Analysis/StorageAccessInventory.h"
 #include "talos/Analysis/StorageWriteAnalysis.h"
 #include "talos/Dialect/Native/NativeDialect.h"
 #include "talos/Dialect/Simulation/SimulationOps.h"
 #include "talos/Dialect/Simulation/Transforms/Passes.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
-#include "llvm/ADT/SCCIterator.h"
 
 using namespace mlir;
 namespace talos {
@@ -41,6 +42,8 @@ bool overlaps(const HandleFact &a, const HandleFact &b) {
 
 // The most views one variable may need before its wait stays as it is.
 constexpr unsigned maxViews = 64;
+// The most separate members of an aggregate that are told from its padding.
+constexpr size_t maxRuns = 1024;
 
 struct TalosSimRefineContinuousSensitivityPass
     : impl::TalosSimRefineContinuousSensitivityPassBase<
@@ -58,6 +61,24 @@ struct TalosSimRefineContinuousSensitivityPass
               design->getParentOfType<ModuleOp>()) ||
           !analysis::DPIEffectAnalysis(design).exportsAreTransparent())))
       return;
+    analysis::HandleDataflowAnalysis handles(design);
+    analysis::StorageAccessInventory inventory(design, handles);
+    if (!inventory.isValid())
+      return;
+    // The proofs need the waits as the inventory found them, so this is first.
+    unsigned narrowed = narrowProcedures(design, handles, inventory);
+    unsigned refined = refineSingleAssignments(design, inventory);
+    numRefined += refined;
+    numNarrowed += narrowed;
+    if (native::has<native::DebugTiming>(design->getParentOfType<ModuleOp>()))
+      emitRemark(design.getLoc())
+          << "talos continuous sensitivity: refined=" << uint64_t(refined)
+          << " narrowed=" << uint64_t(narrowed);
+  }
+
+  unsigned
+  refineSingleAssignments(sim::SimDesignOp design,
+                          const analysis::StorageAccessInventory &inventory) {
     // External mutation can restore a destination independently of its RHS.
     // Overrides also invalidate the ordinary continuous-assignment contract.
     if (design
@@ -69,148 +90,7 @@ struct TalosSimRefineContinuousSensitivityPass
                          : WalkResult::advance();
             })
             .wasInterrupted())
-      return;
-    DenseMap<uint64_t, sim::SimStorageDeclOp> declarations;
-    for (auto storage :
-         design.getBody().front().getOps<sim::SimStorageDeclOp>())
-      declarations.try_emplace(storage.getId(), storage);
-    sim::SimFuncOp root;
-    for (auto function : design.getBody().front().getOps<sim::SimFuncOp>())
-      if (function.getEntryKind() == sim::EntryKind::RootInitializer) {
-        if (root)
-          return;
-        root = function;
-      }
-    if (!root || root.isExternal())
-      return;
-    for (auto it = llvm::scc_begin(&root.getBody().front()); !it.isAtEnd();
-         ++it)
-      if (it.hasCycle())
-        return;
-    DominanceInfo dominance(root);
-    analysis::NoBarrierAnalysis initialization(root, [](Operation *op) {
-      return sim::isSuspensionOp(op) ||
-             isa<sim::SimCallOp, sim::SimTaskCallOp>(op);
-    });
-    SmallVector<Operation *> exits;
-    for (Block &block : root.getBody())
-      if (!block.getNumSuccessors())
-        exits.push_back(block.getTerminator());
-    SymbolTable symbols(design);
-    DenseMap<Operation *, unsigned> uses;
-    DenseSet<Operation *> openBindings;
-    auto allUses = analysis::getSymbolUsesConcurrently(&design.getBody());
-    if (!allUses)
-      return;
-    for (const auto &use : *allUses)
-      if (auto *target =
-              symbols.lookup(use.getSymbolRef().getRootReference())) {
-        ++uses[target];
-        if (!isa<sim::SimCallOp, sim::SimTaskCallOp, sim::SimSpawnOp>(
-                use.getUser()))
-          openBindings.insert(target);
-      }
-    DenseMap<Operation *, sim::SimSpawnOp> instances;
-    root.walk([&](sim::SimSpawnOp spawn) {
-      auto function = symbols.lookup<sim::SimFuncOp>(spawn.getCallee());
-      if (function && function.isPrivate() && uses.lookup(function) == 1 &&
-          spawn->getParentRegion() == &root.getBody() &&
-          llvm::all_of(exits, [&](Operation *exit) {
-            return dominance.dominates(spawn.getOperation(), exit);
-          }))
-        instances.try_emplace(function, spawn);
-    });
-    analysis::HandleDataflowAnalysis handles(design);
-    DenseMap<Operation *, analysis::HandleFacts> facts;
-    DenseMap<uint64_t, SmallVector<std::pair<Operation *, HandleFact>>> writers;
-    // Freeze intraprocedural sparse facts before inspecting any call binding.
-    for (auto function : design.getBody().front().getOps<sim::SimFuncOp>())
-      facts[function] = handles.derive(function);
-    DenseMap<uint64_t, unsigned> driverHandles;
-    bool unknownWrite = false;
-    for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
-      auto &derived = facts[function];
-      function.walk([&](Operation *op) {
-        if (auto driver = dyn_cast<sim::SimContextDriverOp>(op))
-          ++driverHandles[driver.getId()];
-        if (op == function ||
-            isa<sim::SimReturnOp, cf::BranchOp, cf::CondBranchOp, cf::SwitchOp>(
-                op))
-          return;
-        bool call = isa<sim::SimCallOp, sim::SimTaskCallOp>(op);
-        auto spawn = dyn_cast<sim::SimSpawnOp>(op);
-        if (!call && !spawn &&
-            (isMemoryEffectFree(op) || isa<sim::SimRefLoadOp>(op) ||
-             sim::isSuspensionOp(op)))
-          return;
-        if (call || spawn) {
-          StringRef name = spawn ? spawn.getCallee()
-                           : isa<sim::SimCallOp>(op)
-                               ? cast<sim::SimCallOp>(op).getCallee()
-                               : cast<sim::SimTaskCallOp>(op).getCallee();
-          auto callee = symbols.lookup<sim::SimFuncOp>(name);
-          unknownWrite |= !callee || callee.isExternal();
-        } else if (auto effects = dyn_cast<MemoryEffectOpInterface>(op)) {
-          SmallVector<MemoryEffects::EffectInstance> instances;
-          effects.getEffects(instances);
-          for (const auto &effect : instances) {
-            if (!isa<MemoryEffects::Write, MemoryEffects::Free>(
-                    effect.getEffect()))
-              continue;
-            // Erased argument references, class dispatch and opaque effects
-            // may reach canonical storage without an ordinary ref operand.
-            if (effect.getResource() == SideEffects::DefaultResource::get())
-              unknownWrite = true;
-            if (!isa<sim::StorageResource>(effect.getResource()) ||
-                isa<sim::SimRefStoreOp, sim::SimRefCopyOp,
-                    sim::SimRefStoreProceduralPathOp,
-                    sim::SimContinuousUpdateOp>(op))
-              continue;
-            bool localFree = isa<sim::SimRefReleaseOwnerOp>(op) &&
-                             llvm::all_of(op->getOperands(), [&](Value value) {
-                               auto fact = derived.find(value);
-                               return fact != derived.end() &&
-                                      fact->second.resource ==
-                                          schedule::ComputeResourceKind::Local;
-                             });
-            unknownWrite |= !localFree;
-          }
-        } else {
-          unknownWrite = true;
-        }
-        // Pin the entire actual reference at synchronous call boundaries.
-        // Private formal-only writes then add no new roots: every ingress to
-        // that closed call graph is covered by a concrete actual or a local
-        // allocation. Unknown joins and externally callable formals stay open.
-        for (auto [index, operand] : llvm::enumerate(op->getOperands())) {
-          if (!isa<sim::RefType>(operand.getType()))
-            continue;
-          auto found = derived.find(operand);
-          if (found != derived.end() &&
-              (found->second.resource == schedule::ComputeResourceKind::Local ||
-               (!found->second.descriptor && found->second.formal &&
-                function.isPrivate() && uses.lookup(function) &&
-                !openBindings.contains(function))))
-            continue;
-          if (found == derived.end() || !found->second.descriptor) {
-            unknownWrite = true;
-            continue;
-          }
-          if (spawn) {
-            auto callee = symbols.lookup<sim::SimFuncOp>(spawn.getCallee());
-            if (callee && index < callee.getNumArguments()) {
-              auto formal = facts[callee].find(callee.getArgument(index));
-              if (formal != facts[callee].end() &&
-                  formal->second == found->second)
-                continue;
-            }
-          }
-          writers[*found->second.descriptor].emplace_back(op, found->second);
-        }
-      });
-    }
-    if (unknownWrite)
-      return;
+      return 0;
     unsigned refined = 0;
     for (auto function : design.getBody().front().getOps<sim::SimFuncOp>()) {
       // Port-copy cohorts currently rely on shared whole-root watches for
@@ -218,21 +98,11 @@ struct TalosSimRefineContinuousSensitivityPass
       // representation until the cohort planner can preserve those groups.
       if (function.getEntryKind() != sim::EntryKind::Continuous)
         continue;
-      auto instance = instances.lookup(function);
-      if (!instance || function.getHomeRegion() != sim::EventRegion::Active)
+      auto instance = inventory.getInstance(function);
+      if (!instance || function.getHomeRegion() != sim::EventRegion::Active ||
+          !inventory.hasMatchingBindings(function))
         continue;
-      auto &derived = facts[function];
-      bool bindings = instance.getNumOperands() == function.getNumArguments();
-      if (bindings)
-        for (auto [actual, formal] :
-             llvm::zip(instance.getOperands(), function.getArguments()))
-          if (isa<sim::RefType>(formal.getType())) {
-            auto a = facts[root].find(actual), f = derived.find(formal);
-            bindings &= a != facts[root].end() && f != derived.end() &&
-                        a->second == f->second;
-          }
-      if (!bindings)
-        continue;
+      auto &derived = inventory.getFacts(function);
       sim::SimDriverDriveOp drive;
       SmallVector<sim::SimRefStoreOp> stores;
       SmallVector<sim::SimRefLoadOp> loads;
@@ -272,7 +142,7 @@ struct TalosSimRefineContinuousSensitivityPass
         auto handle = instance.getOperand(arg.getArgNumber())
                           .getDefiningOp<sim::SimContextDriverOp>();
         if (handle && handle->hasOneUse() &&
-            driverHandles.lookup(handle.getId()) == 1) {
+            inventory.getDriverHandleCount(handle.getId()) == 1) {
           OpBuilder b(wait);
           sim::SimReturnOp::create(b, wait->getLoc(), ValueRange{});
           wait->erase();
@@ -291,17 +161,16 @@ struct TalosSimRefineContinuousSensitivityPass
       if (output == derived.end() || !output->second.descriptor ||
           output->second.dynamic)
         continue;
-      auto destination = declarations.lookup(*output->second.descriptor);
+      auto destination = inventory.getDeclaration(*output->second.descriptor);
       if (!destination || destination.getLifetime() != sim::Lifetime::Design ||
           destination.getObservability() ==
               schedule::ComputeObservabilityKind::ExternallyWritable)
         continue;
-      for (auto &[writer, range] : writers[*output->second.descriptor])
-        if (writer != store && overlaps(output->second, range) &&
-            !(isa<sim::SimRefStoreOp>(writer) &&
-              writer->getParentOfType<sim::SimFuncOp>() == root &&
-              initialization.isSafeBefore(writer)))
-          safe = false;
+      if (inventory.hasOtherWriter(
+              *output->second.descriptor, output->second.low,
+              output->second.width,
+              [&](Operation *writer) { return writer == store; }))
+        safe = false;
       analysis::MustDefinitionAnalysis must(
           function, {store},
           [](Operation *op) { return sim::isSuspensionOp(op); });
@@ -347,7 +216,7 @@ struct TalosSimRefineContinuousSensitivityPass
       }
       llvm::MapVector<uint64_t, SmallVector<sim::StorageView>> planned;
       for (auto &[id, ranges] : reads) {
-        auto declaration = declarations.lookup(id);
+        auto declaration = inventory.getDeclaration(id);
         if (!declaration ||
             declaration.getLifetime() != sim::Lifetime::Design) {
           safe = false;
@@ -391,7 +260,8 @@ struct TalosSimRefineContinuousSensitivityPass
       for (auto &[id, views] : planned) {
         auto root = sim::SimContextStorageOp::create(
             builder, wait->getLoc(),
-            sim::RefType::get(&getContext(), declarations.lookup(id).getType()),
+            sim::RefType::get(&getContext(),
+                              inventory.getDeclaration(id).getType()),
             context, id);
         for (const auto &view : views)
           watched.push_back(
@@ -405,24 +275,191 @@ struct TalosSimRefineContinuousSensitivityPass
             builder.getDenseI32ArrayAttr(SmallVector<int32_t>(count, 0)));
       } else {
         auto change = cast<sim::SimSuspendChangeOp>(wait);
-        SmallVector<Value> values(watched);
-        llvm::append_range(values, change.getContinuationOperands());
-        auto rebuilt = sim::SimSuspendAnyOp::create(
-            builder, wait->getLoc(), values,
-            builder.getDenseI32ArrayAttr(
-                SmallVector<int32_t>(watched.size(), 0)),
-            change.getSiteAttr(), change.getResumeRegionAttr(),
-            change.getContinuation());
-        for (NamedAttribute attr : change->getDiscardableAttrs())
-          rebuilt->setDiscardableAttr(attr.getName(), attr.getValue());
-        change.erase();
+        watchAny(change, watched);
       }
       ++refined;
     }
-    numRefined += refined;
-    if (native::has<native::DebugTiming>(design->getParentOfType<ModuleOp>()))
-      emitRemark(design.getLoc())
-          << "talos continuous sensitivity: refined=" << uint64_t(refined);
+    return refined;
+  }
+
+  /// Makes a wait for one object a wait for all of `watched`.
+  static void watchAny(sim::SimSuspendChangeOp change,
+                       ArrayRef<Value> watched) {
+    OpBuilder builder(change);
+    SmallVector<Value> values(watched);
+    llvm::append_range(values, change.getContinuationOperands());
+    auto rebuilt = sim::SimSuspendAnyOp::create(
+        builder, change.getLoc(), values,
+        builder.getDenseI32ArrayAttr(SmallVector<int32_t>(watched.size(), 0)),
+        change.getSiteAttr(), change.getResumeRegionAttr(),
+        change.getContinuation());
+    for (NamedAttribute attr : change->getDiscardableAttrs())
+      rebuilt->setDiscardableAttr(attr.getName(), attr.getValue());
+    change.erase();
+  }
+
+  /// The bits that a wait watches, without those between the members of an
+  /// unpacked aggregate. None if they are not known.
+  static analysis::Ranges getWatchedBits(const analysis::HandleFacts &facts,
+                                         Value watched) {
+    auto fact = facts.find(watched);
+    if (fact == facts.end() || !fact->second.descriptor || fact->second.dynamic)
+      return {};
+    auto root = analysis::ActivationMemoryAnalysis::getRoot(
+        fact->second.resource, *fact->second.descriptor);
+    if (!root)
+      return {};
+    Type type = getElementType(watched);
+    if (!sim::getPackedWidth(type))
+      if (auto runs = analysis::getLogicalStorageRuns(type, maxRuns)) {
+        analysis::Ranges bits;
+        for (auto [low, width] : *runs)
+          bits.push_back({*root, fact->second.low + low, width});
+        return bits;
+      }
+    return {{*root, fact->second.low, fact->second.width}};
+  }
+
+  static Type getElementType(Value handle) {
+    if (auto net = dyn_cast<sim::NetType>(handle.getType()))
+      return net.getElementType();
+    return cast<sim::RefType>(handle.getType()).getElementType();
+  }
+
+  /// Drops the bits that a combinational process waits for but never reads,
+  /// where nothing can see whether the process runs after they change.
+  unsigned narrowProcedures(sim::SimDesignOp design,
+                            const analysis::HandleDataflowAnalysis &handles,
+                            const analysis::StorageAccessInventory &inventory) {
+    struct Candidate {
+      sim::SimFuncOp function;
+      Operation *wait;
+      SmallVector<Value> watched;
+    };
+    SmallVector<sim::SimFuncOp> processes;
+    for (auto function : design.getBody().front().getOps<sim::SimFuncOp>())
+      if (!function.isExternal() &&
+          (function.getEntryKind() == sim::EntryKind::AlwaysComb ||
+           function.getEntryKind() == sim::EntryKind::AlwaysLatch ||
+           function.getEntryKind() == sim::EntryKind::Continuous))
+        processes.push_back(function);
+    // Most processes use all that they wait for. They need no proof.
+    std::vector<std::optional<Candidate>> found(processes.size());
+    analysis::parallelForChunked(
+        &getContext(), processes.size(), [&](size_t index) {
+          sim::SimFuncOp function = processes[index];
+          Candidate candidate{function, nullptr, {}};
+          bool single = true;
+          function.walk([&](Operation *op) {
+            if (sim::isSuspensionOp(op)) {
+              single &= !candidate.wait;
+              candidate.wait = op;
+            }
+          });
+          if (auto change =
+                  dyn_cast_or_null<sim::SimSuspendChangeOp>(candidate.wait))
+            candidate.watched.push_back(change.getWatched());
+          else if (auto any =
+                       dyn_cast_or_null<sim::SimSuspendAnyOp>(candidate.wait))
+            llvm::append_range(candidate.watched, any.getWatched());
+          if (!single || candidate.watched.empty() ||
+              !llvm::all_of(candidate.watched, [](Value watched) {
+                return isa<sim::RefType, sim::NetType>(watched.getType());
+              }))
+            return;
+          // refineSingleAssignments has a simpler proof for one assignment.
+          if (function.getEntryKind() == sim::EntryKind::Continuous &&
+              candidate.wait->getSuccessor(0) == candidate.wait->getBlock())
+            return;
+          const analysis::HandleFacts &facts = inventory.getFacts(function);
+          auto reads = analysis::getDemandedReads(function, facts);
+          if (!reads || llvm::any_of(candidate.watched, [&](Value watched) {
+                return !analysis::subtract(getWatchedBits(facts, watched),
+                                           *reads)
+                            .empty();
+              }))
+            found[index] = std::move(candidate);
+        });
+    SmallVector<Candidate> candidates;
+    SmallVector<sim::SimFuncOp> functions;
+    for (auto &candidate : found)
+      if (candidate) {
+        functions.push_back(candidate->function);
+        candidates.push_back(std::move(*candidate));
+      }
+    if (candidates.empty())
+      return 0;
+    analysis::RedundantWakeupAnalysis wakeups(design, handles, inventory,
+                                              /*valuesObserved=*/vpi != "off");
+    wakeups.analyze(functions);
+    unsigned narrowed = 0;
+    for (Candidate &candidate : candidates)
+      if (const analysis::Ranges *inputs =
+              wakeups.getInputs(candidate.function))
+        narrowed += narrowWait(inventory.getFacts(candidate.function),
+                               candidate.wait, candidate.watched, *inputs);
+    return narrowed;
+  }
+
+  /// Lets the wait watch only what `inputs` has of each object. Returns
+  /// whether the wait changed.
+  static bool narrowWait(const analysis::HandleFacts &facts, Operation *wait,
+                         ArrayRef<Value> watched,
+                         const analysis::Ranges &inputs) {
+    struct Part {
+      Value watched;
+      SmallVector<sim::StorageView> views;
+    };
+    SmallVector<Part> parts;
+    bool changed = false;
+    for (Value value : watched) {
+      analysis::Ranges bits = getWatchedBits(facts, value);
+      analysis::Ranges needed = analysis::intersect(bits, inputs);
+      if (needed.empty() && !bits.empty()) {
+        changed = true;
+        continue;
+      }
+      Part part{value, {}};
+      if (!analysis::subtract(bits, needed).empty()) {
+        uint64_t base = facts.find(value)->second.low;
+        // An object of many separate parts is watched as a whole.
+        if (llvm::all_of(needed,
+                         [&](const analysis::Range &range) {
+                           return sim::planStorageViews(
+                               getElementType(value), range.low - base,
+                               range.width, maxViews, part.views);
+                         }) &&
+            !part.views.empty())
+          changed = true;
+        else
+          part.views.clear();
+      }
+      parts.push_back(std::move(part));
+    }
+    // A process without inputs keeps its wait: it must not end.
+    if (!changed || parts.empty())
+      return false;
+    OpBuilder builder(wait);
+    SmallVector<Value> values;
+    for (Part &part : parts) {
+      if (part.views.empty())
+        values.push_back(part.watched);
+      for (const sim::StorageView &view : part.views)
+        values.push_back(sim::createStorageView(builder, wait->getLoc(),
+                                                part.watched, view));
+    }
+    if (auto any = dyn_cast<sim::SimSuspendAnyOp>(wait)) {
+      unsigned count = values.size();
+      llvm::append_range(values, any.getContinuationOperands());
+      any.getValuesMutable().assign(values);
+      any.setEdgesAttr(
+          builder.getDenseI32ArrayAttr(SmallVector<int32_t>(count, 0)));
+    } else if (auto change = cast<sim::SimSuspendChangeOp>(wait);
+               values.size() == 1)
+      change.getWatchedMutable().assign(values.front());
+    else
+      watchAny(change, values);
+    return true;
   }
 };
 } // namespace

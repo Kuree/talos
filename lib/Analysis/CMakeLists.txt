@@ -45,6 +45,7 @@ add_mlir_library(TalosSimulationAnalysis
   VPIGateExposureAnalysis.cpp
   PostponedChangeAnalysis.cpp
   PrivateStorageAnalysis.cpp
+  RedundantWakeupAnalysis.cpp
   ReferenceWriteAnalysis.cpp
   SimulationCopyProcessAnalysis.cpp
   SimulationEffectAnalysis.cpp
@@ -63,6 +64,7 @@ add_mlir_library(TalosSimulationAnalysis
   StateDomainAnalysis.cpp
   KnownVersioningAnalysis.cpp
   ContributionMirrorAnalysis.cpp
+  StorageAccessInventory.cpp
   StorageWriteAnalysis.cpp
   WaitStabilityAnalysis.cpp
   WaiterLoadAnalysis.cpp

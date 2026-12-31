@@ -91,9 +91,12 @@ module {
 
 // -----
 
+// RedundantWakeupAnalysis proves the same for a procedure.
 // CHECK-LABEL: simulation.design @procedural
 // CHECK: simulation.func private @copy(
-// CHECK: simulation.suspend.any %arg1, %arg2
+// CHECK: simulation.ref.store
+// CHECK: %[[ROW:.*]] = simulation.ref.subelement %arg1{{\[\[}}1]]
+// CHECK-NEXT: simulation.suspend.any %[[ROW]], %arg2 edges [0, 0] to
 // KEEP-LABEL: simulation.design @procedural
 // KEEP: simulation.suspend.any %arg1, %arg2
 

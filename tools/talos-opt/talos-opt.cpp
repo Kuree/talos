@@ -77,6 +77,7 @@ int main(int argc, char **argv) {
   talos::registerNativeSizeCensusTestPass();
   talos::registerNativeStateLayoutAnalysisTestPass();
   talos::registerRandomProgramTestPass();
+  talos::registerRedundantWakeupAnalysisTestPass();
   talos::registerSimulationProcessFrameAnalysisTestPass();
   talos::registerSimulationScheduleAnalysisTestPass();
   talos::registerSimulationVPIAnalysisTestPass();

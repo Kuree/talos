@@ -27,6 +27,7 @@ void registerWaiterLoadTestPass();
 void registerNativeSizeCensusTestPass();
 void registerNativeStateLayoutAnalysisTestPass();
 void registerRandomProgramTestPass();
+void registerRedundantWakeupAnalysisTestPass();
 void registerSimulationProcessFrameAnalysisTestPass();
 void registerSimulationScheduleAnalysisTestPass();
 void registerSimulationVPIAnalysisTestPass();

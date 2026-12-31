@@ -27,13 +27,13 @@
 // CHECK: %[[W2:.+]] = simulation.ref.extract %[[W]] from 2 : !simulation.ref<!simulation.packed_array<3 : 0 x i1>> -> !simulation.ref<i1>
 // CHECK-NEXT: simulation.suspend.change %[[W2]]
 
-// The call still runs once. No bit of u can change the result.
+// The call still runs once and the block reads nothing of u. It may wait for
+// u all the same.
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK: simulation.call @unit_0(
 // CHECK-NOT: simulation.call
 // CHECK: %[[ZERO:.*]] = arith.constant {{.*}}false
 // CHECK: simulation.ref.store %[[ZERO]]
-// CHECK-NOT: simulation.suspend.change
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

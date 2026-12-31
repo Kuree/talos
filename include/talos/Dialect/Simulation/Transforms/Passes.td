@@ -138,20 +138,29 @@ def TalosSimInsertGCPollsPass
 
 def TalosSimRefineContinuousSensitivityPass
     : Pass<"talos-sim-refine-continuous-sensitivity", "talos::sim::SimDesignOp"> {
-  let summary = "Refine pure continuous RHS wakeups with sparse storage ranges";
+  let summary = "Wait only for the bits that combinational processes read";
   let description = [{
     Narrow change watches for stateless, single-writer continuous assignments
     under IEEE 1800 10.3.2. Sparse handle provenance bounds every RHS load;
     dense must-definition analysis proves the store executes before suspension.
-    Dynamic selections retain their entire static parent range. Procedural
-    implicit sensitivity and port-copy cohorts retain their existing watches.
+    Dynamic selections retain their entire static parent range. Port-copy
+    cohorts retain their existing watches.
+
+    An always_comb or always_latch procedure waits for all that its text reads,
+    also in branches that are never taken, and for the longest static prefix of
+    a select (IEEE 1800 9.2.2.2.1, 11.5.3). Where RedundantWakeupAnalysis
+    proves that nothing can see an extra run, the wait keeps only the bits that
+    the remaining body can read. The same holds for a continuous assignment
+    with branches.
     Requires VPI off and closed, unambiguous storage bindings. Run before
     compute-graph construction, after executable simplification.
   }];
   let options = [Option<"vpi", "vpi", "std::string", "\"full\"",
                         "External observation/mutation contract">];
   let statistics = [Statistic<"numRefined", "refined",
-                              "Continuous processes with narrower wakeups">];
+                              "Continuous processes with narrower wakeups">,
+                    Statistic<"numNarrowed", "narrowed",
+                              "Processes that no longer wait for unread bits">];
   let dependentDialects = ["talos::sim::TalosSimulationDialect"];
 }
 
