@@ -4494,7 +4494,9 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
         update.retainedAutomaticID = objectID;
       }
       update.sequence = order.next(context);
-      update.process = talos_rt_update_owner_unlocked(context);
+      // A drive of a clocking block writes its signal at the clocking event and
+      // not in the process (14.16).
+      update.process = clocking ? 0 : talos_rt_update_owner_unlocked(context);
       update.dueTime = delay > UINT64_MAX - context->schedulerTime
                            ? UINT64_MAX
                            : context->schedulerTime + delay;

@@ -241,8 +241,10 @@ bool transfer(NameSummary &caller) {
                 .starts_with(".")) {
           // The list has no variable of the interface that a handle selects,
           // but the block can also read the same variable by its own name.
+          // A drive of a clocking block writes its signal later (14.16).
           if (!call.interfaceHandle) {
-            if (name.mayWrite())
+            if (name.mayWrite() &&
+                name.readKind != sim::WaitReadKind::ClockingInput)
               (name.deferred ? caller.defersUnnamed : caller.writesUnnamed) =
                   true;
             continue;

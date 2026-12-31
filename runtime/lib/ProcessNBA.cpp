@@ -487,7 +487,11 @@ static talos_rt_status schedulerNBA(
         context->activeHomeRegion == UINT32_MAX
             ? static_cast<uint32_t>(TALOS_RT_REGION_ACTIVE)
             : context->activeHomeRegion);
-    update.process = talos_rt_update_owner_unlocked(context);
+    // A drive of a clocking block writes its signal at the clocking event and
+    // not in the process (14.16).
+    update.process = clockingOutput == UINT64_MAX
+                         ? talos_rt_update_owner_unlocked(context)
+                         : 0;
     if (update.execRegion == UINT32_MAX) {
       context->schedulerStatus = TALOS_RT_INVALID_LIFECYCLE;
       return TALOS_RT_INVALID_LIFECYCLE;

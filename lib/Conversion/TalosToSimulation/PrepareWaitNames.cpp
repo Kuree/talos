@@ -137,7 +137,7 @@ struct WaitNames {
   void writeUnnamed() {
     (deferred ? plan->defersUnnamed : plan->writesUnnamed) = true;
   }
-  void writeMember(Role role);
+  void writeMember(Operation *op, Role role);
   void addOverrides(NameSummary::Dispatch &dispatch,
                     llvm::function_ref<void(Operation *)> add);
   void addHiddenCalls(ArrayRef<Operation *> exports);
@@ -538,7 +538,8 @@ void WaitNames::record(SourceName value, Role role, bool fixed) {
       (role == Role::Target || role == Role::Update)) {
     value.use = !fixed ? NameUse::PossibleWrite : NameUse::Write;
     value.deferred = deferred;
-    value.readKind = sim::WaitReadKind::Variable;
+    if (value.readKind != sim::WaitReadKind::ClockingInput)
+      value.readKind = sim::WaitReadKind::Variable;
     value.sampleContext = sim::WaitSampleContext::Live;
     value.sample = nullptr;
     plan->add(std::move(value));
@@ -546,9 +547,11 @@ void WaitNames::record(SourceName value, Role role, bool fixed) {
 }
 
 // The list has no member behind a virtual interface, but the block can also
-// read the same variable by its own name (9.2.2.2.1, 25.9).
-void WaitNames::writeMember(Role role) {
-  if (role == Role::Target || role == Role::Update)
+// read the same variable by its own name (9.2.2.2.1, 25.9). A drive of a
+// clocking block writes its signal at the clocking event, not here (14.16).
+void WaitNames::writeMember(Operation *op, Role role) {
+  if ((role == Role::Target || role == Role::Update) &&
+      !isa_and_nonnull<SVClockVarSymbolOp>(resolve(op)))
     writeUnnamed();
 }
 
@@ -563,7 +566,7 @@ void WaitNames::select(Operation *op, Role role) {
   while (isSelect(base) &&
          !sim::has<sim::metadata::StaticClassProperty>(base)) {
     if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(base))
-      return writeMember(role), omit(base);
+      return writeMember(base, role), omit(base);
     auto children = getChildren(base);
     if (children.empty())
       return;
@@ -586,7 +589,7 @@ void WaitNames::select(Operation *op, Role role) {
       if (!namesOwnObject(children.front())) {
         bool read = role != Role::Target && role != Role::Address;
         if (!object(children.front()))
-          writeMember(role);
+          writeMember(base, role);
         if (read)
           omit(base);
         visit(children.front(), !read ? Role::Address
@@ -608,7 +611,7 @@ void WaitNames::select(Operation *op, Role role) {
     base = children.front();
   }
   if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(base))
-    return writeMember(role), omit(base);
+    return writeMember(base, role), omit(base);
   if (isa_and_nonnull<ChandleType>(typeOf(base)) && role != Role::Target &&
       role != Role::Address)
     omit(base);
@@ -1052,7 +1055,7 @@ void WaitNames::visit(Operation *op, Role role) {
     return;
   // The selected instance is behind the handle that the source names.
   if (!procedural && sim::has<sim::metadata::VirtualInterfaceStorage>(op))
-    return writeMember(role), omit(op);
+    return writeMember(op, role), omit(op);
   if (auto block = dyn_cast<SVBlockStatementOp>(op);
       block && block.getBlockKind() == SVStatementBlockKind::JoinNone) {
     // A process started by a function has its own inputs (4.9.2).
