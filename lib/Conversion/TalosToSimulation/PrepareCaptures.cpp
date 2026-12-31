@@ -1465,8 +1465,24 @@ analyzeCodeUnitCaptures(sim::SimDesignOp design, const PreparedUnits &units,
       if (isa<semantic::SVConcatenationExpressionOp,
               semantic::SVReplicationExpressionOp,
               semantic::SVSimpleAssignmentPatternExpressionOp,
-              semantic::SVConversionExpressionOp>(parent))
+              semantic::SVConversionExpressionOp>(parent)) {
+        // Nothing waits for an element that a constant select leaves out, also
+        // if its type has no bits to map (9.2.2.2.1, 11.5.3).
+        Operation *select = parent->getParentOp();
+        if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(parent) &&
+            isa_and_nonnull<semantic::SVMemberAccessExpressionOp,
+                            semantic::SVElementSelectExpressionOp,
+                            semantic::SVRangeSelectExpressionOp>(select) &&
+            getChildren(select).front() == parent)
+          if (auto selected = getSelectedElements(select, parent)) {
+            SmallVector<Operation *> elements = getChildren(parent);
+            unsigned ordinal = llvm::find(elements, op) - elements.begin();
+            if (ordinal < selected->first ||
+                ordinal >= selected->first + selected->second)
+              return;
+          }
         continue;
+      }
       if (!isa<semantic::SVMemberAccessExpressionOp,
                semantic::SVElementSelectExpressionOp,
                semantic::SVRangeSelectExpressionOp>(parent) ||

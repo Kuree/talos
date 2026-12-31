@@ -273,9 +273,7 @@ static bool isWriteTarget(Operation *expression) {
   return false;
 }
 
-/// The elements [first, first + count) of `pattern` that the constant `select`
-/// of it names, or nothing if it names no whole elements.
-static std::optional<std::pair<unsigned, unsigned>>
+std::optional<std::pair<unsigned, unsigned>>
 getSelectedElements(Operation *select, Operation *pattern) {
   FailureOr<Type> type = queryNormalizedSemanticType(pattern);
   FailureOr<Type> selected = queryNormalizedSemanticType(select);
@@ -283,18 +281,20 @@ getSelectedElements(Operation *select, Operation *pattern) {
     return std::nullopt;
   SmallVector<Operation *> elements = getChildren(pattern);
   if (sim::getPackedWidth(*type)) {
-    // A whole operand with the same type can also serve directly as an
-    // output argument. Keep the select for any other packed destination.
-    for (const BitPiece &piece : mapExpressionBits(select)) {
-      if (!piece.width)
-        continue;
-      if (!piece.operand || piece.low ||
-          piece.width != sim::getPackedWidth(*selected))
+    // A whole element can also serve directly as an output argument. Keep the
+    // select for any other packed destination.
+    auto window = getStaticSelectWindow(select);
+    uint64_t start = *sim::getPackedWidth(*type);
+    for (auto [ordinal, element] : llvm::enumerate(elements)) {
+      FailureOr<Type> operand =
+          queryNormalizedSemanticType(getPatternOperand(element));
+      auto width = succeeded(operand) ? sim::getPackedWidth(*operand)
+                                      : std::optional<unsigned>();
+      if (!window || !width || *width > start)
         return std::nullopt;
-      for (auto [ordinal, element] : llvm::enumerate(elements))
-        if (getPatternOperand(element) == piece.operand)
-          return std::pair(unsigned(ordinal), 1u);
-      return std::nullopt;
+      start -= *width;
+      if (window == std::pair(start, uint64_t(*width)))
+        return std::pair(unsigned(ordinal), 1u);
     }
     return std::nullopt;
   }
@@ -354,6 +354,16 @@ selectPatternOperands(Operation *&pattern,
       Operation *operand = getPatternOperand(elements[first]);
       FailureOr<Type> operandType = queryNormalizedSemanticType(operand);
       if (failed(operandType))
+        return;
+      // Bits of the pattern can have four states where the element that holds
+      // them has two. Only the select tells these types apart (7.2.1).
+      FailureOr<Type> whole = queryNormalizedSemanticType(pattern);
+      Type element = succeeded(whole) && elements.size() > 1
+                         ? sim::getAggregateElementType(*whole, first)
+                         : Type{};
+      if (element && !sim::containsFourStateLeaf(element) &&
+          sim::containsFourStateLeaf(*type) &&
+          sim::containsFourStateLeaf(*operandType))
         return;
       if (*operandType != *type ||
           operand->getAttr("is_signed") != select->getAttr("is_signed")) {
@@ -422,7 +432,52 @@ LogicalResult expandModportExpressions(ModuleOp module) {
              })
         .wasInterrupted();
   };
+  SemanticOpFactory factory(module);
+  // Puts a copy of the expression of `port` before `use`.
+  auto copyExpression = [&](Operation *use,
+                            semantic::SVModportPortSymbolOp port) {
+    OpBuilder builder(use);
+    Operation *expanded = builder.clone(*getSingleRegionRoot(port.getBody()));
+    factory.renumber(expanded);
+    // Messages name the place of the use, not that of the modport.
+    expanded->walk([&](Operation *nested) {
+      nested->setLoc(use->getLoc());
+      for (StringRef attribute : sourceAttributes)
+        if (Attribute value = use->getAttr(attribute))
+          nested->setAttr(attribute, value);
+    });
+    return expanded;
+  };
+  // An interface can have a port that is a modport of another interface. Then
+  // an expression can use the ports of that one, which stand for expressions
+  // in turn. Leave only the items of interfaces in each expression.
+  llvm::DenseSet<Operation *> resolved;
+  auto resolve = [&](auto &&self, semantic::SVModportPortSymbolOp port) {
+    if (!resolved.insert(port).second)
+      return;
+    SmallVector<std::pair<Operation *, semantic::SVModportPortSymbolOp>> uses;
+    getSingleRegionRoot(port.getBody())->walk([&](Operation *nested) {
+      if (!isa<semantic::SVNamedValueExpressionOp,
+               semantic::SVHierarchicalValueExpressionOp>(nested))
+        return;
+      auto inner = dyn_cast_or_null<semantic::SVModportPortSymbolOp>(
+          referencedSymbol(nested));
+      if (inner && getSingleRegionRoot(inner.getBody()))
+        uses.emplace_back(nested, inner);
+    });
+    for (auto [use, inner] : uses) {
+      self(self, inner);
+      Operation *expanded = copyExpression(use, inner);
+      use->erase();
+      // The pattern of an output can be a destination.
+      if (llvm::any_of(getChildren(expanded), [](Operation *element) {
+            return getPatternOperand(element) != element;
+          }))
+        selectPatternOperands(expanded, referencedSymbol);
+    }
+  };
   for (semantic::SVModportPortSymbolOp port : ports) {
+    resolve(resolve, port);
     Operation *expression = getSingleRegionRoot(port.getBody());
     auto direction =
         port->getAttrOfType<semantic::SVArgumentDirectionAttr>("direction");
@@ -461,20 +516,11 @@ LogicalResult expandModportExpressions(ModuleOp module) {
       uses.push_back(operation);
   });
 
-  SemanticOpFactory factory(module);
   for (Operation *use : uses) {
     semantic::SVModportPortSymbolOp port = referencedPort(use);
     Operation *interfaceBody = port->getParentOp()->getParentOp();
     OpBuilder builder(use);
-    Operation *expanded = builder.clone(*getSingleRegionRoot(port.getBody()));
-    factory.renumber(expanded);
-    // Messages name the place of the use, not that of the modport.
-    expanded->walk([&](Operation *nested) {
-      nested->setLoc(use->getLoc());
-      for (StringRef attribute : sourceAttributes)
-        if (Attribute value = use->getAttr(attribute))
-          nested->setAttr(attribute, value);
-    });
+    Operation *expanded = copyExpression(use, port);
     // Through a virtual interface the expression names the items of the
     // interface definition; each is selected from the same receiver.
     auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(use);

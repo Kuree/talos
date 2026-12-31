@@ -937,14 +937,27 @@ using SensitivityReads = ::llvm::SmallVector<SensitivityRead, 1>;
 /// no part of the handle.
 bool selectsPart(::mlir::Operation *select);
 /// Bits [low, low + width) in operand, starting at resultLow in the
-/// expression. A null operand denotes missing bits (11.5.1). Width zero
-/// retains an operand for evaluation alone (11.3.5).
+/// expression. Width zero retains an operand for evaluation alone (11.3.5).
 struct BitPiece {
+  enum class Kind {
+    /// The operand holds these bits.
+    Mapped,
+    /// The index of a select has no value yet. For storage, the pieces
+    /// describe the entire value that it selects from. Otherwise the select
+    /// is an operand, and this kind means that it is the whole expression.
+    Unresolved,
+    /// The bits lie outside of the selected value (11.5.1). There is no
+    /// operand.
+    Missing,
+  };
   ::mlir::Operation *operand;
   uint64_t low, width, resultLow;
-  /// At a variable select the pieces describe its entire selectable base.
-  ::mlir::Operation *variable = nullptr;
+  Kind kind = Kind::Mapped;
+  /// A two-state member or element holds these bits, so that x and z become 0
+  /// when they are read or written (7.2.1, 10.9). The operand has four states.
   bool toBits = false;
+  /// Copies of the bits next to each other, from a replication (11.4.12.1).
+  uint64_t count = 1;
 };
 /// The intersection of a select with an operand that starts at `base`.
 /// A captured index can resolve to a pattern at run time. Its remaining
@@ -958,12 +971,17 @@ inline BitPiece selectBitsOf(mlir::Operation *operand, uint64_t base,
   return {operand, first - base, end - first, first - low};
 }
 
-/// Map a value or destination in source order (most significant first).
-/// For net connections continue through fixed unpacked storage as well.
+/// Map a value or destination in source order. The pieces of a packed value
+/// start with the most significant one. Without `storage`, a two-state member
+/// of a variable is an operand of its own, because it converts the bits. With
+/// it, every operand is an entire variable or net.
 ::llvm::SmallVector<BitPiece>
 mapExpressionBits(::mlir::Operation *expression,
                   IndexEvaluator evaluate = getConstantIndex,
                   bool storage = false);
+/// Whether `pieces` name operands below `expression` for all of its bits.
+bool resolvesBits(::llvm::ArrayRef<BitPiece> pieces,
+                  ::mlir::Operation *expression);
 /// The concatenation, replication or pattern under a chain of selects.
 ::mlir::Operation *getSelectedAggregate(::mlir::Operation *expression);
 

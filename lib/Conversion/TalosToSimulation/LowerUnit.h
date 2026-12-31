@@ -216,6 +216,10 @@ private:
   bool recordReadWindow(const StaticReadWindow &window);
   bool recordStaticReadWindow(::mlir::Operation *op);
   ::mlir::FailureOr<::mlir::Value> readBitPieces(::mlir::Operation *op);
+  /// Notes the elements of an unpacked assignment pattern that the constant
+  /// `select` of it leaves out. They are evaluated, but nothing waits for them.
+  void leaveOutElements(::mlir::Operation *select);
+  ::llvm::SmallPtrSet<::mlir::Operation *, 4> leftOutElements;
   ::mlir::FailureOr<::mlir::Value>
   readOperand(::mlir::Operation *op, ::llvm::ArrayRef<SensitivityRead> reads);
   bool recordPrefixOfRunTimeIndex(::mlir::Operation *op);
@@ -876,6 +880,13 @@ private:
                                          ::mlir::Type arrayType,
                                          ::mlir::Location location);
   ::mlir::Type bitType(::mlir::Type type, unsigned width);
+  /// Whether a write to `selection` of a concatenation can load and store all
+  /// operands whole: no bit of a variable stands twice in the concatenation,
+  /// and its type keeps the states of every operand.
+  bool replacesWholeOperands(const CapturedLValue &selection);
+  /// `operand` as a member or element with two states: x and z become 0 when
+  /// they are written to it or read from it (IEEE 1800-2023 7.2.1, 10.9).
+  CapturedLValue convertToBits(CapturedLValue operand);
   CapturedLValue captureBits(CapturedLValue operand, uint64_t low,
                              unsigned width, ::mlir::Location location);
   /// Whether `captured` is a select of a concatenation, such as `x.o[i]` where

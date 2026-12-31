@@ -8494,15 +8494,19 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
                "concatenation of those targets";
         return failure();
       }
+      auto rejectPart = [&] {
+        return emitError(getSemanticLocation(node))
+               << "force cannot name a part of a variable or of a modport "
+                  "expression";
+      };
+      // The operands of a modport expression can be variables and nets.
+      if (selected && getSelectedAggregate(node))
+        return rejectPart();
       FailureOr<Value> lowered = lowerOverrideTarget(node);
       if (failed(lowered))
         return failure();
-      if (selected && !isa<sim::NetType>((*lowered).getType())) {
-        emitError(getSemanticLocation(node))
-            << "force cannot name a part of a variable or of a modport "
-               "expression";
-        return failure();
-      }
+      if (selected && !isa<sim::NetType>((*lowered).getType()))
+        return rejectPart();
       auto referenceType = dyn_cast<sim::RefType>((*lowered).getType());
       auto managedType = dyn_cast<sim::ManagedRefType>((*lowered).getType());
       auto netType = dyn_cast<sim::NetType>((*lowered).getType());
@@ -8972,15 +8976,19 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
                "those targets";
         return failure();
       }
+      auto rejectPart = [&] {
+        return emitError(getSemanticLocation(node))
+               << "release cannot name a part of a variable or of a modport "
+                  "expression";
+      };
+      // The operands of a modport expression can be variables and nets.
+      if (selected && getSelectedAggregate(node))
+        return rejectPart();
       FailureOr<Value> target = lowerOverrideTarget(node);
       if (failed(target))
         return failure();
-      if (selected && !isa<sim::NetType>((*target).getType())) {
-        emitError(getSemanticLocation(node))
-            << "release cannot name a part of a variable or of a modport "
-               "expression";
-        return failure();
-      }
+      if (selected && !isa<sim::NetType>((*target).getType()))
+        return rejectPart();
       auto referenceType = dyn_cast<sim::RefType>((*target).getType());
       auto managedType = dyn_cast<sim::ManagedRefType>((*target).getType());
       auto netType = dyn_cast<sim::NetType>((*target).getType());

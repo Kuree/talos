@@ -368,11 +368,10 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
   bool selectsOperands = aggregate && aggregate != destination;
   if (aggregate && sim::getPackedWidth(captured.type)) {
     auto pieces = mapExpressionBits(destination);
-    if (!pieces.empty() && llvm::none_of(pieces, [&](const BitPiece &piece) {
-          return piece.variable || piece.operand == destination;
-        })) {
+    if (resolvesBits(pieces, destination)) {
       captured.kind = CapturedLValue::Kind::Concatenation;
       for (const BitPiece &piece : pieces) {
+        assert(piece.count == 1 && "a replication is no destination");
         if (!piece.width) {
           // Even an unselected operand can need an index evaluation or
           // a run-time check (11.3.5).
@@ -398,6 +397,8 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             return failure();
           part = captureBits(std::move(*operand), piece.low, piece.width,
                              location);
+          if (piece.toBits)
+            part = convertToBits(std::move(part));
         }
         part.resultLow = piece.resultLow;
         captured.children.push_back(std::move(part));
@@ -417,6 +418,11 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
       auto target = captureLValue(operand, location);
       if (failed(target))
         return failure();
+      Type type =
+          sim::getAggregateElementType(captured.type, captured.children.size());
+      if (type && sim::getPackedWidth(type) &&
+          !sim::containsFourStateLeaf(type))
+        target = convertToBits(std::move(*target));
       captured.children.push_back(std::move(*target));
     }
     if (captured.children.empty() ||
@@ -1702,6 +1708,18 @@ UnitLowering::insertCapturedPackedSlice(const CapturedLValue &selection,
       return failure();
     base = *padded;
   }
+  // A select can be wider than an operand of the value that it names. The bits
+  // above the operand are dropped again (11.5.1).
+  Type windowType = base.getType();
+  unsigned baseWidth = *sim::getPackedWidth(windowType);
+  if (unsigned width = *sim::getPackedWidth(replacement.getType());
+      width > baseWidth) {
+    FailureOr<Value> wide =
+        convert(base, bitType(windowType, width), false, location);
+    if (failed(wide))
+      return failure();
+    base = *wide;
+  }
   Value updated;
   if (selection.index) {
     if (isa<sim::LogicType>(base.getType()))
@@ -1723,6 +1741,7 @@ UnitLowering::insertCapturedPackedSlice(const CapturedLValue &selection,
     updated = sim::SimBitsDynInsertOp::create(builder, location, base.getType(),
                                               base, replacement, low);
   }
+  updated = extractScalarBits(updated, 0, baseWidth, location);
   if (selection.padding)
     return unpadSelectionWindow(updated, selection.padding, unpaddedType,
                                 location);
@@ -2733,6 +2752,51 @@ Type UnitLowering::bitType(Type type, unsigned width) {
   return builder.getIntegerType(width);
 }
 
+bool UnitLowering::replacesWholeOperands(const CapturedLValue &selection) {
+  const CapturedLValue &concatenation = selection.children.front();
+  if (isFourStatePacked(selection.type) !=
+      isFourStatePacked(concatenation.type))
+    return false;
+  SmallVector<std::pair<uint64_t, ReferenceWindow>> windows;
+  for (const CapturedLValue &operand : concatenation.children) {
+    if (operand.kind != CapturedLValue::Kind::Reference || !operand.reference ||
+        !isa<sim::RefType>(operand.reference.getType()) ||
+        (isFourStatePacked(operand.type)
+             ? !isFourStatePacked(concatenation.type)
+             : findFourStateBits(operand.reference).has_value()))
+      return false;
+    // References to a variable have the same descriptor. Without one, two
+    // references can name the same variable.
+    ReferenceWindow window = getReferenceWindow(operand.reference);
+    auto argument = dyn_cast<BlockArgument>(window.root);
+    if (!argument || argument.getOwner() != &function.getBody().front())
+      return false;
+    auto descriptor = function.getArgAttrOfType<IntegerAttr>(
+        argument.getArgNumber(), sim::metadata::DescriptorId::getNameStr());
+    if (!descriptor)
+      return false;
+    uint64_t id = descriptor.getValue().getZExtValue();
+    for (const auto &[otherId, other] : windows)
+      if (id == otherId && window.offset < other.offset + other.width &&
+          other.offset < window.offset + window.width)
+        return false;
+    windows.emplace_back(id, window);
+  }
+  return true;
+}
+
+UnitLowering::CapturedLValue
+UnitLowering::convertToBits(CapturedLValue operand) {
+  if (!isFourStatePacked(operand.type))
+    return operand;
+  CapturedLValue bits;
+  bits.kind = CapturedLValue::Kind::Concatenation;
+  bits.semanticNode = operand.semanticNode;
+  bits.type = builder.getIntegerType(*sim::getPackedWidth(operand.type));
+  bits.children.push_back(std::move(operand));
+  return bits;
+}
+
 UnitLowering::CapturedLValue UnitLowering::captureBits(CapturedLValue operand,
                                                        uint64_t low,
                                                        unsigned width,
@@ -2829,14 +2893,14 @@ UnitLowering::findOperandIndex(const CapturedLValue &destination) {
     if (level->kind == Kind::AggregateDynamicElement &&
         base.kind == Kind::AggregateSlice && base.indices.empty())
       return level;
-    // The operands of a packed array pattern are its elements. A write to the
-    // whole element needs no branch.
+    // The index names one element of a packed array, which can consist of
+    // several operands. A write to the whole element needs no branch.
     if (level != &destination && isConcatenationSelection(*level) &&
         level->index && !level->padding &&
-        llvm::all_of(base.children, [&](const CapturedLValue &operand) {
-          return sim::getPackedWidth(operand.type) ==
-                 sim::getPackedWidth(level->type);
-        }))
+        isa_and_nonnull<semantic::SVElementSelectExpressionOp>(
+            level->semanticNode) &&
+        *sim::getPackedWidth(base.type) % *sim::getPackedWidth(level->type) ==
+            0)
       return level;
   }
   return nullptr;
@@ -2848,16 +2912,21 @@ UnitLowering::selectOperand(const CapturedLValue &destination,
                             Location location) {
   using Kind = CapturedLValue::Kind;
   if (&destination == level) {
-    CapturedLValue operand = level->children.front().children[ordinal];
-    operand.resultLow = 0;
-    // Keep the type of the element, which can differ from that of the operand.
-    if (operand.type == level->type || !sim::getPackedWidth(level->type))
+    const CapturedLValue &pattern = level->children.front();
+    if (isa<sim::UnpackedArrayType>(pattern.type)) {
+      CapturedLValue operand = pattern.children[ordinal];
+      operand.resultLow = 0;
       return operand;
-    CapturedLValue element;
-    element.kind = Kind::Concatenation;
+    }
+    unsigned width = *sim::getPackedWidth(level->type);
+    CapturedLValue element =
+        captureBits(pattern, uint64_t(ordinal) * width, width, location);
+    if (element.children.size() == 1 &&
+        element.children.front().type == level->type)
+      return element.children.front();
+    // Keep the type of the element, which can differ from that of its operands.
     element.semanticNode = level->semanticNode;
     element.type = level->type;
-    element.children.push_back(std::move(operand));
     return element;
   }
   FailureOr<CapturedLValue> base =
@@ -2912,7 +2981,9 @@ LogicalResult UnitLowering::writeIndexedOperand(
   auto [bits, known] = splitKnownBits(level.index, location);
   auto integer = cast<IntegerType>(bits.getType());
   auto array = dyn_cast<sim::UnpackedArrayType>(pattern.type);
-  unsigned count = pattern.children.size();
+  unsigned width = array ? 0 : *sim::getPackedWidth(level.type);
+  unsigned count = array ? pattern.children.size()
+                         : *sim::getPackedWidth(pattern.type) / width;
   Block *resume = addBlock();
   for (unsigned ordinal = 0; ordinal < count; ++ordinal) {
     int64_t position;
@@ -2921,7 +2992,7 @@ LogicalResult UnitLowering::writeIndexedOperand(
                      ? array.getLeft() - int64_t(ordinal)
                      : array.getLeft() + int64_t(ordinal);
     else
-      position = pattern.children[ordinal].resultLow;
+      position = int64_t(ordinal) * width;
     if (!array && !llvm::isUIntN(integer.getWidth(), position))
       continue;
     Value expected = arith::ConstantOp::create(
@@ -4008,23 +4079,17 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     if (failed(replacement))
       return failure();
 
-    // Operands with four states under a type with two would lose the X and Z
-    // bits around the part (6.11.2).
-    auto losesUnknownBits = [&](const CapturedLValue &concatenation) {
-      return isa<IntegerType>(sim::getPackedScalarType(concatenation.type)) &&
-             llvm::any_of(concatenation.children,
-                          [](const CapturedLValue &operand) {
-                            return isFourStatePacked(operand.type);
-                          });
-    };
     if (isConcatenationSelection(destination) &&
         (nonblocking || snapshot.hasVariablePaths() || !destination.index ||
          getConstantIndex(destination.index) ||
-         losesUnknownBits(destination.children.front()))) {
-      // The other bits keep the value that they have when a nonblocking update
-      // is made (IEEE 1800-2023 10.4.2), and always_comb still waits for them
-      // where a constant select leaves them out (9.2.2.2.1, 11.5.3). So write
-      // only the parts of the operands.
+         !replacesWholeOperands(destination))) {
+      // Write only the parts of the operands. The other bits keep the value
+      // that they have when a nonblocking update is made (IEEE 1800-2023
+      // 10.4.2) or that an earlier part gave them, because one variable can
+      // stand in several places (11.5.1). They keep their x and z under a type
+      // with two states (6.11.2), and always_comb still waits for them where a
+      // constant select leaves them out (9.2.2.2.1, 11.5.3). Only if none of
+      // this applies, one load and one store of the whole value do the same.
       for (const CapturedLValue &operand :
            destination.children.front().children) {
         if (operand.kind == CapturedLValue::Kind::Missing)
@@ -5042,8 +5107,14 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     if (failed(scalar))
       return failure();
     for (auto [childIndex, child] : llvm::enumerate(destination.children)) {
-      if (child.kind == CapturedLValue::Kind::Missing)
+      if (child.kind == CapturedLValue::Kind::Missing) {
+        // A change of the bits outside also starts a new delay (10.3.3).
+        if (continuousProjection)
+          continuousProjection->ignored.push_back(
+              extractScalarBits(*scalar, child.resultLow,
+                                *sim::getPackedWidth(child.type), location));
         continue;
+      }
       propagatePreviousContainers(destination.children, childIndex);
       Value part = extractScalarBits(
           *scalar, child.resultLow, *sim::getPackedWidth(child.type), location);
@@ -5233,7 +5304,8 @@ bool UnitLowering::hasReference(Operation *destination) {
   Operation *node = destination;
   while (isa<semantic::SVElementSelectExpressionOp,
              semantic::SVRangeSelectExpressionOp,
-             semantic::SVMemberAccessExpressionOp>(node)) {
+             semantic::SVMemberAccessExpressionOp>(node) &&
+         !isModportAccess(node)) {
     SmallVector<Operation *> children = getChildren(node);
     if (children.empty())
       break;
@@ -5265,6 +5337,8 @@ bool UnitLowering::hasReference(Operation *destination) {
   // A reference argument names no storage that has a view of some bits.
   if (selectsBits && isBorrowedAggregate(node))
     return false;
+  if (isModportAccess(node))
+    return hasReference(node);
   // The bits or the element of a modport expression belong to its operands
   // (25.5.4).
   if (isa<semantic::SVConcatenationExpressionOp,

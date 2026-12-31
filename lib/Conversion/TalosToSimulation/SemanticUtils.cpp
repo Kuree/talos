@@ -903,7 +903,7 @@ bool hasRuntimePrefixIndex(Operation *select) {
     auto args = getChildren(select);
     if (args.empty())
       return false;
-    if (args.size() > 1 && hasPrefixIndex(args[1]))
+    if (llvm::any_of(ArrayRef(args).drop_front(), hasPrefixIndex))
       return true;
     select = args.front();
   }
@@ -1095,8 +1095,17 @@ Operation *getSelectedAggregate(Operation *expression) {
              : nullptr;
 }
 
+/// Whether a bound of `select` has no value yet, as opposed to an unknown one.
+static bool hasUnresolvedIndex(Operation *select, IndexEvaluator evaluate) {
+  return llvm::any_of(llvm::drop_begin(getChildren(select)),
+                      [&](Operation *bound) {
+                        return !evaluate(bound) && !getConstantSpelling(bound);
+                      });
+}
+
 SmallVector<BitPiece> mapExpressionBits(Operation *expression,
                                         IndexEvaluator evaluate, bool storage) {
+  using Kind = BitPiece::Kind;
   SmallVector<BitPiece> pieces;
   auto span = [&](Operation *op) -> std::optional<uint64_t> {
     auto type = op->getAttrOfType<TypeAttr>("semantic_type");
@@ -1107,17 +1116,20 @@ SmallVector<BitPiece> mapExpressionBits(Operation *expression,
     auto normalized = queryNormalizedSemanticType(op);
     if (failed(normalized))
       return std::nullopt;
-    if (storage)
-      return sim::getElementStorageSpan(*normalized);
-    return sim::getPackedWidth(*normalized);
+    if (!storage)
+      if (auto width = sim::getPackedWidth(*normalized))
+        return width;
+    return sim::getElementStorageSpan(*normalized);
+  };
+  auto convertFrom = [&](size_t first) {
+    for (BitPiece &piece : MutableArrayRef(pieces).drop_front(first))
+      piece.toBits = true;
   };
   // Intersect at every level. In particular a select outside the range of
   // an intermediate value cannot reach adjacent bits of the original one.
   auto visit = [&](auto &&self, Operation *op, uint64_t low, uint64_t width,
-                   uint64_t resultLow, Operation *variable) -> void {
-    auto leaf = [&] {
-      pieces.push_back({op, low, width, resultLow, variable});
-    };
+                   uint64_t resultLow, Kind kind) -> void {
+    auto leaf = [&] { pieces.push_back({op, low, width, resultLow, kind}); };
     // A path delay belongs to this particular operand of the connection
     // (30.5.3). Keep that address with its delay when capturing the write.
     if (!storage && op != expression &&
@@ -1126,46 +1138,119 @@ SmallVector<BitPiece> mapExpressionBits(Operation *expression,
     if (sim::has<sim::metadata::InterconnectLeafPath>(op) ||
         isModportAccess(op))
       return leaf();
-    if (isa<semantic::SVConcatenationExpressionOp,
-            semantic::SVSimpleAssignmentPatternExpressionOp,
-            semantic::SVReplicationExpressionOp>(op)) {
+    if (isa<semantic::SVReplicationExpressionOp>(op)) {
       auto total = span(op);
       auto children = getChildren(op);
       if (!total || children.empty())
         return leaf();
-      auto part = [&](Operation *child, uint64_t start, uint64_t size) {
-        BitPiece piece = selectBitsOf(child, start, size, low, width);
-        self(self, child, piece.low, piece.width, resultLow + piece.resultLow,
-             variable);
+      Operation *source = children.back();
+      if (!width)
+        return self(self, source, 0, 0, 0, kind);
+      auto copy = span(source);
+      if (!copy || !*copy || *total % *copy)
+        return leaf();
+      uint64_t first = low / *copy, last = (low + width - 1) / *copy;
+      uint64_t begin = llvm::divideCeil(low, *copy);
+      uint64_t end = (low + width) / *copy;
+      // The bits of a copy that the select cuts, or of any one copy.
+      bool whole = false;
+      auto part = [&](uint64_t copyIndex) {
+        BitPiece piece =
+            selectBitsOf(source, copyIndex * *copy, *copy, low, width);
+        uint64_t at = resultLow + piece.resultLow;
+        if (whole)
+          pieces.push_back({source, piece.low, piece.width, at, kind});
+        else
+          self(self, source, piece.low, piece.width, at, kind);
       };
-      if (isa<semantic::SVReplicationExpressionOp>(op)) {
-        if (!width)
-          return self(self, children.back(), 0, 0, 0, variable);
-        auto copy = span(children.back());
-        if (!copy || !*copy || *total % *copy)
-          return leaf();
-        for (uint64_t n = (low + width - 1) / *copy + 1; n-- > low / *copy;)
-          part(children.back(), n * *copy, *copy);
+      if (end <= begin + 1) {
+        for (uint64_t n = last + 1; n-- > first;)
+          part(n);
         return;
       }
+      // Complete copies of one run of bits form a single piece. Copies of
+      // several runs repeat the whole operand, of which every bit is read.
+      // Only storage needs the runs one by one.
+      size_t before = pieces.size();
+      self(self, source, 0, *copy, 0, kind);
+      SmallVector<BitPiece> runs(ArrayRef(pieces).drop_front(before));
+      pieces.truncate(before);
+      auto *run = llvm::find_if(
+          runs, [](const BitPiece &piece) { return piece.width; });
+      bool single = run != runs.end() && run->width * run->count == *copy;
+      whole = !single && !storage;
+      if (whole)
+        runs.assign(1, {source, 0, *copy, 0, kind});
+      if (end <= last)
+        part(last);
+      uint64_t copies = single || whole ? end - begin : 1;
+      for (uint64_t n = end; n > begin; n -= copies)
+        for (BitPiece piece : runs) {
+          piece.resultLow += resultLow + (n - copies) * *copy - low;
+          if (piece.width)
+            piece.count *= copies;
+          pieces.push_back(piece);
+        }
+      if (first < begin)
+        part(first);
+      return;
+    }
+    if (isa<semantic::SVConcatenationExpressionOp,
+            semantic::SVSimpleAssignmentPatternExpressionOp>(op)) {
+      auto total = span(op);
+      auto children = getChildren(op);
+      if (!total || children.empty())
+        return leaf();
+      Type pattern;
       if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(op)) {
         auto type = queryNormalizedSemanticType(op);
-        if (failed(type) || !sim::getPackedWidth(*type))
+        if (failed(type))
           return leaf();
+        pattern = *type;
       }
+      bool unpacked = pattern && !sim::getPackedWidth(pattern);
+      // A pattern with one operand can have the type of that element.
+      bool aggregate = pattern && (unpacked || children.size() != 1);
+      if (aggregate &&
+          (!sim::isAggregateType(pattern) ||
+           sim::getAggregateNumElements(pattern) != children.size()))
+        return leaf();
       uint64_t start = *total;
       size_t before = pieces.size();
-      for (Operation *child : children) {
-        child = getPatternOperand(child);
-        auto size = span(child);
-        if (!size || *size > start) {
+      for (auto [ordinal, child] : llvm::enumerate(children)) {
+        Operation *operand = getPatternOperand(child);
+        auto size = span(operand);
+        if (unpacked) {
+          // Unpacked storage starts with the first element.
+          auto element =
+              sim::getAggregateProvenanceSubelement(pattern, ordinal);
+          if (!element || size != element->second) {
+            pieces.truncate(before);
+            return leaf();
+          }
+          start = element->first;
+        } else if (!size || *size > start) {
           pieces.truncate(before);
           return leaf();
+        } else {
+          start -= *size;
         }
-        start -= *size;
-        part(child, start, *size);
+        size_t first = pieces.size();
+        BitPiece piece = selectBitsOf(operand, start, *size, low, width);
+        self(self, operand, piece.low, piece.width, resultLow + piece.resultLow,
+             kind);
+        // An element takes a value of its own type (10.9). The conversion of
+        // an operand that is written stands only here.
+        Type element = aggregate
+                           ? sim::getAggregateElementType(pattern, ordinal)
+                           : pattern;
+        auto type = queryNormalizedSemanticType(operand);
+        if (element && succeeded(type) && sim::getPackedWidth(element) &&
+            !sim::containsFourStateLeaf(element) &&
+            sim::containsFourStateLeaf(*type))
+          convertFrom(first);
       }
-      if (start) {
+      if (!unpacked && start) {
         pieces.truncate(before);
         return leaf();
       }
@@ -1177,13 +1262,11 @@ SmallVector<BitPiece> mapExpressionBits(Operation *expression,
         auto from = queryNormalizedSemanticType(children.front());
         auto to = queryNormalizedSemanticType(op);
         size_t before = pieces.size();
-        self(self, children.front(), low, width, resultLow, variable);
+        self(self, children.front(), low, width, resultLow, kind);
         if (succeeded(from) && succeeded(to) &&
             sim::containsFourStateLeaf(*from) &&
             !sim::containsFourStateLeaf(*to))
-          for (auto &piece :
-               MutableArrayRef<BitPiece>(pieces).drop_front(before))
-            piece.toBits = true;
+          convertFrom(before);
         return;
       }
       return leaf();
@@ -1206,50 +1289,72 @@ SmallVector<BitPiece> mapExpressionBits(Operation *expression,
         !sim::getPackedWidth(types->source)) {
       bool toBits = false;
       if (auto window = getStaticSelectWindow(op, *types, evaluate, &toBits)) {
+        // The member access of a variable converts the bits itself.
+        if (toBits && !storage && !getSelectedAggregate(op))
+          return leaf();
         size_t before = pieces.size();
-        self(self, base, window->first + low, width, resultLow, variable);
+        self(self, base, window->first + low, width, resultLow, kind);
+        // Without storage, only a packed operand has bits to select.
+        if (!storage &&
+            llvm::any_of(
+                ArrayRef(pieces).drop_front(before), [](const BitPiece &piece) {
+                  if (!piece.width || !piece.operand)
+                    return false;
+                  auto type = queryNormalizedSemanticType(piece.operand);
+                  return failed(type) || !sim::getPackedWidth(*type);
+                })) {
+          pieces.truncate(before);
+          return leaf();
+        }
         if (toBits)
-          for (auto &piece :
-               MutableArrayRef<BitPiece>(pieces).drop_front(before))
-            piece.toBits = true;
+          convertFrom(before);
         return;
       }
       if (isa<semantic::SVMemberAccessExpressionOp>(op) ||
           !isa<sim::UnpackedArrayType>(types->source))
         return leaf();
     }
+    // An index with a run-time call has no value here, so a read keeps its
+    // evaluation at the boundary of the value. For storage, continue into the
+    // selectable base to get its reach.
+    if (hasUnresolvedIndex(op, evaluate)) {
+      if (storage)
+        return self(self, base, 0, width ? *source : 0, 0, Kind::Unresolved);
+      if (op == expression)
+        kind = Kind::Unresolved;
+      return leaf();
+    }
     // A two-state operand has zeroes in its missing positions even
     // inside a four-state concatenation (11.5.1).
     auto missing = [&](uint64_t size, uint64_t offset) {
       if (size)
-        pieces.push_back({nullptr, 0, size, resultLow + offset, variable,
+        pieces.push_back({nullptr, 0, size, resultLow + offset, Kind::Missing,
                           !sim::containsFourStateLeaf(types->result)});
     };
-    // An index with a run-time call has no value here, so a read keeps its
-    // evaluation at the boundary of the value. For storage, continue into the
-    // selectable base to get its reach.
     auto start = getSelectOffset(op, types->source, types->result, evaluate);
     if (!start) {
-      if (!evaluate(children[1]) && !getConstantSpelling(children[1])) {
-        if (!storage)
-          return leaf();
-        return self(self, base, 0, width ? *source : 0, 0,
-                    variable ? variable : op);
-      }
+      // An index with unknown bits selects nothing.
       missing(width, 0);
-      return self(self, base, 0, 0, 0, variable);
+      return self(self, base, 0, 0, 0, kind);
     }
     *start += low;
     uint64_t below = start->isNegative() ? (-*start).getLimitedValue(width) : 0;
     uint64_t begin = below ? 0 : start->getLimitedValue(*source);
     uint64_t count = std::min(width - below, *source - begin);
     missing(width - below - count, below + count);
-    self(self, base, begin, count, resultLow + below, variable);
+    self(self, base, begin, count, resultLow + below, kind);
     missing(below, 0);
   };
   if (auto width = span(expression))
-    visit(visit, expression, 0, *width, 0, nullptr);
+    visit(visit, expression, 0, *width, 0, Kind::Mapped);
   return pieces;
+}
+
+bool resolvesBits(ArrayRef<BitPiece> pieces, Operation *expression) {
+  return !pieces.empty() && llvm::none_of(pieces, [&](const BitPiece &piece) {
+    return piece.kind == BitPiece::Kind::Unresolved ||
+           piece.operand == expression;
+  });
 }
 
 Operation *getMutatedReceiver(Operation *operation) {

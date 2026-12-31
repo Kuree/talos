@@ -86,6 +86,10 @@ mlir::Operation *getPortActualLValue(ir::SVPortConnectionOp connection);
 /// The operand of an element of an assignment pattern. As a target, a pattern
 /// holds an assignment to each operand (IEEE 1800-2023 10.9).
 mlir::Operation *getPatternOperand(mlir::Operation *element);
+/// The elements [first, first + count) of `pattern` that the constant `select`
+/// of it names, or nothing if it names no whole elements.
+std::optional<std::pair<unsigned, unsigned>>
+getSelectedElements(mlir::Operation *select, mlir::Operation *pattern);
 
 /// IEEE 1800-2023 25.5.4: replace each use of a modport expression port that
 /// is not a single storage view by the expression itself, selected through

@@ -1,6 +1,7 @@
 //===- LowerUnitExpressions.cpp - Lower values and selections ---------===//
 
 #include "LowerUnit.h"
+#include "PrepareTopology.h"
 #include "talos/Analysis/NativeStorageLayout.h"
 #include "talos/Dialect/Schedule/ScheduleAttrs.h"
 #include "talos/Dialect/Schedule/ScheduleFields.h"
@@ -5176,6 +5177,20 @@ bool UnitLowering::recordReadWindow(const StaticReadWindow &window) {
   return true;
 }
 
+void UnitLowering::leaveOutElements(Operation *select) {
+  SmallVector<Operation *> children = getChildren(select);
+  if (children.empty() ||
+      !isa<semantic::SVSimpleAssignmentPatternExpressionOp>(children.front()))
+    return;
+  auto selected = getSelectedElements(select, children.front());
+  if (!selected)
+    return;
+  auto [first, count] = *selected;
+  for (auto [ordinal, element] : llvm::enumerate(getChildren(children.front())))
+    if (ordinal < first || ordinal >= first + count)
+      leftOutElements.insert(getPatternOperand(element));
+}
+
 /// Read the pieces in expression order. Replication repeats a value, never
 /// the evaluation that produced it (11.4.12.1).
 FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
@@ -5186,14 +5201,14 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
                       isa<semantic::SVMemberAccessExpressionOp>(op))))
     return Value{};
   auto pieces = mapExpressionBits(op);
-  if ((!aggregate && pieces.size() <= 1) || pieces.empty() ||
-      llvm::any_of(pieces, [&](const BitPiece &piece) {
-        return piece.variable || piece.operand == op;
-      }))
+  if ((!aggregate && pieces.size() <= 1) || !resolvesBits(pieces, op))
     return Value{};
   auto type = getNormalizedSemanticType(op);
   if (failed(type))
     return failure();
+  // The value of an unpacked select is no vector of bits.
+  if (!sim::getPackedWidth(*type))
+    return Value{};
   Location location = getSemanticLocation(op);
   llvm::SmallDenseMap<Operation *, SensitivityReads, 4> windows;
   for (const BitPiece &piece : pieces) {
@@ -5208,6 +5223,17 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
   SmallVector<Value> inputs;
   auto integer = dyn_cast<IntegerType>(sim::getPackedScalarType(*type));
   Value combined;
+  auto place = [&](Value bits, uint64_t low) {
+    if (low) {
+      auto amount = arith::ConstantIntOp::create(builder, location, low,
+                                                 integer.getWidth());
+      bits = arith::ShLIOp::create(builder, location, bits, amount);
+    }
+    combined =
+        combined
+            ? Value(arith::OrIOp::create(builder, location, combined, bits))
+            : bits;
+  };
   for (const BitPiece &piece : pieces) {
     if (!piece.operand) {
       if (integer)
@@ -5223,13 +5249,44 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
           readOperand(piece.operand, windows.find(piece.operand)->second);
       if (failed(input))
         return failure();
-      auto scalar = toPackedScalar(*input, location);
-      if (failed(scalar))
-        return failure();
-      it->second = *scalar;
+      it->second = *input;
     }
     if (!piece.width)
       continue;
+    auto scalar = toPackedScalar(it->second, location);
+    if (failed(scalar))
+      return failure();
+    it->second = *scalar;
+    if (piece.count > 1) {
+      Value part =
+          extractScalarBits(it->second, piece.low, piece.width, location);
+      auto bits = piece.toBits
+                      ? convert(part, builder.getIntegerType(piece.width),
+                                false, location)
+                      : FailureOr<Value>(part);
+      auto logic = succeeded(bits) ? toLogic(*bits, location)
+                                   : FailureOr<Value>(failure());
+      if (failed(logic))
+        return failure();
+      unsigned width = piece.width * piece.count;
+      auto copies =
+          convert(sim::SimLogicReplicateOp::create(
+                      builder, location,
+                      sim::LogicType::get(function.getContext(), width), *logic,
+                      builder.getI64IntegerAttr(piece.count)),
+                  bitType(*type, width), false, location);
+      if (failed(copies))
+        return failure();
+      if (!integer) {
+        inputs.push_back(*copies);
+        continue;
+      }
+      auto placed = convert(*copies, integer, false, location);
+      if (failed(placed))
+        return failure();
+      place(*placed, piece.resultLow);
+      continue;
+    }
     // Place two-state pieces directly in the result. A shift that
     // discards the high bits already masks that end of the piece.
     if (integer) {
@@ -5249,16 +5306,7 @@ FailureOr<Value> UnitLowering::readBitPieces(Operation *op) {
       auto part = convert(source, integer, false, location);
       if (failed(part))
         return failure();
-      Value bits = *part;
-      if (piece.resultLow) {
-        auto amount = arith::ConstantIntOp::create(
-            builder, location, piece.resultLow, integer.getWidth());
-        bits = arith::ShLIOp::create(builder, location, bits, amount);
-      }
-      combined =
-          combined
-              ? Value(arith::OrIOp::create(builder, location, combined, bits))
-              : bits;
+      place(*part, piece.resultLow);
       continue;
     }
     Value part =
@@ -5703,6 +5751,7 @@ UnitLowering::lowerMember(semantic::SVMemberAccessExpressionOp op,
     auto selected = readBitPieces(op);
     if (failed(selected) || *selected)
       return selected;
+    leaveOutElements(op);
   }
   llvm::SaveAndRestore recordsReadWindow(
       selectionRecordsReadWindow, selectionRecordsReadWindow || recordsWindow);
@@ -6508,6 +6557,19 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op,
     }
     return result;
   }
+  if (isa<semantic::SVSimpleAssignmentPatternExpressionOp>(op) &&
+      sim::getPackedWidth(*resultType)) {
+    // The pattern of a selected element has the type of that element (10.9).
+    SmallVector<Operation *> elements = getElements();
+    FailureOr<Type> type = elements.size() == 1
+                               ? getNormalizedSemanticType(elements.front())
+                               : *resultType;
+    if (failed(type))
+      return failure();
+    if (elements.size() == 1 &&
+        sim::getPackedWidth(*type) == sim::getPackedWidth(*resultType))
+      return lowerPatternElement(elements.front(), *resultType);
+  }
   if (!sim::isAggregateType(*resultType)) {
     unsupported(op) << " (non-aggregate assignment pattern)";
     return failure();
@@ -6876,6 +6938,9 @@ FailureOr<Value> UnitLowering::lowerAssignmentPattern(Operation *op,
   }
   SmallVector<Value> elements;
   for (auto [index, child] : llvm::enumerate(children)) {
+    llvm::SaveAndRestore excluded(sensitivityExcluded,
+                                  sensitivityExcluded ||
+                                      leftOutElements.contains(child));
     FailureOr<Value> value = lowerExpression(child);
     if (failed(value))
       return failure();
@@ -7517,9 +7582,10 @@ bool UnitLowering::recordPrefixOfRunTimeIndex(Operation *op) {
       !getSelectedAggregate(op) || !hasRuntimePrefixIndex(op))
     return false;
   SmallVector<std::pair<Operation *, StaticReadWindow>> windows;
-  for (const BitPiece &piece : mapExpressionBits(op, getPrefixIndex)) {
-    if (piece.variable || piece.operand == op)
-      return false;
+  auto pieces = mapExpressionBits(op, getPrefixIndex);
+  if (!resolvesBits(pieces, op))
+    return false;
+  for (const BitPiece &piece : pieces) {
     if (!piece.operand || !piece.width || getConstantSpelling(piece.operand))
       continue;
     auto window = getStaticReadWindow(piece.operand, /*nets=*/true);
@@ -7543,6 +7609,7 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue,
     auto selected = readBitPieces(op);
     if (failed(selected) || *selected)
       return selected;
+    leaveOutElements(op);
   }
   llvm::SaveAndRestore excluded(
       sensitivityExcluded,

@@ -394,21 +394,22 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
       return appendLeaf(expression, runs);
     // Collapsing a port connection would skip evaluation of its index
     // on every change of the source (4.9.1, 23.3.3).
-    if (hasRuntimePrefixIndex(expression))
+    if (!driver && hasRuntimePrefixIndex(expression))
       return false;
     auto pieces =
         mapExpressionBits(expression, constantIndex, /*storage=*/true);
     if (pieces.empty())
       return false;
-    for (const BitPiece &piece : llvm::reverse(pieces)) {
+    llvm::stable_sort(pieces, [](const BitPiece &lhs, const BitPiece &rhs) {
+      return lhs.resultLow < rhs.resultLow;
+    });
+    for (const BitPiece &piece : pieces) {
       if (!piece.width)
         continue;
-      if (!piece.operand || piece.variable) {
-        if (!driver)
-          return false;
-        if (!piece.operand)
-          continue;
-      }
+      if (piece.kind != BitPiece::Kind::Mapped && !driver)
+        return false;
+      if (piece.kind == BitPiece::Kind::Missing)
+        continue;
       SmallVector<NetRun> operand;
       if (!appendLeaf(piece.operand, operand)) {
         if (driver &&
@@ -421,9 +422,13 @@ FailureOr<ContinuousDriverMap> materializeNetTopology(
       if (operand.size() > 1 && !operand.front().nodeId) {
         if (piece.low || piece.width != totalWidth(operand))
           return false;
-        llvm::append_range(runs, operand);
-      } else if (!sliceRuns(operand, piece.low, piece.width, runs))
-        return false;
+        for (uint64_t copy = 0; copy != piece.count; ++copy)
+          llvm::append_range(runs, operand);
+        continue;
+      }
+      for (uint64_t copy = 0; copy != piece.count; ++copy)
+        if (!sliceRuns(operand, piece.low, piece.width, runs))
+          return false;
     }
     return true;
   };
