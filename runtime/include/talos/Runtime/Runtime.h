@@ -2498,7 +2498,9 @@ enum {
   // of a real value (such as $realtobits or a continuous real copy), so a sign
   // change between 0.0 and -0.0 must wake it (IEEE 1800-2023 6.12, 9.4.2,
   // 20.5).
-  TALOS_RT_WAIT_REAL_BITS = UINT32_C(1) << 8
+  TALOS_RT_WAIT_REAL_BITS = UINT32_C(1) << 8,
+  // The compiler paired this direct or computed wait with READS_BEGIN.
+  TALOS_RT_WAIT_TAKE_READS = UINT32_C(1) << 9
 };
 typedef uint32_t talos_rt_wait_edge_kind;
 // A macro for the same reason as TALOS_RT_CLASS_BITSTREAM_NO_BYTECODE.
@@ -3255,7 +3257,8 @@ uint64_t talos_rt_v1_element_watch(talos_rt_context *context, uint64_t signal,
 // Report that the observer being evaluated for a computed wait read the
 // managed value `token` names; the wait then watches it (IEEE 1800-2023
 // 9.4.2). BEGIN starts a nested collection for a direct or computed wait.
-// Arming that wait or discarding the reads restores the enclosing evaluation.
+// Only a wait with TALOS_RT_WAIT_TAKE_READS consumes the collection. It
+// expires with the activation if the process never reaches that wait.
 #define TALOS_RT_OBSERVER_READS_BEGIN UINT64_MAX
 #define TALOS_RT_OBSERVER_READS_DISCARD (UINT64_MAX - 1)
 void talos_rt_v1_observer_managed_read(talos_rt_context *context,

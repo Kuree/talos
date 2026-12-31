@@ -3421,10 +3421,8 @@ NativeAOTAnalysis NativeAOTAnalysis::compute(ModuleOp module,
         if (scc.hasCycle())
           continue;
         Block *block = scc->front();
-        // A procedural assign or force can outlive the initial block
-        // (10.6). Its readers still need the runtime's override checks.
-        if (!block->getOps<sim::SimOverrideOp>().empty())
-          continue;
+        // An assign or force can outlive the initial block (10.6).
+        // Its evaluator has its own cost. Count the setup only once.
         auto fragment = fragmentsByBlock.find(block);
         if (fragment == fragmentsByBlock.end())
           continue;

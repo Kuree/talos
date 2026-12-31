@@ -2636,7 +2636,7 @@ Value UnitLowering::bindReads(StringRef name, ArrayRef<Value> watched) {
 }
 
 void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
-                                         Block *continuation,
+                                         Block *continuation, bool reports,
                                          ArrayRef<Value> observers,
                                          ArrayRef<Value> initials) {
   Location location = function.getLoc();
@@ -2652,6 +2652,8 @@ void UnitLowering::emitReportedReadsWait(ValueRange dependencies,
   auto wait = sim::SimSuspendObserveOp::create(
       builder, location, waited, 0, edges, conditions,
       schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, continuation);
+  if (reports)
+    sim::mark<sim::metadata::ReportsManagedReads>(wait);
   // A block's own writes do not wake always_comb or always_latch
   // (9.2.2.2.1), including writes to a container element.
   if (function.getEntryKind() == sim::EntryKind::AlwaysComb ||
@@ -4386,6 +4388,7 @@ UnitLowering::lowerMonitorComparison(ArrayRef<Operation *> arguments) {
                                             function.getArgument(0), read);
       reports = true;
     }
+  monitorWait.reports = reports;
   if (!reports)
     begin.erase();
 
@@ -8157,6 +8160,65 @@ LogicalResult UnitLowering::lowerStatement(Operation *op) {
   return result;
 }
 
+using ReadSpan = std::pair<uint64_t, uint64_t>;
+
+// The parts of a declaration of `span` bits that `windows` name.
+static SmallVector<ReadSpan> merged(ArrayRef<ReadSpan> windows, uint64_t span) {
+  SmallVector<std::pair<uint64_t, uint64_t>> spans;
+  for (auto [offset, width] : windows)
+    if (offset < span)
+      spans.push_back({offset, width < span - offset ? offset + width : span});
+  llvm::sort(spans);
+  SmallVector<std::pair<uint64_t, uint64_t>> result;
+  for (auto part : spans)
+    if (!result.empty() && part.first <= result.back().second)
+      result.back().second = std::max(result.back().second, part.second);
+    else
+      result.push_back(part);
+  return result;
+}
+
+// Continuous assignments and procedural assign and force watch the same
+// parts of a fixed variable (4.9.1, 4.9.2, 10.6). Only implicit procedures
+// exclude parts that they write themselves (9.2.2.2.1).
+static bool planReadViews(Type stored, uint64_t span,
+                          ArrayRef<ReadSpan> readSpans,
+                          ArrayRef<ReadSpan> converted,
+                          ArrayRef<ReadSpan> covered, bool nonblocking,
+                          SmallVectorImpl<sim::StorageView> &views,
+                          SmallVectorImpl<sim::StorageView> &bitViews) {
+  // A packed variable needs at most one view for each part it reads.
+  unsigned limit = sim::getPackedWidth(stored) || holdsContainer(stored)
+                       ? UINT_MAX
+                   : nonblocking ? maxNonblockingSensitivityViews
+                                 : maxSensitivityViews;
+  bool planned = true;
+  auto forUnwritten = [&](uint64_t begin, uint64_t end, auto plan) {
+    for (auto [writeBegin, writeEnd] : covered) {
+      if (writeEnd <= begin || writeBegin >= end)
+        continue;
+      if (writeBegin > begin)
+        plan(begin, writeBegin);
+      begin = std::max(begin, writeEnd);
+    }
+    if (begin < end)
+      plan(begin, end);
+  };
+  for (auto [begin, end] : readSpans)
+    forUnwritten(begin, end, [&](uint64_t low, uint64_t high) {
+      planned = planned &&
+                sim::planStorageViews(stored, low, high - low, limit, views);
+    });
+  // Compare each range after conversion (6.11.2, 7.3.1). A raw read
+  // of another part of the same storage still needs both planes.
+  for (auto [begin, end] : merged(converted, span))
+    forUnwritten(begin, end, [&](uint64_t low, uint64_t high) {
+      planned = planned && sim::planStorageViews(stored, low, high - low,
+                                                 UINT_MAX, bitViews);
+    });
+  return planned;
+}
+
 LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
   if (op == checkerSampledStatement) {
     checkerSampledStatement = nullptr;
@@ -8742,10 +8804,13 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
       inheritProceduralRegion(evaluator);
       SymbolTable::setSymbolVisibility(evaluator,
                                        SymbolTable::Visibility::Private);
-      // The statement already evaluated the source. Wait before the next
-      // statement can change it, even for a pulse (4.9.2). Keep the parent
-      // and active blocks for disable and kill. A normal return leaves the
-      // assignment active (9.6.2, 9.6.3, 9.7, 10.6).
+      // The assignment owns its evaluator while any bit remains in effect
+      // (4.9.2, 10.6). It is independent of the process that issued it,
+      // even when that process is another evaluator. Where 9.6.2 leaves
+      // the effect of disable open, we keep the assignment active.
+      schedule::set<schedule::Field::DetachedControls>(evaluator,
+                                                       builder.getUnitAttr());
+      // Arm before the next statement can produce a pulse.
       schedule::set<schedule::Field::PrimeOnSpawn>(evaluator,
                                                    builder.getUnitAttr());
       Block &entry = evaluator.getBody().front();
@@ -8760,14 +8825,155 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
             entryBuilder, location,
             sim::RefType::get(context, builder.getI64Type()),
             entry.getArgument(0), epoch));
-      SmallVector<Value> localDependencies;
+      SmallVector<Value> localDependencies, convertedDependencies;
+      auto windows =
+          sim::get<sim::metadata::CalleeReadWindows>(rhs->getParentOp());
+      auto paths = sim::get<sim::metadata::ObserverCaptures>(rhs);
+      auto capture = [&](StringAttr path) -> Value {
+        auto index = llvm::find(paths, path) - paths.begin();
+        return size_t(index) < binding.getCaptures().size()
+                   ? binding.getCaptures()[index]
+                   : Value{};
+      };
+      auto addRead = [&](OpBuilder &b, Value local, StringAttr path) {
+        auto parts = windows && path
+                         ? windows.getAs<DenseI64ArrayAttr>(path.getValue())
+                         : DenseI64ArrayAttr{};
+        Type type = getReferenceElementType(local);
+        if (auto net = dyn_cast<sim::NetType>(local.getType()))
+          type = net.getElementType();
+        auto span = type ? sim::getProvenanceSpan(type) : std::nullopt;
+        if (!parts || parts.empty() || !span ||
+            sim::getContainerElement(type) ||
+            !isa<sim::NetType, sim::RefType>(local.getType())) {
+          localDependencies.push_back(local);
+          return;
+        }
+        ReadWindows reads;
+        for (int64_t i = 0; i < parts.size(); i += 2)
+          reads.record(SensitivityRead::decode(parts[i], parts[i + 1]));
+        auto raw = merged(reads.raw, *span);
+        SmallVector<sim::StorageView> views, bits;
+        if (!planReadViews(type, *span, raw, reads.converted, {}, false, views,
+                           bits) ||
+            (views.empty() && bits.empty())) {
+          localDependencies.push_back(local);
+          return;
+        }
+        for (auto &view : views)
+          localDependencies.push_back(
+              sim::createStorageView(b, location, local, view));
+        for (auto &view : bits)
+          convertedDependencies.push_back(
+              sim::createStorageView(b, location, local, view));
+      };
+      // A virtual interface names just one instance (25.9). Read its
+      // selector at the wait, after all calls in the expression, and keep
+      // the selector itself as an ordinary variable dependency.
+      DenseSet<Value> selectedMembers;
+      auto receivers = sim::get<sim::metadata::CalleeVirtualInterfaceReads>(
+          rhs->getParentOp());
+      if (receivers) {
+        OpBuilder arm = OpBuilder::atBlockEnd(wait);
+        for (auto member : receivers.getAsRange<ArrayAttr>()) {
+          auto path = cast<StringAttr>(member[0]);
+          auto key = cast<StringAttr>(member[1]);
+          auto receiver = capture(path);
+          if (!receiver || !arguments.contains(receiver))
+            continue;
+          Value selector = entry.getArgument(arguments.lookup(receiver));
+          uint64_t low = cast<IntegerAttr>(member[2]).getInt();
+          uint64_t width = cast<IntegerAttr>(member[3]).getInt();
+          if (width) {
+            SmallVector<sim::StorageView> views;
+            Type stored = getReferenceElementType(selector);
+            if (!stored ||
+                !sim::planStorageViews(stored, low, width, 1, views) ||
+                views.size() != 1)
+              continue;
+            selector = sim::createStorageView(entryBuilder, location, selector,
+                                              views.front());
+          }
+          // A variable subscript is another input. Read it again without
+          // repeating the call, using the normal declared array bounds.
+          auto indices = cast<ArrayAttr>(member[4]);
+          if (!indices.empty()) {
+            Value index = capture(cast<StringAttr>(indices[0]));
+            auto array = dyn_cast_or_null<sim::UnpackedArrayType>(
+                getReferenceElementType(selector));
+            if (!array || !index || !isa<sim::RefType>(index.getType()))
+              continue;
+            Value loaded = sim::SimRefLoadOp::create(
+                arm, location, getReferenceElementType(index),
+                entry.getArgument(arguments.lookup(index)));
+            OpBuilder::InsertionGuard guard(builder);
+            builder.setInsertionPointToEnd(wait);
+            auto widened = toArrayIndex(
+                loaded, cast<BoolAttr>(indices[1]).getValue(), location);
+            if (failed(widened))
+              return failure();
+            selector = sim::SimRefArrayElementOp::create(
+                arm, location,
+                sim::RefType::get(context, array.getElementType()), selector,
+                *widened);
+          }
+          auto ref = dyn_cast<sim::RefType>(selector.getType());
+          if (!ref || !isa<sim::VirtualInterfaceType>(ref.getElementType()))
+            continue;
+          SmallVector<Value> candidates;
+          forEachVirtualInterfaceInstanceMember(
+              key, location,
+              [&](Value handle) { candidates.push_back(handle); });
+          if (candidates.empty() || llvm::any_of(candidates, [&](Value value) {
+                return !arguments.contains(value) ||
+                       value.getType() != candidates.front().getType();
+              }))
+            continue;
+          auto &members = isa<sim::RefType>(candidates.front().getType())
+                              ? virtualInterfaceStorageMembers
+                              : virtualInterfaceNetMembers;
+          const auto &instances = members.find(key.getValue())->second;
+          if (instances.size() != candidates.size())
+            continue;
+          Value handle = sim::SimRefLoadOp::create(
+              arm, location, ref.getElementType(), selector);
+          Value scope = sim::SimVirtualInterfaceScopeOp::create(
+              arm, location, arm.getI64Type(), handle);
+          Value selected;
+          for (auto [candidate, instance] :
+               llvm::zip_equal(candidates, instances)) {
+            selectedMembers.insert(candidate);
+            Value local = entry.getArgument(arguments.lookup(candidate));
+            if (!selected) {
+              selected = local;
+              continue;
+            }
+            Value id =
+                arith::ConstantIntOp::create(arm, location, instance.first, 64);
+            Value match = arith::CmpIOp::create(
+                arm, location, arith::CmpIPredicate::eq, scope, id);
+            selected =
+                arith::SelectOp::create(arm, location, match, local, selected);
+          }
+          addRead(arm, selected, key);
+        }
+      }
       for (Value dependency : binding.getDependencies()) {
         // The .triggered read reports the event when this arm runs
         // (11.4.11, 15.5.3). Keep storage that can rebind the event.
         if (reportsManagedReads && isa<sim::EventType>(dependency.getType()))
           continue;
-        localDependencies.push_back(
-            entry.getArgument(arguments.lookup(dependency)));
+        StringAttr path;
+        if (windows || selectedMembers.contains(dependency)) {
+          auto captures = binding.getCaptures();
+          auto found = llvm::find(captures, dependency);
+          if (found != captures.end())
+            path = cast<StringAttr>(paths[found - captures.begin()]);
+          else if (selectedMembers.contains(dependency))
+            continue;
+        }
+        addRead(entryBuilder, entry.getArgument(arguments.lookup(dependency)),
+                path);
       }
       llvm::append_range(localDependencies, watchedEpochs);
       cf::BranchOp::create(entryBuilder, location, wait);
@@ -8806,14 +9012,81 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
             updateBuilder.getBoolAttr(false));
       cf::BranchOp::create(updateBuilder, location, wait);
       updateBuilder.setInsertionPointToEnd(wait);
+      // Each property on the path is a source. Reload its current
+      // owner at the wait, including intermediate handles. A null left
+      // by the function has no contents to watch (10.6).
+      if (auto fields =
+              sim::get<sim::metadata::CalleeReadCaptures>(rhs->getParentOp())) {
+        auto loadMember = [&](Value object, Value member, Type type) {
+          Value empty =
+              sim::SimManagedNullOp::create(updateBuilder, location, type);
+          Value isNull = sim::SimManagedIsNullOp::create(
+              updateBuilder, location, updateBuilder.getI1Type(), object);
+          Block *present = new Block, *ready = new Block;
+          evaluator.getBody().push_back(present);
+          evaluator.getBody().push_back(ready);
+          Value result = ready->addArgument(type, location);
+          cf::CondBranchOp::create(updateBuilder, location, isNull, ready,
+                                   ValueRange{empty}, present, ValueRange{});
+          updateBuilder.setInsertionPointToEnd(present);
+          Value value = sim::SimManagedLoadOp::create(updateBuilder, location,
+                                                      type, member);
+          cf::BranchOp::create(updateBuilder, location, ready,
+                               ValueRange{value});
+          updateBuilder.setInsertionPointToEnd(ready);
+          return result;
+        };
+        for (auto path : fields.getAsRange<ArrayAttr>()) {
+          Value variable = capture(cast<StringAttr>(path[0]));
+          if (!variable || !isa<sim::RefType>(variable.getType()))
+            continue;
+          Value object = sim::SimRefLoadOp::create(
+              updateBuilder, location, getReferenceElementType(variable),
+              entry.getArgument(arguments.lookup(variable)));
+          for (auto [i, step] : llvm::enumerate(path.getValue().drop_front())) {
+            auto name = cast<FlatSymbolRefAttr>(step);
+            auto field = lookupNearestSymbolFrom<sim::SimClassFieldDeclOp>(
+                function, name);
+            auto type = dyn_cast<sim::ClassHandleType>(object.getType());
+            if (!type || !field)
+              break;
+            auto memberType = sim::ManagedRefType::get(context, field.getType(),
+                                                       type.getClassName());
+            Value member = sim::SimClassFieldRefOp::create(
+                updateBuilder, location, memberType, object, name);
+            localDependencies.push_back(sim::SimManagedWatchOp::create(
+                updateBuilder, location, sim::ManagedWatchType::get(context),
+                member, sim::ManagedWatchKind::Field));
+            if (i + 2 != path.size()) {
+              object = loadMember(object, member, field.getType());
+            } else if (sim::getContainerElement(field.getType())) {
+              Value container = loadMember(object, member, field.getType());
+              localDependencies.push_back(sim::SimManagedWatchOp::create(
+                  updateBuilder, location, sim::ManagedWatchType::get(context),
+                  container, sim::ManagedWatchKind::ContainerSize));
+            }
+          }
+        }
+      }
       // A container can change in place or be replaced. For an
       // unconditional read through fixed storage, watch the container the
       // variable holds each time we wait (4.9.2).
-      if (!reportsManagedReads) {
+      auto replaced =
+          sim::get<sim::metadata::CalleeWrittenCaptures>(rhs->getParentOp());
+      if (!reportsManagedReads || replaced) {
         SmallVector<Value> watches;
         for (Value dependency : localDependencies) {
           auto ref = dyn_cast<sim::RefType>(dependency.getType());
           if (!ref || !sim::getContainerElement(ref.getElementType()))
+            continue;
+          if (reportsManagedReads &&
+              llvm::none_of(
+                  replaced.getAsRange<StringAttr>(), [&](StringAttr path) {
+                    Value source = capture(path);
+                    return source &&
+                           entry.getArgument(arguments.lookup(source)) ==
+                               dependency;
+                  }))
             continue;
           Value container = sim::SimRefLoadOp::create(
               updateBuilder, location, ref.getElementType(), dependency);
@@ -8834,8 +9107,12 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         // A method can bind a ref static formal to different variables on
         // different calls. Resolve the actual when arming the wait (13.5.2).
         OpBuilder::InsertionGuard guard(builder);
-        builder.setInsertionPointToEnd(wait);
-        emitReportedReadsWait(localDependencies, update);
+        builder.setInsertionPointToEnd(updateBuilder.getInsertionBlock());
+        SmallVector<Value> observers, initials;
+        if (failed(emitMixedReadsWait(localDependencies, convertedDependencies,
+                                      update, location, observers, initials,
+                                      reportsManagedReads)))
+          return failure();
       } else {
         // A managed wait takes the reads of the evaluation that just finished,
         // first in the caller and then in this process (10.6).
@@ -8845,12 +9122,14 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
         SmallVector<int32_t> dependencyEdges(
             localDependencies.size(),
             static_cast<int32_t>(sim::EdgeKind::Change));
+        dependencyEdges.append(convertedDependencies.size(), sim::changeToBits);
+        llvm::append_range(localDependencies, convertedDependencies);
         Operation *suspend = nullptr;
         if (localDependencies.empty())
           suspend = sim::SimSuspendForeverOp::create(
               updateBuilder, location, ValueRange{},
               schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
-        else if (localDependencies.size() == 1)
+        else if (localDependencies.size() == 1 && convertedDependencies.empty())
           suspend = sim::SimSuspendChangeOp::create(
               updateBuilder, location, localDependencies.front(), ValueRange{},
               schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
@@ -8859,6 +9138,8 @@ LogicalResult UnitLowering::lowerStatementBody(Operation *op) {
               updateBuilder, location, localDependencies,
               updateBuilder.getDenseI32ArrayAttr(dependencyEdges),
               schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, update);
+        if (reportsManagedReads)
+          sim::mark<sim::metadata::ReportsManagedReads>(suspend);
         // The evaluator does not wait while it runs, so that a function whose
         // variable the expression depends on may write it (IEEE 1800-2023 4.3).
         if (callsSubroutine && !localDependencies.empty())
@@ -10051,22 +10332,6 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
   // that a called function writes in a part not known here.
   bool watchesOwnWrites =
       sim::has<sim::metadata::PassesWritableReference>(function);
-  // The parts of a declaration of `span` bits that `windows` name.
-  auto merged = [&](const ReferenceWindows &windows, uint64_t span) {
-    SmallVector<std::pair<uint64_t, uint64_t>> spans;
-    for (auto [offset, width] : windows)
-      if (offset < span)
-        spans.push_back(
-            {offset, width < span - offset ? offset + width : span});
-    llvm::sort(spans);
-    SmallVector<std::pair<uint64_t, uint64_t>> result;
-    for (auto part : spans)
-      if (!result.empty() && part.first <= result.back().second)
-        result.back().second = std::max(result.back().second, part.second);
-      else
-        result.push_back(part);
-    return result;
-  };
   SmallVector<Value> convertedReads;
   SmallVector<Value> originalSensitivity(sensitivity.getArrayRef());
   for (Value watched : originalSensitivity) {
@@ -10116,39 +10381,11 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
     auto covered = writes != implicitProcessWrites.end()
                        ? merged(writes->second, *span)
                        : SmallVector<std::pair<uint64_t, uint64_t>>{};
-    // A packed variable needs at most one view for each part it reads.
     bool nonblocking = observedNonblockingWrites.contains(watched) ||
                        (calleeWritesPart && calleePart->second);
-    unsigned limit = sim::getPackedWidth(stored) || holdsContainer(stored)
-                         ? UINT_MAX
-                     : nonblocking ? maxNonblockingSensitivityViews
-                                   : maxSensitivityViews;
-    SmallVector<sim::StorageView> views;
-    bool planned = true;
-    auto forUnwritten = [&](uint64_t begin, uint64_t end, auto plan) {
-      for (auto [writeBegin, writeEnd] : covered) {
-        if (writeEnd <= begin || writeBegin >= end)
-          continue;
-        if (writeBegin > begin)
-          plan(begin, writeBegin);
-        begin = std::max(begin, writeEnd);
-      }
-      if (begin < end)
-        plan(begin, end);
-    };
-    for (auto [begin, end] : readSpans)
-      forUnwritten(begin, end, [&](uint64_t low, uint64_t high) {
-        planned = planned &&
-                  sim::planStorageViews(stored, low, high - low, limit, views);
-      });
-    // Compare each range after conversion (6.11.2, 7.3.1). A raw read
-    // of another part of the same storage still needs both planes.
-    SmallVector<sim::StorageView> bitViews;
-    for (auto [begin, end] : merged(converted, *span))
-      forUnwritten(begin, end, [&](uint64_t low, uint64_t high) {
-        planned = planned && sim::planStorageViews(stored, low, high - low,
-                                                   UINT_MAX, bitViews);
-      });
+    SmallVector<sim::StorageView> views, bitViews;
+    bool planned = planReadViews(stored, *span, readSpans, converted, covered,
+                                 nonblocking, views, bitViews);
     // A union without a member that names exactly the read bits is watched
     // whole, with what the process writes there.
     auto viewsOwnWrite = [&](const sim::StorageView &view) {
@@ -10422,7 +10659,7 @@ LogicalResult UnitLowering::lowerRoots(ArrayRef<Operation *> roots) {
       return failure();
     return emitMixedReadsWait(sensitivity.getArrayRef(), convertedReads,
                               loopHeader, function.getLoc(), observers,
-                              initials);
+                              initials, reports || !eventHolders.empty());
   }
   if (sensitivity.empty() && convertedReads.empty()) {
     if (entryKind == sim::EntryKind::Continuous ||

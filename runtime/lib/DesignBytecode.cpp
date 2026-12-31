@@ -8382,6 +8382,8 @@ static talos_rt_status controlDisable(talos_rt_context *context,
           talos_rt_release_control_unlocked(context,
                                             context->activeControls[index]);
         context->activeControls.resize(trim);
+        if (context->readFrame)
+          context->readFrame->unwind(trim);
       }
       for (ScheduledProcess &process : context->scheduledProcesses) {
         uint64_t token = (UINT64_C(1) << 63) | process.token;
@@ -9535,6 +9537,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
                                             0};
     talos_rt_fragment_action_v1 action{};
     std::unique_ptr<PendingDesignActivation> pendingActivation;
+    ManagedReadFrame reads(context, nullptr,
+                           context->nativeScheduleForcedDesignTask == task.id);
     SAIFExecutionScope activity(context, task.id, &action);
     // A killed waiter ends below without running.
     talos_rt_status status =
@@ -9704,13 +9708,13 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         uint32_t behaviorFlags =
             wait->flags & ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
                             TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
-                            TALOS_RT_WAIT_REAL_BITS |
+                            TALOS_RT_WAIT_TAKE_READS | TALOS_RT_WAIT_REAL_BITS |
                             TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
                             TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
-        bool suppressSelf =
-            (wait->flags & (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
-                            TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
-                            TALOS_RT_WAIT_REAL_BITS)) != 0;
+        bool signalFlags = (wait->flags & (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
+                                           TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
+                                           TALOS_RT_WAIT_TAKE_READS |
+                                           TALOS_RT_WAIT_REAL_BITS)) != 0;
         bool slotFinal =
             (wait->flags & TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL) != 0;
         bool mailboxWait = action.suspend_kind == TALOS_RT_SUSPEND_MAILBOX;
@@ -9721,15 +9725,16 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
             mailboxWait ? wait->flags <= TALOS_RT_WAIT_MAILBOX_PEEK
             : action.suspend_kind == TALOS_RT_SUSPEND_JOIN
                 ? wait->flags <= 1
-                : (wait->flags & ~(TALOS_RT_WAIT_EDGE_IFF |
-                                   TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
-                                   TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
-                                   TALOS_RT_WAIT_REAL_BITS |
-                                   TALOS_RT_WAIT_CLOCK_OCCURRENCE |
-                                   TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
-                                   TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS |
-                                   TALOS_RT_WAIT_CONDITION)) == 0 &&
-                      (!suppressSelf ||
+                : (wait->flags &
+                   ~(TALOS_RT_WAIT_EDGE_IFF |
+                     TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
+                     TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
+                     TALOS_RT_WAIT_TAKE_READS | TALOS_RT_WAIT_REAL_BITS |
+                     TALOS_RT_WAIT_CLOCK_OCCURRENCE |
+                     TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
+                     TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS |
+                     TALOS_RT_WAIT_CONDITION)) == 0 &&
+                      (!signalFlags ||
                        (signalWait &&
                         (behaviorFlags == 0 ||
                          behaviorFlags == TALOS_RT_WAIT_CONDITION ||
@@ -9776,7 +9781,8 @@ runOneDesignTaskImpl(talos_rt_context *context, uint32_t maximumRegion,
         // width and edge checks again. Conditional and occurrence records
         // have additional payloads that must still be inspected.
         // Events that a loop has reported belong to this new wait alone.
-        bool sameDirect = signalWait && !context->armingManaged &&
+        bool sameDirect = signalWait &&
+                          !(wait->flags & TALOS_RT_WAIT_TAKE_READS) &&
                           behaviorFlags != TALOS_RT_WAIT_CLOCK_OCCURRENCE &&
                           hasSameDirectSignalWait(task, wait);
         bool checked = sameDirect && behaviorFlags == TALOS_RT_WAIT_FLAGS_NONE;

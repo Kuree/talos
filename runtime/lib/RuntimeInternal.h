@@ -5043,44 +5043,8 @@ struct talos_rt_context {
   std::unordered_map<InertialDriverSite, ContinuousAssignmentState,
                      InertialDriverSiteHash>
       continuousAssignments;
-  // The tokens of the managed values the observer being evaluated for a
-  // computed wait reads (talos_rt_v1_observer_managed_read); null outside
-  // such an evaluation.
-  std::vector<uint64_t> *observerManagedReads = nullptr;
-  // A function can execute assign or force while another expression is
-  // collecting reads (4.9.2). Keep each suspended collection with the
-  // observer, if any, that was evaluating at its start.
-  struct SavedManagedReads {
-    std::vector<uint64_t> reads;
-    std::vector<uint64_t> *observer;
-    bool arming;
-  };
-  std::vector<SavedManagedReads> savedManagedReads;
-  std::vector<uint64_t> armingManagedReads;
-  bool armingManaged = false;
-
-  void beginManagedReads() {
-    if (armingManaged || observerManagedReads) {
-      auto &saved = savedManagedReads.emplace_back();
-      saved.reads.swap(armingManagedReads);
-      saved.observer = observerManagedReads;
-      saved.arming = armingManaged;
-      observerManagedReads = nullptr;
-    }
-    armingManaged = true;
-  }
-
-  void endManagedReads() {
-    armingManagedReads.clear();
-    armingManaged = false;
-    if (!savedManagedReads.empty()) {
-      auto &saved = savedManagedReads.back();
-      armingManagedReads.swap(saved.reads);
-      observerManagedReads = saved.observer;
-      armingManaged = saved.arming;
-      savedManagedReads.pop_back();
-    }
-  }
+  // Borrowed for the duration of a process activation or observer call.
+  struct ManagedReadFrame *readFrame = nullptr;
 
   // IEEE 1800-2023 21.3.2: the active $fmonitor processes, by logical
   // process. Each reports on its own to the channels its descriptor named at
@@ -5147,6 +5111,68 @@ struct talos_rt_context {
   // Cold, pay-for-play state for procedural specify paths (IEEE 1800-2023
   // 30.4.3, 30.5.3). Null whenever a design has no procedural specify paths.
   std::unique_ptr<ProceduralSpecifyPathState> proceduralSpecifyPaths;
+};
+
+// A process collects reads only while it evaluates an expression (4.9.2,
+// 9.4.2). Returning from the activation drops every unfinished collection,
+// including on kill, disable, $finish or a failed read. An observer invoked
+// during evaluation has its own frame, even when it runs for the same process.
+struct ManagedReadFrame {
+  using Reads = std::vector<uint64_t>;
+
+  explicit ManagedReadFrame(talos_rt_context *context,
+                            Reads *observer = nullptr, bool priming = false)
+      : context(context), previous(context->readFrame), observer(observer),
+        priming(priming) {
+    context->readFrame = this;
+  }
+  ManagedReadFrame(const ManagedReadFrame &) = delete;
+  ManagedReadFrame &operator=(const ManagedReadFrame &) = delete;
+  ~ManagedReadFrame() { context->readFrame = previous; }
+
+  void begin() { pending.push_back({context->activeControls.size(), {}}); }
+
+  // A disable can skip the wait and continue in this same activation.
+  // A block entered inside the function leaves the caller's reads alone.
+  void unwind(size_t depth) {
+    while (!pending.empty() && pending.back().depth > depth)
+      pending.pop_back();
+  }
+
+  void report(uint64_t token) {
+    if (!pending.empty())
+      pending.back().reads.push_back(token);
+    else if (observer)
+      observer->push_back(token);
+  }
+
+  Reads pop() {
+    if (pending.empty())
+      return {};
+    Reads result = std::move(pending.back().reads);
+    pending.pop_back();
+    return result;
+  }
+
+  // The first wait of an assign or force runs synchronously inside the
+  // statement that evaluated its source (10.6). Only that wait can take
+  // the caller's collection. Later evaluations begin in this process.
+  Reads take() {
+    if (priming && pending.empty() && previous)
+      return previous->pop();
+    return pop();
+  }
+
+private:
+  talos_rt_context *context;
+  ManagedReadFrame *previous;
+  Reads *observer;
+  bool priming;
+  struct Collection {
+    size_t depth;
+    Reads reads;
+  };
+  std::vector<Collection> pending;
 };
 
 /// Whether the runtime holds the activation running now: a process

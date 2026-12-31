@@ -889,6 +889,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
     return toPackedScalar(value, valueLocation);
   };
   // Where the process starts evaluating the event expressions.
+  bool reports = false;
   Block *readsBlock = nullptr;
   Operation *readsAfter = nullptr;
   auto evaluateInitial =
@@ -923,6 +924,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       FailureOr<Value> watch = rematerializeManagedWatch(dependency);
       if (failed(watch) && readsBlock) {
         reportManagedWatchWhereMade(dependency, readsBlock, readsAfter);
+        reports = true;
         reportedWhereMade = true;
         continue;
       }
@@ -971,7 +973,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         roots.push_back(children.front());
     readsBlock = current;
     readsAfter = current->empty() ? nullptr : &current->back();
-    beginCalleeReads(roots, location);
+    reports = beginCalleeReads(roots, location);
     for (semantic::SVSignalEventControlOp event : events) {
       SmallVector<Operation *> children = getChildren(event);
       size_t expected = event.getHasIff() ? 2 : 1;
@@ -1074,6 +1076,8 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         builder, location, values, static_cast<uint32_t>(conditions.size()),
         edges, conditionIndices, schedule::ContinuationSiteAttr{},
         sim::EventRegionAttr{}, continuation);
+    if (reports)
+      sim::mark<sim::metadata::ReportsManagedReads>(suspend);
     // IEEE 1800-2023 9.4.2, 9.7: what the expression of a later member calls
     // may suspend the process, as process::resume() does. No process frame
     // holds an evaluator, so make those before such a call where the process
@@ -1536,7 +1540,7 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
       SmallVector<Value> dynamicDependencies;
       readsBlock = current;
       readsAfter = current->empty() ? nullptr : &current->back();
-      beginCalleeReads(clockingChildren[0], location);
+      reports = beginCalleeReads(clockingChildren[0], location);
       FailureOr<Value> initial =
           evaluateInitial(clockingChildren[0], dynamicDependencies);
       reserveCalleeReads(clockingChildren[0], dynamicDependencies);
@@ -1550,10 +1554,12 @@ LogicalResult UnitLowering::emitEventSuspend(Operation *control,
         return failure();
       SmallVector<Value> observerValues{*primary, *initial, *condition};
       llvm::append_range(observerValues, continuationOperands);
-      sim::SimSuspendObserveOp::create(
+      auto suspend = sim::SimSuspendObserveOp::create(
           builder, location, observerValues, 1,
           ArrayRef<int32_t>{static_cast<int32_t>(edge)}, ArrayRef<int32_t>{0},
           schedule::ContinuationSiteAttr{}, clockingResume(), continuation);
+      if (reports)
+        sim::mark<sim::metadata::ReportsManagedReads>(suspend);
       recordClockingOccurrence(*handle, edge);
       return success();
     }
@@ -2574,11 +2580,10 @@ FailureOr<Value> UnitLowering::readElementAt(Value container, int64_t index,
   return loadAssocEntry(container, *key, element, location);
 }
 
-LogicalResult
-UnitLowering::emitMixedReadsWait(ArrayRef<Value> raw, ArrayRef<Value> converted,
-                                 Block *continuation, Location location,
-                                 SmallVectorImpl<Value> &observers,
-                                 SmallVectorImpl<Value> &initials) {
+LogicalResult UnitLowering::emitMixedReadsWait(
+    ArrayRef<Value> raw, ArrayRef<Value> converted, Block *continuation,
+    Location location, SmallVectorImpl<Value> &observers,
+    SmallVectorImpl<Value> &initials, bool reports) {
   auto observe = [&](Value read, bool toBits) {
     auto observed = observeArgument(read, location, nullptr, toBits);
     if (failed(observed))
@@ -2629,7 +2634,8 @@ UnitLowering::emitMixedReadsWait(ArrayRef<Value> raw, ArrayRef<Value> converted,
       dependencies.push_back(read);
     }
   }
-  emitReportedReadsWait(dependencies, continuation, observers, initials);
+  emitReportedReadsWait(dependencies, continuation, reports, observers,
+                        initials);
   return success();
 }
 
@@ -2934,7 +2940,8 @@ LogicalResult UnitLowering::lowerTiming(Operation *control,
           return watch && watch.getKind() == sim::ManagedWatchKind::Event;
         })) {
       if (failed(emitMixedReadsWait(waited, converted, continuation, location,
-                                    observers, initials)))
+                                    observers, initials,
+                                    !eventHolders.empty())))
         return failure();
       setCurrent(statementEnd);
       return success();
@@ -3137,7 +3144,11 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   llvm::SetVector<Value> dependencies;
   llvm::SetVector<Value> *saved = observedDependencies;
   observedDependencies = &dependencies;
-  beginCalleeReads(children[0], location);
+  // Only this copy of the condition precedes the wait. Its separate
+  // observer must still refresh its managed reads on every test (9.4.3).
+  if (!sim::has<sim::metadata::ReportsCalleeReads>(op))
+    sim::remove<sim::metadata::ReportsManagedReads>(children[0]);
+  bool reportsCallee = beginCalleeReads(children[0], location);
   FailureOr<Value> conditionValue = lowerExpression(children[0]);
   observedDependencies = saved;
   if (failed(conditionValue))
@@ -3198,8 +3209,7 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
   });
   // What a subroutine the condition calls reads is known when it runs, and the
   // observer of a condition that writes a variable depends on it as well.
-  if (dependencies.empty() && !writes &&
-      !callsReportingSubroutine(children[0])) {
+  if (dependencies.empty() && !writes && !reportsCallee) {
     std::optional<bool> truth = foldConstantTruth(*condition);
     // Sampled values are no dependencies here, whether the condition reads them
     // or a subroutine that it calls: materializeSampledWakeups adds them to the
@@ -3296,7 +3306,8 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
     // A true condition continues without arming a wait (9.4.3). Only
     // this path still owns the reports when it reaches the body.
     Block *ready = bodyBlock;
-    if (reportedWhereMade || callsReportingSubroutine(children[0])) {
+    bool reports = reportedWhereMade || reportsCallee;
+    if (reports) {
       ready = addBlock();
       OpBuilder done = OpBuilder::atBlockEnd(ready);
       sim::SimObserverReadsDiscardOp::create(done, location,
@@ -3325,6 +3336,8 @@ LogicalResult UnitLowering::lowerWait(semantic::SVWaitStatementOp op) {
         builder, location, values, 0, ArrayRef<int32_t>{0},
         ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
         sim::EventRegionAttr{}, bodyBlock);
+    if (reports)
+      sim::mark<sim::metadata::ReportsManagedReads>(suspend);
     ::talos::schedule::set<::talos::schedule::Field::ConditionWait>(
         suspend, builder.getUnitAttr());
     setCurrent(bodyBlock);

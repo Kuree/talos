@@ -144,12 +144,12 @@ bool evaluateNativeBoundObserver(
   uint32_t producerControlBaseDepth = context->observerControlBaseDepth;
   context->observerControlBase = context->activeControls.size();
   context->observerControlBaseDepth = context->observerDepth;
-  std::vector<uint64_t> *producerManagedReads = context->observerManagedReads;
-  context->observerManagedReads = managedReads;
+
   if (context->nativeStateSpecializationFast)
     *context->nativeStateSpecializationFast = 0;
   ObserverPublications publications(context);
   {
+    ManagedReadFrame reads(context, managedReads);
     ContextCallbackUnlock unlock(context);
     TALOS_RT_TRY {
       if ((waiter->tier == TALOS_RT_TIER_BYTECODE ||
@@ -180,7 +180,6 @@ bool evaluateNativeBoundObserver(
   --context->observerDepth;
   context->observerControlBase = producerControlBase;
   context->observerControlBaseDepth = producerControlBaseDepth;
-  context->observerManagedReads = producerManagedReads;
   if (context->nativeStateSpecializationFast)
     refreshNativeStaticSpecializationFastUnlocked(context);
   waiterControls = std::move(context->activeControls);
@@ -662,11 +661,9 @@ bool talos::runtime::armComputedWaitReads(
     talos_rt_context *context, talos_rt_computed_wait_record_v1 &wait,
     ComputedWaitExtraReads &extras, ScheduledProcess *indexed) {
   extras.clear();
-  if (!context->armingManaged)
+  if (!(wait.flags & TALOS_RT_WAIT_TAKE_READS) || !context->readFrame)
     return true;
-  std::vector<uint64_t> armed;
-  armed.swap(context->armingManagedReads);
-  context->endManagedReads();
+  auto armed = context->readFrame->take();
   if (armed.empty())
     return true;
   auto *observers = computedWaitSpan<talos_rt_computed_observer_v1>(
@@ -1001,19 +998,16 @@ extern "C" void talos_rt_v1_observer_managed_read(talos_rt_context *context,
   if (!context)
     return;
   ContextMutexLock lock(context);
+  auto *frame = context->readFrame;
+  if (!frame)
+    return;
   TALOS_RT_TRY {
-    if (token == TALOS_RT_OBSERVER_READS_BEGIN) {
-      context->beginManagedReads();
-      return;
-    }
-    if (token == TALOS_RT_OBSERVER_READS_DISCARD) {
-      context->endManagedReads();
-      return;
-    }
-    if (context->observerManagedReads)
-      context->observerManagedReads->push_back(token);
-    else if (context->armingManaged)
-      context->armingManagedReads.push_back(token);
+    if (token == TALOS_RT_OBSERVER_READS_BEGIN)
+      frame->begin();
+    else if (token == TALOS_RT_OBSERVER_READS_DISCARD)
+      frame->pop();
+    else
+      frame->report(token);
   }
   TALOS_RT_CATCH(const std::bad_alloc &) {
     context->schedulerStatus = TALOS_RT_OUT_OF_MEMORY;

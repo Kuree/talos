@@ -1652,9 +1652,11 @@ UnitLowering::outlinePostponedDisplay(semantic::SVCallExpressionOp call,
       SmallVector<int32_t> edges(wait.observers.size(),
                                  static_cast<int32_t>(sim::EdgeKind::Change));
       SmallVector<int32_t> conditions(edges.size(), -1);
-      sim::SimSuspendObserveOp::create(
+      auto suspend = sim::SimSuspendObserveOp::create(
           waitBuilder, returnOp.getLoc(), operands, uint32_t{0}, edges,
           conditions, schedule::ContinuationSiteAttr{}, postponed, dispatch);
+      if (wait.reports)
+        sim::mark<sim::metadata::ReportsManagedReads>(suspend);
     } else {
       sim::SimSuspendForeverOp::create(
           waitBuilder, returnOp.getLoc(), ValueRange{},

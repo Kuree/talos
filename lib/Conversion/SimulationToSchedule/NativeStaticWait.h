@@ -12,6 +12,7 @@
 
 #include "talos/Dialect/Schedule/ScheduleFields.h"
 #include "talos/Dialect/Schedule/ScheduleMetadata.h"
+#include "talos/Dialect/Simulation/SimulationDialect.h"
 #include "talos/Runtime/Runtime.h"
 
 #include "mlir/IR/Operation.h"
@@ -32,6 +33,8 @@ inline uint32_t computedWaitFlags(mlir::Operation *operation) {
   uint32_t flags = TALOS_RT_COMPUTED_WAIT_INTERLEAVED;
   if (schedule::has<schedule::metadata::ownUpdatesIgnoredWait>(operation))
     flags |= TALOS_RT_COMPUTED_WAIT_SUPPRESS_OWN_UPDATES;
+  if (sim::has<sim::metadata::ReportsManagedReads>(operation))
+    flags |= TALOS_RT_WAIT_TAKE_READS;
   return flags;
 }
 

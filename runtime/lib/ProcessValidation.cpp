@@ -447,22 +447,22 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
   bool slotFinal =
       (wait->flags & TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL) != 0;
   uint32_t behaviorFlags =
-      wait->flags & ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
-                      TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
-                      TALOS_RT_WAIT_REAL_BITS |
-                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
-                      TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
-  uint32_t suppressSelf =
-      wait->flags & (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
-                     TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
-                     TALOS_RT_WAIT_REAL_BITS);
+      wait->flags &
+      ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
+        TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES | TALOS_RT_WAIT_TAKE_READS |
+        TALOS_RT_WAIT_REAL_BITS | TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
+        TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
+  uint32_t signalFlags =
+      wait->flags &
+      (TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF | TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES |
+       TALOS_RT_WAIT_TAKE_READS | TALOS_RT_WAIT_REAL_BITS);
   switch (wait->kind) {
   case TALOS_RT_SUSPEND_DELAY:
     valid = wait->flags == 0 && wait->count == 0 && wait->auxiliary == 0;
     break;
   case TALOS_RT_SUSPEND_CHANGE:
     valid = (behaviorFlags == 0 || behaviorFlags == TALOS_RT_WAIT_CONDITION) &&
-            (wait->flags & ~(behaviorFlags | suppressSelf)) == 0 &&
+            (wait->flags & ~(behaviorFlags | signalFlags)) == 0 &&
             wait->count == 1 && wait->payload == 0 && wait->auxiliary == 0 &&
             entriesMatch(true, TALOS_RT_WAIT_EDGE_CHANGE, true);
     break;
@@ -514,7 +514,7 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
               validSignalHandle(entries[0].stable_id) &&
               validSignalHandle(entries[1].stable_id);
     else
-      valid = (wait->flags & ~(TALOS_RT_WAIT_CONDITION | suppressSelf)) == 0 &&
+      valid = (wait->flags & ~(TALOS_RT_WAIT_CONDITION | signalFlags)) == 0 &&
               wait->count != 0 && wait->payload == 0 && wait->auxiliary == 0 &&
               entriesMatch(true, TALOS_RT_WAIT_EDGE_NONE, true);
     break;
@@ -561,7 +561,7 @@ talos_rt_status validateWait(talos_rt_process_instance_v1 &instance,
   if (wait->kind == TALOS_RT_SUSPEND_EDGE && wait->count > 1 &&
       behaviorFlags == 0)
     valid = wait->payload == 0 && wait->auxiliary == 0 &&
-            (wait->flags & ~suppressSelf) == 0 &&
+            (wait->flags & ~signalFlags) == 0 &&
             entriesMatch(true, TALOS_RT_WAIT_EDGE_NONE, true);
   valid &= !slotFinal || behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE;
   return valid ? TALOS_RT_OK : TALOS_RT_INVALID_FRAME;
@@ -733,7 +733,8 @@ bool talos_rt_validate_computed_wait_record(
   if (!execution || !wait || available < sizeof(*wait) ||
       wait->version != TALOS_RT_VERSION ||
       wait->kind != TALOS_RT_SUSPEND_OBSERVER ||
-      (wait->flags & ~TALOS_RT_COMPUTED_WAIT_SUPPRESS_OWN_UPDATES) !=
+      (wait->flags & ~(TALOS_RT_COMPUTED_WAIT_SUPPRESS_OWN_UPDATES |
+                       TALOS_RT_WAIT_TAKE_READS)) !=
           TALOS_RT_COMPUTED_WAIT_INTERLEAVED ||
       wait->clause_count == 0 || wait->observer_count < wait->clause_count ||
       wait->reserved != 0 || wait->total_size > available)

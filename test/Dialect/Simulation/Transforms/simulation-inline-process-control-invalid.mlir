@@ -59,5 +59,4 @@ module {
   }
 }
 
-// Only suspend needs a persistent callable CPS frame.
-// CHECK-COUNT-1: 'simulation.process.control' op cannot remain in a zero-time function after mandatory process-control inlining
+// CHECK-COUNT-1: cannot suspend a process from this function

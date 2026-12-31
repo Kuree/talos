@@ -1,8 +1,8 @@
 // RUN: talos-opt %s -o /dev/null --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph),test-talos-native-aot-analysis)' 2>&1 | FileCheck %s
 
-// An assign in an initial block can keep affecting the clock loop long
-// after the block set up the assignment (4.9.2, 10.6.1).
-// CHECK: native-aot eligible=true fully=false selected=false periodic=true
+// The initial block sets up the assignment once. Its cost does not
+// recur on every edge (9.2.1, 10.6).
+// CHECK: native-aot eligible=true fully=false selected=true periodic=true
 !ctx = !simulation.context
 !bit = !simulation.ref<i1>
 module attributes {schedule.native_scheduler = 0 : i32} {

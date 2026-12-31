@@ -1907,7 +1907,7 @@ bool talos_rt_register_signal_wait_unlocked(
       wait->flags &
       ~(TALOS_RT_WAIT_SUPPRESS_ACTIVE_SELF |
         TALOS_RT_WAIT_SUPPRESS_OWN_UPDATES | TALOS_RT_WAIT_CONDITION |
-        TALOS_RT_WAIT_REAL_BITS |
+        TALOS_RT_WAIT_TAKE_READS | TALOS_RT_WAIT_REAL_BITS |
         TALOS_RT_WAIT_CLOCK_OCCURRENCE_SLOT_FINAL |
         TALOS_RT_WAIT_CLOCK_OCCURRENCE_OBSERVERS);
   if (behaviorFlags == TALOS_RT_WAIT_CLOCK_OCCURRENCE) {
@@ -2021,7 +2021,8 @@ bool talos_rt_register_signal_wait_unlocked(
     subscriptions.reserve(wait->count);
     // Consume one collection per wait, even when several entries or the
     // members of a watch group need subscriptions (4.9.2, 15.5.3).
-    bool takeReads = context->armingManaged;
+    bool takeReads =
+        (wait->flags & TALOS_RT_WAIT_TAKE_READS) && context->readFrame;
     for (uint32_t index = 0; index != events; ++index) {
       if (entries[index].reserved == TALOS_RT_WAIT_WIDTH_MANAGED) {
         auto append = [&](uint64_t token) {
@@ -2035,10 +2036,9 @@ bool talos_rt_register_signal_wait_unlocked(
         uint64_t token = entries[index].stable_id;
         bool ok = entries[index].edge == TALOS_RT_WAIT_EDGE_CHANGE;
         if (takeReads) {
-          for (uint64_t member : context->armingManagedReads)
+          for (uint64_t member : context->readFrame->take())
             if (member != token && ok)
               ok = append(member);
-          context->endManagedReads();
           takeReads = false;
         }
         if (!ok || !append(token)) {

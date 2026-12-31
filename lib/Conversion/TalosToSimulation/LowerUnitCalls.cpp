@@ -241,6 +241,12 @@ bool UnitLowering::callsReportingSubroutine(Operation *root) {
   // expression's own reads cover.
   if (!sim::has<sim::metadata::ReportsManagedReads>(root))
     return false;
+  // An event expression still needs its own copy of a function that
+  // reads sampled values (16.5.1), even if it reports no managed reads.
+  if (auto event =
+          dyn_cast<semantic::SVSignalEventControlOp>(root->getParentOp());
+      event && !sim::has<sim::metadata::ReportsCalleeReads>(event))
+    return false;
   return getObserverReads(root)
       .root->walk([](semantic::SVCallExpressionOp call) {
         return call.getIsSystemCall() ? WalkResult::advance()
@@ -249,12 +255,14 @@ bool UnitLowering::callsReportingSubroutine(Operation *root) {
       .wasInterrupted();
 }
 
-void UnitLowering::beginCalleeReads(ArrayRef<Operation *> roots,
+bool UnitLowering::beginCalleeReads(ArrayRef<Operation *> roots,
                                     Location location) {
-  if (function.getEntryKind() != sim::EntryKind::Observer &&
-      llvm::any_of(roots, callsReportingSubroutine))
-    sim::SimObserverReadsBeginOp::create(
-        builder, location, function.getBody().front().getArgument(0));
+  if (function.getEntryKind() == sim::EntryKind::Observer ||
+      !llvm::any_of(roots, callsReportingSubroutine))
+    return false;
+  sim::SimObserverReadsBeginOp::create(
+      builder, location, function.getBody().front().getArgument(0));
+  return true;
 }
 
 void UnitLowering::reserveCalleeReads(Operation *root,

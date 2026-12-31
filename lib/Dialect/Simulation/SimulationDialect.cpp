@@ -241,6 +241,15 @@ bool hasUnknownInlineMetadata(Operation *operation) {
       continue;
     if (metadata::isKnownOperation(name))
       continue;
+    // These describe the result of the outlined expression. They have
+    // no effect on the body when called directly for an update (10.6).
+    if (isa<SimFuncOp>(operation) &&
+        schedule::has<schedule::Field::OverrideEvaluator>(operation) &&
+        (name == metadata::ObserverResult::getNameStr() ||
+         name == schedule::getFieldName(schedule::Field::ObserverWidth) ||
+         name == schedule::getFieldName(schedule::Field::ObserverFourState) ||
+         name == schedule::getFieldName(schedule::Field::OverrideEvaluator)))
+      continue;
     return true;
   }
   return false;
@@ -379,10 +388,21 @@ InlineLegality getInlineLegality(SimCallOp call, SimFuncOp callee,
   // second operation-family allowlist.
   if (!caller || !callee || !design || callee.isExternal() ||
       callee->getParentOfType<SimDesignOp>() != design ||
-      callee.getEntryKind() != EntryKind::Function)
+      (callee.getEntryKind() != EntryKind::Function &&
+       !(callee.getEntryKind() == EntryKind::Observer &&
+         schedule::has<schedule::Field::OverrideEvaluator>(callee) &&
+         caller.getEntryKind() == EntryKind::Fork)))
     return InlineLegality::NotDefinedFunction;
   if (calleeLegality != InlineLegality::Legal)
     return calleeLegality;
+  // A sampled read uses the storage descriptor of the observer argument
+  // to locate the snapshot (16.5.1). The update process only has a formal
+  // reference. Keep that boundary, including after inlining a nested call.
+  if (callee.getEntryKind() == EntryKind::Observer &&
+      callee.getBody()
+          .walk([](SimSampledReadOp) { return WalkResult::interrupt(); })
+          .wasInterrupted())
+    return InlineLegality::UnknownBoundaryMetadata;
   // An observer entry, which the runtime evaluates for a wait expression, may
   // not hold process control (SimProcessControlOp::verify). The control stays
   // in the called function, whose callable lowering asks the runtime (IEEE

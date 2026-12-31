@@ -2488,23 +2488,47 @@ TEST(RuntimeInternals, NestedWaitTakesOnlyItsOwnManagedReads) {
         context, &record.wait, subscriptions, latch, 7, false));
   };
   std::vector<uint64_t> observer;
-  context->observerManagedReads = &observer;
-  report(10);
-  report(TALOS_RT_OBSERVER_READS_BEGIN);
-  report(1);
-  report(TALOS_RT_OBSERVER_READS_BEGIN);
-  report(2);
-  arm();
-  EXPECT_EQ(context->managedWatchWaiters.count(2), 1u);
-  EXPECT_EQ(context->managedWatchWaiters.count(1), 0u);
-  report(3);
-  arm();
-  EXPECT_EQ(context->managedWatchWaiters.count(2), 0u);
-  EXPECT_EQ(context->managedWatchWaiters.count(1), 1u);
-  EXPECT_EQ(context->managedWatchWaiters.count(3), 1u);
-  report(11);
-  EXPECT_EQ(observer, (std::vector<uint64_t>{10, 11}));
-  context->observerManagedReads = nullptr;
+  {
+    ManagedReadFrame caller(context, &observer);
+    report(10);
+    report(TALOS_RT_OBSERVER_READS_BEGIN);
+    report(1);
+    context->activeControls.push_back(17);
+    report(TALOS_RT_OBSERVER_READS_BEGIN);
+    report(7);
+    context->activeControls.clear();
+    caller.unwind(0);
+    report(TALOS_RT_OBSERVER_READS_BEGIN);
+    report(2);
+    // An ordinary managed wait cannot take the surrounding expression's reads.
+    arm();
+    EXPECT_EQ(context->managedWatchWaiters.count(2), 0u);
+    record.wait.flags = TALOS_RT_WAIT_TAKE_READS;
+    {
+      ManagedReadFrame interrupted(context);
+      report(TALOS_RT_OBSERVER_READS_BEGIN);
+      report(9);
+      report(TALOS_RT_OBSERVER_READS_BEGIN);
+      report(8);
+    }
+    {
+      ManagedReadFrame evaluator(context, nullptr, /*priming=*/true);
+      arm();
+    }
+    EXPECT_EQ(context->managedWatchWaiters.count(7), 0u);
+    EXPECT_EQ(context->managedWatchWaiters.count(8), 0u);
+    EXPECT_EQ(context->managedWatchWaiters.count(9), 0u);
+    EXPECT_EQ(context->managedWatchWaiters.count(2), 1u);
+    EXPECT_EQ(context->managedWatchWaiters.count(1), 0u);
+    report(3);
+    arm();
+    EXPECT_EQ(context->managedWatchWaiters.count(2), 0u);
+    EXPECT_EQ(context->managedWatchWaiters.count(1), 1u);
+    EXPECT_EQ(context->managedWatchWaiters.count(3), 1u);
+    report(11);
+    EXPECT_EQ(observer, (std::vector<uint64_t>{10, 11}));
+  }
+  EXPECT_EQ(context->readFrame, nullptr);
   talos_rt_unregister_signal_wait_unlocked(context, subscriptions, 7);
   talos_rt_v1_context_destroy(context);
 }

@@ -97,6 +97,35 @@ static bool readsEveryTime(
   });
 }
 
+static void freezeReadWindows(Builder &builder, Operation *call,
+                              ArrayRef<Operation *> readers,
+                              const PreparedCaptures &preparedCaptures) {
+  llvm::StringMap<SmallVector<int64_t>> windows;
+  llvm::StringSet<> readWhole;
+  for (Operation *reader : readers)
+    if (auto found = preparedCaptures.readWindows.find(reader);
+        found != preparedCaptures.readWindows.end())
+      for (const auto &read : found->second) {
+        // An empty list means that the function reads only the sample.
+        auto &parts = windows[read.getKey()];
+        for (auto [offset, width, toBits] : read.second) {
+          if (width == UINT64_MAX)
+            readWhole.insert(read.getKey());
+          int64_t bits = static_cast<int64_t>(width);
+          llvm::append_values(parts, static_cast<int64_t>(offset),
+                              toBits ? -bits : bits);
+        }
+      }
+  SmallVector<NamedAttribute> readWindows;
+  for (const auto &read : windows)
+    if (!readWhole.contains(read.getKey()))
+      readWindows.push_back(builder.getNamedAttr(
+          read.getKey(), builder.getDenseI64ArrayAttr(read.second)));
+  if (!readWindows.empty())
+    sim::set<sim::metadata::CalleeReadWindows>(
+        call, builder.getDictionaryAttr(readWindows));
+}
+
 void DesignPreparation::freezeFinalCaptures() {
   // The capture sets are final from here on.
   llvm::DenseMap<Attribute, Operation *> observed;
@@ -119,15 +148,101 @@ void DesignPreparation::freezeFinalCaptures() {
     for (const PreparedLocal &value : observerValueCaptures[unit.source])
       captures.push_back(builder.getStringAttr(value.path));
     if (schedule::has<schedule::Field::OverrideEvaluator>(unit.source)) {
+      freezeReadWindows(builder, unit.source->getParentOp(), unit.source,
+                        preparedCaptures);
+      // A function may replace the source it just read. Bind named
+      // containers and properties through the variable at suspension, after
+      // every call in the expression has finished (4.9.2, 10.6).
+      llvm::StringSet<> rebound;
+      bool replacesHandle = false;
+      for (auto &[path, descriptor] : unitCaptures[unit.source]) {
+        Type type = descriptor.type;
+        if (!type || !unitWrittenCaptures[unit.source].contains(path) ||
+            !unitReadCaptures[unit.source].contains(path))
+          continue;
+        if (isa<sim::ClassHandleType>(type))
+          replacesHandle = true;
+        else if (storageReportsChanges(sim::getContainerElement(type)))
+          rebound.insert(path);
+      }
+      if (!rebound.empty())
+        sim::set<sim::metadata::CalleeWrittenCaptures>(
+            unit.source->getParentOp(), sortedPaths(rebound));
+
+      llvm::SetVector<Attribute> fields;
+      bool namedFields = true;
+      if (replacesHandle ||
+          preparedCaptures.writesThroughHandle.contains(unit.source)) {
+        llvm::SetVector<Operation *> readers;
+        readers.insert(unit.source);
+        for (unsigned i = 0; i < readers.size(); ++i)
+          readers[i]->walk<WalkOrder::PreOrder>([&](Operation *op) {
+            if (isa<semantic::SVProceduralAssignStatementOp>(op))
+              return WalkResult::skip();
+            if (auto call = dyn_cast<semantic::SVCallExpressionOp>(op)) {
+              if (!call.getIsSystemCall()) {
+                auto *callee = resolveDirectCallee(call);
+                if (callee)
+                  readers.insert(callee);
+                if (!callee || call.getHasThisClass())
+                  namedFields = false;
+              }
+            }
+            auto member = dyn_cast<semantic::SVMemberAccessExpressionOp>(op);
+            if (!member)
+              return WalkResult::advance();
+            // Collect the complete property path once at the outermost
+            // member. A store by itself contributes no read.
+            auto *parent = member->getParentOp();
+            if (isa<semantic::SVMemberAccessExpressionOp>(parent))
+              return WalkResult::advance();
+            if (auto store =
+                    dyn_cast<semantic::SVAssignmentExpressionOp>(parent);
+                store && !store.getOperatorKind() &&
+                getChildren(store).front() == op)
+              return WalkResult::advance();
+            SmallVector<Attribute> path;
+            Operation *base = op;
+            while (auto part =
+                       dyn_cast<semantic::SVMemberAccessExpressionOp>(base)) {
+              auto field = classFieldSymbols.lookup(semanticSymbols.lookup(
+                  part.getReferencedSymbol().getLeafReference()));
+              if (!field)
+                break;
+              path.push_back(field);
+              base = getChildren(part).front();
+            }
+            auto name = getBindingReference(base);
+            if (path.empty() || !name ||
+                !unitReadCaptures[unit.source].contains(name->path)) {
+              namedFields = false;
+              return WalkResult::advance();
+            }
+            path.push_back(builder.getStringAttr(name->path));
+            std::reverse(path.begin(), path.end());
+            fields.insert(builder.getArrayAttr(path));
+            return WalkResult::advance();
+          });
+        if (!fields.empty())
+          sim::set<sim::metadata::CalleeReadCaptures>(
+              unit.source->getParentOp(),
+              builder.getArrayAttr(fields.getArrayRef()));
+      }
       auto needsReports = [&](const auto &capture) {
         Type type = capture.second.type;
         if (storageReportsChanges(type) ||
             !unitReadCaptures[unit.source].contains(capture.first))
           return false;
-        // A nested assignment must take its own reports at its first wait,
-        // even when the calling expression is still collecting reads.
-        if (!type || !storageReportsChanges(sim::getContainerElement(type)) ||
-            unit.source->getParentOfType<semantic::SVSubroutineSymbolOp>())
+        // In a reporting copy the loads for a nested assignment also
+        // report reads. They need a collection of their own (4.9.2).
+        if (unit.source->getParentOfType<semantic::SVSubroutineSymbolOp>())
+          return true;
+        if (rebound.contains(capture.first) ||
+            (namedFields && !fields.empty() &&
+             (isa_and_nonnull<sim::ClassHandleType>(type) ||
+              (type && storageReportsChanges(sim::getContainerElement(type))))))
+          return false;
+        if (!type || !storageReportsChanges(sim::getContainerElement(type)))
           return true;
         return !readsEveryTime(unit.source, capture.first,
                                [&](semantic::SVCallExpressionOp call) {
@@ -142,6 +257,57 @@ void DesignPreparation::freezeFinalCaptures() {
                        }) ||
           !observerValueCaptures[unit.source].empty())
         sim::mark<sim::metadata::ReportsManagedReads>(unit.source);
+    }
+    auto *parent = unit.source->getParentOp();
+    bool wait = isa<semantic::SVWaitStatementOp>(parent);
+    bool event = isa<semantic::SVSignalEventControlOp>(parent);
+    if ((wait || event) &&
+        sim::has<sim::metadata::ReportsManagedReads>(unit.source) &&
+        observerLocalCaptures[unit.source].empty() &&
+        observerValueCaptures[unit.source].empty() &&
+        !preparedCaptures.mayRunForeignCode.contains(unit.source)) {
+      // Calls with only fixed inputs need no collection. A wait condition
+      // can also name an unconditionally read container directly when it
+      // suspends. The observer still reports on subsequent evaluations.
+      bool needsReports =
+          llvm::any_of(unitCaptures[unit.source], [&](auto &capture) {
+            Type type = capture.second.type;
+            if (storageReportsChanges(type))
+              return false;
+            return !wait || !type ||
+                   !storageReportsChanges(sim::getContainerElement(type)) ||
+                   !readsEveryTime(unit.source, capture.first,
+                                   [&](semantic::SVCallExpressionOp call) {
+                                     return resolveDirectCallee(call);
+                                   });
+          });
+      // A function can also read properties of a temporary object, e.g.
+      // after calling its constructor. No captured variable names it.
+      if (!needsReports) {
+        llvm::SetVector<Operation *> readers;
+        readers.insert(unit.source);
+        for (unsigned i = 0; i < readers.size() && !needsReports; ++i)
+          needsReports =
+              readers[i]
+                  ->walk([&](Operation *op) {
+                    if (isa<semantic::SVNewClassExpressionOp,
+                            semantic::SVNewCovergroupExpressionOp>(op))
+                      return WalkResult::interrupt();
+                    auto call = dyn_cast<semantic::SVCallExpressionOp>(op);
+                    if (!call || call.getIsSystemCall())
+                      return WalkResult::advance();
+                    auto *callee = resolveDirectCallee(call);
+                    if (!callee || call.getHasThisClass())
+                      return WalkResult::interrupt();
+                    readers.insert(callee);
+                    return WalkResult::advance();
+                  })
+                  .wasInterrupted();
+      }
+      if (needsReports)
+        sim::mark<sim::metadata::ReportsCalleeReads>(parent);
+    } else if (wait || event) {
+      sim::mark<sim::metadata::ReportsCalleeReads>(parent);
     }
     sim::set<sim::metadata::ObserverCaptures>(unit.source,
                                               builder.getArrayAttr(captures));
@@ -553,30 +719,7 @@ void DesignPreparation::freezeCallContract(semantic::SVCallExpressionOp call) {
   if (!methodReads.empty())
     sim::set<sim::metadata::CalleeMethodReads>(
         call, builder.getArrayAttr(methodReads.getArrayRef()));
-  llvm::StringMap<SmallVector<int64_t>> windows;
-  llvm::StringSet<> readWhole;
-  for (Operation *reader : readers)
-    if (auto found = preparedCaptures.readWindows.find(reader);
-        found != preparedCaptures.readWindows.end())
-      for (const auto &read : found->second) {
-        // An empty list means that the function reads only the sample.
-        auto &parts = windows[read.getKey()];
-        for (auto [offset, width, toBits] : read.second) {
-          if (width == UINT64_MAX)
-            readWhole.insert(read.getKey());
-          int64_t bits = static_cast<int64_t>(width);
-          llvm::append_values(parts, static_cast<int64_t>(offset),
-                              toBits ? -bits : bits);
-        }
-      }
-  SmallVector<NamedAttribute> readWindows;
-  for (const auto &read : windows)
-    if (!readWhole.contains(read.getKey()))
-      readWindows.push_back(builder.getNamedAttr(
-          read.getKey(), builder.getDenseI64ArrayAttr(read.second)));
-  if (!readWindows.empty())
-    sim::set<sim::metadata::CalleeReadWindows>(
-        call, builder.getDictionaryAttr(readWindows));
+  freezeReadWindows(builder, call, readers, preparedCaptures);
   // Which of them the handle selects is known only when the call runs.
   setCalleeWriteContract(call, readers);
   // Most callees read no dynamic array; an absent list is empty.

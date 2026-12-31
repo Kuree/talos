@@ -155,10 +155,10 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   uint32_t producerControlBaseDepth = context->observerControlBaseDepth;
   context->observerControlBase = context->activeControls.size();
   context->observerControlBaseDepth = context->observerDepth;
-  std::vector<uint64_t> *producerManagedReads = context->observerManagedReads;
-  context->observerManagedReads = managedReads;
+
   ObserverPublications publications(context);
   {
+    ManagedReadFrame reads(context, managedReads);
     ContextCallbackUnlock unlock(context);
     status = talos_rt_execute_design_observer(
         *context->execution, context, descriptor->bytecode_function,
@@ -167,7 +167,6 @@ bool evaluateBoundObserver(talos_rt_context *context, uint64_t taskID,
   --context->observerDepth;
   context->observerControlBase = producerControlBase;
   context->observerControlBaseDepth = producerControlBaseDepth;
-  context->observerManagedReads = producerManagedReads;
   waiterControls = std::move(context->activeControls);
   if (ScheduledDesignTask *updated = findDesignTask(context, taskID);
       updated && !updated->terminated && updated->suspendKind == waitKind &&

@@ -25,7 +25,7 @@
 
 // CHECK-LABEL: simulation.func private @unit_3(
 // CHECK-SAME: %arg1: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}
-// CHECK: simulation.suspend.observe {{%.+}}, {{%.+}}, %arg1, %arg3 conditions 0 {{.*}} {schedule.condition_wait}
+// CHECK: simulation.suspend.observe {{%.+}}, {{%.+}}, %arg1, %arg3 conditions 0 {{.*}} {schedule.condition_wait, simulation.reports_managed_reads}
 // CHECK-LABEL: simulation.func private @unit_4(
 // CHECK-SAME: %arg1: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}
 // CHECK: simulation.suspend.observe {{%.+}}, {{%.+}}, %arg1, %arg3 conditions 0 {{.*}} {schedule.condition_wait}

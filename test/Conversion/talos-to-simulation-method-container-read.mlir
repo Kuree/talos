@@ -27,6 +27,8 @@
 // CHECK: %[[Q:[0-9]+]] = simulation.ref.load %arg1 : !simulation.ref<!simulation.queue<i32, 0>>
 // CHECK-NEXT: %[[W:[0-9]+]] = simulation.managed.watch container_size %[[Q]]
 // CHECK-NEXT: simulation.observer.bind @observer_{{[0-9_]+}} values(%arg1, %arg2, %arg1, %arg2, %[[W]] :
+// CHECK: simulation.suspend.observe
+// CHECK-SAME: simulation.reports_managed_reads
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !long = !talos.integral<64, true, false, 63 : 0, longint>

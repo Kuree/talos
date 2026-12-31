@@ -409,7 +409,11 @@ void TalosSimInlinePass::runOnOperation() {
         calleeAttr = call.getCalleeAttr();
       if (calleeAttr) {
         auto callee = functions.find(calleeAttr.getValue());
-        if (callee != functions.end())
+        // The update of a procedural assignment runs in a detached
+        // process (4.9.2). A named disable in its observer cannot unwind
+        // the statement that started it (9.6.2). Resolve the exit there.
+        if (callee != functions.end() &&
+            !schedule::has<schedule::Field::OverrideEvaluator>(callee->second))
           directCallers[callee->second.getOperation()].push_back(
               function.getOperation());
       }
@@ -426,7 +430,8 @@ void TalosSimInlinePass::runOnOperation() {
   }
   llvm::StringSet<> controlFunctionNames;
   for (auto &entry : functions)
-    if (controlFunctions.contains(entry.getValue()))
+    if (controlFunctions.contains(entry.getValue()) &&
+        !schedule::has<schedule::Field::OverrideEvaluator>(entry.getValue()))
       controlFunctionNames.insert(entry.getKey());
   if (optLevel == 0 && controlFunctions.empty())
     return;
@@ -947,9 +952,7 @@ void TalosSimInlinePass::runOnOperation() {
     if (control.getKind() != sim::ProcessControlKind::Suspend)
       return;
     residualControl = true;
-    control.emitOpError("cannot remain in a zero-time function after mandatory "
-                        "process-control inlining; callable boundary requires "
-                        "process-control CPS lowering");
+    emitError(control.getLoc(), "cannot suspend a process from this function");
   });
   if (failed(result) || residualControl)
     signalPassFailure();

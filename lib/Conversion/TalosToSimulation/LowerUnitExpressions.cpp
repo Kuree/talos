@@ -2962,12 +2962,13 @@ FailureOr<uint64_t> UnitLowering::getSampledDynamicSampler(
     Value localObserver = sim::SimObserverBindOp::create(
         waitBuilder, location, observerType, evaluator, observed,
         captureCount);
-    sim::SimSuspendObserveOp::create(
-        waitBuilder, location, ValueRange{localObserver, current},
-        0, ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Change)},
+    auto suspend = sim::SimSuspendObserveOp::create(
+        waitBuilder, location, ValueRange{localObserver, current}, 0,
+        ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Change)},
         ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
         sim::EventRegionAttr::get(context, sim::EventRegion::Postponed),
         changed);
+    sim::mark<sim::metadata::ReportsManagedReads>(suspend);
     OpBuilder changedBuilder = OpBuilder::atBlockEnd(changed);
     if (failed(update(changedBuilder, /*initialize=*/false)))
       return failure();
@@ -3355,12 +3356,13 @@ FailureOr<Value> UnitLowering::lowerClockingInputSample(
         Value localSourceObserver = sim::SimObserverBindOp::create(
             waitBuilder, location, sourcePlan->type, sourcePlan->evaluator,
             observerOperands, sourcePlan->captureCount);
-        sim::SimSuspendObserveOp::create(
+        auto suspend = sim::SimSuspendObserveOp::create(
             waitBuilder, location,
             ValueRange{localSourceObserver, encounterValue}, 0,
             ArrayRef<int32_t>{static_cast<int32_t>(sim::EdgeKind::Change)},
             ArrayRef<int32_t>{-1}, schedule::ContinuationSiteAttr{},
             sim::EventRegionAttr{}, changed);
+        sim::mark<sim::metadata::ReportsManagedReads>(suspend);
       } else {
         sim::SimSuspendChangeOp::create(
             waitBuilder, location, monitorEntry.getArgument(1), ValueRange{},

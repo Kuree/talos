@@ -5960,7 +5960,8 @@ adoptScheduledSuspendUnlocked(talos_rt_context *context,
           ? talos_rt_same_clock_occurrence_wait_unlocked(context, wait,
                                                          scheduled.token, false)
           // Events that a loop has reported belong to this new wait alone.
-          : !context->armingManaged && hasSameDirectSignalWait(scheduled, wait);
+          : wait && !(wait->flags & TALOS_RT_WAIT_TAKE_READS) &&
+                hasSameDirectSignalWait(scheduled, wait);
   // Also when the plan has been given up since the change.
   if (directSignalSuspend)
     scheduled.signalTriggered =
@@ -10843,6 +10844,7 @@ static talos_rt_status executeSelectedDescriptor(
     tier = (selected->descriptor->available_tiers & TALOS_RT_TIER_MASK_NATIVE)
                ? TALOS_RT_TIER_NATIVE
                : TALOS_RT_TIER_BYTECODE;
+  ManagedReadFrame reads(context);
   // A waiter its own event expression killed (9.7) ends without running.
   talos_rt_status status =
       killedWaiting
@@ -11283,6 +11285,7 @@ runScheduledProcessNow(talos_rt_context *context,
       }
 
       talos_rt_fragment_action_v1 action{};
+      ManagedReadFrame reads(context, nullptr, /*priming=*/!restart);
       talos_rt_status status = executeScheduledProcessInstance(
           instance, context, tier, &action, executionFlags, UINT32_MAX);
       {

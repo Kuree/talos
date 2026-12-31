@@ -25,6 +25,8 @@ static uint32_t directSignalWaitFlags(Operation *operation) {
     flags |= TALOS_RT_WAIT_CONDITION;
   if (::talos::schedule::has<schedule::metadata::realBitsWait>(operation))
     flags |= TALOS_RT_WAIT_REAL_BITS;
+  if (sim::has<sim::metadata::ReportsManagedReads>(operation))
+    flags |= TALOS_RT_WAIT_TAKE_READS;
   return flags;
 }
 

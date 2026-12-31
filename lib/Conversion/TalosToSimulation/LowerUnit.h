@@ -124,6 +124,7 @@ private:
 
   /// What the process of a monitor waits on.
   struct MonitorWait {
+    bool reports = false;
     ::mlir::SmallVector<::mlir::Value, 2> observers;
     /// The last of its variables with the values in the last line.
     ::mlir::Operation *lastVariable = nullptr;
@@ -1613,7 +1614,7 @@ private:
   /// Before the waiting process evaluates `roots`, the expressions of the
   /// computed wait it makes next, starts the reports of the subroutines they
   /// call, which that wait watches.
-  void beginCalleeReads(::mlir::ArrayRef<::mlir::Operation *> roots,
+  bool beginCalleeReads(::mlir::ArrayRef<::mlir::Operation *> roots,
                         ::mlir::Location location);
   /// Adds to the managed `dependencies` of the computed wait expression
   /// `root` one that the values the subroutines it calls read can take, when
@@ -1694,7 +1695,7 @@ private:
   /// Wait for a change of any of `dependencies` or of what the process has
   /// reported to read (reportManagedWatchWhereMade).
   void emitReportedReadsWait(::mlir::ValueRange dependencies,
-                             ::mlir::Block *continuation,
+                             ::mlir::Block *continuation, bool reports,
                              ::llvm::ArrayRef<::mlir::Value> observers = {},
                              ::llvm::ArrayRef<::mlir::Value> initials = {});
   bool isReferenceFormal(::mlir::Value reference);
@@ -1732,7 +1733,8 @@ private:
                      ::llvm::ArrayRef<::mlir::Value> converted,
                      ::mlir::Block *continuation, ::mlir::Location location,
                      ::llvm::SmallVectorImpl<::mlir::Value> &observers,
-                     ::llvm::SmallVectorImpl<::mlir::Value> &initials);
+                     ::llvm::SmallVectorImpl<::mlir::Value> &initials,
+                     bool reports);
   /// Whether `value` is available in the block being lowered.
   bool dominatesCurrent(::mlir::Value value);
   void recordManagedRead(::mlir::Value reference, ::mlir::Location location);

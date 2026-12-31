@@ -3,8 +3,8 @@
 // RUN: talos -O3 --execution-tier=bytecode %s -o %t.bytecode
 // RUN: %t.bytecode | FileCheck %s
 
-// The assignment keeps following its input after a normal return. A disable
-// or kill stops updates, even through a finished child (9.6.2, 9.6.3, 9.7).
+// Assignments survive disable and kill, including disable fork through
+// a finished child (9.6.2, 9.6.3, 9.7, 10.6).
 module top;
   int q[$] = '{1};
   int a[2];
@@ -37,7 +37,7 @@ module top;
     q.push_back(3);
     #1 $display("fork %0d %0d %0d", named, killed, finished);
     // CHECK: start 1 1 1
-    // CHECK-NEXT: cancel 1 1 2
-    // CHECK-NEXT: fork 1 1 2
+    // CHECK-NEXT: cancel 2 3 2
+    // CHECK-NEXT: fork 3 3 3
   end
 endmodule

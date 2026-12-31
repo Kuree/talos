@@ -144,8 +144,12 @@ public:
             })
             .wasInterrupted();
     for (sim::SimFuncOp monitor : monitors) {
-      if (!reportsReads)
+      if (!reportsReads) {
         monitor.walk([](sim::SimObserverReadsBeginOp begin) { begin.erase(); });
+        monitor.walk([](sim::SimSuspendObserveOp wait) {
+          sim::remove<sim::metadata::ReportsManagedReads>(wait);
+        });
+      }
       const bool narrows = !mayShowEvaluations(monitor);
       const analysis::DemandedBitAnalysis demands(monitor);
       monitor.walk([&](sim::SimObserverBindOp binding) {

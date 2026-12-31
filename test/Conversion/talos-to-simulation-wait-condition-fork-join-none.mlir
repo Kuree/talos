@@ -24,7 +24,8 @@
 // The condition has four captures, v, k, c and d, and watches the first two.
 // CHECK-LABEL: simulation.func private @unit_1(
 // CHECK-SAME: %[[V:arg[0-9]+]]: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %[[K:arg[0-9]+]]: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %[[C:arg[0-9]+]]: {{[^,]+}}, simulation.descriptor_id = 2 : i64}, %[[D:arg[0-9]+]]: {{[^,]+}}, simulation.descriptor_id = 3 : i64}
-// CHECK: simulation.observer.bind @{{.+}} values(%[[V]], %[[K]], %[[C]], %[[D]], %[[V]], %[[K]], %{{[0-9]+}} : {{.+}}, !simulation.managed_watch) captures 4
+// CHECK-NOT: simulation.observer.reads_begin
+// CHECK: simulation.observer.bind @{{.+}} values(%[[V]], %[[K]], %[[C]], %[[D]], %[[V]], %[[K]] : {{.+}}, !simulation.ref<i32>) captures 4
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !bit = !talos.integral<1, false, false, 0 : 0, bit>

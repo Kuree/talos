@@ -3,9 +3,11 @@
 // An element of a fixed array of integers changes only through the array's
 // storage (4.9.2). Arm the first wait before the assignment returns.
 // CHECK-LABEL: simulation.func private @top.$override.
+// CHECK-SAME: schedule.detached_controls
 // CHECK-SAME: schedule.prime_on_spawn
-// CHECK: simulation.suspend.change %arg2 to
-// CHECK-SAME: !simulation.ref<!simulation.unpacked_array<0 : 1 x i32>>
+// CHECK: simulation.ref.subelement %arg2{{\[\[}}1]]
+// CHECK: simulation.suspend.change %{{[0-9]+}} to
+// CHECK-SAME: !simulation.ref<i32>
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !array = !talos.ranged_unpacked_array<0 : 1 x !int>

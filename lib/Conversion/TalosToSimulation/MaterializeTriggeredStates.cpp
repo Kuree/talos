@@ -467,8 +467,8 @@ private:
     cf::BranchOp::create(b, loc, loop);
     b.setInsertionPointToEnd(loop);
     SmallVector<Value> watches;
-    refresh(b, loc, entry->getArgument(1), entry->getArgument(2), paths,
-            &watches);
+    bool reports = refresh(b, loc, entry->getArgument(1), entry->getArgument(2),
+                           paths, &watches);
     if (watches.size() == 1) {
       sim::SimSuspendChangeOp::create(b, loc, watches.front(), ValueRange{},
                                       schedule::ContinuationSiteAttr{},
@@ -480,6 +480,9 @@ private:
           schedule::ContinuationSiteAttr{}, sim::EventRegionAttr{}, loop);
     }
 
+    if (reports)
+      sim::mark<sim::metadata::ReportsManagedReads>(
+          b.getInsertionBlock()->getTerminator());
     OpBuilder rootBuilder(before);
     Value rootContext = before.getOperands().front();
     Value rootState = sim::SimContextStorageOp::create(
@@ -494,7 +497,7 @@ private:
   // Emit one loop per variable dimension. The process reports the watches
   // it visits to the runtime, just as it does for a computed wait. The last
   // watch dominates the loop exit and keeps the wait runtime-owned.
-  static void refresh(OpBuilder &b, Location loc, Value source, Value output,
+  static bool refresh(OpBuilder &b, Location loc, Value source, Value output,
                       const Paths &paths, SmallVectorImpl<Value> *watches) {
     Value context;
     if (watches && llvm::any_of(paths, [](const auto &path) {
@@ -507,6 +510,7 @@ private:
       refreshPath(b, loc, source, output, {}, watches, {});
     for (const auto &path : paths)
       refreshPath(b, loc, source, output, path, watches, context);
+    return static_cast<bool>(context);
   }
 
   static void refreshPath(OpBuilder &b, Location loc, Value source,

@@ -1907,6 +1907,7 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
   }
 
   talos_rt_fragment_action_v1 action{};
+  ManagedReadFrame reads(context);
   SAIFExecutionScope activity(context, context->activeLogicalProcessToken,
                               &action);
   talos_rt_status status = TALOS_RT_OK;
@@ -2334,8 +2335,9 @@ talos_rt_status executeAOTNode(talos_rt_context *context, uint32_t actorSlot,
             talos_rt_is_clock_occurrence_wait_flags(wait->flags)
                 ? talos_rt_same_clock_occurrence_wait_unlocked(
                       context, wait, scheduled.token, false)
-                // Events that a loop has reported belong to this new wait alone.
-                : !context->armingManaged &&
+                // Events that a loop has reported belong to this new wait
+                // alone.
+                : !(wait->flags & TALOS_RT_WAIT_TAKE_READS) &&
                       hasSameDirectSignalWait(scheduled, wait);
         if (!sameSignalWait &&
             !talos_rt_register_signal_wait_unlocked(
