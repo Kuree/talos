@@ -1771,12 +1771,22 @@ LogicalResult NativeEvalPlanBuilder::emitBindAndRunFunctions() {
         run.getBody().push_back(silentSlotEnd);
       }
       Block *silent = silentSlotEnd;
-      if (quiet) {
+      if (conditionalViews) {
+        // An edge that was published may have called a client of the clock,
+        // which can ask for a callback or a write in this time slot or before
+        // the next edge (IEEE 1800-2023 38.36.2). Only the drain sees that.
         silent = new Block;
         run.getBody().push_back(silent);
         OpBuilder check = OpBuilder::atBlockBegin(silent);
-        cf::CondBranchOp::create(check, location, quiet, quietEnd,
-                                 silentSlotEnd);
+        cf::CondBranchOp::create(check, location, useViews, silentSlotEnd,
+                                 drainSlot);
+      }
+      if (quiet) {
+        Block *unquiet = silent;
+        silent = new Block;
+        run.getBody().push_back(silent);
+        OpBuilder check = OpBuilder::atBlockBegin(silent);
+        cf::CondBranchOp::create(check, location, quiet, quietEnd, unquiet);
       }
       cf::CondBranchOp::create(builder, location, hasIngress, dispatchStep,
                                ValueRange{}, silent, ValueRange{});
