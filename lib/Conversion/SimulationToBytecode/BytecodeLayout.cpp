@@ -223,6 +223,9 @@ FailureOr<StateLayout> buildStateLayout(sim::SimDesignOp design) {
     if (sim::has<sim::metadata::ContributionMirrorsNet>(declaration))
       mirrorDrivers.insert(declaration.getId());
   for (const auto &driver : analyzed->driverLayouts) {
+    // A driver that drives no bit contributes to no net.
+    if (driver.drivenWidth == 0)
+      continue;
     auto net = netLayoutIndices.find(driver.netId);
     if (net == netLayoutIndices.end())
       return module.emitError("analyzed driver references an unknown net"),

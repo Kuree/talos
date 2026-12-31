@@ -77,6 +77,9 @@ mlir::Operation *getSingleRegionRoot(mlir::Region &region);
 
 /// Resolve an input/output port actual to its assignment lvalue.
 mlir::Operation *getPortActualLValue(ir::SVPortConnectionOp connection);
+/// The operand of an element of an assignment pattern. As a target, a pattern
+/// holds an assignment to each operand (IEEE 1800-2023 10.9).
+mlir::Operation *getPatternOperand(mlir::Operation *element);
 
 /// IEEE 1800-2023 25.5.4: replace each use of a modport expression port that
 /// is not a single storage view by the expression itself, selected through

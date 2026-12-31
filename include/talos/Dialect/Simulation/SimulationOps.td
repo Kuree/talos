@@ -1173,6 +1173,11 @@ def SimMosDriveDelayedOp : SimOp<"net.mos.drive_delayed", [
 
 def SimDriverDeclOp : SimOp<"driver.decl", [MemoryEffects<[MemWrite<SimInventoryResource>]>]> {
   let summary = "immutable static net-driver descriptor";
+  let description = [{
+    A driver of the bits [`driven_low`, `driven_low` + `driven_width`) of its
+    net, or of the whole net without them. The width is 0 if the target names
+    no bit of the net, such as a select out of range (IEEE 1800-2023 11.5.1).
+  }];
   let arguments = (ins I64Attr:$id, I64Attr:$scope_id, I64Attr:$net_id,
                        TypeAttr:$type, SimLifetime:$lifetime,
                        OptionalAttr<StrAttr>:$hierarchical_name,

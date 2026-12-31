@@ -796,6 +796,10 @@ private:
   ::mlir::Value arrayIndexDenotesStorage(::mlir::Value index,
                                          ::mlir::Type arrayType,
                                          ::mlir::Location location);
+  /// Whether a continuous assignment or port connection has no driver for
+  /// `target`, an operand of a concatenation: the target of the assignment is a
+  /// select that names no bit of this net.
+  bool hasNoDriver(::mlir::Operation *target);
   /// Whether `captured` is a select of a concatenation, such as `x.o[i]` where
   /// a modport declares `.o({a, b})` (IEEE 1800-2023 25.5.4).
   static bool isConcatenationSelection(const CapturedLValue &captured);

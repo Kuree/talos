@@ -309,9 +309,7 @@ static constexpr StringRef sourceAttributes[] = {
     "source_range", "original_source_range", "source_file", "source_end_line",
     "source_end_column"};
 
-/// The operand of an element of an assignment pattern. As a target, a pattern
-/// holds an assignment to each operand (IEEE 1800-2023 10.9).
-static Operation *getPatternOperand(Operation *element) {
+Operation *getPatternOperand(Operation *element) {
   if (!isa<semantic::SVAssignmentExpressionOp>(element))
     return element;
   SmallVector<Operation *> children = getChildren(element);

@@ -183,6 +183,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     std::string path;
     std::optional<uint64_t> nodeId;
     Operation *primitiveTerminalSource = nullptr;
+    /// Bits that a select names and that do not exist.
+    bool missing = false;
     /// The bits that are driven, as offset and width; null when not known.
     std::optional<std::pair<uint64_t, uint64_t>> reachable =
         std::pair(offset, width);
@@ -259,7 +261,90 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       return std::optional<int64_t>();
     return std::optional<int64_t>((**value).getSExtValue());
   };
+  auto totalWidth = [](ArrayRef<NetRun> runs) {
+    uint64_t width = 0;
+    for (const NetRun &run : runs)
+      width += run.width;
+    return width;
+  };
+  // Appends the bits [low, low + width) of `runs`, which start at the LSB, and
+  // returns whether all of them exist.
+  auto sliceRuns = [](ArrayRef<NetRun> runs, uint64_t low, uint64_t width,
+                      SmallVectorImpl<NetRun> &result) {
+    size_t before = result.size();
+    uint64_t cursor = 0;
+    for (const NetRun &run : runs) {
+      if (width == 0)
+        break;
+      if (cursor + run.width <= low) {
+        cursor += run.width;
+        continue;
+      }
+      uint64_t inside = low > cursor ? low - cursor : 0;
+      uint64_t selected = std::min(width, run.width - inside);
+      NetRun &part = result.emplace_back(run);
+      part.offset += inside;
+      part.width = selected;
+      part.reachable = std::pair(part.offset, selected);
+      low += selected;
+      width -= selected;
+      cursor += run.width;
+    }
+    if (width != 0)
+      result.truncate(before);
+    return width == 0;
+  };
   std::function<bool(Operation *, SmallVectorImpl<NetRun> &)> flattenNetExpr;
+  // Whether the runs of `expression` start at its LSB. The leaves of an
+  // interconnect, which have no node, are in the order of their declaration,
+  // and the elements of an unpacked value start at the first.
+  auto startsAtLSB = [](Operation *expression, ArrayRef<NetRun> runs) {
+    if (runs.size() == 1)
+      return true;
+    FailureOr<Type> type = queryNormalizedSemanticType(expression);
+    return succeeded(type) && sim::getPackedWidth(*type).has_value() &&
+           llvm::all_of(runs, [](const NetRun &run) {
+             return run.nodeId.has_value() || run.missing;
+           });
+  };
+  // Appends the runs that `flatten` finds for the operands of a concatenation
+  // or of a packed assignment pattern, which is the concatenation of its
+  // elements (10.9). Null for another expression.
+  auto flattenOperands =
+      [&](Operation *expression, SmallVectorImpl<NetRun> &runs,
+          function_ref<bool(Operation *, SmallVectorImpl<NetRun> &)> flatten)
+      -> std::optional<bool> {
+    SmallVector<Operation *> children = getChildren(expression);
+    if (isa<semantic::SVConcatenationExpressionOp>(expression))
+      return llvm::all_of(llvm::reverse(children), [&](Operation *child) {
+        return flatten(child, runs);
+      });
+    if (!isa<semantic::SVSimpleAssignmentPatternExpressionOp>(expression))
+      return std::nullopt;
+    FailureOr<Type> type = queryNormalizedSemanticType(expression);
+    std::optional<unsigned> width =
+        succeeded(type) ? sim::getPackedWidth(*type) : std::nullopt;
+    // A single operand can also stand for the whole value.
+    bool whole = children.size() == 1;
+    if (!width ||
+        (!whole && children.size() != sim::getAggregateNumElements(*type)))
+      return false;
+    for (unsigned ordinal = children.size(); ordinal-- != 0;) {
+      uint64_t expected = *width;
+      if (!whole) {
+        auto element = sim::getAggregateProvenanceSubelement(*type, ordinal);
+        if (!element)
+          return false;
+        expected = element->second;
+      }
+      SmallVector<NetRun> operand;
+      if (!flatten(getPatternOperand(children[ordinal]), operand) ||
+          totalWidth(operand) != expected)
+        return false;
+      llvm::append_range(runs, operand);
+    }
+    return true;
+  };
   flattenNetExpr = [&](Operation *expression,
                        SmallVectorImpl<NetRun> &runs) -> bool {
     if (!expression)
@@ -301,20 +386,17 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       return appendNetRun(descriptor->second, hierarchical.getReferencedPath(),
                           nodeId, runs);
     }
-    if (isa<semantic::SVConcatenationExpressionOp>(expression)) {
-      SmallVector<Operation *> children = getChildren(expression);
-      for (Operation *child : llvm::reverse(children))
-        if (!flattenNetExpr(child, runs))
-          return false;
-      return true;
-    }
+    if (std::optional<bool> flattened =
+            flattenOperands(expression, runs, flattenNetExpr))
+      return *flattened;
     if (auto member =
             dyn_cast<semantic::SVMemberAccessExpressionOp>(expression)) {
       SmallVector<Operation *> children = getChildren(expression);
       if (children.empty())
         return false;
       SmallVector<NetRun> base;
-      if (!flattenNetExpr(children.front(), base) || base.size() != 1)
+      if (!flattenNetExpr(children.front(), base) ||
+          !startsAtLSB(children.front(), base))
         return false;
       FailureOr<Type> sourceType =
           queryNormalizedSemanticType(children.front());
@@ -329,14 +411,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
           succeeded(resultType)
               ? analysis::getSimulationStorageBitWidth(*resultType)
               : std::nullopt;
-      if (!subelement || !resultWidth ||
-          subelement->first > base.front().width ||
-          *resultWidth > base.front().width - subelement->first)
-        return false;
-      runs.push_back({base.front().descriptor,
-                      base.front().offset + subelement->first, *resultWidth,
-                      base.front().path, base.front().nodeId});
-      return true;
+      return subelement && resultWidth &&
+             sliceRuns(base, subelement->first, *resultWidth, runs);
     }
     if (!isa<semantic::SVElementSelectExpressionOp,
              semantic::SVRangeSelectExpressionOp>(expression))
@@ -346,8 +422,10 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     if (children.size() < 2)
       return false;
     SmallVector<NetRun> base;
-    if (!flattenNetExpr(children.front(), base) || base.size() != 1)
+    if (!flattenNetExpr(children.front(), base) ||
+        !startsAtLSB(children.front(), base))
       return false;
+    const uint64_t baseWidth = totalWidth(base);
     auto literalValue = [&](Operation *node) -> std::optional<int64_t> {
       return constantIndex(node).value_or(std::nullopt);
     };
@@ -372,13 +450,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         return false;
       auto subelement =
           sim::getAggregateProvenanceSubelement(*normalizedSource, *ordinal);
-      if (!subelement || subelement->first > base.front().width ||
-          *width > base.front().width - subelement->first)
-        return false;
-      runs.push_back({base.front().descriptor,
-                      base.front().offset + subelement->first, *width,
-                      base.front().path, base.front().nodeId});
-      return true;
+      return subelement && sliceRuns(base, subelement->first, *width, runs);
     }
 
     auto sourceType =
@@ -447,11 +519,8 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
         *low -= *width - elementSpan;
       }
     }
-    if (*low > base.front().width || *width > base.front().width - *low)
-      return false;
-    runs.push_back({base.front().descriptor, base.front().offset + *low, *width,
-                    base.front().path, base.front().nodeId});
-    return true;
+    return *low <= baseWidth && *width <= baseWidth - *low &&
+           sliceRuns(base, *low, *width, runs);
   };
 
   std::function<bool(Operation *)> referencesUWireNet;
@@ -675,12 +744,6 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     }
     runs.assign(split.begin(), split.end());
   };
-  auto totalWidth = [](ArrayRef<NetRun> runs) {
-    uint64_t width = 0;
-    for (const NetRun &run : runs)
-      width += run.width;
-    return width;
-  };
 
   for (auto connection : ports.connections) {
     StringRef internalPath = connection.getInternalPath().value_or(StringRef{});
@@ -896,32 +959,6 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
   std::set<
       std::tuple<Operation *, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t>>
       sharedArrayEdges;
-  auto totalRunWidth = [](ArrayRef<NetRun> runs) {
-    uint64_t width = 0;
-    for (const NetRun &run : runs)
-      width += run.width;
-    return width;
-  };
-  auto sliceRuns = [](ArrayRef<NetRun> runs, uint64_t low, uint64_t width,
-                      SmallVectorImpl<NetRun> &result) {
-    uint64_t cursor = 0;
-    for (const NetRun &run : runs) {
-      if (width == 0)
-        break;
-      if (cursor + run.width <= low) {
-        cursor += run.width;
-        continue;
-      }
-      uint64_t inside = low > cursor ? low - cursor : 0;
-      uint64_t selected = std::min(width, run.width - inside);
-      result.push_back({run.descriptor, run.offset + inside, selected, run.path,
-                        run.nodeId});
-      low += selected;
-      width -= selected;
-      cursor += run.width;
-    }
-    return width == 0;
-  };
   SmallVector<Operation *> executableUnits;
   executableUnits.reserve(sourceUnits.size());
   for (Operation *unit : sourceUnits) {
@@ -1061,7 +1098,7 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       const size_t position =
           ascending ? arrayMembers.size() - 1 - arrayOrdinal : arrayOrdinal;
       for (unsigned terminal = 0; terminal != 2; ++terminal) {
-        uint64_t width = totalRunWidth(terminals[terminal]);
+        uint64_t width = totalWidth(terminals[terminal]);
         if (width == 1)
           continue;
         if (width != arrayMembers.size()) {
@@ -1360,31 +1397,43 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
     driver.delayedNet = net.delayedNet;
     return driver;
   };
-  // The bits of `run`, the whole operand of the select `expression`, that the
-  // select names, as offset and width: a constant index outside the declared
-  // range names none (IEEE 1800-2023 11.5.1, 7.4.5). Null when not known.
-  auto getSelectedBits =
-      [&](Operation *expression,
-          const NetRun &run) -> std::optional<std::pair<uint64_t, uint64_t>> {
+  // The bits of its operand that a select names. A constant index outside the
+  // declared range names none (IEEE 1800-2023 11.5.1, 7.4.5). They follow
+  // `before` missing bits of the select.
+  struct SelectedBits {
+    uint64_t before = 0, low = 0, width = 0;
+  };
+  // Null when not known. `total` is the width of the select.
+  auto getSelectedBits = [&](Operation *expression,
+                             uint64_t total) -> std::optional<SelectedBits> {
     auto range = dyn_cast<semantic::SVRangeSelectExpressionOp>(expression);
     SmallVector<Operation *> children = getChildren(expression);
-    SmallVector<NetRun> operand;
     if ((!range && !isa<semantic::SVElementSelectExpressionOp>(expression)) ||
-        children.size() < (range ? 3u : 2u) ||
-        !flattenNetExpr(children.front(), operand) || operand.size() != 1)
+        children.size() < (range ? 3u : 2u))
       return std::nullopt;
     FailureOr<Type> source = queryNormalizedSemanticType(children.front());
     if (failed(source))
       return std::nullopt;
     int64_t left, right;
-    if (auto packed = dyn_cast<sim::PackedArrayType>(*source))
+    bool array = true;
+    if (auto packed = dyn_cast<sim::PackedArrayType>(*source)) {
       std::tie(left, right) = std::pair(packed.getLeft(), packed.getRight());
-    else if (auto unpacked = dyn_cast<sim::UnpackedArrayType>(*source))
+    } else if (auto unpacked = dyn_cast<sim::UnpackedArrayType>(*source)) {
       std::tie(left, right) =
           std::pair(unpacked.getLeft(), unpacked.getRight());
-    else
+    } else if (std::optional<unsigned> width = sim::getPackedWidth(*source)) {
+      // A concatenation or a packed record is a vector [width-1:0].
+      array = false;
+      std::tie(left, right) = std::pair(int64_t(*width) - 1, int64_t(0));
+      if (auto type =
+              children.front()->getAttrOfType<TypeAttr>("semantic_type"))
+        if (auto vector = dyn_cast<semantic::IntegralType>(type.getValue()))
+          std::tie(left, right) =
+              std::pair(vector.getLeft(), vector.getRight());
+    } else {
       return std::nullopt;
-    const std::pair<uint64_t, uint64_t> nothing(run.offset, 0);
+    }
+    const SelectedBits nothing{total, 0, 0};
     std::optional<std::optional<int64_t>> first = constantIndex(children[1]);
     std::optional<std::optional<int64_t>> second =
         range ? constantIndex(children[2]) : first;
@@ -1401,10 +1450,26 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       low = up ? **first : **first - **second + 1;
       high = up ? **first + **second - 1 : **first;
     }
-    low = std::max(low, std::min(left, right));
-    high = std::min(high, std::max(left, right));
+    // The elements beyond each end of the range.
+    uint64_t below = 0, above = 0;
+    if (int64_t end = std::min(left, right); low < end) {
+      below = end - low;
+      low = end;
+    }
+    if (int64_t end = std::max(left, right); high > end) {
+      above = high - end;
+      high = end;
+    }
     if (low > high)
       return nothing;
+    // The LSB of a packed value is at its right bound, and an unpacked array
+    // starts at its left bound.
+    bool startsBelow = (left >= right) != isa<sim::UnpackedArrayType>(*source);
+    uint64_t missing = startsBelow ? below : above;
+    if (!array)
+      return SelectedBits{missing,
+                          uint64_t(left >= right ? low - right : right - high),
+                          uint64_t(high - low) + 1};
     uint64_t begin = UINT64_MAX, end = 0;
     for (int64_t index : {low, high}) {
       std::optional<unsigned> ordinal =
@@ -1417,7 +1482,84 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       begin = std::min<uint64_t>(begin, element->first);
       end = std::max<uint64_t>(end, element->first + element->second);
     }
-    return std::pair(operand.front().offset + begin, end - begin);
+    uint64_t span = 0;
+    if (missing) {
+      std::optional<uint64_t> whole = sim::getProvenanceSpan(*source);
+      if (!whole)
+        return std::nullopt;
+      span = *whole /
+             (uint64_t(std::max(left, right)) - std::min(left, right) + 1);
+    }
+    return SelectedBits{missing * span, begin, end - begin};
+  };
+  // The runs of the target of a driver, with those of missing bits. Returns
+  // false if they are not known.
+  std::function<bool(Operation *, SmallVectorImpl<NetRun> &)> flattenTarget;
+  flattenTarget = [&](Operation *expression, SmallVectorImpl<NetRun> &runs) {
+    size_t before = runs.size();
+    if (flattenNetExpr(expression, runs))
+      return true;
+    runs.truncate(before);
+    if (std::optional<bool> flattened =
+            flattenOperands(expression, runs, flattenTarget))
+      return *flattened;
+    SmallVector<Operation *> children = getChildren(expression);
+    FailureOr<Type> type = queryNormalizedSemanticType(expression);
+    std::optional<unsigned> total =
+        succeeded(type) ? analysis::getSimulationStorageBitWidth(*type)
+                        : std::nullopt;
+    SmallVector<NetRun> operand;
+    if (!total ||
+        !isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(expression) ||
+        children.empty() || !selectsPart(expression) ||
+        !flattenTarget(children.front(), operand) ||
+        !startsAtLSB(children.front(), operand))
+      return false;
+    if (isa<semantic::SVMemberAccessExpressionOp>(expression)) {
+      auto window = getStaticSelectWindow(expression);
+      return window && sliceRuns(operand, window->first, window->second, runs);
+    }
+    auto bits = getSelectedBits(expression, *total);
+    if (!bits || bits->before + bits->width > *total)
+      return false;
+    auto appendMissing = [&](uint64_t width) {
+      if (!width)
+        return;
+      NetRun &run = runs.emplace_back();
+      run.offset = 0;
+      run.width = width;
+      run.missing = true;
+    };
+    appendMissing(bits->before);
+    if (!sliceRuns(operand, bits->low, bits->width, runs))
+      return false;
+    appendMissing(*total - bits->before - bits->width);
+    return true;
+  };
+  // Every target has a driver. One that names no bit of its nets has drivers
+  // that drive nothing.
+  std::function<void(Operation *, SmallVectorImpl<NetRun> &)> appendEmptyRuns;
+  appendEmptyRuns = [&](Operation *expression, SmallVectorImpl<NetRun> &runs) {
+    while (isa<semantic::SVMemberAccessExpressionOp,
+               semantic::SVElementSelectExpressionOp,
+               semantic::SVRangeSelectExpressionOp>(expression))
+      expression = getChildren(expression).front();
+    if (isa<semantic::SVConcatenationExpressionOp,
+            semantic::SVSimpleAssignmentPatternExpressionOp>(expression)) {
+      for (Operation *child : getChildren(expression))
+        appendEmptyRuns(getPatternOperand(child), runs);
+      return;
+    }
+    SmallVector<NetRun> operand;
+    if (!flattenNetExpr(expression, operand))
+      return;
+    for (NetRun &run : operand) {
+      run.width = 0;
+      run.reachable = std::pair(run.offset, uint64_t(0));
+      runs.push_back(run);
+    }
   };
   std::function<void(Operation *, SmallVectorImpl<NetRun> &)> collectDriverRuns;
   collectDriverRuns = [&](Operation *expression,
@@ -1447,21 +1589,26 @@ materializeNetTopology(SmallVectorImpl<Operation *> &sourceUnits,
       }
       return;
     }
-    SmallVector<NetRun> exact;
-    if (flattenNetExpr(expression, exact)) {
-      llvm::append_range(runs, exact);
+    size_t first = runs.size();
+    if (flattenTarget(expression, runs)) {
+      // A select that is partly out of range drives only the bits that exist.
+      runs.erase(std::remove_if(runs.begin() + first, runs.end(),
+                                [](const NetRun &run) { return run.missing; }),
+                 runs.end());
+      if (runs.size() == first)
+        appendEmptyRuns(expression, runs);
       return;
     }
+    runs.truncate(first);
     for (Operation *child : getChildren(expression)) {
       size_t before = runs.size();
       collectDriverRuns(child, runs);
       if (runs.size() == before)
         continue;
-      // The run names the whole operand. Note the bits this select of it can
-      // reach: a select of nothing has none.
+      // It is not known which of the bits this select of them drives.
       for (NetRun &run : MutableArrayRef<NetRun>(runs).drop_front(before))
-        if (!run.reachable || run.reachable->second != 0)
-          run.reachable = getSelectedBits(expression, run);
+        if (run.width != 0)
+          run.reachable = std::nullopt;
       return;
     }
   };

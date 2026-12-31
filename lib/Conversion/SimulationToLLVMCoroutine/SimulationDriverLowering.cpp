@@ -356,6 +356,14 @@ public:
     };
     const NativeStateLayout::Driver *affectedDriver =
         getDriver(native::get<native::DriverId>(op));
+    // The target names no bit of the net (IEEE 1800-2023 11.5.1).
+    if (affectedDriver && affectedDriver->drivenWidth == 0) {
+      SmallVector<Value> unchanged;
+      for (Type type : op->getResultTypes())
+        unchanged.push_back(llvmConstant(rewriter, op.getLoc(), type, 0));
+      rewriter.replaceOp(op, unchanged);
+      return success();
+    }
     std::optional<uint64_t> updateLow;
     if (auto low = native::get<native::DriverLow>(op);
         low && !low.getValue().isNegative() &&
@@ -704,7 +712,7 @@ public:
         uint64_t begin = std::max(*updateLow, drivenLow);
         uint64_t end = std::min(updateEnd, drivenEnd);
         affectedComponents.emplace();
-        for (uint64_t bit = begin; bit != end; ++bit) {
+        for (uint64_t bit = begin; bit < end; ++bit) {
           std::pair<uint64_t, uint64_t> component{affectedDriver->netId, bit};
           auto canonical = layout.connectivityCanonical.find(component);
           if (canonical != layout.connectivityCanonical.end())

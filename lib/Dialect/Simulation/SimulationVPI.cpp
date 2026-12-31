@@ -659,6 +659,8 @@ std::optional<uint64_t> driverDescriptor(mlir::Value value) {
       return context.getId();
     if (auto extract = mlir::dyn_cast<SimDriverExtractOp>(definition))
       value = extract.getInput();
+    else if (auto extract = mlir::dyn_cast<SimDriverDynExtractOp>(definition))
+      value = extract.getInput();
     else if (auto subelement =
                  mlir::dyn_cast<SimDriverSubelementOp>(definition))
       value = subelement.getInput();

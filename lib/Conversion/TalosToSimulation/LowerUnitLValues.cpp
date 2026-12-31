@@ -339,6 +339,42 @@ static bool selectsFromConcatenation(Operation *expression) {
              semantic::SVSimpleAssignmentPatternExpressionOp>(expression);
 }
 
+bool UnitLowering::hasNoDriver(Operation *target) {
+  if (!llvm::is_contained(
+          {sim::EntryKind::Continuous, sim::EntryKind::PortInitialize,
+           sim::EntryKind::PortInput, sim::EntryKind::PortOutput},
+          function.getEntryKind()))
+    return false;
+  while (isa<semantic::SVMemberAccessExpressionOp,
+             semantic::SVElementSelectExpressionOp,
+             semantic::SVRangeSelectExpressionOp>(target) &&
+         selectsPart(target))
+    target = getChildren(target).front();
+  auto path = target->getAttrOfType<StringAttr>("referenced_path");
+  auto node = target->getAttrOfType<IntegerAttr>("node_id");
+  if (!isa<semantic::SVNamedValueExpressionOp,
+           semantic::SVHierarchicalValueExpressionOp>(target) ||
+      !path || !node || nodeLvalues.contains(node.getValue().getZExtValue()))
+    return false;
+  // The net can have a binding for reads.
+  Value bound = lvalues.lookup(path.getValue());
+  if (bound && !isa<sim::NetType>(bound.getType()))
+    return false;
+  // Only a select leaves out an operand.
+  Operation *parent = target->getParentOp();
+  while (isa_and_present<semantic::SVMemberAccessExpressionOp,
+                         semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp>(parent))
+    parent = parent->getParentOp();
+  while (isa_and_present<semantic::SVConcatenationExpressionOp,
+                         semantic::SVSimpleAssignmentPatternExpressionOp,
+                         semantic::SVAssignmentExpressionOp>(parent))
+    parent = parent->getParentOp();
+  return isa_and_present<semantic::SVMemberAccessExpressionOp,
+                         semantic::SVElementSelectExpressionOp,
+                         semantic::SVRangeSelectExpressionOp>(parent);
+}
+
 FailureOr<UnitLowering::CapturedLValue>
 UnitLowering::captureLValue(Operation *destination, Location location) {
   if (failed(runIndexCalls(destination)))
@@ -349,6 +385,18 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
   FailureOr<Type> destinationType = getNormalizedSemanticType(destination);
   if (failed(destinationType))
     return failure();
+  // An operand without a driver gets no reference.
+  auto captureOperand = [&](Operation *operand) -> FailureOr<CapturedLValue> {
+    if (!hasNoDriver(operand))
+      return captureLValue(operand, location);
+    FailureOr<Type> type = getNormalizedSemanticType(operand);
+    if (failed(type))
+      return failure();
+    CapturedLValue undriven;
+    undriven.semanticNode = operand;
+    undriven.type = *type;
+    return undriven;
+  };
   if (auto storage = cov::get<cov::FieldStorageType>(destination))
     destinationType = storage.getValue();
   captured.type = *destinationType;
@@ -386,7 +434,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
             << "left-hand assignment pattern member is not an lvalue";
         return failure();
       }
-      FailureOr<CapturedLValue> target = captureLValue(member, location);
+      FailureOr<CapturedLValue> target = captureOperand(member);
       if (failed(target))
         return failure();
       captured.children.push_back(std::move(*target));
@@ -407,7 +455,7 @@ UnitLowering::captureLValue(Operation *destination, Location location) {
       return failure();
     captured.kind = CapturedLValue::Kind::Concatenation;
     for (Operation *child : children) {
-      FailureOr<CapturedLValue> element = captureLValue(child, location);
+      FailureOr<CapturedLValue> element = captureOperand(child);
       if (failed(element))
         return failure();
       captured.children.push_back(std::move(*element));
@@ -2762,6 +2810,10 @@ UnitLowering::splitConcatenationSelection(const CapturedLValue &selection,
     int64_t end = std::min(*low + int64_t(*width), base + *operandWidth);
     if (first >= end)
       continue;
+    if (operand.kind == CapturedLValue::Kind::Reference && !operand.reference)
+      return emitError(location) << "assignment to a part of this "
+                                    "concatenation is not supported",
+             failure();
     unsigned partWidth = end - first;
     unsigned sourceLow = first - *low;
     if (partWidth == *operandWidth) {

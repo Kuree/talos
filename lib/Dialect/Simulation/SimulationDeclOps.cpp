@@ -2998,8 +2998,6 @@ LogicalResult SimDriverDeclOp::verify() {
     // array's storage, which is laid out by provenance span rather than packed
     // width. Both agree for a packed net.
     std::optional<uint64_t> typeWidth = getElementStorageSpan(getType());
-    if (width == 0)
-      return emitOpError("driven width must be positive");
     if (!typeWidth || low > *typeWidth || width > *typeWidth - low)
       return emitOpError("driven range exceeds the driver type");
   }
