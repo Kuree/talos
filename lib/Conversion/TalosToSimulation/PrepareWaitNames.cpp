@@ -1421,22 +1421,45 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
   bool dropsTargets = callsTask && taskUpdatesLater(control);
   // The list leaves out each variable that is declared in a function that the
   // block calls (9.2.2.2.1 a). Only a hierarchical name reaches one from here.
-  llvm::SmallPtrSet<Operation *, 8> called;
+  // A function that the block only might call takes nothing out, but may write
+  // its variable.
+  llvm::SmallPtrSet<const NameSummary *, 8> called, maybeCalled;
+  SmallVector<const SourceName *> calleeWrites;
+  auto collectCalled = [&](auto &reached, bool certain) {
+    SmallVector<const NameSummary *> pending{&control};
+    reached.insert(&control);
+    while (!pending.empty())
+      for (const auto &dispatch : pending.pop_back_val()->calls) {
+        if (certain && (dispatch.mayDoNothing ||
+                        llvm::count_if(dispatch, [](const auto &call) {
+                          return !call.sameAlternative;
+                        }) != 1))
+          continue;
+        for (const auto &call : dispatch)
+          if (reached.insert(call.callee).second)
+            pending.push_back(call.callee);
+      }
+  };
   auto declaredInCallee = [&](Operation *symbol) {
     auto function =
         symbol ? symbol->getParentOfType<SVSubroutineSymbolOp>() : nullptr;
     if (!function || control.star || procedural)
       return false;
     if (called.empty()) {
-      SmallVector<const NameSummary *> pending{&control};
-      called.insert(control.source);
-      while (!pending.empty())
-        for (const auto &dispatch : pending.pop_back_val()->calls)
-          for (const auto &call : dispatch)
-            if (called.insert(call.callee->source).second)
-              pending.push_back(call.callee);
+      collectCalled(called, /*certain=*/true);
+      collectCalled(maybeCalled, /*certain=*/false);
     }
-    return called.contains(function);
+    auto declares = [&](const NameSummary *callee) {
+      return callee->source == function;
+    };
+    if (llvm::any_of(called, declares))
+      return true;
+    for (const NameSummary *callee :
+         llvm::make_filter_range(maybeCalled, declares))
+      for (const SourceName &write : callee->names)
+        if (write.mayWrite() && write.symbol == symbol)
+          calleeWrites.push_back(&write);
+    return false;
   };
   if (dropsTargets)
     captures.callsTask.insert(control.owner);
@@ -1837,10 +1860,12 @@ ArrayAttr WaitNames::finish(Plan &control, PreparedCaptures &captures) {
   if (!control.star && !procedural && control.owner && !result.empty()) {
     bool overlapsBlocking = control.writesUnnamed,
          overlapsDeferred = control.defersUnnamed;
-    for (const SourceName &write : control.names) {
-      if (write.use != NameUse::PossibleWrite ||
-          control.locals.contains(write.symbol))
-        continue;
+    for (const SourceName &write : control.names)
+      if (write.use == NameUse::PossibleWrite &&
+          !control.locals.contains(write.symbol))
+        calleeWrites.push_back(&write);
+    for (const SourceName *pending : calleeWrites) {
+      const SourceName &write = *pending;
       if (llvm::any_of(result, [&](Attribute attr) {
             return overlapsWatch(write, cast<sim::WaitNameAttr>(attr));
           })) {
