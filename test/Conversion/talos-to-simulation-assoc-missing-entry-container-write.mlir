@@ -21,39 +21,53 @@
 // CHECK: simulation.assoc.read
 // CHECK: ^bb{{[0-9]+}}(%[[E:[0-9]+]]: !simulation.queue<i32, 0>):
 // CHECK-NEXT: %[[ENULL:[0-9]+]] = simulation.managed.is_null %[[E]]
+// CHECK: simulation.assoc.has_default
+// CHECK: ^bb{{[0-9]+}}(%[[EDEF:[0-9]+]]: i1):
 // CHECK-NEXT: cf.cond_br %[[ENULL]], ^[[CREATE:bb[0-9]+]], ^[[HAVE:bb[0-9]+]](%[[E]] :
 // CHECK: ^[[CREATE]]:
 // CHECK: simulation.container.create
 // CHECK: ^[[HAVE]](%[[Q:[0-9]+]]: !simulation.queue<i32, 0>):
-// CHECK-NEXT: %[[CLONE:[0-9]+]] = simulation.container.clone %[[Q]]
-// CHECK: simulation.container.write %[[CLONE]],
-// CHECK: simulation.assoc.write %{{.+}}, %{{.+}}, %[[CLONE]]
+// CHECK-NEXT: cf.cond_br %[[EDEF]], ^[[CLONE:bb[0-9]+]], ^[[INPLACE:bb[0-9]+]]
+// CHECK: ^[[PUBLISH:bb[0-9]+]](%[[QPUB:[0-9]+]]: !simulation.queue<i32, 0>):
+// CHECK: ^[[CLONE]]:
+// CHECK-NEXT: %[[QCLONE:[0-9]+]] = simulation.container.clone %[[Q]]
+// CHECK: simulation.container.write %[[QCLONE]],
+// CHECK: ^[[INPLACE]]:
+// CHECK: simulation.container.write %[[Q]],
+// CHECK-NEXT: cf.cond_br %[[ENULL]], ^[[PUBLISH]](%[[Q]] :
+// CHECK: simulation.assoc.write %{{.+}}, %{{.+}}, %[[QPUB]]
 
 // CHECK: simulation.assoc.read
 // CHECK: ^bb{{[0-9]+}}(%[[F:[0-9]+]]: !simulation.dynamic_array<i32>):
 // CHECK-NEXT: %[[FNULL:[0-9]+]] = simulation.managed.is_null %[[F]]
 // CHECK: ^bb{{[0-9]+}}(%[[D:[0-9]+]]: !simulation.dynamic_array<i32>):
 // CHECK: cf.cond_br %{{.+}}, ^[[INRANGE:bb[0-9]+]], ^[[IGNORED:bb[0-9]+]]
+// CHECK: ^[[DPUB:bb[0-9]+]](%[[DP:[0-9]+]]: !simulation.dynamic_array<i32>):
 // CHECK: ^[[IGNORED]]:
-// CHECK-NEXT: cf.cond_br %[[FNULL]], ^[[ALLOCATE:bb[0-9]+]], ^bb
+// CHECK-NEXT: cf.cond_br %{{.+}}, ^[[ALLOCATE:bb[0-9]+]], ^bb
 // CHECK: ^[[ALLOCATE]]:
-// CHECK: simulation.assoc.write %{{.+}}, %{{.+}}, %[[D]] :
+// CHECK-NEXT: cf.cond_br %{{.+}}, ^bb{{[0-9]+}}, ^[[DPUB]](%[[D]] :
+// CHECK: simulation.assoc.write %{{.+}}, %{{.+}}, %[[DP]]
 
 // CHECK: simulation.container.read
 // CHECK-NEXT: %[[INULL:[0-9]+]] = simulation.managed.is_null
 // CHECK: ^bb{{[0-9]+}}(%[[INNER:[0-9]+]]: !simulation.dynamic_array<i32>):
 // CHECK: cf.cond_br %{{.+}}, ^{{bb[0-9]+}}, ^[[IIGNORED:bb[0-9]+]]
+// CHECK: ^[[IPUB:bb[0-9]+]](%{{.+}}: !simulation.dynamic_array<i32>):
 // CHECK: ^[[IIGNORED]]:
-// CHECK-NEXT: cf.cond_br %[[INULL]], ^[[IALLOCATE:bb[0-9]+]], ^bb
+// CHECK-NEXT: cf.cond_br %{{.+}}, ^[[IALLOCATE:bb[0-9]+]], ^bb
 // CHECK: ^[[IALLOCATE]]:
+// CHECK-NEXT: cf.cond_br %{{.+}}, ^bb{{[0-9]+}}, ^[[IPUB]](%[[INNER]] :
 // CHECK: ^bb{{[0-9]+}}(%[[OUTER:[0-9]+]]: !simulation.dynamic_array<!simulation.dynamic_array<i32>>):
 // CHECK-NEXT: %[[ONULL:[0-9]+]] = simulation.managed.is_null %[[OUTER]]
 // CHECK: ^bb{{[0-9]+}}(%[[OD:[0-9]+]]: !simulation.dynamic_array<!simulation.dynamic_array<i32>>):
 // CHECK: cf.cond_br %{{.+}}, ^{{bb[0-9]+}}, ^[[OIGNORED:bb[0-9]+]]
+// CHECK: ^[[OPUB:bb[0-9]+]](%[[OP:[0-9]+]]: !simulation.dynamic_array<!simulation.dynamic_array<i32>>):
 // CHECK: ^[[OIGNORED]]:
-// CHECK-NEXT: cf.cond_br %[[ONULL]], ^[[OALLOCATE:bb[0-9]+]], ^bb
+// CHECK-NEXT: cf.cond_br %{{.+}}, ^[[OALLOCATE:bb[0-9]+]], ^bb
 // CHECK: ^[[OALLOCATE]]:
-// CHECK: simulation.assoc.write %{{.+}}, %{{.+}}, %[[OD]] :
+// CHECK-NEXT: cf.cond_br %{{.+}}, ^bb{{[0-9]+}}, ^[[OPUB]](%[[OD]] :
+// CHECK: simulation.assoc.write %{{.+}}, %{{.+}}, %[[OP]]
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 !long = !talos.integral<64, true, false, 63 : 0, longint>

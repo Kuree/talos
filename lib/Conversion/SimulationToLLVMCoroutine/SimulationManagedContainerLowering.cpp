@@ -2502,8 +2502,10 @@ public:
     } else {
       if (adaptor.getIndex().size() != 1)
         return failure();
-      callee = getNativeRuntimeCallee(rewriter.getContext(),
-                                     NativeRuntimeEntry::ContainerWrite);
+      callee = getNativeRuntimeCallee(
+          rewriter.getContext(), op.getOwned()
+                                     ? NativeRuntimeEntry::ContainerWriteOwned
+                                     : NativeRuntimeEntry::ContainerWrite);
       position = adaptor.getIndex().front();
     }
     SmallVector<Value> storage;

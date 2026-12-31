@@ -1884,6 +1884,63 @@ FailureOr<Value> UnitLowering::loadAssocEntry(Value array, Value key, Type type,
 }
 
 FailureOr<Value>
+UnitLowering::containerLValueUsesAssocDefault(const CapturedLValue &base,
+                                              Location location) {
+  SmallVector<const CapturedLValue *, 4> assocLevels;
+  for (const CapturedLValue *level = &base;; level = &level->children.front()) {
+    if (level->kind == CapturedLValue::Kind::AssociativeElement)
+      assocLevels.push_back(level);
+    if (level->children.size() != 1)
+      break;
+  }
+  if (assocLevels.empty())
+    return Value{};
+  Type i1 = builder.getI1Type();
+  Value trueConst =
+      arith::ConstantOp::create(builder, location, i1, builder.getBoolAttr(true));
+  Value falseConst = arith::ConstantOp::create(builder, location, i1,
+                                               builder.getBoolAttr(false));
+  Value usesDefault;
+  for (const CapturedLValue *level : llvm::reverse(assocLevels)) {
+    FailureOr<Value> array =
+        loadCapturedLValue(level->children.front(), location);
+    if (failed(array))
+      return failure();
+    Value hasDefault =
+        sim::SimAssocHasDefaultOp::create(builder, location, i1, *array);
+    Block *checkExists = addBlock();
+    Block *done = addBlock();
+    done->addArgument(i1, location);
+    cf::CondBranchOp::create(builder, location, hasDefault, checkExists,
+                             ValueRange{}, done, ValueRange{falseConst});
+    setCurrent(checkExists);
+    Value written = level->wildcardKey ? level->wildcardKey : level->index;
+    if (written && isa_and_nonnull<sim::LogicType>(
+                       sim::getPackedScalarType(written.getType()))) {
+      FailureOr<Value> key = toPackedScalar(written, location);
+      if (failed(key))
+        return failure();
+      Value known = splitKnownBits(*key, location).second;
+      Block *knownKey = addBlock();
+      cf::CondBranchOp::create(builder, location, known, knownKey, ValueRange{},
+                               done, ValueRange{trueConst});
+      setCurrent(knownKey);
+    }
+    Value exists = sim::SimAssocExistsOp::create(builder, location, i1, *array,
+                                                 level->index);
+    Value missing = arith::XOrIOp::create(builder, location, exists, trueConst);
+    cf::BranchOp::create(builder, location, done, ValueRange{missing});
+    setCurrent(done);
+    Value levelUsesDefault = done->getArgument(0);
+    usesDefault = usesDefault ? Value(arith::OrIOp::create(
+                                    builder, location, usesDefault,
+                                    levelUsesDefault))
+                              : levelUsesDefault;
+  }
+  return usesDefault;
+}
+
+FailureOr<Value>
 UnitLowering::capturedLValueDenotesStorage(const CapturedLValue &destination,
                                            Location location) {
   auto both = [&](Value left, Value right) {
@@ -3332,8 +3389,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       if (nonblocking)
         sim::SimReferencePathNBAEnqueueOp::create(builder, location, published,
                                                   destination.reference, delay);
-      else if (failed(
-                   storeReference(destination.reference, published, location)))
+      else if (failed(storeReference(destination.reference, published, location,
+                                     StoredValue::Owned)))
         return failure();
     } else if (isa<sim::DriverType>(referenceType)) {
       if (nonblocking) {
@@ -3999,14 +4056,22 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     FailureOr<Value> currentContainer = loadCapturedLValue(base, location);
     if (failed(currentContainer))
       return failure();
-    bool directStorage =
-        base.kind == CapturedLValue::Kind::Reference &&
-        isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
-            base.reference.getType());
     // An element that does not exist yet, such as an associative array entry
-    // (IEEE 1800-2023 7.8.7), holds no array: write into an empty one.
+    // (IEEE 1800-2023 7.8.7), holds no array: write into an empty one. An
+    // existing container is mutated in place so active references to its
+    // elements stay alive (IEEE 1800-2023 7.10.3, 13.5.2), unless it was only
+    // supplied by a missing associative entry's default (7.9.11).
     Value wasNull = sim::SimManagedIsNullOp::create(
         builder, location, builder.getI1Type(), *currentContainer);
+    FailureOr<Value> usesDefault =
+        containerLValueUsesAssocDefault(base, location);
+    if (failed(usesDefault))
+      return failure();
+    Value needsPublish =
+        *usesDefault
+            ? Value(arith::OrIOp::create(builder, location, wasNull,
+                                         *usesDefault))
+            : wasNull;
     FailureOr<Value> allocated =
         ensureSequentialContainer(*currentContainer, location);
     if (failed(allocated))
@@ -4014,6 +4079,8 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     Value mutableContainer = *allocated;
     bool queue = isa<sim::QueueType>((*currentContainer).getType());
     Block *write = addBlock();
+    Block *publish = addBlock();
+    publish->addArgument(mutableContainer.getType(), location);
     Block *resume = addBlock();
     resume->addArgument(mutableContainer.getType(), location);
     if (queue) {
@@ -4047,61 +4114,90 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
           at = &at->children.front();
         return at->kind == CapturedLValue::Kind::AssociativeElement;
       };
-      if (directStorage || !inAssociativeEntry(base)) {
+      if (!inAssociativeEntry(base)) {
         cf::CondBranchOp::create(builder, location, valid, write, ValueRange{},
                                  resume, ValueRange{mutableContainer});
       } else {
         // An index past the end writes nothing, but the associative array
         // entry the array is in is still the target of the assignment: one
-        // that did not exist holds the empty array now (7.8.7).
+        // that did not exist holds the empty or default array now (7.8.7).
         Block *ignored = addBlock();
-        Block *allocate = addBlock();
         cf::CondBranchOp::create(builder, location, valid, write, ValueRange{},
                                  ignored, ValueRange{});
         setCurrent(ignored);
-        cf::CondBranchOp::create(builder, location, wasNull, allocate,
-                                 ValueRange{}, resume,
-                                 ValueRange{mutableContainer});
-        setCurrent(allocate);
-        if (failed(writeCapturedLValue(base, mutableContainer, false, false,
-                                       location, Value{}, StoredValue::Owned)))
-          return failure();
-        if (current->empty() ||
-            !current->back().hasTrait<OpTrait::IsTerminator>())
-          cf::BranchOp::create(builder, location, resume,
-                               ValueRange{mutableContainer});
+        if (*usesDefault) {
+          Block *allocate = addBlock();
+          cf::CondBranchOp::create(builder, location, needsPublish, allocate,
+                                   ValueRange{}, resume,
+                                   ValueRange{mutableContainer});
+          setCurrent(allocate);
+          Block *cloneDefault = addBlock();
+          cf::CondBranchOp::create(builder, location, *usesDefault,
+                                   cloneDefault, ValueRange{}, publish,
+                                   ValueRange{mutableContainer});
+          setCurrent(cloneDefault);
+          Value cloned = cloneSequentialValue(mutableContainer, location);
+          cf::BranchOp::create(builder, location, publish, ValueRange{cloned});
+        } else {
+          cf::CondBranchOp::create(builder, location, wasNull, publish,
+                                   ValueRange{mutableContainer}, resume,
+                                   ValueRange{mutableContainer});
+        }
       }
     }
     setCurrent(write);
-    Value updated = directStorage
-                        ? mutableContainer
-                        : cloneSequentialValue(mutableContainer, location);
-    Value epoch;
-    if (directStorage)
-      epoch = containerEpoch(base.reference, *currentContainer, location);
-    sim::SimContainerWriteOp::create(builder, location, updated,
-                                     destination.index, *converted);
-    if (!directStorage) {
-      if (failed(writeCapturedLValue(base, updated, false, false, location,
-                                     Value{}, StoredValue::Owned)))
-        return failure();
+    Value ownerReference = containerOwnerReference(base);
+    auto finishInPlaceWrite = [&]() {
+      Value epoch = ownerReference
+                        ? containerEpoch(ownerReference, *currentContainer,
+                                         location)
+                        : Value{};
+      sim::SimContainerWriteOp::create(builder, location, mutableContainer,
+                                       destination.index, *converted,
+                                       /*owned=*/stored == StoredValue::Owned);
+      if (epoch) {
+        Block *notify = addBlock();
+        cf::CondBranchOp::create(builder, location, wasNull, publish,
+                                 ValueRange{mutableContainer}, notify,
+                                 ValueRange{});
+        setCurrent(notify);
+        sim::SimContainerNotifyOwnerOp::create(builder, location,
+                                               ownerReference,
+                                               *currentContainer, epoch);
+        cf::BranchOp::create(builder, location, resume,
+                             ValueRange{mutableContainer});
+      } else {
+        cf::CondBranchOp::create(builder, location, wasNull, publish,
+                                 ValueRange{mutableContainer}, resume,
+                                 ValueRange{mutableContainer});
+      }
+    };
+    if (*usesDefault) {
+      Block *cloneBlock = addBlock();
+      Block *inPlaceBlock = addBlock();
+      cf::CondBranchOp::create(builder, location, *usesDefault, cloneBlock,
+                               ValueRange{}, inPlaceBlock, ValueRange{});
+      setCurrent(cloneBlock);
+      Value cloned = cloneSequentialValue(mutableContainer, location);
+      // Do not mark owned here: any nested container handles inside *converted
+      // came from the associative default rather than from `cloned`.
+      sim::SimContainerWriteOp::create(builder, location, cloned,
+                                       destination.index, *converted,
+                                       /*owned=*/false);
+      cf::BranchOp::create(builder, location, publish, ValueRange{cloned});
+
+      setCurrent(inPlaceBlock);
+      finishInPlaceWrite();
     } else {
-      if (epoch)
-        sim::SimContainerNotifyOwnerOp::create(
-            builder, location, base.reference, *currentContainer, epoch);
-      Block *publish = addBlock();
-      Block *published = addBlock();
-      cf::CondBranchOp::create(builder, location, wasNull, publish,
-                               ValueRange{}, published, ValueRange{});
-      setCurrent(publish);
-      if (failed(writeCapturedLValue(base, updated, false, false, location,
-                                     Value{}, StoredValue::Owned)))
-        return failure();
-      cf::BranchOp::create(builder, location, published);
-      setCurrent(published);
+      finishInPlaceWrite();
     }
+    setCurrent(publish);
+    Value toPublish = publish->getArgument(0);
+    if (failed(writeCapturedLValue(base, toPublish, false, false, location,
+                                   Value{}, StoredValue::Owned)))
+      return failure();
     if (current->empty() || !current->back().hasTrait<OpTrait::IsTerminator>())
-      cf::BranchOp::create(builder, location, resume, ValueRange{updated});
+      cf::BranchOp::create(builder, location, resume, ValueRange{toPublish});
     setCurrent(resume);
     destination.container = resume->getArgument(0);
     return success();
@@ -4124,28 +4220,19 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     Value sameSize =
         arith::CmpIOp::create(builder, location, arith::CmpIPredicate::eq,
                               sourceSize, destination.limit);
+    Block *matched = addBlock();
     Block *writeHeader = addBlock();
     writeHeader->addArgument(builder.getI64Type(), location);
     Block *writeBody = addBlock();
+    Block *loopDone = addBlock();
     Block *mismatch = addBlock();
     Block *done = addBlock();
-    bool directStorage =
-        !nonblocking && base.kind == CapturedLValue::Kind::Reference &&
-        isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
-            base.reference.getType());
-    Value epoch;
-    Block *notify = nullptr;
-    if (directStorage) {
-      epoch = containerEpoch(base.reference, *queue, location);
-      if (epoch)
-        notify = addBlock();
-    }
     Value zero = arith::ConstantOp::create(
         builder, location, builder.getI64Type(), builder.getI64IntegerAttr(0));
     Value one = arith::ConstantOp::create(
         builder, location, builder.getI64Type(), builder.getI64IntegerAttr(1));
-    cf::CondBranchOp::create(builder, location, sameSize, writeHeader,
-                             ValueRange{zero}, mismatch, ValueRange{});
+    cf::CondBranchOp::create(builder, location, sameSize, matched, ValueRange{},
+                             mismatch, ValueRange{});
     setCurrent(mismatch);
     // IEEE 1800-2017 7.6 requires a queue source assigned to a slice to have
     // exactly the slice's run-time element count. A mismatch reports an error
@@ -4153,13 +4240,85 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     sim::SimErrorOp::create(builder, location,
                             function.getBody().front().getArgument(0));
     cf::BranchOp::create(builder, location, done);
+    setCurrent(matched);
+    Value targetQueue = *queue;
+    Value needsPublish, ownerReference, existingQueue, epoch, invalidAssocKey;
+    if (!nonblocking) {
+      bool hasAssocOwner = false;
+      if (base.kind == CapturedLValue::Kind::Reference && base.reference) {
+        if (failed(allocateReferencedEntry(base.reference, location,
+                                           &hasAssocOwner, &invalidAssocKey)))
+          return failure();
+        if (hasAssocOwner) {
+          FailureOr<Value> reloaded = loadCapturedLValue(base, location);
+          if (failed(reloaded))
+            return failure();
+          targetQueue = *reloaded;
+          if (invalidAssocKey) {
+            Block *cloneDefault = addBlock();
+            Block *isolated = addBlock();
+            isolated->addArgument(targetQueue.getType(), location);
+            cf::CondBranchOp::create(builder, location, invalidAssocKey,
+                                     cloneDefault, ValueRange{}, isolated,
+                                     ValueRange{targetQueue});
+            setCurrent(cloneDefault);
+            Value cloned = cloneSequentialValue(targetQueue, location);
+            cf::BranchOp::create(builder, location, isolated,
+                                 ValueRange{cloned});
+            setCurrent(isolated);
+            targetQueue = isolated->getArgument(0);
+          }
+        }
+      }
+      existingQueue = targetQueue;
+      ownerReference = containerOwnerReference(base);
+      if (ownerReference)
+        epoch = containerEpoch(ownerReference, existingQueue, location);
+      Value wasNull = sim::SimManagedIsNullOp::create(
+          builder, location, builder.getI1Type(), targetQueue);
+      FailureOr<Value> usesDefault =
+          containerLValueUsesAssocDefault(base, location);
+      if (failed(usesDefault))
+        return failure();
+      needsPublish =
+          *usesDefault
+              ? Value(arith::OrIOp::create(builder, location, wasNull,
+                                           *usesDefault))
+              : wasNull;
+      if (invalidAssocKey) {
+        Value trueConst = arith::ConstantOp::create(
+            builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+        Value validAssocKey = arith::XOrIOp::create(
+            builder, location, invalidAssocKey, trueConst);
+        needsPublish =
+            arith::AndIOp::create(builder, location, needsPublish, validAssocKey);
+      }
+      FailureOr<Value> allocated =
+          ensureSequentialContainer(targetQueue, location);
+      if (failed(allocated))
+        return failure();
+      targetQueue = *allocated;
+      if (*usesDefault) {
+        Block *cloneBlock = addBlock();
+        Block *ready = addBlock();
+        ready->addArgument(targetQueue.getType(), location);
+        cf::CondBranchOp::create(builder, location, *usesDefault, cloneBlock,
+                                 ValueRange{}, ready, ValueRange{targetQueue});
+        setCurrent(cloneBlock);
+        Value cloned = cloneSequentialValue(targetQueue, location);
+        cf::BranchOp::create(builder, location, ready, ValueRange{cloned});
+        setCurrent(ready);
+        targetQueue = ready->getArgument(0);
+      }
+    }
+    cf::BranchOp::create(builder, location, writeHeader, ValueRange{zero});
     setCurrent(writeHeader);
     Value ordinal = writeHeader->getArgument(0);
     Value more =
         arith::CmpIOp::create(builder, location, arith::CmpIPredicate::ult,
                               ordinal, destination.limit);
     cf::CondBranchOp::create(builder, location, more, writeBody, ValueRange{},
-                             notify ? notify : done, ValueRange{});
+                             loopDone, ValueRange{});
     setCurrent(writeBody);
     Value index =
         arith::AddIOp::create(builder, location, destination.index, ordinal);
@@ -4179,15 +4338,41 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
       sim::SimReferencePathNBAEnqueueOp::create(builder, location, element,
                                                 path, delay);
     } else {
-      sim::SimContainerWriteOp::create(builder, location, *queue, index,
+      sim::SimContainerWriteOp::create(builder, location, targetQueue, index,
                                        element);
     }
     Value next = arith::AddIOp::create(builder, location, ordinal, one);
     cf::BranchOp::create(builder, location, writeHeader, ValueRange{next});
-    if (notify) {
-      setCurrent(notify);
-      sim::SimContainerNotifyOwnerOp::create(builder, location, base.reference,
-                                             *queue, epoch);
+    setCurrent(loopDone);
+    if (needsPublish) {
+      Block *publish = addBlock();
+      Block *notify = epoch ? addBlock() : nullptr;
+      if (notify && invalidAssocKey) {
+        Block *checkValid = addBlock();
+        cf::CondBranchOp::create(builder, location, needsPublish, publish,
+                                 ValueRange{}, checkValid, ValueRange{});
+        setCurrent(checkValid);
+        cf::CondBranchOp::create(builder, location, invalidAssocKey, done,
+                                 ValueRange{}, notify, ValueRange{});
+      } else {
+        cf::CondBranchOp::create(builder, location, needsPublish, publish,
+                                 ValueRange{}, notify ? notify : done,
+                                 ValueRange{});
+      }
+      if (notify) {
+        setCurrent(notify);
+        sim::SimContainerNotifyOwnerOp::create(
+            builder, location, ownerReference, existingQueue, epoch);
+        cf::BranchOp::create(builder, location, done);
+      }
+      setCurrent(publish);
+      if (failed(writeCapturedLValue(base, targetQueue, false, false, location,
+                                     Value{}, StoredValue::Owned)))
+        return failure();
+      if (current->empty() ||
+          !current->back().hasTrait<OpTrait::IsTerminator>())
+        cf::BranchOp::create(builder, location, done);
+    } else {
       cf::BranchOp::create(builder, location, done);
     }
     setCurrent(done);
@@ -4210,12 +4395,12 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     FailureOr<Value> currentContainer = loadCapturedLValue(base, location);
     if (failed(currentContainer))
       return failure();
-    CapturedLValue createBase = base;
-    CapturedLValue existingBase = base;
     Value isNull = sim::SimManagedIsNullOp::create(
         builder, location, builder.getI1Type(), *currentContainer);
     Block *create = addBlock();
     Block *existing = addBlock();
+    Block *publish = addBlock();
+    publish->addArgument((*currentContainer).getType(), location);
     Block *resume = addBlock();
     resume->addArgument((*currentContainer).getType(), location);
     cf::CondBranchOp::create(builder, location, isNull, create, ValueRange{},
@@ -4226,35 +4411,57 @@ LogicalResult UnitLowering::writeCapturedLValue(CapturedLValue &destination,
     if (failed(allocated))
       return failure();
     sim::SimAssocWriteOp::create(builder, location, *allocated,
-                                 destination.index, *converted);
-    if (failed(writeCapturedLValue(createBase, *allocated, false, false,
-                                   location, Value{}, StoredValue::Owned)))
-      return failure();
-    cf::BranchOp::create(builder, location, resume, ValueRange{*allocated});
+                                 destination.index, *converted,
+                                 /*owned=*/false);
+    cf::BranchOp::create(builder, location, publish, ValueRange{*allocated});
 
     setCurrent(existing);
-    bool directStorage =
-        base.kind == CapturedLValue::Kind::Reference &&
-        isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
-            base.reference.getType());
-    Value updated = directStorage
-                        ? *currentContainer
-                        : Value(sim::SimContainerCloneOp::create(
-                              builder, location, (*currentContainer).getType(),
-                              *currentContainer));
-    Value epoch;
-    if (directStorage)
-      epoch = containerEpoch(existingBase.reference, updated, location);
-    sim::SimAssocWriteOp::create(builder, location, updated, destination.index,
-                                 *converted);
-    if (epoch)
-      sim::SimContainerNotifyOwnerOp::create(
-          builder, location, existingBase.reference, updated, epoch);
-    else if (!directStorage &&
-             failed(writeCapturedLValue(existingBase, updated, false, false,
-                                        location, Value{}, StoredValue::Owned)))
+    FailureOr<Value> usesDefault =
+        containerLValueUsesAssocDefault(base, location);
+    if (failed(usesDefault))
       return failure();
-    cf::BranchOp::create(builder, location, resume, ValueRange{updated});
+    Value ownerReference = containerOwnerReference(base);
+    auto writeExistingInPlace = [&]() {
+      Value epoch = ownerReference
+                        ? containerEpoch(ownerReference, *currentContainer,
+                                         location)
+                        : Value{};
+      sim::SimAssocWriteOp::create(builder, location, *currentContainer,
+                                   destination.index, *converted,
+                                   /*owned=*/stored == StoredValue::Owned);
+      if (epoch)
+        sim::SimContainerNotifyOwnerOp::create(builder, location,
+                                               ownerReference,
+                                               *currentContainer, epoch);
+      cf::BranchOp::create(builder, location, resume,
+                           ValueRange{*currentContainer});
+    };
+    if (*usesDefault) {
+      Block *cloneBlock = addBlock();
+      Block *inPlaceBlock = addBlock();
+      cf::CondBranchOp::create(builder, location, *usesDefault, cloneBlock,
+                               ValueRange{}, inPlaceBlock, ValueRange{});
+      setCurrent(cloneBlock);
+      Value cloned = sim::SimContainerCloneOp::create(
+          builder, location, (*currentContainer).getType(), *currentContainer);
+      // Do not mark owned here: any nested container handles inside *converted
+      // came from the associative default rather than from `cloned`.
+      sim::SimAssocWriteOp::create(builder, location, cloned, destination.index,
+                                   *converted, /*owned=*/false);
+      cf::BranchOp::create(builder, location, publish, ValueRange{cloned});
+
+      setCurrent(inPlaceBlock);
+      writeExistingInPlace();
+    } else {
+      writeExistingInPlace();
+    }
+    setCurrent(publish);
+    Value toPublish = publish->getArgument(0);
+    if (failed(writeCapturedLValue(base, toPublish, false, false, location,
+                                   Value{}, StoredValue::Owned)))
+      return failure();
+    if (current->empty() || !current->back().hasTrait<OpTrait::IsTerminator>())
+      cf::BranchOp::create(builder, location, resume, ValueRange{toPublish});
     setCurrent(resume);
     destination.container = resume->getArgument(0);
     return success();

@@ -1793,7 +1793,10 @@ static sim::SimReferencePathAssocOp getReferencedEntry(Value reference) {
 }
 
 FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
-                                                   Location location) {
+                                                   Location location,
+                                                   Value *invalidKey) {
+  if (invalidKey)
+    *invalidKey = {};
   sim::SimReferencePathAssocOp entry = getReferencedEntry(reference);
   if (!entry)
     return loadReference(reference, location);
@@ -1864,14 +1867,38 @@ FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
     }
     return value.getType() == containerType ? value : Value{};
   };
+  bool hasFourStateKey = isa_and_nonnull<sim::LogicType>(
+      sim::getPackedScalarType(entry.getKey().getType()));
+  bool trackInvalidKey = hasFourStateKey && invalidKey != nullptr;
+  Value falseConst =
+      trackInvalidKey
+          ? Value(arith::ConstantOp::create(builder, location,
+                                            builder.getI1Type(),
+                                            builder.getBoolAttr(false)))
+          : Value{};
+  Value trueConst =
+      trackInvalidKey
+          ? Value(arith::ConstantOp::create(builder, location,
+                                            builder.getI1Type(),
+                                            builder.getBoolAttr(true)))
+          : Value{};
+  auto resumeArgs = [&](Value value, Value invalid) {
+    SmallVector<Value, 2> args{value};
+    if (trackInvalidKey)
+      args.push_back(invalid);
+    return args;
+  };
   Value projected = projectFromEntry(read.getValue());
   Block *hit = projected ? nullptr : addBlock();
   Block *missing = addBlock();
   Block *resume = addBlock();
   resume->addArgument(containerType, location);
+  if (trackInvalidKey)
+    resume->addArgument(builder.getI1Type(), location);
   if (projected)
     cf::CondBranchOp::create(builder, location, read.getPresent(), resume,
-                             ValueRange{projected}, missing, ValueRange{});
+                             resumeArgs(projected, falseConst), missing,
+                             ValueRange{});
   else
     cf::CondBranchOp::create(builder, location, read.getPresent(), hit,
                              ValueRange{}, missing, ValueRange{});
@@ -1880,7 +1907,8 @@ FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
     FailureOr<Value> loaded = loadReference(reference, location);
     if (failed(loaded))
       return failure();
-    cf::BranchOp::create(builder, location, resume, ValueRange{*loaded});
+    cf::BranchOp::create(builder, location, resume,
+                         resumeArgs(*loaded, falseConst));
   }
   setCurrent(missing);
   Value fallback = projected;
@@ -1890,12 +1918,22 @@ FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
       return failure();
     fallback = *loaded;
   }
-  // A key with x or z bits names no entry (7.8.6).
-  if (isa<sim::LogicType>(entry.getKey().getType())) {
-    Value known = splitKnownBits(entry.getKey(), location).second;
+  // A key with x or z bits names no entry (7.8.6). Isolate any container
+  // supplied by a user default so references through an invalid key cannot
+  // mutate the associative array's default value in place (7.9.11).
+  if (hasFourStateKey) {
+    FailureOr<Value> key = toPackedScalar(entry.getKey(), location);
+    if (failed(key))
+      return failure();
+    Value known = splitKnownBits(*key, location).second;
     Block *allocate = addBlock();
+    Block *unknownKey = addBlock();
     cf::CondBranchOp::create(builder, location, known, allocate, ValueRange{},
-                             resume, ValueRange{fallback});
+                             unknownKey, ValueRange{});
+    setCurrent(unknownKey);
+    Value isolated = cloneSequentialValue(fallback, location);
+    cf::BranchOp::create(builder, location, resume,
+                         resumeArgs(isolated, trueConst));
     setCurrent(allocate);
   }
   llvm::SaveAndRestore recorded(sensitivityExcluded, true);
@@ -1911,23 +1949,44 @@ FailureOr<Value> UnitLowering::loadOwningContainer(Value reference,
   FailureOr<Value> allocated = loadReference(reference, location);
   if (failed(allocated))
     return failure();
-  cf::BranchOp::create(builder, location, resume, ValueRange{*allocated});
+  cf::BranchOp::create(builder, location, resume,
+                       resumeArgs(*allocated, falseConst));
   setCurrent(resume);
   Value container = resume->getArgument(0);
+  if (trackInvalidKey)
+    *invalidKey = resume->getArgument(1);
   if (projected)
     recordContainerSource(container, projected);
   return container;
 }
 
 LogicalResult UnitLowering::allocateReferencedEntry(Value actual,
-                                                    Location location) {
+                                                    Location location,
+                                                    bool *allocated,
+                                                    Value *invalidKey) {
+  if (allocated)
+    *allocated = false;
+  if (invalidKey)
+    *invalidKey = {};
   sim::SimReferencePathAssocOp entry = getReferencedEntry(actual);
   if (!entry)
     return success();
+  if (allocated)
+    *allocated = true;
   Block *resume = addBlock();
   // A key with x or z bits names no entry (7.8.6).
-  if (isa<sim::LogicType>(entry.getKey().getType())) {
-    Value known = splitKnownBits(entry.getKey(), location).second;
+  if (isa_and_nonnull<sim::LogicType>(
+          sim::getPackedScalarType(entry.getKey().getType()))) {
+    FailureOr<Value> key = toPackedScalar(entry.getKey(), location);
+    if (failed(key))
+      return failure();
+    Value known = splitKnownBits(*key, location).second;
+    if (invalidKey) {
+      Value trueConst = arith::ConstantOp::create(
+          builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+      *invalidKey =
+          arith::XOrIOp::create(builder, location, known, trueConst);
+    }
     Block *valid = addBlock();
     cf::CondBranchOp::create(builder, location, known, valid, ValueRange{},
                              resume, ValueRange{});
@@ -1972,12 +2031,14 @@ LogicalResult UnitLowering::publishContainer(Value reference, Value container,
 }
 
 LogicalResult UnitLowering::storeReference(Value reference, Value value,
-                                           Location location) {
+                                           Location location,
+                                           StoredValue stored) {
   // Function output/inout copy-back uses this path without a CapturedLValue.
   // It is still a write for implicit sensitivity (IEEE 1800-2023 9.2.2.2.1),
   // including when the actual is an indexed view of a captured declaration.
   recordImplicitWrite(reference);
-  value = cloneSequentialValue(value, location);
+  if (stored == StoredValue::Borrowed)
+    value = cloneSequentialValue(value, location);
   if (isa<sim::RefType>(reference.getType())) {
     if (std::optional<uint64_t> siteID =
             getProceduralTimingPathStorageID(reference))
@@ -3614,12 +3675,11 @@ FailureOr<Value> UnitLowering::watchWholeContainerRead(Operation *op,
       return failure();
     return value;
   }
-  // So does a class property that is a dynamic array (8.4). A write to one
-  // held in an aggregate property changes the property, which its field
-  // watch sees.
+  // A class property can hold a dynamic array directly or inside an aggregate;
+  // elements of those arrays change in place (IEEE 1800-2023 8.4, 9.2.2.2.1).
   if (source.getDefiningOp<sim::SimManagedLoadOp>()) {
-    if (selects.empty())
-      recordContainerSizeRead(*value, location);
+    if (failed(recordHeldContainersRead(*value, location)))
+      return failure();
     return value;
   }
   Value selected;
@@ -3993,6 +4053,57 @@ Value UnitLowering::containerEpoch(Value reference, Value container,
       return {};
   }
   return sim::SimContainerEpochOp::create(builder, location, container);
+}
+
+Value UnitLowering::containerOwnerReference(const CapturedLValue &lvalue) {
+  const CapturedLValue *at = &lvalue;
+  while (at->kind != CapturedLValue::Kind::Reference &&
+         at->children.size() == 1)
+    at = &at->children.front();
+  if (at->kind != CapturedLValue::Kind::Reference || !at->reference)
+    return {};
+  Value reference = at->reference;
+  while (reference) {
+    if (auto op = reference.getDefiningOp<sim::SimArgumentRefFromRefOp>()) {
+      reference = op.getInput();
+      continue;
+    }
+    if (auto op = reference.getDefiningOp<sim::SimArgumentRefFromManagedOp>()) {
+      reference = op.getInput();
+      continue;
+    }
+    if (auto op = reference.getDefiningOp<sim::SimArgumentRefFromPathOp>()) {
+      reference = op.getInput();
+      continue;
+    }
+    if (auto op = reference.getDefiningOp<sim::SimArgumentRefRetypeOp>()) {
+      reference = op.getInput();
+      continue;
+    }
+    if (auto op = reference.getDefiningOp<sim::SimReferencePathIndexOp>()) {
+      reference = op.getOwnerReference();
+      continue;
+    }
+    if (auto op = reference.getDefiningOp<sim::SimReferencePathAssocOp>()) {
+      reference = op.getOwnerReference();
+      continue;
+    }
+    if (auto op =
+            reference.getDefiningOp<sim::SimReferencePathAggregateElementOp>()) {
+      reference = op.getOwnerReference();
+      continue;
+    }
+    if (auto op =
+            reference.getDefiningOp<sim::SimReferencePathAggregateSliceOp>()) {
+      reference = op.getOwnerReference();
+      continue;
+    }
+    break;
+  }
+  if (reference && isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
+                       reference.getType()))
+    return reference;
+  return {};
 }
 
 void UnitLowering::recordWholeContainerWrite(Value reference,

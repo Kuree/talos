@@ -481,7 +481,9 @@ bool validIntrinsic(const Image &image, const Function &function,
       signature.id != TALOS_RT_INTRINSIC_V1_REAL_COMPARE &&
       signature.id != TALOS_RT_INTRINSIC_V1_STRING_TO_PACKED &&
       signature.id != TALOS_RT_INTRINSIC_V1_CONTAINER_EXPORT_BITSTREAM &&
+      signature.id != TALOS_RT_INTRINSIC_V1_CONTAINER_WRITE &&
       signature.id != TALOS_RT_INTRINSIC_V1_ASSOC_READ &&
+      signature.id != TALOS_RT_INTRINSIC_V1_ASSOC_WRITE &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCK_OCCURRENCE_CONSUME &&
       signature.id != TALOS_RT_INTRINSIC_V1_VPI_USER_SYSTEM_TASK &&
       signature.id != TALOS_RT_INTRINSIC_V1_CLOCKING_OUTPUT_TRACK &&
@@ -1179,7 +1181,7 @@ bool validIntrinsic(const Image &image, const Function &function,
            twoStateBits(input(1), 64) &&
            (managedValue(output(0)) || argumentRef(output(0)));
   case TALOS_RT_INTRINSIC_V1_CONTAINER_WRITE:
-    return signature.flags == 0 && site.inputCount == 3 &&
+    return signature.flags <= 1 && site.inputCount == 3 &&
            site.outputCount == 0 && managed(input(0)) &&
            twoStateBits(input(1), 64) && managedValue(input(2));
   case TALOS_RT_INTRINSIC_V1_CONTAINER_CREATE:
@@ -1658,7 +1660,7 @@ bool validIntrinsic(const Image &image, const Function &function,
             (site.outputCount == 2 && twoStateBits(output(1), 1))) &&
            managed(input(0)) && assocKey(input(1)) && managedValue(output(0));
   case TALOS_RT_INTRINSIC_V1_ASSOC_WRITE:
-    return signature.flags == 0 && site.inputCount == 3 &&
+    return signature.flags <= 1 && site.inputCount == 3 &&
            site.outputCount == 0 && managed(input(0)) && assocKey(input(1)) &&
            managedValue(input(2));
   case TALOS_RT_INTRINSIC_V1_ASSOC_EXISTS:

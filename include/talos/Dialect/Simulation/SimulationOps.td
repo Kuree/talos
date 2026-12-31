@@ -2920,7 +2920,13 @@ def SimContainerWriteOp : SimOp<"container.write", [
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
   let summary = "typed write to a dynamic array or queue";
-  let arguments = (ins AnyType:$container, I64:$index, AnyType:$value);
+  let description = [{
+    Writes an element to a dynamic array or queue. When `owned` is set, an
+    existing slot preserves unchanged sibling containers in place and takes
+    direct ownership of any replaced containers (IEEE 1800-2023 7.10.3, 13.5.2).
+  }];
+  let arguments = (ins AnyType:$container, I64:$index, AnyType:$value,
+                   UnitAttr:$owned);
   let hasVerifier = 1;
 }
 
@@ -3000,7 +3006,13 @@ def SimAssocWriteOp : SimOp<"assoc.write", [
     MemoryEffects<[MemRead<SimHeapResource>, MemWrite<SimHeapResource>]>
   ]> {
   let summary = "insert or replace an explicit associative entry";
-  let arguments = (ins SimAssocArrayType:$array, AnyType:$key, AnyType:$value);
+  let description = [{
+    Inserts or replaces an associative entry. When `owned` is set, an existing
+    entry preserves unchanged sibling containers in place and takes direct
+    ownership of any replaced containers (IEEE 1800-2023 7.10.3, 13.5.2).
+  }];
+  let arguments = (ins SimAssocArrayType:$array, AnyType:$key, AnyType:$value,
+                   UnitAttr:$owned);
   let hasVerifier = 1;
 }
 

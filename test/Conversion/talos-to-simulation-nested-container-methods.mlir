@@ -227,26 +227,33 @@ module {
 // CHECK-LABEL: simulation.func private @unit_0
 // CHECK: %[[ORIGINAL_PARENT:.*]] = simulation.ref.load %[[PARENT_REF:arg[0-9]+]]
 // CHECK: %[[ORIGINAL_QUEUE:.*]] = simulation.assoc.read %[[ORIGINAL_PARENT]],
+// Only an associative-array default value needs a clone; an existing entry
+// mutates in place so outstanding element references retain identity.
+// CHECK: simulation.assoc.has_default
 // CHECK: simulation.container.clone %{{.*}}
+// CHECK: ^{{bb[0-9]+}}(%[[READY_QUEUE:.*]]: !simulation.queue<i32, 0>):
 // CHECK: ^{{bb[0-9]+}}(%[[MUTATED_QUEUE:.*]]: !simulation.queue<i32, 0>):
 // CHECK: simulation.queue.insert {{.*}} into %[[MUTATED_QUEUE]]
+// CHECK: cf.cond_br %{{.+}}, ^[[PUBLISH:bb[0-9]+]], ^bb
+// CHECK: ^[[PUBLISH]]:
 // The parent is reloaded after mutation so argument/with-clause side effects
 // to sibling elements are retained by the recursive writeback.
 // CHECK: %[[FRESH_PARENT:.*]] = simulation.ref.load %[[PARENT_REF]]
-// Existing direct variable storage mutates in place so outstanding element
-// references retain identity. Only the null-container branch creates and
-// publishes a replacement parent.
-// CHECK: simulation.assoc.write %[[FRESH_PARENT]], {{.*}}, %[[MUTATED_QUEUE]]
+// CHECK: simulation.assoc.write %[[FRESH_PARENT]], {{.*}}, %[[MUTATED_QUEUE]] <{owned}>
 
 // CHECK-LABEL: simulation.func private @unit_1
 // CHECK: %[[BACK_ORIGINAL_PARENT:.*]] = simulation.ref.load %[[BACK_PARENT_REF:arg[0-9]+]]
 // CHECK: %[[BACK_ORIGINAL_QUEUE:.*]] = simulation.assoc.read %[[BACK_ORIGINAL_PARENT]],
+// CHECK: simulation.assoc.has_default
 // CHECK: simulation.container.clone %{{.*}}
+// CHECK: ^{{bb[0-9]+}}(%[[BACK_READY_QUEUE:.*]]: !simulation.queue<i32, 0>):
 // CHECK: ^{{bb[0-9]+}}(%[[BACK_MUTATED_QUEUE:.*]]: !simulation.queue<i32, 0>):
 // CHECK-NOT: simulation.container.size %[[BACK_MUTATED_QUEUE]]
 // CHECK: simulation.queue.push_back {{.*}} into %[[BACK_MUTATED_QUEUE]]
+// CHECK: cf.cond_br %{{.+}}, ^[[BACK_PUBLISH:bb[0-9]+]], ^bb
+// CHECK: ^[[BACK_PUBLISH]]:
 // CHECK: %[[BACK_FRESH_PARENT:.*]] = simulation.ref.load %[[BACK_PARENT_REF]]
-// CHECK: simulation.assoc.write %[[BACK_FRESH_PARENT]], {{.*}}, %[[BACK_MUTATED_QUEUE]]
+// CHECK: simulation.assoc.write %[[BACK_FRESH_PARENT]], {{.*}}, %[[BACK_MUTATED_QUEUE]] <{owned}>
 
 // CHECK-LABEL: simulation.func private @unit_2
 // CHECK: simulation.assoc.traverse

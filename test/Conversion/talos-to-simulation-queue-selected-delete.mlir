@@ -9,9 +9,13 @@
 // CHECK: %[[LAST:.*]] = arith.subi %[[SIZE]],
 // CHECK: %[[INDEX:.*]] = arith.subi {{.*}},
 // CHECK: %[[CHILD:.*]] = simulation.container.read %[[PARENT]], {{.*}}
-// CHECK: simulation.container.clone %[[CHILD]]
-// CHECK: simulation.container.delete %[[MUTABLE:[^ ]+]]
-// CHECK: simulation.container.write {{.*}}, {{.*}}, %[[MUTABLE]]
+// CHECK: %[[IS_NULL:.*]] = simulation.managed.is_null %[[CHILD]]
+// CHECK-NOT: simulation.container.clone
+// CHECK: ^bb{{[0-9]+}}(%[[MUTABLE:[^:]+]]: !simulation.dynamic_array<!simulation.logic<32>>):
+// CHECK-NEXT: simulation.container.delete %[[MUTABLE]]
+// CHECK-NEXT: cf.cond_br %[[IS_NULL]], ^[[PUBLISH:bb[0-9]+]], ^bb
+// CHECK: ^[[PUBLISH]]:
+// CHECK: simulation.container.write {{.*}}, {{.*}}, %[[MUTABLE]] <{owned}>
 
 module {
   talos.sv.symbol.definition @s0.queue_selected_delete <{

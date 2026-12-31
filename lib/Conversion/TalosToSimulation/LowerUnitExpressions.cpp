@@ -7200,12 +7200,14 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
       bool isReference =
           isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType,
               sim::ReferencePathType>(container.getType());
+      Value invalidAssocKey;
       if (isReference) {
         // Selecting inside a missing entry for a reference creates the entry
         // with its defaults (IEEE 1800-2023 7.8.7, 7.9.11, 13.5.2).
-        FailureOr<Value> loaded = lvalue
-                                      ? loadOwningContainer(container, location)
-                                      : loadReference(container, location);
+        FailureOr<Value> loaded =
+            lvalue
+                ? loadOwningContainer(container, location, &invalidAssocKey)
+                : loadReference(container, location);
         if (failed(loaded))
           return failure();
         container = *loaded;
@@ -7297,11 +7299,20 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
                  failure();
         Value wasNull = sim::SimManagedIsNullOp::create(
             builder, location, builder.getI1Type(), container);
+        Value shouldPublish = wasNull;
+        if (invalidAssocKey) {
+          Value trueConst = arith::ConstantOp::create(
+              builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+          Value validAssocKey = arith::XOrIOp::create(
+              builder, location, invalidAssocKey, trueConst);
+          shouldPublish =
+              arith::AndIOp::create(builder, location, wasNull, validAssocKey);
+        }
         Block *publish = addBlock();
         Block *existing = addBlock();
         Block *ready = addBlock();
         ready->addArgument(sourceValueType, location);
-        cf::CondBranchOp::create(builder, location, wasNull, publish,
+        cf::CondBranchOp::create(builder, location, shouldPublish, publish,
                                  ValueRange{}, existing, ValueRange{});
         setCurrent(publish);
         if (failed(publishContainer(*input, *materialized, location)))
@@ -7311,7 +7322,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
           return failure();
         cf::BranchOp::create(builder, location, ready, ValueRange{*published});
         setCurrent(existing);
-        cf::BranchOp::create(builder, location, ready, ValueRange{container});
+        cf::BranchOp::create(builder, location, ready,
+                             ValueRange{*materialized});
         setCurrent(ready);
         recordContainerSource(ready->getArgument(0), container);
         container = ready->getArgument(0);
@@ -7362,11 +7374,12 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
     bool isReference =
         isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType,
             sim::ReferencePathType>(container.getType());
+    Value invalidAssocKey;
     if (isReference) {
       // As above. `$` in the index is the last element of the new entry's.
-      FailureOr<Value> loaded = lvalue
-                                    ? loadOwningContainer(container, location)
-                                    : loadReference(container, location);
+      FailureOr<Value> loaded =
+          lvalue ? loadOwningContainer(container, location, &invalidAssocKey)
+                 : loadReference(container, location);
       if (failed(loaded))
         return failure();
       container = *loaded;
@@ -7386,11 +7399,20 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         return failure();
       Value wasNull = sim::SimManagedIsNullOp::create(
           builder, location, builder.getI1Type(), container);
+      Value shouldPublish = wasNull;
+      if (invalidAssocKey) {
+        Value trueConst = arith::ConstantOp::create(
+            builder, location, builder.getI1Type(), builder.getBoolAttr(true));
+        Value validAssocKey = arith::XOrIOp::create(
+            builder, location, invalidAssocKey, trueConst);
+        shouldPublish =
+            arith::AndIOp::create(builder, location, wasNull, validAssocKey);
+      }
       Block *publish = addBlock();
       Block *existing = addBlock();
       Block *ready = addBlock();
       ready->addArgument(sourceValueType, location);
-      cf::CondBranchOp::create(builder, location, wasNull, publish,
+      cf::CondBranchOp::create(builder, location, shouldPublish, publish,
                                ValueRange{}, existing, ValueRange{});
       setCurrent(publish);
       if (failed(publishContainer(*input, *materialized, location)))
@@ -7400,7 +7422,8 @@ FailureOr<Value> UnitLowering::lowerSelection(Operation *op, bool lvalue) {
         return failure();
       cf::BranchOp::create(builder, location, ready, ValueRange{*published});
       setCurrent(existing);
-      cf::BranchOp::create(builder, location, ready, ValueRange{container});
+      cf::BranchOp::create(builder, location, ready,
+                           ValueRange{*materialized});
       setCurrent(ready);
       Value owner = ready->getArgument(0);
       recordContainerSource(owner, container);

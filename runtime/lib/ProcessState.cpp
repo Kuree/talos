@@ -826,7 +826,7 @@ extern "C" talos_rt_status talos_rt_v1_argument_ref_store(
     talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
-    return talos_rt_v1_reference_path_store(lane, owner, value, unknown);
+    return talos_rt_reference_path_store_owned(lane, owner, value, unknown);
   }
   if (managed == 1) {
     if (valueKind == TALOS_RT_ARGUMENT_VALUE_CLASS) {

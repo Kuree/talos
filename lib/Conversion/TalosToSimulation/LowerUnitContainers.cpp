@@ -577,7 +577,7 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
   }
   FailureOr<Value> receiver;
   std::optional<CapturedLValue> capturedReceiver;
-  Value commitCondition, existing, epoch;
+  Value commitCondition, existing, epoch, ownerReference, usesAssocDefault;
   if (receiverOverride) {
     receiver = receiverOverride;
   } else if (mutatesReceiver) {
@@ -592,30 +592,45 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     if (failed(captured) || failed(loaded))
       return failure();
     // Assignments already establish container value semantics by cloning at
-    // the publication boundary.  A method invoked on direct variable storage
-    // must therefore mutate that variable's existing container identity in
-    // place: IEEE 1800-2017 7.10.3 requires references to surviving queue
-    // elements to remain current across queue-method updates.  Selected
-    // container values still need copy/rebuild publication through their
-    // parent lvalue.
-    bool directStorage =
-        captured->kind == CapturedLValue::Kind::Reference &&
-        isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
-            captured->reference.getType());
-    Value updated =
-        directStorage ? *loaded : cloneSequentialValue(*loaded, location);
-    if (directStorage) {
-      commitCondition = sim::SimManagedIsNullOp::create(
-          builder, location, builder.getI1Type(), *loaded);
+    // the publication boundary. A mutating method must operate on the existing
+    // container identity in place so surviving element references stay current
+    // (IEEE 1800-2023 7.10.3, 13.5.2), cloning and publishing back only when
+    // the target was unallocated or came from a missing associative default
+    // (7.8.7, 7.9.11).
+    Value wasNull = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), *loaded);
+    FailureOr<Value> usesDefault =
+        containerLValueUsesAssocDefault(*captured, location);
+    if (failed(usesDefault))
+      return failure();
+    usesAssocDefault = *usesDefault;
+    Value updated = *loaded;
+    if (usesAssocDefault) {
+      Block *cloneBlock = addBlock();
+      Block *ready = addBlock();
+      ready->addArgument((*loaded).getType(), location);
+      cf::CondBranchOp::create(builder, location, usesAssocDefault, cloneBlock,
+                               ValueRange{}, ready, ValueRange{*loaded});
+      setCurrent(cloneBlock);
+      Value cloned = cloneSequentialValue(*loaded, location);
+      cf::BranchOp::create(builder, location, ready, ValueRange{cloned});
+      setCurrent(ready);
+      updated = ready->getArgument(0);
     }
+    commitCondition =
+        usesAssocDefault
+            ? Value(arith::OrIOp::create(builder, location, wasNull,
+                                         usesAssocDefault))
+            : wasNull;
     FailureOr<Value> allocated = ensureSequentialContainer(updated, location);
     if (failed(allocated))
       return failure();
     if (captured->kind == CapturedLValue::Kind::Reference)
       recordWholeContainerWrite(captured->reference, false);
-    if (directStorage) {
+    ownerReference = containerOwnerReference(*captured);
+    if (ownerReference) {
       existing = *loaded;
-      epoch = containerEpoch(captured->reference, existing, location);
+      epoch = containerEpoch(ownerReference, existing, location);
     }
     capturedReceiver.emplace(std::move(*captured));
     receiver = *allocated;
@@ -639,30 +654,36 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
                << "' receiver did not lower to an array value",
            failure();
 
-  // Sequential containers have value semantics. Mutating a selected queue or
-  // dynamic array therefore operates on a cloned value and commits that value
-  // back through the complete captured lvalue after the method finishes. The
-  // captured-lvalue writer recursively rebuilds associative and sequential
-  // parents, which covers UVM's associative-array-of-queues idiom.
+  // In-place mutations keep an existing container's identity so surviving
+  // element references remain valid (IEEE 1800-2023 7.10.3, 13.5.2). When the
+  // target was unallocated or came from a missing associative default, commit
+  // the newly materialized container back through the captured lvalue.
   auto commitMutation = [&]() -> LogicalResult {
     if (!capturedReceiver)
       return success();
     if (!commitCondition)
       return writeCapturedLValue(*capturedReceiver, *receiver, false, false,
                                  location, Value{}, StoredValue::Owned);
-    // A newly allocated queue is published by the store. Only an existing
-    // queue can have changed in place (9.4.2).
-    if (epoch)
-      sim::SimContainerNotifyOwnerOp::create(
-          builder, location, capturedReceiver->reference, existing, epoch);
     Block *publish = addBlock();
+    Block *inPlace = epoch ? addBlock() : nullptr;
     Block *done = addBlock();
     cf::CondBranchOp::create(builder, location, commitCondition, publish,
-                             ValueRange{}, done, ValueRange{});
+                             ValueRange{}, inPlace ? inPlace : done,
+                             ValueRange{});
+    if (inPlace) {
+      setCurrent(inPlace);
+      // An existing container mutated in place notifies its owning variable or
+      // class property when its epoch changed (IEEE 1800-2023 9.4.2, 9.4.2.2).
+      sim::SimContainerNotifyOwnerOp::create(builder, location, ownerReference,
+                                             existing, epoch);
+      cf::BranchOp::create(builder, location, done);
+    }
     setCurrent(publish);
     // Materializing an empty queue for an operation that leaves it empty
     // is not a change of the variable (9.4.2).
-    if (epoch && !methodName.starts_with("push_")) {
+    if (epoch && !usesAssocDefault &&
+        capturedReceiver->kind == CapturedLValue::Kind::Reference &&
+        !methodName.starts_with("push_")) {
       Value size = sim::SimContainerSizeOp::create(
           builder, location, builder.getI64Type(), *receiver);
       Value zero = arith::ConstantIntOp::create(builder, location, 0, 64);
@@ -676,7 +697,8 @@ FailureOr<Value> UnitLowering::lowerArrayMethod(semantic::SVCallExpressionOp op,
     if (failed(writeCapturedLValue(*capturedReceiver, *receiver, false, false,
                                    location, Value{}, StoredValue::Owned)))
       return failure();
-    cf::BranchOp::create(builder, location, done);
+    if (current->empty() || !current->back().hasTrait<OpTrait::IsTerminator>())
+      cf::BranchOp::create(builder, location, done);
     setCurrent(done);
     return success();
   };
@@ -2064,15 +2086,41 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
         captured->kind == CapturedLValue::Kind::Reference &&
         isa<sim::RefType, sim::ManagedRefType, sim::ArgumentRefType>(
             captured->reference.getType());
-    Value epoch;
-    Value updated =
-        directStorage ? *loaded : cloneSequentialValue(*loaded, location);
+    Value wasNull = sim::SimManagedIsNullOp::create(
+        builder, location, builder.getI1Type(), *loaded);
+    FailureOr<Value> usesDefault =
+        containerLValueUsesAssocDefault(*captured, location);
+    if (failed(usesDefault))
+      return failure();
+    Value updated = *loaded;
+    if (*usesDefault) {
+      Block *cloneBlock = addBlock();
+      Block *ready = addBlock();
+      ready->addArgument((*loaded).getType(), location);
+      cf::CondBranchOp::create(builder, location, *usesDefault, cloneBlock,
+                               ValueRange{}, ready, ValueRange{*loaded});
+      setCurrent(cloneBlock);
+      Value cloned = cloneSequentialValue(*loaded, location);
+      cf::BranchOp::create(builder, location, ready, ValueRange{cloned});
+      setCurrent(ready);
+      updated = ready->getArgument(0);
+    }
+    Value commitCondition =
+        directStorage
+            ? Value{}
+            : (*usesDefault
+                   ? Value(arith::OrIOp::create(builder, location, wasNull,
+                                                *usesDefault))
+                   : wasNull);
+    Value ownerReference = containerOwnerReference(*captured);
+    Value existing = *loaded;
+    Value epoch = ownerReference
+                      ? containerEpoch(ownerReference, existing, location)
+                      : Value{};
     FailureOr<Value> allocated = ensureAssocArray(updated, location);
     if (failed(allocated))
       return failure();
     updated = *allocated;
-    if (directStorage)
-      epoch = containerEpoch(captured->reference, updated, location);
     if (children.size() == 1) {
       sim::SimContainerDeleteOp::create(builder, location, updated);
     } else {
@@ -2081,15 +2129,32 @@ UnitLowering::lowerAssociativeArrayMethod(semantic::SVCallExpressionOp op) {
         return failure();
       sim::SimAssocDeleteOp::create(builder, location, updated, *key);
     }
-    if (!directStorage) {
-      if (failed(writeCapturedLValue(*captured, updated, false, false, location,
-                                     Value{}, StoredValue::Owned)))
-        return failure();
-    } else {
+    if (!commitCondition) {
       // Deleting from an empty map need not publish its temporary storage.
       if (epoch)
         sim::SimContainerNotifyOwnerOp::create(
-            builder, location, captured->reference, updated, epoch);
+            builder, location, ownerReference, existing, epoch);
+    } else {
+      Block *publish = addBlock();
+      Block *inPlace = epoch ? addBlock() : nullptr;
+      Block *done = addBlock();
+      cf::CondBranchOp::create(builder, location, commitCondition, publish,
+                               ValueRange{}, inPlace ? inPlace : done,
+                               ValueRange{});
+      if (inPlace) {
+        setCurrent(inPlace);
+        sim::SimContainerNotifyOwnerOp::create(
+            builder, location, ownerReference, existing, epoch);
+        cf::BranchOp::create(builder, location, done);
+      }
+      setCurrent(publish);
+      if (failed(writeCapturedLValue(*captured, updated, false, false, location,
+                                     Value{}, StoredValue::Owned)))
+        return failure();
+      if (current->empty() ||
+          !current->back().hasTrait<OpTrait::IsTerminator>())
+        cf::BranchOp::create(builder, location, done);
+      setCurrent(done);
     }
     return arith::ConstantOp::create(builder, location, builder.getI1Type(),
                                      builder.getBoolAttr(false))

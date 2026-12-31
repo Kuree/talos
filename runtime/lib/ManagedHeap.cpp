@@ -110,8 +110,10 @@ struct ObjectMetadata {
   std::atomic<uint32_t> pins{0};
   std::atomic<uint32_t> nextTicket{0};
   std::atomic<uint32_t> servingTicket{0};
+  static constexpr uint8_t kManagedWatchDirect = 1;
+  static constexpr uint8_t kManagedWatchNested = 2;
   std::atomic<bool> allocated{false};
-  std::atomic<bool> hasManagedWatch{false};
+  std::atomic<uint8_t> hasManagedWatch{0};
   bool marked = false;
   uint8_t traceBucketShift = 0;
 
@@ -1971,7 +1973,7 @@ private:
     metadata->servingTicket.store(0, std::memory_order_relaxed);
     metadata->marked = false;
     std::memcpy(object, &runtimeDescriptor, sizeof(runtimeDescriptor));
-    metadata->hasManagedWatch.store(false, std::memory_order_relaxed);
+    metadata->hasManagedWatch.store(0, std::memory_order_relaxed);
     metadata->allocated.store(true, std::memory_order_release);
 
     allocatedObjects.fetch_add(1, std::memory_order_relaxed);
@@ -2488,8 +2490,16 @@ private:
     // unaware of a new object in the same slot.
     auto forgetObjectUnlocked = [&](const ObjectMetadata &metadata) {
       context->managedOverrides.erase(metadata.identity);
-      if (metadata.hasManagedWatch.load(std::memory_order_relaxed))
-        context->managedWatchTokens.erase(metadata.identity);
+      if (metadata.hasManagedWatch.load(std::memory_order_relaxed) &
+          ObjectMetadata::kManagedWatchDirect) {
+        auto it = context->managedWatchTokens.find(metadata.identity);
+        if (it != context->managedWatchTokens.end()) {
+          if (it->second.count(UINT64_MAX))
+            context->containerWatchCount.fetch_sub(1,
+                                                   std::memory_order_relaxed);
+          context->managedWatchTokens.erase(it);
+        }
+      }
     };
     auto forgetObject = [&](const ObjectMetadata &metadata) {
       if (!context || metadata.identity == 0)
@@ -2739,7 +2749,7 @@ ManagedHeap::allocateManagedWithoutSafepoint(
     metadata->servingTicket.store(0, std::memory_order_relaxed);
     metadata->marked = false;
     std::memcpy(object, &runtimeDescriptor, sizeof(runtimeDescriptor));
-    metadata->hasManagedWatch.store(false, std::memory_order_relaxed);
+    metadata->hasManagedWatch.store(0, std::memory_order_relaxed);
     metadata->allocated.store(true, std::memory_order_release);
 
     allocatedObjects.fetch_add(1, std::memory_order_relaxed);
@@ -4223,7 +4233,7 @@ talos_rt_status talos_rt_mutate_owned_container(talos_rt_gc_lane_v1 *lane,
     status = access(environment, static_cast<uint8_t *>(metadata->object),
                     metadata->extent);
   }
-  watched = metadata->hasManagedWatch.load(std::memory_order_acquire);
+  watched = metadata->hasManagedWatch.load(std::memory_order_acquire) != 0;
   return status;
 }
 
@@ -5115,12 +5125,57 @@ extern "C" uint64_t talos_rt_v1_managed_watch(talos_rt_object_v1 *object,
       context->nextManagedWatchToken >= kClassWatchGroupBit)
     return 0;
   token = context->nextManagedWatchToken++;
+  if (kind == TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE)
+    context->containerWatchCount.fetch_add(1, std::memory_order_release);
   // Range watches also register their base selector here. Publish the hint
   // before returning the token. Writers test it after committing their bytes;
   // generated code stops storing properties in place.
-  metadata->hasManagedWatch.store(true, std::memory_order_release);
+  metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedWatchDirect,
+                                     std::memory_order_release);
   slotPrefix(metadata->object)->writeHooks = 1;
   return token;
+}
+
+void talos_rt_set_container_nested(talos_rt_object_v1 *container, bool nested) {
+  ObjectMetadata *metadata = metadataFor(container);
+  if (!metadata)
+    return;
+  if (nested)
+    metadata->hasManagedWatch.fetch_or(ObjectMetadata::kManagedWatchNested,
+                                       std::memory_order_release);
+  else
+    metadata->hasManagedWatch.fetch_and(
+        static_cast<uint8_t>(~ObjectMetadata::kManagedWatchNested),
+        std::memory_order_release);
+}
+
+bool talos_rt_notify_container_watch(talos_rt_object_v1 *container) {
+  ObjectMetadata *metadata = metadataFor(container);
+  if (!metadata)
+    return false;
+  uint8_t flags = metadata->hasManagedWatch.load(std::memory_order_acquire);
+  if (flags == 0 || !metadata->heap || metadata->identity == 0)
+    return false;
+  talos_rt_context *context = metadata->heap->ownerContext();
+  if (!context)
+    return false;
+  if (flags & ObjectMetadata::kManagedWatchDirect) {
+    std::lock_guard<TalosContextMutex> transaction(context->transactionMutex);
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    auto objectWatch = context->managedWatchTokens.find(metadata->identity);
+    if (objectWatch != context->managedWatchTokens.end()) {
+      auto watched = objectWatch->second.find(UINT64_MAX);
+      if (watched != objectWatch->second.end() && watched->second != 0 &&
+          (!talos_rt_notify_managed_waiters_unlocked(context,
+                                                     watched->second) ||
+           !talos_rt_notify_observer_managed_unlocked(context,
+                                                      watched->second)) &&
+          context->schedulerStatus == TALOS_RT_OK)
+        context->schedulerStatus = TALOS_RT_INVALID_ARGUMENT;
+    }
+  }
+  return (flags & ObjectMetadata::kManagedWatchNested) != 0 &&
+         context->containerWatchCount.load(std::memory_order_acquire) != 0;
 }
 
 // Notifies the watches of `selector` that the `size` bytes at `offset` changed,
@@ -5131,7 +5186,9 @@ static void notifyManagedWatch(talos_rt_object_v1 *object,
                                uint64_t size, uint64_t unknownDistance) {
   ObjectMetadata *metadata = metadataFor(object);
   std::optional<uint64_t> key = managedWatchSelector(kind, selector);
-  if (!metadata || !metadata->hasManagedWatch.load(std::memory_order_acquire) ||
+  if (!metadata ||
+      (metadata->hasManagedWatch.load(std::memory_order_acquire) &
+       ObjectMetadata::kManagedWatchDirect) == 0 ||
       !metadata->heap || !key || metadata->identity == 0)
     return;
   talos_rt_context *context = metadata->heap->ownerContext();

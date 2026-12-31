@@ -527,7 +527,8 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
                          {op.getContainer(), op.getIndex()}, {op.getResult()});
   if (auto op = dyn_cast<sim::SimContainerWriteOp>(operation))
     return emitIntrinsic(plan, kIntrinsicContainerWrite,
-                         {op.getContainer(), op.getIndex(), op.getValue()}, {});
+                         {op.getContainer(), op.getIndex(), op.getValue()}, {},
+                         op.getOwned() ? 1u : 0u);
   if (auto op = dyn_cast<sim::SimArrayUniqueKeyOp>(operation)) {
     auto keyPlan = sim::getArrayUniqueKeyPlan(op.getInput().getType());
     if (!keyPlan)
@@ -638,7 +639,8 @@ Encoder::encodeContainerOperation(FunctionPlan &plan, Operation *operation) {
   }
   if (auto op = dyn_cast<sim::SimAssocWriteOp>(operation))
     return emitIntrinsic(plan, kIntrinsicAssocWrite,
-                         {op.getArray(), op.getKey(), op.getValue()}, {});
+                         {op.getArray(), op.getKey(), op.getValue()}, {},
+                         op.getOwned() ? 1u : 0u);
   if (auto op = dyn_cast<sim::SimAssocExistsOp>(operation))
     return emitIntrinsic(plan, kIntrinsicAssocExists,
                          {op.getArray(), op.getKey()}, {op.getResult()});

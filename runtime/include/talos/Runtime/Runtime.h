@@ -3499,6 +3499,16 @@ talos_rt_status talos_rt_v1_container_write_checked(
     talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *container, int64_t index,
     const void *value, uint64_t value_size, const void *unknown,
     uint64_t unknown_size);
+/* As talos_rt_v1_container_write, for a partial element update whose caller
+   already owns any newly replaced nested containers and leaves untouched
+   sibling containers in place (IEEE 1800-2023 7.10.3, 13.5.2). */
+talos_rt_status talos_rt_v1_container_write_owned(
+    talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *container, int64_t index,
+    const void *value, const void *unknown);
+talos_rt_status talos_rt_v1_container_write_owned_checked(
+    talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *container, int64_t index,
+    const void *value, uint64_t value_size, const void *unknown,
+    uint64_t unknown_size);
 talos_rt_status talos_rt_v1_container_clone(talos_rt_gc_lane_v1 *lane,
                                             talos_rt_object_v1 *container,
                                             talos_rt_object_v1 **out_container);
@@ -3657,6 +3667,16 @@ talos_rt_status talos_rt_v1_assoc_write(talos_rt_gc_lane_v1 *lane,
                                         const talos_rt_assoc_key_v1 *key,
                                         const void *value, const void *unknown);
 talos_rt_status talos_rt_v1_assoc_write_checked(
+    talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
+    const talos_rt_assoc_key_v1 *key, const void *value, uint64_t value_size,
+    const void *unknown, uint64_t unknown_size);
+/* As talos_rt_v1_assoc_write, for a partial entry update whose caller already
+   owns any newly replaced nested containers and leaves untouched sibling
+   containers in place (IEEE 1800-2023 7.10.3, 13.5.2). */
+talos_rt_status talos_rt_v1_assoc_write_owned(
+    talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
+    const talos_rt_assoc_key_v1 *key, const void *value, const void *unknown);
+talos_rt_status talos_rt_v1_assoc_write_owned_checked(
     talos_rt_gc_lane_v1 *lane, talos_rt_object_v1 *array,
     const talos_rt_assoc_key_v1 *key, const void *value, uint64_t value_size,
     const void *unknown, uint64_t unknown_size);

@@ -483,6 +483,9 @@ TALOS_NATIVE_RUNTIME(AssocSetDefaultChecked,
                      SIG(I32, Ptr, Ptr, Ptr, I64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(AssocWriteChecked, talos_rt_v1_assoc_write_checked,
                      SIG(I32, Ptr, Ptr, Ptr, Ptr, I64, Ptr, I64), None)
+TALOS_NATIVE_RUNTIME(AssocWriteOwnedChecked,
+                     talos_rt_v1_assoc_write_owned_checked,
+                     SIG(I32, Ptr, Ptr, Ptr, Ptr, I64, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(BoxBindType, talos_rt_v1_box_bind_type,
                      SIG(I32, Ptr, Ptr, I64), None)
 TALOS_NATIVE_RUNTIME(BoxIsType, talos_rt_v1_box_is_type, SIG(I32, Ptr, I64),
@@ -562,6 +565,8 @@ TALOS_NATIVE_RUNTIME(ContainerNotifyOwner, talos_rt_v1_container_notify_owner,
 TALOS_NATIVE_RUNTIME(ContainerSwap, talos_rt_v1_container_swap,
                      SIG(I32, Ptr, I64, I64), None)
 TALOS_NATIVE_RUNTIME(ContainerWrite, talos_rt_v1_container_write,
+                     SIG(I32, Ptr, Ptr, I64, Ptr, Ptr), None)
+TALOS_NATIVE_RUNTIME(ContainerWriteOwned, talos_rt_v1_container_write_owned,
                      SIG(I32, Ptr, Ptr, I64, Ptr, Ptr), None)
 TALOS_NATIVE_RUNTIME(ContextConfigureArgv, talos_rt_v1_context_configure_argv,
                      SIG(I32, Ptr, I32, Ptr), None)

@@ -515,7 +515,9 @@ public:
                   ConversionPatternRewriter &rewriter) const override {
     return lowerAssocValueMutation(
         op, adaptor, rewriter,
-        getNativeRuntimeSymbol(NativeRuntimeEntry::AssocWriteChecked));
+        getNativeRuntimeSymbol(op.getOwned()
+                                   ? NativeRuntimeEntry::AssocWriteOwnedChecked
+                                   : NativeRuntimeEntry::AssocWriteChecked));
   }
 };
 

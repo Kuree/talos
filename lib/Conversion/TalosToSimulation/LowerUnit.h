@@ -766,6 +766,13 @@ private:
       ::llvm::SmallVectorImpl<const CapturedLValue *> &levels);
   /// Whether `destination` is a fixed selection of class-backed storage.
   bool isClassBackedSelection(const CapturedLValue &destination);
+  /// An i1 that is true when `base` reaches through a missing associative
+  /// array entry that only produced a value via a user-specified default
+  /// (IEEE 1800-2023 7.8.7, 7.9.11), or a null value when `base` has no
+  /// associative ancestor.
+  ::mlir::FailureOr<::mlir::Value>
+  containerLValueUsesAssocDefault(const CapturedLValue &base,
+                                  ::mlir::Location location);
   /// An i1 that is false when an unknown or out-of-range array or queue index
   /// on the way to `destination` selects no storage (IEEE 1800-2023 7.4.5),
   /// or a null value when every index is valid.
@@ -1919,9 +1926,9 @@ private:
   ::mlir::LogicalResult publishContainer(::mlir::Value reference,
                                          ::mlir::Value container,
                                          ::mlir::Location location);
-  ::mlir::LogicalResult storeReference(::mlir::Value reference,
-                                       ::mlir::Value value,
-                                       ::mlir::Location location);
+  ::mlir::LogicalResult storeReference(
+      ::mlir::Value reference, ::mlir::Value value, ::mlir::Location location,
+      StoredValue stored = StoredValue::Borrowed);
   ::mlir::FailureOr<::mlir::Value>
   toArgumentReference(::mlir::Value reference, ::mlir::Type elementType,
                       ::mlir::Location location);
@@ -1931,12 +1938,19 @@ private:
                         ::mlir::Location location, bool reportingCall = false);
   /// Loads the array that a reference to one of its elements selects in.
   /// Creates the associative array entry that holds it where there is none.
+  /// When `invalidKey` is provided and the associative key can hold X or Z
+  /// bits, it receives an i1 that is true when the key is unknown and no entry
+  /// exists (IEEE 1800-2023 7.8.6, 7.8.7, 7.9.11).
   ::mlir::FailureOr<::mlir::Value>
-  loadOwningContainer(::mlir::Value reference, ::mlir::Location location);
+  loadOwningContainer(::mlir::Value reference, ::mlir::Location location,
+                      ::mlir::Value *invalidKey = nullptr);
   /// Allocates the nonexistent associative array entry that the actual of a
-  /// ref formal names or selects from (IEEE 1800-2023 7.8.7).
-  ::mlir::LogicalResult allocateReferencedEntry(::mlir::Value actual,
-                                                ::mlir::Location location);
+  /// ref formal names or selects from (IEEE 1800-2023 7.8.7). When
+  /// `invalidKey` is provided and the associative key can hold X or Z bits, it
+  /// receives an i1 that is true when the key is unknown and no entry exists.
+  ::mlir::LogicalResult allocateReferencedEntry(
+      ::mlir::Value actual, ::mlir::Location location,
+      bool *allocated = nullptr, ::mlir::Value *invalidKey = nullptr);
   ::mlir::LogicalResult
   emitFunctionReturn(::mlir::Location location,
                      std::optional<::mlir::Value> explicitResult,
@@ -2043,6 +2057,9 @@ private:
   /// the process replaces whole or changes with a built-in method.
   ::mlir::Value containerEpoch(::mlir::Value reference, ::mlir::Value container,
                                  ::mlir::Location location);
+  /// The owning storage, class-field, or argument reference at the root of
+  /// `lvalue`, or null when none can be notified by `container.notify_owner`.
+  static ::mlir::Value containerOwnerReference(const CapturedLValue &lvalue);
   void recordWholeContainerWrite(::mlir::Value reference, bool nonblocking);
   /// Record that a called function writes a part of `value` not known here.
   void recordCalleePartWrite(::mlir::Value value, bool nonblocking);

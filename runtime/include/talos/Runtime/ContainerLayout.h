@@ -25,6 +25,9 @@ struct ContainerHeader {
   talos_rt_object_v1 *buffer;
   talos_rt_object_v1 *ordered;
   talos_rt_object_v1 *defaultValue;
+  // Enclosing container holding this container (directly or in an aggregate
+  // element), or null for a top-level or detached container.
+  talos_rt_object_v1 *parentContainer;
   uint64_t size;
   uint64_t capacity;
   uint64_t head;
@@ -52,7 +55,7 @@ struct ContainerHeader {
 };
 
 static_assert(sizeof(BufferHeader) == 16);
-static_assert(sizeof(ContainerHeader) == (sizeof(void *) == 8 ? 168 : 144));
+static_assert(sizeof(ContainerHeader) == (sizeof(void *) == 8 ? 176 : 144));
 
 inline constexpr uint64_t inlineQueueCapacity = 4;
 

@@ -1002,23 +1002,25 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
       return TALOS_RT_INVALID_BYTECODE;
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
+    auto write = (signature.flags & 1u)
+                     ? talos_rt_v1_container_write_owned_checked
+                     : talos_rt_v1_container_write_checked;
     Layout input = layoutAt(image, frame.function, inputRegister(2));
     if (input.kind == TALOS_RT_DBREG_HANDLE) {
       int64_t event = kInvalidHandleStart;
       std::memcpy(&event, frame.data + input.offset + 16, sizeof(event));
-      return talos_rt_v1_container_write_checked(
-          lane, readManaged(inputRegister(0)), static_cast<int64_t>(*index),
-          &event, sizeof(event), nullptr, 0);
+      return write(lane, readManaged(inputRegister(0)),
+                   static_cast<int64_t>(*index), &event, sizeof(event), nullptr,
+                   0);
     }
     uint64_t storagePlaneSize =
         input.kind == TALOS_RT_DBREG_LOGIC ? input.size / 2 : input.size;
     const void *unknown = input.kind == TALOS_RT_DBREG_LOGIC
                               ? frame.data + input.offset + storagePlaneSize
                               : nullptr;
-    return talos_rt_v1_container_write_checked(
-        lane, readManaged(inputRegister(0)), static_cast<int64_t>(*index),
-        frame.data + input.offset, storagePlaneSize, unknown,
-        unknown ? storagePlaneSize : 0);
+    return write(lane, readManaged(inputRegister(0)),
+                 static_cast<int64_t>(*index), frame.data + input.offset,
+                 storagePlaneSize, unknown, unknown ? storagePlaneSize : 0);
   }
   case TALOS_RT_INTRINSIC_V1_CONTAINER_CREATE: {
     bool hasPattern = site.inputCount == 11;
@@ -1595,20 +1597,20 @@ talos_rt_status invokeIntrinsic(const Image &image, Frame &frame,
     talos_rt_gc_lane_v1 *lane = talos_rt_v1_gc_current_lane(context);
     if (!lane)
       return TALOS_RT_INVALID_LIFECYCLE;
+    auto write = (signature.flags & 1u) ? talos_rt_v1_assoc_write_owned_checked
+                                        : talos_rt_v1_assoc_write_checked;
     if (input.kind == TALOS_RT_DBREG_HANDLE) {
       int64_t event = kInvalidHandleStart;
       std::memcpy(&event, frame.data + input.offset + 16, sizeof(event));
-      return talos_rt_v1_assoc_write_checked(lane, array, &key, &event,
-                                             sizeof(event), nullptr, 0);
+      return write(lane, array, &key, &event, sizeof(event), nullptr, 0);
     }
     uint64_t planeSize =
         input.kind == TALOS_RT_DBREG_LOGIC ? input.size / 2 : input.size;
     const void *unknown = input.kind == TALOS_RT_DBREG_LOGIC
                               ? frame.data + input.offset + planeSize
                               : nullptr;
-    return talos_rt_v1_assoc_write_checked(lane, array, &key,
-                                           frame.data + input.offset, planeSize,
-                                           unknown, unknown ? planeSize : 0);
+    return write(lane, array, &key, frame.data + input.offset, planeSize,
+                 unknown, unknown ? planeSize : 0);
   }
   case TALOS_RT_INTRINSIC_V1_ASSOC_EXISTS: {
     talos_rt_object_v1 *array = readManaged(inputRegister(0));

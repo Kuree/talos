@@ -4511,4 +4511,390 @@ TEST_F(ManagedValueTest, ContainerEpochTracksValueChanges) {
   EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &queueRoot), TALOS_RT_OK);
 }
 
+TEST_F(ManagedValueTest, OwnedContainerWritePreservesSiblingAndUpdatesParents) {
+  struct Rec {
+    talos_rt_managed_word_v1 a;
+    talos_rt_managed_word_v1 b;
+    uint64_t x;
+  };
+  static const talos_rt_trace_entry_v1 recEntries[2] = {
+      {offsetof(Rec, a), 0, 1, TALOS_RT_TRACE_STRONG,
+       TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr},
+      {offsetof(Rec, b), 0, 1, TALOS_RT_TRACE_STRONG,
+       TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr},
+  };
+  static const talos_rt_trace_layout_v1 recTrace{
+      TALOS_RT_VERSION, 0, sizeof(Rec), alignof(Rec), recEntries, 2};
+  static const talos_rt_element_type_v1 recElement{
+      TALOS_RT_VERSION,
+      TALOS_RT_ELEMENT_AGGREGATE,
+      91001,
+      0,
+      0,
+      sizeof(Rec),
+      alignof(Rec),
+      sizeof(Rec) * 8,
+      &recTrace,
+      nullptr};
+
+  talos_rt_object_v1 *outerQueue = nullptr;
+  talos_rt_object_v1 *outerAssoc = nullptr;
+  talos_rt_object_v1 *qA = nullptr;
+  talos_rt_object_v1 *qB = nullptr;
+  talos_rt_object_v1 *qA2 = nullptr;
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &recElement, -1, &outerQueue),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &recElement, TALOS_RT_ASSOC_KEY_SIGNED,
+                                     32, &outerAssoc),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, -1, &qA), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, -1, &qB), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, -1, &qA2), TALOS_RT_OK);
+
+  talos_rt_gc_root_v1 roots[5]{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[0], &outerQueue), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[1], &outerAssoc), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[2], &qA), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[3], &qB), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[4], &qA2), TALOS_RT_OK);
+
+  uint64_t initialA = 10, initialB = 20, initialA2 = 30;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, qA, 0, &initialA, nullptr), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, qB, 0, &initialB, nullptr), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, qA2, 0, &initialA2, nullptr),
+            TALOS_RT_OK);
+
+  Rec initRec{talos_rt_managed_word_from_object(qA),
+              talos_rt_managed_word_from_object(qB), 1};
+  ASSERT_EQ(talos_rt_v1_container_write(lane, outerQueue, 0, &initRec, nullptr),
+            TALOS_RT_OK);
+
+  // Read back the owned copies held by outerQueue[0].
+  Rec stored{};
+  ASSERT_EQ(talos_rt_v1_container_read(outerQueue, 0, &stored, nullptr),
+            TALOS_RT_OK);
+  talos_rt_object_v1 *heldA = talos_rt_object_from_managed_word(stored.a);
+  talos_rt_object_v1 *heldB = talos_rt_object_from_managed_word(stored.b);
+  ASSERT_NE(heldA, nullptr);
+  ASSERT_NE(heldB, nullptr);
+  EXPECT_NE(heldA, qA);
+  EXPECT_NE(heldB, qB);
+
+  talos_rt_object_v1 *refA = nullptr;
+  talos_rt_object_v1 *refB = nullptr;
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, heldA, 0, nullptr, 0, 0, nullptr, nullptr, 0, &refA),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_reference_path_index_create(
+                lane, heldB, 0, nullptr, 0, 0, nullptr, nullptr, 0, &refB),
+            TALOS_RT_OK);
+  talos_rt_gc_root_v1 refRoots[2]{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &refRoots[0], &refA), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &refRoots[1], &refB), TALOS_RT_OK);
+
+  // Owned write updating only `x` must keep heldA and heldB in place.
+  Rec updatedX{stored.a, stored.b, 99};
+  ASSERT_EQ(
+      talos_rt_v1_container_write_owned(lane, outerQueue, 0, &updatedX, nullptr),
+      TALOS_RT_OK);
+  Rec afterX{};
+  ASSERT_EQ(talos_rt_v1_container_read(outerQueue, 0, &afterX, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(afterX.a, stored.a);
+  EXPECT_EQ(afterX.b, stored.b);
+  EXPECT_EQ(afterX.x, 99u);
+
+  uint64_t nextA = 11;
+  ASSERT_EQ(talos_rt_v1_container_write(lane, heldA, 0, &nextA, nullptr),
+            TALOS_RT_OK);
+  uint64_t loaded = 0;
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_reference_path_load(refA, &loaded, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(present, 1u);
+  EXPECT_EQ(loaded, 11u);
+
+  // Owned write replacing only `a` with qA2 preserves sibling `b` and updates
+  // parent watch propagation from heldA to qA2.
+  uint64_t watchToken = talos_rt_v1_managed_watch(
+      outerQueue, TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0);
+  ASSERT_NE(watchToken, 0u);
+  SignalWaitLatch latch{};
+  latch.armed = true;
+  SignalSubscription sub{};
+  sub.latch = &latch;
+  sub.waiterToken = 1;
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    context->managedWatchWaiters[watchToken].insert(&sub);
+  }
+
+  Rec replaceA{talos_rt_managed_word_from_object(qA2), stored.b, 99};
+  ASSERT_EQ(talos_rt_v1_container_write_owned(lane, outerQueue, 0, &replaceA,
+                                              nullptr),
+            TALOS_RT_OK);
+  Rec afterReplace{};
+  ASSERT_EQ(talos_rt_v1_container_read(outerQueue, 0, &afterReplace, nullptr),
+            TALOS_RT_OK);
+  EXPECT_EQ(afterReplace.a, talos_rt_managed_word_from_object(qA2));
+  EXPECT_EQ(afterReplace.b, stored.b);
+
+  // Old heldA was detached: mutating it must not wake outerQueue's watch.
+  latch.triggered = false;
+  uint64_t staleWrite = 55;
+  ASSERT_EQ(talos_rt_v1_container_write(lane, heldA, 0, &staleWrite, nullptr),
+            TALOS_RT_OK);
+  EXPECT_FALSE(latch.triggered);
+
+  // New qA2 is now owned by outerQueue: mutating it must wake outerQueue.
+  uint64_t liveWrite = 77;
+  ASSERT_EQ(talos_rt_v1_container_write(lane, qA2, 0, &liveWrite, nullptr),
+            TALOS_RT_OK);
+  EXPECT_TRUE(latch.triggered);
+
+  // Check talos_rt_v1_assoc_write_owned preserves sibling handles as well.
+  int32_t assocKeyVal = 5;
+  talos_rt_assoc_key_v1 assocKey{};
+  assocKey.kind = TALOS_RT_ASSOC_KEY_SIGNED;
+  assocKey.width = 32;
+  assocKey.value = static_cast<uint64_t>(static_cast<uint32_t>(assocKeyVal));
+  ASSERT_EQ(
+      talos_rt_v1_assoc_write(lane, outerAssoc, &assocKey, &initRec, nullptr),
+      TALOS_RT_OK);
+  Rec assocStored{};
+  ASSERT_EQ(talos_rt_v1_assoc_read(outerAssoc, &assocKey, &assocStored, nullptr,
+                                   &present),
+            TALOS_RT_OK);
+  ASSERT_EQ(present, 1u);
+  Rec assocUpdated{assocStored.a, assocStored.b, 123};
+  ASSERT_EQ(talos_rt_v1_assoc_write_owned(lane, outerAssoc, &assocKey,
+                                          &assocUpdated, nullptr),
+            TALOS_RT_OK);
+  Rec assocAfter{};
+  ASSERT_EQ(talos_rt_v1_assoc_read(outerAssoc, &assocKey, &assocAfter, nullptr,
+                                   &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(assocAfter.a, assocStored.a);
+  EXPECT_EQ(assocAfter.b, assocStored.b);
+  EXPECT_EQ(assocAfter.x, 123u);
+
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    context->managedWatchWaiters.erase(watchToken);
+  }
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &refRoots[1]), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &refRoots[0]), TALOS_RT_OK);
+  for (int i = 4; i >= 0; --i)
+    ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
+TEST_F(ManagedValueTest, NestedContainerMutationsNotifyParentWatch) {
+  talos_rt_object_v1 *outer = nullptr;
+  talos_rt_object_v1 *mid = nullptr;
+  talos_rt_object_v1 *leaf = nullptr;
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &containerElement, -1, &outer),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &containerElement, -1, &mid),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, -1, &leaf),
+            TALOS_RT_OK);
+
+  talos_rt_gc_root_v1 roots[3]{};
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[0], &outer), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[1], &mid), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[2], &leaf), TALOS_RT_OK);
+
+  uint64_t v1 = 1, v2 = 2;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, leaf, 0, &v1, nullptr), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, leaf, 0, &v2, nullptr), TALOS_RT_OK);
+  talos_rt_managed_word_v1 leafWord = talos_rt_managed_word_from_object(leaf);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, mid, 0, &leafWord, nullptr),
+            TALOS_RT_OK);
+  talos_rt_managed_word_v1 midWord = talos_rt_managed_word_from_object(mid);
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, outer, 0, &midWord, nullptr),
+            TALOS_RT_OK);
+
+  // Retrieve the cloned inner containers stored inside outer[0][0].
+  talos_rt_managed_word_v1 storedMidWord = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(outer, 0, &storedMidWord, nullptr),
+            TALOS_RT_OK);
+  talos_rt_object_v1 *storedMid =
+      talos_rt_object_from_managed_word(storedMidWord);
+  ASSERT_NE(storedMid, nullptr);
+  talos_rt_managed_word_v1 storedLeafWord = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(storedMid, 0, &storedLeafWord, nullptr),
+            TALOS_RT_OK);
+  talos_rt_object_v1 *storedLeaf =
+      talos_rt_object_from_managed_word(storedLeafWord);
+  ASSERT_NE(storedLeaf, nullptr);
+
+  uint64_t token = talos_rt_v1_managed_watch(
+      outer, TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0);
+  ASSERT_NE(token, 0u);
+  SignalWaitLatch latch{};
+  latch.armed = true;
+  SignalSubscription sub{};
+  sub.latch = &latch;
+  sub.waiterToken = 1;
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    context->managedWatchWaiters[token].insert(&sub);
+  }
+
+  // Same-value write does not trigger; distinct write, push, swap, pop do.
+  latch.triggered = false;
+  ASSERT_EQ(talos_rt_v1_container_write(lane, storedLeaf, 0, &v1, nullptr),
+            TALOS_RT_OK);
+  EXPECT_FALSE(latch.triggered);
+
+  uint64_t v9 = 9;
+  ASSERT_EQ(talos_rt_v1_container_write(lane, storedLeaf, 0, &v9, nullptr),
+            TALOS_RT_OK);
+  EXPECT_TRUE(latch.triggered);
+
+  latch.triggered = false;
+  uint64_t v3 = 3;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, storedLeaf, 0, &v3, nullptr),
+            TALOS_RT_OK);
+  EXPECT_TRUE(latch.triggered);
+
+  latch.triggered = false;
+  ASSERT_EQ(talos_rt_v1_container_swap(storedLeaf, 0, 1), TALOS_RT_OK);
+  EXPECT_TRUE(latch.triggered);
+
+  latch.triggered = false;
+  uint64_t popped = 0;
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_queue_pop(storedLeaf, 0, &popped, nullptr, &present),
+            TALOS_RT_OK);
+  EXPECT_EQ(present, 1u);
+  EXPECT_TRUE(latch.triggered);
+
+  // Removing outer[0] clears storedMid's parent link so mutations below it no
+  // longer wake watches on outer.
+  ASSERT_EQ(talos_rt_v1_queue_delete_index(outer, 0), TALOS_RT_OK);
+  latch.triggered = false;
+  uint64_t v4 = 4;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, storedLeaf, 0, &v4, nullptr),
+            TALOS_RT_OK);
+  EXPECT_FALSE(latch.triggered);
+
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    context->managedWatchWaiters.erase(token);
+  }
+  for (int i = 2; i >= 0; --i)
+    ASSERT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
+// IEEE 1800-2023 7.8.7, 9.2.2.2.1: a newly allocated empty container published
+// into a null slot of an equal row links its parentContainer so subsequent
+// in-place mutations wake watches on the enclosing container.
+TEST_F(ManagedValueTest, PublishedEmptyContainerLinksParentWatch) {
+  const talos_rt_trace_entry_v1 pairEntries[2]{
+      {0, 0, 1, TALOS_RT_TRACE_STRONG, TALOS_RT_MANAGED_SLOT_CONTAINER,
+       nullptr},
+      {sizeof(talos_rt_managed_word_v1), 0, 1, TALOS_RT_TRACE_STRONG,
+       TALOS_RT_MANAGED_SLOT_CONTAINER, nullptr}};
+  const talos_rt_trace_layout_v1 pairLayout{
+      TALOS_RT_VERSION,
+      0,
+      2 * sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      pairEntries,
+      2};
+  const talos_rt_element_type_v1 pairElement{
+      TALOS_RT_VERSION,
+      TALOS_RT_ELEMENT_AGGREGATE,
+      91002,
+      0,
+      0,
+      2 * sizeof(talos_rt_managed_word_v1),
+      alignof(talos_rt_managed_word_v1),
+      0,
+      &pairLayout,
+      nullptr};
+  talos_rt_object_v1 *objects[4] = {};
+  auto &[live, empty, rows, map] = objects;
+  talos_rt_gc_root_v1 roots[4]{};
+  for (unsigned i = 0; i != 4; ++i)
+    ASSERT_EQ(talos_rt_v1_gc_root_push(lane, &roots[i], &objects[i]),
+              TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &live),
+            TALOS_RT_OK);
+  uint64_t item = 7;
+  ASSERT_EQ(talos_rt_v1_queue_push(lane, live, 0, &item, nullptr), TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_queue_create(lane, &wordElement, UINT64_MAX, &empty),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_dynamic_array_create(lane, &pairElement, 1, &rows),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_create(lane, &pairElement,
+                                     TALOS_RT_ASSOC_KEY_UNSIGNED, 4, &map),
+            TALOS_RT_OK);
+  talos_rt_assoc_key_v1 key{TALOS_RT_ASSOC_KEY_UNSIGNED, 0, 4, {1}, {0}, 0};
+  talos_rt_managed_word_v1 initial[2]{talos_rt_managed_word_from_object(live),
+                                      0};
+  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, initial, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, initial, nullptr),
+            TALOS_RT_OK);
+
+  talos_rt_managed_word_v1 updated[2]{talos_rt_managed_word_from_object(live),
+                                      talos_rt_managed_word_from_object(empty)};
+  ASSERT_EQ(talos_rt_v1_container_write(lane, rows, 0, updated, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_write(lane, map, &key, updated, nullptr),
+            TALOS_RT_OK);
+
+  talos_rt_managed_word_v1 afterRow[2]{}, afterEntry[2]{};
+  uint32_t present = 0;
+  ASSERT_EQ(talos_rt_v1_container_read(rows, 0, afterRow, nullptr),
+            TALOS_RT_OK);
+  ASSERT_EQ(talos_rt_v1_assoc_read(map, &key, afterEntry, nullptr, &present),
+            TALOS_RT_OK);
+  ASSERT_NE(afterRow[1], 0u);
+  ASSERT_NE(afterEntry[1], 0u);
+
+  uint64_t rowToken = talos_rt_v1_managed_watch(
+      rows, TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0);
+  uint64_t mapToken = talos_rt_v1_managed_watch(
+      map, TALOS_RT_MANAGED_WATCH_CONTAINER_SIZE, 0);
+  ASSERT_NE(rowToken, 0u);
+  ASSERT_NE(mapToken, 0u);
+  SignalWaitLatch rowLatch{}, mapLatch{};
+  rowLatch.armed = true;
+  mapLatch.armed = true;
+  SignalSubscription rowSub{}, mapSub{};
+  rowSub.latch = &rowLatch;
+  rowSub.waiterToken = 1;
+  mapSub.latch = &mapLatch;
+  mapSub.waiterToken = 2;
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    context->managedWatchWaiters[rowToken].insert(&rowSub);
+    context->managedWatchWaiters[mapToken].insert(&mapSub);
+  }
+
+  uint64_t val = 42;
+  ASSERT_EQ(talos_rt_v1_queue_push(
+                lane, talos_rt_object_from_managed_word(afterRow[1]), 0, &val,
+                nullptr),
+            TALOS_RT_OK);
+  EXPECT_TRUE(rowLatch.triggered);
+
+  ASSERT_EQ(talos_rt_v1_queue_push(
+                lane, talos_rt_object_from_managed_word(afterEntry[1]), 0, &val,
+                nullptr),
+            TALOS_RT_OK);
+  EXPECT_TRUE(mapLatch.triggered);
+
+  {
+    std::lock_guard<TalosContextMutex> lock(context->mutex);
+    context->managedWatchWaiters.erase(rowToken);
+    context->managedWatchWaiters.erase(mapToken);
+  }
+  for (unsigned i = 4; i-- != 0;)
+    EXPECT_EQ(talos_rt_v1_gc_root_pop(lane, &roots[i]), TALOS_RT_OK);
+}
+
 } // namespace

@@ -4528,6 +4528,9 @@ struct talos_rt_context {
   // before a computed wait reads it (talos_rt_v1_coverage_watch).
   uint64_t coverageWatchToken = 0;
   uint64_t nextManagedWatchToken = 1;
+  // Number of live container-size watch tokens registered on this context.
+  // Zero lets nested container writes skip parent-watch propagation.
+  std::atomic<uint64_t> containerWatchCount{0};
   std::unique_ptr<CoverageState> coverage;
   std::shared_ptr<SAIFState> saif;
   // A separate canonical interpreter context used only for SAIF's settled,
@@ -5764,6 +5767,10 @@ talos_rt_status talos_rt_reference_path_shape(talos_rt_object_v1 *path,
 talos_rt_status
 talos_rt_reference_path_element(talos_rt_object_v1 *path,
                                 const talos_rt_element_type_v1 **outElement);
+talos_rt_status talos_rt_reference_path_store_owned(talos_rt_gc_lane_v1 *lane,
+                                                    talos_rt_object_v1 *path,
+                                                    const void *value,
+                                                    const void *unknown);
 // What a wait on the element or part a reference path names watches, since
 // a store to it wakes that watch (IEEE 1800-2023 9.4.2, 13.5.2): the queue,
 // dynamic or associative array holding the element (`container`); else the
@@ -6522,6 +6529,11 @@ bool talos_rt_evaluate_covergroup_event_clock_events_unlocked(
 void talos_rt_notify_managed_watch(talos_rt_object_v1 *object,
                                    talos_rt_managed_watch_kind kind,
                                    uint64_t selector, uint64_t size = 0);
+void talos_rt_set_container_nested(talos_rt_object_v1 *container, bool nested);
+// Notifies watches on `container` itself and reports whether its ancestors
+// must also be walked (it is nested inside a parent container and the context
+// holds at least one container watch).
+bool talos_rt_notify_container_watch(talos_rt_object_v1 *container);
 // Notifies the watches of the property at `field` that `size` bytes changed at
 // `offset`, and in its unknown plane `unknownDistance` bytes further on when
 // that is nonzero.
