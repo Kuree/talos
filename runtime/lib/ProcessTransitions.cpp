@@ -1998,6 +1998,9 @@ bool talos_rt_queue_computed_waiters_unlocked(talos_rt_context *context,
               !subscription->latch || !subscription->latch->armed ||
               subscription->latch->affected)
             continue;
+          // Every bit is as before, which is no change for a monitor (21.2.3).
+          if (subscription->latch->monitorChange != MonitorChange::Unused)
+            continue;
           if (!rangesOverlap(subscription->stableID, subscription->bitWidth,
                              stableID, bitWidth))
             continue;
