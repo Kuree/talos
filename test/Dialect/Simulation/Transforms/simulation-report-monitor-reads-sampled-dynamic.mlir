@@ -16,24 +16,24 @@ module {
   simulation.design @sampled_dynamic {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !q design
-    simulation.code_unit.decl 1 in 0 fork hierarchy "sampled_mon" <{internal}>
-    simulation.code_unit.decl 2 in 0 fork hierarchy "past_mon" <{internal}>
-    simulation.code_unit.decl 3 in 0 observer hierarchy "reads" <{internal}>
-    simulation.code_unit.decl 4 in 0 observer hierarchy "eval_q" <{internal}>
-    simulation.code_unit.decl 5 in 0 always hierarchy "sampler" <{internal}>
+    simulation.code_unit.decl 1 in 0 fork hierarchy "sampled_mon"
+    simulation.code_unit.decl 2 in 0 fork hierarchy "past_mon"
+    simulation.code_unit.decl 3 in 0 observer hierarchy "reads"
+    simulation.code_unit.decl 4 in 0 observer hierarchy "eval_q"
+    simulation.code_unit.decl 5 in 0 always hierarchy "sampler"
     simulation.code_unit.decl 6 in 0 function hierarchy "get_sampled"
 
     simulation.func private @reads(%ctx: !ctx {simulation.capture_kind = 0 : i32}) -> i1
-        <{entry_kind = 14 : i32, code_unit_id = 3 : i64, home_region = 2 : i32, domain = 0 : i32, internal}>
-        attributes {simulation.observer_result = 1 : i32} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}>
+        {
       %true = arith.constant true
       simulation.return %true : i1
     }
 
     simulation.func private @eval_q(%ctx: !ctx {simulation.capture_kind = 0 : i32},
         %q: !qref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) -> i32
-        <{entry_kind = 14 : i32, code_unit_id = 4 : i64, home_region = 2 : i32, domain = 0 : i32}>
-        attributes {simulation.observer_result = 1 : i32} {
+        <{entry_kind = 14 : i32, code_unit_id = 4 : i64}>
+        {
       %v = simulation.ref.load %q : !qref -> !q
       %w = simulation.managed.watch container_size %v : !q
       simulation.observer.managed_read %ctx, %w
@@ -44,7 +44,7 @@ module {
 
     simulation.func private @sampler(%ctx: !ctx {simulation.capture_kind = 0 : i32},
         %q: !qref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        <{entry_kind = 3 : i32, code_unit_id = 5 : i64, home_region = 2 : i32, domain = 0 : i32, internal}> {
+        <{entry_kind = 3 : i32, code_unit_id = 5 : i64}> {
       %true = arith.constant true
       %init = simulation.call @eval_q(%ctx, %q) : (!ctx, !qref) -> i32
       simulation.assert.clocked_sample_update %ctx from %init gate %true id 101 depth 1 : (!ctx, i32, i1) -> ()
@@ -81,7 +81,7 @@ module {
     // CHECK-NEXT: simulation.monitor.changed
     // CHECK: simulation.observer.bind @reads values() captures 0
     simulation.func private @sampled_mon(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64}>
         attributes {simulation.persistent_monitor} {
       cf.br ^wait
     ^wait:
@@ -91,14 +91,14 @@ module {
       %changed = simulation.monitor.changed
       %same = arith.andi %changed, %eq : i1
       %one = simulation.observer.bind @reads values() captures 0 : !run
-      simulation.suspend.observe %one, %same conditions 0 edges [0] indices [-1] to ^wait <{resume_region = 16 : i32}> : !run, i1
+      simulation.suspend.observe %one, %same conditions 0 edges [0] indices [-1] to ^wait : !run, i1
     }
 
     // CHECK-LABEL: simulation.func private @past_mon
     // CHECK: simulation.monitor.read time
     // CHECK-NEXT: simulation.monitor.changed
     simulation.func private @past_mon(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64}>
         attributes {simulation.persistent_monitor} {
       cf.br ^wait
     ^wait:
@@ -108,7 +108,7 @@ module {
       %changed = simulation.monitor.changed
       %same = arith.andi %changed, %eq : i1
       %one = simulation.observer.bind @reads values() captures 0 : !run
-      simulation.suspend.observe %one, %same conditions 0 edges [0] indices [-1] to ^wait <{resume_region = 16 : i32}> : !run, i1
+      simulation.suspend.observe %one, %same conditions 0 edges [0] indices [-1] to ^wait : !run, i1
     }
   }
 }

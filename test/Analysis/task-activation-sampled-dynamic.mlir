@@ -16,15 +16,15 @@ module {
   simulation.design @sampled_activation {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !q design
-    simulation.code_unit.decl 1 in 0 observer hierarchy "eval_q" <{internal}>
-    simulation.code_unit.decl 2 in 0 always hierarchy "sampler" <{internal}>
+    simulation.code_unit.decl 1 in 0 observer hierarchy "eval_q"
+    simulation.code_unit.decl 2 in 0 always hierarchy "sampler"
     simulation.code_unit.decl 3 in 0 function hierarchy "reads_sampled"
     simulation.code_unit.decl 4 in 0 function hierarchy "reads_past"
 
     simulation.func private @eval_q(%ctx: !ctx {simulation.capture_kind = 0 : i32},
         %q: !qref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) -> i32
-        <{entry_kind = 14 : i32, code_unit_id = 1 : i64, home_region = 2 : i32, domain = 0 : i32}>
-        attributes {simulation.observer_result = 1 : i32} {
+        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}>
+        {
       %v = simulation.ref.load %q : !qref -> !q
       %n = simulation.container.size %v : (!q) -> i64
       %i = arith.trunci %n : i64 to i32
@@ -33,7 +33,7 @@ module {
 
     simulation.func private @sampler(%ctx: !ctx {simulation.capture_kind = 0 : i32},
         %q: !qref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        <{entry_kind = 3 : i32, code_unit_id = 2 : i64, home_region = 2 : i32, domain = 0 : i32, internal}> {
+        <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
       %true = arith.constant true
       %init = simulation.call @eval_q(%ctx, %q) : (!ctx, !qref) -> i32
       simulation.assert.clocked_sample_update %ctx from %init gate %true id 101 depth 1 : (!ctx, i32, i1) -> ()

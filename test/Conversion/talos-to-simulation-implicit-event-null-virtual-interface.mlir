@@ -16,19 +16,18 @@
 
 !int = !talos.integral<32, true, false, 31 : 0, int>
 module {
-  talos.sv.symbol.definition @s0.B <{definition_kind = 1 : i32, hierarchical_name = "B", name = "B", node_id = 0 : i64}> {}
-  talos.sv.symbol.definition @s1.top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 1 : i64}> {}
-  talos.sv.symbol.root @s2.$root <{hierarchical_name = "\\$root ", name = "$root", node_id = 2 : i64}> {
-    talos.sv.symbol.compilation_unit @s3 <{hierarchical_name = "$unit", node_id = 3 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {}
-    talos.sv.symbol.instance @s4.top <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 4 : i64, referenced_path = "top", referenced_symbol = @s1.top}> {
-      talos.sv.symbol.instance_body @s5.top <{hierarchical_name = "top", name = "top", node_id = 5 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-        talos.sv.symbol.instance @s6.a <{hierarchical_name = "top.a", is_uninstantiated = false, name = "a", node_id = 6 : i64, referenced_path = "B", referenced_symbol = @s0.B}> {
-          talos.sv.symbol.instance_body @s7.B <{hierarchical_name = "top.a", name = "B", node_id = 7 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64, virtual_interface_identity = @s2.$root::@s5.top::@s6.a} {
-            talos.sv.symbol.variable @s8.q <{hierarchical_name = "top.a.q", lifetime = 1 : i32, name = "q", node_id = 8 : i64, semantic_type = !talos.queue<!talos.queue<!int, 0>, 0>}> {}
+  talos.sv.symbol.definition @s0.B <{definition_kind = 1 : i32, node_id = 0 : i64}> {}
+  talos.sv.symbol.definition @s1.top <{definition_kind = 0 : i32, node_id = 1 : i64}> {}
+  talos.sv.symbol.root @s2.$root <{node_id = 2 : i64}> {
+    talos.sv.symbol.instance @s4.top <{node_id = 4 : i64}> {
+      talos.sv.symbol.instance_body @s5.top <{name = "top", node_id = 5 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+        talos.sv.symbol.instance @s6.a <{node_id = 6 : i64}> {
+          talos.sv.symbol.instance_body @s7.B <{name = "B", node_id = 7 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+            talos.sv.symbol.variable @s8.q <{lifetime = 1 : i32, name = "q", node_id = 8 : i64, semantic_type = !talos.queue<!talos.queue<!int, 0>, 0>}> {}
           }
         }
-        talos.sv.symbol.variable @s9.v <{hierarchical_name = "top.v", lifetime = 1 : i32, name = "v", node_id = 9 : i64, semantic_type = !talos.virtual_interface<@s2.$root::@s5.top::@s6.a, "">}> {}
-        talos.sv.symbol.variable @s10.z <{hierarchical_name = "top.z", lifetime = 1 : i32, name = "z", node_id = 10 : i64, semantic_type = !int}> {}
+        talos.sv.symbol.variable @s9.v <{hierarchical_name = "top.v", lifetime = 1 : i32, node_id = 9 : i64, semantic_type = !talos.virtual_interface<@s2.$root::@s5.top::@s6.a, "">}> {}
+        talos.sv.symbol.variable @s10.z <{lifetime = 1 : i32, name = "z", node_id = 10 : i64, semantic_type = !int}> {}
         talos.sv.symbol.procedural_block @s11 <{hierarchical_name = "top", node_id = 11 : i64, procedure_kind = 2 : i32}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
           talos.sv.statement.timed <{node_id = 12 : i64}> {
             talos.sv.timing.implicit_event <{node_id = 13 : i64}> {}
@@ -45,16 +44,16 @@ module {
                       talos.sv.expression.member_access <{node_id = 23 : i64, referenced_path = "top.B.q", referenced_symbol = @s2.$root::@s4.top::@s5.top::@s12.B::@s13.q, semantic_type = !talos.queue<!talos.queue<!int, 0>, 0>}> attributes {is_signed = false, member_name = "q"} {
                         talos.sv.expression.named_value <{node_id = 24 : i64, referenced_path = "top.v", referenced_symbol = @s2.$root::@s4.top::@s5.top::@s9.v, semantic_type = !talos.virtual_interface<@s2.$root::@s5.top::@s6.a, "">}> attributes {is_signed = false} {}
                       }
-                      talos.sv.expression.integer_literal <{constant_value = "1", is_declared_unsized = true, node_id = 25 : i64, semantic_type = !int}> attributes {is_signed = true} {}
+                      talos.sv.expression.integer_literal <{constant_value = "1", node_id = 25 : i64, semantic_type = !int}> attributes {is_signed = true} {}
                     }
-                    talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 26 : i64, semantic_type = !int}> attributes {is_signed = true} {}
+                    talos.sv.expression.integer_literal <{constant_value = "0", node_id = 26 : i64, semantic_type = !int}> attributes {is_signed = true} {}
                   }
                 }
               }
             }
           }
         }
-        talos.sv.symbol.instance_body @s12.B <{hierarchical_name = "top.B", name = "B", node_id = 27 : i64}> attributes {is_virtual_interface_type_instance = true, time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64, virtual_interface_identity = @s2.$root::@s5.top::@s6.a} {
+        talos.sv.symbol.instance_body @s12.B <{name = "B", node_id = 27 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64, virtual_interface_identity = @s2.$root::@s5.top::@s6.a} {
           talos.sv.symbol.variable @s13.q <{hierarchical_name = "top.B.q", lifetime = 1 : i32, name = "q", node_id = 28 : i64, semantic_type = !talos.queue<!talos.queue<!int, 0>, 0>}> {}
         }
       }

@@ -1,154 +1,145 @@
 // RUN: talos-opt %s -split-input-file '--test-talos-activation-regions=canonical-controls=true functions=first,second rearm-interleaving=true' 2>&1 | FileCheck %s
 
-// Two processes that write a default and then the final value wake each other
-// for ever unless one waits late (IEEE 1800-2023 4.7, 9.4.2). Where it cannot
-// be shown that no value changes in between, a plan is needed.
+// Two processes that write a default then final value wake each other forever
+// unless one waits late (IEEE 1800-2023 4.7, 9.4.2). A rearm plan is needed
+// when write index is dynamic, condition is nonlinear, or values are 4-state.
 
-// The place of the writes is known only at run time.
-// CHECK: rearm plan: handoffs=2
+!c = !simulation.context
 !vec = !simulation.packed_array<3 : 0 x i1>
-!vref = !simulation.ref<!vec>
-!bref = !simulation.ref<i1>
-!iref = !simulation.ref<i2>
-module {
-  simulation.design @one_hot {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !vec design
-    simulation.storage.decl 1 in 0 : !vec design
-    simulation.storage.decl 2 in 0 : i2 design
-    simulation.code_unit.decl 1 in 0 always_comb hierarchy "t.first"
-    simulation.code_unit.decl 2 in 0 always_comb hierarchy "t.second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
-      %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
-      %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
-      simulation.return
-    }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
-      %out = simulation.context.storage %ctx[0] : !vref
-      %in = simulation.context.storage %ctx[1] : !vref
-      %index = simulation.context.storage %ctx[2] : !iref
-      %none = arith.constant false
-      %one = arith.constant true
-      cf.br ^body
-    ^body:
-      %i = simulation.ref.load %index : !iref -> i2
-      %bit = simulation.ref.array_element %out[%i] : (!vref, i2) -> !bref
-      simulation.ref.store %none to %bit : i1, !bref
-      simulation.ref.store %one to %bit : i1, !bref
-      simulation.suspend.any %in, %index edges [0, 0] to ^body : !vref, !iref
-    }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
-      %out = simulation.context.storage %ctx[1] : !vref
-      %in = simulation.context.storage %ctx[0] : !vref
-      %index = simulation.context.storage %ctx[2] : !iref
-      %none = arith.constant false
-      %one = arith.constant true
-      cf.br ^body
-    ^body:
-      %i = simulation.ref.load %index : !iref -> i2
-      %bit = simulation.ref.array_element %out[%i] : (!vref, i2) -> !bref
-      simulation.ref.store %none to %bit : i1, !bref
-      simulation.ref.store %one to %bit : i1, !bref
-      simulation.suspend.any %in, %index edges [0, 0] to ^body : !vref, !iref
-    }
+!rv = !simulation.ref<!vec>
+!r1 = !simulation.ref<i1>
+!r2 = !simulation.ref<i2>
+!r8 = !simulation.ref<i8>
+!l1 = !simulation.logic<1>
+!rl1 = !simulation.ref<!l1>
+
+// Dynamic element index.
+// CHECK: rearm plan: handoffs=2
+simulation.design @one_hot {
+  simulation.scope.decl 0
+  simulation.storage.decl 0 in 0 : !vec design
+  simulation.storage.decl 1 in 0 : !vec design
+  simulation.storage.decl 2 in 0 : i2 design
+  simulation.code_unit.decl 1 in 0 always_comb hierarchy "a"
+  simulation.code_unit.decl 2 in 0 always_comb hierarchy "b"
+  simulation.func @root(%c: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
+    %a = simulation.spawn @first(%c) : !c -> !simulation.process
+    %b = simulation.spawn @second(%c) : !c -> !simulation.process
+    simulation.return
+  }
+  simulation.func @first(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 4 : i32}> {
+    %out = simulation.context.storage %c[0] : !rv
+    %in = simulation.context.storage %c[1] : !rv
+    %idx = simulation.context.storage %c[2] : !r2
+    %f = arith.constant false
+    %t = arith.constant true
+    cf.br ^b
+  ^b:
+    %i = simulation.ref.load %idx : !r2 -> i2
+    %bit = simulation.ref.array_element %out[%i] : (!rv, i2) -> !r1
+    simulation.ref.store %f to %bit : i1, !r1
+    simulation.ref.store %t to %bit : i1, !r1
+    simulation.suspend.any %in, %idx edges [0, 0] to ^b : !rv, !r2
+  }
+  simulation.func @second(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 4 : i32}> {
+    %out = simulation.context.storage %c[1] : !rv
+    %in = simulation.context.storage %c[0] : !rv
+    %idx = simulation.context.storage %c[2] : !r2
+    %f = arith.constant false
+    %t = arith.constant true
+    cf.br ^b
+  ^b:
+    %i = simulation.ref.load %idx : !r2 -> i2
+    %bit = simulation.ref.array_element %out[%i] : (!rv, i2) -> !r1
+    simulation.ref.store %f to %bit : i1, !r1
+    simulation.ref.store %t to %bit : i1, !r1
+    simulation.suspend.any %in, %idx edges [0, 0] to ^b : !rv, !r2
   }
 }
 
-// -----
-
-// The final value of y depends on a condition that the analysis cannot express.
+// Nonlinear condition on i8.
 // CHECK: rearm plan: handoffs=2
-!bref = !simulation.ref<i1>
-!aref = !simulation.ref<i8>
-module {
-  simulation.design @condition {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : i1 design
-    simulation.storage.decl 1 in 0 : i1 design
-    simulation.storage.decl 2 in 0 : i8 design
-    simulation.code_unit.decl 1 in 0 always_comb hierarchy "t.first"
-    simulation.code_unit.decl 2 in 0 always_comb hierarchy "t.second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
-      %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
-      %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
-      simulation.return
-    }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
-      %x = simulation.context.storage %ctx[0] : !bref
-      %y = simulation.context.storage %ctx[1] : !bref
-      %one = arith.constant true
-      cf.br ^body
-    ^body:
-      simulation.ref.store %one to %x : i1, !bref
-      %value = simulation.ref.load %y : !bref -> i1
-      simulation.ref.store %value to %x : i1, !bref
-      simulation.suspend.any %y edges [0] to ^body : !bref
-    }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
-      %x = simulation.context.storage %ctx[0] : !bref
-      %y = simulation.context.storage %ctx[1] : !bref
-      %a = simulation.context.storage %ctx[2] : !aref
-      %one = arith.constant true
-      %none = arith.constant false
-      %three = arith.constant 3 : i8
-      cf.br ^body
-    ^body:
-      simulation.ref.store %one to %y : i1, !bref
-      %value = simulation.ref.load %a : !aref -> i8
-      %square = arith.muli %value, %value : i8
-      %less = arith.cmpi ult, %square, %three : i8
-      cf.cond_br %less, ^set, ^join
-    ^set:
-      simulation.ref.store %none to %y : i1, !bref
-      cf.br ^join
-    ^join:
-      simulation.suspend.any %x, %a edges [0, 0] to ^body : !bref, !aref
-    }
+simulation.design @condition {
+  simulation.scope.decl 0
+  simulation.storage.decl 0 in 0 : i1 design
+  simulation.storage.decl 1 in 0 : i1 design
+  simulation.storage.decl 2 in 0 : i8 design
+  simulation.code_unit.decl 1 in 0 always_comb hierarchy "a"
+  simulation.code_unit.decl 2 in 0 always_comb hierarchy "b"
+  simulation.func @root(%c: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
+    %a = simulation.spawn @first(%c) : !c -> !simulation.process
+    %b = simulation.spawn @second(%c) : !c -> !simulation.process
+    simulation.return
+  }
+  simulation.func @first(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 4 : i32}> {
+    %x = simulation.context.storage %c[0] : !r1
+    %y = simulation.context.storage %c[1] : !r1
+    %t = arith.constant true
+    cf.br ^b
+  ^b:
+    simulation.ref.store %t to %x : i1, !r1
+    %v = simulation.ref.load %y : !r1 -> i1
+    simulation.ref.store %v to %x : i1, !r1
+    simulation.suspend.any %y edges [0] to ^b : !r1
+  }
+  simulation.func @second(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 4 : i32}> {
+    %x = simulation.context.storage %c[0] : !r1
+    %y = simulation.context.storage %c[1] : !r1
+    %a = simulation.context.storage %c[2] : !r8
+    %t = arith.constant true
+    %f = arith.constant false
+    %k3 = arith.constant 3 : i8
+    cf.br ^b
+  ^b:
+    simulation.ref.store %t to %y : i1, !r1
+    %v = simulation.ref.load %a : !r8 -> i8
+    %sq = arith.muli %v, %v : i8
+    %lt = arith.cmpi ult, %sq, %k3 : i8
+    cf.cond_br %lt, ^s, ^j
+  ^s:
+    simulation.ref.store %f to %y : i1, !r1
+    cf.br ^j
+  ^j:
+    simulation.suspend.any %x, %a edges [0, 0] to ^b : !r1, !r8
   }
 }
 
-// -----
-
-// With 0 and 1 only one of the two values changes, but with x both do.
+// Four-state values: both change when value is X.
 // CHECK: rearm plan: handoffs=2
-!logic = !simulation.logic<1>
-!lref = !simulation.ref<!logic>
-module {
-  simulation.design @unknown {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !logic design
-    simulation.storage.decl 1 in 0 : !logic design
-    simulation.storage.decl 2 in 0 : !logic design
-    simulation.code_unit.decl 1 in 0 always_comb hierarchy "t.first"
-    simulation.code_unit.decl 2 in 0 always_comb hierarchy "t.second"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
-      %a = simulation.spawn @first(%ctx) : !simulation.context -> !simulation.process
-      %b = simulation.spawn @second(%ctx) : !simulation.context -> !simulation.process
-      simulation.return
-    }
-    simulation.func @first(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 1 : i64}> {
-      %x = simulation.context.storage %ctx[0] : !lref
-      %y = simulation.context.storage %ctx[1] : !lref
-      %one = simulation.logic.constant true, false : !logic
-      cf.br ^body
-    ^body:
-      simulation.ref.store %one to %x : !logic, !lref
-      %value = simulation.ref.load %y : !lref -> !logic
-      %not = simulation.logic.unary bit_not %value : (!logic) -> !logic
-      simulation.ref.store %not to %x : !logic, !lref
-      simulation.suspend.any %y edges [0] to ^body : !lref
-    }
-    simulation.func @second(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 4 : i32, code_unit_id = 2 : i64}> {
-      %x = simulation.context.storage %ctx[0] : !lref
-      %y = simulation.context.storage %ctx[1] : !lref
-      %a = simulation.context.storage %ctx[2] : !lref
-      %one = simulation.logic.constant true, false : !logic
-      cf.br ^body
-    ^body:
-      simulation.ref.store %one to %y : !logic, !lref
-      %value = simulation.ref.load %a : !lref -> !logic
-      simulation.ref.store %value to %y : !logic, !lref
-      simulation.suspend.any %x, %a edges [0, 0] to ^body : !lref, !lref
-    }
+simulation.design @unknown {
+  simulation.scope.decl 0
+  simulation.storage.decl 0 in 0 : !l1 design
+  simulation.storage.decl 1 in 0 : !l1 design
+  simulation.storage.decl 2 in 0 : !l1 design
+  simulation.code_unit.decl 1 in 0 always_comb hierarchy "a"
+  simulation.code_unit.decl 2 in 0 always_comb hierarchy "b"
+  simulation.func @root(%c: !c {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
+    %a = simulation.spawn @first(%c) : !c -> !simulation.process
+    %b = simulation.spawn @second(%c) : !c -> !simulation.process
+    simulation.return
+  }
+  simulation.func @first(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 4 : i32}> {
+    %x = simulation.context.storage %c[0] : !rl1
+    %y = simulation.context.storage %c[1] : !rl1
+    %one = simulation.logic.constant true, false : !l1
+    cf.br ^b
+  ^b:
+    simulation.ref.store %one to %x : !l1, !rl1
+    %v = simulation.ref.load %y : !rl1 -> !l1
+    %not = simulation.logic.unary bit_not %v : (!l1) -> !l1
+    simulation.ref.store %not to %x : !l1, !rl1
+    simulation.suspend.any %y edges [0] to ^b : !rl1
+  }
+  simulation.func @second(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 4 : i32}> {
+    %x = simulation.context.storage %c[0] : !rl1
+    %y = simulation.context.storage %c[1] : !rl1
+    %a = simulation.context.storage %c[2] : !rl1
+    %one = simulation.logic.constant true, false : !l1
+    cf.br ^b
+  ^b:
+    simulation.ref.store %one to %y : !l1, !rl1
+    %v = simulation.ref.load %a : !rl1 -> !l1
+    simulation.ref.store %v to %y : !l1, !rl1
+    simulation.suspend.any %x, %a edges [0, 0] to ^b : !rl1, !rl1
   }
 }

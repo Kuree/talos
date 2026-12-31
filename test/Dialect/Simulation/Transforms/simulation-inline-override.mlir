@@ -21,7 +21,7 @@ module {
         %ctx: !ctx {simulation.capture_kind = 0 : i32},
         %src: !ref {simulation.capture_kind = 1 : i32},
         %dst: !ref {simulation.capture_kind = 1 : i32})
-        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, internal}> {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64}> {
       %value = simulation.call @value(%ctx, %src) : (!ctx, !ref) -> i32
       simulation.ref.store %value to %dst : i32, !ref
       %sample = simulation.call @sample(%ctx, %src) : (!ctx, !ref) -> i32
@@ -32,7 +32,7 @@ module {
         %ctx: !ctx {simulation.capture_kind = 0 : i32},
         %src: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
         -> i32 <{entry_kind = 14 : i32, code_unit_id = 3 : i64}>
-        attributes {schedule.override_evaluator, simulation.observer_result = 1 : i32} {
+        {
       %value = simulation.assert.sampled_read %ctx from %src : (!ctx, !ref) -> i32
       simulation.return %value : i32
     }
@@ -40,7 +40,7 @@ module {
         %ctx: !ctx {simulation.capture_kind = 0 : i32},
         %src: !ref {simulation.capture_kind = 1 : i32})
         -> i32 <{entry_kind = 14 : i32, code_unit_id = 2 : i64}>
-        attributes {schedule.override_evaluator, simulation.observer_result = 1 : i32} {
+        attributes {schedule.override_evaluator} {
       %value = simulation.ref.load %src : !ref -> i32
       simulation.return %value : i32
     }

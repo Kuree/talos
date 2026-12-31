@@ -16,14 +16,14 @@ simulation.design @fold {
     simulation.constraint_mode_field = @blocks, simulation.random_mode_field = @mode,
     simulation.random_state_field = @state, simulation.random_increment_field = @inc
   }
-  simulation.class.field @x of @__talos_class_C at 0 : i32 <{debug_name = "x", is_static = false, is_weak = false}>
-  simulation.class.field @mode of @__talos_class_C at 1 : i64 <{debug_name = "__talos_rand_mode", is_static = false, is_weak = false}>
-  simulation.class.field @blocks of @__talos_class_C at 2 : i64 <{debug_name = "__talos_constraint_mode", is_static = false, is_weak = false}>
-  simulation.class.field @state of @__talos_class_C at 3 : i64 <{debug_name = "__talos_rng_state", is_static = false, is_weak = false}>
-  simulation.class.field @inc of @__talos_class_C at 4 : i64 <{debug_name = "__talos_rng_increment", is_static = false, is_weak = false}>
+  simulation.class.field @x of @__talos_class_C at 0 : i32 <{is_static = false, is_weak = false}>
+  simulation.class.field @mode of @__talos_class_C at 1 : i64 <{is_static = false, is_weak = false}>
+  simulation.class.field @blocks of @__talos_class_C at 2 : i64 <{is_static = false, is_weak = false}>
+  simulation.class.field @state of @__talos_class_C at 3 : i64 <{is_static = false, is_weak = false}>
+  simulation.class.field @inc of @__talos_class_C at 4 : i64 <{is_static = false, is_weak = false}>
   simulation.random.constraint_template @k of @__talos_class_C <{
     constraint_blocks = [#simulation.random_constraint_block_reference<kind = object_block, index = 0 : i32>]
-  }> attributes {sym_visibility = "private"} {
+  }> {
     %zero = arith.constant 0 : i32
     %test = arith.cmpi ne, %zero, %zero : i32
     simulation.random.hard_constraint %test block 0
@@ -38,7 +38,7 @@ simulation.design @fold {
         simulation.bindings = [#simulation.argument_binding<path = "top.c", argument = 1, kind = direct, copyOut = false>]
       } {
     talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
-      talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "randomize", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, is_void_casted, node_id = 2 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32}> attributes {
+      talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "randomize", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 2 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32}> attributes {
           simulation.constraint_mode_static_storages = array<i64: -1>,
           simulation.random_constraint_count = 1 : i32, simulation.random_container_properties = [],
           simulation.random_fixed_constraint_modes = 1 : i64,

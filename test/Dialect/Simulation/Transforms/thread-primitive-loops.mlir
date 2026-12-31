@@ -38,14 +38,13 @@ module {
     simulation.func @parity(
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %v: !simulation.ref<!vector> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> attributes {schedule.primitive_name = "xor"} {
+        <{entry_kind = 7 : i32, code_unit_id = 1 : i64}> {
       cf.br ^start
     ^start:
       %zero = arith.constant 0 : i32
       cf.br ^loop(%zero : i32)
     ^loop(%i: i32):
       %bit = simulation.ref.dyn_extract %v from %i : (!simulation.ref<!vector>, i32) -> !simulation.ref<!bit>
-      %data = simulation.ref.load %bit : !simulation.ref<!bit> -> !bit
       %one = arith.constant 1 : i32
       %again = arith.cmpi ult, %i, %one : i32
       cf.cond_br %again, ^loop(%one : i32), ^done
@@ -60,17 +59,15 @@ module {
         %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
         %v: !simulation.ref<i96> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %a: !simulation.ref<!packed> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> attributes {schedule.primitive_name = "nmos"} {
+        <{entry_kind = 7 : i32, code_unit_id = 2 : i64}> {
       cf.br ^start
     ^start:
       %zero = arith.constant 0 : i32
       cf.br ^loop(%zero : i32)
     ^loop(%i: i32):
       %part = simulation.ref.dyn_extract %v from %i : (!simulation.ref<i96>, i32) -> !simulation.ref<i8>
-      %d = simulation.ref.load %part : !simulation.ref<i8> -> i8
       %element = simulation.ref.array_element %a[%i] : (!simulation.ref<!packed>, i32) -> !simulation.ref<!pair>
       %field = simulation.ref.subelement %element[[0, 0]] : !simulation.ref<!pair> -> !simulation.ref<i1>
-      %e = simulation.ref.load %field : !simulation.ref<i1> -> i1
       %one = arith.constant 1 : i32
       %again = arith.cmpi ult, %i, %one : i32
       cf.cond_br %again, ^loop(%one : i32), ^done

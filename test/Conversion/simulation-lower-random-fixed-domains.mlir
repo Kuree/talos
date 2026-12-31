@@ -25,12 +25,12 @@ simulation.design @fixed_domains {
     simulation.constraint_mode_field = @blocks, simulation.random_mode_field = @mode,
     simulation.random_state_field = @state, simulation.random_increment_field = @inc
   }
-  simulation.class.field @x of @__talos_class_C at 0 : !array <{debug_name = "x", is_static = false, is_weak = false}>
-  simulation.class.field @mode of @__talos_class_C at 1 : i64 <{debug_name = "__talos_rand_mode", is_static = false, is_weak = false}>
-  simulation.class.field @blocks of @__talos_class_C at 2 : i64 <{debug_name = "__talos_constraint_mode", is_static = false, is_weak = false}>
-  simulation.class.field @state of @__talos_class_C at 3 : i64 <{debug_name = "__talos_rng_state", is_static = false, is_weak = false}>
-  simulation.class.field @inc of @__talos_class_C at 4 : i64 <{debug_name = "__talos_rng_increment", is_static = false, is_weak = false}>
-  simulation.class.field @elements of @__talos_class_C at 5 : i2 <{debug_name = "element_modes", is_static = false, is_weak = false}>
+  simulation.class.field @x of @__talos_class_C at 0 : !array <{is_static = false, is_weak = false}>
+  simulation.class.field @mode of @__talos_class_C at 1 : i64 <{is_static = false, is_weak = false}>
+  simulation.class.field @blocks of @__talos_class_C at 2 : i64 <{is_static = false, is_weak = false}>
+  simulation.class.field @state of @__talos_class_C at 3 : i64 <{is_static = false, is_weak = false}>
+  simulation.class.field @inc of @__talos_class_C at 4 : i64 <{is_static = false, is_weak = false}>
+  simulation.class.field @elements of @__talos_class_C at 5 : i2 <{is_static = false, is_weak = false}>
   simulation.scope.decl 0
   simulation.storage.decl 0 in 0 : !c design hierarchy "top.c"
   simulation.code_unit.decl 1 in 0 initial hierarchy "top"
@@ -41,7 +41,7 @@ simulation.design @fixed_domains {
         simulation.bindings = [#simulation.argument_binding<path = "top.c", argument = 1, kind = direct, copyOut = false>]
       } {
     talos.sv.statement.expression_statement <{node_id = 1 : i64}> {
-      talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "randomize", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, is_void_casted, node_id = 2 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32}> attributes {
+      talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "randomize", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 2 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>, subroutine_kind = 0 : i32}> attributes {
           simulation.constraint_mode_static_storages = array<i64: -1>,
           simulation.random_constraint_count = 1 : i32, simulation.random_container_properties = [],
           simulation.random_fixed_constraint_modes = 1 : i64,
@@ -52,9 +52,9 @@ simulation.design @fixed_domains {
               #simulation.random_domain<offset = 0, width = 3, patterns = [#one, #two]>,
               #simulation.random_domain<offset = 3, width = 3, patterns = [#one, #two]>]>],
           simulation.random_receiver_index = 0 : i32, simulation.random_recursive_alias_guards = [],
-          simulation.random_total_width = 6 : i64, simulation.randomize, simulation.randomize_plan_class = @__talos_class_C} {
+          simulation.random_total_width = 6 : i64, simulation.randomize} {
         talos.sv.expression.named_value <{node_id = 3 : i64, referenced_path = "top.c", referenced_symbol = @c, semantic_type = !talos.class_handle<@C>}> {}
-        talos.sv.constraint.list <{item_count = 1 : i64, node_id = 4 : i64}> attributes {simulation.random_constraint_block = 0 : i32} {
+        talos.sv.constraint.list <{item_count = 1 : i64, node_id = 4 : i64}> {
           talos.sv.constraint.expression <{is_soft = false, node_id = 5 : i64}> {
             talos.sv.expression.binary_op <{node_id = 6 : i64, operator_kind = 9 : i32, semantic_type = !talos.integral<1, false, false, 0 : 0, bit>}> {
               talos.sv.expression.element_select <{node_id = 7 : i64, semantic_type = !three}> attributes {simulation.random_variable_bit_offset = 3 : i64} {

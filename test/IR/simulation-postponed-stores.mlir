@@ -1,532 +1,293 @@
 // RUN: talos-opt %s -talos-sim-private-argument-copies -split-input-file -verify-diagnostics -o /dev/null
 
-// What a $strobe calls cannot write a variable (IEEE 1800-2023 4.4.2.9). The
-// error is at the write and names the variable that the reference refers to.
+// What a $strobe or strobe covergroup calls cannot write a design variable or
+// mutate a design object in place (IEEE 1800-2023 4.4.2.9, 19.3). Errors name
+// the source path; harmless empty-container creation, own objects, runtime-
+// checked handles, recursive arg swaps, and compiler-internal fields pass.
 
-!ctx = !simulation.context
+!c = !simulation.context
+!r32 = !simulation.ref<i32>
+!ar32 = !simulation.argument_ref<i32>
+!q = !simulation.queue<i32, 0>
+!rq = !simulation.ref<!q>
+!aa = !simulation.assoc_array<i32, i32, true, false>
+!mb = !simulation.mailbox<i32>
+!sm = !simulation.semaphore
+!a = !simulation.class_handle<@A>
+!m64 = !simulation.managed_ref<i64, @A>
+!cg = !simulation.covergroup_handle<@G>
+
 module {
-  simulation.design @by_reference {
+  simulation.design @postponed_stores attributes {simulation.display_paths = {"t.f.x.$shadow.0" = "t.f.x"}} {
+    simulation.class.decl @A id 1 <{debug_name = "A", is_abstract = false, is_final = false, is_interface = false}>
+    simulation.class.field @A_rand of @A at 0 : i64 <{debug_name = "__talos_rand_mode", is_static = false, is_weak = false}>
+    simulation.class.field @A_con of @A at 1 : i64 <{debug_name = "__talos_constraint_mode", is_static = false, is_weak = false}>
+    simulation.class.field @A_rng of @A at 2 : i64 <{debug_name = "__talos_rng_state", is_static = false, is_weak = false}>
+    simulation.covergroup.decl @G schema 1 debug "G"
     simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : i32 design hierarchy "top.v"
-    simulation.code_unit.decl 1 in 0 function hierarchy "top.add"
-    simulation.code_unit.decl 2 in 0 function hierarchy "top.get"
-    simulation.code_unit.decl 3 in 0 initial hierarchy "top.strobe"
-    simulation.func private @add(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %v: !simulation.argument_ref<i32> {simulation.capture_kind = 1 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
-      %one = arith.constant 1 : i32
-      // expected-error @below {{changes 'top.v' during $strobe}}
-      simulation.argument_ref.store %one to %v : i32, !simulation.argument_ref<i32>
+    simulation.storage.decl 0 in 0 : i32 design hierarchy "t.v"
+    simulation.storage.decl 1 in 0 : !q design hierarchy "t.q"
+    simulation.storage.decl 2 in 0 : i8 design hierarchy "t.val"
+    simulation.storage.decl 3 in 0 : !q design hierarchy "t.list"
+    simulation.storage.decl 4 in 0 : !aa design hierarchy "t.map"
+    simulation.storage.decl 5 in 0 : !mb design hierarchy "t.box"
+    simulation.storage.decl 6 in 0 : !sm design hierarchy "t.keys"
+    simulation.storage.decl 7 in 0 : i32 design hierarchy "t.x"
+    simulation.storage.decl 8 in 0 : i32 design hierarchy "t.y"
+    simulation.storage.decl 9 in 0 : !a design hierarchy "t.a"
+    simulation.storage.decl 10 in 0 : i32 design hierarchy "t.G.type_option.$coverage$1$0"
+    simulation.storage.decl 11 in 0 : i32 design hierarchy "t.G.cp.type_option.$coverage$1$5"
+    simulation.storage.decl 12 in 0 : !cg design hierarchy "t.g"
+    simulation.storage.decl 13 in 0 : i32 static hierarchy "t.f.x.$shadow.0" debug "x" {simulation.subroutine_storage}
+    simulation.code_unit.decl 1 in 0 function hierarchy "t.add"
+    simulation.code_unit.decl 2 in 0 function hierarchy "t.get"
+    simulation.code_unit.decl 3 in 0 function hierarchy "t.mk"
+    simulation.code_unit.decl 4 in 0 function hierarchy "t.send"
+    simulation.code_unit.decl 5 in 0 function hierarchy "t.take"
+    simulation.code_unit.decl 6 in 0 function hierarchy "t.set"
+    simulation.code_unit.decl 7 in 0 function hierarchy "t.rot"
+    simulation.code_unit.decl 8 in 0 initial hierarchy "t.strobe"
+    simulation.code_unit.decl 9 in 0 task hierarchy "t.tstrobe"
+    simulation.code_unit.decl 10 in 0 observer hierarchy "t.eval"
+
+    simulation.func private @add(%c: !c {simulation.capture_kind = 0 : i32}, %v: !ar32 {simulation.capture_kind = 1 : i32}) <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+      %k1 = arith.constant 1 : i32
+      // expected-error @below {{changes 't.v' during $strobe}}
+      simulation.argument_ref.store %k1 to %v : i32, !ar32
       simulation.return
     }
-    simulation.func private @get(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
-      %v = simulation.context.storage %ctx[0] : !simulation.ref<i32>
-      %p = simulation.argument_ref.from_ref %v : !simulation.ref<i32> -> !simulation.argument_ref<i32>
-      simulation.call @add(%ctx, %p) : (!ctx, !simulation.argument_ref<i32>) -> ()
+    simulation.func private @get(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
+      %v = simulation.context.storage %c[0] : !r32
+      %p = simulation.argument_ref.from_ref %v : !r32 -> !ar32
+      simulation.call @add(%c, %p) : (!c, !ar32) -> ()
       simulation.return
     }
-    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      simulation.call @get(%ctx) : (!ctx) -> ()
-      simulation.return
-    }
-  }
-}
-
-// -----
-
-// The empty container that a reference to an element needs changes no value.
-
-!ctx = !simulation.context
-!queue = !simulation.queue<i32, 0>
-module {
-  simulation.design @container {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !queue design hierarchy "top.q"
-    simulation.code_unit.decl 1 in 0 function hierarchy "top.get"
-    simulation.code_unit.decl 2 in 0 initial hierarchy "top.strobe"
-    simulation.func private @get(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
-      %size = arith.constant 0 : i64
-      %q = simulation.context.storage %ctx[0] : !simulation.ref<!queue>
-      %old = simulation.ref.load %q : !simulation.ref<!queue> -> !queue
-      %missing = simulation.managed.is_null %old : (!queue) -> i1
-      cf.cond_br %missing, ^make, ^done
+    // Null-guarded empty container creation with makes_referenced_element is allowed.
+    simulation.func private @mk(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
+      %z = arith.constant 0 : i64
+      %q = simulation.context.storage %c[1] : !rq
+      %old = simulation.ref.load %q : !rq -> !q
+      %nil = simulation.managed.is_null %old : (!q) -> i1
+      cf.cond_br %nil, ^make, ^done
     ^make:
-      %empty = simulation.container.create %size <{
-        alignment = 1 : i64, bit_width = 32 : i64, bound = -1 : i64,
-        container_kind = #simulation.container_kind<queue>,
-        element_flags = #simulation.element_flags<none>,
-        element_kind = #simulation.element_kind<bits>,
-        trace_kinds = array<i32>, trace_offsets = array<i64>,
-        type_id = 1 : i64, value_size = 4 : i64}> : (i64) -> !queue
-      %copy = simulation.container.clone %empty : (!queue) -> !queue
-      simulation.ref.store %copy to %q {simulation.makes_referenced_element} : !queue, !simulation.ref<!queue>
+      %e = simulation.container.create %z <{alignment = 1 : i64, bit_width = 32 : i64, bound = -1 : i64, container_kind = #simulation.container_kind<queue>, element_flags = #simulation.element_flags<none>, element_kind = #simulation.element_kind<bits>, trace_kinds = array<i32>, trace_offsets = array<i64>, type_id = 1 : i64, value_size = 4 : i64}> : (i64) -> !q
+      %cp = simulation.container.clone %e : (!q) -> !q
+      simulation.ref.store %cp to %q {simulation.makes_referenced_element} : !q, !rq
       cf.br ^done
     ^done:
       simulation.return
     }
-    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      simulation.call @get(%ctx) : (!ctx) -> ()
+    simulation.func private @send(%c: !c {simulation.capture_kind = 0 : i32}, %b: !mb {simulation.capture_kind = 1 : i32}) <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
+      %k1 = arith.constant 1 : i32
+      %ok = simulation.mailbox.try_put %b, %k1 : (!mb, i32) -> i1
       simulation.return
     }
-  }
-}
-
-// -----
-
-// The attribute alone does not make a store harmless.
-
-!ctx = !simulation.context
-!queue = !simulation.queue<i32, 0>
-module {
-  simulation.design @marked_stores {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !queue design hierarchy "top.q"
-    simulation.storage.decl 1 in 0 : i32 design hierarchy "top.v"
-    simulation.code_unit.decl 1 in 0 initial hierarchy "top.strobe"
-    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %size = arith.constant 0 : i64
-      %one = arith.constant 1 : i32
-      %v = simulation.context.storage %ctx[1] : !simulation.ref<i32>
-      // expected-error @below {{changes 'top.v' during $strobe}}
-      simulation.ref.store %one to %v {simulation.makes_referenced_element} : i32, !simulation.ref<i32>
-      %q = simulation.context.storage %ctx[0] : !simulation.ref<!queue>
-      %empty = simulation.container.create %size <{
-        alignment = 1 : i64, bit_width = 32 : i64, bound = -1 : i64,
-        container_kind = #simulation.container_kind<queue>,
-        element_flags = #simulation.element_flags<none>,
-        element_kind = #simulation.element_kind<bits>,
-        trace_kinds = array<i32>, trace_offsets = array<i64>,
-        type_id = 1 : i64, value_size = 4 : i64}> : (i64) -> !queue
-      // expected-error @below {{changes 'top.q' during $strobe}}
-      simulation.ref.store %empty to %q {simulation.makes_referenced_element} : !queue, !simulation.ref<!queue>
+    simulation.func private @take(%c: !c {simulation.capture_kind = 0 : i32}, %k: !sm {simulation.capture_kind = 1 : i32}) <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
+      %k1 = arith.constant 1 : i32
+      %ok = simulation.semaphore.try_get %k, %k1 : (!sm, i32) -> i1
       simulation.return
     }
-  }
-}
-
-// -----
-
-module {
-  simulation.design @postponed_store {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : i8 design hierarchy "top.value"
-    simulation.code_unit.decl 1 in 0 task hierarchy "top.strobe"
-    simulation.func @strobe(
-        %ctx: !simulation.context
-            {simulation.capture_kind = 0 : i32},
-        %value: !simulation.ref<i8>
-            {simulation.capture_kind = 3 : i32,
-             simulation.descriptor_id = 0 : i64})
-        <{
-          entry_kind = 12 : i32, code_unit_id = 1 : i64,
-          home_region = 16 : i32
-        }> {
-      %one = arith.constant 1 : i8
-      // expected-error @+1 {{changes 'top.value' during $strobe}}
-      simulation.ref.store %one to %value : i8, !simulation.ref<i8>
+    // Called twice from @strobe: each write reports once.
+    simulation.func private @set(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 6 : i64, entry_kind = 8 : i32}> {
+      %k1 = arith.constant 1 : i32
+      %x = simulation.context.storage %c[7] : !r32
+      %y = simulation.context.storage %c[8] : !r32
+      // expected-error @below {{changes 't.x' during $strobe}}
+      simulation.ref.store %k1 to %x : i32, !r32
+      // expected-error @below {{changes 't.y' during $strobe}}
+      simulation.ref.store %k1 to %y : i32, !r32
       simulation.return
     }
-  }
-}
-
-// -----
-
-// A strobe covergroup samples in the Postponed region (19.3).
-
-module {
-  simulation.design @writing_evaluator {
-    simulation.scope.decl 0
-    simulation.code_unit.decl 1 in 0 observer hierarchy "top.evaluate"
-    simulation.func private @evaluate(
-        %ctx: !simulation.context {simulation.capture_kind = 0 : i32},
-        %clock: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}) -> i1
-        <{entry_kind = 14 : i32, code_unit_id = 1 : i64}> attributes {
-          simulation.covergroup_event_sample_evaluator,
-          simulation.covergroup_strobe_sample_evaluator
-        } {
-      %false = arith.constant false
+    // Recursive argument swap defers checking to runtime.
+    simulation.func private @rot(%c: !c {simulation.capture_kind = 0 : i32}, %a: !ar32 {simulation.capture_kind = 1 : i32}, %b: !ar32 {simulation.capture_kind = 1 : i32}, %last: i1 {simulation.capture_kind = 1 : i32}) <{code_unit_id = 7 : i64, entry_kind = 8 : i32}> {
+      %t = arith.constant true
+      cf.cond_br %last, ^w, ^r
+    ^w:
+      %k1 = arith.constant 1 : i32
+      simulation.argument_ref.store %k1 to %a : i32, !ar32
+      simulation.return
+    ^r:
+      simulation.call @rot(%c, %b, %a, %t) : (!c, !ar32, !ar32, i1) -> ()
+      simulation.return
+    }
+    simulation.func @strobe(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 8 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      %z = arith.constant 0 : i64
+      %k1 = arith.constant 1 : i32
+      %f = arith.constant false
+      simulation.call @get(%c) : (!c) -> ()
+      simulation.call @mk(%c) : (!c) -> ()
+      // makes_referenced_element alone does not permit non-container or unguarded stores.
+      %v = simulation.context.storage %c[0] : !r32
+      // expected-error @below {{changes 't.v' during $strobe}}
+      simulation.ref.store %k1 to %v {simulation.makes_referenced_element} : i32, !r32
+      %q = simulation.context.storage %c[1] : !rq
+      %eq = simulation.container.create %z <{alignment = 1 : i64, bit_width = 32 : i64, bound = -1 : i64, container_kind = #simulation.container_kind<queue>, element_flags = #simulation.element_flags<none>, element_kind = #simulation.element_kind<bits>, trace_kinds = array<i32>, trace_offsets = array<i64>, type_id = 1 : i64, value_size = 4 : i64}> : (i64) -> !q
+      // expected-error @below {{changes 't.q' during $strobe}}
+      simulation.ref.store %eq to %q {simulation.makes_referenced_element} : !q, !rq
+      // In-place mutations of design containers vs runtime-checked/own objects.
+      %sl = simulation.context.storage %c[3] : !rq
+      %ls = simulation.ref.load %sl : !rq -> !q
+      // expected-error @below {{changes 't.list' during $strobe}}
+      simulation.container.delete %ls : (!q) -> ()
+      %cp = simulation.container.clone %ls : (!q) -> !q
+      %own = simulation.ref.alloc %cp : !q -> !rq
+      %ov = simulation.ref.load %own : !rq -> !q
+      simulation.container.delete %ov : (!q) -> ()
+      %sm = simulation.context.storage %c[4] : !simulation.ref<!aa>
+      %mp = simulation.ref.load %sm : !simulation.ref<!aa> -> !aa
+      // expected-error @below {{changes 't.map' during $strobe}}
+      simulation.assoc.delete %mp, %k1 : (!aa, i32) -> ()
+      %sb = simulation.context.storage %c[5] : !simulation.ref<!mb>
+      %bx = simulation.ref.load %sb : !simulation.ref<!mb> -> !mb
+      simulation.call @send(%c, %bx) : (!c, !mb) -> ()
+      %sk = simulation.context.storage %c[6] : !simulation.ref<!sm>
+      %ks = simulation.ref.load %sk : !simulation.ref<!sm> -> !sm
+      %g0 = simulation.semaphore.try_get %ks, %k1 : (!sm, i32) -> i1
+      %ok = simulation.semaphore.create %k1 : (i32) -> !sm
+      simulation.call @take(%c, %ok) : (!c, !sm) -> ()
+      simulation.call @set(%c) : (!c) -> ()
+      simulation.call @set(%c) : (!c) -> ()
+      %x = simulation.context.storage %c[7] : !r32
+      %y = simulation.context.storage %c[8] : !r32
+      %ax = simulation.argument_ref.from_ref %x : !r32 -> !ar32
+      %ay = simulation.argument_ref.from_ref %y : !r32 -> !ar32
+      simulation.call @rot(%c, %ax, %ay, %f) : (!c, !ar32, !ar32, i1) -> ()
+      // Internal fields, covergroup start/stop, and display-path diagnostics.
+      %sa = simulation.context.storage %c[9] : !simulation.ref<!a>
+      %oa = simulation.ref.load %sa : !simulation.ref<!a> -> !a
+      %fr = simulation.class.field_ref %oa[@A_rand] : !a -> !m64
+      simulation.managed.store %z to %fr : i64, !m64
+      %fc = simulation.class.field_ref %oa[@A_con] : !a -> !m64
+      simulation.managed.store %z to %fc : i64, !m64
+      %fs = simulation.class.field_ref %oa[@A_rng] : !a -> !m64
+      simulation.managed.store %z to %fs : i64, !m64
+      %ty = simulation.context.storage %c[10] : !r32
+      // expected-error @below {{changes 't.G::type_option' during $strobe}}
+      simulation.ref.store %k1 to %ty : i32, !r32
+      %it = simulation.context.storage %c[11] : !r32
+      // expected-error @below {{changes 't.G::cp::type_option' during $strobe}}
+      simulation.ref.store %k1 to %it : i32, !r32
+      %sg = simulation.context.storage %c[12] : !simulation.ref<!cg>
+      %hg = simulation.ref.load %sg : !simulation.ref<!cg> -> !cg
+      simulation.covergroup.stop %c, %hg item 0 : !c, !cg
+      simulation.covergroup.start %c, %hg item 0 : !c, !cg
+      %sh = simulation.context.storage %c[13] : !r32
+      // expected-error @below {{changes 't.f.x' during $strobe}}
+      simulation.ref.store %k1 to %sh : i32, !r32
+      simulation.return
+    }
+    // Captured storage descriptor in a postponed task.
+    simulation.func @tstrobe(%c: !c {simulation.capture_kind = 0 : i32}, %v: !simulation.ref<i8> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 12 : i32, code_unit_id = 9 : i64, home_region = 16 : i32}> {
+      %k1 = arith.constant 1 : i8
+      // expected-error @below {{changes 't.val' during $strobe}}
+      simulation.ref.store %k1 to %v : i8, !simulation.ref<i8>
+      simulation.return
+    }
+    // Strobe covergroup evaluator (IEEE 1800-2023 19.3).
+    simulation.func private @eval(%c: !c {simulation.capture_kind = 0 : i32}, %clk: !simulation.ref<i1> {simulation.capture_kind = 2 : i32}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 10 : i64}> attributes {simulation.covergroup_event_sample_evaluator, simulation.covergroup_strobe_sample_evaluator} {
+      %f = arith.constant false
       // expected-error @below {{changes a variable or net of the design during covergroup sampling}}
-      simulation.ref.store %false to %clock : i1, !simulation.ref<i1>
-      simulation.return %false : i1
+      simulation.ref.store %f to %clk : i1, !simulation.ref<i1>
+      simulation.return %f : i1
     }
   }
 }
 
 // -----
 
-// A method that changes an array, a mailbox or a semaphore in place writes the
-// variable that holds it.
+// Own class objects (constructor, linked fields, mixed own/shared helper) and
+// virtual calls (known base, mixed base/derived, queue element) (IEEE 1800-2023 8.20).
 
-!ctx = !simulation.context
-!queue = !simulation.queue<i32, 0>
-!assoc = !simulation.assoc_array<i32, i32, true, false>
-!box = !simulation.mailbox<i32>
-module {
-  simulation.design @objects {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !queue design hierarchy "top.list"
-    simulation.storage.decl 1 in 0 : !assoc design hierarchy "top.map"
-    simulation.storage.decl 2 in 0 : !box design hierarchy "top.box"
-    simulation.storage.decl 3 in 0 : !simulation.semaphore design hierarchy "top.keys"
-    simulation.code_unit.decl 1 in 0 initial hierarchy "top.delete"
-    simulation.code_unit.decl 2 in 0 initial hierarchy "top.entry"
-    simulation.code_unit.decl 3 in 0 initial hierarchy "top.put"
-    simulation.code_unit.decl 4 in 0 initial hierarchy "top.get"
-    simulation.code_unit.decl 5 in 0 function hierarchy "top.send"
-    simulation.func @delete(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %slot = simulation.context.storage %ctx[0] : !simulation.ref<!queue>
-      %list = simulation.ref.load %slot : !simulation.ref<!queue> -> !queue
-      // expected-error @below {{changes 'top.list' during $strobe}}
-      simulation.container.delete %list : (!queue) -> ()
-      simulation.return
-    }
-    simulation.func @entry(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %key = arith.constant 1 : i32
-      %slot = simulation.context.storage %ctx[1] : !simulation.ref<!assoc>
-      %map = simulation.ref.load %slot : !simulation.ref<!assoc> -> !assoc
-      // expected-error @below {{changes 'top.map' during $strobe}}
-      simulation.assoc.delete %map, %key : (!assoc, i32) -> ()
-      simulation.return
-    }
-    simulation.func private @send(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %box: !box {simulation.capture_kind = 1 : i32})
-        <{code_unit_id = 5 : i64, entry_kind = 8 : i32}> {
-      %one = arith.constant 1 : i32
-      %sent = simulation.mailbox.try_put %box, %one : (!box, i32) -> i1
-      simulation.return
-    }
-    simulation.func @put(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %slot = simulation.context.storage %ctx[2] : !simulation.ref<!box>
-      %box = simulation.ref.load %slot : !simulation.ref<!box> -> !box
-      // The function can also get a mailbox that the evaluation made, so the
-      // runtime decides.
-      simulation.call @send(%ctx, %box) : (!ctx, !box) -> ()
-      simulation.return
-    }
-    simulation.func @get(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 4 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %one = arith.constant 1 : i32
-      %slot = simulation.context.storage %ctx[3] : !simulation.ref<!simulation.semaphore>
-      %keys = simulation.ref.load %slot : !simulation.ref<!simulation.semaphore> -> !simulation.semaphore
-      %got = simulation.semaphore.try_get %keys, %one : (!simulation.semaphore, i32) -> i1
-      simulation.return
-    }
-  }
-}
-
-// -----
-
-// The evaluation can change the objects that it makes itself.
-
-!ctx = !simulation.context
-!queue = !simulation.queue<i32, 0>
-!keys = !simulation.semaphore
-module {
-  simulation.design @own_objects {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !queue design hierarchy "top.list"
-    simulation.code_unit.decl 1 in 0 function hierarchy "top.take"
-    simulation.code_unit.decl 2 in 0 initial hierarchy "top.strobe"
-    simulation.func private @take(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %keys: !keys {simulation.capture_kind = 1 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
-      %one = arith.constant 1 : i32
-      %got = simulation.semaphore.try_get %keys, %one : (!keys, i32) -> i1
-      simulation.return
-    }
-    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %one = arith.constant 1 : i32
-      %slot = simulation.context.storage %ctx[0] : !simulation.ref<!queue>
-      %list = simulation.ref.load %slot : !simulation.ref<!queue> -> !queue
-      %copy = simulation.container.clone %list : (!queue) -> !queue
-      %own = simulation.ref.alloc %copy : !queue -> !simulation.ref<!queue>
-      %value = simulation.ref.load %own : !simulation.ref<!queue> -> !queue
-      simulation.container.delete %value : (!queue) -> ()
-      %keys = simulation.semaphore.create %one : (i32) -> !keys
-      simulation.call @take(%ctx, %keys) : (!ctx, !keys) -> ()
-      simulation.return
-    }
-  }
-}
-
-// -----
-
-// Each write gets an error, but only one, however many calls lead to it.
-
-!ctx = !simulation.context
-module {
-  simulation.design @several_writes {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : i32 design hierarchy "top.x"
-    simulation.storage.decl 1 in 0 : i32 design hierarchy "top.y"
-    simulation.code_unit.decl 1 in 0 function hierarchy "top.set"
-    simulation.code_unit.decl 2 in 0 initial hierarchy "top.strobe"
-    simulation.func private @set(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
-      %one = arith.constant 1 : i32
-      %x = simulation.context.storage %ctx[0] : !simulation.ref<i32>
-      %y = simulation.context.storage %ctx[1] : !simulation.ref<i32>
-      // expected-error @below {{changes 'top.x' during $strobe}}
-      simulation.ref.store %one to %x : i32, !simulation.ref<i32>
-      // expected-error @below {{changes 'top.y' during $strobe}}
-      simulation.ref.store %one to %y : i32, !simulation.ref<i32>
-      simulation.return
-    }
-    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      simulation.call @set(%ctx) : (!ctx) -> ()
-      simulation.call @set(%ctx) : (!ctx) -> ()
-      simulation.return
-    }
-  }
-}
-
-// -----
-
-// The evaluation can write the properties of the class objects that it makes,
-// also in a constructor and through a list. A subroutine that gets both kinds
-// of object needs the actual handle at each write.
-
-!ctx = !simulation.context
+!c = !simulation.context
 !a = !simulation.class_handle<@A>
-!x = !simulation.managed_ref<i32, @A>
-!next = !simulation.managed_ref<!a, @A>
+!b = !simulation.class_handle<@B>
+!xa = !simulation.managed_ref<i32, @A>
+!xb = !simulation.managed_ref<i32, @B>
+!nx = !simulation.managed_ref<!a, @A>
+!la = !simulation.queue<!a, 0>
+
 module {
-  simulation.design @own_class_objects {
+  simulation.design @postponed_classes {
     simulation.class.decl @A id 1 <{debug_name = "A", is_abstract = false, is_final = false, is_interface = false}>
     simulation.class.field @A_x of @A at 0 : i32 <{debug_name = "x", is_static = false, is_weak = false}>
     simulation.class.field @A_next of @A at 1 : !a <{debug_name = "next", is_static = false, is_weak = false}>
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !a design hierarchy "top.a"
-    simulation.code_unit.decl 1 in 0 function hierarchy "top.A::new"
-    simulation.code_unit.decl 2 in 0 function hierarchy "top.set"
-    simulation.code_unit.decl 3 in 0 initial hierarchy "top.own"
-    simulation.code_unit.decl 4 in 0 initial hierarchy "top.both"
-    simulation.code_unit.decl 5 in 0 initial hierarchy "top.list"
-    simulation.func private @new(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %this: !a {simulation.capture_kind = 1 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
-      %one = arith.constant 1 : i32
-      %x = simulation.class.field_ref %this[@A_x] : !a -> !x
-      simulation.managed.store %one to %x : i32, !x
-      simulation.return
-    }
-    simulation.func @own(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %two = arith.constant 2 : i32
-      %first = simulation.class.alloc %ctx : !ctx -> !a
-      %second = simulation.class.alloc %ctx : !ctx -> !a
-      simulation.class.direct_call @new %first() : (!a) -> ()
-      %next = simulation.class.field_ref %first[@A_next] : !a -> !next
-      simulation.managed.store %second to %next : !a, !next
-      %loaded = simulation.managed.load %next : !next -> !a
-      %x = simulation.class.field_ref %loaded[@A_x] : !a -> !x
-      simulation.managed.store %two to %x : i32, !x
-      simulation.return
-    }
-    simulation.func private @set(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %object: !a {simulation.capture_kind = 1 : i32})
-        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
-      %one = arith.constant 1 : i32
-      %x = simulation.class.field_ref %object[@A_x] : !a -> !x
-      simulation.managed.store %one to %x : i32, !x
-      simulation.return
-    }
-    simulation.func @both(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 4 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %own = simulation.class.alloc %ctx : !ctx -> !a
-      simulation.call @set(%ctx, %own) : (!ctx, !a) -> ()
-      %a = simulation.context.storage %ctx[0] : !simulation.ref<!a>
-      %shared = simulation.ref.load %a : !simulation.ref<!a> -> !a
-      simulation.call @set(%ctx, %shared) : (!ctx, !a) -> ()
-      simulation.return
-    }
-    simulation.func @list(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 5 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %one = arith.constant 1 : i32
-      %a = simulation.context.storage %ctx[0] : !simulation.ref<!a>
-      %shared = simulation.ref.load %a : !simulation.ref<!a> -> !a
-      %own = simulation.class.alloc %ctx : !ctx -> !a
-      %next = simulation.class.field_ref %own[@A_next] : !a -> !next
-      simulation.managed.store %shared to %next : !a, !next
-      %loaded = simulation.managed.load %next : !next -> !a
-      %x = simulation.class.field_ref %loaded[@A_x] : !a -> !x
-      simulation.managed.store %one to %x : i32, !x
-      simulation.return
-    }
-  }
-}
-
-// -----
-
-// A virtual call checks the selected implementation when it runs,
-// including a call on an element of a queue
-// (IEEE 1800-2023 8.20).
-
-!ctx = !simulation.context
-!a = !simulation.class_handle<@A>
-!b = !simulation.class_handle<@B>
-!list = !simulation.queue<!a, 0>
-module {
-  simulation.design @known_class {
-    simulation.class.decl @A id 1 <{debug_name = "A", is_abstract = false, is_final = false, is_interface = false}>
-    simulation.class.field @A_x of @A at 0 : i32 <{debug_name = "x", is_static = false, is_weak = false}>
     simulation.class.decl @B id 2 extends @A <{debug_name = "B", is_abstract = false, is_final = false, is_interface = false}>
     simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !a design hierarchy "top.only_a"
-    simulation.storage.decl 1 in 0 : !a design hierarchy "top.a_or_b"
-    simulation.storage.decl 2 in 0 : !list design hierarchy "top.list"
-    simulation.code_unit.decl 1 in 0 function hierarchy "top.A::get"
-    simulation.code_unit.decl 2 in 0 function hierarchy "top.B::get"
-    simulation.code_unit.decl 3 in 0 initial hierarchy "top.init"
-    simulation.code_unit.decl 4 in 0 initial hierarchy "top.known"
-    simulation.code_unit.decl 5 in 0 initial hierarchy "top.unknown"
-    simulation.code_unit.decl 6 in 0 initial hierarchy "top.element"
-    simulation.func private @get_a(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %this: !a {simulation.capture_kind = 1 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+    simulation.storage.decl 0 in 0 : !a design hierarchy "t.only_a"
+    simulation.storage.decl 1 in 0 : !a design hierarchy "t.a_or_b"
+    simulation.storage.decl 2 in 0 : !la design hierarchy "t.list"
+    simulation.code_unit.decl 1 in 0 function hierarchy "t.A::new"
+    simulation.code_unit.decl 2 in 0 function hierarchy "t.set"
+    simulation.code_unit.decl 3 in 0 function hierarchy "t.A::get"
+    simulation.code_unit.decl 4 in 0 function hierarchy "t.B::get"
+    simulation.code_unit.decl 5 in 0 initial hierarchy "t.init"
+    simulation.code_unit.decl 6 in 0 initial hierarchy "t.strobe"
+
+    simulation.func private @new(%c: !c {simulation.capture_kind = 0 : i32}, %this: !a {simulation.capture_kind = 1 : i32}) <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
+      %k1 = arith.constant 1 : i32
+      %x = simulation.class.field_ref %this[@A_x] : !a -> !xa
+      simulation.managed.store %k1 to %x : i32, !xa
       simulation.return
     }
-    simulation.func private @get_b(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %this: !b {simulation.capture_kind = 1 : i32})
-        <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
-      %one = arith.constant 1 : i32
-      %x = simulation.class.field_ref %this[@A_x] : !b -> !simulation.managed_ref<i32, @B>
-      simulation.managed.store %one to %x : i32, !simulation.managed_ref<i32, @B>
+    simulation.func private @set(%c: !c {simulation.capture_kind = 0 : i32}, %o: !a {simulation.capture_kind = 1 : i32}) <{code_unit_id = 2 : i64, entry_kind = 8 : i32}> {
+      %k1 = arith.constant 1 : i32
+      %x = simulation.class.field_ref %o[@A_x] : !a -> !xa
+      simulation.managed.store %k1 to %x : i32, !xa
       simulation.return
     }
-    simulation.class.method @A_get of @A slot 0 signature_id 7 implemented_by @get_a : (!ctx, !a) -> () <{debug_name = "get", is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
-    simulation.class.method @B_get of @B slot 0 signature_id 7 implemented_by @get_b : (!ctx, !b) -> () <{debug_name = "get", is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
-    simulation.func @init(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 3 : i64, entry_kind = 1 : i32, home_region = 2 : i32}> {
-      %a = simulation.class.alloc %ctx : !ctx -> !a
-      %b = simulation.class.alloc %ctx : !ctx -> !b
+    simulation.func private @get_a(%c: !c {simulation.capture_kind = 0 : i32}, %this: !a {simulation.capture_kind = 1 : i32}) <{code_unit_id = 3 : i64, entry_kind = 8 : i32}> {
+      simulation.return
+    }
+    simulation.func private @get_b(%c: !c {simulation.capture_kind = 0 : i32}, %this: !b {simulation.capture_kind = 1 : i32}) <{code_unit_id = 4 : i64, entry_kind = 8 : i32}> {
+      %k1 = arith.constant 1 : i32
+      %x = simulation.class.field_ref %this[@A_x] : !b -> !xb
+      simulation.managed.store %k1 to %x : i32, !xb
+      simulation.return
+    }
+    simulation.class.method @A_get of @A slot 0 signature_id 7 implemented_by @get_a : (!c, !a) -> () <{debug_name = "get", is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+    simulation.class.method @B_get of @B slot 0 signature_id 7 implemented_by @get_b : (!c, !b) -> () <{debug_name = "get", is_final = false, is_pure = false, is_static = false, is_task = false, is_virtual = true}>
+    simulation.func @init(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 5 : i64, entry_kind = 1 : i32, home_region = 2 : i32}> {
+      %a = simulation.class.alloc %c : !c -> !a
+      %b = simulation.class.alloc %c : !c -> !b
       %up = simulation.class.cast %b : !b to !a
-      %only_a = simulation.context.storage %ctx[0] : !simulation.ref<!a>
-      %a_or_b = simulation.context.storage %ctx[1] : !simulation.ref<!a>
-      simulation.ref.store %a to %only_a : !a, !simulation.ref<!a>
-      simulation.ref.store %a to %a_or_b : !a, !simulation.ref<!a>
-      simulation.ref.store %up to %a_or_b : !a, !simulation.ref<!a>
-      %slot = simulation.context.storage %ctx[2] : !simulation.ref<!list>
-      %list = simulation.ref.load %slot : !simulation.ref<!list> -> !list
-      simulation.queue.push_back %up into %list : !list, !a
+      %s0 = simulation.context.storage %c[0] : !simulation.ref<!a>
+      %s1 = simulation.context.storage %c[1] : !simulation.ref<!a>
+      simulation.ref.store %a to %s0 : !a, !simulation.ref<!a>
+      simulation.ref.store %a to %s1 : !a, !simulation.ref<!a>
+      simulation.ref.store %up to %s1 : !a, !simulation.ref<!a>
+      %s2 = simulation.context.storage %c[2] : !simulation.ref<!la>
+      %ls = simulation.ref.load %s2 : !simulation.ref<!la> -> !la
+      simulation.queue.push_back %up into %ls : !la, !a
       simulation.return
     }
-    simulation.func @known(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 4 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %variable = simulation.context.storage %ctx[0] : !simulation.ref<!a>
-      %object = simulation.ref.load %variable : !simulation.ref<!a> -> !a
-      simulation.class.virtual_call %object[@A_get] slot 0 signature_id 7() : (!a) -> ()
-      simulation.return
-    }
-    simulation.func @unknown(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 5 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %variable = simulation.context.storage %ctx[1] : !simulation.ref<!a>
-      %object = simulation.ref.load %variable : !simulation.ref<!a> -> !a
-      simulation.class.virtual_call %object[@A_get] slot 0 signature_id 7() : (!a) -> ()
-      simulation.return
-    }
-    simulation.func @element(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 6 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %first = arith.constant 0 : i64
-      %slot = simulation.context.storage %ctx[2] : !simulation.ref<!list>
-      %list = simulation.ref.load %slot : !simulation.ref<!list> -> !list
-      %object = simulation.container.read %list, %first : (!list, i64) -> !a
-      simulation.class.virtual_call %object[@A_get] slot 0 signature_id 7() : (!a) -> ()
-      simulation.return
-    }
-  }
-}
-
-// -----
-
-// The recursive call changes which actual the formal names. Check the
-// reference when the write runs.
-
-!ctx = !simulation.context
-!ref = !simulation.argument_ref<i32>
-module {
-  simulation.design @forwarded_arguments {
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : i32 design hierarchy "top.x"
-    simulation.storage.decl 1 in 0 : i32 design hierarchy "top.y"
-    simulation.code_unit.decl 1 in 0 function hierarchy "top.rotate"
-    simulation.code_unit.decl 2 in 0 initial hierarchy "top.strobe"
-    simulation.func private @rotate(%ctx: !ctx {simulation.capture_kind = 0 : i32}, %a: !ref {simulation.capture_kind = 1 : i32}, %b: !ref {simulation.capture_kind = 1 : i32}, %last: i1 {simulation.capture_kind = 1 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 8 : i32}> {
-      %true = arith.constant true
-      cf.cond_br %last, ^write, ^again
-    ^write:
-      %one = arith.constant 1 : i32
-      simulation.argument_ref.store %one to %a : i32, !ref
-      simulation.return
-    ^again:
-      simulation.call @rotate(%ctx, %b, %a, %true) : (!ctx, !ref, !ref, i1) -> ()
-      simulation.return
-    }
-    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 2 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %false = arith.constant false
-      %x = simulation.context.storage %ctx[0] : !simulation.ref<i32>
-      %y = simulation.context.storage %ctx[1] : !simulation.ref<i32>
-      %a = simulation.argument_ref.from_ref %x : !simulation.ref<i32> -> !ref
-      %b = simulation.argument_ref.from_ref %y : !simulation.ref<i32> -> !ref
-      simulation.call @rotate(%ctx, %a, %b, %false) : (!ctx, !ref, !ref, i1) -> ()
-      simulation.return
-    }
-  }
-}
-
-// -----
-
-// The errors say what the source changes, not which field or variable the
-// compiler keeps it in.
-
-!ctx = !simulation.context
-!a = !simulation.class_handle<@A>
-!mode = !simulation.managed_ref<i64, @A>
-!group = !simulation.covergroup_handle<@G>
-module {
-  simulation.design @names attributes {simulation.display_paths = {"top.f.x.$shadow.0" = "top.f.x"}} {
-    simulation.class.decl @A id 1 <{debug_name = "A", is_abstract = false, is_final = false, is_interface = false}>
-    simulation.class.field @A_rand of @A at 0 : i64 <{debug_name = "__talos_rand_mode", is_static = false, is_weak = false}>
-    simulation.class.field @A_constraint of @A at 1 : i64 <{debug_name = "__talos_constraint_mode", is_static = false, is_weak = false}>
-    simulation.class.field @A_state of @A at 2 : i64 <{debug_name = "__talos_rng_state", is_static = false, is_weak = false}>
-    simulation.covergroup.decl @G schema 1 debug "G"
-    simulation.scope.decl 0
-    simulation.storage.decl 0 in 0 : !a design hierarchy "top.a"
-    simulation.storage.decl 1 in 0 : i32 design hierarchy "top.G.type_option.$coverage$1$0"
-    simulation.storage.decl 2 in 0 : i32 design hierarchy "top.G.cp.type_option.$coverage$1$5"
-    simulation.storage.decl 3 in 0 : !group design hierarchy "top.g"
-    simulation.storage.decl 4 in 0 : i32 static hierarchy "top.f.x.$shadow.0" debug "x" {simulation.subroutine_storage}
-    simulation.code_unit.decl 1 in 0 initial hierarchy "top.strobe"
-    simulation.func @strobe(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{code_unit_id = 1 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
-      %zero = arith.constant 0 : i64
-      %one = arith.constant 1 : i32
-      %a = simulation.context.storage %ctx[0] : !simulation.ref<!a>
-      %object = simulation.ref.load %a : !simulation.ref<!a> -> !a
-      %rand = simulation.class.field_ref %object[@A_rand] : !a -> !mode
-      simulation.managed.store %zero to %rand : i64, !mode
-      %constraint = simulation.class.field_ref %object[@A_constraint] : !a -> !mode
-      simulation.managed.store %zero to %constraint : i64, !mode
-      %state = simulation.class.field_ref %object[@A_state] : !a -> !mode
-      simulation.managed.store %zero to %state : i64, !mode
-      %type = simulation.context.storage %ctx[1] : !simulation.ref<i32>
-      // expected-error @below {{changes 'top.G::type_option' during $strobe}}
-      simulation.ref.store %one to %type : i32, !simulation.ref<i32>
-      %item = simulation.context.storage %ctx[2] : !simulation.ref<i32>
-      // expected-error @below {{changes 'top.G::cp::type_option' during $strobe}}
-      simulation.ref.store %one to %item : i32, !simulation.ref<i32>
-      %g = simulation.context.storage %ctx[3] : !simulation.ref<!group>
-      %handle = simulation.ref.load %g : !simulation.ref<!group> -> !group
-      simulation.covergroup.stop %ctx, %handle item 0 : !ctx, !group
-      simulation.covergroup.start %ctx, %handle item 0 : !ctx, !group
-      %shadow = simulation.context.storage %ctx[4] : !simulation.ref<i32>
-      // expected-error @below {{changes 'top.f.x' during $strobe}}
-      simulation.ref.store %one to %shadow : i32, !simulation.ref<i32>
+    simulation.func @strobe(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 6 : i64, entry_kind = 1 : i32, home_region = 16 : i32}> {
+      %k2 = arith.constant 2 : i32
+      %z = arith.constant 0 : i64
+      %o1 = simulation.class.alloc %c : !c -> !a
+      %o2 = simulation.class.alloc %c : !c -> !a
+      simulation.class.direct_call @new %o1() : (!a) -> ()
+      %n1 = simulation.class.field_ref %o1[@A_next] : !a -> !nx
+      simulation.managed.store %o2 to %n1 : !a, !nx
+      %l1 = simulation.managed.load %n1 : !nx -> !a
+      %x1 = simulation.class.field_ref %l1[@A_x] : !a -> !xa
+      simulation.managed.store %k2 to %x1 : i32, !xa
+      simulation.call @set(%c, %o1) : (!c, !a) -> ()
+      %s0 = simulation.context.storage %c[0] : !simulation.ref<!a>
+      %oa = simulation.ref.load %s0 : !simulation.ref<!a> -> !a
+      simulation.call @set(%c, %oa) : (!c, !a) -> ()
+      %n2 = simulation.class.field_ref %o2[@A_next] : !a -> !nx
+      simulation.managed.store %oa to %n2 : !a, !nx
+      %l2 = simulation.managed.load %n2 : !nx -> !a
+      %x2 = simulation.class.field_ref %l2[@A_x] : !a -> !xa
+      simulation.managed.store %k2 to %x2 : i32, !xa
+      simulation.class.virtual_call %oa[@A_get] slot 0 signature_id 7() : (!a) -> ()
+      %s1 = simulation.context.storage %c[1] : !simulation.ref<!a>
+      %oab = simulation.ref.load %s1 : !simulation.ref<!a> -> !a
+      simulation.class.virtual_call %oab[@A_get] slot 0 signature_id 7() : (!a) -> ()
+      %s2 = simulation.context.storage %c[2] : !simulation.ref<!la>
+      %ls = simulation.ref.load %s2 : !simulation.ref<!la> -> !la
+      %oe = simulation.container.read %ls, %z : (!la, i64) -> !a
+      simulation.class.virtual_call %oe[@A_get] slot 0 signature_id 7() : (!a) -> ()
       simulation.return
     }
   }

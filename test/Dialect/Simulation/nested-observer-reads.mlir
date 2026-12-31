@@ -25,15 +25,15 @@ module {
       simulation.observer.managed_read %ctx, %w
       simulation.observer.managed_read %ctx, %w
       %empty = simulation.managed.watch.null
-      simulation.suspend.change %empty to ^end {simulation.reports_managed_reads} : !simulation.managed_watch
+      simulation.suspend.change %empty to ^end {} : !simulation.managed_watch
     ^end:
       simulation.return
     }
     simulation.func private @inner(%ctx: !ctx {simulation.capture_kind = 0 : i32})
-        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, internal}>
-        attributes {schedule.prime_on_spawn} {
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64}>
+        {
       %empty = simulation.managed.watch.null
-      simulation.suspend.change %empty to ^end {simulation.reports_managed_reads} : !simulation.managed_watch
+      simulation.suspend.change %empty to ^end {} : !simulation.managed_watch
     ^end:
       simulation.return
     }

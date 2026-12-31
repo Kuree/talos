@@ -17,11 +17,11 @@ module {
     simulation.storage.decl 0 in 0 : i1 design
     simulation.storage.decl 1 in 0 : i32 design
     simulation.storage.decl 2 in 0 : i32 design
-    simulation.code_unit.decl 1 in 0 fork hierarchy "branch_monitor" <{internal}>
-    simulation.code_unit.decl 2 in 0 observer hierarchy "branch_monitor.$monitor" <{internal}>
+    simulation.code_unit.decl 1 in 0 fork hierarchy "branch_monitor"
+    simulation.code_unit.decl 2 in 0 observer hierarchy "branch_monitor.$monitor"
     simulation.code_unit.decl 3 in 0 function hierarchy "pick"
-    simulation.code_unit.decl 4 in 0 fork hierarchy "sampled_branch_monitor" <{internal}>
-    simulation.code_unit.decl 5 in 0 observer hierarchy "sampled_branch_monitor.$monitor" <{internal}>
+    simulation.code_unit.decl 4 in 0 fork hierarchy "sampled_branch_monitor"
+    simulation.code_unit.decl 5 in 0 observer hierarchy "sampled_branch_monitor.$monitor"
 
     // CHECK-LABEL: simulation.func private @branch_monitor
     // CHECK-SAME: %[[SW:[a-z0-9]+]]: !simulation.ref<i1>
@@ -35,8 +35,8 @@ module {
         %sw: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %x: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64},
         %y: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
-        attributes {simulation.persistent_monitor} {
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64}>
+        {
       %false = arith.constant false
       cf.br ^loop
     ^loop:
@@ -46,14 +46,14 @@ module {
       %v = simulation.call @pick(%ctx, %sw, %x, %y) : (!ctx, !bit, !int, !int) -> i32
       %changed = simulation.monitor.changed
       %one = simulation.observer.bind @branch_monitor.$monitor values(%sw, %x, %y : !bit, !int, !int) captures 0 : !run
-      simulation.suspend.observe %one, %false conditions 0 edges [0] indices [-1] to ^loop <{resume_region = 16 : i32}> : !run, i1
+      simulation.suspend.observe %one, %false conditions 0 edges [0] indices [-1] to ^loop : !run, i1
     ^done:
       simulation.return
     }
 
     simulation.func private @branch_monitor.$monitor(%ctx: !ctx {simulation.capture_kind = 0 : i32}) -> i1
-        <{entry_kind = 14 : i32, code_unit_id = 2 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
-        attributes {simulation.observer_result = 1 : i32} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}>
+        {
       %true = arith.constant true
       simulation.return %true : i1
     }
@@ -88,7 +88,7 @@ module {
         %cap: !arg {simulation.capture_kind = 1 : i32},
         %sw: !bit {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64},
         %y: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64})
-        <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
+        <{entry_kind = 13 : i32, code_unit_id = 4 : i64}>
         attributes {simulation.persistent_monitor} {
       %false = arith.constant false
       %c0 = arith.constant 0 : i32
@@ -105,7 +105,7 @@ module {
     ^join(%res: i32):
       %changed = simulation.monitor.changed
       %one = simulation.observer.bind @sampled_branch_monitor.$monitor values(%cap, %sw, %y : !arg, !bit, !int) captures 1 : !run
-      simulation.suspend.observe %one, %false conditions 0 edges [0] indices [-1] to ^loop <{resume_region = 16 : i32}> : !run, i1
+      simulation.suspend.observe %one, %false conditions 0 edges [0] indices [-1] to ^loop : !run, i1
     ^done:
       simulation.return
     }
@@ -113,8 +113,8 @@ module {
     simulation.func private @sampled_branch_monitor.$monitor(
         %ctx: !ctx {simulation.capture_kind = 0 : i32},
         %cap: !arg {simulation.capture_kind = 1 : i32}) -> i1
-        <{entry_kind = 14 : i32, code_unit_id = 5 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
-        attributes {simulation.observer_result = 1 : i32} {
+        <{entry_kind = 14 : i32, code_unit_id = 5 : i64}>
+        {
       %true = arith.constant true
       simulation.return %true : i1
     }

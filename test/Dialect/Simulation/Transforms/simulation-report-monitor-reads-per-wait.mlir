@@ -14,9 +14,9 @@ module {
     simulation.storage.decl 0 in 0 : i32 design
     simulation.storage.decl 1 in 0 : i32 design
     simulation.storage.decl 2 in 0 : i32 design
-    simulation.code_unit.decl 1 in 0 fork hierarchy "first" <{internal}>
-    simulation.code_unit.decl 2 in 0 fork hierarchy "second" <{internal}>
-    simulation.code_unit.decl 3 in 0 observer hierarchy "reads" <{internal}>
+    simulation.code_unit.decl 1 in 0 fork hierarchy "first"
+    simulation.code_unit.decl 2 in 0 fork hierarchy "second"
+    simulation.code_unit.decl 3 in 0 observer hierarchy "reads"
     simulation.code_unit.decl 4 in 0 function hierarchy "read_y"
     simulation.code_unit.decl 5 in 0 function hierarchy "shared"
 
@@ -26,7 +26,7 @@ module {
     // CHECK: simulation.observer.bind @reads values(%{{.*}}, %{{.*}} : !simulation.ref<i32>, !simulation.ref<i32>) captures 0
     simulation.func private @first(%ctx: !ctx {simulation.capture_kind = 0 : i32},
         %x: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64}>
         attributes {simulation.persistent_monitor} {
       %false = arith.constant false
       cf.br ^wait
@@ -38,7 +38,7 @@ module {
       %changed = simulation.monitor.changed
       %one = simulation.observer.bind @reads values(%x : !int) captures 0 : !run
       %two = simulation.observer.bind @reads values(%y, %z : !int, !int) captures 0 : !run
-      simulation.suspend.observe %one, %two, %false, %false conditions 0 edges [0, 0] indices [-1, -1] to ^wait <{resume_region = 16 : i32}> : !run, !run, i1, i1
+      simulation.suspend.observe %one, %two, %false, %false conditions 0 edges [0, 0] indices [-1, -1] to ^wait : !run, !run, i1, i1
     }
 
     // CHECK-LABEL: simulation.func private @second
@@ -49,22 +49,21 @@ module {
     // CHECK: simulation.observer.bind @reads values(%[[X]], %[[Y]], %[[Z]] : !simulation.ref<i32>, !simulation.ref<i32>, !simulation.ref<i32>) captures 0
     simulation.func private @second(%ctx: !ctx {simulation.capture_kind = 0 : i32},
         %x: !int {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        <{entry_kind = 13 : i32, code_unit_id = 2 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
+        <{entry_kind = 13 : i32, code_unit_id = 2 : i64}>
         attributes {simulation.persistent_monitor} {
       %false = arith.constant false
       cf.br ^wait
     ^wait:
-      %a = simulation.ref.load %x : !int -> i32
       %b = simulation.call @read_y(%ctx) : (!ctx) -> i32
       %c = simulation.call @shared(%ctx) : (!ctx) -> i32
       %changed = simulation.monitor.changed
       %one = simulation.observer.bind @reads values(%x : !int) captures 0 : !run
-      simulation.suspend.observe %one, %false conditions 0 edges [0] indices [-1] to ^wait <{resume_region = 16 : i32}> : !run, i1
+      simulation.suspend.observe %one, %false conditions 0 edges [0] indices [-1] to ^wait : !run, i1
     }
 
     simulation.func private @reads(%ctx: !ctx {simulation.capture_kind = 0 : i32}) -> i1
-        <{entry_kind = 14 : i32, code_unit_id = 3 : i64, home_region = 2 : i32, domain = 0 : i32, internal}>
-        attributes {simulation.observer_result = 1 : i32} {
+        <{entry_kind = 14 : i32, code_unit_id = 3 : i64}>
+        {
       %true = arith.constant true
       simulation.return %true : i1
     }

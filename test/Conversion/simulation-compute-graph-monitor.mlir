@@ -10,7 +10,7 @@ module {
     // CHECK: function = @none, block = 0, {{.*}}effects = []
     // CHECK-LABEL: simulation.func @none(
     // CHECK-SAME: effect_summary = []
-    simulation.func @none(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
+    simulation.func @none(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       simulation.monitor.control true
       simulation.monitor.control false
       simulation.return
@@ -21,7 +21,7 @@ module {
     simulation.code_unit.decl 1 in 0 root_initializer hierarchy "file"
     // CHECK-LABEL: simulation.func @file(
     // CHECK-SAME: effect_summary = []
-    simulation.func @file(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
+    simulation.func @file(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %process = simulation.process.current
       %fd = arith.constant 1 : i32
       %epoch = simulation.file.epoch %ctx : (!ctx) -> i64
@@ -37,7 +37,7 @@ module {
     simulation.code_unit.decl 2 in 0 fork hierarchy "report"
     simulation.code_unit.decl 3 in 0 initial hierarchy "resume"
 
-    simulation.func @root(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
+    simulation.func @root(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
       %p = simulation.spawn @report(%ctx) : !ctx -> !simulation.process
       simulation.monitor.register %p
       %q = simulation.spawn @resume(%ctx) : !ctx -> !simulation.process
@@ -49,9 +49,8 @@ module {
       simulation.monitor.control true
       simulation.return
     }
-    simulation.func private @report(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 13 : i32, home_region = 16 : i32}> {
+    simulation.func private @report(%ctx: !ctx {simulation.capture_kind = 0 : i32}) <{code_unit_id = 2 : i64, entry_kind = 13 : i32}> {
       %a = simulation.context.storage %ctx[0] : !simulation.ref<i32>
-      %v = simulation.ref.load %a : !simulation.ref<i32> -> i32
       simulation.suspend.change %a to ^done : !simulation.ref<i32>
     ^done:
       simulation.return

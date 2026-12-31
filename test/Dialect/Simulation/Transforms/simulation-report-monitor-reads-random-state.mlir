@@ -12,8 +12,8 @@ module {
   simulation.design @random {
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !simulation.process design
-    simulation.code_unit.decl 1 in 0 fork hierarchy "monitor" <{internal}>
-    simulation.code_unit.decl 2 in 0 observer hierarchy "reads" <{internal}>
+    simulation.code_unit.decl 1 in 0 fork hierarchy "monitor"
+    simulation.code_unit.decl 2 in 0 observer hierarchy "reads"
     simulation.code_unit.decl 3 in 0 function hierarchy "state"
 
     // CHECK-LABEL: simulation.func private @monitor
@@ -25,7 +25,7 @@ module {
     // CHECK: simulation.monitor.changed
     simulation.func private @monitor(%ctx: !ctx {simulation.capture_kind = 0 : i32},
         %p: !simulation.ref<!proc> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64})
-        <{entry_kind = 13 : i32, code_unit_id = 1 : i64, home_region = 16 : i32, domain = 0 : i32, internal}>
+        <{entry_kind = 13 : i32, code_unit_id = 1 : i64}>
         attributes {simulation.persistent_monitor} {
       %false = arith.constant false
       cf.br ^wait
@@ -35,12 +35,12 @@ module {
       %other = simulation.call @state(%ctx, %process) : (!ctx, !proc) -> i64
       %changed = simulation.monitor.changed
       %one = simulation.observer.bind @reads values(%p : !simulation.ref<!proc>) captures 0 : !run
-      simulation.suspend.observe %one, %false conditions 0 edges [0] indices [-1] to ^wait <{resume_region = 16 : i32}> : !run, i1
+      simulation.suspend.observe %one, %false conditions 0 edges [0] indices [-1] to ^wait : !run, i1
     }
 
     simulation.func private @reads(%ctx: !ctx {simulation.capture_kind = 0 : i32}) -> i1
-        <{entry_kind = 14 : i32, code_unit_id = 2 : i64, home_region = 2 : i32, domain = 0 : i32, internal}>
-        attributes {simulation.observer_result = 1 : i32} {
+        <{entry_kind = 14 : i32, code_unit_id = 2 : i64}>
+        {
       %true = arith.constant true
       simulation.return %true : i1
     }

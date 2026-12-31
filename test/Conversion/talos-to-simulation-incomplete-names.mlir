@@ -34,12 +34,12 @@
 !int = !talos.integral<32, true, false, 31 : 0, int>
 
 module {
-  talos.sv.symbol.definition @def <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {}
-  talos.sv.symbol.root @root <{hierarchical_name = "$root", name = "$root", node_id = 1 : i64}> {
-    talos.sv.symbol.instance @top <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 2 : i64, referenced_path = "top", referenced_symbol = @def}> {
-      talos.sv.symbol.instance_body @body <{hierarchical_name = "top", name = "top", node_id = 3 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-        talos.sv.symbol.variable @a <{hierarchical_name = "top.a", lifetime = 1 : i32, name = "a", node_id = 4 : i64, semantic_type = !bank}> {}
-        talos.sv.symbol.variable @o0 <{hierarchical_name = "top.o0", lifetime = 1 : i32, name = "o0", node_id = 10 : i64, semantic_type = !bit}> {}
+  talos.sv.symbol.definition @def <{definition_kind = 0 : i32, node_id = 0 : i64}> {}
+  talos.sv.symbol.root @root <{node_id = 1 : i64}> {
+    talos.sv.symbol.instance @top <{node_id = 2 : i64}> {
+      talos.sv.symbol.instance_body @body <{name = "top", node_id = 3 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+        talos.sv.symbol.variable @a <{lifetime = 1 : i32, name = "a", node_id = 4 : i64, semantic_type = !bank}> {}
+        talos.sv.symbol.variable @o0 <{lifetime = 1 : i32, name = "o0", node_id = 10 : i64, semantic_type = !bit}> {}
         talos.sv.symbol.procedural_block @p0 <{hierarchical_name = "top", node_id = 11 : i64, procedure_kind = 3 : i32}> {
           talos.sv.statement.expression_statement <{node_id = 14 : i64}> {
             talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 15 : i64, semantic_type = !bit}> {
@@ -47,17 +47,17 @@ module {
               talos.sv.expression.inside <{item_count = 1 : i64, node_id = 17 : i64, semantic_type = !bit}> {
                 talos.sv.expression.element_select <{node_id = 18 : i64, semantic_type = !record}> {
                   talos.sv.expression.named_value <{node_id = 19 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 20 : i64, semantic_type = !int}> {}
+                  talos.sv.expression.integer_literal <{constant_value = "0", node_id = 20 : i64, semantic_type = !int}> {}
                 }
                 talos.sv.expression.element_select <{node_id = 21 : i64, semantic_type = !record}> {
                   talos.sv.expression.named_value <{node_id = 22 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 23 : i64, semantic_type = !int}> {}
+                  talos.sv.expression.integer_literal <{constant_value = "0", node_id = 23 : i64, semantic_type = !int}> {}
                 }
               }
             }
           }
         }
-        talos.sv.symbol.variable @o1 <{hierarchical_name = "top.o1", lifetime = 1 : i32, name = "o1", node_id = 30 : i64, semantic_type = !bit}> {}
+        talos.sv.symbol.variable @o1 <{lifetime = 1 : i32, name = "o1", node_id = 30 : i64, semantic_type = !bit}> {}
         talos.sv.symbol.procedural_block @p1 <{hierarchical_name = "top", node_id = 31 : i64, procedure_kind = 4 : i32}> {
           talos.sv.statement.expression_statement <{node_id = 34 : i64}> {
             talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 35 : i64, semantic_type = !bit}> {
@@ -65,17 +65,17 @@ module {
               talos.sv.expression.inside <{item_count = 1 : i64, node_id = 37 : i64, semantic_type = !bit}> {
                 talos.sv.expression.element_select <{node_id = 38 : i64, semantic_type = !record}> {
                   talos.sv.expression.named_value <{node_id = 39 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 40 : i64, semantic_type = !int}> {}
+                  talos.sv.expression.integer_literal <{constant_value = "0", node_id = 40 : i64, semantic_type = !int}> {}
                 }
                 talos.sv.expression.element_select <{node_id = 41 : i64, semantic_type = !record}> {
                   talos.sv.expression.named_value <{node_id = 42 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 43 : i64, semantic_type = !int}> {}
+                  talos.sv.expression.integer_literal <{constant_value = "0", node_id = 43 : i64, semantic_type = !int}> {}
                 }
               }
             }
           }
         }
-        talos.sv.symbol.variable @o2 <{hierarchical_name = "top.o2", lifetime = 1 : i32, name = "o2", node_id = 50 : i64, semantic_type = !bit}> {}
+        talos.sv.symbol.variable @o2 <{lifetime = 1 : i32, name = "o2", node_id = 50 : i64, semantic_type = !bit}> {}
         talos.sv.symbol.procedural_block @p2 <{hierarchical_name = "top", node_id = 51 : i64, procedure_kind = 2 : i32}> {
           talos.sv.statement.timed <{node_id = 52 : i64}> {
             talos.sv.timing.implicit_event <{node_id = 53 : i64}> {}
@@ -85,18 +85,18 @@ module {
                 talos.sv.expression.inside <{item_count = 1 : i64, node_id = 57 : i64, semantic_type = !bit}> {
                   talos.sv.expression.element_select <{node_id = 58 : i64, semantic_type = !record}> {
                     talos.sv.expression.named_value <{node_id = 59 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                    talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 60 : i64, semantic_type = !int}> {}
+                    talos.sv.expression.integer_literal <{constant_value = "0", node_id = 60 : i64, semantic_type = !int}> {}
                   }
                   talos.sv.expression.element_select <{node_id = 61 : i64, semantic_type = !record}> {
                     talos.sv.expression.named_value <{node_id = 62 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                    talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 63 : i64, semantic_type = !int}> {}
+                    talos.sv.expression.integer_literal <{constant_value = "0", node_id = 63 : i64, semantic_type = !int}> {}
                   }
                 }
               }
             }
           }
         }
-        talos.sv.symbol.variable @o3 <{hierarchical_name = "top.o3", lifetime = 1 : i32, name = "o3", node_id = 70 : i64, semantic_type = !bit}> {}
+        talos.sv.symbol.variable @o3 <{lifetime = 1 : i32, name = "o3", node_id = 70 : i64, semantic_type = !bit}> {}
         talos.sv.symbol.procedural_block @p3 <{hierarchical_name = "top", node_id = 71 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.procedural_assign <{is_force = false, node_id = 74 : i64}> {
             talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 75 : i64, semantic_type = !bit}> {
@@ -104,17 +104,17 @@ module {
               talos.sv.expression.inside <{item_count = 1 : i64, node_id = 77 : i64, semantic_type = !bit}> {
                 talos.sv.expression.element_select <{node_id = 78 : i64, semantic_type = !record}> {
                   talos.sv.expression.named_value <{node_id = 79 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 80 : i64, semantic_type = !int}> {}
+                  talos.sv.expression.integer_literal <{constant_value = "0", node_id = 80 : i64, semantic_type = !int}> {}
                 }
                 talos.sv.expression.element_select <{node_id = 81 : i64, semantic_type = !record}> {
                   talos.sv.expression.named_value <{node_id = 82 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 83 : i64, semantic_type = !int}> {}
+                  talos.sv.expression.integer_literal <{constant_value = "0", node_id = 83 : i64, semantic_type = !int}> {}
                 }
               }
             }
           }
         }
-        talos.sv.symbol.variable @o4 <{hierarchical_name = "top.o4", lifetime = 1 : i32, name = "o4", node_id = 90 : i64, semantic_type = !bit}> {}
+        talos.sv.symbol.variable @o4 <{lifetime = 1 : i32, name = "o4", node_id = 90 : i64, semantic_type = !bit}> {}
         talos.sv.symbol.procedural_block @p4 <{hierarchical_name = "top", node_id = 91 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.procedural_assign <{is_force = true, node_id = 94 : i64}> {
             talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 95 : i64, semantic_type = !bit}> {
@@ -122,11 +122,11 @@ module {
               talos.sv.expression.inside <{item_count = 1 : i64, node_id = 97 : i64, semantic_type = !bit}> {
                 talos.sv.expression.element_select <{node_id = 98 : i64, semantic_type = !record}> {
                   talos.sv.expression.named_value <{node_id = 99 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 100 : i64, semantic_type = !int}> {}
+                  talos.sv.expression.integer_literal <{constant_value = "0", node_id = 100 : i64, semantic_type = !int}> {}
                 }
                 talos.sv.expression.element_select <{node_id = 101 : i64, semantic_type = !record}> {
                   talos.sv.expression.named_value <{node_id = 102 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !bank}> {}
-                  talos.sv.expression.integer_literal <{constant_value = "0", is_declared_unsized = true, node_id = 103 : i64, semantic_type = !int}> {}
+                  talos.sv.expression.integer_literal <{constant_value = "0", node_id = 103 : i64, semantic_type = !int}> {}
                 }
               }
             }

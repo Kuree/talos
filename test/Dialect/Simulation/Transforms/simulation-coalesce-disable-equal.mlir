@@ -25,7 +25,7 @@ simulation.design @equal {
   simulation.code_unit.decl 4 in 0 fork hierarchy "cancel"
   simulation.code_unit.decl 5 in 0 observer hierarchy "both"
   simulation.code_unit.decl 6 in 0 observer hierarchy "mask"
-  simulation.func @root(%c: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+  simulation.func @root(%c: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
     %q = simulation.context.storage %c[0] : !src
     %x = simulation.context.storage %c[1] : !pair
     %two = arith.constant 2 : i4
@@ -59,7 +59,7 @@ simulation.design @equal {
     simulation.ref.store %n to %t {simulation.continuous_store} : i1, !bit
     simulation.suspend.change %q to ^body : !src
   }
-  simulation.func private @cancel(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 2 : i32, internal}> attributes {schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume} {
+  simulation.func private @cancel(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, internal}> attributes {schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume} {
     %f = arith.constant false
     cf.br ^first
   ^first:
@@ -69,13 +69,13 @@ simulation.design @equal {
     %b = simulation.observer.bind @mask values(%x, %x : !pair, !pair) captures 1 : !simulation.observer<i1>
     simulation.suspend.observe %b, %f conditions 0 edges [1] indices [-1] to ^first {schedule.concurrent_cancel_level_true} : !simulation.observer<i1>, i1
   }
-  simulation.func private @both(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 5 : i64, home_region = 2 : i32}> attributes {schedule.concurrent_cancel_observer, schedule.detached_controls, schedule.observer_four_state = false, schedule.observer_width = 1 : i32, simulation.observer_result = 2 : i32} {
+  simulation.func private @both(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 5 : i64}> {
     %v = simulation.ref.load %x : !pair -> i2
     %ones = arith.constant {test.guard} -1 : i2
     %r = arith.cmpi eq, %v, %ones : i2
     simulation.return %r : i1
   }
-  simulation.func private @mask(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 6 : i64, home_region = 2 : i32}> attributes {schedule.concurrent_cancel_observer, schedule.detached_controls, schedule.observer_four_state = false, schedule.observer_width = 1 : i32, simulation.observer_result = 2 : i32} {
+  simulation.func private @mask(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 6 : i64}> {
     %a = simulation.ref.extract %x from 0 : !pair -> !bit
     %v = simulation.ref.load %a : !bit -> i1
     %f = arith.constant false
@@ -121,7 +121,7 @@ simulation.design @different {
   simulation.code_unit.decl 4 in 0 fork hierarchy "cancel"
   simulation.code_unit.decl 5 in 0 observer hierarchy "both"
   simulation.code_unit.decl 6 in 0 observer hierarchy "mask"
-  simulation.func @root(%c: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
+  simulation.func @root(%c: !ctx {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32}> {
     %q = simulation.context.storage %c[0] : !src
     %x = simulation.context.storage %c[1] : !pair
     %two = arith.constant 2 : i4
@@ -155,7 +155,7 @@ simulation.design @different {
     simulation.ref.store %n to %t {simulation.continuous_store} : i1, !bit
     simulation.suspend.change %q to ^body : !src
   }
-  simulation.func private @cancel(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, home_region = 2 : i32, internal}> attributes {schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume} {
+  simulation.func private @cancel(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) <{entry_kind = 13 : i32, code_unit_id = 4 : i64, internal}> attributes {schedule.concurrent_cancel, schedule.detached_controls, schedule.priority_signal_resume} {
     %f = arith.constant false
     cf.br ^first
   ^first:
@@ -165,13 +165,13 @@ simulation.design @different {
     %b = simulation.observer.bind @mask values(%x, %x : !pair, !pair) captures 1 : !simulation.observer<i1>
     simulation.suspend.observe %b, %f conditions 0 edges [1] indices [-1] to ^first {schedule.concurrent_cancel_level_true} : !simulation.observer<i1>, i1
   }
-  simulation.func private @both(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 5 : i64, home_region = 2 : i32}> attributes {schedule.concurrent_cancel_observer, schedule.detached_controls, schedule.observer_four_state = false, schedule.observer_width = 1 : i32, simulation.observer_result = 2 : i32} {
+  simulation.func private @both(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 5 : i64}> {
     %v = simulation.ref.load %x : !pair -> i2
     %ones = arith.constant {test.guard} -1 : i2
     %r = arith.cmpi eq, %v, %ones : i2
     simulation.return %r : i1
   }
-  simulation.func private @mask(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 6 : i64, home_region = 2 : i32}> attributes {schedule.concurrent_cancel_observer, schedule.detached_controls, schedule.observer_four_state = false, schedule.observer_width = 1 : i32, simulation.observer_result = 2 : i32} {
+  simulation.func private @mask(%c: !ctx {simulation.capture_kind = 0 : i32}, %x: !pair {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}) -> i1 <{entry_kind = 14 : i32, code_unit_id = 6 : i64}> {
     %a = simulation.ref.extract %x from 0 : !pair -> !bit
     %v = simulation.ref.load %a : !bit -> i1
     %f = arith.constant false

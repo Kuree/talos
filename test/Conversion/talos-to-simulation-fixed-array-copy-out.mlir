@@ -19,24 +19,24 @@
 !q = !talos.queue<!s, 0>
 !d = !talos.dynarray<!u>
 module {
-  talos.sv.symbol.definition @top <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {}
-  talos.sv.symbol.root @r <{hierarchical_name = "\\$root ", name = "$root", node_id = 1 : i64}> {
-    talos.sv.symbol.instance @i <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 2 : i64, referenced_path = "top", referenced_symbol = @top}> {
-      talos.sv.symbol.instance_body @m <{hierarchical_name = "top", name = "top", node_id = 3 : i64}> {
-        talos.sv.symbol.variable @q <{hierarchical_name = "top.q", lifetime = 1 : i32, name = "q", node_id = 4 : i64, semantic_type = !q}> {}
-        talos.sv.symbol.variable @d <{hierarchical_name = "top.d", lifetime = 1 : i32, name = "d", node_id = 5 : i64, semantic_type = !d}> {}
-        talos.sv.symbol.subroutine @t <{hierarchical_name = "top.t", name = "t", node_id = 6 : i64, semantic_type = !talos.subroutine<(!a) -> (), true>, subroutine_kind = 1 : i32}> {
+  talos.sv.symbol.definition @top <{definition_kind = 0 : i32, node_id = 0 : i64}> {}
+  talos.sv.symbol.root @r <{node_id = 1 : i64}> {
+    talos.sv.symbol.instance @i <{node_id = 2 : i64}> {
+      talos.sv.symbol.instance_body @m <{name = "top", node_id = 3 : i64}> {
+        talos.sv.symbol.variable @q <{hierarchical_name = "top.q", lifetime = 1 : i32, node_id = 4 : i64, semantic_type = !q}> {}
+        talos.sv.symbol.variable @d <{hierarchical_name = "top.d", lifetime = 1 : i32, node_id = 5 : i64, semantic_type = !d}> {}
+        talos.sv.symbol.subroutine @t <{name = "t", node_id = 6 : i64, semantic_type = !talos.subroutine<(!a) -> (), true>, subroutine_kind = 1 : i32}> {
           talos.sv.statement.list <{node_id = 7 : i64}> {}
-          talos.sv.symbol.formal_argument @x <{direction = 1 : i32, hierarchical_name = "top.t.x", name = "x", node_id = 8 : i64, semantic_type = !a}> {}
+          talos.sv.symbol.formal_argument @x <{direction = 1 : i32, node_id = 8 : i64, semantic_type = !a}> {}
         }
-        talos.sv.symbol.subroutine @f <{hierarchical_name = "top.f", name = "f", node_id = 9 : i64, semantic_type = !talos.subroutine<(!b) -> !talos.void, false>, subroutine_kind = 0 : i32}> {
+        talos.sv.symbol.subroutine @f <{name = "f", node_id = 9 : i64, semantic_type = !talos.subroutine<(!b) -> !talos.void, false>, subroutine_kind = 0 : i32}> {
           talos.sv.statement.list <{node_id = 10 : i64}> {}
-          talos.sv.symbol.formal_argument @y <{direction = 1 : i32, hierarchical_name = "top.f.y", name = "y", node_id = 11 : i64, semantic_type = !b}> {}
+          talos.sv.symbol.formal_argument @y <{direction = 1 : i32, node_id = 11 : i64, semantic_type = !b}> {}
         }
         talos.sv.symbol.procedural_block @p <{hierarchical_name = "top", node_id = 12 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.list <{node_id = 13 : i64}> {
             talos.sv.statement.expression_statement <{node_id = 14 : i64}> {
-              talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "t", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = true, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 15 : i64, referenced_path = "top.t", referenced_symbol = @r::@i::@m::@t, semantic_type = !talos.void, subroutine_kind = 1 : i32}> {
+              talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "t", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = true, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 15 : i64, referenced_symbol = @r::@i::@m::@t, semantic_type = !talos.void, subroutine_kind = 1 : i32}> {
                 talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 16 : i64, semantic_type = !q}> {
                   talos.sv.expression.named_value <{node_id = 17 : i64, referenced_path = "top.q", referenced_symbol = @r::@i::@m::@q, semantic_type = !q}> {}
                   talos.sv.expression.conversion <{node_id = 18 : i64, semantic_type = !q}> {
@@ -46,7 +46,7 @@ module {
               }
             }
             talos.sv.statement.expression_statement <{node_id = 20 : i64}> {
-              talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "f", constraint_restrictions = [], defaulted_arguments = array<i64: 0>, has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = true, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 21 : i64, referenced_path = "top.f", referenced_symbol = @r::@i::@m::@f, semantic_type = !talos.void, subroutine_kind = 0 : i32}> {
+              talos.sv.expression.call <{argument_count = 1 : i64, callee_name = "f", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = true, has_this_class = false, is_super_class = false, is_system_call = false, node_id = 21 : i64, referenced_symbol = @r::@i::@m::@f, semantic_type = !talos.void, subroutine_kind = 0 : i32}> {
                 talos.sv.expression.assignment <{assignment_kind = 0 : i32, node_id = 22 : i64, semantic_type = !d}> {
                   talos.sv.expression.named_value <{node_id = 23 : i64, referenced_path = "top.d", referenced_symbol = @r::@i::@m::@d, semantic_type = !d}> {}
                   talos.sv.expression.conversion <{node_id = 24 : i64, semantic_type = !d}> {

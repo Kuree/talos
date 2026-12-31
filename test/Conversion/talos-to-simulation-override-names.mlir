@@ -26,13 +26,13 @@
   {name = "b", ordinal = 1 : i32, packed_offset = 0 : i64, type = !talos.ranged_unpacked_array<0 : 1 x !packed>}]>
 
 module {
-  talos.sv.symbol.definition @def <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {}
-  talos.sv.symbol.root @root <{hierarchical_name = "$root", name = "$root", node_id = 1 : i64}> {
-    talos.sv.symbol.instance @top <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 2 : i64, referenced_path = "top", referenced_symbol = @def}> {
-      talos.sv.symbol.instance_body @body <{hierarchical_name = "top", name = "top", node_id = 3 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
-        talos.sv.symbol.variable @a <{hierarchical_name = "top.a", lifetime = 1 : i32, name = "a", node_id = 4 : i64, semantic_type = !record}> {}
-        talos.sv.symbol.variable @b <{hierarchical_name = "top.b", lifetime = 1 : i32, name = "b", node_id = 5 : i64, semantic_type = !record}> {}
-        talos.sv.symbol.variable @sel <{hierarchical_name = "top.sel", lifetime = 1 : i32, name = "sel", node_id = 6 : i64, semantic_type = !bit}> {}
+  talos.sv.symbol.definition @def <{definition_kind = 0 : i32, node_id = 0 : i64}> {}
+  talos.sv.symbol.root @root <{node_id = 1 : i64}> {
+    talos.sv.symbol.instance @top <{node_id = 2 : i64}> {
+      talos.sv.symbol.instance_body @body <{name = "top", node_id = 3 : i64}> attributes {time_precision_fs = 1000000 : i64, time_unit_fs = 1000000 : i64} {
+        talos.sv.symbol.variable @a <{hierarchical_name = "top.a", lifetime = 1 : i32, node_id = 4 : i64, semantic_type = !record}> {}
+        talos.sv.symbol.variable @b <{hierarchical_name = "top.b", lifetime = 1 : i32, node_id = 5 : i64, semantic_type = !record}> {}
+        talos.sv.symbol.variable @sel <{lifetime = 1 : i32, name = "sel", node_id = 6 : i64, semantic_type = !bit}> {}
         talos.sv.symbol.procedural_block @init <{hierarchical_name = "top", node_id = 7 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.list <{node_id = 8 : i64}> {
             talos.sv.statement.procedural_assign <{is_force = false, node_id = 9 : i64}> {

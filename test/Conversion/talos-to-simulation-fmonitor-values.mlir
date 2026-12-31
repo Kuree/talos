@@ -30,20 +30,20 @@
   {name = "b", ordinal = 1 : i32, packed_offset = 0 : i64, type = !word}]>
 
 module {
-  talos.sv.symbol.definition @def <{definition_kind = 0 : i32, hierarchical_name = "top", name = "top", node_id = 0 : i64}> {}
-  talos.sv.symbol.root @root <{hierarchical_name = "$root", name = "$root", node_id = 1 : i64}> {
-    talos.sv.symbol.instance @top <{hierarchical_name = "top", is_uninstantiated = false, name = "top", node_id = 2 : i64, referenced_path = "top", referenced_symbol = @def}> {
-      talos.sv.symbol.instance_body @body <{hierarchical_name = "top", name = "top", node_id = 3 : i64}> {
-        talos.sv.symbol.variable @a <{hierarchical_name = "top.a", lifetime = 1 : i32, name = "a", node_id = 4 : i64, semantic_type = !small}> {}
-        talos.sv.symbol.variable @b <{hierarchical_name = "top.b", lifetime = 1 : i32, name = "b", node_id = 5 : i64, semantic_type = !ps}> {}
-        talos.sv.symbol.variable @c <{hierarchical_name = "top.c", lifetime = 1 : i32, name = "c", node_id = 6 : i64, semantic_type = !pu}> {}
-        talos.sv.symbol.variable @d <{hierarchical_name = "top.d", lifetime = 1 : i32, name = "d", node_id = 7 : i64, semantic_type = !pa}> {}
-        talos.sv.symbol.variable @e <{hierarchical_name = "top.e", lifetime = 1 : i32, name = "e", node_id = 8 : i64, semantic_type = !ua}> {}
-        talos.sv.symbol.variable @f <{hierarchical_name = "top.f", lifetime = 1 : i32, name = "f", node_id = 9 : i64, semantic_type = !us}> {}
-        talos.sv.symbol.variable @g <{hierarchical_name = "top.g", lifetime = 1 : i32, name = "g", node_id = 10 : i64, semantic_type = !uu}> {}
+  talos.sv.symbol.definition @def <{definition_kind = 0 : i32, node_id = 0 : i64}> {}
+  talos.sv.symbol.root @root <{node_id = 1 : i64}> {
+    talos.sv.symbol.instance @top <{node_id = 2 : i64}> {
+      talos.sv.symbol.instance_body @body <{name = "top", node_id = 3 : i64}> {
+        talos.sv.symbol.variable @a <{lifetime = 1 : i32, name = "a", node_id = 4 : i64, semantic_type = !small}> {}
+        talos.sv.symbol.variable @b <{lifetime = 1 : i32, name = "b", node_id = 5 : i64, semantic_type = !ps}> {}
+        talos.sv.symbol.variable @c <{lifetime = 1 : i32, name = "c", node_id = 6 : i64, semantic_type = !pu}> {}
+        talos.sv.symbol.variable @d <{lifetime = 1 : i32, name = "d", node_id = 7 : i64, semantic_type = !pa}> {}
+        talos.sv.symbol.variable @e <{lifetime = 1 : i32, name = "e", node_id = 8 : i64, semantic_type = !ua}> {}
+        talos.sv.symbol.variable @f <{lifetime = 1 : i32, name = "f", node_id = 9 : i64, semantic_type = !us}> {}
+        talos.sv.symbol.variable @g <{lifetime = 1 : i32, name = "g", node_id = 10 : i64, semantic_type = !uu}> {}
         talos.sv.symbol.procedural_block @init <{hierarchical_name = "top", node_id = 11 : i64, procedure_kind = 0 : i32}> {
           talos.sv.statement.expression_statement <{node_id = 12 : i64}> {
-            talos.sv.expression.call <{argument_count = 8 : i64, callee_name = "$fmonitor", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 13 : i64, semantic_type = !talos.void, subroutine_kind = 1 : i32, system_library_cell = "work.top", system_scope_path = "top", system_scope_symbol = @root::@top::@body}> {
+            talos.sv.expression.call <{argument_count = 8 : i64, callee_name = "$fmonitor", constraint_restrictions = [], has_inline_constraints = false, has_iterator_expression = false, has_output_arguments = false, has_this_class = false, is_super_class = false, is_system_call = true, node_id = 13 : i64, semantic_type = !talos.void, subroutine_kind = 1 : i32}> {
               talos.sv.expression.integer_literal <{constant_value = "1", node_id = 14 : i64, semantic_type = !talos.integral<32, true, false, 31 : 0, int>}> {}
               talos.sv.expression.named_value <{node_id = 15 : i64, referenced_path = "top.a", referenced_symbol = @root::@top::@body::@a, semantic_type = !small}> {}
               talos.sv.expression.named_value <{node_id = 16 : i64, referenced_path = "top.b", referenced_symbol = @root::@top::@body::@b, semantic_type = !ps}> {}

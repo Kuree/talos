@@ -1,34 +1,34 @@
 // RUN: talos-opt %s --split-input-file --pass-pipeline='builtin.module(simulation.design(talos-sim-build-compute-graph,talos-sim-verify-compute-graph,talos-sim-materialize-graph-regions,talos-sim-materialize-compute-fusion,talos-sim-specialize-static-state-nba,talos-sim-plan-static-superstep),encode-talos-sim-to-bytecode{vpi=off},convert-talos-sim-processes-to-llvm-coroutines)' | FileCheck %s
 
-// An unqueued nonblocking assignment in an unreachable block cannot execute
-// and must not trigger the ordered NBA queue check (IEEE 1800-2023 4.6(b),
-// 10.4.2).
+// An unqueued NBA in an unreachable block cannot execute and must not fail the
+// ordered NBA queue check (IEEE 1800-2023 4.6(b), 10.4.2).
 // CHECK-LABEL: llvm.func @dead_bypass(
 // CHECK-LABEL: llvm.func @whole.__talos_eval_body_0(
 // CHECK: llvm.call @talos_rt_v1_eval_nba_reserve_records(
 
+!c = !simulation.context
 !bit = !simulation.logic<1>
-!ref = !simulation.ref<!bit>
-!index = !simulation.logic<8>
-!iref = !simulation.ref<!index>
-!part = !simulation.logic<4>
-!pref = !simulation.ref<!part>
-!slice = !simulation.logic<70>
-!sref = !simulation.ref<!slice>
-!wide = !simulation.logic<96>
-!wref = !simulation.ref<!wide>
-!other = !simulation.logic<200>
-!oref = !simulation.ref<!other>
+!r1 = !simulation.ref<!bit>
+!idx = !simulation.logic<8>
+!ri = !simulation.ref<!idx>
+!p4 = !simulation.logic<4>
+!rp4 = !simulation.ref<!p4>
+!s70 = !simulation.logic<70>
+!rs70 = !simulation.ref<!s70>
+!w96 = !simulation.logic<96>
+!rw96 = !simulation.ref<!w96>
+!w200 = !simulation.logic<200>
+!rw200 = !simulation.ref<!w200>
 
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", schedule.native_scheduler = 3 : i32} {
   llvm.func @talos_rt_v1_static_nba_claim(!llvm.ptr, i32, !llvm.ptr, !llvm.ptr, i64, i64, i64, i64, i64) -> i32
-  llvm.func @dead_bypass(%context: !llvm.ptr) {
-    %false = llvm.mlir.constant(false) : i1
-    llvm.cond_br %false, ^dead, ^exit
+  llvm.func @dead_bypass(%ctx: !llvm.ptr) {
+    %f = llvm.mlir.constant(false) : i1
+    llvm.cond_br %f, ^dead, ^exit
   ^dead:
-    %root = llvm.mlir.constant(1 : i32) : i32
-    %bits = llvm.mlir.constant(4 : i64) : i64
-    %status = llvm.call @talos_rt_v1_static_nba_claim(%context, %root, %context, %context, %bits, %bits, %bits, %bits, %bits) : (!llvm.ptr, i32, !llvm.ptr, !llvm.ptr, i64, i64, i64, i64, i64) -> i32
+    %r = llvm.mlir.constant(1 : i32) : i32
+    %b = llvm.mlir.constant(4 : i64) : i64
+    %s = llvm.call @talos_rt_v1_static_nba_claim(%ctx, %r, %ctx, %ctx, %b, %b, %b, %b, %b) : (!llvm.ptr, i32, !llvm.ptr, !llvm.ptr, i64, i64, i64, i64, i64) -> i32
     llvm.br ^exit
   ^exit:
     llvm.return
@@ -37,95 +37,93 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", s
     simulation.scope.decl 0
     simulation.storage.decl 0 in 0 : !bit design
     simulation.storage.decl 1 in 0 : !bit design
-    simulation.storage.decl 2 in 0 : !index design
-    simulation.storage.decl 3 in 0 : !other design
-    simulation.storage.decl 4 in 0 : !wide design
-    simulation.storage.decl 5 in 0 : !bit design
-    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "dead_verifier_bypass.root"
-    simulation.code_unit.decl 2 in 0 always hierarchy "dead_verifier_bypass.clock"
-    simulation.code_unit.decl 3 in 0 always hierarchy "dead_verifier_bypass.partial"
-    simulation.code_unit.decl 4 in 0 always hierarchy "dead_verifier_bypass.whole"
-    simulation.code_unit.decl 6 in 0 initial hierarchy "dead_verifier_bypass.stop"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
-      %clk = simulation.context.storage %ctx[0] : !ref
-      %kick = simulation.context.storage %ctx[1] : !ref
-      %index = simulation.context.storage %ctx[2] : !iref
-      %other = simulation.context.storage %ctx[3] : !oref
-      %data = simulation.context.storage %ctx[4] : !wref
-      %seen = simulation.context.storage %ctx[5] : !ref
-      %a = simulation.spawn @clock(%ctx, %clk) : !simulation.context, !ref -> !simulation.process
-      %b = simulation.spawn @partial(%ctx, %clk, %kick, %index, %other, %data) : !simulation.context, !ref, !ref, !iref, !oref, !wref -> !simulation.process
-      %c = simulation.spawn @whole(%ctx, %kick, %data) : !simulation.context, !ref, !wref -> !simulation.process
-      %e = simulation.spawn @stop(%ctx, %clk) : !simulation.context, !ref -> !simulation.process
+    simulation.storage.decl 2 in 0 : !idx design
+    simulation.storage.decl 3 in 0 : !w200 design
+    simulation.storage.decl 4 in 0 : !w96 design
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "r"
+    simulation.code_unit.decl 2 in 0 always hierarchy "c"
+    simulation.code_unit.decl 3 in 0 always hierarchy "p"
+    simulation.code_unit.decl 4 in 0 always hierarchy "w"
+    simulation.code_unit.decl 6 in 0 initial hierarchy "s"
+    simulation.func @root(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
+      %clk = simulation.context.storage %c[0] : !r1
+      %kick = simulation.context.storage %c[1] : !r1
+      %i = simulation.context.storage %c[2] : !ri
+      %o = simulation.context.storage %c[3] : !rw200
+      %d = simulation.context.storage %c[4] : !rw96
+      %a = simulation.spawn @clock(%c, %clk) : !c, !r1 -> !simulation.process
+      %b = simulation.spawn @partial(%c, %clk, %kick, %i, %o, %d) : !c, !r1, !r1, !ri, !rw200, !rw96 -> !simulation.process
+      %w = simulation.spawn @whole(%c, %kick, %d) : !c, !r1, !rw96 -> !simulation.process
+      %e = simulation.spawn @stop(%c, %clk) : !c, !r1 -> !simulation.process
       simulation.return
     }
-    simulation.func @stop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 6 : i64}> {
-      simulation.suspend.edge negedge %clk to ^stop <{site = #schedule.continuation<id = 5>}> : !ref
-    ^stop:
-      %code = arith.constant 1 : i32
-      simulation.finish %ctx, %code
+    simulation.func @stop(%c: !c {simulation.capture_kind = 0 : i32}, %clk: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 6 : i64, entry_kind = 1 : i32}> {
+      simulation.suspend.edge negedge %clk to ^s <{site = #schedule.continuation<id = 5>}> : !r1
+    ^s:
+      %k = arith.constant 1 : i32
+      simulation.finish %c, %k
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
-      cf.br ^wait
-    ^wait:
-      %delay = simulation.time.constant 5
-      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
-    ^toggle:
-      %old = simulation.ref.load %clk : !ref -> !bit
-      %new = simulation.logic.unary bit_not %old : (!bit) -> !bit
-      simulation.ref.store %new to %clk : !bit, !ref
-      cf.br ^wait
+    simulation.func @clock(%c: !c {simulation.capture_kind = 0 : i32}, %clk: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 2 : i64, entry_kind = 3 : i32}> {
+      cf.br ^w
+    ^w:
+      %d = simulation.time.constant 5
+      simulation.suspend.delay %d to ^t <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
+    ^t:
+      %o = simulation.ref.load %clk : !r1 -> !bit
+      %n = simulation.logic.unary bit_not %o : (!bit) -> !bit
+      simulation.ref.store %n to %clk : !bit, !r1
+      cf.br ^w
     }
-    simulation.func @partial(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %kick: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %index: !iref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %other: !oref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
-      cf.br ^wait
-    ^wait:
-      simulation.suspend.edge posedge %clk to ^write <{site = #schedule.continuation<id = 2>}> : !ref
-    ^write:
-      %part = simulation.logic.constant 10 : i4, 0 : i4 : !part
-      %target = simulation.ref.extract %data from 2 : !wref -> !pref
-      simulation.nba.enqueue %part to %target : (!part, !pref) -> ()
-      %three = simulation.logic.constant 3 : i70, 0 : i70 : !slice
-      %start = simulation.ref.load %index : !iref -> !index
-      %selected = simulation.ref.dyn_extract %other from %start : (!oref, !index) -> !sref
-      simulation.nba.enqueue %three to %selected : (!slice, !sref) -> ()
-      %old = simulation.ref.load %kick : !ref -> !bit
-      %new = simulation.logic.unary bit_not %old : (!bit) -> !bit
-      simulation.ref.store %new to %kick : !bit, !ref
-      cf.br ^wait
+    simulation.func @partial(%c: !c {simulation.capture_kind = 0 : i32}, %clk: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %kick: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %i: !ri {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}, %o: !rw200 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}, %d: !rw96 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{code_unit_id = 3 : i64, entry_kind = 3 : i32}> {
+      cf.br ^w
+    ^w:
+      simulation.suspend.edge posedge %clk to ^b <{site = #schedule.continuation<id = 2>}> : !r1
+    ^b:
+      %p = simulation.logic.constant 10 : i4, 0 : i4 : !p4
+      %t = simulation.ref.extract %d from 2 : !rw96 -> !rp4
+      simulation.nba.enqueue %p to %t : (!p4, !rp4) -> ()
+      %s3 = simulation.logic.constant 3 : i70, 0 : i70 : !s70
+      %st = simulation.ref.load %i : !ri -> !idx
+      %sel = simulation.ref.dyn_extract %o from %st : (!rw200, !idx) -> !rs70
+      simulation.nba.enqueue %s3 to %sel : (!s70, !rs70) -> ()
+      %ko = simulation.ref.load %kick : !r1 -> !bit
+      %kn = simulation.logic.unary bit_not %ko : (!bit) -> !bit
+      simulation.ref.store %kn to %kick : !bit, !r1
+      cf.br ^w
     }
-    simulation.func @whole(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %kick: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %data: !wref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{entry_kind = 3 : i32, code_unit_id = 4 : i64}> {
-      cf.br ^wait
-    ^wait:
-      simulation.suspend.change %kick to ^write <{site = #schedule.continuation<id = 3>}> : !ref
-    ^write:
-      %zeros = simulation.logic.constant 0 : i96, 0 : i96 : !wide
-      simulation.nba.enqueue %zeros to %data : (!wide, !wref) -> ()
-      cf.br ^wait
+    simulation.func @whole(%c: !c {simulation.capture_kind = 0 : i32}, %kick: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %d: !rw96 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 4 : i64}) <{code_unit_id = 4 : i64, entry_kind = 3 : i32}> {
+      cf.br ^w
+    ^w:
+      simulation.suspend.change %kick to ^b <{site = #schedule.continuation<id = 3>}> : !r1
+    ^b:
+      %z = simulation.logic.constant 0 : i96, 0 : i96 : !w96
+      simulation.nba.enqueue %z to %d : (!w96, !rw96) -> ()
+      cf.br ^w
     }
   }
 }
 
 // -----
 
-// A bounded-loop guard that FoldNativeScalarValuesPass proves always true
-// leaves the skipped branch with a dynamic packed-slice NBA unreachable before
-// packed lowering. Packed lowering drops the dead NBA instead of lowering it
-// to talos_rt_v1_scheduler_packed_slice_nba and failing ordered-queue checks
-// (IEEE 1800-2023 4.6(b), 10.4.2, 11.5.1).
+// A bounded-loop guard proved always true makes the dynamic packed-slice NBA
+// branch unreachable; packed lowering drops it instead of failing ordered-queue
+// checks (IEEE 1800-2023 4.6(b), 10.4.2, 11.5.1).
 // CHECK-LABEL: llvm.func @writer.__talos_eval_body_0.__talos_two_state_0(
 // CHECK-NOT: talos_rt_v1_scheduler_packed_slice_nba
 // CHECK: llvm.call @talos_rt_v1_eval_nba_reserve_records(
 // CHECK-NOT: talos_rt_v1_scheduler_packed_slice_nba
 
+!c = !simulation.context
 !bit = !simulation.logic<1>
-!ref = !simulation.ref<!bit>
+!r1 = !simulation.ref<!bit>
+!rb = !simulation.ref<i1>
 !vec = !simulation.packed_array<127 : 0 x i1>
-!vref = !simulation.ref<!vec>
+!rv = !simulation.ref<!vec>
 !one = !simulation.packed_array<0 : 0 x i1>
-!oref = !simulation.ref<!one>
+!ro = !simulation.ref<!one>
 !part = !simulation.packed_array<7 : 0 x i1>
-!pref = !simulation.ref<!part>
+!rp = !simulation.ref<!part>
 
 module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", native.optimization_level = 0 : i32, schedule.native_scheduler = 3 : i32} {
   simulation.design @folded_dead_slice {
@@ -133,87 +131,72 @@ module attributes {llvm.data_layout = "e-m:e-p:64:64-i64:64-n8:16:32:64-S128", n
     simulation.storage.decl 0 in 0 : !bit design
     simulation.storage.decl 1 in 0 : !vec design
     simulation.storage.decl 2 in 0 : i1 design
-    simulation.storage.decl 3 in 0 : i32 design
-    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "folded_dead_slice.root"
-    simulation.code_unit.decl 2 in 0 always hierarchy "folded_dead_slice.clock"
-    simulation.code_unit.decl 3 in 0 always hierarchy "folded_dead_slice.writer"
-    simulation.code_unit.decl 4 in 0 initial hierarchy "folded_dead_slice.stop"
-    simulation.code_unit.decl 5 in 0 initial hierarchy "folded_dead_slice.ticker"
-    simulation.func @root(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}) <{entry_kind = 0 : i32, code_unit_id = 1 : i64}> {
-      %clk = simulation.context.storage %ctx[0] : !ref
-      %data = simulation.context.storage %ctx[1] : !vref
-      %en = simulation.context.storage %ctx[2] : !simulation.ref<i1>
-      %cnt = simulation.context.storage %ctx[3] : !simulation.ref<i32>
-      %a = simulation.spawn @clock(%ctx, %clk) : !simulation.context, !ref -> !simulation.process
-      %b = simulation.spawn @writer(%ctx, %clk, %data, %en) : !simulation.context, !ref, !vref, !simulation.ref<i1> -> !simulation.process
-      %c = simulation.spawn @stop(%ctx, %clk) : !simulation.context, !ref -> !simulation.process
-      %d = simulation.spawn @ticker(%ctx, %cnt) : !simulation.context, !simulation.ref<i32> -> !simulation.process
+    simulation.code_unit.decl 1 in 0 root_initializer hierarchy "r"
+    simulation.code_unit.decl 2 in 0 always hierarchy "c"
+    simulation.code_unit.decl 3 in 0 always hierarchy "w"
+    simulation.code_unit.decl 4 in 0 initial hierarchy "s"
+    simulation.func @root(%c: !c {simulation.capture_kind = 0 : i32}) <{code_unit_id = 1 : i64, entry_kind = 0 : i32}> {
+      %clk = simulation.context.storage %c[0] : !r1
+      %data = simulation.context.storage %c[1] : !rv
+      %en = simulation.context.storage %c[2] : !rb
+      %a = simulation.spawn @clock(%c, %clk) : !c, !r1 -> !simulation.process
+      %b = simulation.spawn @writer(%c, %clk, %data, %en) : !c, !r1, !rv, !rb -> !simulation.process
+      %s = simulation.spawn @stop(%c, %clk) : !c, !r1 -> !simulation.process
       simulation.return
     }
-    simulation.func @ticker(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %cnt: !simulation.ref<i32> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 3 : i64}) <{entry_kind = 1 : i32, code_unit_id = 5 : i64}> {
-      cf.br ^loop
-    ^loop:
-      %v = simulation.ref.load %cnt : !simulation.ref<i32> -> i32
-      %c1 = arith.constant 1 : i32
-      %next = arith.addi %v, %c1 : i32
-      simulation.ref.store %next to %cnt : i32, !simulation.ref<i32>
-      %delay = simulation.time.constant 1
-      simulation.suspend.delay %delay to ^loop <{site = #schedule.continuation<id = 4>, timing = #schedule.timing_site<id = 2, kind = calendar>}>
-    }
-    simulation.func @stop(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 1 : i32, code_unit_id = 4 : i64}> {
-      simulation.suspend.edge negedge %clk to ^done <{site = #schedule.continuation<id = 3>}> : !ref
-    ^done:
-      %code = arith.constant 0 : i32
-      simulation.finish %ctx, %code
+    simulation.func @stop(%c: !c {simulation.capture_kind = 0 : i32}, %clk: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 4 : i64, entry_kind = 1 : i32}> {
+      simulation.suspend.edge negedge %clk to ^d <{site = #schedule.continuation<id = 3>}> : !r1
+    ^d:
+      %z = arith.constant 0 : i32
+      simulation.finish %c, %z
       simulation.return
     }
-    simulation.func @clock(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{entry_kind = 3 : i32, code_unit_id = 2 : i64}> {
-      cf.br ^wait
-    ^wait:
-      %delay = simulation.time.constant 5
-      simulation.suspend.delay %delay to ^toggle <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
-    ^toggle:
-      %old = simulation.ref.load %clk : !ref -> !bit
-      %new = simulation.logic.unary bit_not %old : (!bit) -> !bit
-      simulation.ref.store %new to %clk : !bit, !ref
-      cf.br ^wait
+    simulation.func @clock(%c: !c {simulation.capture_kind = 0 : i32}, %clk: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}) <{code_unit_id = 2 : i64, entry_kind = 3 : i32}> {
+      cf.br ^w
+    ^w:
+      %d = simulation.time.constant 5
+      simulation.suspend.delay %d to ^t <{site = #schedule.continuation<id = 1>, timing = #schedule.timing_site<id = 0, kind = calendar>}>
+    ^t:
+      %o = simulation.ref.load %clk : !r1 -> !bit
+      %n = simulation.logic.unary bit_not %o : (!bit) -> !bit
+      simulation.ref.store %n to %clk : !bit, !r1
+      cf.br ^w
     }
-    simulation.func @writer(%ctx: !simulation.context {simulation.capture_kind = 0 : i32}, %clk: !ref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !vref {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %en: !simulation.ref<i1> {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{entry_kind = 3 : i32, code_unit_id = 3 : i64}> {
-      cf.br ^wait
-    ^wait:
-      simulation.suspend.edge posedge %clk to ^body <{site = #schedule.continuation<id = 2>}> : !ref
-    ^body:
-      %flag = simulation.ref.load %en : !simulation.ref<i1> -> i1
+    simulation.func @writer(%c: !c {simulation.capture_kind = 0 : i32}, %clk: !r1 {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 0 : i64}, %data: !rv {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 1 : i64}, %en: !rb {simulation.capture_kind = 3 : i32, simulation.descriptor_id = 2 : i64}) <{code_unit_id = 3 : i64, entry_kind = 3 : i32}> {
+      cf.br ^w
+    ^w:
+      simulation.suspend.edge posedge %clk to ^b <{site = #schedule.continuation<id = 2>}> : !r1
+    ^b:
+      %fl = simulation.ref.load %en : !rb -> i1
       %c0 = arith.constant 0 : i32
-      cf.cond_br %flag, ^loop(%c0 : i32), ^live
+      cf.cond_br %fl, ^loop(%c0 : i32), ^live
     ^loop(%i: i32):
       %c63 = arith.constant 63 : i32
       %lt = arith.cmpi slt, %i, %c63 : i32
-      cf.cond_br %lt, ^check, ^wait {schedule.bounded_loop_header}
-    ^check:
-      %c0_0 = arith.constant 0 : i32
-      %ge = arith.cmpi sge, %i, %c0_0 : i32
+      cf.cond_br %lt, ^chk, ^w {schedule.bounded_loop_header}
+    ^chk:
+      %ge = arith.cmpi sge, %i, %c0 : i32
       cf.cond_br %ge, ^step, ^dead
     ^dead:
-      %false = arith.constant false
-      %val1 = simulation.packed.unflatten %false : (i1) -> !one
+      %f = arith.constant false
+      %v1 = simulation.packed.unflatten %f : (i1) -> !one
       %idx = arith.extsi %i : i32 to i66
-      %slice = simulation.ref.dyn_extract %data from %idx : (!vref, i66) -> !oref
-      simulation.nba.enqueue %val1 to %slice : (!one, !oref) -> ()
+      %sl = simulation.ref.dyn_extract %data from %idx : (!rv, i66) -> !ro
+      simulation.nba.enqueue %v1 to %sl : (!one, !ro) -> ()
       cf.br ^step
     ^step:
       %c1 = arith.constant 1 : i32
       %next = arith.addi %i, %c1 : i32
       cf.br ^loop(%next : i32) {schedule.bounded_loop_latch}
     ^live:
-      %c0_i128 = arith.constant 0 : i128
-      %whole = simulation.packed.unflatten %c0_i128 : (i128) -> !vec
-      simulation.nba.enqueue %whole to %data : (!vec, !vref) -> ()
-      %c15_i8 = arith.constant 15 : i8
-      %low = simulation.packed.unflatten %c15_i8 : (i8) -> !part
-      %sub = simulation.ref.extract %data from 0 : !vref -> !pref
-      simulation.nba.enqueue %low to %sub : (!part, !pref) -> ()
-      cf.br ^wait
+      %z = arith.constant 0 : i128
+      %wh = simulation.packed.unflatten %z : (i128) -> !vec
+      simulation.nba.enqueue %wh to %data : (!vec, !rv) -> ()
+      %k = arith.constant 15 : i8
+      %lo = simulation.packed.unflatten %k : (i8) -> !part
+      %sub = simulation.ref.extract %data from 0 : !rv -> !rp
+      simulation.nba.enqueue %lo to %sub : (!part, !rp) -> ()
+      cf.br ^w
     }
   }
 }
