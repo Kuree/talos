@@ -1222,18 +1222,19 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
         }
       }
 
-      // Rewrite waitBlock to plain Active SimSuspendEdgeOp(edge, clkRef).
-      SmallVector<Operation *> waitOpsToErase;
-      for (Operation &op : *waitBlock)
-        waitOpsToErase.push_back(&op);
+      // Rewrite waitBlock to plain Active SimSuspendEdgeOp(edge, clkRef). The
+      // clock, the gate and its captures can be defined in that block, so its
+      // other operations stay until the gate is built.
+      SmallVector<Operation *> waitOps;
+      for (Operation &op : waitBlock->without_terminator())
+        waitOps.push_back(&op);
       {
         OpBuilder waitB = OpBuilder::atBlockEnd(waitBlock);
         sim::SimSuspendEdgeOp::create(waitB, sloc, edge, clkRef, ValueRange{},
                                       schedule::ContinuationSiteAttr{},
                                       sim::EventRegionAttr{}, sampleBlock);
       }
-      for (Operation *op : llvm::reverse(waitOpsToErase))
-        op->erase();
+      suspendOp->erase();
 
       // If gated, split sampleBlock to evaluate the gate before updating.
       Block *doUpdateBlock = sampleBlock;
@@ -1274,6 +1275,9 @@ void TalosSimExtractPeriodicClocksPass::extractClocks(sim::SimDesignOp design,
         cf::CondBranchOp::create(condB, sloc, gateVal, doUpdateBlock,
                                  ValueRange{}, waitBlock, ValueRange{});
       }
+      for (Operation *op : llvm::reverse(waitOps))
+        if (op->use_empty())
+          op->erase();
 
       // Replace sampled reads of NBA-only / constant storages with plain loads.
       if (!unknownBlockingWrite) {
